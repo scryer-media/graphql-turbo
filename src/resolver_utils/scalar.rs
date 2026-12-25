@@ -115,23 +115,20 @@ pub trait ScalarType: Sized + Send {
 #[doc(hidden)]
 #[must_use]
 pub fn no_json(scalar: &str, err: impl std::error::Error + Send + Sync + 'static) -> Error {
-    Error {
-        message: format!("{scalar} cannot represent the value."),
-        source: Some(std::sync::Arc::new(err)),
-        extensions: None,
-        code: Some(ErrorCode::InternalServerError),
-    }
+    Error::coded(
+        ErrorCode::InternalServerError,
+        format!("{scalar} cannot represent the value."),
+    )
+    .with_source(err)
 }
 
 /// The error for a number that JSON has no text for.
 #[cold]
 pub(crate) fn not_finite(scalar: &str, value: f64) -> Error {
-    Error {
-        message: format!("{scalar} cannot represent the value {value}."),
-        source: None,
-        extensions: None,
-        code: Some(ErrorCode::InternalServerError),
-    }
+    Error::coded(
+        ErrorCode::InternalServerError,
+        format!("{scalar} cannot represent the value {value}."),
+    )
 }
 
 /// Define a scalar

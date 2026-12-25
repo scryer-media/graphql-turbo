@@ -872,14 +872,7 @@ impl Display for RuleError {
 
 impl From<RuleError> for ServerError {
     fn from(e: RuleError) -> Self {
-        Self {
-            code: Some(e.code),
-            message: e.message,
-            source: None,
-            locations: e.locations,
-            path: Vec::new(),
-            extensions: None,
-        }
+        Self::coded(e.code, e.message, None).with_locations(e.locations)
     }
 }
 

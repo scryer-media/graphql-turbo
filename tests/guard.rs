@@ -85,14 +85,10 @@ pub async fn test_guard_simple_rule() {
             .await
             .into_result()
             .unwrap_err(),
-        vec![ServerError {
-            code: None,
-            message: "Forbidden".to_string(),
-            source: None,
-            locations: vec![Pos { line: 1, column: 3 }],
-            path: vec![PathSegment::Field("value".to_owned())],
-            extensions: None,
-        }]
+        vec![
+            ServerError::new("Forbidden", Some(Pos { line: 1, column: 3 }))
+                .with_path(vec![PathSegment::Field("value".to_owned())])
+        ]
     );
 
     assert_eq!(
@@ -115,17 +111,16 @@ pub async fn test_guard_simple_rule() {
             .await
             .unwrap()
             .errors,
-        vec![ServerError {
-            code: None,
-            message: "Forbidden".to_string(),
-            source: None,
-            locations: vec![Pos {
-                line: 1,
-                column: 16
-            }],
-            path: vec![PathSegment::Field("values".to_owned())],
-            extensions: None,
-        }]
+        vec![
+            ServerError::new(
+                "Forbidden",
+                Some(Pos {
+                    line: 1,
+                    column: 16
+                })
+            )
+            .with_path(vec![PathSegment::Field("values".to_owned())])
+        ]
     );
 }
 
@@ -163,14 +158,10 @@ pub async fn test_guard_and_operator() {
             .await
             .into_result()
             .unwrap_err(),
-        vec![ServerError {
-            code: None,
-            message: "Forbidden".to_string(),
-            source: None,
-            locations: vec![Pos { line: 1, column: 3 }],
-            path: vec![PathSegment::Field("value".to_owned())],
-            extensions: None,
-        }]
+        vec![
+            ServerError::new("Forbidden", Some(Pos { line: 1, column: 3 }))
+                .with_path(vec![PathSegment::Field("value".to_owned())])
+        ]
     );
 
     let query = "{ value }";
@@ -184,14 +175,10 @@ pub async fn test_guard_and_operator() {
             .await
             .into_result()
             .unwrap_err(),
-        vec![ServerError {
-            code: None,
-            message: "Forbidden".to_string(),
-            source: None,
-            locations: vec![Pos { line: 1, column: 3 }],
-            path: vec![PathSegment::Field("value".to_owned())],
-            extensions: None,
-        }]
+        vec![
+            ServerError::new("Forbidden", Some(Pos { line: 1, column: 3 }))
+                .with_path(vec![PathSegment::Field("value".to_owned())])
+        ]
     );
 
     let query = "{ value }";
@@ -205,14 +192,10 @@ pub async fn test_guard_and_operator() {
             .await
             .into_result()
             .unwrap_err(),
-        vec![ServerError {
-            code: None,
-            message: "Forbidden".to_string(),
-            source: None,
-            locations: vec![Pos { line: 1, column: 3 }],
-            path: vec![PathSegment::Field("value".to_owned())],
-            extensions: None,
-        }]
+        vec![
+            ServerError::new("Forbidden", Some(Pos { line: 1, column: 3 }))
+                .with_path(vec![PathSegment::Field("value".to_owned())])
+        ]
     );
 }
 
@@ -276,14 +259,10 @@ pub async fn test_guard_or_operator() {
             .await
             .into_result()
             .unwrap_err(),
-        vec![ServerError {
-            code: None,
-            message: "Forbidden".to_string(),
-            source: None,
-            locations: vec![Pos { line: 1, column: 3 }],
-            path: vec![PathSegment::Field("value".to_owned())],
-            extensions: None,
-        }]
+        vec![
+            ServerError::new("Forbidden", Some(Pos { line: 1, column: 3 }))
+                .with_path(vec![PathSegment::Field("value".to_owned())])
+        ]
     );
 }
 
@@ -338,14 +317,10 @@ pub async fn test_guard_use_params() {
             .await
             .into_result()
             .unwrap_err(),
-        vec![ServerError {
-            code: None,
-            message: "Forbidden".to_string(),
-            source: None,
-            locations: vec![Pos { line: 1, column: 3 }],
-            path: vec![PathSegment::Field("get".to_owned())],
-            extensions: None,
-        }]
+        vec![
+            ServerError::new("Forbidden", Some(Pos { line: 1, column: 3 }))
+                .with_path(vec![PathSegment::Field("get".to_owned())])
+        ]
     );
 }
 
@@ -375,14 +350,10 @@ pub async fn test_guard_on_simple_object() {
             .await
             .into_result()
             .unwrap_err(),
-        vec![ServerError {
-            code: None,
-            message: "Forbidden".to_string(),
-            source: None,
-            locations: vec![Pos { line: 1, column: 3 }],
-            path: vec![PathSegment::Field("value".to_owned())],
-            extensions: None,
-        }]
+        vec![
+            ServerError::new("Forbidden", Some(Pos { line: 1, column: 3 }))
+                .with_path(vec![PathSegment::Field("value".to_owned())])
+        ]
     );
 }
 
@@ -413,14 +384,10 @@ pub async fn test_guard_on_simple_object_field() {
             .await
             .into_result()
             .unwrap_err(),
-        vec![ServerError {
-            code: None,
-            message: "Forbidden".to_string(),
-            source: None,
-            locations: vec![Pos { line: 1, column: 3 }],
-            path: vec![PathSegment::Field("value".to_owned())],
-            extensions: None,
-        }]
+        vec![
+            ServerError::new("Forbidden", Some(Pos { line: 1, column: 3 }))
+                .with_path(vec![PathSegment::Field("value".to_owned())])
+        ]
     );
 }
 
@@ -453,14 +420,10 @@ pub async fn test_guard_on_object() {
             .await
             .into_result()
             .unwrap_err(),
-        vec![ServerError {
-            code: None,
-            message: "Forbidden".to_string(),
-            source: None,
-            locations: vec![Pos { line: 1, column: 3 }],
-            path: vec![PathSegment::Field("value".to_owned())],
-            extensions: None,
-        }]
+        vec![
+            ServerError::new("Forbidden", Some(Pos { line: 1, column: 3 }))
+                .with_path(vec![PathSegment::Field("value".to_owned())])
+        ]
     );
 }
 
@@ -494,14 +457,10 @@ pub async fn test_guard_on_object_field() {
             .await
             .into_result()
             .unwrap_err(),
-        vec![ServerError {
-            code: None,
-            message: "Forbidden".to_string(),
-            source: None,
-            locations: vec![Pos { line: 1, column: 3 }],
-            path: vec![PathSegment::Field("value".to_owned())],
-            extensions: None,
-        }]
+        vec![
+            ServerError::new("Forbidden", Some(Pos { line: 1, column: 3 }))
+                .with_path(vec![PathSegment::Field("value".to_owned())])
+        ]
     );
 }
 
@@ -538,14 +497,10 @@ pub async fn test_guard_on_complex_object() {
             .await
             .into_result()
             .unwrap_err(),
-        vec![ServerError {
-            code: None,
-            message: "Forbidden".to_string(),
-            source: None,
-            locations: vec![Pos { line: 1, column: 3 }],
-            path: vec![PathSegment::Field("value2".to_owned())],
-            extensions: None,
-        }]
+        vec![
+            ServerError::new("Forbidden", Some(Pos { line: 1, column: 3 }))
+                .with_path(vec![PathSegment::Field("value2".to_owned())])
+        ]
     );
 }
 
@@ -583,14 +538,10 @@ pub async fn test_guard_on_complex_object_field() {
             .await
             .into_result()
             .unwrap_err(),
-        vec![ServerError {
-            code: None,
-            message: "Forbidden".to_string(),
-            source: None,
-            locations: vec![Pos { line: 1, column: 3 }],
-            path: vec![PathSegment::Field("value2".to_owned())],
-            extensions: None,
-        }]
+        vec![
+            ServerError::new("Forbidden", Some(Pos { line: 1, column: 3 }))
+                .with_path(vec![PathSegment::Field("value2".to_owned())])
+        ]
     );
 }
 
@@ -627,14 +578,10 @@ pub async fn test_guard_with_fn() {
             .await
             .into_result()
             .unwrap_err(),
-        vec![ServerError {
-            code: None,
-            message: "Forbidden".to_string(),
-            source: None,
-            locations: vec![Pos { line: 1, column: 3 }],
-            path: vec![PathSegment::Field("value".to_owned())],
-            extensions: None,
-        }]
+        vec![
+            ServerError::new("Forbidden", Some(Pos { line: 1, column: 3 }))
+                .with_path(vec![PathSegment::Field("value".to_owned())])
+        ]
     );
 }
 
@@ -686,7 +633,7 @@ pub async fn test_guard_on_nullable_field_simple_object() {
     assert_eq!(res.errors.len(), 1);
     assert_eq!(res.errors[0].message, "Forbidden");
     assert_eq!(
-        res.errors[0].path,
+        res.errors[0].path(),
         vec![
             PathSegment::Field("author".to_owned()),
             PathSegment::Field("age".to_owned()),

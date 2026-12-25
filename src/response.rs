@@ -573,23 +573,25 @@ mod tests {
             .extension("cost", Value::from(3))
             .extension("a \"name\"", Value::Null);
         full.errors.push(ServerError::new("Test error", None));
-        let mut error = ServerError::new("a \"message\"", Some(Pos { line: 1, column: 2 }));
-        error.locations.push(Pos {
-            line: 30,
-            column: 4,
-        });
-        error.path = vec![
-            PathSegment::Field("list".to_string()),
-            PathSegment::Index(5),
-        ];
+        let error = ServerError::new("a \"message\"", None)
+            .with_locations(vec![
+                Pos { line: 1, column: 2 },
+                Pos {
+                    line: 30,
+                    column: 4,
+                },
+            ])
+            .with_path(vec![
+                PathSegment::Field("list".to_string()),
+                PathSegment::Index(5),
+            ]);
         let mut extensions = ErrorExtensionValues::default();
         extensions.set("code", "BAD\n");
         extensions.set("a \"name\"", crate::value!({"b": [1.5, -1, null]}));
         extensions.set("bytes", Value::Binary(vec![0, 255].into()));
-        error.extensions = Some(extensions);
-        full.errors.push(error);
+        full.errors.push(error.with_extensions(extensions));
         let mut error = ServerError::new("", None);
-        error.extensions = Some(ErrorExtensionValues::default());
+        error.extensions_mut().unset("nothing");
         full.errors.push(error);
         let plain = Response::new(Value::Boolean(true));
 

@@ -91,7 +91,7 @@ impl Default for Checks {
             validation_mode: ValidationMode::Strict,
             limits: Limits::default(),
             documents: None,
-            persisted: Persisted::default(),
+            persisted: Persisted::off(),
         }
     }
 }
@@ -892,6 +892,10 @@ impl SchemaInner {
     }
 
     /// `extensions` are those of the request, if the schema has any.
+    #[expect(
+        clippy::manual_async_fn,
+        reason = "an `async fn` keeps its arguments twice. With this and the other one written so, the future of a request grows from 496 to 592 bytes"
+    )]
     fn answer<'a>(
         &'a self,
         extensions: Option<&'a Extensions>,
@@ -1147,6 +1151,10 @@ fn call<T>(f: impl FnOnce() -> T) -> T {
 
 /// The future of a request has this one in it, so it holds little: the request stays
 /// where it is, and there is only a pointer to what an extension or a store does.
+#[expect(
+    clippy::manual_async_fn,
+    reason = "an `async fn` keeps its arguments twice. With this and the other one written so, the future of a request grows from 496 to 592 bytes"
+)]
 pub(crate) fn prepare_request<'a>(
     mut extensions: Extensions,
     request: &'a mut Request,

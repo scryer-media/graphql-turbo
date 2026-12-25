@@ -55,9 +55,9 @@ impl Extension for LoggerExtension {
             let resp = next.run(ctx, operation_name).await;
             if resp.is_err() {
                 for err in &resp.errors {
-                    if !err.path.is_empty() {
+                    if !err.path().is_empty() {
                         let mut path = String::new();
-                        for (idx, s) in err.path.iter().enumerate() {
+                        for (idx, s) in err.path().iter().enumerate() {
                             if idx > 0 {
                                 path.push('.');
                             }

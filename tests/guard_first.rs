@@ -491,7 +491,7 @@ async fn a_plain_resolver_says_where_it_failed() {
             .execute(format!("{{ inner {{ here: {name} }} }}"))
             .await;
         assert_eq!(
-            response.errors[0].path,
+            response.errors[0].path(),
             [
                 PathSegment::Field("inner".to_owned()),
                 PathSegment::Field("here".to_owned())

@@ -390,8 +390,8 @@ async fn errors(schema: &str, query: &str) -> (Vec<(String, String)>, String) {
         .errors
         .iter()
         .map(|err| {
-            assert!(!err.locations.is_empty());
-            (format!("{:?}", err.path), err.message.clone())
+            assert!(!err.locations().is_empty());
+            (format!("{:?}", err.path()), err.message.clone())
         })
         .collect();
     errors.sort();
@@ -495,7 +495,7 @@ async fn a_failed_guard_makes_the_field_null() {
         let response = batch::build().finish().unwrap().execute(query).await;
         assert_eq!(serde_json::to_string(&response.data).unwrap(), data);
         assert!(response.errors.iter().all(|err| err.message == "never"));
-        let found: Vec<_> = response.errors.iter().map(|err| &err.path).collect();
+        let found: Vec<_> = response.errors.iter().map(|err| err.path()).collect();
         assert_eq!(serde_json::to_string(&found).unwrap(), paths);
     }
 }

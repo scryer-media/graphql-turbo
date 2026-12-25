@@ -373,10 +373,7 @@ where
         cursor
             .map(|cursor| Cursor::decode_cursor(&cursor))
             .transpose()
-            .map_err(|err| Error {
-                code: Some(ErrorCode::BadUserInput),
-                ..Error::new_with_source(err)
-            })
+            .map_err(|err| Error::new_with_source(err).with_code(ErrorCode::BadUserInput))
     };
     let first = limit("first", first)?;
     let last = limit("last", last)?;

@@ -380,10 +380,7 @@ async fn a_hash_alone_needs_the_feature() {
     let response = schema.execute(request).await;
     assert_eq!(response.errors.len(), 1);
     assert_eq!(
-        response.errors[0]
-            .extensions
-            .as_ref()
-            .and_then(|extensions| extensions.get("code")),
-        Some(&value!("PERSISTED_QUERY_NOT_SUPPORTED"))
+        response.errors[0].code,
+        Some(ErrorCode::PersistedQueryNotSupported)
     );
 }

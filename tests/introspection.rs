@@ -1244,7 +1244,7 @@ pub async fn test_disable_introspection() {
         assert_eq!(resp.errors.len(), 1);
         assert_eq!(resp.errors[0].message, "Introspection is disabled.");
         assert_eq!(resp.errors[0].code, Some(ErrorCode::IntrospectionDisabled));
-        assert_eq!(resp.errors[0].path, [PathSegment::Field(field.into())]);
+        assert_eq!(resp.errors[0].path(), [PathSegment::Field(field.into())]);
     }
 
     let schema = Schema::build(Query { value: 10 }, EmptyMutation, EmptySubscription)

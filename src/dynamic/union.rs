@@ -308,18 +308,17 @@ mod tests {
         "#;
         assert_eq!(
             schema.execute(query).await.into_result().unwrap_err(),
-            vec![ServerError {
-                message: "internal: union \"MyUnion\" does not contain object \"MyObjB\""
-                    .to_owned(),
-                code: Some(crate::ErrorCode::InternalServerError),
-                source: None,
-                locations: vec![Pos {
-                    column: 17,
-                    line: 3
-                }],
-                path: vec![PathSegment::Field("valueA".to_owned())],
-                extensions: None,
-            }]
+            vec![
+                ServerError::coded(
+                    crate::ErrorCode::InternalServerError,
+                    "internal: union \"MyUnion\" does not contain object \"MyObjB\"",
+                    Some(Pos {
+                        column: 17,
+                        line: 3
+                    })
+                )
+                .with_path(vec![PathSegment::Field("valueA".to_owned())])
+            ]
         );
     }
 

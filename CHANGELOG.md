@@ -377,8 +377,16 @@ What a crate that implements the traits of the library itself has to change:
   validation stops at the next one, and the last error is then
   `TOO_MANY_VALIDATION_ERRORS` with the `limit`. There was one for everything wrong
   in the document.
-- `ServerError` and `Error` have the field `code`, which a literal of them needs,
-  and `ServerError::coded` and `Error::coded` make one with it.
+- `ServerError` and `Error` have the field `code`, and `ServerError::coded` and
+  `Error::coded` make one with it.
+- `ServerError` and `Error` take 40 bytes. Each resolver returns a type that one of
+  them fits in, also when nothing is wrong. Only `message` and `code` are still
+  fields, so neither can be written as a literal. `locations()`, `path()`,
+  `extensions()`, `extensions_mut()` and `source::<T>()` read the rest, and
+  `with_code`, `with_source`, `with_extensions`, `with_extension` and, on a
+  `ServerError`, `with_locations` and `with_path` set it. `extensions()` returns an `ErrorExtensionValues`, which is
+  empty where there was a `None`. That type can be collected from pairs and has
+  `is_empty`.
 - `SchemaBuilder::map_errors` takes a function that is called once for each error
   before it is sent, and can change it. Dynamic schemas have it as well.
 - `ErrorCode`, `ParseRequestError` and `MultipartError` are `#[non_exhaustive]`: a

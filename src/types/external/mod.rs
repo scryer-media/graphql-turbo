@@ -81,8 +81,11 @@ mod time_tests {
         let response = schema.execute("{ date old }").await;
         assert_eq!(response.data, value!({ "date": "2024-02-29", "old": null }));
         assert_eq!(response.errors.len(), 1, "{:?}", response.errors);
-        assert_eq!(response.errors[0].path, [PathSegment::Field("old".into())]);
-        assert_eq!(response.errors[0].locations, [Pos { line: 1, column: 8 }]);
+        assert_eq!(
+            response.errors[0].path(),
+            [PathSegment::Field("old".into())]
+        );
+        assert_eq!(response.errors[0].locations(), [Pos { line: 1, column: 8 }]);
 
         let response = schema.execute("{ last }").await;
         assert_eq!(response.data, Value::Null);

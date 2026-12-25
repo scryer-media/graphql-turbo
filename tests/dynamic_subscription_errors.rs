@@ -96,18 +96,14 @@ async fn nullable_child_error_is_reported_and_following_event_is_clean() {
     assert_eq!(responses[0].errors.len(), 1);
     assert_eq!(responses[0].errors[0].message, "Child failed");
     assert_eq!(
-        responses[0].errors[0].path,
+        responses[0].errors[0].path(),
         vec![
             PathSegment::Field("visible".into()),
             PathSegment::Field("value".into())
         ]
     );
     assert_eq!(
-        responses[0].errors[0]
-            .extensions
-            .as_ref()
-            .unwrap()
-            .get("code"),
+        responses[0].errors[0].extensions().get("code"),
         Some(&value!("CHILD_FAILED"))
     );
     assert_eq!(
@@ -164,7 +160,7 @@ async fn nullable_subscription_list_item_retains_data_and_indexed_error() {
     let error = &response.errors[0];
     assert_eq!(error.message, "Cannot serialize item");
     assert_eq!(
-        error.path,
+        error.path(),
         vec![
             PathSegment::Field("visible".into()),
             PathSegment::Index(1),
@@ -172,10 +168,10 @@ async fn nullable_subscription_list_item_retains_data_and_indexed_error() {
         ]
     );
     assert_eq!(
-        error.extensions.as_ref().unwrap().get("code"),
+        error.extensions().get("code"),
         Some(&value!("SERIALIZATION_FAILED"))
     );
-    assert_eq!(error.locations.len(), 1);
+    assert_eq!(error.locations().len(), 1);
 }
 
 #[tokio::test]
@@ -216,7 +212,7 @@ async fn list_item_error_does_not_leak_into_following_event() {
     );
     assert_eq!(responses[0].errors.len(), 1);
     assert_eq!(
-        responses[0].errors[0].path,
+        responses[0].errors[0].path(),
         vec![
             PathSegment::Field("visible".into()),
             PathSegment::Index(1),
@@ -274,7 +270,7 @@ async fn concurrent_subscription_requests_keep_context_and_errors_isolated() {
     assert_eq!(broken[0].data, value!({"visible": {"value": null}}));
     assert_eq!(broken[0].errors.len(), 1);
     assert_eq!(
-        broken[0].errors[0].path,
+        broken[0].errors[0].path(),
         vec![
             PathSegment::Field("visible".into()),
             PathSegment::Field("value".into())
@@ -457,7 +453,7 @@ async fn error_in_the_stream_is_that_of_one_event() {
     assert_eq!(responses[1].errors.len(), 1);
     assert_eq!(responses[1].errors[0].message, "Cannot serialize item");
     assert_eq!(
-        responses[1].errors[0].path,
+        responses[1].errors[0].path(),
         vec![PathSegment::Field("visible".into())]
     );
 }

@@ -290,7 +290,7 @@ fn collect_field<'a>(
                 .resolve(resolve_info, &mut resolve_fut)
                 .await
                 .map_err(|err| {
-                    if err.path.is_empty() {
+                    if err.path().is_empty() {
                         ctx_field.set_error_path(err)
                     } else {
                         err
@@ -529,7 +529,7 @@ async fn resolve_list<'a>(
             {
                 Ok(value) => Ok(value.unwrap_or_default()),
                 Err(err) if type_ref.is_nullable() => {
-                    ctx_item.add_error(if err.path.is_empty() {
+                    ctx_item.add_error(if err.path().is_empty() {
                         ctx_item.set_error_path(err)
                     } else {
                         err

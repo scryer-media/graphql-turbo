@@ -16,7 +16,7 @@ fn messages(response: Response) -> Vec<String> {
     errors
         .map(|error| {
             let mut message = String::new();
-            for pos in error.locations {
+            for pos in error.locations() {
                 write!(message, "{}:{} ", pos.line, pos.column).unwrap();
             }
             message + &error.message

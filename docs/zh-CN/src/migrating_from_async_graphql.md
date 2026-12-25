@@ -260,7 +260,7 @@ fn resolve<'a>(
 
 ### 带错误码的错误
 
-`Error` 和 `ServerError` 有了字段 `code`，类型为 `Option<ErrorCode>`。只有以字面量构造它们，或匹配全部字段的代码才会受影响。请使用构造函数：
+`Error` 和 `ServerError` 有了字段 `code`，类型为 `Option<ErrorCode>`。请使用构造函数：
 
 ```rust
 # extern crate graphql_turbo;
@@ -276,6 +276,37 @@ assert_eq!(err.code, Some(ErrorCode::BadUserInput));
 ```
 
 你自己写在 `extensions.code` 中的错误码保持不变。`ErrorCode` 标有 `#[non_exhaustive]`，所以 `match` 需要 `_` 分支。
+
+这两种错误现在各占 40 字节，只剩 `message` 和 `code` 两个字段。其余字段变成了方法，所以不能再以字面量构造错误：
+
+| 以前 | 现在 |
+|---|---|
+| `err.locations`、`err.path` | `err.locations()`、`err.path()`，返回切片 |
+| `err.extensions.as_ref().and_then(\|it\| it.get("a"))` | `err.extensions().get("a")`，不再是 `Option`，没有扩展时为空 |
+| `err.extensions = Some(values)` | `err.with_extensions(values)`，或用 `err.extensions_mut()` 修改 |
+| `Error` 的 `err.source` | `err.source::<T>()`，用 `err.with_source(value)` 设置 |
+| `ServerError { path, ..err }` | `err.with_path(path)`，另有 `with_locations` |
+
+```rust
+# extern crate graphql_turbo;
+use graphql_turbo::{Error, ErrorCode, ErrorExtensionValues, PathSegment, Pos};
+
+// 代替字面量。
+let err = Error::new("The name is taken.")
+    .with_code(ErrorCode::BadUserInput)
+    .with_source(std::fmt::Error)
+    .with_extensions(ErrorExtensionValues::from_iter([("field", "name")]));
+assert!(err.source::<std::fmt::Error>().is_some());
+
+// `ServerError` 也有同样的方法，另有设置出错位置的方法。
+let mut err = err
+    .into_server_error(Pos { line: 1, column: 3 })
+    .with_path(vec![PathSegment::Field("rename".to_string())]);
+err.extensions_mut().set("retry", false);
+assert_eq!(err.locations(), [Pos { line: 1, column: 3 }]);
+assert_eq!(err.path().len(), 1);
+assert!(err.extensions().get("field").is_some());
+```
 
 `Response` 也不能再以字面量构造，请使用 `Response::new`、`Response::from_errors` 或 `Response::default`。
 

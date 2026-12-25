@@ -960,17 +960,17 @@ pub async fn test_input_object_validator() {
             .await
             .into_result()
             .unwrap_err(),
-        vec![ServerError {
-            code: Some(ErrorCode::BadUserInput),
-            message: r#"Failed to parse "MyInput": invalid MyInput"#.to_string(),
-            source: None,
-            locations: vec![Pos {
-                line: 1,
-                column: 12
-            }],
-            path: vec![PathSegment::Field("a".to_string())],
-            extensions: None
-        }]
+        vec![
+            ServerError::coded(
+                ErrorCode::BadUserInput,
+                r#"Failed to parse "MyInput": invalid MyInput"#,
+                Some(Pos {
+                    line: 1,
+                    column: 12
+                })
+            )
+            .with_path(vec![PathSegment::Field("a".to_string())])
+        ]
     );
 }
 
@@ -1033,17 +1033,10 @@ pub async fn test_custom_validator_with_extensions_input() {
             .await
             .into_result()
             .unwrap_err(),
-        vec![ServerError {
-            code: Some(ErrorCode::BadUserInput),
-            message: r#"Failed to parse "Int": expect 100, actual 11 (occurred while parsing "ValueInput")"#.to_string(),
-            source: None,
-            locations: vec![Pos {
+        vec![ServerError::coded(ErrorCode::BadUserInput, r#"Failed to parse "Int": expect 100, actual 11 (occurred while parsing "ValueInput")"#, Some(Pos {
                 line: 1,
                 column: 12
-            }],
-            path: vec![PathSegment::Field("value".to_string())],
-            extensions: Some(error_extensions)
-        }]
+            })).with_path(vec![PathSegment::Field("value".to_string())]).with_extensions(error_extensions)]
     );
 }
 

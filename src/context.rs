@@ -401,7 +401,7 @@ impl<'a, T> ContextBase<'a, T> {
                     QueryPathSegment::Index(idx) => PathSegment::Index(*idx),
                 })
             });
-            ServerError { path, ..error }
+            error.with_path(path)
         } else {
             error
         }
@@ -412,7 +412,7 @@ impl<'a, T> ContextBase<'a, T> {
     #[cold]
     #[inline(never)]
     pub(crate) fn complete_error_path(&self, error: ServerError) -> ServerError {
-        if error.path.is_empty() {
+        if error.path().is_empty() {
             self.set_error_path(error)
         } else {
             error
@@ -717,7 +717,7 @@ impl Argument {
         }
         match T::parse(self.take()) {
             Ok(value) => Ok((self.pos, value)),
-            Err(err) => Err(input_server_error(err.parts, self.pos)),
+            Err(err) => Err(input_server_error(*err.parts, self.pos)),
         }
     }
 }

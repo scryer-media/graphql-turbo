@@ -74,7 +74,7 @@ async fn null_for_a_oneof_field() {
         err.message,
         "Oneof input object \"By\" needs exactly one field, and that must not be null"
     );
-    assert_eq!(err.path, [PathSegment::Field("find".into())]);
+    assert_eq!(err.path(), [PathSegment::Field("find".into())]);
     assert_eq!(err.code, Some(ErrorCode::BadUserInput));
     assert_eq!(response.data, value!({ "find": null }));
 }

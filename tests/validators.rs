@@ -127,18 +127,17 @@ pub async fn test_validator_on_object_field_args() {
             .await
             .into_result()
             .unwrap_err(),
-        vec![ServerError {
-            code: Some(ErrorCode::BadUserInput),
-            message: r#"Failed to parse "Int": the value is 11, must be less than or equal to 10"#
-                .to_string(),
-            source: None,
-            locations: vec![Pos {
-                line: 1,
-                column: 12
-            }],
-            path: vec![PathSegment::Field("value".to_string())],
-            extensions: None
-        }]
+        vec![
+            ServerError::coded(
+                ErrorCode::BadUserInput,
+                r#"Failed to parse "Int": the value is 11, must be less than or equal to 10"#,
+                Some(Pos {
+                    line: 1,
+                    column: 12
+                })
+            )
+            .with_path(vec![PathSegment::Field("value".to_string())])
+        ]
     );
 }
 
@@ -189,18 +188,11 @@ pub async fn test_validator_on_input_object_field() {
             .await
             .into_result()
             .unwrap_err(),
-        vec![ServerError {
-            code: Some(ErrorCode::BadUserInput),
-            message: r#"Failed to parse "Int": the value is 11, must be less than or equal to 10 (occurred while parsing "MyInput")"#
-                .to_string(),
-            source: None,
-            locations: vec![Pos {
+        vec![ServerError::coded(ErrorCode::BadUserInput, r#"Failed to parse "Int": the value is 11, must be less than or equal to 10 (occurred while parsing "MyInput")"#
+                , Some(Pos {
                 line: 1,
                 column: 16
-            }],
-            path: vec![PathSegment::Field("value".to_string())],
-            extensions: None
-        }]
+            })).with_path(vec![PathSegment::Field("value".to_string())])]
     );
 
     assert_eq!(
@@ -209,18 +201,11 @@ pub async fn test_validator_on_input_object_field() {
             .await
             .into_result()
             .unwrap_err(),
-        vec![ServerError {
-            code: Some(ErrorCode::BadUserInput),
-            message: r#"Failed to parse "Int": the value is 20, must be less than or equal to 10 (occurred while parsing "MyInput")"#
-                .to_string(),
-            source: None,
-            locations: vec![Pos {
+        vec![ServerError::coded(ErrorCode::BadUserInput, r#"Failed to parse "Int": the value is 20, must be less than or equal to 10 (occurred while parsing "MyInput")"#
+                , Some(Pos {
                 line: 1,
                 column: 16
-            }],
-            path: vec![PathSegment::Field("value".to_string())],
-            extensions: None
-        }]
+            })).with_path(vec![PathSegment::Field("value".to_string())])]
     );
 }
 
@@ -256,18 +241,17 @@ pub async fn test_validator_on_complex_object_field_args() {
             .await
             .into_result()
             .unwrap_err(),
-        vec![ServerError {
-            code: Some(ErrorCode::BadUserInput),
-            message: r#"Failed to parse "Int": the value is 11, must be less than or equal to 10"#
-                .to_string(),
-            source: None,
-            locations: vec![Pos {
-                line: 1,
-                column: 12
-            }],
-            path: vec![PathSegment::Field("value".to_string())],
-            extensions: None
-        }]
+        vec![
+            ServerError::coded(
+                ErrorCode::BadUserInput,
+                r#"Failed to parse "Int": the value is 11, must be less than or equal to 10"#,
+                Some(Pos {
+                    line: 1,
+                    column: 12
+                })
+            )
+            .with_path(vec![PathSegment::Field("value".to_string())])
+        ]
     );
 }
 
@@ -315,18 +299,17 @@ pub async fn test_validator_on_subscription_field_args() {
             .remove(0)
             .into_result()
             .unwrap_err(),
-        vec![ServerError {
-            code: Some(ErrorCode::BadUserInput),
-            message: r#"Failed to parse "Int": the value is 11, must be less than or equal to 10"#
-                .to_string(),
-            source: None,
-            locations: vec![Pos {
-                line: 1,
-                column: 25
-            }],
-            path: vec![PathSegment::Field("value".to_string())],
-            extensions: None
-        }]
+        vec![
+            ServerError::coded(
+                ErrorCode::BadUserInput,
+                r#"Failed to parse "Int": the value is 11, must be less than or equal to 10"#,
+                Some(Pos {
+                    line: 1,
+                    column: 25
+                })
+            )
+            .with_path(vec![PathSegment::Field("value".to_string())])
+        ]
     );
 }
 
@@ -420,17 +403,17 @@ pub async fn test_custom_validator() {
             .await
             .into_result()
             .unwrap_err(),
-        vec![ServerError {
-            code: Some(ErrorCode::BadUserInput),
-            message: r#"Failed to parse "Int": expect 100, actual 11"#.to_string(),
-            source: None,
-            locations: vec![Pos {
-                line: 1,
-                column: 12
-            }],
-            path: vec![PathSegment::Field("value".to_string())],
-            extensions: None
-        }]
+        vec![
+            ServerError::coded(
+                ErrorCode::BadUserInput,
+                r#"Failed to parse "Int": expect 100, actual 11"#,
+                Some(Pos {
+                    line: 1,
+                    column: 12
+                })
+            )
+            .with_path(vec![PathSegment::Field("value".to_string())])
+        ]
     );
 
     assert_eq!(
@@ -448,19 +431,11 @@ pub async fn test_custom_validator() {
             .await
             .into_result()
             .unwrap_err(),
-        vec![ServerError {
-            code: Some(ErrorCode::BadUserInput),
-            message:
-                r#"Failed to parse "Int": expect 100, actual 11 (occurred while parsing "MyInput")"#
-                    .to_string(),
-            source: None,
-            locations: vec![Pos {
+        vec![ServerError::coded(ErrorCode::BadUserInput, r#"Failed to parse "Int": expect 100, actual 11 (occurred while parsing "MyInput")"#
+                    , Some(Pos {
                 line: 1,
                 column: 16
-            }],
-            path: vec![PathSegment::Field("input".to_string())],
-            extensions: None
-        }]
+            })).with_path(vec![PathSegment::Field("input".to_string())])]
     );
 
     assert_eq!(
@@ -483,17 +458,17 @@ pub async fn test_custom_validator() {
             .unwrap()
             .into_result()
             .unwrap_err(),
-        vec![ServerError {
-            code: Some(ErrorCode::BadUserInput),
-            message: r#"Failed to parse "Int": expect 100, actual 11"#.to_string(),
-            source: None,
-            locations: vec![Pos {
-                line: 1,
-                column: 25
-            }],
-            path: vec![PathSegment::Field("value".to_string())],
-            extensions: None
-        }]
+        vec![
+            ServerError::coded(
+                ErrorCode::BadUserInput,
+                r#"Failed to parse "Int": expect 100, actual 11"#,
+                Some(Pos {
+                    line: 1,
+                    column: 25
+                })
+            )
+            .with_path(vec![PathSegment::Field("value".to_string())])
+        ]
     );
 
     assert_eq!(
@@ -502,17 +477,17 @@ pub async fn test_custom_validator() {
             .await
             .into_result()
             .unwrap_err(),
-        vec![ServerError {
-            code: Some(ErrorCode::BadUserInput),
-            message: r#"Failed to parse "Int": expect 100, actual 77"#.to_string(),
-            source: None,
-            locations: vec![Pos {
-                line: 1,
-                column: 18
-            }],
-            path: vec![PathSegment::Field("value2".to_string())],
-            extensions: None
-        }]
+        vec![
+            ServerError::coded(
+                ErrorCode::BadUserInput,
+                r#"Failed to parse "Int": expect 100, actual 77"#,
+                Some(Pos {
+                    line: 1,
+                    column: 18
+                })
+            )
+            .with_path(vec![PathSegment::Field("value2".to_string())])
+        ]
     );
 
     assert_eq!(
@@ -521,17 +496,17 @@ pub async fn test_custom_validator() {
             .await
             .into_result()
             .unwrap_err(),
-        vec![ServerError {
-            code: Some(ErrorCode::BadUserInput),
-            message: r#"Failed to parse "Int": expect 100, actual 77"#.to_string(),
-            source: None,
-            locations: vec![Pos {
-                line: 1,
-                column: 18
-            }],
-            path: vec![PathSegment::Field("value3".to_string())],
-            extensions: None
-        }]
+        vec![
+            ServerError::coded(
+                ErrorCode::BadUserInput,
+                r#"Failed to parse "Int": expect 100, actual 77"#,
+                Some(Pos {
+                    line: 1,
+                    column: 18
+                })
+            )
+            .with_path(vec![PathSegment::Field("value3".to_string())])
+        ]
     );
 
     assert_eq!(
@@ -583,17 +558,17 @@ pub async fn test_custom_validator_with_fn() {
             .await
             .into_result()
             .unwrap_err(),
-        vec![ServerError {
-            code: Some(ErrorCode::BadUserInput),
-            message: r#"Failed to parse "Int": expect 100, actual 11"#.to_string(),
-            source: None,
-            locations: vec![Pos {
-                line: 1,
-                column: 12
-            }],
-            path: vec![PathSegment::Field("value".to_string())],
-            extensions: None
-        }]
+        vec![
+            ServerError::coded(
+                ErrorCode::BadUserInput,
+                r#"Failed to parse "Int": expect 100, actual 11"#,
+                Some(Pos {
+                    line: 1,
+                    column: 12
+                })
+            )
+            .with_path(vec![PathSegment::Field("value".to_string())])
+        ]
     );
 }
 
@@ -653,17 +628,18 @@ pub async fn test_custom_validator_with_extensions() {
             .await
             .into_result()
             .unwrap_err(),
-        vec![ServerError {
-            code: Some(ErrorCode::BadUserInput),
-            message: r#"Failed to parse "Int": expect 100, actual 11"#.to_string(),
-            source: None,
-            locations: vec![Pos {
-                line: 1,
-                column: 12
-            }],
-            path: vec![PathSegment::Field("value".to_string())],
-            extensions: Some(error_extensions)
-        }]
+        vec![
+            ServerError::coded(
+                ErrorCode::BadUserInput,
+                r#"Failed to parse "Int": expect 100, actual 11"#,
+                Some(Pos {
+                    line: 1,
+                    column: 12
+                })
+            )
+            .with_path(vec![PathSegment::Field("value".to_string())])
+            .with_extensions(error_extensions)
+        ]
     );
 }
 
@@ -695,18 +671,17 @@ pub async fn test_list_validator() {
             .await
             .into_result()
             .unwrap_err(),
-        vec![ServerError {
-            code: Some(ErrorCode::BadUserInput),
-            message: r#"Failed to parse "Int": the value is 4, must be less than or equal to 3"#
-                .to_string(),
-            source: None,
-            locations: vec![Pos {
-                line: 1,
-                column: 12
-            }],
-            path: vec![PathSegment::Field("value".to_string())],
-            extensions: None
-        }]
+        vec![
+            ServerError::coded(
+                ErrorCode::BadUserInput,
+                r#"Failed to parse "Int": the value is 4, must be less than or equal to 3"#,
+                Some(Pos {
+                    line: 1,
+                    column: 12
+                })
+            )
+            .with_path(vec![PathSegment::Field("value".to_string())])
+        ]
     );
 }
 
@@ -785,15 +760,14 @@ pub async fn test_validate_wrapper_types() {
             .await
             .into_result()
             .unwrap_err(),
-        vec![ServerError {
-            code: Some(ErrorCode::BadUserInput),
-            message: r#"Failed to parse "Int": the value is 20, must be less than or equal to 10"#
-                .to_string(),
-            source: None,
-            locations: vec![Pos { line: 1, column: 7 }],
-            path: vec![PathSegment::Field("a".to_string())],
-            extensions: None
-        }]
+        vec![
+            ServerError::coded(
+                ErrorCode::BadUserInput,
+                r#"Failed to parse "Int": the value is 20, must be less than or equal to 10"#,
+                Some(Pos { line: 1, column: 7 })
+            )
+            .with_path(vec![PathSegment::Field("a".to_string())])
+        ]
     );
 
     assert_eq!(
@@ -802,15 +776,14 @@ pub async fn test_validate_wrapper_types() {
             .await
             .into_result()
             .unwrap_err(),
-        vec![ServerError {
-            code: Some(ErrorCode::BadUserInput),
-            message: r#"Failed to parse "Int": the value is 20, must be less than or equal to 10"#
-                .to_string(),
-            source: None,
-            locations: vec![Pos { line: 1, column: 7 }],
-            path: vec![PathSegment::Field("b".to_string())],
-            extensions: None
-        }]
+        vec![
+            ServerError::coded(
+                ErrorCode::BadUserInput,
+                r#"Failed to parse "Int": the value is 20, must be less than or equal to 10"#,
+                Some(Pos { line: 1, column: 7 })
+            )
+            .with_path(vec![PathSegment::Field("b".to_string())])
+        ]
     );
 
     assert_eq!(
@@ -819,15 +792,14 @@ pub async fn test_validate_wrapper_types() {
             .await
             .into_result()
             .unwrap_err(),
-        vec![ServerError {
-            code: Some(ErrorCode::BadUserInput),
-            message: r#"Failed to parse "Int": the value is 20, must be less than or equal to 10"#
-                .to_string(),
-            source: None,
-            locations: vec![Pos { line: 1, column: 7 }],
-            path: vec![PathSegment::Field("f".to_string())],
-            extensions: None
-        }]
+        vec![
+            ServerError::coded(
+                ErrorCode::BadUserInput,
+                r#"Failed to parse "Int": the value is 20, must be less than or equal to 10"#,
+                Some(Pos { line: 1, column: 7 })
+            )
+            .with_path(vec![PathSegment::Field("f".to_string())])
+        ]
     );
 }
 
@@ -859,14 +831,7 @@ pub async fn test_list_both_max_items_and_max_length() {
             .await
             .into_result()
             .unwrap_err(),
-        vec![ServerError {
-            code: Some(ErrorCode::BadUserInput),
-            message: r#"Failed to parse "[String!]": the value length is 3, must be less than or equal to 2"#.to_string(),
-            source: None,
-            locations: vec![Pos { column: 17, line: 1}],
-            path: vec![PathSegment::Field("value".to_string())],
-            extensions: None
-        }]
+        vec![ServerError::coded(ErrorCode::BadUserInput, r#"Failed to parse "[String!]": the value length is 3, must be less than or equal to 2"#, Some(Pos { column: 17, line: 1})).with_path(vec![PathSegment::Field("value".to_string())])]
     );
 
     assert_eq!(
@@ -875,14 +840,7 @@ pub async fn test_list_both_max_items_and_max_length() {
             .await
             .into_result()
             .unwrap_err(),
-        vec![ServerError {
-            code: Some(ErrorCode::BadUserInput),
-            message: r#"Failed to parse "String": the string length is 4, must be less than or equal to 3"#.to_string(),
-            source: None,
-            locations: vec![Pos { column: 17, line: 1}],
-            path: vec![PathSegment::Field("value".to_string())],
-            extensions: None
-        }]
+        vec![ServerError::coded(ErrorCode::BadUserInput, r#"Failed to parse "String": the string length is 4, must be less than or equal to 3"#, Some(Pos { column: 17, line: 1})).with_path(vec![PathSegment::Field("value".to_string())])]
     );
 
     assert_eq!(
@@ -903,14 +861,7 @@ pub async fn test_list_both_max_items_and_max_length() {
             .await
             .into_result()
             .unwrap_err(),
-        vec![ServerError {
-            code: Some(ErrorCode::BadUserInput),
-            message: r#"Failed to parse "[String!]": the value length is 3, must be less than or equal to 2"#.to_string(),
-            source: None,
-            locations: vec![Pos { column: 18, line: 1}],
-            path: vec![PathSegment::Field("value2".to_string())],
-            extensions: None
-        }]
+        vec![ServerError::coded(ErrorCode::BadUserInput, r#"Failed to parse "[String!]": the value length is 3, must be less than or equal to 2"#, Some(Pos { column: 18, line: 1})).with_path(vec![PathSegment::Field("value2".to_string())])]
     );
 
     assert_eq!(
@@ -919,14 +870,7 @@ pub async fn test_list_both_max_items_and_max_length() {
             .await
             .into_result()
             .unwrap_err(),
-        vec![ServerError {
-            code: Some(ErrorCode::BadUserInput),
-            message: r#"Failed to parse "String": the string length is 4, must be less than or equal to 3"#.to_string(),
-            source: None,
-            locations: vec![Pos { column: 18, line: 1}],
-            path: vec![PathSegment::Field("value2".to_string())],
-            extensions: None
-        }]
+        vec![ServerError::coded(ErrorCode::BadUserInput, r#"Failed to parse "String": the string length is 4, must be less than or equal to 3"#, Some(Pos { column: 18, line: 1})).with_path(vec![PathSegment::Field("value2".to_string())])]
     );
 
     assert_eq!(
@@ -935,14 +879,7 @@ pub async fn test_list_both_max_items_and_max_length() {
             .await
             .into_result()
             .unwrap_err(),
-        vec![ServerError {
-            code: Some(ErrorCode::BadUserInput),
-            message: r#"Failed to parse "[String!]": the value length is 3, must be less than or equal to 2"#.to_string(),
-            source: None,
-            locations: vec![Pos { column: 18, line: 1}],
-            path: vec![PathSegment::Field("value2".to_string())],
-            extensions: None
-        }]
+        vec![ServerError::coded(ErrorCode::BadUserInput, r#"Failed to parse "[String!]": the value length is 3, must be less than or equal to 2"#, Some(Pos { column: 18, line: 1})).with_path(vec![PathSegment::Field("value2".to_string())])]
     );
 
     assert_eq!(
@@ -1014,14 +951,7 @@ pub async fn test_issue_1164() {
             .await
             .into_result()
             .unwrap_err(),
-        vec![ServerError {
-            code: Some(ErrorCode::BadUserInput),
-            message: r#"Failed to parse "String": the string length is 3, must be greater than or equal to 6"#.to_string(),
-            source: None,
-            locations: vec![Pos { column: 12, line: 1}],
-            path: vec![PathSegment::Field("a".to_string())],
-            extensions: None
-        }]
+        vec![ServerError::coded(ErrorCode::BadUserInput, r#"Failed to parse "String": the string length is 3, must be greater than or equal to 6"#, Some(Pos { column: 12, line: 1})).with_path(vec![PathSegment::Field("a".to_string())])]
     );
 
     assert_eq!(
@@ -1030,14 +960,7 @@ pub async fn test_issue_1164() {
             .await
             .into_result()
             .unwrap_err(),
-        vec![ServerError {
-            code: Some(ErrorCode::BadUserInput),
-            message: r#"Failed to parse "String": the string length is 18, must be less than or equal to 16"#.to_string(),
-            source: None,
-            locations: vec![Pos { column: 12, line: 1}],
-            path: vec![PathSegment::Field("a".to_string())],
-            extensions: None
-        }]
+        vec![ServerError::coded(ErrorCode::BadUserInput, r#"Failed to parse "String": the string length is 18, must be less than or equal to 16"#, Some(Pos { column: 12, line: 1})).with_path(vec![PathSegment::Field("a".to_string())])]
     );
 
     assert_eq!(
@@ -1046,16 +969,16 @@ pub async fn test_issue_1164() {
             .await
             .into_result()
             .unwrap_err(),
-        vec![ServerError {
-            code: Some(ErrorCode::BadUserInput),
-            message: r#"Failed to parse "String": illegal char in password: `abcdef`"#.to_string(),
-            source: None,
-            locations: vec![Pos {
-                column: 12,
-                line: 1
-            }],
-            path: vec![PathSegment::Field("a".to_string())],
-            extensions: None
-        }]
+        vec![
+            ServerError::coded(
+                ErrorCode::BadUserInput,
+                r#"Failed to parse "String": illegal char in password: `abcdef`"#,
+                Some(Pos {
+                    column: 12,
+                    line: 1
+                })
+            )
+            .with_path(vec![PathSegment::Field("a".to_string())])
+        ]
     );
 }

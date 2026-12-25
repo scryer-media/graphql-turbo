@@ -8,10 +8,13 @@ use crate::{
 };
 
 /// What a schema without the feature has: it takes no persisted queries.
-#[derive(Default)]
 pub(crate) struct Persisted;
 
 impl Persisted {
+    pub(crate) fn off() -> Self {
+        Self
+    }
+
     pub(crate) fn origin<'a>(
         &'a self,
         request: &'a mut Request,

@@ -196,7 +196,7 @@ async fn errors_and_null() {
         assert_eq!(response.errors.len(), 1);
         assert_eq!(response.errors[0].message, "2 is even");
         assert_eq!(
-            serde_json::to_value(&response.errors[0].path).unwrap(),
+            serde_json::to_value(response.errors[0].path()).unwrap(),
             serde_json::json!(["items", 1, "oddOrNull"])
         );
         let data = serde_json::to_value(&response.data).unwrap();
@@ -208,7 +208,7 @@ async fn errors_and_null() {
             .await;
         assert_eq!(response.errors.len(), 1);
         assert_eq!(
-            serde_json::to_value(&response.errors[0].path).unwrap(),
+            serde_json::to_value(response.errors[0].path()).unwrap(),
             serde_json::json!(["itemsOrNull", 1, "me", "odd"])
         );
         let data = serde_json::to_value(&response.data).unwrap();

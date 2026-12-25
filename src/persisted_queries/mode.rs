@@ -72,6 +72,11 @@ pub(crate) struct Persisted {
 }
 
 impl Persisted {
+    /// What a schema has that was given no mode.
+    pub(crate) fn off() -> Self {
+        Self::default()
+    }
+
     pub(crate) fn new(mode: PersistedQueries) -> Self {
         Self {
             mode,

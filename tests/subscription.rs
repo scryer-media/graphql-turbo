@@ -353,20 +353,19 @@ pub async fn test_subscription_error() {
 
     assert_eq!(
         stream.next().await,
-        Some(Err(vec![ServerError {
-            code: None,
-            message: "TestError".to_string(),
-            source: None,
-            locations: vec![Pos {
-                line: 1,
-                column: 25
-            }],
-            path: vec![
+        Some(Err(vec![
+            ServerError::new(
+                "TestError",
+                Some(Pos {
+                    line: 1,
+                    column: 25
+                })
+            )
+            .with_path(vec![
                 PathSegment::Field("events".to_owned()),
                 PathSegment::Field("value".to_owned())
-            ],
-            extensions: None,
-        }]))
+            ])
+        ]))
     );
 
     for i in 6i32..10 {
@@ -408,17 +407,16 @@ pub async fn test_subscription_fieldresult() {
     let resp = stream.next().await.unwrap();
     assert_eq!(
         resp.errors,
-        vec![ServerError {
-            code: None,
-            message: "StreamErr".to_string(),
-            source: None,
-            locations: vec![Pos {
-                line: 1,
-                column: 16
-            }],
-            path: vec![PathSegment::Field("values".to_owned())],
-            extensions: None,
-        }]
+        vec![
+            ServerError::new(
+                "StreamErr",
+                Some(Pos {
+                    line: 1,
+                    column: 16
+                })
+            )
+            .with_path(vec![PathSegment::Field("values".to_owned())])
+        ]
     );
 
     for i in 5i32..10 {

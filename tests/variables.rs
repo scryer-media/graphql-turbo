@@ -473,7 +473,7 @@ async fn test_variable_of_another_type_than_its_position() {
             format!(r#"Variable "v" of type "{ty}" used in position expecting type "Int!""#),
         );
         let positions = [7, 15 + ty.len() as u32];
-        let columns = response.errors[0].locations.iter().map(|pos| pos.column);
+        let columns = response.errors[0].locations().iter().map(|pos| pos.column);
         assert_eq!(columns.collect::<Vec<_>>(), positions);
     }
 }
@@ -557,8 +557,8 @@ pub async fn test_variables_are_checked_against_their_types() {
                 assert_eq!(response.errors.len(), 1, "{:?}", response.errors);
                 let err = &response.errors[0];
                 assert_eq!(err.code, Some(ErrorCode::BadUserInput));
-                assert_eq!(err.locations.len(), 1);
-                let extensions = err.extensions.as_ref().unwrap();
+                assert_eq!(err.locations().len(), 1);
+                let extensions = err.extensions();
                 assert_eq!(extensions.get("variable"), Some(&value!(name)));
                 assert_eq!(extensions.get("path"), Some(&path), "{variables}");
             }
@@ -624,7 +624,7 @@ pub async fn test_variables_of_a_dynamic_schema_are_checked() {
         assert!(response.is_request_error());
         let err = &response.errors[0];
         assert_eq!(err.code, Some(ErrorCode::BadUserInput), "{err:?}");
-        let extensions = err.extensions.as_ref().unwrap();
+        let extensions = err.extensions();
         assert_eq!(extensions.get("variable"), Some(&value!(name)));
         assert_eq!(extensions.get("path"), Some(&path), "{variables}");
     }
@@ -712,7 +712,7 @@ pub async fn test_order_of_the_errors_of_variables() {
             assert_eq!(response.errors.len(), usize::from(code.is_some()));
             let err = response.errors.first();
             assert_eq!(err.and_then(|err| err.code), code);
-            let extensions = err.and_then(|err| err.extensions.as_ref());
+            let extensions = err.map(|err| err.extensions());
             let sent = extensions.and_then(|extensions| extensions.get("variable"));
             assert_eq!(sent, variable.as_ref());
         }
@@ -789,7 +789,7 @@ async fn test_every_position_of_a_variable_is_checked() {
                 "{query}"
             );
             assert_eq!(err.code, Some(ErrorCode::ValidationFailed));
-            assert_eq!(err.locations.last().unwrap().line, line, "{query}");
+            assert_eq!(err.locations().last().unwrap().line, line, "{query}");
             assert!(response.is_request_error());
         }
     }
@@ -806,7 +806,7 @@ async fn test_every_position_of_a_variable_is_checked() {
         "Variable \"$c\" of the required type \"[Color!]!\" was not provided."
     );
     assert_eq!(err.code, Some(ErrorCode::BadUserInput));
-    let extensions = err.extensions.as_ref().unwrap();
+    let extensions = err.extensions();
     assert_eq!(extensions.get("variable"), Some(&value!("c")));
     assert_eq!(extensions.get("path"), Some(&value!([])));
 }
@@ -884,7 +884,10 @@ pub async fn test_null_for_a_oneof_field() {
     let request = Request::new(query).variables(Variables::from_value(value!({ "id": null })));
     let response = schema.execute(request).await;
     assert_eq!(response.errors.len(), 1, "{:?}", response.errors);
-    assert_eq!(response.errors[0].path, [PathSegment::Field("find".into())]);
+    assert_eq!(
+        response.errors[0].path(),
+        [PathSegment::Field("find".into())]
+    );
     assert_eq!(response.errors[0].code, Some(ErrorCode::BadUserInput));
 
     let response = schema

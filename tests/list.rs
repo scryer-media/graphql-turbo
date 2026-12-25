@@ -170,17 +170,16 @@ pub async fn test_array_type() {
             .await
             .into_result()
             .unwrap_err(),
-        vec![ServerError {
-            code: Some(ErrorCode::BadUserInput),
-            message: r#"Failed to parse "[Int!]": Expected input type "[Int; 6]", found [Int; 5]."#
-                .to_owned(),
-            source: None,
-            locations: vec![Pos {
-                line: 1,
-                column: 22,
-            }],
-            path: vec![PathSegment::Field("arrayInput".to_owned())],
-            extensions: None,
-        }],
+        vec![
+            ServerError::coded(
+                ErrorCode::BadUserInput,
+                r#"Failed to parse "[Int!]": Expected input type "[Int; 6]", found [Int; 5]."#,
+                Some(Pos {
+                    line: 1,
+                    column: 22,
+                })
+            )
+            .with_path(vec![PathSegment::Field("arrayInput".to_owned())])
+        ],
     );
 }

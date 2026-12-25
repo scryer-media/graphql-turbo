@@ -136,17 +136,17 @@ async fn nullable_root_object_completion_error_keeps_alias_and_following_event()
     let error = &responses[0].errors[0];
     assert_eq!(error.message, "Title failed");
     assert_eq!(
-        error.path,
+        error.path(),
         vec![
             PathSegment::Field("visible".into()),
             PathSegment::Field("title".into())
         ]
     );
-    assert_eq!(error.locations.len(), 1);
-    assert_eq!(error.locations[0].line, 1);
-    assert_eq!(error.locations[0].column, 35);
+    assert_eq!(error.locations().len(), 1);
+    assert_eq!(error.locations()[0].line, 1);
+    assert_eq!(error.locations()[0].column, 35);
     assert_eq!(
-        error.extensions.as_ref().unwrap().get("code"),
+        error.extensions().get("code"),
         Some(&value!("TITLE_FAILED"))
     );
     assert_eq!(responses[1].data, value!({"visible": {"title": "clean"}}));
@@ -205,17 +205,17 @@ async fn non_null_root_object_completion_error_nullifies_only_failed_event() {
     let error = &responses[0].errors[0];
     assert_eq!(error.message, "Title failed");
     assert_eq!(
-        error.path,
+        error.path(),
         vec![
             PathSegment::Field("visible".into()),
             PathSegment::Field("title".into())
         ]
     );
-    assert_eq!(error.locations.len(), 1);
-    assert_eq!(error.locations[0].line, 1);
-    assert_eq!(error.locations[0].column, 35);
+    assert_eq!(error.locations().len(), 1);
+    assert_eq!(error.locations()[0].line, 1);
+    assert_eq!(error.locations()[0].column, 35);
     assert_eq!(
-        error.extensions.as_ref().unwrap().get("code"),
+        error.extensions().get("code"),
         Some(&value!("TITLE_FAILED"))
     );
     assert_eq!(responses[1].data, value!({"visible": {"title": "clean"}}));
@@ -278,20 +278,17 @@ async fn nullable_root_non_null_item_list_error_keeps_index_and_following_event(
     let error = &responses[0].errors[0];
     assert_eq!(error.message, "Entry failed");
     assert_eq!(
-        error.path,
+        error.path(),
         vec![
             PathSegment::Field("visible".into()),
             PathSegment::Index(1),
             PathSegment::Field("value".into())
         ]
     );
-    assert_eq!(error.locations.len(), 1);
-    assert_eq!(error.locations[0].line, 1);
-    assert_eq!(error.locations[0].column, 35);
-    assert_eq!(
-        error.extensions.as_ref().unwrap().get("code"),
-        Some(&value!("ITEM_FAILED"))
-    );
+    assert_eq!(error.locations().len(), 1);
+    assert_eq!(error.locations()[0].line, 1);
+    assert_eq!(error.locations()[0].column, 35);
+    assert_eq!(error.extensions().get("code"), Some(&value!("ITEM_FAILED")));
     assert_eq!(responses[1].data, value!({"visible": [{"value": 9}]}));
     assert!(responses[1].errors.is_empty(), "{:?}", responses[1]);
 }

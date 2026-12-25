@@ -365,10 +365,7 @@ fn all_failed(ctx: &Context<'_>, err: &ServerError, paths: &[QueryPathNode<'_>])
 
 /// An error all of the objects have. Each one reports it at its own path.
 fn without_path(err: ServerError) -> ServerError {
-    ServerError {
-        path: Vec::new(),
-        ..err
-    }
+    err.with_path(Vec::new())
 }
 
 /// The value such a resolver returned when it was called for one object.

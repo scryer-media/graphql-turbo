@@ -203,14 +203,14 @@ mod tests {
                 .await
                 .into_result()
                 .unwrap_err(),
-            vec![ServerError {
-                message: "internal: invalid item for enum \"MyEnum\"".to_owned(),
-                code: Some(crate::ErrorCode::InternalServerError),
-                source: None,
-                locations: vec![Pos { column: 3, line: 1 }],
-                path: vec![PathSegment::Field("errValue".to_owned())],
-                extensions: None,
-            }]
+            vec![
+                ServerError::coded(
+                    crate::ErrorCode::InternalServerError,
+                    "internal: invalid item for enum \"MyEnum\"",
+                    Some(Pos { column: 3, line: 1 })
+                )
+                .with_path(vec![PathSegment::Field("errValue".to_owned())])
+            ]
         );
     }
 }

@@ -304,7 +304,7 @@ pub async fn test_find_entity_with_context() {
     let mut errors = response
         .errors
         .into_iter()
-        .map(|err| (err.path, err.message))
+        .map(|err| (err.path().to_vec(), err.message))
         .collect::<Vec<_>>();
     errors.sort_by_key(|(path, _)| format!("{path:?}"));
     let path = |idx| {

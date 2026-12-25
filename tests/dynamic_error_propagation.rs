@@ -66,12 +66,12 @@ async fn non_null_root_error_preserves_alias_and_extensions() {
     let error = &response.errors[0];
     assert_eq!(error.message, "fail");
     assert_eq!(
-        error.path,
+        error.path(),
         vec![PathSegment::Field("visibleFailure".into())]
     );
-    assert_eq!(error.locations.len(), 1);
+    assert_eq!(error.locations().len(), 1);
     assert_eq!(
-        error.extensions.as_ref().unwrap().get("code"),
+        error.extensions().get("code"),
         Some(&value!("RESOLVER_FAILED"))
     );
 }
@@ -103,7 +103,7 @@ async fn nullable_root_error_retains_successful_sibling() {
     assert_eq!(response.errors.len(), 1);
     assert_eq!(response.errors[0].message, "fail");
     assert_eq!(
-        response.errors[0].path,
+        response.errors[0].path(),
         vec![PathSegment::Field("visibleFailure".into())]
     );
 }
@@ -155,7 +155,7 @@ async fn nested_error_stops_at_nullable_parent_and_retains_leaf_path() {
         assert_eq!(response.errors.len(), 1);
         assert_eq!(response.errors[0].message, "nested fail");
         assert_eq!(
-            response.errors[0].path,
+            response.errors[0].path(),
             vec![
                 PathSegment::Field("visibleParent".into()),
                 PathSegment::Field("visibleFailure".into()),
@@ -222,7 +222,7 @@ async fn list_error_bubbles_by_item_and_list_nullability() {
         assert_eq!(response.errors.len(), 1);
         assert_eq!(response.errors[0].message, "item fail");
         assert_eq!(
-            response.errors[0].path,
+            response.errors[0].path(),
             vec![
                 PathSegment::Field("visibleEntries".into()),
                 PathSegment::Index(1),
@@ -230,7 +230,7 @@ async fn list_error_bubbles_by_item_and_list_nullability() {
             ]
         );
         assert_eq!(
-            response.errors[0].extensions.as_ref().unwrap().get("code"),
+            response.errors[0].extensions().get("code"),
             Some(&value!("ITEM_FAILED"))
         );
     }
@@ -274,7 +274,7 @@ async fn explicit_null_list_item_respects_non_null_type() {
         assert_eq!(response.errors.len(), error_count);
         if error_count != 0 {
             assert_eq!(
-                response.errors[0].path,
+                response.errors[0].path(),
                 vec![PathSegment::Field("values".into()), PathSegment::Index(1),]
             );
         }
@@ -314,11 +314,11 @@ async fn entity_resolver_error_preserves_alias_and_extensions() {
     assert_eq!(response.errors.len(), 1);
     assert_eq!(response.errors[0].message, "entity fail");
     assert_eq!(
-        response.errors[0].path,
+        response.errors[0].path(),
         vec![PathSegment::Field("visibleEntities".into())]
     );
     assert_eq!(
-        response.errors[0].extensions.as_ref().unwrap().get("code"),
+        response.errors[0].extensions().get("code"),
         Some(&value!("ENTITY_FAILED"))
     );
 }
@@ -380,7 +380,7 @@ async fn nested_list_error_retains_all_indices_at_nullable_boundary() {
         assert_eq!(response.errors.len(), 1);
         assert_eq!(response.errors[0].message, "nested item fail");
         assert_eq!(
-            response.errors[0].path,
+            response.errors[0].path(),
             vec![
                 PathSegment::Field("matrix".into()),
                 PathSegment::Index(0),
@@ -430,7 +430,7 @@ async fn mutation_error_uses_declared_nullability() {
         assert_eq!(response.errors.len(), 1);
         assert_eq!(response.errors[0].message, "mutation fail");
         assert_eq!(
-            response.errors[0].path,
+            response.errors[0].path(),
             vec![PathSegment::Field("visibleFailure".into())]
         );
     }

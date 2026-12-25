@@ -58,14 +58,14 @@ async fn duplicate_object_field_completes_once_before_nullable_bubbling() {
         assert_eq!(response.errors.len(), 1);
         assert_eq!(response.errors[0].message, "bad");
         assert_eq!(
-            response.errors[0].path,
+            response.errors[0].path(),
             vec![
                 PathSegment::Field("parent".into()),
                 PathSegment::Field("bad".into())
             ]
         );
         assert_eq!(
-            response.errors[0].extensions.as_ref().unwrap().get("code"),
+            response.errors[0].extensions().get("code"),
             Some(&value!("CHILD_FAILED"))
         );
     }
@@ -139,7 +139,7 @@ async fn duplicate_list_field_completes_combined_item_selection_once() {
             assert_eq!(response.errors.len(), 1);
             assert_eq!(response.errors[0].message, "list child failed");
             assert_eq!(
-                response.errors[0].path,
+                response.errors[0].path(),
                 vec![
                     PathSegment::Field("parents".into()),
                     PathSegment::Index(0),
@@ -191,8 +191,8 @@ async fn repeated_nullable_failure_runs_once_per_response_key_not_per_field_name
             .iter()
             .map(|error| {
                 assert_eq!(error.message, "original failure");
-                assert_eq!(error.path.len(), 1);
-                let PathSegment::Field(name) = &error.path[0] else {
+                assert_eq!(error.path().len(), 1);
+                let PathSegment::Field(name) = &error.path()[0] else {
                     panic!("field path")
                 };
                 name.as_str()
@@ -270,7 +270,7 @@ async fn grouping_uses_runtime_fragment_applicability_and_prepared_directives() 
     assert_eq!(response.data, Value::Null);
     assert_eq!(response.errors.len(), 1);
     assert_eq!(
-        response.errors[0].path,
+        response.errors[0].path(),
         vec![
             PathSegment::Field("node".into()),
             PathSegment::Field("boom".into())
@@ -348,7 +348,7 @@ async fn empty_objects_and_non_null_list_items_preserve_placeholders_but_not_abs
         assert_eq!(response.data, Value::Null);
         assert_eq!(response.errors.len(), 1);
         assert_eq!(
-            response.errors[0].path,
+            response.errors[0].path(),
             vec![PathSegment::Field(name.into())]
         );
     }

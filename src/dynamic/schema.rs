@@ -924,14 +924,14 @@ mod tests {
                 .await
                 .into_result()
                 .unwrap_err(),
-            vec![ServerError {
-                message: "internal: non-null types require a return value".to_owned(),
-                code: Some(crate::ErrorCode::InternalServerError),
-                source: None,
-                locations: vec![Pos { column: 3, line: 1 }],
-                path: vec![PathSegment::Field("valueA".to_owned())],
-                extensions: None,
-            }]
+            vec![
+                ServerError::coded(
+                    crate::ErrorCode::InternalServerError,
+                    "internal: non-null types require a return value",
+                    Some(Pos { column: 3, line: 1 })
+                )
+                .with_path(vec![PathSegment::Field("valueA".to_owned())])
+            ]
         );
 
         assert_eq!(
@@ -1345,7 +1345,7 @@ mod tests {
         assert_eq!(response.errors.len(), 1);
         assert_eq!(response.errors[0].message, "Introspection is disabled.");
         assert_eq!(
-            response.errors[0].path,
+            response.errors[0].path(),
             [PathSegment::Field("__type".to_string())]
         );
         let response = schema

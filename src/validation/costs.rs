@@ -711,7 +711,7 @@ mod tests {
         receiver
             .recv_timeout(Duration::from_secs(60))
             .expect("the walk to finish")
-            .map_err(|err| (err.message, err.locations))
+            .map_err(|err| (err.message.clone(), err.locations().to_vec()))
     }
 
     #[test]
@@ -796,7 +796,7 @@ mod tests {
         let err = costs_of(query, None, &limits(4)).err().unwrap();
         // The selections of `c` in the fragment.
         assert_eq!(
-            err.locations,
+            err.locations(),
             [Pos {
                 line: 1,
                 column: 59
@@ -855,7 +855,7 @@ mod tests {
         assert!(costs_of(query, None, &limits(4)).is_ok());
         let err = costs_of(query, None, &limits(3)).err().unwrap();
         assert_eq!(
-            err.locations,
+            err.locations(),
             [Pos {
                 line: 3,
                 column: 21

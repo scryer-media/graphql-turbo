@@ -260,7 +260,7 @@ Remove one `?` or `.unwrap()` from such a call. A resolver that returns a `Resul
 
 ### Errors with a code
 
-`Error` and `ServerError` have the field `code`, an `Option<ErrorCode>`. It only breaks code that writes one of them as a literal, or matches all fields. Use the constructors:
+`Error` and `ServerError` have the field `code`, an `Option<ErrorCode>`. Use the constructors:
 
 ```rust
 # extern crate graphql_turbo;
@@ -276,6 +276,37 @@ assert_eq!(err.code, Some(ErrorCode::BadUserInput));
 ```
 
 Codes of your own in `extensions.code` stay as they are. `ErrorCode` is `#[non_exhaustive]`, so a `match` needs a `_` arm.
+
+`message` and `code` are the only fields left of the two errors, which are 40 bytes now. The other fields became methods, so an error cannot be written as a literal:
+
+| Before | Now |
+|---|---|
+| `err.locations`, `err.path` | `err.locations()`, `err.path()`: slices |
+| `err.extensions.as_ref().and_then(\|it\| it.get("a"))` | `err.extensions().get("a")`: no `Option`, but empty if there are none |
+| `err.extensions = Some(values)` | `err.with_extensions(values)`, or `err.extensions_mut()` to change them |
+| `err.source` of an `Error` | `err.source::<T>()`, and `err.with_source(value)` to set it |
+| `ServerError { path, ..err }` | `err.with_path(path)`, and also `with_locations` |
+
+```rust
+# extern crate graphql_turbo;
+use graphql_turbo::{Error, ErrorCode, ErrorExtensionValues, PathSegment, Pos};
+
+// Takes the place of a literal.
+let err = Error::new("The name is taken.")
+    .with_code(ErrorCode::BadUserInput)
+    .with_source(std::fmt::Error)
+    .with_extensions(ErrorExtensionValues::from_iter([("field", "name")]));
+assert!(err.source::<std::fmt::Error>().is_some());
+
+// The same methods are on `ServerError`, and those for the place of the error.
+let mut err = err
+    .into_server_error(Pos { line: 1, column: 3 })
+    .with_path(vec![PathSegment::Field("rename".to_string())]);
+err.extensions_mut().set("retry", false);
+assert_eq!(err.locations(), [Pos { line: 1, column: 3 }]);
+assert_eq!(err.path().len(), 1);
+assert!(err.extensions().get("field").is_some());
+```
 
 A `Response` cannot be written as a literal either: `Response::new`, `Response::from_errors` and `Response::default` make one.
 

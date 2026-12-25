@@ -201,7 +201,7 @@ async fn explicit_null_event_respects_object_scalar_and_list_nullability() {
                 assert_eq!(response.data, Value::Null);
                 assert_eq!(response.errors.len(), 1);
                 assert_eq!(
-                    response.errors[0].path,
+                    response.errors[0].path(),
                     vec![PathSegment::Field("visible".into())]
                 );
                 assert_eq!(

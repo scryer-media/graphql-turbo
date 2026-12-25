@@ -261,14 +261,11 @@ mod tests {
                 .await
                 .into_result()
                 .unwrap_err(),
-            vec![ServerError {
-                message: "Invalid value for argument \"input\", Oneof input objects requires have exactly one field".to_owned(),
-                code: Some(crate::ErrorCode::BadUserInput),
-                source: None,
-                locations: vec![Pos { column: 9, line: 1 }],
-                path: vec![],
-                extensions: None,
-            }]
+            vec![ServerError::coded(
+                crate::ErrorCode::BadUserInput,
+                "Invalid value for argument \"input\", Oneof input objects requires have exactly one field",
+                Some(Pos { column: 9, line: 1 })
+            )]
         );
 
         assert_eq!(
@@ -277,14 +274,11 @@ mod tests {
                 .await
                 .into_result()
                 .unwrap_err(),
-            vec![ServerError {
-                message: "Invalid value for argument \"input\", Oneof input objects requires have exactly one field".to_owned(),
-                code: Some(crate::ErrorCode::BadUserInput),
-                source: None,
-                locations: vec![Pos { column: 9, line: 1 }],
-                path: vec![],
-                extensions: None,
-            }]
+            vec![ServerError::coded(
+                crate::ErrorCode::BadUserInput,
+                "Invalid value for argument \"input\", Oneof input objects requires have exactly one field",
+                Some(Pos { column: 9, line: 1 })
+            )]
         );
     }
 

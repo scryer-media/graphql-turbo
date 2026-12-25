@@ -201,15 +201,8 @@ mod tests {
 
         assert_eq!(
             schema.execute("{ value }").await.into_result().unwrap_err(),
-            vec![ServerError {
-                message: "internal: invalid value for scalar \"MyScalar\", expected \"FieldValue::Value\""
-                    .to_owned(),
-                code: Some(crate::ErrorCode::InternalServerError),
-                source: None,
-                locations: vec![Pos { column: 3, line: 1 }],
-                path: vec![PathSegment::Field("value".to_owned())],
-                extensions: None,
-            }]
+            vec![ServerError::coded(crate::ErrorCode::InternalServerError, "internal: invalid value for scalar \"MyScalar\", expected \"FieldValue::Value\""
+                    , Some(Pos { column: 3, line: 1 })).with_path(vec![PathSegment::Field("value".to_owned())])]
         );
     }
 }

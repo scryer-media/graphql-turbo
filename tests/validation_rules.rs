@@ -216,7 +216,7 @@ fn messages(response: Response) -> Vec<String> {
     errors
         .map(|error| {
             let locations: Vec<_> = error
-                .locations
+                .locations()
                 .iter()
                 .map(|pos| format!("{}:{} ", pos.line, pos.column))
                 .collect();
