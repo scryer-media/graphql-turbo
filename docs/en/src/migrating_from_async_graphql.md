@@ -712,7 +712,7 @@ let options = RequestOptions::default()
 
 The `DefaultBodyLimit` of axum does not apply to the handler or the extractors. `max_num_files` counts files; it was a limit on the size of the whole request. A number or `None` is accepted for the limits on files.
 
-An upload is also refused if it has a file that the `map` does not name, two parts of one name, or a `map` that names a file twice. These parts were dropped, or the last one won.
+An upload is also refused if it has a file that the `map` does not name, two parts of one name, a `map` that names a file twice, or a `map` with a path that leads to no variable. These parts were dropped, or the last one won. A client has to send the variable of a file, usually as `null`. `Request::set_upload` returns whether there is such a variable.
 
 ### Encoded bodies
 

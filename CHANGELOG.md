@@ -298,6 +298,10 @@ What a crate that implements the traits of the library itself has to change:
   not name, with `UPLOAD_UNMAPPED_FILE`. The last `operations` and the last `map`
   used to win, and such files were dropped. The extensions have the name of the
   `part`, and so do those of `UPLOAD_MISSING_FILE`.
+- A multipart request whose `map` has a path that leads to no variable is refused
+  with status 400 and the code `UPLOAD_MALFORMED`, and is
+  `MultipartError::UnknownMapPath`. The file was dropped. `Request::set_upload`
+  returns whether there is a variable at the path.
 - `MultipartOptions::max_file_size` is for files only. The `operations` and the
   `map` were refused as well if they were larger.
 - `ParseRequestError::MissingFile` has the name of the part, in place of

@@ -78,8 +78,8 @@ async fn receive(
                     // Clients send the map before the files, so one that has no place
                     // in the request is refused before it is read.
                     let place = match &mut map {
-                        Some(map) => Place::Paths(take_paths(map, name)?),
-                        None => Place::Name(name),
+                        Some(map) => (Some(take_paths(map, &name)?), name),
+                        None => (None, name),
                     };
                     let content_type = part.content_type.map(|mime| mime.to_string());
 
@@ -114,10 +114,11 @@ async fn receive(
         None => None,
     };
 
-    for (place, filename, content_type, content) in files {
-        let var_paths = match place {
-            Place::Paths(paths) => paths,
-            Place::Name(name) => take_paths(&mut map, name)?,
+    for ((var_paths, part), filename, content_type, content) in files {
+        let var_paths = match var_paths {
+            Some(paths) => paths,
+            // The map was not there yet when the file was.
+            None => take_paths(&mut map, &part)?,
         };
         #[cfg(feature = "tempfile")]
         let content = {
@@ -131,22 +132,9 @@ async fn receive(
             content,
         });
 
-        for var_path in var_paths {
-            match &mut request {
-                BatchRequest::Single(request) => {
-                    request.set_upload(&var_path, upload.clone());
-                }
-                BatchRequest::Batch(requests) => {
-                    let mut s = var_path.splitn(2, '.');
-                    let idx = s.next().and_then(|idx| idx.parse::<usize>().ok());
-                    let path = s.next();
-
-                    if let (Some(idx), Some(path)) = (idx, path)
-                        && let Some(request) = requests.get_mut(idx)
-                    {
-                        request.set_upload(path, upload.clone());
-                    }
-                }
+        for path in var_paths {
+            if !set_upload(&mut request, &path, &upload) {
+                return Err(MultipartError::UnknownMapPath { part, path }.into());
             }
         }
     }
@@ -160,6 +148,27 @@ async fn receive(
     }
 
     Ok(request)
+}
+
+/// Puts a file where a path of the map leads, if there is a variable.
+fn set_upload(request: &mut BatchRequest, path: &str, upload: &Arc<UploadValue>) -> bool {
+    let (request, path) = match request {
+        BatchRequest::Single(request) => (request, path),
+        BatchRequest::Batch(requests) => {
+            let Some((idx, path)) = path.split_once('.') else {
+                return false;
+            };
+            let Some(request) = idx
+                .parse()
+                .ok()
+                .and_then(|idx: usize| requests.get_mut(idx))
+            else {
+                return false;
+            };
+            (request, path)
+        }
+    };
+    request.set_upload(path, upload.clone())
 }
 
 /// Reads the file of this part. `kept` is the size of all files that are in memory,
@@ -223,17 +232,12 @@ impl Contents {
 /// once the file is there.
 type FilesMap = HashMap<String, Option<Vec<String>>>;
 
-/// Where a file goes in the request.
-enum Place {
-    Paths(Vec<String>),
-    /// The map was not there yet when the file with this name was.
-    Name(String),
-}
-
-fn take_paths(map: &mut FilesMap, name: String) -> Result<Vec<String>, MultipartError> {
-    match map.get_mut(&name) {
-        Some(paths) => paths.take().ok_or(MultipartError::DuplicatePart(name)),
-        None => Err(MultipartError::UnmappedFile(Some(name))),
+fn take_paths(map: &mut FilesMap, name: &str) -> Result<Vec<String>, MultipartError> {
+    match map.get_mut(name) {
+        Some(paths) => paths
+            .take()
+            .ok_or_else(|| MultipartError::DuplicatePart(name.to_owned())),
+        None => Err(MultipartError::UnmappedFile(Some(name.to_owned()))),
     }
 }
 

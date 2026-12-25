@@ -793,6 +793,14 @@ pub enum MultipartError {
     /// There is a file that the `map` does not name. The name of its part is in
     /// here, if it has one.
     UnmappedFile(Option<String>),
+
+    /// The `map` has a path that leads to no variable of the request.
+    UnknownMapPath {
+        /// The name of the part of the file.
+        part: String,
+        /// The path as it is in the `map`.
+        path: String,
+    },
 }
 
 #[cfg(feature = "multipart")]
@@ -819,6 +827,7 @@ impl Display for MultipartError {
             Self::DuplicatePart(_) => "a part is there twice",
             Self::DuplicateMapEntry(_) => "the map names a file twice",
             Self::UnmappedFile(_) => "the map does not name a file that is there",
+            Self::UnknownMapPath { .. } => "the map has a path that leads to no variable",
         })
     }
 }
@@ -849,7 +858,8 @@ impl MultipartError {
             | Self::UnsupportedTransferEncoding(_)
             | Self::DuplicatePart(_)
             | Self::DuplicateMapEntry(_)
-            | Self::UnmappedFile(_) => None,
+            | Self::UnmappedFile(_)
+            | Self::UnknownMapPath { .. } => None,
         }
     }
 
@@ -858,7 +868,9 @@ impl MultipartError {
     pub fn part(&self) -> Option<&str> {
         match self {
             Self::UnsupportedTransferEncoding(name) | Self::UnmappedFile(name) => name.as_deref(),
-            Self::DuplicatePart(name) | Self::DuplicateMapEntry(name) => Some(name),
+            Self::DuplicatePart(name)
+            | Self::DuplicateMapEntry(name)
+            | Self::UnknownMapPath { part: name, .. } => Some(name),
             _ => None,
         }
     }
