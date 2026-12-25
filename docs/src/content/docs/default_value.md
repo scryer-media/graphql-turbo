@@ -2,13 +2,19 @@
 title: Default value
 ---
 
-An argument or a field of an input object can have a default, which stands in the schema and is used when a client leaves it out. There are three ways to write one, and they are the same for the fields of objects, interfaces and input objects:
+A default appears in the schema and applies when the client omits the argument or input field. Object and interface arguments and input object fields use the same three forms.
 
 - `default` is the `Default` of the type.
 - `default = 10` is that value.
 - `default_with = "my_default()"` is what the expression returns.
 
-A `null` is not left out: for a type that is not an `Option` it is an error.
+Explicit `null` bypasses the default. For a nullable argument the resolver receives `None`. For the non-null `test2` argument below, `null` is invalid.
+
+| Selection | Outcome |
+| --- | --- |
+| `test2` | `10` |
+| `test2(value: 0)` | `0` |
+| `test2(value: null)` | Validation error |
 
 ## Object field
 
@@ -25,14 +31,22 @@ fn my_default() -> i32 {
 #[Object]
 impl Query {
     // 0
-    async fn test1(&self, #[graphql(default)] value: i32) -> i32 { todo!() }
+    async fn test1(&self, #[graphql(default)] value: i32) -> i32 { value }
 
     // 10
-    async fn test2(&self, #[graphql(default = 10)] value: i32) -> i32 { todo!() }
-    
+    async fn test2(&self, #[graphql(default = 10)] value: i32) -> i32 { value }
+
     // 30
-    async fn test3(&self, #[graphql(default_with = "my_default()")] value: i32) -> i32 { todo!() }
+    async fn test3(&self, #[graphql(default_with = "my_default()")] value: i32) -> i32 { value }
 }
+
+# #[tokio::main]
+# async fn main() {
+# let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+# let result = schema.execute("{ test1 test2 test3 zero: test2(value: 0) }").await;
+# assert_eq!(result.data, value!({"test1": 0, "test2": 10, "test3": 30, "zero": 0}));
+# assert!(schema.execute("{ test2(value: null) }").await.is_err());
+# }
 ```
 
 ## Interface field

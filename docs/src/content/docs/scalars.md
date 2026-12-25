@@ -2,7 +2,7 @@
 title: Scalars
 ---
 
-What a client sends and gets for each scalar of the library, and what it gets when a validator refuses a value. A schema has only those scalars that it uses.
+Use the tables below to check the JSON representation and accepted input format of each scalar. A scalar appears in your schema only when a field or argument uses it. See [custom scalars](custom_scalars.md) to define another format.
 
 `Int`, `Float`, `String`, `Boolean` and `ID` are those of the [GraphQL specification](https://spec.graphql.org/September2025/#sec-Scalars). An `Int` has 32 bits, unless the server sets [`int_width`](define_schema.md#integers).
 

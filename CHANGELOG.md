@@ -5,9 +5,9 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [8.0.0]
+## [1.0.0]
 
-> **BREAKING CHANGE.** 8.0.0 is not a drop-in replacement for async-graphql 7.x, nor
+> **BREAKING CHANGE.** 1.0.0 is not a drop-in replacement for async-graphql 7.x, nor
 > for any release candidate of async-graphql 8.0.0. Moving an application to it is
 > real migration work: crates and features are renamed, most features are off by
 > default, parts of the API are removed or changed, and some behaviour changes
@@ -24,6 +24,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 [async-graphql](https://github.com/async-graphql/async-graphql), taken at its
 commit `82cd1f15` (8.0.0-rc.5). This section is the record of how it differs from
 that commit. async-graphql's own changelog continues below.
+
+The versions of `graphql-turbo` start again at 1.0.0. They do not continue those of
+async-graphql, and a version of one says nothing about a version of the other.
 
 ### Removed since 7.x
 

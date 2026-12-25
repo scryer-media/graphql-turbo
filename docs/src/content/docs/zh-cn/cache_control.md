@@ -2,13 +2,13 @@
 title: 缓存控制
 ---
 
-`cache_control` 说明字段的值可以缓存多久，以及由谁缓存。响应采用其各字段中最严格的设置，集成把它作为 `Cache-Control` 头发送。
+`cache_control` 告诉 HTTP 缓存谁可以复用响应，以及可以复用多久。集成会将所选字段的策略合并为一个 `Cache-Control` 响应头。
 
 - `max_age` 是秒数，以响应中最小的为准。
 - `private` 用于属于一个用户的值。只要有一个这样的字段，整个响应就是 `private`。没有它时，值是 `public`。
-- `no_cache` 用于缓存每次都必须重新询问的值。
+- `no_cache` 允许存储，但复用前必须重新验证。
 
-它可以写在对象上，适用于对象的所有字段，也可以写在字段上。在程序中，`Response::cache_control` 是结果，`CacheControl::value` 是该头的文本。
+可以给整个对象设置策略，也可以单独设置字段。用 `Response::cache_control` 查看合并后的策略，用 `CacheControl::value()` 获取响应头文本。
 
 ```rust
 # extern crate graphql_turbo;
@@ -30,6 +30,18 @@ impl Query {
         3
     }
 }
+# #[tokio::main]
+# async fn main() {
+# let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+# for (query, header) in [
+#     ("{ value1 }", "max-age=30"),
+#     ("{ value1 value2 }", "max-age=30, private"),
+#     ("{ value3 }", "max-age=60"),
+# ] {
+#     let response = schema.execute(query).await.into_result().unwrap();
+#     assert_eq!(response.cache_control.value().as_deref(), Some(header));
+# }
+# }
 ```
 
 | 查询 | 头 |
@@ -64,7 +76,16 @@ let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
 
 ## 条件请求
 
-设置 `RequestOptions::conditional_get` 后，`GET` 请求的响应带有 `ETag`。客户端在 `If-None-Match` 中发回它，如果响应仍然相同，就会得到状态 `304 Not Modified`，没有正文。这需要特性 `persisted-queries`，默认关闭：
+<figure class="diagram">
+<figcaption>重新验证内容未变化的响应</figcaption>
+<div class="endpoints"><span>客户端</span> <span>服务端</span></div>
+<div class="wire"><span>客户端 · GET</span></div>
+<div class="wire back"><span>服务端 · 200 + 正文 + ETag "v1"</span></div>
+<div class="wire"><span>客户端 · GET · If-None-Match: "v1"</span></div>
+<div class="wire back"><span>服务端 · 304 · 复用已存正文</span></div>
+</figure>
+
+`"v1"` 代表服务端生成的标签。如果响应有变化，服务端会发送新正文和新标签。要使用条件请求，请启用 `persisted-queries` 特性并设置 `RequestOptions::conditional_get`。
 
 ```rust
 # extern crate graphql_turbo;
@@ -82,7 +103,7 @@ let options = RequestOptions::default().conditional_get(true);
 
 哈希使用随机种子，服务端每次启动时都不同，此后客户端会重新获得一次完整的响应。位于同一个缓存或负载均衡器之后的多个服务端必须使用相同的种子，否则一个服务端的标签对其他服务端没有意义：`RequestOptions::etag_seed` 设置一个由你随机选择且不公开的数字。
 
-服务端不保存响应。它为每个请求执行查询，标签是所得结果的哈希，所以这节省的是传输，而不是计算。如果 Resolver 知道数据的版本，可以自己设置标签，这样就不会计算哈希：
+服务端仍会执行查询并计算结果的哈希。304 响应可以节省带宽。如果 Resolver 已经知道整个响应的版本，可以自行设置标签，跳过哈希计算。
 
 ```rust
 # extern crate graphql_turbo;

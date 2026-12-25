@@ -2,7 +2,7 @@
 title: Union
 ---
 
-A union is one of several objects, which need not have a field in common. It is written like an [`Interface`](define_interface.md), without the list of fields:
+Use a union when a field can return one of several object types. Derive `Union` on a Rust enum with one variant per object. The schema exposes the possible types, even when they share no fields.
 
 ```rust
 # extern crate graphql_turbo;
@@ -43,7 +43,29 @@ enum Shape {
     Circle(Circle),
     Square(Square),
 }
+# struct Query;
+# #[Object]
+# impl Query {
+#     fn shape(&self) -> Shape { Square { width: 3.0 }.into() }
+# }
+# #[tokio::main]
+# async fn main() {
+# let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+# let result = schema.execute("{ shape { __typename ... on Circle { area } ... on Square { area } } }").await;
+# assert_eq!(result.data, value!({"shape": {"__typename": "Square", "area": 9.0}}));
+# assert!(schema.execute("{ shape { area } }").await.is_err());
+# }
 ```
+
+<figure class="diagram">
+<figcaption>Selecting area on a Shape</figcaption>
+<div class="pair">
+<div><b>Interface declaring area</b><samp>{ area }</samp><br>Every implementation of the interface provides this field.</div>
+<div><b>Union of Circle and Square</b><samp>{ __typename<br>... on Circle { area }<br>... on Square { area } }</samp></div>
+</div>
+</figure>
+
+Even though both objects define `area`, the union itself declares no fields. Use inline fragments to select each object's fields and `__typename` to identify the result. Compare the [interface example](define_interface.md).
 
 ## Flattening nested unions
 

@@ -2,7 +2,7 @@
 title: 扩展
 ---
 
-扩展能看到请求经过模式的每一步，并可以改变它：用于日志和跟踪，用于测量每个字段需要多长时间，或者用于你自己的规则。`SchemaBuilder::extension` 添加一个扩展。
+通过 `SchemaBuilder::extension` 注册扩展来观察或改变请求处理过程。例如，在 `request` 钩子中统计整个请求的耗时，在 `resolve` 钩子中查看各字段。
 
 - [可用的扩展](extensions_available.md)列出已有的扩展。
 - [扩展如何工作](extensions_inner_working.md)说明如何编写扩展。

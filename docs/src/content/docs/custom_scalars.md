@@ -2,9 +2,9 @@
 title: Custom scalars
 ---
 
-Most common scalars [are there already](scalars.md). For one of your own, implement `ScalarType` with the macro `Scalar`: `parse` reads an argument, and `to_value` makes the value of a response.
+Check the [built-in scalars](scalars.md) first. To define a new representation, apply `#[Scalar]` to a `ScalarType` implementation. `parse` converts client input into a Rust value. `to_value` converts the Rust value back to GraphQL output.
 
-This scalar is a 64-bit integer that is text for the client:
+`IntegerText` stores an `i64` in Rust but accepts and returns a string. For example, a client sends `"42"`. A JSON number such as `42` fails the type check.
 
 ```rust
 # extern crate graphql_turbo;

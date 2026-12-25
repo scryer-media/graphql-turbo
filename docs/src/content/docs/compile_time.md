@@ -2,17 +2,13 @@
 title: Compile time
 ---
 
-This is about a schema that is a crate of its own, over other crates that do the work.
+When your schema lives in its own crate, measure two builds separately. A clean build includes every dependency. Rebuilding after editing a resolver shows what the schema crate compiles again.
 
 ## Asynchronous methods of another crate
 
-The compiler makes the code of an `async fn` in the crate that awaits it, if the function is in an `impl`. It does so again
-in each crate that awaits it. A resolver that awaits `store.user(id)` therefore has the whole body of `Store::user` compiled
-into the crate of the schema, and that body is compiled again whenever the schema changes. This is what rustc does, with or
-without this library.
+When a resolver awaits `store.user(id)`, rustc can generate code for the async method in the calling crate. Several callers in different crates can end up compiling the same body. The details depend on the compiler, the build profile and the method's signature.
 
-An `async fn` outside of an `impl` that is `pub` is compiled once, in its own crate. The module around it can be private. So
-let the method pass on to such a function:
+For a large method, try forwarding to a public, non-generic `async fn` in the crate that owns the implementation. The surrounding module can stay private. This gives rustc a separate function to compile in that crate.
 
 ```rust
 # extern crate graphql_turbo;
@@ -67,23 +63,14 @@ mod body {
 # fn main() {}
 ```
 
-The same goes for `Guard::check` and `Loader::load`, as above, when they are in another crate than the schema. The functions in
-`body` have to be `pub`: a private one is copied as well. A method that returns a boxed future, such as
-`Box::pin(async move { .. })` with the type `BoxFuture`, is not copied either.
+Keep the functions in `body` public even though the module is private. With rustc 1.97.1 in a debug build, making the helper `pub(super)` moved code generation for the async body back into the calling crate. The same forwarding pattern applies to `Guard::check` and `Loader::load`. Another option is to return a `BoxFuture` when the allocation is acceptable. The GraphQL macros already expose resolvers through function pointers when you merge objects across crates.
 
-The resolvers themselves need none of this. The library calls them through tables of function pointers, so an `Object`,
-a `ComplexObject` or a `Subscription` that another crate merges is not compiled again there.
+The benefit depends on which crates Cargo rebuilds. Measure these cases separately.
 
-This moves work from one crate to another. Whether a build gets shorter depends on what it has to compile:
-
-- **Only the crate that awaits has changed**: it does, by all the bodies that this crate no longer compiles. If
-  the schema is split into several crates, this holds for each of them: an edit in one compiles that one again, with the
-  methods that it awaits itself.
-- **Several crates await the same method**: it does, also from nothing, by one body for each crate after the first. A crate of
-  tests counts as one.
-- **A build from nothing, where each method is awaited in one crate**: it does not. The sum is the same, however many crates the
-  schema is split into. It can end sooner or later, since the methods are compiled before what depends on them.
-- **The crate of the methods has changed**: it does not. All that depends on it is compiled again as well.
+- **Only the schema changes.** The dependency keeps the compiled body. Rebuilding the schema can take less work because it only needs the call.
+- **Several crates await the same method.** Compiling the body once in the dependency can avoid one copy per additional caller crate, even on a clean build. Include integration test crates in this count.
+- **A clean build with one caller crate.** The body still compiles once. Moving it changes the build order, so elapsed time can go either way.
+- **The dependency changes.** Cargo may rebuild both the dependency and its callers. Moving the body alone gives no reason to expect a shorter rebuild.
 
 ## A program that exports the schema
 
@@ -96,7 +83,7 @@ default = ["resolvers"]
 resolvers = ["graphql-turbo/resolvers", "graphql-turbo/serde_json"]
 
 [dependencies]
-graphql-turbo = { version = "8.0.0", default-features = false }
+graphql-turbo = { version = "1.0.0", default-features = false }
 ```
 
 ```shell
@@ -130,16 +117,15 @@ in the build, allow it in the crate of the schema:
 
 ## A build from nothing
 
-With its default features, the library and all that it depends on are 33 crates, which `cargo tree` lists. What each feature adds
-is in the [table of the README](https://github.com/scryer-media/graphql-turbo#crate-features). In a checkout of the repository,
-this measures it on your Mac, in instructions of rustc, which do not depend on what else the machine is doing:
+With the repository's lockfile and default features on `aarch64-apple-darwin`, the dependency tree contains 32 distinct packages including `graphql-turbo`. Run `cargo tree --locked -p graphql-turbo -e normal,build` to inspect the tree for your target. Count each package and version once, even if it appears under several parents.
+
+The [README](https://github.com/scryer-media/graphql-turbo#crate-features) lists feature options. On macOS, run this command in the repository to measure compiler instructions by feature set.
 
 ```shell
 cargo xtask compile-bench features
 ```
 
-The feature `sonic-rs` makes reading JSON faster and the build longer. Where the export of a schema or a test does not need it,
-activate it only in the crate of the server.
+If only the server needs `sonic-rs`, enable it in the server crate. Check which features the exporter actually builds with `cargo tree --locked -e features -i graphql-turbo` in the export project.
 
 ## Do not optimise the macros
 

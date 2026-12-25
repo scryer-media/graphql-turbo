@@ -2,15 +2,21 @@
 title: HTTP 请求
 ---
 
-本页的内容同时适用于 [axum](integrations_to_axum.md) 和 [actix-web](integrations_to_actix_web.md)。设置在 `http::RequestOptions` 中。
+[axum](integrations_to_axum.md) 和 [actix-web](integrations_to_actix_web.md) 集成都使用 `http::RequestOptions`。本页说明 GraphQL 端点的默认行为。
 
 ## 接受哪些请求
 
-`POST` 请求的内容类型必须是 `application/json` 或 `application/graphql-response+json`；启用特性 `multipart` 后也可以是 `multipart/form-data`。其他正文以状态 415 拒绝。
+| 方法 | 操作的位置 | 默认要求 |
+| --- | --- | --- |
+| JSON `POST` | 请求体 | `application/json` 或 `application/graphql-response+json` |
+| Multipart `POST` | 表单各部分 | `multipart/form-data`、`multipart` 特性和预检请求头 |
+| `GET` | URL 参数 | 只允许查询。需要预检请求头或 JSON 内容类型。 |
 
-`GET` 请求的 URL 中有 `query`、`operationName`、`variables` 和 `extensions`，后两者是 JSON。它只执行查询：对变更的回答是状态 405。
+发送 `GET` 请求时，请对所用参数进行百分号编码。`query` 和 `operationName` 使用字符串，`variables` 和 `extensions` 先编码为 JSON。通过 `GET` 提交变更会返回 405。请求内容类型不受支持时返回 415。
 
-任何网页都能让浏览器带着用户的 cookie 向你的服务端发送某些请求，这称为跨站请求伪造。因此，multipart 请求和 `GET` 请求如果没有请求头 `x-graphql-turbo-preflight` 或 `apollo-require-preflight`，或者它的值为空，就会以状态 400 被拒绝。只有在浏览器询问过你的服务端之后，网页才能发送这些头。`GET` 请求也可以改用 JSON 的内容类型。
+在浏览器策略允许的情况下，跨源 HTML 表单可以携带用户的 Cookie 提交请求，但无法设置自定义请求头。浏览器跨源发送自定义请求头需要 CORS 许可，因此要求这类请求头有助于防止[跨站请求伪造](https://developer.mozilla.org/en-US/docs/Web/Security/Attacks/CSRF)。应只允许受信任的来源发送携带凭据的请求。
+
+默认情况下，集成接受非空的 `x-graphql-turbo-preflight` 或 `apollo-require-preflight` 请求头。检查失败时返回 400。请求头本身不能证明调用方的身份。
 
 `also_preflight_headers` 添加一个你的客户端已经在发送的头，`only_preflight_headers` 替换这两个头。`preflight_check(false)` 关闭这项检查：通过 cookie 识别用户的服务端这时需要其他保护。
 
@@ -30,20 +36,20 @@ let options = RequestOptions::default()
 
 ## 批量请求
 
-正文可以是请求的列表，回答则是它们的响应的列表，状态为 200，除非整个列表被拒绝。这些请求同时运行，变更也是如此，因此必须先完成的内容请放在单独的请求中发送。不需要批量请求的服务端设置 `allow_batch(false)`。
+发送 JSON 请求数组会得到响应数组。批次中的各个请求可以并发执行，变更也一样。有顺序要求的写入应放在[同一个变更](query_and_mutation.md)的顶层字段中，或等待上一个响应后再发送下一个请求。除非整个批次被拒绝，否则批量请求通常返回 200。设置 `allow_batch(false)` 可以拒绝所有批量请求。
 
 ## 状态和内容类型
 
-已经执行的请求状态是 200，即使其中一些字段失败了。在此之前被拒绝的请求，对每个客户端的状态都相同：
+已完成的操作即使有字段失败也会返回 200。请检查响应体中的 `errors`。在执行前被拒绝或因超限而中止的请求可能返回其他状态码。
 
 | 状态 | 何时 |
 | --- | --- |
 | 400 | 正文不是 JSON 或无法解码，或者文档无法解析。 |
-| 422 | JSON 不是 GraphQL 请求，例如因为没有 `query`；或者文档、变量或操作的名称与模式不符。超过模式的某个[限制](limits.md)时也是如此。 |
+| 422 | GraphQL 请求无效、找不到操作、变量无效、未通过校验或超出[模式限制](limits.md)。 |
 | 405、406、415 | 不支持请求的方法、`Accept` 头、内容类型或压缩方式。 |
 | 413 | JSON 或某个文件超过了限制。 |
 
-正文总是 GraphQL 响应，`extensions.code` 说明是哪种错误。[错误码](error_codes.md)列出了每种错误的状态。
+集成拒绝请求时，响应体仍是 GraphQL 错误响应。即使状态码不是 200，也请读取 `errors[].extensions.code`。[错误码](error_codes.md)列出了各项库错误的状态码。
 
 `PERSISTED_QUERY_NOT_FOUND` 和 `PERSISTED_QUERY_NOT_SUPPORTED` 的状态也是 200：它们不是失败，而是告诉客户端发送查询。
 

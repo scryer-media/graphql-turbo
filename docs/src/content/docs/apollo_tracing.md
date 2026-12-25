@@ -2,9 +2,9 @@
 title: Apollo Tracing
 ---
 
-This extension measures how long each resolver takes, and puts that into the `extensions` of the response as `tracing`, in the [format of Apollo Tracing](https://github.com/apollographql/apollo-tracing). It needs the feature `apollo_tracing`.
+Enable the `apollo_tracing` feature and register `ApolloTracing` to include resolver timings in `extensions.tracing`. The response follows the [Apollo Tracing format](https://github.com/apollographql/apollo-tracing).
 
-A response has the first 10,000 resolvers that ran. The rest are not measured. Every client gets the numbers, so do not leave it on for the public.
+The extension measures the first 10,000 resolvers started for each response. Every client receiving a traced response can see those timings. Enable it only where you intend to expose that information.
 
 ```rust
 # extern crate graphql_turbo;

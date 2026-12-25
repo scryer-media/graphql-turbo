@@ -2,7 +2,7 @@
 title: Actix-web
 ---
 
-这个 crate 是 `graphql-turbo-actix-web`。`GraphQL` 是执行一个路由的请求的处理函数：
+将 `graphql_turbo_actix_web::GraphQL` 注册为资源的处理函数。它持有可克隆的模式。下面的示例在 `/` 提供 GraphQL 服务。
 
 ```rust
 # extern crate graphql_turbo_actix_web;
@@ -18,7 +18,7 @@ use graphql_turbo_actix_web::GraphQL;
 let app = App::new().service(web::resource("/").to(GraphQL::new(schema)));
 ```
 
-你自己的处理函数可以做更多。请把模式作为 `web::Data` 交给 `App`：
+如需自定义处理函数，将模式作为 `web::Data` 注册到 `App`，以便在处理函数中提取。
 
 ```rust
 # extern crate graphql_turbo_actix_web;
@@ -115,7 +115,7 @@ let app = App::new()
 
 ```toml
 [dependencies]
-graphql-turbo-actix-web = { version = "8.0.0", features = ["ws"] }
+graphql-turbo-actix-web = { version = "1.0.0", features = ["ws"] }
 ```
 
 `GraphQLSubscription` 是处理所有连接的处理函数。`request_data`（`GraphQL` 也有）把来自 HTTP 请求的数据放进每个连接，或者批量请求中的每个请求，Resolver 用 `Context::data` 取得它：

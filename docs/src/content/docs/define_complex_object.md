@@ -2,7 +2,7 @@
 title: Object
 ---
 
-An `Object` has a method for each of its fields, which is called the resolver of the field. It gets the value from wherever it is, such as a database.
+Use `#[Object]` on an `impl` block when you need to compute a field or load it from another source. The method that supplies a field's value is its **resolver**.
 
 - It is `async`, or an ordinary `fn` if there is nothing to wait for.
 - The first parameter is `&self`. A `&Context` may come after it, and then the arguments of the field.
@@ -46,9 +46,9 @@ impl MyObject {
 
 ## Resolve a field for many objects at once
 
-A resolver runs once for each object. With `#[graphql(batch)]` it runs once for a whole list: it gets all the objects of the list the field is asked for on, and returns one value for each, in the same order.
+By default, selecting `author` on a list of books calls a resolver for each book. With `#[graphql(batch)]`, one call receives the books together. Return one result per book in the original order, even if several books have the same author.
 
-This is for fields that every item of a long list has to wait for: the resolver can load everything they need with one call.
+In this example `load_authors` can return rows in any order. Iterating over `books` to build the result keeps the positions aligned. A missing author becomes `None`.
 
 ```rust
 # extern crate graphql_turbo;

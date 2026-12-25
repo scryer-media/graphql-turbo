@@ -2,7 +2,7 @@
 title: 输入对象 (InputObject)
 ---
 
-输入对象是自己带有字段的参数。它看起来与[简单对象](define_simple_object.md)相似，但输入对象只用于输入，简单对象只用于输出。一个类型也可以[两者都是](define_simple_object.md#同时用于输入和输出)。
+派生 `InputObject` 可以把相关参数组合起来。下面的 `coordinate` 包含经纬度，`radius` 则是独立参数。输出使用[简单对象](define_simple_object.md)。同一个 Rust 结构体也可以[同时用于输入和输出](define_simple_object.md#同时用于输入和输出)。
 
 注释是字段的描述，`#[graphql(name = "…")]` 设置字段的名称。
 

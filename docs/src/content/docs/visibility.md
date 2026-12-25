@@ -2,7 +2,7 @@
 title: Hide content in introspection
 ---
 
-`visible` decides whether introspection shows a type, a field or an enum value. It is `false`, or a function that looks at the request.
+Set `visible = false` to hide a type, field or enum value from introspection. Use a function when visibility depends on the current request. This changes what clients discover in tools such as [GraphiQL](graphiql.md).
 
 ```rust
 # extern crate graphql_turbo;

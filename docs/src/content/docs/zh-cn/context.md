@@ -2,11 +2,15 @@
 title: 上下文 (Context)
 ---
 
-Resolver 在 `Context` 中找到它与其他 Resolver 共享的内容：服务端的数据、请求的数据，以及客户端请求了什么。它是 `&self` 之后的第二个参数，可以省略。
+Resolver 需要读取共享数据、设置 HTTP 响应头或查看客户端选择集时，在 `&self` 后添加 `ctx: &Context<'_>`。客户端无需传入这个参数。
 
 ## 数据
 
-数据中每种类型有一个值。`ctx.data::<T>()` 返回类型为 `T` 的值的引用，没有时返回错误。`data_opt` 返回 `Option`，`data_unchecked` 则会 panic。类型必须是 `Send`、`Sync` 和 `'static`。
+数据按 Rust 类型查找。对满足 `T: Send + Sync + 'static` 的类型，`ctx.data::<T>()` 返回 `Result<&T>`。可选数据用 `data_opt`。如果值不存在，`data_unchecked` 会 panic。
+
+每种类型都以首次匹配的值为准。依次查找 `NextExecute::run_with_data` 提供的数据、`Request::data`、会话数据（例如 WebSocket 初始化数据）和 `SchemaBuilder::data`。
+
+如果需要保存底层类型相同的两个值，请分别用 `ReaderPool` 和 `WriterPool` 等不同类型包装。
 
 要返回它的引用，请写出上下文的生命周期：
 

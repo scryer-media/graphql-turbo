@@ -2,9 +2,19 @@
 title: 游标连接
 ---
 
-[Relay 的游标连接](https://relay.dev/graphql/connections.htm)是对列表分页的一种方式：客户端请求某个游标之后（`after`）的前几项（`first`），或者某个游标之前（`before`）的后几项（`last`）。
+[Relay 游标连接](https://relay.dev/graphql/connections.htm)按稳定的顺序分页。向后翻页时，将当前页的 `endCursor` 作为 `after`。向前翻页时，将 `startCursor` 作为 `before`。两个方向都不包含游标对应的项。
 
-`connection::query` 读取这四个参数。它拒绝负数和无法解码的游标，并用其余的值调用闭包。闭包创建 `Connection`，并说明之前和之后是否还有一页。
+<figure class="diagram">
+<figcaption>两种方式选出节点 5 和 6</figcaption>
+<samp>first: 2, after: "4"</samp>
+<div class="edges"><span>3</span> <b>4</b> <strong>5</strong> <strong>6</strong> <span>7</span> <span>8</span></div>
+<samp>last: 2, before: "7"</samp>
+<div class="edges"><span>3</span> <span>4</span> <strong>5</strong> <strong>6</strong> <b>7</b> <span>8</span></div>
+</figure>
+
+虚线框表示排除的游标，下划线表示本页的项。两个方向的返回顺序相同。这里用数字演示，客户端应原样传回游标字符串。
+
+`connection::query` 会拒绝负数的 `first` 或 `last`，也会拒绝无法解码的游标。它将解码后的边界传给闭包。闭包选择要返回的边，并在连接上设置 `hasPreviousPage` 和 `hasNextPage`。
 
 ```rust
 # extern crate graphql_turbo;
@@ -55,6 +65,7 @@ assert_eq!(
     value!({ "numbers": { "nodes": [5, 6], "pageInfo": { "hasNextPage": true, "endCursor": "6" } } })
 );
 # for (arguments, nodes) in [
+#     (r#"last: 2, before: "7""#, vec![5, 6]),
 #     (r#"after: "18446744073709551615""#, vec![]),
 #     (r#"last: 3, before: "2""#, vec![0, 1]),
 #     (r#"first: 2147483647, after: "9997""#, vec![9998, 9999]),

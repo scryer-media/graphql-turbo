@@ -2,7 +2,7 @@
 title: 错误码
 ---
 
-由库产生的错误在 `extensions` 中有 `code`。`message` 的措辞改变时它不变，所以客户端应当根据错误码作出判断。
+客户端读取 `errors[].extensions.code`，Rust 代码匹配 `ErrorCode` 变体。两种方式都可以避免解析措辞可能变化的错误消息。
 
 ```rust
 # extern crate graphql_turbo;

@@ -1,43 +1,52 @@
-> **graphql-turbo** is a maintained fork of
-> [async-graphql](https://github.com/async-graphql/async-graphql). It exists to
-> take in fixes that wait upstream, to make crates that use the library compile
-> much faster, and to offer [sonic-rs](https://github.com/cloudwego/sonic-rs) as
-> an optional JSON library. What has changed so far is in the
-> [changelog](CHANGELOG.md). This file began as async-graphql's README.
->
-> To move an application over, see the [migration guide](docs/src/content/docs/migrating_from_async_graphql.md).
->
-> It includes the compile-time and runtime work of the
-> [yaaytravel fork](https://github.com/yaaytravel/async-graphql), with thanks to
-> its authors.
->
-> The fork supports axum and actix-web. The poem, rocket and warp integrations are
-> not carried by the fork.
-
 <div align="center">
-<samp>
 
 # graphql-turbo
 
-**a high-performance graphql server library that's fully specification compliant**
-
-</samp>
+**A high-performance GraphQL server library for Rust that follows the GraphQL specification**
 
 [Book](docs/src/content/docs/index.md) • [中文文档](docs/src/content/docs/zh-cn/index.md) • [Docs](https://docs.rs/graphql-turbo) • [GitHub repository](https://github.com/scryer-media/graphql-turbo) • [Cargo package](https://crates.io/crates/graphql-turbo)
-
----
 
 [![Crates.io version](https://img.shields.io/crates/v/graphql-turbo.svg)](https://crates.io/crates/graphql-turbo)
 [![docs.rs docs](https://img.shields.io/badge/docs-latest-blue.svg)](https://docs.rs/graphql-turbo)
 [![downloads](https://img.shields.io/crates/d/graphql-turbo.svg)](https://crates.io/crates/graphql-turbo)
 
-_`unsafe` is denied by default and allowed only in named modules, where every block states why it is sound._
-
 </div>
 
-## Static schema
+graphql-turbo is a GraphQL server library for Rust. You define a schema with Rust types and macros, or build one at run time, and serve it with axum or actix-web.
 
-This example uses `graphql-turbo` with the `graphiql` feature, `graphql-turbo-axum`, `axum`, and `tokio` with the features `macros`, `net` and `rt-multi-thread`.
+It is a hard fork of [async-graphql](https://github.com/async-graphql/async-graphql). A schema is written the same way, and what is underneath takes a different approach: the macros describe each type as data, with one small function for each field, and a request is planned once and its response written straight to JSON. The fork is developed on its own. It is not rebased onto async-graphql, and it does not stay compatible with it.
+
+## Goals
+
+- **GraphQL compliant.** Schemas and results follow the [GraphQL specification](https://spec.graphql.org/). Where the library and the specification differ, the library is wrong.
+- **Ultra fast codegen and compile times.** The macros generate little code, so a crate that defines a schema builds quickly, also on a small CI machine.
+- **Fast at run time, with minimal memory overhead.** A request is answered with as little work and as little memory as it needs.
+
+The fork also takes in fixes that are waiting to be merged into async-graphql, and it can read and write JSON with [sonic-rs](https://github.com/cloudwego/sonic-rs) in place of `serde_json`.
+
+## Coming from async-graphql
+
+The [migration guide](docs/src/content/docs/migrating_from_async_graphql.md) goes through what to change to move an application over, and the [changelog](CHANGELOG.md) has everything that differs. graphql-turbo numbers its own versions from 1.0.0; they do not continue those of async-graphql.
+
+The fork supports axum and actix-web. It does not carry the poem, rocket and warp integrations.
+
+## Getting started
+
+graphql-turbo needs Rust 1.97.0 or later. The two examples below use these dependencies:
+
+```toml
+[dependencies]
+graphql-turbo = { version = "1.0.0", features = ["graphiql"] }
+graphql-turbo-axum = "1.0.0"
+axum = "0.8"
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread"] }
+```
+
+Each one starts a server on port 8000 that answers the query `{ howdy }` and shows the GraphiQL IDE in a browser.
+
+### Static schema
+
+A static schema is written as Rust types, and the macros check it when the program is compiled.
 
 ```rs
 use std::error::Error;
@@ -73,9 +82,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
 }
 ```
 
-## Dynamic schema
+### Dynamic schema
 
-Requires the `dynamic-schema` feature to be enabled, and `graphiql` as above.
+A dynamic schema is built while the program runs, for a schema that is not known when it is compiled. It needs the `dynamic-schema` feature of `graphql-turbo` as well as `graphiql`.
 
 ```rs
 use std::error::Error;
@@ -108,58 +117,66 @@ async fn main() -> Result<(), Box<dyn Error>> {
 }
 ```
 
-## ⚠️Security
+More examples: async-graphql keeps [a repository of examples](https://github.com/async-graphql/examples). They are written for async-graphql's crates, so they do not build with graphql-turbo as they are.
 
-I strongly recommend limiting the [complexity and depth](docs/src/content/docs/depth_and_complexity.md) of queries in a production environment to avoid possible DDos attacks.
+## What it offers
+
+- Static and dynamic schemas
+- async/await throughout
+- Type safety
+- Procedural macros that rustfmt can format
+- Scalars for dates, durations, UUIDs, bytes, 64-bit and exact numbers, and your own
+- Validators for arguments and input fields
+- Integrations for [axum](https://crates.io/crates/axum) and [actix-web](https://crates.io/crates/actix-web)
+- File uploads (multipart requests), with the `multipart` feature
+- Subscriptions over WebSockets, with the `ws` feature of the integration
+- Custom extensions
+- Error extensions
+- Limits on query complexity and depth
+- Batch queries
+- Persisted queries, registered by clients or from a list
+- Apollo Tracing extension
+- Apollo Federation (v2)
+
+## Security
+
+**Limit queries in production.** A client chooses the query it sends, and a large or deeply nested one can keep a server busy. [Complexity and depth](docs/src/content/docs/depth_and_complexity.md) explains the limits, which are set on the schema builder:
 
 - [SchemaBuilder.limit_complexity](https://docs.rs/graphql-turbo/latest/graphql_turbo/struct.SchemaBuilder.html#method.limit_complexity)
 - [SchemaBuilder.limit_depth](https://docs.rs/graphql-turbo/latest/graphql_turbo/struct.SchemaBuilder.html#method.limit_depth)
 - [SchemaBuilder.limit_directives](https://docs.rs/graphql-turbo/latest/graphql_turbo/struct.SchemaBuilder.html#method.limit_directives)
 
-The integrations refuse the requests that any web page can make a browser send to your server with the cookies of its user, that is cross-site request forgery: a `POST` request needs a JSON content type, and a `GET` or a multipart request the header `x-graphql-turbo-preflight` or `apollo-require-preflight`. A `GET` request never executes a mutation. `http::RequestOptions` has the settings for this and for the number of requests in a batch.
+**Cross-site request forgery is refused by the integrations.** Any web page can make a visitor's browser send a request to your server with that visitor's cookies. The integrations refuse the requests a page can send that way:
 
-## Features
+- A `POST` request needs a JSON content type.
+- A `GET` request or a multipart request needs the header `x-graphql-turbo-preflight` or `apollo-require-preflight`.
+- A `GET` request never executes a mutation.
 
-- Static and dynamic schemas are fully supported
-- Fully supports async/await
-- Type safety
-- Rustfmt friendly (Procedural Macro)
-- Scalars for dates, durations, UUIDs, bytes, 64-bit and exact numbers, and custom ones
-- Validators of arguments and input fields
-- Minimal overhead
-- Easy integration ([axum](https://crates.io/crates/axum), [actix-web](https://crates.io/crates/actix-web))
-- Upload files (Multipart request), with the `multipart` feature
-- Subscriptions (WebSocket transport), with the `ws` feature of the integration
-- Custom extensions
-- Error extensions
-- Limit query complexity/depth
-- Batch queries
-- Persisted queries, registered by clients or from a list
-- Apollo Tracing extension
-- Apollo Federation(v2)
+`http::RequestOptions` has the settings for these checks and for the number of requests in a batch.
 
-> **Note**: Minimum supported Rust version: 1.97.0 or later
-
-## Examples
-
-Upstream keeps examples in [a repository of its own](https://github.com/async-graphql/examples). They use async-graphql's crates.
+**`unsafe` is kept small.** It is denied by default and allowed only in named modules, where every block states why it is sound.
 
 ## Integrations
 
-Integrations are what glue `graphql-turbo` with your web server, here are provided ones, or you can build your own!
+An integration connects graphql-turbo to your web server. Two are provided, and you can write your own.
 
-- Actix-web [graphql-turbo-actix-web](https://crates.io/crates/graphql-turbo-actix-web)
-- Axum [graphql-turbo-axum](https://crates.io/crates/graphql-turbo-axum)
+- axum: [graphql-turbo-axum](https://crates.io/crates/graphql-turbo-axum)
+- actix-web: [graphql-turbo-actix-web](https://crates.io/crates/graphql-turbo-actix-web)
 
-With axum, serve with the services `GraphQL` and `GraphQLSubscription`, which take data from the HTTP request with `request_data`. Both are there for actix-web too. A handler of your own with the extractors works as well, but axum compiles it again for its types: the last crate of a server with four routes has 80,037 lines of LLVM IR with services alone, and 105,832 if two of the routes are handlers (rustc 1.97.1, `cargo xtask compile-bench ir-report --binary`).
+Both provide the services `GraphQL` and `GraphQLSubscription`, which take data from the HTTP request with `request_data`.
 
-Both serve subscriptions over WebSockets with their `ws` feature, which is off by default. Subscriptions as a multipart response over HTTP do not need it.
+With axum, prefer these services to a handler of your own. A handler written with the extractors works as well, but axum compiles it again for its types, and that costs build time. In a server with four routes, the last crate has 80,037 lines of LLVM IR when every route is a service, and 105,832 when two of the routes are handlers (rustc 1.97.1, `cargo xtask compile-bench ir-report --binary`).
+
+Subscriptions over WebSockets need the `ws` feature of the integration, which is off by default. Subscriptions sent as a multipart response over HTTP work without it.
 
 ## Crate features
 
-This crate offers the following features. Only `resolvers` and `serde_json` are activated by default. The integration crates have features of their own: `serde_json` and `sonic-rs`, which activate those of this crate, and `ws`.
+Only `resolvers` and `serde_json` are on by default. The integration crates have three features of their own: `serde_json` and `sonic-rs`, which turn on the features of the same names in this crate, and `ws`.
 
-The last column is what a feature adds to a build of this crate and its dependencies from nothing, in billions of instructions of rustc 1.97.1 for a debug build on an Apple M5 Max (`cargo xtask compile-bench features`). With the default features it takes 148.5, and without any 88.9. A dependency that your build has anyway adds nothing, so features that share one add less than their sum. The same build differs by up to 1 from one run to the next.
+The **adds** column is what a feature costs to build. It is what the feature adds to a debug build of this crate and its dependencies from nothing, in billions of instructions of rustc 1.97.1 on an Apple M5 Max (`cargo xtask compile-bench features`). For scale, the build takes 148.5 with the default features and 88.9 with none. When reading the column:
+
+- A dependency that your build has anyway adds nothing, so features that share a dependency add less together than the sum of their rows.
+- The same build differs by up to 1 from one run to the next.
 
 | feature                        | enables                                                                                                                                                                                       |    adds |
 | :----------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------: |
@@ -200,22 +217,20 @@ The last column is what a feature adds to a build of this crate and its dependen
 
 ### JSON
 
-With `resolvers`, one of `serde_json` and `sonic-rs` has to be activated too. To use sonic-rs and build without `serde_json`, turn the default features off, and activate the features you need:
+A build with `resolvers` needs at least one of `serde_json` and `sonic-rs`. When both are on, sonic-rs is the one that reads and writes JSON. To build without `serde_json` at all, turn the default features off and name the features you need:
 
 ```toml
 [dependencies]
-graphql-turbo = { version = "8.0.0", default-features = false, features = ["resolvers", "sonic-rs", "graphiql", "tempfile"] }
-graphql-turbo-axum = { version = "8.0.0", default-features = false, features = ["sonic-rs", "ws"] }
+graphql-turbo = { version = "1.0.0", default-features = false, features = ["resolvers", "sonic-rs", "graphiql", "tempfile"] }
+graphql-turbo-axum = { version = "1.0.0", default-features = false, features = ["sonic-rs", "ws"] }
 axum = "0.8"
 ```
 
-axum's own `json` feature, one of its defaults, uses `serde_json`. `actix-web` always does.
+Your web server may still bring `serde_json` into the build: axum's own `json` feature, one of its defaults, uses it, and `actix-web` always does.
 
-### Extra Extensions
+### Extra extensions
 
-Additional extensions are available in the [`graphql-turbo-extras`](./extras) crate. These extensions require additional dependencies and are maintained separately.
-
-See the [extras crate README](./extras/README.md) for more information.
+The [`graphql-turbo-extras`](./extras) crate has more extensions. They need dependencies that the main crate does not, so they are kept in a crate of their own. See its [README](./extras/README.md).
 
 ## References
 
@@ -227,6 +242,15 @@ See the [extras crate README](./extras/README.md) for more information.
 - [Apollo Tracing](https://github.com/apollographql/apollo-tracing)
 - [Apollo Federation](https://www.apollographql.com/docs/apollo-server/federation/introduction)
 
+## Acknowledgements
+
+graphql-turbo stands on years of work by other people.
+
+- **async-graphql.** The library began as [async-graphql](https://github.com/async-graphql/async-graphql), written by sunli and Koxiaet and improved by its many contributors. The way a schema is written, the macros and most of what a user of the library sees are their design. The history of this repository keeps their commits, so `git log` and `git blame` name them.
+- **The yaaytravel fork.** The compile-time and runtime work of [yaaytravel/async-graphql](https://github.com/yaaytravel/async-graphql) is what this fork started from.
+
+Thank you. This README also began as async-graphql's.
+
 ## License
 
 Licensed under either of
@@ -234,4 +258,5 @@ Licensed under either of
 - Apache License, Version 2.0,
   ([LICENSE-APACHE](./LICENSE-APACHE) or http://www.apache.org/licenses/LICENSE-2.0)
 - MIT license ([LICENSE-MIT](./LICENSE-MIT) or http://opensource.org/licenses/MIT)
-  at your option.
+
+at your option.

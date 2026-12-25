@@ -12,7 +12,7 @@ title: Extensions available
 
 ## Analyzer
 
-It adds `analyzer` to the extensions of the response, with the `complexity` and the `depth` of the query.
+Register `extensions::Analyzer` to include `extensions.analyzer.depth` and `extensions.analyzer.complexity` in the response. To reject an operation based on those costs, set [schema limits](depth_and_complexity.md).
 
 ## Apollo Tracing
 

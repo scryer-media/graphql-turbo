@@ -2,9 +2,19 @@
 title: 查询和变更
 ---
 
+如果一个字段依赖另一个字段的写入结果，请把它们放在同一个变更操作的顶层。操作类型决定了服务端如何安排这些字段的执行顺序。
+
+<figure class="diagram">
+<figcaption>同一操作中的执行顺序</figcaption>
+<div class="pair">
+<div><b>查询 · 独立字段</b><div class="schedule"><samp>user</samp><samp>posts</samp></div>同级字段可以并发执行。</div>
+<div><b>变更 · 有序的根字段</b><div class="schedule serial"><samp>signup</samp><samp>login</samp></div>第一个根字段完成后才开始执行下一个。</div>
+</div>
+</figure>
+
 ## 查询根对象
 
-查询根对象是一个 GraphQL 对象，定义方式与其他对象相同。它的字段是并发解析的。
+查询根对象的定义方式与其他对象相同。Resolver 不应依赖客户端列出字段的顺序。
 
 ```rust
 # extern crate graphql_turbo;
@@ -26,7 +36,7 @@ impl Query {
 
 ## 变更根对象
 
-变更根对象也是一个 GraphQL 对象，但它的字段是依次解析的：请求中的第二个变更在第一个结束之后才开始。
+只有同一个变更操作的顶层字段会串行执行。嵌套字段仍然可以并发执行。[HTTP 批量请求](http_requests.md#批量请求)中的不同操作也可以并发执行。如果两个操作有先后依赖，请收到第一个响应后再发送第二个请求。
 
 下面的变更根对象提供用户注册和登录操作：
 
@@ -52,7 +62,7 @@ impl Mutation {
 
 ## 由借用数据的 future 组成的流
 
-解析函数可以借用 `&self` 和参数中的数据，并在 `.await` 前后一直持有：例如 `Vec<&str>`，或捕获它的闭包。Rust 编译器对其中一种写法有限制，错误为 ``implementation of `FnOnce` is not general enough``：对元素为借用的流使用 `map`，之后再使用 `buffered` 或 `buffer_unordered`。任何 future 必须是 `Send` 的 `async fn` 都是如此，解析函数的 future 也必须是 `Send`。
+Resolver 可以借用 `&self` 和参数中的数据，并在 `.await` 前后一直持有：例如 `Vec<&str>`，或捕获它的闭包。Rust 编译器对其中一种写法有限制，错误为 ``implementation of `FnOnce` is not general enough``：对元素为借用的流使用 `map`，之后再使用 `buffered` 或 `buffer_unordered`。任何 future 必须是 `Send` 的 `async fn` 都是如此，Resolver 的 future 也必须是 `Send`。
 
 ```rust,compile_fail
 # extern crate graphql_turbo;
@@ -141,7 +151,9 @@ curl localhost:8000 \
   --form '0=@file.txt'
 ```
 
-这个请求头表明请求不是由其他网页让浏览器发出的：网页可以向任何服务器发送 multipart 请求，但只有在浏览器先询问过该服务器之后才能带上这个请求头。没有 `x-graphql-turbo-preflight` 或 `apollo-require-preflight` 的 multipart 请求会被拒绝。
+`operations` 中的 `null` 为文件预留位置。`map` 将编号为 `0` 的部分对应到 `variables.file`，所以 `file.value(ctx)` 读取的是 `file.txt`。
+
+默认情况下，multipart 请求需要非空的 `x-graphql-turbo-preflight` 或 `apollo-require-preflight` 请求头。配置见 [HTTP 请求检查](http_requests.md#接受哪些请求)。
 
 `http::MultipartOptions` 用于设置这类请求的限制。默认情况下，单个文件最大 256 MiB，每个请求最多 64 个文件，所有文件合计最大 1 GiB。没有启用 `tempfile` 特性时，文件保存在内存中，总大小最大 64 MiB。设为 `None` 可以取消其中的限制。其他限制见[限制](limits.md)。超过限制的请求会被拒绝；服务器无法保存文件时，状态码为 500，代码为 `UPLOAD_STORAGE_FAILED`。`MultipartOptions` 是 `http::RequestOptions` 的一部分，设置方法见 [axum](integrations_to_axum.md) 和 [actix-web](integrations_to_actix_web.md) 两页。
 

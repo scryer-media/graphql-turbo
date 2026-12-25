@@ -2,7 +2,7 @@
 title: 持久化查询
 ---
 
-客户端可以发送查询的 SHA-256 哈希来代替查询文本。这样请求很小，可以放进 `GET` 请求的 URL，并且服务器对每个查询只解析和校验一次。
+客户端可以用 GraphQL 文档的 SHA-256 哈希代替原文，从而缩短请求，尤其是 `GET` 的 URL。哈希只标识文档，变量仍需随每个请求发送。
 
 这需要特性 `persisted-queries`。它对 `POST` 和 `GET` 请求、WebSocket 以及静态和动态模式的作用相同。
 
@@ -43,6 +43,19 @@ let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
     })
     .finish().unwrap();
 ```
+
+<figure class="diagram">
+<figcaption>自动模式下首次未命中缓存</figcaption>
+<div class="endpoints"><span>客户端</span> <span>服务端</span></div>
+<div class="wire"><span>客户端 · 仅哈希</span></div>
+<div class="wire back"><span>服务端 · PERSISTED_<wbr>QUERY_<wbr>NOT_<wbr>FOUND</span></div>
+<div class="wire"><span>客户端 · 哈希和查询文本</span></div>
+<div class="wire back"><span>服务端 · 校验并执行后的结果</span></div>
+<div class="wire"><span>客户端 · 同一哈希，新的变量</span></div>
+<div class="wire back"><span>服务端 · 新变量对应的结果</span></div>
+</figure>
+
+上图假设缓存能容纳该文档。文档之后可能被淘汰，所以即使登记成功，客户端也要能处理后续未命中的情况。严格的允许列表模式不接受这种方式登记的新操作。
 
 ## 保存的内容
 

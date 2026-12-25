@@ -2,7 +2,7 @@
 title: 介绍
 ---
 
-`graphql-turbo` 是用 Rust 编写 GraphQL 服务端的库。你用 Rust 类型和 `async fn` 编写模式，宏由它们生成 GraphQL 类型，编译器检查两者是否相符。
+用 `graphql-turbo` 在 Rust 中构建 GraphQL 服务器。先用 Rust 方法定义字段，再通过 `#[Object]` 宏把字段暴露给客户端。同步计算用 `fn`，需要等待 I/O 时用 `async fn`。
 
 ```rust
 # extern crate graphql_turbo;
@@ -13,8 +13,8 @@ struct Query;
 #[Object]
 impl Query {
     /// The sum of two numbers.
-    async fn add(&self, a: i32, b: i32) -> i32 {
-        a + b
+    fn add(&self, a: i32, b: i32) -> Result<i32> {
+        a.checked_add(b).ok_or_else(|| Error::new("Sum out of range"))
     }
 }
 
@@ -26,7 +26,15 @@ assert_eq!(response.data, value!({ "add": 3 }));
 # }
 ```
 
-它遵循 [2025 年 9 月的规范](https://spec.graphql.org/September2025/)，支持查询、变更和订阅、[上传](query_and_mutation.md#文件上传)、[持久化查询](persisted_queries.md)、[DataLoader](dataloader.md)、[Apollo Federation](apollo_federation.md)，以及[在运行时创建的模式](dynamic_schema.md)。它直接支持的服务器是 [axum](integrations_to_axum.md) 和 [actix-web](integrations_to_actix_web.md)。
+示例返回 `{"data":{"add":3}}`。客户端指定字段和参数。`schema.execute` 校验查询，调用 `Query::add`，再将结果放到对应的字段名下。
+
+**阅读路线**
+
+- [用 axum 启动服务](quickstart.md)，也可以[使用 actix-web](integrations_to_actix_web.md)。
+- [为模式选择 Rust 类型](typesystem.md)，然后[测试查询](testing.md)。
+- [迁移现有的 async-graphql 服务](migrating_from_async_graphql.md)。
+
+`graphql-turbo` 遵循 [2025 年 9 月的规范](https://spec.graphql.org/September2025/)，支持查询、变更和订阅、[上传](query_and_mutation.md#文件上传)、[持久化查询](persisted_queries.md)、[DataLoader](dataloader.md)、[Apollo Federation](apollo_federation.md)，以及[在运行时创建的模式](dynamic_schema.md)。它直接支持的服务器是 [axum](integrations_to_axum.md) 和 [actix-web](integrations_to_actix_web.md)。
 
 ## 来源
 
@@ -49,4 +57,4 @@ assert_eq!(response.data, value!({ "add": 3 }));
 
 它适合模式很大、在意构建时间的服务端，以及面对不受自己控制的客户端的服务端。它需要 Rust 1.97 或更高版本。如果你需要 poem、warp、rocket 或 WebAssembly，请使用 async-graphql。
 
-请从[快速开始](quickstart.md)读起。
+对外提供服务前，请阅读 [HTTP 请求处理](http_requests.md)，并为模式设置[查询限制](limits.md)。

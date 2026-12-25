@@ -2,7 +2,7 @@
 title: Schema
 ---
 
-`Schema::build` takes the query, the mutation and the subscription type. `EmptyMutation` and `EmptySubscription` stand for one that is not there. `finish` returns the schema, or a `SchemaError` if it is not a valid one: two types have the same name, for example, or an interface asks for a field that a type does not have.
+Build the schema once at startup. Pass the root objects to `Schema::build`, configure the builder and call `finish()`. Use `EmptyMutation` and `EmptySubscription` for roots you don't expose. Invalid schemas, such as two types with the same name or an incomplete interface implementation, return `SchemaError`.
 
 ```rust
 # extern crate graphql_turbo;
@@ -23,17 +23,17 @@ let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
     .unwrap();
 ```
 
-`Schema::new` is the short form without settings. A clone of a `Schema` is cheap, and shares everything.
+Use `Schema::new` for the default settings. Cloning the schema shares the built schema across handlers.
 
 ## Which types are in it
 
-The schema has the types that can be reached from these three. A type that nothing refers to is not in it. An interface or a type that only an interface knows can be such a one: `register_output_type` and `register_input_type` add a type by hand, as the page of [interfaces](define_interface.md#register-the-interface-manually) shows.
+The builder follows type references from the operation roots. For example, returning a concrete object doesn't automatically register every interface it implements. Use `register_output_type` or `register_input_type` for otherwise unreachable types. See [registering an interface](define_interface.md#register-the-interface-manually).
 
 ## Integers
 
 Every integer type of Rust is an `Int`, and an `Int` has 32 bits in GraphQL. A larger value in a response is an error of its field. Use [`Long`](custom_scalars.md#integers-that-need-more-than-32-bits) for a field that needs 64.
 
-`int_width(IntWidth::Bits64)` makes every `Int` as wide as the Rust type behind it. Clients cannot see that in the schema, and one that keeps an `Int` in 32 bits may fail or cut off a larger number. So it is for a server whose clients are all your own.
+`int_width(IntWidth::Bits64)` lets each `Int` accept the range of its underlying Rust type. The SDL and introspection still say `Int`. Only use this setting if all clients can represent those values. For example, a generated client with 32-bit storage cannot represent the result below.
 
 ```rust
 # extern crate graphql_turbo;

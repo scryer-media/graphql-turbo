@@ -10,7 +10,7 @@ name = "graphql-turbo-axum"
 readme = "README.md"
 exclude = ["/tests/", "/benches/"]
 repository = "https://github.com/scryer-media/graphql-turbo"
-version = "8.0.0"
+version = "1.0.0"
 
 [features]
 default = ["serde_json"]

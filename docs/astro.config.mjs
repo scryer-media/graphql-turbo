@@ -21,6 +21,7 @@ export default defineConfig({
   integrations: [
     starlight({
       title: 'graphql-turbo',
+      customCss: ['./src/figures.css'],
       defaultLocale: 'root',
       locales: {
         root: { label: 'English', lang: 'en' },

@@ -2,7 +2,7 @@
 title: 导出 SDL
 ---
 
-`Schema::sdl` 用模式定义语言（SDL）写出模式，代码生成器和其他工具可以读取它：
+`Schema::sdl()` 返回用 GraphQL 模式定义语言（SDL）表示的字符串。可以把它写入文件供客户端代码生成器使用，也可以在[测试](testing.md)中与预期模式比较。
 
 ```rust
 # extern crate graphql_turbo;
@@ -57,7 +57,7 @@ assert!(sdl.contains("    version: String!"));
 
 ## 不带 Resolver 的构建
 
-只把模式写入文件的程序不需要 Resolver，没有它们编译得更快。它们属于默认特性 `resolvers`。在不带它的构建中，宏为每个 Resolver 生成空的函数体，并去掉守卫、校验器和复杂度。模式的文本相同。
+只导出 SDL 的程序可以关闭默认的 `resolvers` 特性。宏会省略 Resolver 实现、守卫、校验器和复杂度计算，同时保留模式的描述和签名。这种构建无法执行操作。
 
 为你的 crate 添加一个同名的特性，并把只有 Resolver 使用的内容放在它之下：
 
@@ -71,7 +71,7 @@ resolvers = [
 ]
 
 [dependencies]
-graphql-turbo = { version = "8.0.0", default-features = false }
+graphql-turbo = { version = "1.0.0", default-features = false }
 app = { path = "../app", optional = true }
 ```
 

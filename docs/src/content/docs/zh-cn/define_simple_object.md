@@ -2,7 +2,7 @@
 title: 简单对象 (SimpleObject)
 ---
 
-`SimpleObject` 由结构体生成对象：结构体的每个字段就是对象的一个字段，它的值就是结果。需要计算的字段见[对象](define_complex_object.md)。
+如果返回值已经保存在结构体中，派生 `SimpleObject` 即可。宏会暴露所有未标记 `#[graphql(skip)]` 的字段。需要计算的字段可以用[对象](define_complex_object.md)定义，也可以按下文所示组合 `SimpleObject` 和 `ComplexObject`。
 
 下面的对象 `MyObject` 有字段 `a` 和 `b`。`c` 标记了 `#[graphql(skip)]`，所以不在模式中。
 

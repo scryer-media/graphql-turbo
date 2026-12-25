@@ -2,7 +2,16 @@
 title: How extensions are defined
 ---
 
-An extension is a type that implements the trait `Extension`. Each of its methods is a hook around one step of a request. A hook gets the `ExtensionContext`, and `next`, which is the rest of that step: what stands before `next.run` happens before it, and what stands after it, after it. All hooks have a default that does nothing, so write only those you need.
+Implement `Extension` to wrap individual stages of a request. Each hook receives an `ExtensionContext` and a `next` value. Call `next.run` to pass control to the remaining extensions and the underlying operation. The default hooks forward the call.
+
+<figure class="diagram">
+<figcaption>Two request hooks registered in order A, B</figcaption>
+<div class="nest"><b>A</b> · start timer
+<div class="nest"><b>B</b> · log request
+<div class="nest"><samp>next.run(ctx).await</samp> · process request</div>
+<b>B</b> · log response</div>
+<b>A</b> · stop timer</div>
+</figure>
 
 An `ExtensionFactory` makes one extension for each request, so the extension can hold what belongs to the request:
 
@@ -50,7 +59,7 @@ let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
 
 The hooks return a `BoxFuture`, so an extension needs no `async_trait`. With several extensions, the one that was added first is the outermost. `ExtensionContext::data` finds the data of the request and of the schema.
 
-A request has no extension at all if `ExtensionFactory::is_enabled` returns `false`, which is asked when the request starts. That is for an extension that can be turned off while the server runs.
+The schema checks `ExtensionFactory::is_enabled` at the start of each request. Returning `false` skips that factory for this request. Other enabled extensions still run.
 
 ## The steps of a request
 

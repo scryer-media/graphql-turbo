@@ -2,7 +2,7 @@
 title: 标量
 ---
 
-客户端为库中的每个标量发送和收到什么，以及校验器拒绝一个值时收到什么。模式中只有它用到的标量。
+下表列出了各个标量的 JSON 表示和可接受的输入格式。只有字段或参数使用的标量才会出现在模式中。其他格式见[自定义标量](custom_scalars.md)。
 
 `Int`、`Float`、`String`、`Boolean` 和 `ID` 是 [GraphQL 规范](https://spec.graphql.org/September2025/#sec-Scalars)中的标量。`Int` 是 32 位的，除非服务端设置了 [`int_width`](define_schema.md#整数)。
 

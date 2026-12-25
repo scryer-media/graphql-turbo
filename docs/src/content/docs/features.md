@@ -2,11 +2,11 @@
 title: Cargo features
 ---
 
-`resolvers` and `serde_json` are on by default. Turn on what you use:
+The default features are `resolvers` and `serde_json`. This example adds batching on Tokio, the GraphiQL editor and support for the `uuid` crate.
 
 ```toml
 [dependencies]
-graphql-turbo = { version = "8.0.0", features = ["dataloader", "graphiql", "uuid"] }
+graphql-turbo = { version = "1.0.0", features = ["dataloader", "tokio", "graphiql", "uuid"] }
 ```
 
 ## Requests
@@ -25,6 +25,7 @@ graphql-turbo = { version = "8.0.0", features = ["dataloader", "graphiql", "uuid
 | `resolvers` | All that executes a request. On by default. A build without it [only writes the schema](sdl_export.md#a-build-without-the-resolvers). |
 | `dynamic-schema` | [Schemas that are built at run time](dynamic_schema.md). |
 | `dataloader` | [DataLoader](dataloader.md). |
+| `tokio` | Provides `TokioSpawner` and `TokioTimer` for a Tokio-backed loader. Enable `dataloader` separately. |
 | `regex` | The [validator](input_value_validators.md) `regex`. |
 
 ## Scalars
@@ -58,8 +59,8 @@ To build without `serde_json`:
 
 ```toml
 [dependencies]
-graphql-turbo = { version = "8.0.0", default-features = false, features = ["resolvers", "sonic-rs"] }
-graphql-turbo-axum = { version = "8.0.0", default-features = false, features = ["sonic-rs"] }
+graphql-turbo = { version = "1.0.0", default-features = false, features = ["resolvers", "sonic-rs"] }
+graphql-turbo-axum = { version = "1.0.0", default-features = false, features = ["sonic-rs"] }
 ```
 
 ## Hash tables

@@ -4,23 +4,43 @@ title: 运行时间
 
 ## 保留文档
 
-客户端会反复发送相同的查询。默认情况下，每个请求都会解析、检查和规划一次。使用 `document_cache` 后，模式保留有效的文档：
+默认情况下，模式会为每个请求解析、校验文档并生成执行计划。启用 `document_cache` 可以复用重复文档的处理结果。将变化的值放进变量，保持查询文本不变。
 
 ```rust
 # extern crate graphql_turbo;
-# use graphql_turbo::*;
-# struct Query;
-# #[Object]
-# impl Query { async fn version(&self) -> &str { "1.0" } }
+use graphql_turbo::*;
+
+struct Query;
+
+#[Object]
+impl Query {
+    fn item(&self, id: i32) -> String {
+        format!("Item {id}")
+    }
+}
+
+# #[tokio::main]
+# async fn main() {
 let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
     .document_cache(DocumentCacheOptions::default())
     .finish()
     .unwrap();
+
+let query = "query Item($id: Int!) { item(id: $id) }";
+for (id, expected) in [(5, "Item 5"), (8, "Item 8")] {
+    let request = Request::new(query)
+        .variables(Variables::from_value(value!({ "id": id })));
+    let response = schema.execute(request).await.into_result().unwrap();
+    assert_eq!(response.data, value!({ "item": expected }));
+}
+# }
 ```
 
-它最多保留 1,024 个文档，连同属于它们的一切最多 32 MiB，并且不保留超过 128 KiB 的文本。需要超过八分之一内存的文档不会保留，最久没有使用的文档会为其他文档让出位置。`DocumentCacheOptions` 可以改变这些数字，还可以设置一段时间，在此之后重新检查文档。
+默认缓存最多容纳 1,024 份文档，总大小不超过 32 MiB。文本超过 128 KiB 或单项占用超过总预算八分之一时不会缓存。可以用 `DocumentCacheOptions` 调整限制并设置过期时间。
 
-客户端应当以变量的形式发送会变化的内容，而不是写在文本中，这样文本就保持不变。使用[持久化查询](persisted_queries.md)时只发送哈希。自动持久化查询会自行启用这个缓存。
+两次请求的查询文本相同，因此第二次可以复用已缓存的文档和计划。模式仍会检查 `$id` 的新值，并用 `8` 调用 `item`。
+
+文档缓存不保存响应数据。自动[持久化查询](persisted_queries.md)会启用这个缓存，并允许客户端用哈希代替查询文本。HTTP 响应缓存见[缓存控制](cache_control.md)。
 
 ## 为许多对象加载一次
 

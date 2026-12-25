@@ -2,13 +2,13 @@
 title: Cache control
 ---
 
-`cache_control` says how long the value of a field may be cached, and by whom. The response has the strictest of what its fields say, and the integrations send that as the header `Cache-Control`.
+`cache_control` tells HTTP caches who may reuse a response and for how long. The integrations combine the policies of the selected fields into one `Cache-Control` header.
 
 - `max_age` is a number of seconds. The smallest one of the response counts.
 - `private` is for a value that belongs to one user. One such field makes the whole response `private`. Without it, the value is `public`.
-- `no_cache` is for a value that a cache has to ask for again each time.
+- `no_cache` allows storage but requires revalidation before reuse.
 
-It stands on an object, for all of its fields, or on a field. In a program, `Response::cache_control` has the result, and `CacheControl::value` the text of the header.
+Set the policy on an object to cover its fields, or on an individual field. Inspect `Response::cache_control` for the combined policy and `CacheControl::value()` for the header text.
 
 ```rust
 # extern crate graphql_turbo;
@@ -30,6 +30,18 @@ impl Query {
         3
     }
 }
+# #[tokio::main]
+# async fn main() {
+# let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+# for (query, header) in [
+#     ("{ value1 }", "max-age=30"),
+#     ("{ value1 value2 }", "max-age=30, private"),
+#     ("{ value3 }", "max-age=60"),
+# ] {
+#     let response = schema.execute(query).await.into_result().unwrap();
+#     assert_eq!(response.cache_control.value().as_deref(), Some(header));
+# }
+# }
 ```
 
 | Query | Header |
@@ -64,7 +76,16 @@ There is no header if nothing in the schema says anything about caches. A respon
 
 ## Requests for what has changed
 
-With `RequestOptions::conditional_get`, the response to a `GET` request has an `ETag`. A client that sends it back in `If-None-Match` gets the status `304 Not Modified` and no body if the response would be the same. This needs the feature `persisted-queries`, and is off by default:
+<figure class="diagram">
+<figcaption>Revalidating an unchanged response</figcaption>
+<div class="endpoints"><span>Client</span> <span>Server</span></div>
+<div class="wire"><span>Client · GET</span></div>
+<div class="wire back"><span>Server · 200 + body + ETag "v1"</span></div>
+<div class="wire"><span>Client · GET · If-None-Match: "v1"</span></div>
+<div class="wire back"><span>Server · 304 · reuse stored body</span></div>
+</figure>
+
+`"v1"` represents an opaque tag. If the response changes, the server returns a new body and tag. To enable conditional requests, turn on the `persisted-queries` feature and opt in with `RequestOptions::conditional_get`.
 
 ```rust
 # extern crate graphql_turbo;
@@ -82,7 +103,7 @@ In axum they are set with `GraphQL::options` or the layer `GraphQLOptions`, and 
 
 The hash has a random seed, which is another one each time the server starts. Then a client gets the whole response again, once. Several servers behind one cache or load balancer have to have the same seed, or a tag of one means nothing to the others: `RequestOptions::etag_seed` sets a number that you choose at random and do not publish.
 
-The server keeps no responses. It runs the query for each request, and the tag is a hash of what comes out, so this saves the transfer and not the work. A resolver that knows a version of its data can set the tag, and then nothing is hashed:
+The server still executes the query and hashes the result. A 304 saves bandwidth. If a resolver already knows the version of the entire response, it can supply its own tag to skip hashing.
 
 ```rust
 # extern crate graphql_turbo;

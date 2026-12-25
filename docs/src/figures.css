@@ -1,0 +1,182 @@
+/* SPDX-License-Identifier: MIT OR Apache-2.0 */
+/* Copyright (C) The graphql-turbo authors and the async-graphql authors. */
+
+/* Diagrams use live text. Their reading order also works without the stylesheet. */
+.sl-markdown-content figure.diagram {
+  --ink: var(--sl-color-white);
+  --line: var(--sl-color-gray-5);
+  --accent: var(--sl-color-accent-high);
+  --wash: color-mix(in srgb, var(--sl-color-accent) 11%, transparent);
+  --result: light-dark(#076657, #7de4c6);
+  --tint: color-mix(in srgb, var(--result) 10%, transparent);
+  margin-inline: 0;
+  padding: clamp(0.75rem, 3vw, 1.25rem);
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+  font-size: 0.95rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+.sl-markdown-content .diagram * {
+  margin: 0;
+}
+
+.diagram figcaption {
+  color: var(--ink);
+  font-weight: 600;
+  padding-bottom: 0.85rem;
+}
+
+.diagram :is(b, samp) {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.diagram samp {
+  font-family: var(--sl-font-mono);
+  font-size: 0.92em;
+}
+
+.diagram .pair {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  gap: 0.75rem;
+}
+
+.diagram .pair > div, .diagram .nest {
+  padding: 0.75rem;
+  background: var(--wash);
+  border-inline-start: 3px solid var(--accent);
+  border-radius: 0 0.4rem 0.4rem 0;
+}
+
+.diagram .pair > div + div, .diagram .nest .nest {
+  background: var(--tint);
+  border-color: var(--result);
+}
+
+.diagram .pair > div + div b, .diagram .nest .nest b {
+  color: var(--result);
+}
+
+.diagram .pair b {
+  display: block;
+}
+
+.diagram .nest .nest {
+  margin-block: 0.6rem;
+}
+
+/* Aligned rows share a start time. Serial fields occupy successive columns. */
+.diagram .schedule {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  margin-block: 0.6rem;
+  gap: 0.2rem;
+  text-align: center;
+}
+
+.diagram .schedule samp {
+  grid-column: 1 / -1;
+  padding: 0.2rem;
+  background: var(--wash);
+  border-radius: 0.25rem;
+}
+
+.diagram .serial samp {
+  grid-column: 1;
+  color: var(--result);
+  background: var(--tint);
+}
+
+.diagram .serial samp + samp {
+  grid-area: 2 / 2;
+}
+
+/* Protocol messages between two endpoints. */
+.diagram .wire {
+  display: grid;
+  grid-template-columns: minmax(1.4rem, 1fr) minmax(0, auto) minmax(1.4rem, 1fr);
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.4rem;
+  border-inline: 2px solid var(--line);
+  color: var(--accent);
+  text-align: center;
+}
+
+.diagram .endpoints {
+  display: flex;
+  justify-content: space-between;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.diagram .wire::before, .diagram .wire::after {
+  content: '';
+  height: 2px;
+  background: currentColor;
+}
+
+.diagram .back {
+  color: var(--result);
+}
+
+.diagram .wire:not(.back)::after, .diagram .back::before {
+  height: 0.7rem;
+  clip-path: polygon(0 42%, calc(100% - 9px) 42%, calc(100% - 9px) 0, 100% 50%, calc(100% - 9px) 100%, calc(100% - 9px) 58%, 0 58%);
+}
+
+.diagram .back::before {
+  transform: scaleX(-1);
+}
+
+/* A page of edges, with the exclusive cursor marked separately. */
+.diagram .edges {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 0.25rem;
+  text-align: center;
+  padding-block: 0.5rem;
+}
+
+.diagram .edges > * {
+  padding: 0.4rem 0;
+  border-radius: 0.35rem;
+  background: var(--sl-color-gray-6);
+}
+
+.diagram .edges b {
+  background: var(--wash);
+  outline: 2px dashed var(--accent);
+  outline-offset: -2px;
+}
+
+.diagram .edges strong {
+  color: var(--result);
+  background: var(--tint);
+  border-bottom: 3px solid currentColor;
+}
+
+/* The length of each bar counts successive factors of 100. */
+.diagram .growth {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.diagram .growth i {
+  height: 0.8rem;
+  width: calc(var(--level) * 25%);
+  background: linear-gradient(to right, var(--accent) calc(100% - 3px), transparent 0)
+    0 0 / calc(100% / var(--level)) 100%;
+  border-radius: 0 0.2rem 0.2rem 0;
+}
+
+.diagram .growth strong {
+  text-align: end;
+  color: var(--ink);
+}

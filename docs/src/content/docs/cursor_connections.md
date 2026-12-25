@@ -2,9 +2,19 @@
 title: Cursor connections
 ---
 
-The [cursor connections of Relay](https://relay.dev/graphql/connections.htm) are a way to page through a list: the client asks for the `first` items `after` a cursor, or the `last` ones `before` one.
+[Relay cursor connections](https://relay.dev/graphql/connections.htm) let clients page through a stable ordering. To move forward, pass the previous page's `endCursor` as `after`. To move backward, pass `startCursor` as `before`. The boundary item is excluded in both directions.
 
-`connection::query` reads the four arguments. It refuses a negative number and a cursor that cannot be decoded, and calls the closure with the rest. The closure makes the `Connection`, and says whether there is a page before and one after it.
+<figure class="diagram">
+<figcaption>Two ways to select nodes 5 and 6</figcaption>
+<samp>first: 2, after: "4"</samp>
+<div class="edges"><span>3</span> <b>4</b> <strong>5</strong> <strong>6</strong> <span>7</span> <span>8</span></div>
+<samp>last: 2, before: "7"</samp>
+<div class="edges"><span>3</span> <span>4</span> <strong>5</strong> <strong>6</strong> <b>7</b> <span>8</span></div>
+</figure>
+
+The dashed outline marks the excluded cursor. The underlined items form the page, in the same order either way. These cursors are numbers for illustration. Clients should pass cursor strings back unchanged.
+
+`connection::query` rejects negative `first` or `last` values and cursors it cannot decode. It passes the decoded bounds to your closure, which selects the edges and sets `hasPreviousPage` and `hasNextPage` on the connection.
 
 ```rust
 # extern crate graphql_turbo;
@@ -55,6 +65,7 @@ assert_eq!(
     value!({ "numbers": { "nodes": [5, 6], "pageInfo": { "hasNextPage": true, "endCursor": "6" } } })
 );
 # for (arguments, nodes) in [
+#     (r#"last: 2, before: "7""#, vec![5, 6]),
 #     (r#"after: "18446744073709551615""#, vec![]),
 #     (r#"last: 3, before: "2""#, vec![0, 1]),
 #     (r#"first: 2147483647, after: "9997""#, vec![9998, 9999]),

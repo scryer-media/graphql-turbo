@@ -2,7 +2,7 @@
 title: DataLoader
 ---
 
-A query for a list can make a server ask its database once for every item, and often for the same thing again. A `DataLoader` collects these and asks once. It needs the feature `dataloader`.
+A `DataLoader` groups concurrent lookups by key. Enable `dataloader` for the loader and `tokio` for the `TokioSpawner` and `TokioTimer` used below.
 
 ## The problem
 
@@ -45,7 +45,7 @@ impl User {
 }
 ```
 
-For a hundred todos that is a hundred questions after the first one, even if all of them have the same user:
+Fetching 100 todos takes one query for the list and 100 more for the names. This is the **N+1 problem**. Even two todos with the same user ID trigger separate lookups.
 
 ```sql
 SELECT id, title, user_id FROM todos
@@ -133,18 +133,28 @@ The error is `Clone`, as every resolver that waits for the batch gets it. Put on
 
 `DataLoader::new` also takes what spawns its tasks, and a timer. The feature `tokio` has `TokioSpawner` and `TokioTimer`, and `TokioSpawner::current` has to be called in a runtime. For another runtime, implement `runtime::Spawn` and `runtime::Timer`.
 
-Now there are two questions, however long the list is:
+When the lookups fit in one batch, the database receives just two queries.
 
 ```sql
 SELECT id, title, user_id FROM todos
 SELECT id, name FROM users WHERE id = ANY('{1,2}')
 ```
 
+For example, suppose user 2 has no database row. `in_order` restores the missing position, and the loader sends user 1's result to both callers.
+
+| Stage | Values |
+| --- | --- |
+| Three calls to `load_one` | `1`, `2`, `1` |
+| Distinct keys in one batch | `[1, 2]` |
+| Database rows | `[(1, "user 1")]` |
+| `in_order` | `[Some("user 1"), None]` |
+| Results in caller order | `Some("user 1")`, `None`, `Some("user 1")` |
+
 ## When it loads
 
-The executor calls the resolvers of all fields that are there before it waits. Then the keys that these have asked for are loaded at once: each level of a query is one batch, and no time passes for it. The requests of a batch request share their batches as well.
+By default the executor collects keys while it polls ready resolvers. When the request yields, it dispatches the pending keys without a timer. Operations in an HTTP batch can share a loader and a batch.
 
-A resolver that waits for something else before it asks the loader is too late for that batch. Its key is in the next one, with those of all resolvers that go on at the same moment, which is loaded as soon as the request waits again. To collect such keys, or those of several requests, set a delay. Each batch then waits that long after its first key:
+A resolver that waits for other I/O first may miss that batch. Set a delay to collect keys across polls or requests. The timer starts with the first key. Reaching `max_batch_size` dispatches the batch early.
 
 ```rust
 # extern crate graphql_turbo;
@@ -169,7 +179,7 @@ let loader = DataLoader::new(UserNames, TokioSpawner::current(), TokioTimer::def
 
 A batch has at most 1,000 keys. `max_batch_size` changes that.
 
-A resolver must not block its thread until the loader answers, as with a `block_on` in it. The poll of the request then never ends, and nothing is loaded. With a delay and a runtime of several threads it still works.
+Always `.await` the load. Blocking the executor thread with `block_on` can prevent the request from yielding, leaving the loader waiting indefinitely.
 
 What is asked for outside of a request, as in a task of its own, waits for a millisecond if no delay is set, and for no time after `without_delay()`.
 

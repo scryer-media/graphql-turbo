@@ -2,7 +2,7 @@
 title: SDL Export
 ---
 
-`Schema::sdl` writes the schema in the Schema Definition Language, which code generators and other tools read:
+`Schema::sdl()` returns the schema as a string in GraphQL Schema Definition Language (SDL). Save the string to a file for a client generator, or compare it with an expected schema in a [test](testing.md).
 
 ```rust
 # extern crate graphql_turbo;
@@ -57,7 +57,7 @@ assert!(sdl.contains("    version: String!"));
 
 ## A build without the resolvers
 
-A program that only writes the schema to a file needs no resolvers, and compiles faster without them. They are the default feature `resolvers`. In a build without it, the macros give each resolver an empty body, and leave out guards, validators and complexities. The text of the schema is the same.
+If a program only exports SDL, build it without the default `resolvers` feature. The macros omit resolver implementations, guards, validators and complexity calculations while retaining the schema descriptions and signatures. This build cannot execute operations.
 
 Give your crate a feature of the same name, and put what only the resolvers use under it:
 
@@ -71,7 +71,7 @@ resolvers = [
 ]
 
 [dependencies]
-graphql-turbo = { version = "8.0.0", default-features = false }
+graphql-turbo = { version = "1.0.0", default-features = false }
 app = { path = "../app", optional = true }
 ```
 

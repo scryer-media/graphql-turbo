@@ -2,7 +2,7 @@
 title: WebSockets
 ---
 
-[Subscriptions](subscription.md) go over a WebSocket, and queries and mutations can as well. This needs the feature `ws` of [axum](integrations_to_axum.md#subscriptions) or [actix-web](integrations_to_actix_web.md#subscriptions).
+Use a WebSocket for [subscriptions](subscription.md), queries or mutations. Enable the `ws` feature on the [axum integration](integrations_to_axum.md#subscriptions) or [actix-web integration](integrations_to_actix_web.md#subscriptions).
 
 ## Protocols
 
@@ -15,7 +15,20 @@ The client names the protocol in the header `Sec-WebSocket-Protocol`:
 
 ## The life of a connection
 
-The client sends `connection_init` first, with a payload of its choice. `on_connection_init` gets it, and what it returns is the data of the connection, which a resolver finds with `Context::data`. If it returns an error, the connection is closed. A token that expires is not checked again: end the stream of the resolver when it does.
+<figure class="diagram">
+<figcaption>One finite subscription over graphql-transport-ws</figcaption>
+<div class="endpoints"><span>Client</span> <span>Server</span></div>
+<div class="wire"><span>Client · connection_init</span></div>
+<div class="wire back"><span>Server · connection_ack</span></div>
+<div class="wire"><span>Client · subscribe (id 1)</span></div>
+<div class="wire back"><span>Server · next (id 1)</span></div>
+<div class="wire back"><span>Server · next (id 1)</span></div>
+<div class="wire back"><span>Server · complete (id 1)</span></div>
+</figure>
+
+Wait for `connection_ack` before subscribing. The server sends a `next` message for each result. When the stream ends, `complete` ends that operation. The connection can carry other operations, each with its own ID. A client can send `complete` to stop an operation early.
+
+`on_connection_init` receives the client's initialization payload. Resolvers can read the returned connection data through `Context::data`. An initialization error ends the connection. The server does not recheck the token on each event. If access depends on that token, end the resolver's stream when the token expires.
 
 `on_ping` is called when a client of `graphql-transport-ws` sends a `ping`, and what it returns is the payload of the `pong`.
 

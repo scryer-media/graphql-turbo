@@ -2,7 +2,7 @@
 title: GraphiQL
 ---
 
-[GraphiQL](https://github.com/graphql/graphiql) is a page to write and run queries in the browser. With the feature `graphiql`, `http::GraphiQLSource` makes it:
+Enable `graphiql` to serve the [GraphiQL](https://github.com/graphql/graphiql) browser editor with `http::GraphiQLSource`. This example serves the editor at `/graphiql`, sends HTTP operations to `/graphql` and connects to `/ws` for subscriptions. The WebSocket route needs the `ws` feature on `graphql-turbo-axum`.
 
 ```rust
 # extern crate graphql_turbo;

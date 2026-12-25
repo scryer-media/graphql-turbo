@@ -2,7 +2,7 @@
 title: Generics
 ---
 
-GraphQL has no generics, so each type that a generic object is used with needs a name of its own. There are two ways to give it.
+Each concrete use of a Rust generic needs a distinct GraphQL type name. Use `concrete` to list the supported types explicitly, or implement `TypeName` to calculate the name from the type parameter.
 
 ## Concrete Instantiation
 

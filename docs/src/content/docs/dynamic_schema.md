@@ -2,7 +2,9 @@
 title: Dynamic schemas
 ---
 
-The macros make a schema from Rust types. If the types are only known when the program runs, for example because they come from the tables of a database, build the schema from values. This needs the feature `dynamic-schema`.
+If your application discovers types at run time, enable `dynamic-schema` and build the schema from values. For example, you can turn database metadata into GraphQL fields at startup.
+
+`Query.books` checks the page size before constructing the list. Each `FieldValue::owned_any` carries one `Book` to the `title` resolver. Recover it with `ctx.parent_value.try_downcast_ref::<Book>()?`.
 
 ```rust
 # extern crate graphql_turbo;
@@ -29,6 +31,9 @@ let query = Object::new("Query").field(
     Field::new("books", TypeRef::named_nn_list_nn("Book"), |ctx| {
         FieldFuture::new(async move {
             let first = ctx.args.try_get("first")?.i64()?;
+            if !(0..=100).contains(&first) {
+                return Err(graphql_turbo::Error::new("Expected first between 0 and 100"));
+            }
             let books = (1..=first).map(|n| Book { title: format!("Volume {n}") });
             Ok(Some(FieldValue::list(books.map(FieldValue::owned_any))))
         })
@@ -42,6 +47,8 @@ let schema = Schema::build("Query", None, None)
     .finish()
     .unwrap();
 
+# let invalid = schema.execute("{ books(first: 101) { title } }").await;
+# assert_eq!(invalid.errors[0].message, "Expected first between 0 and 100");
 let response = schema.execute("{ books(first: 2) { title } }").await;
 assert_eq!(
     response.data,

@@ -2,15 +2,27 @@
 title: Error handling
 ---
 
-A resolver that can fail returns a `Result`. That of this library is `std::result::Result<T, E>` with `graphql_turbo::Error` for `E`, if you name no other.
+Return `Result<T>` when a resolver can fail. This is shorthand for `std::result::Result<T, graphql_turbo::Error>`. You can also specify your own error type as `Result<T, E>`.
 
-`?` turns any error that implements `Display` and is `Send`, `Sync` and `'static` into an `Error` with the same message. A field that fails is `null` if it may be, and otherwise the object it is in is.
+`?` converts errors that implement `Display + Send + Sync + 'static` into an `Error` with the same message. Use a public message if the original error contains internal details.
+
+When a resolver fails, GraphQL records the error path and replaces the nearest nullable value with `null`. If every field on the path is non-null, the entire `data` value becomes `null`.
+
+<figure class="diagram">
+<figcaption>If user.name fails and user is nullable</figcaption>
+<div class="pair">
+<div><b>name: String</b>Only the field becomes null.<br><samp>{"user":{"name":null}}</samp></div>
+<div><b>name: String!</b>The error propagates to the user.<br><samp>{"user":null}</samp></div>
+</div>
+</figure>
+
+Both examples show `data` only. In both responses, `errors[0].path` is `["user", "name"]`. The same rule applies to [lists and their items](typesystem.md).
 
 This resolver adds a code to the error. [Error extensions](error_extensions.md) has more about it.
 
 ```rust
 # extern crate graphql_turbo;
-# use std::num::ParseIntError;
+use std::num::ParseIntError;
 use graphql_turbo::*;
 
 struct Query;
@@ -22,7 +34,29 @@ impl Query {
             .parse()
             .map_err(|err: ParseIntError| err.extend_with(|_, e| e.set("code", 400)))?)
     }
+#     fn user(&self) -> Option<User> { Some(User) }
 }
+# struct User;
+# #[Object]
+# impl User {
+#     fn optional(&self) -> Result<Option<String>> { Err(Error::new("Unavailable")) }
+#     fn required(&self) -> Result<String> { Err(Error::new("Unavailable")) }
+# }
+# #[tokio::main]
+# async fn main() {
+# let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+# for (query, data) in [
+#     ("{ user { name: optional } }", value!({"user": {"name": null}})),
+#     ("{ user { name: required } }", value!({"user": null})),
+# ] {
+#     let response = schema.execute(query).await;
+#     assert_eq!(response.data, data);
+#     assert_eq!(response.errors.len(), 1);
+#     assert_eq!(response.errors[0].path(), &[
+#         PathSegment::Field("user".into()), PathSegment::Field("name".into()),
+#     ]);
+# }
+# }
 ```
 
 ## Errors in subscriptions

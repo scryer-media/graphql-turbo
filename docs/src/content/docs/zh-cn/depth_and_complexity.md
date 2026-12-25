@@ -2,7 +2,7 @@
 title: 查询的深度和复杂度
 ---
 
-很短的查询也可能请求很多内容。对深度和复杂度的限制可以在执行任何内容之前拒绝这样的查询。两者默认都没有设置，因为合适的数字取决于模式。其他限制见[限制](limits.md)，其中大多数默认启用。
+深度衡量字段嵌套的层数，复杂度估算查询的工作量。在模式上设置这两项限制，就能在运行任何 Resolver 之前拒绝代价过高的操作。这两项默认都不设上限。递归深度和选择项数量另有[限制](limits.md)。
 
 ## 代价很高的查询
 
@@ -20,7 +20,7 @@ type Post {
 }
 ```
 
-因此这个查询会请求一亿个标题：
+如果每个列表都返回 100 篇文章，这个查询就会取回一亿个标题。
 
 ```graphql
 {
@@ -36,9 +36,21 @@ type Post {
 }
 ```
 
+<figure class="diagram">
+<figcaption>四层列表，每个列表有 100 项</figcaption>
+<div class="growth">
+<samp>posts</samp><i style="--level: 1"></i><strong>100</strong>
+<samp>related</samp><i style="--level: 2"></i><strong>10,000</strong>
+<samp>related</samp><i style="--level: 3"></i><strong>1,000,000</strong>
+<samp>related</samp><i style="--level: 4"></i><strong>100,000,000</strong>
+</div>
+</figure>
+
+图中条形每增加一格，文章总数就变成原来的 100 倍。算上 `title`，查询深度为 5。无论 `count` 是多少，默认复杂度都是 5。要计入列表的开销，请让字段的复杂度公式使用 `count`。
+
 ## 限制深度
 
-深度是字段嵌套的层数。这里是 `3`：
+从根开始，沿最长路径统计字段数。这里 `a → b → c` 的深度为 3。
 
 ```graphql
 {
@@ -92,27 +104,47 @@ let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
 
 ## 字段的复杂度
 
-`complexity` 设置字段的复杂度：一个数字，或者返回 `usize` 的表达式。表达式可以使用字段的参数和 `child_complexity`，后者是其中所选内容的总和。
+`complexity` 可以是固定值，也可以是返回 `usize` 的表达式。自定义公式会替换整个字段的默认开销。要计入所选子字段的开销，请在公式中使用 `child_complexity`。
 
-返回列表的字段应当为每一项计数，如这里的 `values`：
+这里 `posts` 本身计 1，再按请求的文章数累加子字段的开销。如果只选 `title`，两篇文章的复杂度为 3，三篇为 4。因此第一个查询通过，第二个被拒绝。
 
 ```rust
 # extern crate graphql_turbo;
-# use graphql_turbo::*;
+use graphql_turbo::*;
+
+#[derive(SimpleObject)]
+struct Post {
+    title: String,
+}
+
 struct Query;
 
 #[Object]
 impl Query {
     #[graphql(complexity = 5)]
     async fn value(&self) -> i32 {
-        todo!()
+        42
     }
 
-    #[graphql(complexity = "count.saturating_mul(child_complexity)")]
-    async fn values(&self, count: usize) -> i32 {
-        todo!()
+    #[graphql(complexity = "1usize.saturating_add(count.saturating_mul(child_complexity))")]
+    async fn posts(&self, count: usize) -> Vec<Post> {
+        ["A", "B", "C"].into_iter().take(count)
+            .map(|title| Post { title: title.into() })
+            .collect()
     }
 }
+
+# #[tokio::main]
+# async fn main() {
+let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+    .limit_complexity(3)
+    .finish().unwrap();
+
+let ok = schema.execute("{ posts(count: 2) { title } }").await;
+assert_eq!(ok.data, value!({ "posts": [{ "title": "A" }, { "title": "B" }] }));
+let over = schema.execute("{ posts(count: 3) { title } }").await;
+assert_eq!(over.errors[0].sent_code().as_deref(), Some("QUERY_TOO_COMPLEX"));
+# }
 ```
 
-它在检查查询时计算，所以超过限制的查询不会执行任何内容。
+使用饱和运算，避免过大的参数导致开销溢出后变小。标量列表没有子字段，应直接按 `count` 计费。

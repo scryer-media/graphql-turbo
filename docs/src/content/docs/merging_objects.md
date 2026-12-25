@@ -2,7 +2,7 @@
 title: Merging Objects
 ---
 
-An `#[Object]` is one `impl` block. A second one for the same type does not compile:
+To split a query root across modules, give each module its own object and combine them with `MergedObject`. Applying `#[Object]` to two `impl` blocks for `Query` produces conflicting implementations. This first example deliberately fails to compile.
 
 ```rust,compile_fail
 # extern crate graphql_turbo;
@@ -27,7 +27,7 @@ impl Query {
 }
 ```
 
-To spread the resolvers over several modules, write an object for each part and merge them with `#[derive(MergedObject)]`. The schema has one type with the fields of all parts.
+In the working version, Rust keeps `UserQuery` and `MovieQuery` separate. GraphQL clients still select `users` and `movies` directly on `Query`.
 
 ```rust
 # extern crate graphql_turbo;

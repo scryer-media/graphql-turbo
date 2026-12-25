@@ -2,7 +2,7 @@
 title: 测试
 ---
 
-模式不需要服务器就能运行，所以测试可以直接对它执行请求。`value!` 写出响应应有的内容：
+用 `schema.execute` 直接测试 Resolver，无需启动 HTTP 服务器。第一个请求同时提供变量和请求数据。第二个请求省略了必填参数 `name`，因此校验失败。
 
 ```rust
 # extern crate graphql_turbo;
@@ -34,9 +34,9 @@ assert_eq!(response.errors[0].code, Some(ErrorCode::ValidationFailed));
 # }
 ```
 
-`Response::into_result` 把带有错误的响应变成 `Err`，配合 `unwrap` 很简短。
+验证成功场景时，`response.into_result().unwrap()` 会在出现任何 GraphQL 错误时使测试失败。测试部分成功的响应时，请分别断言 `response.data` 和 `response.errors`。
 
-如果模式无效，例如两个类型的名称相同，`Schema::finish` 和 `Schema::new` 会返回错误。之后的请求不会发现这样的错误，因此值得有一个构建模式的测试。
+也应测试模式构建。`SchemaBuilder::finish` 和 `Schema::new` 会在执行请求前报告类型重名等错误。
 
 ## 订阅
 

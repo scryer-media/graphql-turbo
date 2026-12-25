@@ -2,7 +2,7 @@
 title: Query complexity and depth
 ---
 
-A short query can ask for a lot. A limit on the depth and one on the complexity refuse such a query before anything is executed. Neither is set by default, as the right number depends on the schema. [Limits](limits.md) has all the others, most of which are.
+Depth measures nesting. Complexity estimates the work a query asks for. Set both limits on the schema to reject expensive operations before any resolver runs. Neither has a default. See [Limits](limits.md) for the separate recursion and selection limits.
 
 ## Expensive queries
 
@@ -20,7 +20,7 @@ type Post {
 }
 ```
 
-So this query asks for a hundred million titles:
+If each list returns 100 posts, this query selects 100 million titles.
 
 ```graphql
 {
@@ -36,9 +36,21 @@ So this query asks for a hundred million titles:
 }
 ```
 
+<figure class="diagram">
+<figcaption>Four lists, each with 100 items</figcaption>
+<div class="growth">
+<samp>posts</samp><i style="--level: 1"></i><strong>100</strong>
+<samp>related</samp><i style="--level: 2"></i><strong>10,000</strong>
+<samp>related</samp><i style="--level: 3"></i><strong>1,000,000</strong>
+<samp>related</samp><i style="--level: 4"></i><strong>100,000,000</strong>
+</div>
+</figure>
+
+Each step in bar length represents a 100-fold increase. The query has depth 5 including `title`. Its default complexity is also 5, regardless of `count`. To account for the lists, assign a cost that uses `count`.
+
 ## Limit the depth
 
-The depth is how many fields are in each other. It is `3` here:
+Count the fields along the longest path from the root. Here `a → b → c` has depth 3.
 
 ```graphql
 {
@@ -92,27 +104,47 @@ let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
 
 ## The complexity of a field
 
-`complexity` sets that of a field: a number, or an expression that returns a `usize`. The expression can use the arguments of the field, and `child_complexity`, which is the sum of all that is selected in it.
+Set `complexity` to a fixed cost or an expression that returns `usize`. A custom expression replaces the default cost for the whole field. Include `child_complexity` to count the selected subfields.
 
-A field with a list should count each item, as `values` does here:
+Here `posts` costs one unit plus the cost of its selection for each requested post. Selecting only `title` costs 3 units for two posts and 4 for three. The schema accepts the first query and rejects the second.
 
 ```rust
 # extern crate graphql_turbo;
-# use graphql_turbo::*;
+use graphql_turbo::*;
+
+#[derive(SimpleObject)]
+struct Post {
+    title: String,
+}
+
 struct Query;
 
 #[Object]
 impl Query {
     #[graphql(complexity = 5)]
     async fn value(&self) -> i32 {
-        todo!()
+        42
     }
 
-    #[graphql(complexity = "count.saturating_mul(child_complexity)")]
-    async fn values(&self, count: usize) -> i32 {
-        todo!()
+    #[graphql(complexity = "1usize.saturating_add(count.saturating_mul(child_complexity))")]
+    async fn posts(&self, count: usize) -> Vec<Post> {
+        ["A", "B", "C"].into_iter().take(count)
+            .map(|title| Post { title: title.into() })
+            .collect()
     }
 }
+
+# #[tokio::main]
+# async fn main() {
+let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+    .limit_complexity(3)
+    .finish().unwrap();
+
+let ok = schema.execute("{ posts(count: 2) { title } }").await;
+assert_eq!(ok.data, value!({ "posts": [{ "title": "A" }, { "title": "B" }] }));
+let over = schema.execute("{ posts(count: 3) { title } }").await;
+assert_eq!(over.errors[0].sent_code().as_deref(), Some("QUERY_TOO_COMPLEX"));
+# }
 ```
 
-It is computed when the query is checked, so nothing of a query that is over the limit runs.
+Use saturating arithmetic so a large argument cannot wrap the cost back to a small number. For a list of scalars there are no subfields, so charge for `count` directly.

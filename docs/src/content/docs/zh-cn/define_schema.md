@@ -2,7 +2,7 @@
 title: 模式 (Schema)
 ---
 
-`Schema::build` 接受查询、变更和订阅类型。没有变更或订阅时，用 `EmptyMutation` 和 `EmptySubscription` 代替。`finish` 返回模式；如果它不是有效的模式，则返回 `SchemaError`，例如两个类型的名称相同，或者某个类型缺少接口要求的字段。
+在启动时构建一次模式。将根对象传给 `Schema::build`，配置构建器，再调用 `finish()`。未使用的根类型用 `EmptyMutation` 和 `EmptySubscription` 代替。若类型重名或对象未完整实现接口等，构建会返回 `SchemaError`。
 
 ```rust
 # extern crate graphql_turbo;
@@ -23,17 +23,17 @@ let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
     .unwrap();
 ```
 
-`Schema::new` 是不带设置的简写。克隆 `Schema` 的代价很小，克隆之间共享一切。
+使用默认设置时可以直接调用 `Schema::new`。克隆模式即可让多个处理函数共享已构建的模式。
 
 ## 模式包含哪些类型
 
-模式包含从这三个类型能够到达的类型，没有被引用的类型不在其中。接口，或者只有接口知道的类型，就可能是这种情况：用 `register_output_type` 和 `register_input_type` 手动添加类型，见[接口](define_interface.md#手动注册接口)。
+构建器从各操作的根类型出发，沿类型引用收集类型。例如，返回具体对象不会自动注册它实现的全部接口。用 `register_output_type` 或 `register_input_type` 补充无法从根访问的类型。参见[手动注册接口](define_interface.md#手动注册接口)。
 
 ## 整数
 
 Rust 的每种整数类型都是 `Int`，而 GraphQL 的 `Int` 是 32 位的。响应中更大的值是其字段的错误。需要 64 位的字段请使用 [`Long`](custom_scalars.md#超过-32-位的整数)。
 
-`int_width(IntWidth::Bits64)` 使每个 `Int` 与它背后的 Rust 类型一样宽。客户端在模式中看不到这一点，把 `Int` 保存为 32 位的客户端可能会失败，或者截断更大的数字。因此它只适合所有客户端都由你控制的服务端。
+`int_width(IntWidth::Bits64)` 允许每个 `Int` 使用底层 Rust 类型的取值范围，但 SDL 和内省中仍然显示 `Int`。仅当所有客户端都能表示这些值时才启用此设置。例如，按 32 位整数生成的客户端无法表示下面的结果。
 
 ```rust
 # extern crate graphql_turbo;

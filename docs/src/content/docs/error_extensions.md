@@ -2,7 +2,7 @@
 title: Error extensions
 ---
 
-An error in a response has a `message`, the `locations` in the query and the `path` of the field. Whatever else a client should know goes into the [`extensions`](https://spec.graphql.org/September2025/#sec-Errors.Extensions), a map with any keys. A program that reads the error should go by these, as the words of the message may change.
+Every GraphQL error has a `message`. Depending on where it occurred, it may also include `locations` in the document and a `path` in the response. Put machine-readable details in [`extensions`](https://spec.graphql.org/September2025/#sec-Errors.Extensions) so clients can act on a stable code even when the wording changes.
 
 `Error::extend_with` sets them:
 

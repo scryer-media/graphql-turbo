@@ -4,7 +4,7 @@ title: 枚举 (Enum)
 
 `Enum` 由各成员都没有字段的 Rust 枚举生成 GraphQL 枚举。该类型必须是 `Copy` 和 `Eq`。
 
-值的名称是大写的成员名称：`NewHope` 是 `NEW_HOPE`。`name` 可以设置别的名称。
+默认情况下，变体名会转换为全大写的下划线形式。例如 `NewHope` 变为 `NEW_HOPE`。在变体上设置 `#[graphql(name = "…")]` 可以指定对外名称。
 
 ```rust
 # extern crate graphql_turbo;

@@ -2,7 +2,7 @@
 name = "graphql-turbo-value"
 readme = "../README.md"
 exclude = ["/tests/", "/benches/"]
-version = "8.0.0"
+version = "1.0.0"
 authors = ["sunli <scott_s829@163.com>", "Koxiaet", "The graphql-turbo authors"]
 edition = "2024"
 description = "GraphQL value for graphql-turbo"
