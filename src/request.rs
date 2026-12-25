@@ -158,15 +158,15 @@ impl Request {
     }
 
     /// Refuse a mutation or a subscription. See
-    /// [`queries_only`](Request::queries_only).
+    /// [`queries_only`](Request#structfield.queries_only).
     #[must_use]
-    pub fn only_queries(mut self) -> Self {
+    pub fn queries_only(mut self) -> Self {
         self.queries_only = true;
         self
     }
 
     /// Set the content type of the response. See
-    /// [`response_format`](Request::response_format).
+    /// [`response_format`](Request#structfield.response_format).
     #[must_use]
     pub fn response_format(self, response_format: ResponseFormat) -> Self {
         Self {
@@ -202,6 +202,43 @@ impl Request {
         }
     }
 
+    /// Name the query by its hash, as a client does that sends no text. See
+    /// [`persisted_query`](Request#structfield.persisted_query).
+    ///
+    /// ```
+    /// use graphql_turbo::{
+    ///     persisted_queries::{PersistedQueries, QueryHash},
+    ///     *,
+    /// };
+    /// # struct Query;
+    /// # #[Object]
+    /// # impl Query {
+    /// #     async fn value(&self) -> i32 { 1 }
+    /// # }
+    ///
+    /// # tokio::runtime::Runtime::new().unwrap().block_on(async {
+    /// let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+    ///     .persisted_queries(PersistedQueries::Automatic { store: None })
+    ///     .finish()
+    ///     .unwrap();
+    /// let hash = QueryHash::of("{ value }");
+    /// // The first request has the text too.
+    /// let request = Request::new("{ value }").persisted_query(hash);
+    /// assert!(schema.execute(request).await.is_ok());
+    /// let request = Request::new("").persisted_query(hash);
+    /// assert_eq!(schema.execute(request).await.data, value!({ "value": 1 }));
+    /// # });
+    /// ```
+    #[cfg(feature = "persisted-queries")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "persisted-queries")))]
+    #[must_use]
+    pub fn persisted_query(self, hash: QueryHash) -> Self {
+        Self {
+            persisted_query: Some(hash),
+            ..self
+        }
+    }
+
     /// Specify the variables.
     #[must_use]
     pub fn variables(self, variables: Variables) -> Self {
@@ -224,7 +261,7 @@ impl Request {
 
     /// Only allow introspection queries for this request.
     #[must_use]
-    pub fn only_introspection(mut self) -> Self {
+    pub fn introspection_only(mut self) -> Self {
         self.introspection_mode = IntrospectionMode::IntrospectionOnly;
         self
     }

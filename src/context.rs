@@ -2,6 +2,7 @@
 
 use std::{
     any::{Any, TypeId},
+    borrow::Cow,
     fmt::{Debug, Formatter},
     ops::Deref,
     sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError},
@@ -21,8 +22,8 @@ pub(crate) use names::{find_field, is_same_name, position_of_field};
 pub use path::{Parents, QueryPathNode, QueryPathSegment};
 
 use crate::{
-    Error, ErrorCode, InputType, InputValueError, Lookahead, Name, OneofObjectType, PathSegment,
-    Pos, Positioned, Response, Result, ServerError, ServerResult, UploadValue, Value,
+    Error, ErrorCode, InputType, InputValueError, Lookahead, Name, OneofObjectType, OutputType,
+    PathSegment, Pos, Positioned, Response, Result, ServerError, ServerResult, UploadValue, Value,
     document_cache::Prepared,
     error::{InputErrorParts, input_server_error},
     extensions::Extensions,
@@ -1104,6 +1105,13 @@ impl<'a> SelectionField<'a> {
             context: self.context,
             on: Some(self.context.schema_env.registry.known_name(type_name)),
         }
+    }
+
+    /// [`for_type`](Self::for_type) with the name of a Rust type.
+    #[must_use]
+    pub fn on<T: OutputType>(&self) -> Self {
+        let name: Cow<'static, str> = T::type_name();
+        self.for_type(&name)
     }
 
     /// The selections directly below this field, with the fragments as they are in

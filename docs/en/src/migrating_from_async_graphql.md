@@ -131,6 +131,7 @@ They are in the order in which a build shows them: first what Cargo and the impo
 | ``no method named `execute` found for enum `Result` `` | [`finish` returns a `Result`](#finish-returns-a-result) |
 | ``the `?` operator can only be applied to values that implement `Try` `` | [A resolver that is called directly](#a-resolver-that-is-called-directly), [Uploads](#uploads) |
 | ``method `is_valid` is not a member of trait `ScalarType` `` | [Scalars of your own](#scalars-of-your-own) |
+| ``no method named `only_introspection` found for struct `Request` `` | `Request::introspection_only`, as `BatchRequest` and `SchemaBuilder` have it |
 | ``no function or associated item named `items` found for enum`` | [The items of an enum](#the-items-of-an-enum) |
 | ``the validators `minimum`, `maximum` and `multiple_of` check numbers`` | [Numbers of your own](#numbers-of-your-own) |
 | ``expected `&Pattern`, found `&str` `` | [Patterns](#patterns) |

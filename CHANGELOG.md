@@ -669,7 +669,8 @@ What a crate that implements the traits of the library itself has to change:
   an escape or which number a literal in it stands for is not looked at.
 - A request with the HTTP method `GET` only executes queries. A mutation or a
   subscription is answered with status 405 and `Allow: POST`.
-  `parse_query_string` sets the new `Request::queries_only` for this, and
+  `parse_query_string` sets the new `Request::queries_only` for this, as the method of
+  that name does, and
   `Response::http_status` and `BatchResponse::http_status` have the status.
 - A body is only read as a request if its content type is `application/json`,
   `application/graphql-response+json` or, with the feature `multipart`,
@@ -829,7 +830,9 @@ What a crate that implements the traits of the library itself has to change:
 - The hash of a persisted query is in `Request::persisted_query`, a `QueryHash`,
   and not in `Request::extensions`. It is read where it is in the text of the
   request, also in a query string, which has no text of its own for each parameter
-  any more. The extension stays in `extensions` if it does not have the right form.
+  any more. A program that builds a request sets it with the method of that name. The extension stays in `extensions` if it does not have the right form.
+- `Request::only_introspection` is `Request::introspection_only`, the name that it has
+  on `BatchRequest` and `SchemaBuilder`.
 - `Extensions` of a request is a `BTreeMap` that takes no memory until something is
   in it. It was a `HashMap` in a public field; `From` makes one from the other.
 - `PersistedQueryManifest::to_json` and `write_json` write a manifest, sorted by the
@@ -1054,7 +1057,7 @@ What a crate that uses the library has to change:
   `ConnectionNameType::description` and `EdgeNameType::description` set those of
   the connection and the edge, or leave them out.
 - Look-ahead can ask about one type. `Lookahead::for_type("Movie")`,
-  `Lookahead::on::<Movie>()` and `SelectionField::for_type` leave out the
+  `Lookahead::on::<Movie>()` and the same two of `SelectionField` leave out the
   selections in fragments on other types. Without a type a field that is selected
   for one implementer of an interface is selected, as before.
 - `Lookahead::type_conditions` has the types that the fragments of a selection are on.

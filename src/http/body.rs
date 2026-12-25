@@ -21,7 +21,7 @@ use crate::{
 /// Parse a GraphQL request from the query string of a `GET` request.
 ///
 /// Such a request can only have a query, never a mutation or a subscription. See
-/// [`Request::queries_only`].
+/// [`Request::queries_only`](Request#structfield.queries_only).
 pub fn parse_query_string(input: &str) -> Result<Request, ParseRequestError> {
     let invalid = |err: ParameterError| match err {
         ParameterError::Invalid(_, json) if json.kind() != json::ErrorKind::Structure => {
@@ -54,7 +54,7 @@ pub fn parse_query_string(input: &str) -> Result<Request, ParseRequestError> {
         None => return Err(invalid(ParameterError::Missing("query"))),
     };
 
-    let mut request = Request::new(query).only_queries();
+    let mut request = Request::new(query).queries_only();
     request.operation_name = parameters
         .operation_name
         .map(|text| decode(text, &mut buffer).into_owned());

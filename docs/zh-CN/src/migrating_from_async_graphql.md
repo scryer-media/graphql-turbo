@@ -131,6 +131,7 @@ futures-util = { version = "0.3", features = ["sink", "async-await-macro"] }
 | ``no method named `execute` found for enum `Result` `` | [`finish` 返回 `Result`](#finish-返回-result) |
 | ``the `?` operator can only be applied to values that implement `Try` `` | [直接调用解析函数](#直接调用解析函数)、[上传](#上传) |
 | ``method `is_valid` is not a member of trait `ScalarType` `` | [自定义标量](#自定义标量) |
+| ``no method named `only_introspection` found for struct `Request` `` | `Request::introspection_only`，与 `BatchRequest` 和 `SchemaBuilder` 一致 |
 | ``no function or associated item named `items` found for enum`` | [枚举的成员](#枚举的成员) |
 | ``the validators `minimum`, `maximum` and `multiple_of` check numbers`` | [你自己的数字类型](#你自己的数字类型) |
 | ``expected `&Pattern`, found `&str` `` | [正则表达式的模式](#正则表达式的模式) |
