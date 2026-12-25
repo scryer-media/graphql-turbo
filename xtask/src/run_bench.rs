@@ -21,7 +21,11 @@ cargo xtask run-bench [<option of `cargo bench`>...]
     counts the instructions of a program for anybody.";
 
 /// The name of a setting, the directory of its build, and what it sets.
-type Setting = (&'static str, &'static str, &'static [(&'static str, &'static str)]);
+type Setting = (
+    &'static str,
+    &'static str,
+    &'static [(&'static str, &'static str)],
+);
 
 /// The settings that are measured.
 const SETTINGS: [Setting; 2] = [

@@ -635,7 +635,10 @@ impl<S> Shows<S> {
 }
 
 impl<T: ?Sized> Shows<T> {
-    #[expect(clippy::wrong_self_convention, reason = "it is a small value that is passed whole")]
+    #[expect(
+        clippy::wrong_self_convention,
+        reason = "it is a small value that is passed whole"
+    )]
     pub(super) const fn is_enum(self) -> bool {
         matches!(self.way, Way::Enum(_))
     }
@@ -1745,7 +1748,10 @@ impl<T: InputType> Reads<T> {
         );
     }
 
-    #[expect(clippy::wrong_self_convention, reason = "it is a small value that is passed whole")]
+    #[expect(
+        clippy::wrong_self_convention,
+        reason = "it is a small value that is passed whole"
+    )]
     pub(crate) const fn is_known(self) -> bool {
         self.known.ops.is_some()
     }
@@ -2053,7 +2059,10 @@ impl<const N: usize> ReadTable<N> {
     ///
     /// As for [`read_fields`], with all fields of `S`, each one once, and `this` is the
     /// table that this becomes.
-    #[expect(clippy::too_many_arguments, reason = "only the macros of the library call it")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "only the macros of the library call it"
+    )]
     pub const unsafe fn new<
         S,
         P: ReadPlaces,

@@ -209,7 +209,10 @@ impl SchemaInner {
         }
     }
 
-    #[expect(clippy::manual_async_fn, reason = "the bound says once that the future is `Send`")]
+    #[expect(
+        clippy::manual_async_fn,
+        reason = "the bound says once that the future is `Send`"
+    )]
     fn answer_with_hooks(&self, request: Request) -> impl Future<Output = Response> + Send {
         async move {
             let extensions = self.create_extensions(Default::default());
