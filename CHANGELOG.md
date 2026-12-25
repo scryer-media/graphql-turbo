@@ -73,6 +73,23 @@ Changes made to that work since are listed in the sections below.
 
 ### Requests
 
+- Multipart requests are read by the library itself, and `multer` is no
+  dependency any more, so the `multipart` feature adds no package to a build with
+  `axum`. The end of a part is looked for 64 bytes at a time with NEON, SSE2,
+  AVX2 or AVX-512.
+- `ParseRequestError::InvalidMultipart` carries a `MultipartError`, which has a
+  variant for each cause, and says which one it is when it is displayed. A read
+  that fails in the middle of a multipart body is `ParseRequestError::Io`.
+- `MultipartOptions` limits the number of parts (10,000), the size (64 KiB) and
+  the number (64) of the headers of a part, and the length of its name (4 KiB).
+  `max_num_files` counts files; it used to be a limit on the size of the whole
+  request, and only together with `max_file_size`.
+- In the name of a part and of a file, `%22`, `%0D` and `%0A` are read as the
+  quote and the ends of a line for which browsers write them.
+- A multipart request is refused if its boundary is longer than 70 characters, if
+  a boundary does not stand at the start of a line, if the headers of a part are
+  not UTF-8, or if a part has a second `Content-Disposition` or `Content-Type`,
+  or a `Content-Disposition` other than `form-data`.
 - The limits on recursion depth, directives and aliases go into each fragment
   once, however many spreads lead to it. So do the calculations of complexity,
   depth and cache control, for each operation and type it is spread on. What they
@@ -139,8 +156,6 @@ What a crate that uses the library has to change:
   as it is, without a future of their own around it.
 - An `ID` is made from strings, characters, integers and UUIDs. For another type
   that implements `Display`, write `ID(value.to_string())`.
-- `pest` is used without `std`, so no C toolchain wrapper is built to measure the
-  stack.
 
 ### Behaviour
 
@@ -273,70 +288,6 @@ Documents that are read differently:
 - `DirectiveDefinition::is_repeatable` is only true for directives that are
   `repeatable`.
 - Lists nest at most 128 deep in every type, on every target.
-### Memory
-
-- One huge object no longer makes the small ones after it reserve as much.
-
-### Requests
-
-- Multipart requests are read by the library itself, and `multer` is no
-  dependency any more, so the `multipart` feature adds no package to a build with
-  `axum`. The end of a part is looked for 64 bytes at a time with NEON, SSE2,
-  AVX2 or AVX-512.
-- `ParseRequestError::InvalidMultipart` carries a `MultipartError`, which has a
-  variant for each cause, and says which one it is when it is displayed. A read
-  that fails in the middle of a multipart body is `ParseRequestError::Io`.
-- `MultipartOptions` limits the number of parts (10,000), the size (64 KiB) and
-  the number (64) of the headers of a part, and the length of its name (4 KiB).
-  `max_num_files` counts files; it used to be a limit on the size of the whole
-  request, and only together with `max_file_size`.
-- In the name of a part and of a file, `%22`, `%0D` and `%0A` are read as the
-  quote and the ends of a line for which browsers write them.
-- A multipart request is refused if its boundary is longer than 70 characters, if
-  a boundary does not stand at the start of a line, if the headers of a part are
-  not UTF-8, or if a part has a second `Content-Disposition` or `Content-Type`,
-  or a `Content-Disposition` other than `form-data`.
-- The limits on recursion depth, directives and aliases go into each fragment
-  once, however many spreads lead to it.
-
-### JSON
-
-- The feature `serde_json`, a default one, reads and writes JSON with
-  `serde_json`, and brings the conversions from and to its types. The feature
-  `sonic-rs` does it with [sonic-rs](https://github.com/cloudwego/sonic-rs), also
-  when both are enabled. One of them has to be. The integration crates have the
-  same two features.
-- With `default-features = false` and `sonic-rs`, nothing depends on
-  `serde_json`, except that `actix-web` always does.
-- Responses are written straight to JSON text by a writer that comes from the
-  [yaaytravel/async-graphql](https://github.com/yaaytravel/async-graphql) fork.
-  Strings are escaped with SIMD instructions on x86-64 and AArch64.
-- Both libraries read the same: at most 127 lists and objects inside each other
-  (`json::MAX_DEPTH`), at most 4 GiB of text, integers beyond 64 bits as the
-  nearest float, a negative zero in a GraphQL value as `0.0`, and a number that
-  no float can hold as an error.
-
-What a crate that uses the library has to change:
-
-- `Number` is a type of this library, no longer that of `serde_json`.
-- JSON errors are `json::Error`, with a kind, a line and a column, and never text
-  of what was read. The error inside `ParseRequestError` is one too, and
-  `ClientMessage::from_bytes` returns it.
-- `into_json`, `from_json`, `Variables::from_json` and the scalar
-  `serde_json::Value` need the feature `serde_json`. Without it, use
-  `Variables::from_value` and `Json<Value>`.
-- The callbacks `on_connection_init` and `on_ping` of WebSockets take and return
-  `Value` instead of `serde_json::Value`. `from_value` reads a payload into a
-  type.
-- The feature `raw_value` enables `serde_json`. `Rendered::from_json` keeps JSON
-  text as it is without either. `RAW_VALUE_TOKEN` is not public any more.
-- `Rendered::to_value`, `into_tree` and `into_value` of a value, and
-  `into_directive` of a constant directive return a `Result`. The conversion from
-  a constant value to a `Value` with variables is `TryFrom`.
-- Cursors made by `OpaqueCursor` may have other bytes than before.
-- `graphql-turbo-axum` enables only the feature `ws` of axum. An application
-  enables the others it needs, such as `http1`, `tokio` and `json`, itself.
-- `Rendered::deduplicate`, which wrote repeated objects only once, is removed.
 
 ### Integrations
 
