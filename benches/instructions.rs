@@ -97,6 +97,10 @@ impl Arguments {
     async fn id(&self, value: ID) -> bool {
         value.is_empty()
     }
+
+    async fn text(&self, value: String) -> bool {
+        value.is_empty()
+    }
 }
 
 struct Lists {
@@ -237,6 +241,7 @@ fn main() {
         ("int", "{ arguments { int(value: 7) } }".to_owned()),
         ("bool", "{ arguments { boolean(value: true) } }".to_owned()),
         ("id", r#"{ arguments { id(value: "7") } }"#.to_owned()),
+        ("text", r#"{ arguments { text(value: "7") } }"#.to_owned()),
         ("numbers", "{ numbers }".to_owned()),
         ("strings", "{ strings }".to_owned()),
         ("row", "{ rows { __typename } }".to_owned()),
