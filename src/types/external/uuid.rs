@@ -20,8 +20,14 @@ impl From<crate::Uuid> for Uuid {
 native_scalar!(Uuid as crate::Uuid);
 
 impl ScalarType for Uuid {
+    const LOOKS: bool = true;
+
     fn parse(value: Value) -> InputValueResult<Self> {
-        parse_text::<crate::Uuid, _, _>(&value, |text| crate::Uuid::parse(text).map(Into::into))
+        Self::parse_ref(&value)
+    }
+
+    fn parse_ref(value: &Value) -> InputValueResult<Self> {
+        parse_text::<crate::Uuid, _, _>(value, |text| crate::Uuid::parse(text).map(Into::into))
     }
 
     fn to_value(&self) -> Value {

@@ -1,15 +1,16 @@
 use std::borrow::Cow;
 
 use crate::{
-    InputType, InputValueError, InputValueResult, Output, OutputType, Value, registry,
-    resolver_utils::{Returned, View},
+    InputType, InputValueResult, Output, OutputType, Value, registry,
+    resolver_utils::{InputErrorParts, Reads, Returned, Shows, Supplied, View, from_read, layout},
 };
 
 impl<T: InputType> InputType for Option<T> {
+    const READS: Reads<Self> = Reads::option();
+
     type RawValueType = T::RawValueType;
 
-    const TYPE_REF: registry::TypeRef =
-        registry::TypeRef::new(&registry::TypeRefKind::Nullable(T::TYPE_REF));
+    const TYPE_REF: registry::TypeRef = T::TYPE_REF.nullable();
 
     fn type_name() -> Cow<'static, str> {
         T::type_name()
@@ -24,22 +25,19 @@ impl<T: InputType> InputType for Option<T> {
         T::type_name()
     }
 
+    #[inline]
     fn parse(value: Option<Value>) -> InputValueResult<Self> {
-        // The value is moved on as it is, so there is none to drop here.
-        match not_null(value) {
-            None => Ok(None),
-            value => match T::parse(value) {
-                Ok(value) => Ok(Some(value)),
-                Err(err) => Err(InputValueError::from_parts(err.parts)),
-            },
-        }
+        from_read(Self::read_value(&mut Supplied::from(value)))
     }
 
+    #[inline]
+    fn read_value(value: &mut Supplied<'_>) -> Result<Self, Box<InputErrorParts>> {
+        layout::read(value)
+    }
+
+    #[inline]
     fn to_value(&self) -> crate::Result<Value> {
-        match self {
-            Some(value) => value.to_value(),
-            None => Ok(Value::Null),
-        }
+        layout::write(self)
     }
 
     fn as_raw_value(&self) -> Option<&Self::RawValueType> {
@@ -51,8 +49,9 @@ impl<T: InputType> InputType for Option<T> {
 }
 
 impl<T: OutputType> OutputType for Option<T> {
-    const TYPE_REF: registry::TypeRef =
-        registry::TypeRef::new(&registry::TypeRefKind::Nullable(T::TYPE_REF));
+    const SHOWS: Shows<Self> = Shows::option();
+
+    const TYPE_REF: registry::TypeRef = T::TYPE_REF.nullable();
 
     fn type_name() -> Cow<'static, str> {
         T::type_name()
@@ -85,12 +84,6 @@ impl<T: Output> Output for Option<T> {
             None => Returned::view(View::null()),
         }
     }
-}
-
-/// The value unless it is `null` or left out.
-#[inline(never)]
-fn not_null(value: Option<Value>) -> Option<Value> {
-    value.filter(|value| !matches!(value, Value::Null))
 }
 
 #[cfg(test)]

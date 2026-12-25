@@ -1,11 +1,17 @@
 use std::{borrow::Cow, collections::BTreeMap};
 
 use graphql_turbo_value::{JsonPieces, json};
-use serde::{Deserialize, Deserializer, Serialize, Serializer, ser::SerializeStruct};
+use http::{
+    HeaderValue,
+    header::{CACHE_CONTROL, CONTENT_TYPE, VARY},
+};
+use serde_core::{Deserialize, Deserializer, Serialize, Serializer, ser::SerializeStruct};
 
 use crate::{
-    CacheControl, ErrorCode, Result, ServerError, Value, error_code::status_for,
-    http::ResponseFormat,
+    CacheControl, ErrorCode, Result, ServerError, Value,
+    error_code::status_for,
+    http::{Condition, ResponseFormat},
+    members::read_members,
 };
 
 /// Query response
@@ -29,6 +35,8 @@ pub struct Response {
 
     outcome: Outcome,
     format: ResponseFormat,
+    /// The one of the request.
+    pub(crate) condition: Condition,
 }
 
 /// What a request is refused for with these errors. They are of one kind, as each
@@ -73,31 +81,22 @@ impl Serialize for Response {
 
 impl<'de> Deserialize<'de> for Response {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        #[derive(Deserialize)]
-        struct Fields {
-            #[serde(default)]
-            errors: Vec<ServerError>,
-            // `None` only if it is not there.
-            #[serde(default, deserialize_with = "present")]
-            data: Option<Value>,
-            #[serde(default)]
-            extensions: BTreeMap<String, Value>,
-        }
-
-        fn present<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Value>, D::Error> {
-            Value::deserialize(deserializer).map(Some)
-        }
-
-        let fields = Fields::deserialize(deserializer)?;
+        let fields = read_members!(deserializer, "a response", {
+            errors = "errors": Vec<ServerError>,
+            data = "data": Value,
+            extensions = "extensions": BTreeMap<String, Value>,
+        })?;
+        let errors = fields.errors.unwrap_or_default();
         Ok(Self {
-            outcome: if fields.data.is_none() && !fields.errors.is_empty() {
-                Outcome::Refused(refusal_code(&fields.errors))
+            // The data of an operation that ran is there, even if it is `null`.
+            outcome: if fields.data.is_none() && !errors.is_empty() {
+                Outcome::Refused(refusal_code(&errors))
             } else {
                 Outcome::Executed
             },
-            errors: fields.errors,
+            errors,
             data: fields.data.unwrap_or_default(),
-            extensions: fields.extensions,
+            extensions: fields.extensions.unwrap_or_default(),
             ..Default::default()
         })
     }
@@ -205,17 +204,17 @@ impl Response {
     ///
     /// For a request that was executed without an error it is that of
     /// [`cache_control`](Response#structfield.cache_control), and what depends on
-    /// the header `Accept` needs `Vary: accept` with it. A request that was refused
-    /// has `no-store`: another server, or this one with another schema, may take
-    /// it. The two answers that ask for the query of a persisted query have
-    /// `private, no-cache, must-revalidate`, as the next request may find it.
+    /// the header `Accept` needs `Vary: accept` with it. A response with errors has
+    /// `no-store`: the next one may have none, and what was refused may be taken by
+    /// another server, or by this one with another schema. The two answers that ask
+    /// for the query of a persisted query have `private, no-cache, must-revalidate`,
+    /// as the next request may find it.
     #[must_use]
     pub fn cache_control_header(&self) -> Option<Cow<'static, str>> {
         if self.is_ok() {
-            return self.cache_control.value().map(Cow::Owned);
+            return self.cache_control.header();
         }
         match self.outcome {
-            _ if !self.is_request_error() => None,
             Outcome::Refused(Some(code)) if code.is_protocol_reply() => {
                 Some(Cow::Borrowed("private, no-cache, must-revalidate"))
             }
@@ -285,7 +284,7 @@ impl Response {
     /// the answer is long, this does not copy it.
     #[must_use]
     pub fn into_json_text(self) -> Vec<u8> {
-        self.into_json_between(Vec::with_capacity(64), &[])
+        self.into_json_between(Vec::new(), b"")
     }
 
     /// The same between `before` and `end`.
@@ -295,11 +294,23 @@ impl Response {
             before.extend_from_slice(end);
             return before;
         }
-        let mut after = Vec::new();
+        let data = std::mem::take(&mut self.data);
+        // Most have nothing else in them, and then there is one text.
+        if before.is_empty() && end.is_empty() && self.is_ok() && self.extensions.is_empty() {
+            return data.into_json_between(Cow::Borrowed(b"{\"data\":"), b"}");
+        }
         self.start_json(&mut before);
-        self.end_json(&mut after);
-        after.extend_from_slice(end);
-        std::mem::take(&mut self.data).into_json_between(before, &after)
+        let mut after = Vec::new();
+        let after = match (self.extensions.is_empty(), end) {
+            (true, b"") => &b"}"[..],
+            (true, b"}") => b"}}",
+            _ => {
+                self.end_json(&mut after);
+                after.extend_from_slice(end);
+                &after
+            }
+        };
+        data.into_json_between(Cow::Owned(before), after)
     }
 
     /// Writes the response as JSON, the same text as [`Response::to_json`]
@@ -383,14 +394,22 @@ impl Response {
 
 /// Response for batchable queries
 #[allow(clippy::large_enum_variant)]
-#[derive(Debug, Serialize)]
-#[serde(untagged)]
+#[derive(Debug)]
 pub enum BatchResponse {
     /// Response for single queries
     Single(Response),
 
     /// Response for batch queries
     Batch(Vec<Response>),
+}
+
+impl Serialize for BatchResponse {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Single(response) => response.serialize(serializer),
+            Self::Batch(responses) => responses.serialize(serializer),
+        }
+    }
 }
 
 impl BatchResponse {
@@ -473,6 +492,59 @@ impl BatchResponse {
         }
     }
 
+    /// The HTTP response to send this with: the status, the headers and the body.
+    ///
+    /// It has the content type, `Cache-Control` and `Vary`. The headers that the
+    /// resolvers set take the place of the first two, and add to the third. If the
+    /// request was a [conditional](crate::Request#method.conditional) one, it can
+    /// be `304 Not Modified`.
+    #[must_use]
+    pub fn into_http(mut self) -> http::Response<Vec<u8>> {
+        let is_ok = self.is_ok();
+        let status = self.http_status();
+        let content_type = self.content_type();
+        let (own, condition) = match &mut self {
+            BatchResponse::Single(response) => {
+                let condition = std::mem::take(&mut response.condition);
+                if is_ok {
+                    condition.restrict(&mut response.cache_control);
+                }
+                (std::mem::take(&mut response.http_headers), condition)
+            }
+            batch @ BatchResponse::Batch(_) => (batch.http_headers(), Condition::default()),
+        };
+        let cache_control = self.cache_control_header();
+
+        let mut response = http::Response::new(self.into_json_text());
+        *response.status_mut() = status;
+        let headers = response.headers_mut();
+        headers.insert(CONTENT_TYPE, HeaderValue::from_static(content_type));
+        let cache_control = cache_control.and_then(|value| match value {
+            Cow::Borrowed(value) => Some(HeaderValue::from_static(value)),
+            Cow::Owned(value) => HeaderValue::from_str(&value).ok(),
+        });
+        if let Some(value) = cache_control {
+            headers.insert(CACHE_CONTROL, value);
+        }
+        headers.extend(own);
+        if is_ok {
+            condition.restrict_headers(headers);
+        }
+        // A cache is not to give it to a client that wants another type. What a
+        // resolver depends on stays there.
+        if is_ok && headers.contains_key(CACHE_CONTROL) {
+            let vary = condition.vary();
+            headers.append(
+                VARY,
+                vary.unwrap_or_else(|| HeaderValue::from_static("accept")),
+            );
+        }
+        if is_ok {
+            condition.check(&mut response);
+        }
+        response
+    }
+
     /// Gets cache control value
     pub fn cache_control(&self) -> CacheControl {
         match self {
@@ -486,16 +558,13 @@ impl BatchResponse {
     /// The value of the header `Cache-Control`, if there is one. See
     /// [`Response::cache_control_header`].
     ///
-    /// A list with a request that was refused has `no-store`.
+    /// A list with an error has `no-store`.
     #[must_use]
     pub fn cache_control_header(&self) -> Option<Cow<'static, str>> {
         match self {
             BatchResponse::Single(response) => response.cache_control_header(),
-            batch if batch.is_ok() => batch.cache_control().value().map(Cow::Owned),
-            BatchResponse::Batch(responses) => responses
-                .iter()
-                .any(Response::is_request_error)
-                .then_some(Cow::Borrowed(NO_STORE)),
+            batch if batch.is_ok() => batch.cache_control().header(),
+            BatchResponse::Batch(_) => Some(Cow::Borrowed(NO_STORE)),
         }
     }
 

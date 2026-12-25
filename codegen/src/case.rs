@@ -70,6 +70,20 @@ fn lower(word: &str) -> String {
 
 /// `camelCase`
 pub fn camel(name: &str) -> String {
+    // As nearly every field is written in Rust.
+    let is_snake = |byte: u8| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'_');
+    if name.bytes().all(is_snake) {
+        let mut out = String::with_capacity(name.len());
+        for word in name.split('_').filter(|word| !word.is_empty()) {
+            let is_first = out.is_empty();
+            out.push_str(word);
+            let first = out.len() - word.len();
+            if let Some(first) = out.get_mut(first..=first).filter(|_| !is_first) {
+                first.make_ascii_uppercase();
+            }
+        }
+        return out;
+    }
     let words = words(name);
     let mut words = words.into_iter();
     let mut out = words.next().map(lower).unwrap_or_default();

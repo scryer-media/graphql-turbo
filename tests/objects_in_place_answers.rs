@@ -652,7 +652,7 @@ async fn a_field_that_requires_another() {
 
 #[cfg(all(feature = "dataloader", feature = "tokio"))]
 mod loaded {
-    use std::{collections::HashMap, convert::Infallible};
+    use std::convert::Infallible;
 
     use graphql_turbo::{
         dataloader::{DataLoader, Loader},
@@ -667,11 +667,10 @@ mod loaded {
         type Value = i32;
         type Error = Infallible;
 
-        async fn load(&self, keys: &[i32]) -> Result<HashMap<i32, i32>, Infallible> {
+        async fn load(&self, keys: &[i32]) -> Result<Vec<Option<i32>>, Infallible> {
             Ok(keys
                 .iter()
-                .filter(|key| **key != 2)
-                .map(|key| (*key, key * 2))
+                .map(|key| (*key != 2).then_some(key * 2))
                 .collect())
         }
     }

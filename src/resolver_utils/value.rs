@@ -6,9 +6,9 @@ use crate::{
     parser::types::Field,
     resolver_utils::{
         WriteScope,
-        container::{ContainerType, resolve_output},
+        container::{ObjectRef, resolve_output},
         fields::{resolve_object, write_object_now},
-        list::{Items, resolve_items},
+        list::{Items, Told, resolve_items},
         output::{Kind, Returned, View, signed_fits, unsigned_fits},
         pinned::Pinned,
         plan::CHARGED_AT_ONCE,
@@ -17,13 +17,13 @@ use crate::{
 
 pub(super) type BoxValue<'a> = Pinned<dyn Future<Output = ServerResult<Value>> + Send + 'a>;
 
-/// Resolves a value with the selection set of its field. `ty` is the type it has
-/// in the schema, when extensions are to be told.
+/// Resolves a value with the selection set of its field. `told` is what extensions
+/// are told of the items in it.
 pub(super) async fn resolve_view<'a>(
     view: &'a View<'a>,
     ctx: &'a ContextSelectionSet<'a>,
     field: &'a Positioned<Field>,
-    ty: Option<&'a str>,
+    told: Option<&'a Told<'a>>,
 ) -> ServerResult<Value> {
     let nullable = view.nullable;
     let mut view = view;
@@ -32,13 +32,14 @@ pub(super) async fn resolve_view<'a>(
     }
     let result = match &view.kind {
         Kind::Object(object) => resolve_object(ctx, *object, None).await,
-        Kind::OwnedObject(object) => resolve_object(ctx, &**object, None).await,
+        Kind::OwnedObject(object) => resolve_object(ctx, ObjectRef::Dyn(&**object), None).await,
         Kind::List(list, len) => {
-            resolve_items(Items::List(*list, *len), None, ctx, field, ty).await
+            resolve_items(Items::List(*list, *len), None, ctx, field, told).await
         }
-        Kind::Items(items) => resolve_items(Items::Views(items), None, ctx, field, ty).await,
+        Kind::Slice(items) => resolve_items(Items::Slice(*items), None, ctx, field, told).await,
+        Kind::Items(items) => resolve_items(Items::Views(items), None, ctx, field, told).await,
         // There may be another one of these in it, and so on.
-        Kind::Owned(output) => resolve_output(output.get(), ctx, field, ty).await,
+        Kind::Owned(output) => resolve_output(output.get(), ctx, field, told).await,
         Kind::Error(err) => {
             let err = Clone::clone(&**err).into_server_error(field.pos);
             Err(ctx.set_error_path(err))
@@ -104,9 +105,9 @@ pub(crate) async fn resolve_returned(
     returned: &Returned<'_>,
     ctx: &ContextSelectionSet<'_>,
     field: &Positioned<Field>,
-    ty: Option<&str>,
+    told: Option<&Told<'_>>,
 ) -> ServerResult<Value> {
-    resolve_view(&returned.as_view(), ctx, field, ty).await
+    resolve_view(&returned.as_view(), ctx, field, told).await
 }
 
 /// What became of writing a value.
@@ -154,14 +155,22 @@ pub(super) fn write_inner(
         Kind::Short(scalar) if scalar.leaf().write(out) => {}
         Kind::Number(value) => out.value(&Value::Number(*value)),
         Kind::Value(value) => out.value(value),
-        Kind::Object(object) => return write_in(*object, view.nullable, scope, at, field, out),
+        Kind::Object(object) => return write_in(object, view.nullable, scope, at, field, out),
         Kind::OwnedObject(object) => {
-            return write_in(&**object, view.nullable, scope, at, field, out);
+            return write_in(
+                &ObjectRef::Dyn(&**object),
+                view.nullable,
+                scope,
+                at,
+                field,
+                out,
+            );
         }
         Kind::List(list, len) => return write_items(Items::List(*list, *len), scope, field, out),
+        Kind::Slice(items) => return write_items(Items::Slice(*items), scope, field, out),
         Kind::Items(items) => return write_items(Items::Views(items), scope, field, out),
         Kind::Owned(output) => {
-            let inner = output.get().view();
+            let inner = output.get().viewed();
             let nullable = view.nullable || inner.nullable;
             return write_view(&View { nullable, ..inner }, scope, at, field, out);
         }
@@ -197,9 +206,10 @@ fn write_now_inner(
     out: &mut JsonWriter,
 ) -> bool {
     let wrote = match view.kind {
-        // These two are most of them, and have nothing to drop either.
-        Kind::Object(object) => write_in(object, view.nullable, scope, None, field, out),
+        // These are most of them, and have nothing to drop either.
+        Kind::Object(object) => write_in(&object, view.nullable, scope, None, field, out),
         Kind::List(list, len) => write_items(Items::List(list, len), scope, field, out),
+        Kind::Slice(items) => write_items(Items::Slice(items), scope, field, out),
         _ => write_inner(&view, scope, None, field, out),
     };
     matches!(wrote, Wrote::Done)
@@ -226,8 +236,8 @@ pub(super) fn write_leaf(view: &View<'_>, scope: &WriteScope<'_>, out: &mut Json
     true
 }
 
-fn write_in(
-    object: &dyn ContainerType,
+pub(super) fn write_in(
+    object: &ObjectRef<'_>,
     nullable: bool,
     scope: &WriteScope<'_>,
     at: Option<&QueryPathNode<'_>>,
@@ -342,8 +352,23 @@ fn write_items(
     field: &Positioned<Field>,
     out: &mut JsonWriter,
 ) -> Wrote {
-    out.raw("[");
     let len = items.len();
+    // Which kind of list it is does not have to be asked for each item.
+    match items {
+        Items::Slice(items) => write_each(len, |index| items.at(index), scope, field, out),
+        items => write_each(len, |index| items.at(index), scope, field, out),
+    }
+}
+
+#[inline]
+fn write_each<'a>(
+    len: usize,
+    at: impl Fn(usize) -> View<'a>,
+    scope: &WriteScope<'_>,
+    field: &Positioned<Field>,
+    out: &mut JsonWriter,
+) -> Wrote {
+    out.raw("[");
     let mut room = Room::new(out.len(), len);
     let is_long = len > FEW;
     for index in 0..len {
@@ -353,7 +378,7 @@ fn write_items(
         if index > 0 {
             out.raw(",");
         }
-        if !write_now(items.at(index), scope, field, out) {
+        if !write_now(at(index), scope, field, out) {
             return Wrote::Waits;
         }
     }

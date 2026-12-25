@@ -8,70 +8,15 @@ use crate::{
     CacheControl, ErrorCode, Pos, Positioned, ServerError, ServerResult,
     hash::HashMap,
     parser::types::{
-        Field, FragmentDefinition, OperationDefinition, Selection, SelectionSet, TypeCondition,
+        Directive, Field, FragmentDefinition, OperationDefinition, Selection, SelectionSet,
+        TypeCondition,
     },
     registry::{MetaField, MetaType},
     validation::{
-        MAX_COMPARISONS, MAX_ERRORS, ValidationResult,
+        Limits, ValidationResult,
         visitor::{RuleError, VisitorContext},
     },
 };
-
-/// How many selections an operation has at most with its fragments written out,
-/// unless the schema says otherwise. How a field is resolved is worked out for each
-/// place it is asked for in, so this bounds the time and the memory of that.
-const MAX_SELECTIONS: usize = 250_000;
-
-/// How many lists of an introspection query are in each other at most, unless the
-/// schema says otherwise. See [`Walk::introspection_lists`].
-const MAX_INTROSPECTION_DEPTH: usize = 2;
-
-/// How many errors of fields a response has at most, unless the schema says
-/// otherwise. There can be one for each field in each item of a list.
-const MAX_EXECUTION_ERRORS: usize = 100_000;
-
-/// How long a response is at most, unless the schema says otherwise.
-const MAX_RESPONSE_BYTES: usize = 256 * 1024 * 1024;
-
-/// How many input values a request reads at most without its own, unless the schema
-/// says otherwise. One takes up to about 80 bytes while a field runs.
-const MAX_INPUT_VALUES: usize = 2_000_000;
-
-/// The limits of a schema.
-#[derive(Copy, Clone, Debug)]
-pub(crate) struct Limits {
-    pub(crate) errors: usize,
-    pub(crate) comparisons: usize,
-    pub(crate) recursive_depth: usize,
-    pub(crate) selections: usize,
-    pub(crate) introspection_depth: usize,
-    pub(crate) execution_errors: usize,
-    pub(crate) input_values: usize,
-    pub(crate) response_bytes: usize,
-    pub(crate) directives: Option<usize>,
-    pub(crate) aliases: Option<usize>,
-    pub(crate) complexity: Option<usize>,
-    pub(crate) depth: Option<usize>,
-}
-
-impl Default for Limits {
-    fn default() -> Self {
-        Self {
-            errors: MAX_ERRORS,
-            comparisons: MAX_COMPARISONS,
-            recursive_depth: 32,
-            selections: MAX_SELECTIONS,
-            introspection_depth: MAX_INTROSPECTION_DEPTH,
-            execution_errors: MAX_EXECUTION_ERRORS,
-            input_values: MAX_INPUT_VALUES,
-            response_bytes: MAX_RESPONSE_BYTES,
-            directives: None,
-            aliases: None,
-            complexity: None,
-            depth: None,
-        }
-    }
-}
 
 impl Limits {
     /// Checks what is known when the walk is done.
@@ -133,6 +78,14 @@ pub(super) fn calculate<'a>(
         #[cfg(test)]
         visited: 0,
     };
+    walk.directives(&operation.node.directives, operation.pos, || {
+        "the operation".to_owned()
+    });
+    for variable in &operation.node.variable_definitions {
+        walk.directives(&variable.node.directives, variable.pos, || {
+            format!("the variable `${}`", crate::echo(&variable.node.name.node))
+        });
+    }
     let place = Place {
         ty: ctx.root_type(operation.node.ty),
         is_entity: false,
@@ -235,7 +188,11 @@ impl<'a> Walk<'a, '_> {
             let measure = match &selection.node {
                 Selection::Field(field) => self.field(field, place, level)?,
                 Selection::InlineFragment(fragment) => {
+                    let pos = fragment.pos;
                     let fragment = &fragment.node;
+                    self.directives(&fragment.directives, pos, || {
+                        "an inline fragment".to_owned()
+                    });
                     let place = match &fragment.type_condition {
                         Some(condition) => self.narrow(place, &condition.node),
                         None => place,
@@ -246,8 +203,15 @@ impl<'a> Walk<'a, '_> {
                     measure
                 }
                 Selection::FragmentSpread(spread) => {
-                    match self.ctx.fragment(&spread.node.fragment_name.node) {
+                    let name = &spread.node.fragment_name.node;
+                    self.directives(&spread.node.directives, spread.pos, || {
+                        format!("a spread of the fragment `{}`", crate::echo(name))
+                    });
+                    match self.ctx.fragment(name) {
                         Some(fragment) => {
+                            self.directives(&fragment.node.directives, fragment.pos, || {
+                                format!("the fragment `{}`", crate::echo(name))
+                            });
                             self.fragment(&fragment.node, place, level, spread.pos)?
                         }
                         None => continue,
@@ -312,6 +276,29 @@ impl<'a> Walk<'a, '_> {
         Ok(measure)
     }
 
+    /// `place` is what the directives are on, for the error.
+    fn directives(
+        &mut self,
+        directives: &[Positioned<Directive>],
+        pos: Pos,
+        place: impl FnOnce() -> String,
+    ) {
+        let max_directives = self.limits.directives;
+        if directives.len() > max_directives && self.refused_directives.is_none() {
+            self.refused_directives = Some(
+                ServerError::coded(
+                    ErrorCode::DirectiveLimitExceeded,
+                    format!(
+                        "The number of directives on {} cannot be greater than `{max_directives}`",
+                        place()
+                    ),
+                    Some(pos),
+                )
+                .with_limit(max_directives, Some(directives.len())),
+            );
+        }
+    }
+
     fn count_selections(&mut self, more: usize, pos: Pos) -> ServerResult<()> {
         self.selections = self.selections.saturating_add(more);
         let limit = self.limits.selections;
@@ -360,23 +347,9 @@ impl<'a> Walk<'a, '_> {
         level: usize,
     ) -> ServerResult<Measure> {
         let node = &field.node;
-        if let Some(max_directives) = self.limits.directives
-            && node.directives.len() > max_directives
-            && self.refused_directives.is_none()
-        {
-            self.refused_directives = Some(
-                ServerError::coded(
-                    ErrorCode::DirectiveLimitExceeded,
-                    format!(
-                        "The number of directives on the field `{}` cannot be greater than `{}`",
-                        crate::echo(&node.name.node),
-                        max_directives
-                    ),
-                    Some(field.pos),
-                )
-                .with_limit(max_directives, Some(node.directives.len())),
-            );
-        }
+        self.directives(&node.directives, field.pos, || {
+            format!("the field `{}`", crate::echo(&node.name.node))
+        });
         if node.alias.is_some() {
             self.aliases = self.aliases.saturating_add(1);
         }
@@ -390,7 +363,7 @@ impl<'a> Walk<'a, '_> {
         let uses_cache_control = self.ctx.registry.uses_cache_control;
         let ty = meta_field
             .filter(|_| has_selections || uses_cache_control)
-            .and_then(|field| self.ctx.concrete_type_by_name(&field.ty));
+            .and_then(|field| field.concrete_type(self.ctx.registry));
         if uses_cache_control
             && let Some(parent) = place.ty
             && let Some(meta_field) = meta_field
@@ -634,7 +607,7 @@ mod tests {
         execution_errors: usize::MAX,
         input_values: usize::MAX,
         response_bytes: usize::MAX,
-        directives: None,
+        directives: usize::MAX,
         aliases: None,
         complexity: None,
         depth: None,
@@ -825,7 +798,7 @@ mod tests {
     #[test]
     fn a_selection_is_visited_once_for_all_limits() {
         let limits = Limits {
-            directives: Some(1),
+            directives: 1,
             aliases: Some(1 << 9),
             complexity: Some(1 << 10),
             depth: Some(2),
@@ -914,7 +887,7 @@ mod tests {
     #[test]
     fn directives_of_chained_fragments() {
         let limits = Limits {
-            directives: Some(1),
+            directives: 1,
             ..NO_LIMITS
         };
         assert!(costs_in_time(doubling(40, "a @x"), limits).is_ok());

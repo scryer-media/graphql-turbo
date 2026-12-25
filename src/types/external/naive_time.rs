@@ -60,8 +60,14 @@ impl TryFrom<LocalTime> for NaiveTime {
 native_scalar!(NaiveDate as Date);
 
 impl ScalarType for NaiveDate {
+    const LOOKS: bool = true;
+
     fn parse(value: Value) -> InputValueResult<Self> {
-        parse_as::<Date, _>(&value)
+        Self::parse_ref(&value)
+    }
+
+    fn parse_ref(value: &Value) -> InputValueResult<Self> {
+        parse_as::<Date, _>(value)
     }
 
     fn write_json(&self, out: &mut JsonWriter) {
@@ -84,8 +90,14 @@ impl ScalarType for NaiveDate {
 native_scalar!(NaiveTime as LocalTime);
 
 impl ScalarType for NaiveTime {
+    const LOOKS: bool = true;
+
     fn parse(value: Value) -> InputValueResult<Self> {
-        parse_as::<LocalTime, _>(&value)
+        Self::parse_ref(&value)
+    }
+
+    fn parse_ref(value: &Value) -> InputValueResult<Self> {
+        parse_as::<LocalTime, _>(value)
     }
 
     fn write_json(&self, out: &mut JsonWriter) {
@@ -112,10 +124,16 @@ impl ScalarType for NaiveTime {
 ///
 /// * `2015-07-01T08:59:60.123`,
 impl ScalarType for NaiveDateTime {
+    const LOOKS: bool = true;
+
     fn parse(value: Value) -> InputValueResult<Self> {
+        Self::parse_ref(&value)
+    }
+
+    fn parse_ref(value: &Value) -> InputValueResult<Self> {
         match value {
-            Value::String(s) => Ok(NaiveDateTime::parse_from_str(&s, "%Y-%m-%dT%H:%M:%S%.f")?),
-            _ => Err(InputValueError::expected_type(value)),
+            Value::String(s) => Ok(NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S%.f")?),
+            _ => Err(InputValueError::expected_type(value.clone())),
         }
     }
 

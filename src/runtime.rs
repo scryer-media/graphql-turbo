@@ -59,6 +59,9 @@ mod tokio {
     }
 }
 use futures_util::future::BoxFuture;
+/// What a `DataLoader` starts its batches with.
+#[doc(no_inline)]
+pub use futures_util::task::{FutureObj, Spawn, SpawnError};
 
 #[cfg(feature = "tokio")]
 pub use self::tokio::{TokioSpawner, TokioTimer};

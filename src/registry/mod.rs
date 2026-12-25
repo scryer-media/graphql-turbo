@@ -4,11 +4,13 @@ mod coordinate;
 mod export_sdl;
 #[allow(unsafe_code)]
 mod static_desc;
+#[cfg(feature = "resolvers")]
 mod stringify_exec_doc;
+mod type_index;
 
 use std::{
     borrow::Cow,
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     fmt::{self, Display, Formatter},
     sync::Arc,
 };
@@ -18,23 +20,51 @@ pub use check::SchemaError;
 pub use coordinate::{SchemaCoordinate, SchemaCoordinateError, SchemaElement};
 pub use export_sdl::SDLExportOptions;
 #[doc(hidden)]
+pub(crate) use static_desc::Kept;
 pub use static_desc::*;
+#[doc(hidden)]
+pub use type_index::TypeIndex;
 
 pub use crate::model::{__DirectiveLocation, location_traits};
 use crate::{
     Any, Context, ID, InputType, InputValueError, InputValueResult, IntWidth, OutputType,
-    Positioned, ScalarType, ServerResult, SubscriptionType, Value, VisitorContext,
+    Positioned, ScalarType, ServerResult, SubscriptionType, Value,
     hash::{HashMap, HashSet, IndexMap, IndexSet},
     int_width::InputRules,
     model::__Schema,
     parser::types::{BaseType as ParsedBaseType, Field, Type as ParsedType, VariableDefinition},
     schema::IntrospectionMode,
+    validation::VisitorContext,
 };
 
 /// A name or a text of a schema. What the macros know when they run is
 /// borrowed from the program itself. Only what is made while the program runs is
 /// owned: a dynamic schema's, and the name of a list type or a generic type.
 pub type Text = Cow<'static, str>;
+
+/// What a type is called that is not nullable. Every field of a schema asks for
+/// one, most often for that of a scalar or of the introspection.
+pub(crate) fn non_null_name(name: &str) -> Text {
+    Text::Borrowed(match name {
+        "Boolean" => "Boolean!",
+        "Float" => "Float!",
+        "ID" => "ID!",
+        "Int" => "Int!",
+        "String" => "String!",
+        "__Directive" => "__Directive!",
+        "__EnumValue" => "__EnumValue!",
+        "__Field" => "__Field!",
+        "__InputValue" => "__InputValue!",
+        "__Schema" => "__Schema!",
+        "__Type" => "__Type!",
+        name => return Text::Owned([name, "!"].concat()),
+    })
+}
+
+/// The name of a list, which is not nullable, of items of this type.
+pub(crate) fn list_name(item: &str) -> Text {
+    Text::Owned(["[", item, "]!"].concat())
+}
 
 fn strip_brackets(type_name: &str) -> Option<&str> {
     type_name
@@ -192,6 +222,8 @@ pub struct MetaInputValue {
     pub description: Option<Text>,
     /// The type of the input value
     pub ty: Text,
+    #[doc(hidden)]
+    pub type_index: TypeIndex,
     /// Field deprecation
     pub deprecation: Deprecation,
     /// The default value of the input value
@@ -219,6 +251,7 @@ impl MetaInputValue {
             name: name.into(),
             description: None,
             ty: ty.into(),
+            type_index: TypeIndex::default(),
             deprecation: Deprecation::NoDeprecated,
             default_value: None,
             visible: None,
@@ -290,6 +323,8 @@ pub struct MetaField {
     pub args: IndexMap<Text, MetaInputValue>,
     /// The type of the field
     pub ty: Text,
+    #[doc(hidden)]
+    pub type_index: TypeIndex,
     /// Field deprecation
     pub deprecation: Deprecation,
     /// Used to create HTTP `Cache-Control` header
@@ -367,7 +402,11 @@ pub fn add_input<'a, T: InputType>(
     registry: &mut Registry,
     name: &'static str,
 ) -> &'a mut MetaInputValue {
-    let value = add_input_value(values, name, T::create_type_info(registry));
+    let ty = T::create_type_info(registry);
+    if values.contains_key(name) {
+        registry.clash(Text::Borrowed(name));
+    }
+    let value = add_input_value(values, name, ty);
     value.is_secret = T::TYPE_REF.is_secret();
     value
 }
@@ -379,6 +418,7 @@ impl MetaField {
             description: None,
             args: IndexMap::default(),
             ty: ty.into(),
+            type_index: TypeIndex::default(),
             deprecation: Deprecation::NoDeprecated,
             cache_control: Default::default(),
             external: false,
@@ -1259,6 +1299,7 @@ impl MetaType {
         }
     }
 
+    #[cfg(feature = "resolvers")]
     #[inline]
     pub fn is_visible(&self, ctx: &Context<'_>) -> bool {
         let visible = match self {
@@ -1384,7 +1425,8 @@ pub struct Registry {
     pub(crate) input: InputRules,
     /// Whether anything in the schema says how long it may be cached.
     pub(crate) uses_cache_control: bool,
-    pub types: BTreeMap<Text, MetaType>,
+    /// The types, in the order of their names once the schema is finished.
+    pub types: IndexMap<Text, MetaType>,
     pub directives: BTreeMap<Text, MetaDirective>,
     pub implements: HashMap<Text, IndexSet<Text>>,
     pub query_type: Text,
@@ -1397,6 +1439,45 @@ pub struct Registry {
     pub enable_suggestions: bool,
     /// The first thing that went wrong while the registry was made.
     pub(crate) error: Option<SchemaError>,
+    /// A name that two fields have of the type that is being made.
+    pub(crate) clash: Option<Text>,
+    /// The types that were asked for last. It is there while the types are collected.
+    pub(crate) recent: Recent,
+}
+
+/// Types that are registered, as they are asked for by code and tables: by the
+/// addresses of their names. Most fields are of one that was asked for before, and to
+/// find it here takes no comparison of text.
+#[derive(Default)]
+pub(crate) struct Recent(Vec<Option<RegisteredType>>);
+
+#[derive(Clone, Copy)]
+struct RegisteredType {
+    name: &'static str,
+    rust_typename: &'static str,
+    type_id: MetaTypeId,
+}
+
+impl Recent {
+    /// Each type has one place, which it may lose to another.
+    const PLACES: usize = 64;
+
+    /// Whether the same was asked for before. If not, it is from now on.
+    fn has(&mut self, ty: RegisteredType) -> bool {
+        if self.0.is_empty() {
+            self.0.resize(Self::PLACES, None);
+        }
+        // A type has its own name most often, but all generic ones share theirs.
+        let at = ty.rust_typename.as_ptr().addr() ^ (ty.name.as_ptr().addr() << 1);
+        let place = &mut self.0[(at ^ (at >> 6)) % Self::PLACES];
+        let is_same = place.is_some_and(|other| {
+            std::ptr::eq(other.name, ty.name)
+                && std::ptr::eq(other.rust_typename, ty.rust_typename)
+                && other.type_id == ty.type_id
+        });
+        *place = Some(ty);
+        is_same
+    }
 }
 
 /// Something of a schema that a directive can be used in the definition of.
@@ -1422,6 +1503,7 @@ impl Registry {
                     name: Text::Borrowed("if"),
                     description: Some(Text::Borrowed("Skipped when true.")),
                     ty: Text::Borrowed("Boolean!"),
+                    type_index: Default::default(),
                     deprecation: Deprecation::NoDeprecated,
                     default_value: None,
                     visible: None,
@@ -1453,6 +1535,7 @@ impl Registry {
                     name: Text::Borrowed("if"),
                     description: Some(Text::Borrowed("Included when true.")),
                     ty: Text::Borrowed("Boolean!"),
+                    type_index: Default::default(),
                     deprecation: Deprecation::NoDeprecated,
                     default_value: None,
                     visible: None,
@@ -1493,6 +1576,7 @@ impl Registry {
                                 .into(),
                         ),
                         ty: Text::Borrowed("String!"),
+                        type_index: Default::default(),
                         deprecation: Deprecation::NoDeprecated,
                         default_value: Some(r#""No longer supported""#.into()),
                         visible: None,
@@ -1523,6 +1607,7 @@ impl Registry {
                         name: Text::Borrowed("url"),
                         description: Some(Text::Borrowed("URL that specifies the behavior of this scalar.")),
                         ty: Text::Borrowed("String!"),
+                        type_index: Default::default(),
                         deprecation: Deprecation::NoDeprecated,
                         default_value: None,
                         visible: None,
@@ -1627,6 +1712,15 @@ impl Registry {
         rust_typename: &'static str,
         type_id: MetaTypeId,
     ) {
+        if let Text::Borrowed(name) = name
+            && self.recent.has(RegisteredType {
+                name,
+                rust_typename,
+                type_id,
+            })
+        {
+            return;
+        }
         match self.types.get(&name) {
             Some(ty) => {
                 if let Some(prev_typename) = ty.rust_typename() {
@@ -1639,7 +1733,11 @@ impl Registry {
                         MetaTypeId::Scalar => {
                             generic_name(rust_typename) != generic_name(prev_typename)
                         }
-                        _ => rust_typename != prev_typename,
+                        // Most often it is the same text in the same place.
+                        _ => {
+                            !std::ptr::eq(rust_typename, prev_typename)
+                                && rust_typename != prev_typename
+                        }
                     } && !self.ignore_name_conflicts.contains(&name);
                     if is_other || ty.type_id() != type_id {
                         self.error
@@ -1655,7 +1753,18 @@ impl Registry {
                 // exist.
                 self.types
                     .insert(name.clone(), type_id.create_fake_type(rust_typename));
+                // The type may be made while another one is.
+                let outer = self.clash.take();
                 let ty = f(self);
+                if let Some(member) = std::mem::replace(&mut self.clash, outer) {
+                    self.error.get_or_insert_with(|| SchemaError::Duplicate {
+                        at: SchemaCoordinate::Member {
+                            ty: &name,
+                            member: &member,
+                        }
+                        .to_string(),
+                    });
+                }
                 *self.types.get_mut(&name).unwrap() = ty;
             }
         }
@@ -1676,8 +1785,51 @@ impl Registry {
             .expect("You definitely encountered a bug!")
     }
 
-    /// The fields of a merged object, whose members register themselves. Of two
-    /// fields with one name the later one counts.
+    /// Notes that the type which is being made has two fields of this name. No
+    /// macro sees the fields of a `ComplexObject`, or of what is flattened or
+    /// merged, next to the others. One of the two would be left out.
+    fn clash(&mut self, name: Text) {
+        self.clash.get_or_insert(name);
+    }
+
+    /// Adds fields that are written elsewhere to those of a type.
+    #[doc(hidden)]
+    pub fn join_fields(
+        &mut self,
+        fields: &mut IndexMap<Text, MetaField>,
+        more: Vec<(Text, MetaField)>,
+    ) {
+        for (name, field) in more {
+            if fields.contains_key(&name) {
+                self.clash(name.clone());
+            }
+            fields.insert(name, field);
+        }
+    }
+
+    /// The fields of the flattened object `T`.
+    #[doc(hidden)]
+    pub fn flattened_fields<T: OutputType>(&mut self) -> Vec<(Text, MetaField)> {
+        match self.create_fake_output_type::<T>() {
+            MetaType::Object { fields, .. } => fields.into_iter().collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Adds the fields of the flattened input object `T`.
+    #[doc(hidden)]
+    pub fn flatten_input<T: InputType>(&mut self, fields: &mut IndexMap<Text, MetaInputValue>) {
+        if let MetaType::InputObject { input_fields, .. } = self.create_fake_input_type::<T>() {
+            for (name, field) in input_fields {
+                if fields.contains_key(&name) {
+                    self.clash(name.clone());
+                }
+                fields.insert(name, field);
+            }
+        }
+    }
+
+    /// The fields of a merged object, whose members register themselves.
     #[doc(hidden)]
     pub fn merged_fields(
         &mut self,
@@ -1687,6 +1839,22 @@ impl Registry {
             .iter()
             .map(|create_type_info| create_type_info(self))
             .collect();
+        self.merge_fields(&names)
+    }
+
+    /// The same for one that has a cache control beside those of its members.
+    #[doc(hidden)]
+    pub fn merged_object(
+        &mut self,
+        cache_control: CacheControl,
+        members: &[fn(&mut Registry) -> Text],
+    ) -> (IndexMap<Text, MetaField>, CacheControl) {
+        let (fields, merged) = self.merged_fields(members);
+        (fields, merged.merge(&cache_control))
+    }
+
+    /// The same for objects that are there already.
+    fn merge_fields(&mut self, names: &[Text]) -> (IndexMap<Text, MetaField>, CacheControl) {
         let members: Vec<_> = names
             .iter()
             .filter_map(|name| {
@@ -1711,14 +1879,20 @@ impl Registry {
             merged_cache_control.max_age = 0;
         }
         let mut merged = IndexMap::default();
+        let mut clash = None;
         for (fields, cache_control) in members {
-            merged.extend(fields.iter().map(|(name, field)| {
+            for (name, field) in fields {
                 let mut field = field.clone();
                 if is_mixed && cache_control.max_age != 0 {
                     self.set_max_age(&mut field, cache_control.max_age);
                 }
-                (name.clone(), field)
-            }));
+                if merged.insert(name.clone(), field).is_some() {
+                    clash.get_or_insert_with(|| name.clone());
+                }
+            }
+        }
+        if let Some(name) = clash {
+            self.clash(name);
         }
         (merged, merged_cache_control)
     }
@@ -1749,7 +1923,11 @@ impl Registry {
         name: &'static str,
         ty: TypeRef,
     ) -> &'a mut MetaField {
-        let field = add_field(fields, name, self.create_type_by_ref(ty));
+        let created = self.create_type_by_ref(ty);
+        if fields.contains_key(name) {
+            self.clash(Text::Borrowed(name));
+        }
+        let field = add_field(fields, name, created);
         field.sure = ty.is_sure();
         field
     }
@@ -1824,9 +2002,11 @@ impl Registry {
     /// or `Type.field`.
     #[must_use]
     fn directive_cycle(&self) -> Option<String> {
+        let mut seen = HashSet::default();
+        let mut left = Vec::new();
         self.directives.keys().find_map(|directive| {
-            let mut seen = HashSet::default();
-            let mut left = vec![Defined::Directive(directive)];
+            seen.clear();
+            left.push(Defined::Directive(directive));
             while let Some(defined) = left.pop() {
                 if !seen.insert(defined) {
                     continue;
@@ -1913,6 +2093,8 @@ impl Registry {
     /// one implements. A schema has to name them all, and the objects that an
     /// interface can be do not include other interfaces.
     pub(crate) fn inherit_interfaces(&mut self) {
+        // The objects that an interface can be are in the order of this.
+        self.sort_types();
         let mut objects = Vec::new();
         for (name, ty) in &self.types {
             let Some(own) = self.implements.get(name) else {
@@ -1951,6 +2133,29 @@ impl Registry {
 
     pub fn add_implements(&mut self, ty: Text, interface: Text) {
         self.implements.entry(ty).or_default().insert(interface);
+    }
+
+    /// The name of a type as the schema has it. Without such a type it is empty,
+    /// which is the name of none.
+    pub(crate) fn known_name(&self, type_name: &str) -> &str {
+        self.types
+            .get_key_value(type_name)
+            .map_or("", |(name, _)| name)
+    }
+
+    /// Whether a fragment on `condition` is about objects of the type
+    /// `type_name`: that is the type itself, an interface it implements, or a
+    /// union it is in.
+    pub(crate) fn covers(&self, condition: &str, type_name: &str) -> bool {
+        type_name == condition
+            || self
+                .implements
+                .get(type_name)
+                .is_some_and(|interfaces| interfaces.contains(condition))
+            || self
+                .types
+                .get(condition)
+                .is_some_and(|ty| ty.is_possible_type(type_name))
     }
 
     pub fn add_keys(&mut self, ty: &str, keys: impl Into<Text>) {
@@ -2144,6 +2349,7 @@ impl Registry {
                     description: None,
                     args: Default::default(),
                     ty: Text::Borrowed("_Service!"),
+                    type_index: Default::default(),
                     deprecation: Default::default(),
                     cache_control: Default::default(),
                     external: false,
@@ -2193,6 +2399,7 @@ impl Registry {
                                     name: Text::Borrowed("representations"),
                                     description: None,
                                     ty: Text::Borrowed("[_Any!]!"),
+                                    type_index: Default::default(),
                                     deprecation: Deprecation::NoDeprecated,
                                     default_value: None,
                                     visible: None,
@@ -2206,6 +2413,7 @@ impl Registry {
                             args
                         },
                         ty: Text::Borrowed("[_Entity]!"),
+                        type_index: Default::default(),
                         deprecation: Default::default(),
                         cache_control: Default::default(),
                         external: false,
@@ -2241,6 +2449,7 @@ impl Registry {
                     )),
                     args: Default::default(),
                     ty: Text::Borrowed("__Schema!"),
+                    type_index: Default::default(),
                     deprecation: Default::default(),
                     cache_control: Default::default(),
                     external: false,
@@ -2275,6 +2484,7 @@ impl Registry {
                                 name: Text::Borrowed("name"),
                                 description: None,
                                 ty: Text::Borrowed("String!"),
+                                type_index: Default::default(),
                                 deprecation: Deprecation::NoDeprecated,
                                 default_value: None,
                                 visible: None,
@@ -2288,6 +2498,7 @@ impl Registry {
                         args
                     },
                     ty: Text::Borrowed("__Type"),
+                    type_index: Default::default(),
                     deprecation: Default::default(),
                     cache_control: Default::default(),
                     external: false,
@@ -2326,6 +2537,7 @@ impl Registry {
                             description: None,
                             args: Default::default(),
                             ty: Text::Borrowed("String!"),
+                            type_index: Default::default(),
                             deprecation: Default::default(),
                             cache_control: Default::default(),
                             external: false,
@@ -2422,28 +2634,39 @@ impl Registry {
         }
     }
 
-    /// Whether a field, an argument or an input value has the type.
+    /// Which of these types a field, an argument or an input value has.
     #[cfg(feature = "dynamic-schema")]
-    pub(crate) fn refers_to(&self, name: &str) -> bool {
-        let is = |ty: &str| MetaTypeName::concrete_typename(ty) == name;
-        self.types.values().any(|ty| match ty {
-            MetaType::Object { fields, .. } | MetaType::Interface { fields, .. } => fields
-                .values()
-                .any(|field| is(&field.ty) || field.args.values().any(|arg| is(&arg.ty))),
-            MetaType::InputObject { input_fields, .. } => {
-                input_fields.values().any(|field| is(&field.ty))
+    pub(crate) fn refers_to(&self, names: &[&str]) -> Vec<bool> {
+        let mut found = vec![false; names.len()];
+        let mut look = |ty: &str| {
+            let ty = MetaTypeName::concrete_typename(ty);
+            if let Some(found) = names
+                .iter()
+                .position(|name| *name == ty)
+                .and_then(|at| found.get_mut(at))
+            {
+                *found = true;
             }
-            MetaType::Scalar { .. } | MetaType::Union { .. } | MetaType::Enum { .. } => false,
-        })
+        };
+        for ty in self.types.values() {
+            if let MetaType::InputObject { input_fields, .. } = ty {
+                input_fields.values().for_each(|field| look(&field.ty));
+            }
+            for field in ty.fields().into_iter().flat_map(IndexMap::values) {
+                look(&field.ty);
+                field.args.values().for_each(|arg| look(&arg.ty));
+            }
+        }
+        found
     }
 
     pub fn remove_unused_types(&mut self) {
-        let mut used_types = BTreeSet::new();
-        let mut unused_types = BTreeSet::new();
+        let mut used_types =
+            HashSet::with_capacity_and_hasher(self.types.len(), Default::default());
 
         fn traverse_field<'a>(
             registry: &'a Registry,
-            used_types: &mut BTreeSet<&'a str>,
+            used_types: &mut HashSet<&'a str>,
             field: &'a MetaField,
         ) {
             traverse_type(
@@ -2458,7 +2681,7 @@ impl Registry {
 
         fn traverse_input_value<'a>(
             registry: &'a Registry,
-            used_types: &mut BTreeSet<&'a str>,
+            used_types: &mut HashSet<&'a str>,
             input_value: &'a MetaInputValue,
         ) {
             traverse_type(
@@ -2470,7 +2693,7 @@ impl Registry {
 
         fn traverse_type<'a>(
             registry: &'a Registry,
-            used_types: &mut BTreeSet<&'a str>,
+            used_types: &mut HashSet<&'a str>,
             type_name: &'a str,
         ) {
             if used_types.contains(type_name) {
@@ -2541,18 +2764,17 @@ impl Registry {
             traverse_type(self, &mut used_types, ty.name());
         }
 
-        for ty in self.types.values() {
-            let name = ty.name();
-            if !is_system_type(name) && !used_types.contains(name) {
-                unused_types.insert(name.to_owned());
-            }
-        }
-
-        for type_name in unused_types {
-            self.types.remove(type_name.as_str());
-        }
+        let names = self.types.keys();
+        let used: Vec<bool> = names
+            .map(|name| is_system_type(name) || used_types.contains(name.as_ref()))
+            .collect();
+        let mut used = used.into_iter();
+        self.types.retain(|_, _| used.next().unwrap_or(true));
+        // What was asked for may be gone, and nothing is any more.
+        self.recent = Recent::default();
     }
 
+    #[cfg(feature = "resolvers")]
     pub fn find_visible_types(&self, ctx: &Context<'_>) -> HashSet<&str> {
         let mut visible_types = HashSet::default();
 
@@ -2743,6 +2965,7 @@ mod test {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "resolvers")]
     use super::Defined;
     use crate::*;
 
@@ -2800,6 +3023,9 @@ mod tests {
         );
     }
 
+    // The resolver of an internal type has an argument, for which only `resolvers` has
+    // the functions.
+    #[cfg(feature = "resolvers")]
     #[test]
     fn a_type_that_needs_itself_is_not_a_cycle_of_directives() {
         #[derive(InputObject)]

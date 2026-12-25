@@ -1,20 +1,17 @@
 use std::borrow::Cow;
 
-use super::{
-    Items, for_each_item, list_qualified_type_name, list_type_info, list_type_name, list_value,
-};
+use super::{list_qualified_type_name, list_type_info, list_type_name};
 use crate::{
-    InputType, InputValueError, InputValueResult, Output, OutputType, Value,
-    error::InputErrorParts,
-    registry,
-    resolver_utils::{List, View},
+    InputType, InputValueResult, Output, OutputType, Value, registry,
+    resolver_utils::{InputErrorParts, Reads, Shows, Supplied, View, from_read, layout},
 };
 
 impl<T: InputType> InputType for Vec<T> {
+    const READS: Reads<Self> = Reads::vec();
+
     type RawValueType = Self;
 
-    const TYPE_REF: registry::TypeRef =
-        registry::TypeRef::new(&registry::TypeRefKind::List(T::TYPE_REF));
+    const TYPE_REF: registry::TypeRef = T::TYPE_REF.list();
 
     fn type_name() -> Cow<'static, str> {
         list_type_name(T::qualified_type_name)
@@ -28,16 +25,19 @@ impl<T: InputType> InputType for Vec<T> {
         list_type_info(registry, T::create_type_info, T::qualified_type_name)
     }
 
+    #[inline]
     fn parse(value: Option<Value>) -> InputValueResult<Self> {
-        let mut items = Self::new();
-        match for_each_item(value, Self::type_name, &mut items) {
-            Ok(()) => Ok(items),
-            Err(parts) => Err(InputValueError::from_parts(parts)),
-        }
+        from_read(Self::read_value(&mut Supplied::from(value)))
     }
 
+    #[inline]
+    fn read_value(value: &mut Supplied<'_>) -> Result<Self, Box<InputErrorParts>> {
+        layout::read(value)
+    }
+
+    #[inline]
     fn to_value(&self) -> crate::Result<Value> {
-        list_value(self)
+        layout::write(self)
     }
 
     fn as_raw_value(&self) -> Option<&Self::RawValueType> {
@@ -45,23 +45,10 @@ impl<T: InputType> InputType for Vec<T> {
     }
 }
 
-impl<T: InputType> Items for Vec<T> {
-    fn add(&mut self, value: Value) -> Result<(), Box<InputErrorParts>> {
-        match T::parse(Some(value)) {
-            Ok(item) => {
-                self.push(item);
-                Ok(())
-            }
-            Err(err) => Err(err
-                .parts
-                .propagated(T::type_name, <Self as InputType>::type_name)),
-        }
-    }
-}
-
 impl<T: OutputType> OutputType for Vec<T> {
-    const TYPE_REF: registry::TypeRef =
-        registry::TypeRef::new(&registry::TypeRefKind::List(T::TYPE_REF));
+    const SHOWS: Shows<Self> = Shows::vec();
+
+    const TYPE_REF: registry::TypeRef = T::TYPE_REF.list();
 
     fn type_name() -> Cow<'static, str> {
         list_type_name(T::qualified_type_name)
@@ -76,15 +63,8 @@ impl<T: OutputType> OutputType for Vec<T> {
     }
 }
 
-impl<T: Output> List for Vec<T> {
-    fn at(&self, index: usize) -> View<'_> {
-        // Not `get`, which is two more functions for each type.
-        self.as_slice()[index].view()
-    }
-}
-
 impl<T: Output> Output for Vec<T> {
     fn view(&self) -> View<'_> {
-        View::list(self, self.as_slice().len())
+        View::slice(self)
     }
 }

@@ -10,6 +10,11 @@
 #![allow(clippy::uninlined_format_args)]
 #![forbid(unsafe_code)]
 
+/// The values of a document: [`Value`] of one that may have variables, which is what the
+/// arguments of a [`types::Field`] have, and [`ConstValue`] of one that has none.
+#[doc(no_inline)]
+pub use graphql_turbo_value::{ConstValue, Name, Value};
+
 pub use error::{Error, ErrorPositions, Expected, Result, SyntaxError};
 pub use parse::{parse_const_value, parse_query, parse_schema};
 pub use pos::{Pos, Positioned};

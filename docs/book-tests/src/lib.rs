@@ -68,6 +68,8 @@ mod en {
     mod apollo_federation {}
     #[doc = include_str!("../../en/src/compile_time.md")]
     mod compile_time {}
+    #[doc = include_str!("../../en/src/run_time.md")]
+    mod run_time {}
     #[doc = include_str!("../../en/src/apollo_tracing.md")]
     mod apollo_tracing {}
     #[doc = include_str!("../../en/src/extensions.md")]
@@ -102,12 +104,16 @@ mod zh_cn {
     mod define_enum {}
     #[doc = include_str!("../../zh-CN/src/define_input_object.md")]
     mod define_input_object {}
+    #[doc = include_str!("../../zh-CN/src/define_one_of_object.md")]
+    mod define_one_of_object {}
     #[doc = include_str!("../../zh-CN/src/define_interface.md")]
     mod define_interface {}
     #[doc = include_str!("../../zh-CN/src/define_union.md")]
     mod define_union {}
     #[doc = include_str!("../../zh-CN/src/default_value.md")]
     mod default_value {}
+    #[doc = include_str!("../../zh-CN/src/generic.md")]
+    mod generic {}
     #[doc = include_str!("../../zh-CN/src/custom_scalars.md")]
     mod custom_scalars {}
     #[doc = include_str!("../../zh-CN/src/cursor_connections.md")]
@@ -126,12 +132,16 @@ mod zh_cn {
     mod query_and_mutation {}
     #[doc = include_str!("../../zh-CN/src/subscription.md")]
     mod subscription {}
+    #[doc = include_str!("../../zh-CN/src/sdl_export.md")]
+    mod sdl_export {}
     #[doc = include_str!("../../zh-CN/src/field_guard.md")]
     mod field_guard {}
     #[doc = include_str!("../../zh-CN/src/input_value_validators.md")]
     mod input_value_validators {}
     #[doc = include_str!("../../zh-CN/src/cache_control.md")]
     mod cache_control {}
+    #[doc = include_str!("../../zh-CN/src/persisted_queries.md")]
+    mod persisted_queries {}
     #[doc = include_str!("../../zh-CN/src/visibility.md")]
     mod visibility {}
     #[doc = include_str!("../../zh-CN/src/depth_and_complexity.md")]
@@ -144,6 +154,8 @@ mod zh_cn {
     mod apollo_federation {}
     #[doc = include_str!("../../zh-CN/src/compile_time.md")]
     mod compile_time {}
+    #[doc = include_str!("../../zh-CN/src/run_time.md")]
+    mod run_time {}
     #[doc = include_str!("../../zh-CN/src/apollo_tracing.md")]
     mod apollo_tracing {}
     #[doc = include_str!("../../zh-CN/src/extensions.md")]

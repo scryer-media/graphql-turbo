@@ -1,19 +1,22 @@
 use proc_macro2::TokenStream;
-use quote::quote;
+use quote::{ToTokens, quote};
 use syn::{Attribute, Error, ImplItem, ItemImpl, Type, ext::IdentExt};
 
 use crate::{
     Mode,
     args::{self, RenameTarget, Resolvability, TypeDirectiveLocation},
+    code::code,
     entry::Object,
+    item::Docs,
     output_type::OutputType,
     resolver::{Resolvers, add_derived, arg_name, output_type, refuse_unknown},
     schema_only, static_desc,
     table::{Method, ObjectImpl, Table, object_name},
     utils::{
-        GeneratorResult, Text, extract_input_args, gen_directive_calls, get_cfg_attrs,
-        get_crate_path, get_rustdoc, get_type_path_and_name, is_trait_object, parse_graphql_attrs,
-        remove_graphql_attrs, some_text, type_name_of,
+        GeneratorResult, Names, Text, allow_async, allow_signatures, extract_input_args,
+        gen_directive_calls, get_cfg_attrs, get_crate_path, get_rustdoc, get_type_path_and_name,
+        is_trait_object, odd_name, parse_graphql_attrs, remove_graphql_attrs, some_text,
+        type_name_of, while_checked,
     },
     validators::Check,
 };
@@ -58,17 +61,16 @@ pub fn generate(
         rename_fields: object_args.rename_fields,
         rename_args: object_args.rename_args,
         guard: object_args.guard.as_ref(),
-        complex: None,
+        complex: false,
+        names: Names::of("a field"),
         table: Table::new(&crate_name, mode),
         fields: Vec::new(),
         entries,
     };
 
-    add_derived(&crate_name, self_ty, &mut item_impl.items)?;
+    add_derived(&crate_name, &mut item_impl.items)?;
 
-    if mode == Mode::SchemaOnly {
-        schema_only::allow_unused(&mut item_impl.attrs);
-    }
+    allow_signatures(&mut item_impl.attrs);
     for item in &mut item_impl.items {
         if let ImplItem::Fn(method) = item {
             let method_args: args::ObjectField =
@@ -83,10 +85,18 @@ pub fn generate(
                 if method.sig.asyncness.is_none() {
                     return Err(Error::new_spanned(method, "Must be asynchronous").into());
                 }
+                if let Some(name) = method_args.unused_by_entity() {
+                    let at = method
+                        .attrs
+                        .iter()
+                        .find(|attr| attr.path().is_ident("graphql"));
+                    return Err(no_use(at, "An entity resolver", name).into());
+                }
 
+                allow_async(method);
                 let args = extract_input_args(&crate_name, method)?;
 
-                let ty = output_type(&method.sig.output, "Resolver must have a return type")?;
+                let ty = output_type(&method.sig)?;
 
                 let entity_type = ty.value_type();
                 let mut key_names = Vec::new();
@@ -105,16 +115,26 @@ pub fn generate(
 
                 for (ident, ty, arg) in &args {
                     Text::refuse(ty, "an entity resolver")?;
+                    if let Some(name) = arg.unused_by_entity() {
+                        return Err(no_use(
+                            &ident.ident,
+                            "An argument of an entity resolver",
+                            name,
+                        )
+                        .into());
+                    }
                     let is_key = all_key || arg.key;
                     let name = arg_name(ident, arg, object_args.rename_args);
 
                     if is_key {
-                        get_federation_key.push(quote! {
+                        get_federation_key.push(code! {[name, ty, crate_name]
                             (#name, <#ty as #crate_name::InputType>::create_type_info(registry))
                         });
                         key_names.push(name.clone());
                     }
-                    let ident = &ident.ident;
+                    let argument = &ident.ident;
+                    let has_code = arg.process_with.is_some() || arg.validator.is_some();
+                    let (ident, named) = while_checked(argument, ty, has_code);
                     let mutable = arg.process_with.is_some().then(|| quote!(mut));
                     let process = arg
                         .process_with
@@ -125,11 +145,11 @@ pub fn generate(
                         quote!(&#ident),
                         arg.secret,
                         &|Check { result, complete }| {
-                            quote! {
-                                if let ::std::result::Result::Err(err) = #result {
+                            code! {[result, crate_name, complete]
+                                if let ::std::result::Result::Err(__err) = #result {
                                     return ::std::option::Option::Some(
                                         #crate_name::resolver_utils::Call::fail(
-                                            err #complete .into_server_error(ctx.item.pos),
+                                            __err #complete .into_server_error(__ctx.item.pos),
                                         ),
                                     );
                                 }
@@ -137,38 +157,43 @@ pub fn generate(
                         },
                     );
                     let mutable_err = arg.secret.then(|| quote!(mut));
-                    let hide = arg.secret.then(|| quote!(err.hide_value();));
+                    let hide = arg.secret.then(|| quote!(__err.hide_value();));
                     if let Some(pattern) = crate::validators::pattern(&arg.validator) {
                         let method = method.sig.ident.unraw().to_string();
-                        create_entity_types.push(quote! {
-                            registry.check_entity_pattern(
-                                &<#entity_type as #crate_name::OutputType>::type_name(),
-                                #method,
-                                #name,
-                                #pattern,
-                            );
-                        });
+                        create_entity_types.push(
+                            code! {[entity_type, crate_name, method, name, pattern]
+                                registry.check_entity_pattern(
+                                    &<#entity_type as #crate_name::OutputType>::type_name(),
+                                    #method,
+                                    #name,
+                                    #pattern,
+                                );
+                            },
+                        );
                     }
-                    getters.push(quote! {
-                        let #mutable #ident: #ty = match #crate_name::resolver_utils::entity_param(params, #name, ctx) {
+                    let odd = odd_name(&ident);
+                    getters.push(code! {[odd, mutable, ident, ty, crate_name, name, mutable_err, hide, process, validators, named]
+                        #odd
+                        let #mutable #ident: #ty = match #crate_name::resolver_utils::entity_param(__params, #name, __ctx) {
                             ::std::result::Result::Ok(value) => value,
-                            ::std::result::Result::Err(#mutable_err err) => {
+                            ::std::result::Result::Err(#mutable_err __err) => {
                                 #hide
-                                return ::std::option::Option::Some(#crate_name::resolver_utils::Call::fail(err));
+                                return ::std::option::Option::Some(#crate_name::resolver_utils::Call::fail(__err));
                             }
                         };
                         #process
                         #validators
+                        #named
                     });
-                    use_keys.push(ident);
+                    use_keys.push(argument);
                 }
 
-                add_keys.push(quote! {
+                add_keys.push(code! {[entity_type, crate_name; get_federation_key]
                     let keys = [ #(#get_federation_key),* ];
                     registry.add_entity_keys(&<#entity_type as #crate_name::OutputType>::type_name(), &keys);
                 });
                 create_entity_types.push(
-                    quote! { <#entity_type as #crate_name::OutputType>::create_type_info(registry); },
+                    code! {[entity_type, crate_name] <#entity_type as #crate_name::OutputType>::create_type_info(registry); },
                 );
 
                 let field_ident = &method.sig.ident;
@@ -181,16 +206,16 @@ pub fn generate(
                 }
                 .guarded_call(
                     &crate_name,
-                    quote!(self.#field_ident(ctx, #(#use_keys),*)),
+                    code!([field_ident; use_keys] self.#field_ident(__ctx, #(#use_keys),*)),
                     method_args.guard.as_ref().or(object_args.guard.as_ref()),
                 );
 
                 find_entities.push((
                     args.len(),
-                    quote! {
+                    code! {[entity_type, crate_name, call; cfg_attrs, key_names, getters]
                         #(#cfg_attrs)*
-                        if typename == <#entity_type as #crate_name::OutputType>::type_name() {
-                            if #crate_name::resolver_utils::has_keys(params, &[ #(#key_names),* ]) {
+                        if __typename == <#entity_type as #crate_name::OutputType>::type_name() {
+                            if #crate_name::resolver_utils::has_keys(__params, &[ #(#key_names),* ]) {
                                 #(#getters)*
                                 return ::std::option::Option::Some(#call);
                             }
@@ -240,6 +265,7 @@ pub fn generate(
         visible: &object_args.visible,
         inaccessible: object_args.inaccessible,
         interface_object: object_args.interface_object,
+        subscription: false,
         tags: &object_args.tags,
         requires_scopes: &object_args.requires_scopes,
     };
@@ -247,12 +273,12 @@ pub fn generate(
     let find_entity = if find_entities.is_empty() {
         quote!()
     } else {
-        quote! {
+        code! {[crate_name; find_entities_iter]
             fn find_entity<'__gql>(
                 &'__gql self,
-                ctx: &'__gql #crate_name::Context<'__gql>,
-                typename: &::std::primitive::str,
-                params: &'__gql #crate_name::hash::IndexMap<#crate_name::Name, #crate_name::Value>,
+                __ctx: &'__gql #crate_name::Context<'__gql>,
+                __typename: &::std::primitive::str,
+                __params: &'__gql #crate_name::hash::IndexMap<#crate_name::Name, #crate_name::Value>,
             ) -> ::std::option::Option<#crate_name::resolver_utils::Call<'__gql>> {
                 #(#find_entities_iter)*
                 ::std::option::Option::None
@@ -262,16 +288,15 @@ pub fn generate(
 
     let name = object_name(&crate_name, object_args.name_type, &type_name);
     let static_desc = resolvers.entries.as_ref().and_then(|entries| {
-        let description = static_desc::doc_literal(&item_impl.attrs).ok()?;
-        let desc = static_desc::object(
+        let description = static_desc::doc_literal(&Docs::of(&item_impl.attrs)).ok()?;
+        static_desc::object(
             &crate_name,
-            &type_name,
+            [&self_name, &type_name],
             description.as_deref(),
             &object,
-            entries,
+            &static_desc::described(&crate_name, entries),
             None,
-        )?;
-        Some(static_desc::type_ref_const(&crate_name, &self_name, desc))
+        )
     });
     // Only what has no table needs code.
     let code = match static_desc {
@@ -294,36 +319,29 @@ pub fn generate(
     let table = resolvers.table;
     let shims = table.shims(quote!(impl #impl_generics #self_ty), quote!(#where_clause));
     let type_ref = static_desc::object_ref(&crate_name);
-    let type_info = static_desc::type_info(
-        &crate_name,
-        mode,
-        quote!(OutputType),
-        &gql_typename,
-        static_desc,
-        || {
-            quote! {
-                #type_ref
+    let type_info = static_desc::type_info(&gql_typename, static_desc, || {
+        code! {[type_ref, crate_name, gql_typename, field_count, object_builder; schema_fields, create_entity_types, add_keys]
+            #type_ref
 
-                fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
-                    let ty = registry.create_output_type::<Self, _>(#crate_name::registry::MetaTypeId::Object, |registry| {
-                        #crate_name::registry::ObjectBuilder::new(
-                            #gql_typename,
-                            {
-                                let mut fields = #crate_name::hash::map_for(#field_count);
-                                #(#schema_fields)*
-                                fields
-                            },
-                        )
-                        #object_builder
-                        .build()
-                    });
-                    #(#create_entity_types)*
-                    #(#add_keys)*
-                    ty
-                }
+            fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
+                let ty = registry.create_output_type::<Self, _>(#crate_name::registry::MetaTypeId::Object, |registry| {
+                    #crate_name::registry::ObjectBuilder::new(
+                        #gql_typename,
+                        {
+                            let mut fields = #crate_name::hash::map_for(#field_count);
+                            #(#schema_fields)*
+                            fields
+                        },
+                    )
+                    #object_builder
+                    .build()
+                });
+                #(#create_entity_types)*
+                #(#add_keys)*
+                ty
             }
-        },
-    );
+        }
+    });
 
     let expanded = if object_args.concretes.is_empty() {
         let impls = ObjectImpl {
@@ -335,18 +353,17 @@ pub fn generate(
             serial: object_args.serial,
             complex: false,
             is_dyn: is_trait_object(self_ty),
+            tabled: false,
             methods: find_entity,
         }
         .generate(&table);
-        quote! {
+        code! {[shims, impls, impl_generics, crate_name, self_ty, where_clause, type_info]
             #[doc(hidden)]
-            #[allow(non_upper_case_globals, unused_attributes, unused_qualifications)]
             const _: () = {
                 #shims
 
                 #impls
 
-                #[allow(clippy::all, clippy::pedantic)]
                 impl #impl_generics #crate_name::OutputType for #self_ty #where_clause {
                     #type_info
                 }
@@ -355,14 +372,13 @@ pub fn generate(
     } else {
         let mut codes = Vec::new();
 
-        codes.push(quote! {
+        codes.push(code! {[shims, impl_generics, self_ty, where_clause, crate_name, field_count, object_builder; schema_fields, create_entity_types, add_keys]
             #[doc(hidden)]
-            #[allow(non_upper_case_globals, unused_attributes, unused_qualifications)]
             const _: () = {
                 #shims
 
                 impl #impl_generics #self_ty #where_clause {
-                    fn __internal_create_type_info(registry: &mut #crate_name::registry::Registry, name: &'static str) -> #crate_name::registry::Text  where Self: #crate_name::OutputType {
+                    fn __internal_create_type_info(registry: &mut #crate_name::registry::Registry, name: &'static ::std::primitive::str) -> #crate_name::registry::Text  where Self: #crate_name::OutputType {
                         let ty = registry.create_output_type::<Self, _>(#crate_name::registry::MetaTypeId::Object, |registry| {
                             #crate_name::registry::ObjectBuilder::new(
                                 ::std::borrow::Cow::Borrowed(name),
@@ -385,6 +401,10 @@ pub fn generate(
         });
 
         for concrete in &object_args.concretes {
+            if concrete.input_name.is_some() {
+                let message = "`input_name` is for the derive macros, not for `#[Object]`.";
+                return Err(Error::new_spanned(self_ty, message).into());
+            }
             let gql_typename = &concrete.name;
             let params = &concrete.params.0;
             let ty = {
@@ -412,10 +432,11 @@ pub fn generate(
                 serial: object_args.serial,
                 complex: false,
                 is_dyn: false,
+                tabled: false,
                 methods: find_entity.clone(),
             }
             .generate(&table);
-            codes.push(quote! {
+            codes.push(code! {[impls, def_bounds, crate_name, concrete_type, type_ref, gql_typename]
                 #impls
 
                 impl #def_bounds #crate_name::OutputType for #concrete_type {
@@ -448,5 +469,11 @@ fn description(
             &quote!(<Self as #crate_name::Description>::description()),
         ))));
     }
-    Ok(get_rustdoc(attrs)?.map(|docs| some_text(Some(&docs))))
+    Ok(get_rustdoc(&Docs::of(attrs))?.map(|docs| some_text(Some(&docs))))
+}
+
+/// An error for what is given a value that nothing reads.
+fn no_use(at: impl ToTokens, whose: &str, name: &str) -> Error {
+    let message = format!("{whose} has no use for `{name}`: it is not in the schema.");
+    Error::new_spanned(at, message)
 }

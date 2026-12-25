@@ -5,16 +5,18 @@
 
 use std::fmt;
 
-use proc_macro2::{Delimiter, Span, TokenStream, TokenTree};
+use proc_macro2::{Delimiter, Group, Span, TokenStream, TokenTree};
 use syn::{
-    Attribute, Expr, ExprLit, Ident, Lit, LitBool, LitStr, MacroDelimiter, Meta, MetaList,
-    MetaNameValue, Path, PathSegment, Token, Type,
+    Expr, ExprLit, Ident, Lit, LitBool, LitStr, MacroDelimiter, Meta, MetaList, MetaNameValue,
+    Path, PathSegment, Token, Type,
     ext::IdentExt,
     parse::{ParseStream, Parser, discouraged::Speculative},
     punctuated::Punctuated,
     spanned::Spanned,
     token::{Brace, Bracket, Paren},
 };
+
+use crate::item::{self, Arguments, Ty};
 
 pub type Result<T> = std::result::Result<T, Error>;
 
@@ -43,17 +45,20 @@ enum Problem {
 #[derive(Debug)]
 struct Unknown {
     name: String,
-    known: &'static [&'static [&'static str]],
+    known: Vec<&'static str>,
 }
 
 impl fmt::Display for Unknown {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "`{}`", self.name)?;
-        let mut known: Vec<&str> = self.known.concat();
+        let mut known = self.known.clone();
         known.sort_unstable();
         let closest = known
             .iter()
-            .map(|known| (distance(&self.name, known), known))
+            .map(|known| match same_letters(&self.name, known) {
+                true => (1, known),
+                false => (distance(&self.name, known), known),
+            })
             .min_by_key(|(distance, _)| *distance);
         match closest {
             // The rest of the name may be missing, or a third of the letters be
@@ -70,6 +75,16 @@ impl fmt::Display for Unknown {
             _ => Ok(()),
         }
     }
+}
+
+/// Whether letters only changed places.
+fn same_letters(a: &str, b: &str) -> bool {
+    let sorted = |name: &str| {
+        let mut letters: Vec<char> = name.chars().collect();
+        letters.sort_unstable();
+        letters
+    };
+    a.len() == b.len() && sorted(a) == sorted(b)
 }
 
 /// How many letters have to be added, removed or changed to get from `a` to `b`.
@@ -162,6 +177,7 @@ impl Error {
     }
 
     pub fn unknown_value(name: String, known: &'static [&'static [&'static str]]) -> Self {
+        let known = known.concat();
         Error::new(Problem::UnknownValue(Unknown { name, known }))
     }
 
@@ -244,11 +260,79 @@ pub enum NestedMeta {
 
 impl NestedMeta {
     pub fn parse_list(tokens: TokenStream) -> Result<Vec<Self>> {
+        if let Some(items) = Self::plain_list(tokens.clone()) {
+            return Ok(items);
+        }
         let items = (|input: ParseStream<'_>| {
             Punctuated::<_, Token![,]>::parse_terminated_with(input, parse_nested_meta)
         })
         .parse2(tokens)?;
         Ok(items.into_iter().collect())
+    }
+
+    /// The same if there is nothing to it but names, literals and lists, as in most.
+    fn plain_list(tokens: TokenStream) -> Option<Vec<Self>> {
+        let is_bool = |ident: &Ident| ident == "true" || ident == "false";
+        let mut items = Vec::new();
+        let mut tokens = tokens.into_iter();
+        while let Some(token) = tokens.next() {
+            let TokenTree::Ident(name) = token else {
+                return None;
+            };
+            if is_bool(&name) {
+                return None;
+            }
+            let path = Path::from(name);
+            let mut next = tokens.next();
+            let item = match next {
+                Some(TokenTree::Punct(ref punct)) if punct.as_char() == '=' => {
+                    let eq_token = Token![=](punct.span());
+                    let lit = match tokens.next()? {
+                        TokenTree::Literal(lit) => Lit::new(lit),
+                        TokenTree::Ident(ident) if is_bool(&ident) => {
+                            Lit::Bool(LitBool::new(ident == "true", ident.span()))
+                        }
+                        _ => return None,
+                    };
+                    next = tokens.next();
+                    let attrs = Vec::new();
+                    Meta::NameValue(MetaNameValue {
+                        path,
+                        eq_token,
+                        value: Expr::Lit(ExprLit { attrs, lit }),
+                    })
+                }
+                Some(TokenTree::Group(ref group)) => {
+                    let delimiter = delimiter_of(group)?;
+                    let tokens_in = group.stream();
+                    next = tokens.next();
+                    Meta::List(MetaList {
+                        path,
+                        delimiter,
+                        tokens: tokens_in,
+                    })
+                }
+                _ => Meta::Path(path),
+            };
+            match next {
+                Some(TokenTree::Punct(punct)) if punct.as_char() == ',' => {}
+                None => {}
+                Some(_) => return None,
+            }
+            items.push(NestedMeta::Meta(item));
+        }
+        Some(items)
+    }
+}
+
+/// `None` if the group is an invisible one.
+fn delimiter_of(group: &Group) -> Option<MacroDelimiter> {
+    let span = group.delim_span();
+    match group.delimiter() {
+        Delimiter::Parenthesis => Some(MacroDelimiter::Paren(Paren(span))),
+        Delimiter::Brace => Some(MacroDelimiter::Brace(Brace(span))),
+        Delimiter::Bracket => Some(MacroDelimiter::Bracket(Bracket(span))),
+        Delimiter::None => None,
     }
 }
 
@@ -296,12 +380,8 @@ fn parse_meta(input: ParseStream<'_>) -> syn::Result<Meta> {
 fn parse_group(input: ParseStream<'_>) -> syn::Result<(MacroDelimiter, TokenStream)> {
     input.step(|cursor| {
         if let Some((TokenTree::Group(group), rest)) = cursor.token_tree() {
-            let span = group.delim_span();
-            let delimiter = match group.delimiter() {
-                Delimiter::Parenthesis => MacroDelimiter::Paren(Paren(span)),
-                Delimiter::Brace => MacroDelimiter::Brace(Brace(span)),
-                Delimiter::Bracket => MacroDelimiter::Bracket(Bracket(span)),
-                Delimiter::None => return Err(cursor.error("expected delimiter")),
+            let Some(delimiter) = delimiter_of(&group) else {
+                return Err(cursor.error("expected delimiter"));
             };
             return Ok(((delimiter, group.stream()), rest));
         }
@@ -483,13 +563,38 @@ impl FromMeta for Type {
     }
 }
 
-/// The names of the arguments that are given at most once, and of those that
-/// can be repeated.
-pub struct Keys {
-    pub one: &'static [&'static str],
-    pub many: &'static [&'static str],
-    pub all: &'static [&'static [&'static str]],
+/// Where the value of an argument is put.
+pub trait Slot {
+    /// Whether the argument can be given more than once.
+    fn repeats(&self) -> bool;
+
+    fn put(&mut self, item: &Meta) -> Result<()>;
 }
+
+impl<T: FromMeta> Slot for T {
+    fn repeats(&self) -> bool {
+        false
+    }
+
+    fn put(&mut self, item: &Meta) -> Result<()> {
+        *self = T::from_meta(item)?;
+        Ok(())
+    }
+}
+
+impl<T: FromMeta> Slot for Vec<T> {
+    fn repeats(&self) -> bool {
+        true
+    }
+
+    fn put(&mut self, item: &Meta) -> Result<()> {
+        self.push(T::from_meta(item)?);
+        Ok(())
+    }
+}
+
+/// The arguments that there are, by name.
+pub type Slots<'a> = [(&'static str, &'a mut dyn Slot)];
 
 /// Reads lists of arguments and collects what is wrong with them.
 #[derive(Default)]
@@ -499,13 +604,8 @@ pub struct Reader {
 }
 
 impl Reader {
-    /// Gives every argument that is known to `put`.
-    pub fn read_list(
-        &mut self,
-        items: &[NestedMeta],
-        keys: &Keys,
-        put: &mut dyn FnMut(&'static str, &Meta) -> Result<()>,
-    ) {
+    /// Puts every argument where it belongs.
+    pub fn read_list(&mut self, items: &[NestedMeta], slots: &mut Slots<'_>) {
         for item in items {
             let item = match item {
                 NestedMeta::Meta(item) => item,
@@ -515,45 +615,54 @@ impl Reader {
                 }
             };
             let name = path_name(item.path());
-            let find = |names: &[&'static str]| names.iter().find(|known| **known == name).copied();
-            let key = if let Some(key) = find(keys.one) {
+            let Some((key, slot)) = slots.iter_mut().find(|(known, _)| *known == name) else {
+                let known = slots.iter().map(|(known, _)| *known).collect();
+                let unknown = Problem::UnknownField(Unknown { name, known });
+                self.push(Error::new(unknown).with_span(item));
+                continue;
+            };
+            if !slot.repeats() {
                 if self.saw(key) {
                     self.push(Error::new(Problem::Duplicate(key)).with_span(item));
                     continue;
                 }
                 self.seen.push(key);
-                key
-            } else if let Some(key) = find(keys.many) {
-                key
-            } else {
-                let known = keys.all;
-                let unknown = Problem::UnknownField(Unknown { name, known });
-                self.push(Error::new(unknown).with_span(item));
-                continue;
-            };
-            if let Err(err) = put(key, item) {
+            }
+            if let Err(err) = slot.put(item) {
                 self.push(err.with_span(item));
             }
         }
     }
 
     /// Reads all `#[graphql(...)]` of an item.
-    pub fn read_attrs(
-        &mut self,
-        attrs: &[Attribute],
-        keys: &Keys,
-        put: &mut dyn FnMut(&'static str, &Meta) -> Result<()>,
-    ) {
-        for attr in attrs.iter().filter(|attr| attr.path().is_ident("graphql")) {
-            match &attr.meta {
-                Meta::Path(_) => {}
-                Meta::List(list) => match NestedMeta::parse_list(list.tokens.clone()) {
-                    Ok(items) => self.read_list(&items, keys, put),
+    pub fn read_attrs(&mut self, attrs: &[Arguments], slots: &mut Slots<'_>) {
+        for attr in attrs {
+            match attr {
+                Arguments::List(list) => match NestedMeta::parse_list(list.clone()) {
+                    Ok(items) => self.read_list(&items, slots),
                     Err(err) => self.push(err),
                 },
-                Meta::NameValue(pair) => {
+                Arguments::NameValue(pair) => {
                     self.push(Error::new(Problem::NameValue).with_span(pair));
                 }
+            }
+        }
+    }
+
+    /// The same if the others are for another macro, which says what is wrong with them.
+    pub fn read_known(&mut self, attrs: &[Arguments], slots: &mut Slots<'_>) {
+        for attr in attrs {
+            if let Arguments::List(list) = attr
+                && let Ok(mut items) = NestedMeta::parse_list(list.clone())
+            {
+                items.retain(|item| match item {
+                    NestedMeta::Meta(item) => {
+                        let name = path_name(item.path());
+                        slots.iter().any(|(known, _)| *known == name)
+                    }
+                    NestedMeta::Lit(_) => false,
+                });
+                self.read_list(&items, slots);
             }
         }
     }
@@ -600,8 +709,9 @@ pub fn read_choice(
         [] => Err(Error::new(Problem::TooFew(1))),
         [NestedMeta::Meta(item)] => {
             let name = path_name(item.path());
-            if !names.concat().contains(&name.as_str()) {
-                let unknown = Problem::UnknownField(Unknown { name, known: names });
+            let known = names.concat();
+            if !known.contains(&name.as_str()) {
+                let unknown = Problem::UnknownField(Unknown { name, known });
                 return Err(Error::new(unknown).with_span(item));
             }
             match item {
@@ -616,21 +726,21 @@ pub fn read_choice(
 
 /// Reads part of an item that a derive macro is on.
 pub trait FromItem<S>: Sized {
-    fn from_item(item: &S) -> Result<Self>;
+    fn from_item(item: S) -> Result<Self>;
 }
 
 /// A part of an item that the macro does not use.
 pub struct Ignored;
 
 impl<S> FromItem<S> for Ignored {
-    fn from_item(_: &S) -> Result<Self> {
+    fn from_item(_: S) -> Result<Self> {
         Ok(Ignored)
     }
 }
 
-impl FromItem<syn::Field> for Type {
-    fn from_item(field: &syn::Field) -> Result<Self> {
-        Ok(field.ty.clone())
+impl FromItem<item::Field> for Ty {
+    fn from_item(field: item::Field) -> Result<Self> {
+        Ok(field.ty)
     }
 }
 
@@ -640,12 +750,12 @@ pub enum Data<V, F> {
     Struct(Fields<F>),
 }
 
-impl<V: FromItem<syn::Variant>, F: FromItem<syn::Field>> FromItem<syn::Data> for Data<V, F> {
-    fn from_item(data: &syn::Data) -> Result<Self> {
-        match data {
-            syn::Data::Enum(data) => read_all(data.variants.iter()).map(Data::Enum),
-            syn::Data::Struct(data) => Fields::from_item(&data.fields).map(Data::Struct),
-            syn::Data::Union(_) => Err(Error::new(Problem::Union)),
+impl<V: FromItem<item::Variant>, F: FromItem<item::Field>> FromItem<item::Body> for Data<V, F> {
+    fn from_item(body: item::Body) -> Result<Self> {
+        match body {
+            item::Body::Enum(variants) => read_all(variants).map(Data::Enum),
+            item::Body::Struct(fields) => Fields::from_item(fields).map(Data::Struct),
+            item::Body::Union => Err(Error::new(Problem::Union)),
         }
     }
 }
@@ -668,20 +778,16 @@ impl<T> Fields<T> {
     }
 }
 
-impl<T: FromItem<syn::Field>> FromItem<syn::Fields> for Fields<T> {
-    fn from_item(fields: &syn::Fields) -> Result<Self> {
+impl<T: FromItem<item::Field>> FromItem<item::Parts> for Fields<T> {
+    fn from_item(parts: item::Parts) -> Result<Self> {
         Ok(Fields {
-            style: match fields {
-                syn::Fields::Named(_) => Style::Struct,
-                syn::Fields::Unnamed(_) => Style::Tuple,
-                syn::Fields::Unit => Style::Unit,
-            },
-            fields: read_all(fields.iter())?,
+            style: parts.style,
+            fields: read_all(parts.fields)?,
         })
     }
 }
 
-fn read_all<'a, S: 'a, T: FromItem<S>>(items: impl Iterator<Item = &'a S>) -> Result<Vec<T>> {
+fn read_all<S, T: FromItem<S>>(items: Vec<S>) -> Result<Vec<T>> {
     let mut read = Vec::new();
     let mut reader = Reader::default();
     for item in items {
@@ -689,24 +795,6 @@ fn read_all<'a, S: 'a, T: FromItem<S>>(items: impl Iterator<Item = &'a S>) -> Re
     }
     reader.finish()?;
     Ok(read)
-}
-
-pub fn docs(attrs: &[Attribute]) -> Vec<Attribute> {
-    attrs
-        .iter()
-        .filter(|attr| attr.path().is_ident("doc"))
-        .cloned()
-        .collect()
-}
-
-pub fn set<T: FromMeta>(place: &mut T, item: &Meta) -> Result<()> {
-    *place = T::from_meta(item)?;
-    Ok(())
-}
-
-pub fn push<T: FromMeta>(places: &mut Vec<T>, item: &Meta) -> Result<()> {
-    places.push(T::from_meta(item)?);
-    Ok(())
 }
 
 /// The name of an argument: that of its field if it has no other.
@@ -726,6 +814,7 @@ macro_rules! key {
 /// - `needs` are arguments that have to be there, `one` are given at most once
 ///   and are otherwise the `Default` of their type, and `many` can be repeated.
 ///   A name in parentheses is that of the argument.
+/// - `any` is `one` for a macro that lets the type have arguments it does not know.
 /// - `body` is what is inside the item. It is read last.
 macro_rules! attributes {
     (
@@ -733,35 +822,26 @@ macro_rules! attributes {
         pub struct $name:ident from list
         $(needs { $($need:ident $(($need_key:literal))?: $need_ty:ty,)* })?
         one { $($(#[$one_meta:meta])* $one:ident $(($one_key:literal))?: $one_ty:ty,)* }
-        $(many { $($many:ident $(($many_key:literal))?: $many_ty:ty,)* })?
+        $(many { $($(#[$many_meta:meta])* $many:ident $(($many_key:literal))?: $many_ty:ty,)* })?
     ) => {
         $(#[$meta])*
         pub struct $name {
             $($(pub $need: $need_ty,)*)?
             $($(#[$one_meta])* pub $one: $one_ty,)*
-            $($(pub $many: Vec<$many_ty>,)*)?
+            $($($(#[$many_meta])* pub $many: Vec<$many_ty>,)*)?
         }
 
         impl $crate::attrs::FromMeta for $name {
             fn from_list(items: &[$crate::attrs::NestedMeta]) -> $crate::attrs::Result<Self> {
-                const ONE: &[&str] = &[
-                    $($($crate::attrs::key!($need $($need_key)?),)*)?
-                    $($crate::attrs::key!($one $($one_key)?),)*
-                ];
-                const MANY: &[&str] = &[$($($crate::attrs::key!($many $($many_key)?),)*)?];
-                const KEYS: $crate::attrs::Keys =
-                    $crate::attrs::Keys { one: ONE, many: MANY, all: &[ONE, MANY] };
-
                 $($(let mut $need: Option<$need_ty> = None;)*)?
                 $(let mut $one = <$one_ty>::default();)*
-                $($(let mut $many = Vec::new();)*)?
+                $($(let mut $many: Vec<$many_ty> = Vec::new();)*)?
                 let mut reader = $crate::attrs::Reader::default();
-                reader.read_list(items, &KEYS, &mut |key, item| match key {
-                    $($($crate::attrs::key!($need $($need_key)?) => $crate::attrs::set(&mut $need, item),)*)?
-                    $($crate::attrs::key!($one $($one_key)?) => $crate::attrs::set(&mut $one, item),)*
-                    $($($crate::attrs::key!($many $($many_key)?) => $crate::attrs::push(&mut $many, item),)*)?
-                    _ => Ok(()),
-                });
+                reader.read_list(items, &mut [
+                    $($(($crate::attrs::key!($need $($need_key)?), &mut $need),)*)?
+                    $(($crate::attrs::key!($one $($one_key)?), &mut $one),)*
+                    $($(($crate::attrs::key!($many $($many_key)?), &mut $many),)*)?
+                ]);
                 $($(
                     if !reader.saw($crate::attrs::key!($need $($need_key)?)) {
                         reader.push($crate::attrs::Error::missing($crate::attrs::key!($need $($need_key)?)));
@@ -785,8 +865,9 @@ macro_rules! attributes {
         $(body { $body:ident: $body_ty:ty = $body_value:expr })?
         $(
             one { $($(#[$one_meta:meta])* $one:ident $(($one_key:literal))?: $one_ty:ty,)* }
-            many { $($many:ident $(($many_key:literal))?: $many_ty:ty,)* }
+            many { $($(#[$many_meta:meta])* $many:ident $(($many_key:literal))?: $many_ty:ty,)* }
         )?
+        $(any { $($any:ident $(($any_key:literal))?: $any_ty:ty,)* })?
     ) => {
         $(#[$meta])*
         pub struct $name {
@@ -794,27 +875,28 @@ macro_rules! attributes {
             $(pub $body: $body_ty,)?
             $(
                 $($(#[$one_meta])* pub $one: $one_ty,)*
-                $(pub $many: Vec<$many_ty>,)*
+                $($(#[$many_meta])* pub $many: Vec<$many_ty>,)*
             )?
+            $($(pub $any: $any_ty,)*)?
         }
 
         impl $crate::attrs::FromItem<$syntax> for $name {
-            fn from_item($input: &$syntax) -> $crate::attrs::Result<Self> {
+            fn from_item($input: $syntax) -> $crate::attrs::Result<Self> {
                 #[allow(unused_mut)]
                 let mut reader = $crate::attrs::Reader::default();
                 $(
-                    const ONE: &[&str] = &[$($crate::attrs::key!($one $($one_key)?),)*];
-                    const MANY: &[&str] = &[$($crate::attrs::key!($many $($many_key)?),)*];
-                    const KEYS: $crate::attrs::Keys =
-                        $crate::attrs::Keys { one: ONE, many: MANY, all: &[ONE, MANY] };
-
                     $(let mut $one = <$one_ty>::default();)*
-                    $(let mut $many = Vec::new();)*
-                    reader.read_attrs(&$input.attrs, &KEYS, &mut |key, item| match key {
-                        $($crate::attrs::key!($one $($one_key)?) => $crate::attrs::set(&mut $one, item),)*
-                        $($crate::attrs::key!($many $($many_key)?) => $crate::attrs::push(&mut $many, item),)*
-                        _ => Ok(()),
-                    });
+                    $(let mut $many: Vec<$many_ty> = Vec::new();)*
+                    reader.read_attrs(&$input.attrs.graphql, &mut [
+                        $(($crate::attrs::key!($one $($one_key)?), &mut $one),)*
+                        $(($crate::attrs::key!($many $($many_key)?), &mut $many),)*
+                    ]);
+                )?
+                $(
+                    $(let mut $any = <$any_ty>::default();)*
+                    reader.read_known(&$input.attrs.graphql, &mut [
+                        $(($crate::attrs::key!($any $($any_key)?), &mut $any),)*
+                    ]);
                 )?
                 $(let $body: Option<$body_ty> =
                     reader.keep($crate::attrs::FromItem::from_item($body_value));)?
@@ -826,6 +908,7 @@ macro_rules! attributes {
                     $($part: $value,)*
                     $($body,)?
                     $($($one,)* $($many,)*)?
+                    $($($any,)*)?
                 })
             }
         }

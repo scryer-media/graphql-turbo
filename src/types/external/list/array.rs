@@ -1,16 +1,15 @@
 use std::borrow::Cow;
 
-use super::{list_qualified_type_name, list_type_info, list_type_name, list_value, parse_list};
+use super::{list_qualified_type_name, list_type_info, list_type_name, list_value, read_list};
 use crate::{
     InputType, InputValueError, InputValueResult, Output, OutputType, Value, registry,
-    resolver_utils::{List, View},
+    resolver_utils::{InputErrorParts, Supplied, View, from_read},
 };
 
 impl<T: InputType, const N: usize> InputType for [T; N] {
     type RawValueType = Self;
 
-    const TYPE_REF: registry::TypeRef =
-        registry::TypeRef::new(&registry::TypeRefKind::List(T::TYPE_REF));
+    const TYPE_REF: registry::TypeRef = T::TYPE_REF.list();
 
     fn type_name() -> Cow<'static, str> {
         list_type_name(T::qualified_type_name)
@@ -25,17 +24,22 @@ impl<T: InputType, const N: usize> InputType for [T; N] {
     }
 
     fn parse(value: Option<Value>) -> InputValueResult<Self> {
+        from_read(Self::read_value(&mut Supplied::from(value)))
+    }
+
+    fn read_value(value: &mut Supplied<'_>) -> Result<Self, Box<InputErrorParts>> {
         let mut items = Vec::new();
-        parse_list(value, |item: T| items.push(item))?;
+        read_list::<T, Self>(value, |item: T| items.push(item))?;
         let len = items.len();
         items.try_into().map_err(|_| {
-            InputValueError::custom(format!(
+            InputValueError::<Self>::custom(format!(
                 "Expected input type \"[{}; {}]\", found [{}; {}].",
                 T::type_name(),
                 N,
                 T::type_name(),
                 len
             ))
+            .parts
         })
     }
 
@@ -62,17 +66,8 @@ impl<T: OutputType, const N: usize> OutputType for [T; N] {
     }
 }
 
-impl<T: Output, const N: usize> List for [T; N] {
-    fn at(&self, index: usize) -> View<'_> {
-        match self.get(index) {
-            Some(item) => item.view(),
-            None => View::null(),
-        }
-    }
-}
-
 impl<T: Output, const N: usize> Output for [T; N] {
     fn view(&self) -> View<'_> {
-        View::list(self, N)
+        View::slice(self)
     }
 }

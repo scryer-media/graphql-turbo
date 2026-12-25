@@ -1,7 +1,7 @@
 #![no_main]
 use graphql_turbo::{
-    connection::{CursorType, OpaqueCursor},
     Value,
+    connection::{CursorType, OpaqueCursor},
 };
 use libfuzzer_sys::fuzz_target;
 

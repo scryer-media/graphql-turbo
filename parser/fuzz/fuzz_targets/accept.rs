@@ -1,5 +1,5 @@
 #![no_main]
-use graphql_turbo::http::{response_format, RequestOptions, ResponseFormat};
+use graphql_turbo::http::{RequestOptions, ResponseFormat, response_format};
 use libfuzzer_sys::fuzz_target;
 
 /// The decision, or `None` for a client that accepts nothing the server has.

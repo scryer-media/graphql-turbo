@@ -1,8 +1,11 @@
 use std::fmt::{self, Display, Formatter};
 
+#[cfg(feature = "resolvers")]
 use http::StatusCode;
 
-use crate::{Value, http::ResponseFormat};
+use crate::Value;
+#[cfg(feature = "resolvers")]
+use crate::http::ResponseFormat;
 
 macro_rules! error_codes {
     ($($(#[$doc:meta])* $variant:ident = $wire:literal,)*) => {
@@ -212,8 +215,8 @@ error_codes! {
     /// What the request says about its persisted query is malformed, or of a
     /// version that the server does not know.
     PersistedQueryInvalid = "PERSISTED_QUERY_INVALID",
-    /// The server was built without the feature `resolvers`, so it only answers
-    /// questions about its schema.
+    /// The program was built without the feature `resolvers`, so it has the schema
+    /// and nothing that resolves a value of it.
     SchemaOnly = "SCHEMA_ONLY",
 }
 
@@ -223,6 +226,7 @@ error_codes! {
 ///
 /// It is 400 for a document that cannot be parsed, and 422 for one that can but is
 /// not to be executed with this schema and these variables.
+#[cfg(feature = "resolvers")]
 pub(crate) const fn status_for(code: Option<ErrorCode>, negotiated: ResponseFormat) -> StatusCode {
     match (negotiated, code) {
         (ResponseFormat::LegacyJson, _) => StatusCode::OK,
@@ -231,6 +235,7 @@ pub(crate) const fn status_for(code: Option<ErrorCode>, negotiated: ResponseForm
     }
 }
 
+#[cfg(feature = "resolvers")]
 impl ErrorCode {
     /// Whether this tells the client to send the request again with its query,
     /// which it does by itself, and so is no failure.

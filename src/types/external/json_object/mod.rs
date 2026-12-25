@@ -3,7 +3,7 @@ mod hashmap;
 
 use std::{any::type_name, collections::BTreeMap, sync::Arc};
 
-use serde::Serialize;
+use serde_core::Serialize;
 
 use crate::{
     InputValueError, Name, Result, SerializerError, Value,

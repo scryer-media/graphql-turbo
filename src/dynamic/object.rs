@@ -206,6 +206,7 @@ impl Object {
                     description: field.description.clone(),
                     args,
                     ty: Text::Owned(field.ty.to_string()),
+                    type_index: Default::default(),
                     deprecation: field.deprecation.clone(),
                     cache_control: field.cache_control,
                     external: field.external,

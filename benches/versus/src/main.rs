@@ -11,6 +11,7 @@
 
 use std::{
     alloc::{GlobalAlloc, Layout, System},
+    cell::Cell,
     future::Future,
     hint::black_box,
     pin::Pin,
@@ -30,10 +31,24 @@ mod queries;
 mod turbo {
     use graphql_turbo as library;
     use graphql_turbo_axum as library_axum;
+
+    /// Borrowed from the request.
+    macro_rules! read_text {
+        ($object:ident) => {
+            $object!(&str);
+        };
+    }
     include!("schema.rs");
 
     pub fn schema(rows: bool) -> Orders {
         builder(rows).finish().unwrap()
+    }
+
+    /// What a loader returns.
+    type Loaded<V> = Vec<Option<V>>;
+
+    fn loaded<V>(keys: &[i32], value: impl Fn(i32) -> V) -> Loaded<V> {
+        keys.iter().map(|key| Some(value(*key))).collect()
     }
 
     /// With the option to keep the queries that ran.
@@ -54,10 +69,24 @@ mod turbo {
 mod upstream {
     use async_graphql as library;
     use async_graphql_axum as library_axum;
+
+    /// It has no text that is not copied.
+    macro_rules! read_text {
+        ($object:ident) => {
+            $object!(String);
+        };
+    }
     include!("schema.rs");
 
     pub fn schema(rows: bool) -> Orders {
         builder(rows).finish()
+    }
+
+    /// What a loader returns.
+    type Loaded<V> = std::collections::HashMap<i32, V>;
+
+    fn loaded<V>(keys: &[i32], value: impl Fn(i32) -> V) -> Loaded<V> {
+        keys.iter().map(|key| (*key, value(*key))).collect()
     }
 
     /// As its integration for axum writes one.
@@ -80,6 +109,21 @@ impl Future for Once {
         self.0 = true;
         cx.waker().wake_by_ref();
         Poll::Pending
+    }
+}
+
+/// Runs the tasks of a loader, which wait for the others that are ready and not for
+/// a time.
+#[derive(Default)]
+pub struct Here;
+
+impl futures_util::task::Spawn for Here {
+    fn spawn_obj(
+        &self,
+        task: futures_util::task::FutureObj<'static, ()>,
+    ) -> Result<(), futures_util::task::SpawnError> {
+        tokio::spawn(task);
+        Ok(())
     }
 }
 
@@ -224,6 +268,25 @@ fn compare() {
             measure(case.times, || drop(black_box(run_fork(&fork)))),
             measure(case.times, || drop(black_box(run_upstream()))),
             Some(measure(case.times, || drop(black_box(run_fork(&known))))),
+        );
+    }
+
+    // What every tool asks for when it starts. The spaces make a text that is new.
+    let (ours, theirs) = (turbo::wide(500), upstream::wide(500));
+    let count = Cell::new(0);
+    for (name, spaces) in [("the first time", 1), ("again", 0)] {
+        let query = || {
+            count.set((count.get() + spaces) % 1000);
+            format!("{}{:2$}", queries::INTROSPECTION, "", count.get())
+        };
+        let run_ours = || turbo::write(runtime.block_on(ours.execute(query())));
+        let run_theirs = || upstream::write(runtime.block_on(theirs.execute(query())));
+        let name = format!("introspection of 500 types, {name}, {} B", run_ours().len());
+        print(
+            &name,
+            measure(10, || drop(black_box(run_ours()))),
+            measure(10, || drop(black_box(run_theirs()))),
+            None,
         );
     }
 

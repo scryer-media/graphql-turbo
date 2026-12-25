@@ -1,8 +1,9 @@
 use crate::{
     Any, Context, ContextBase, ErrorCode, ServerError, ServerResult, SimpleObject, Value,
+    introspection::KnownSchema,
     model::{__Schema, __Type},
     registry::SDLExportOptions,
-    resolver_utils::{ContainerType, find_entity_params, resolve_entity, resolve_output},
+    resolver_utils::{ObjectRef, find_entity_params, resolve_entity, resolve_output},
     schema::IntrospectionMode,
 };
 
@@ -36,7 +37,7 @@ pub(crate) fn check_introspection(ctx: &Context<'_>) -> ServerResult<()> {
 /// Finds the entity of a representation, or gives null and an error for it. The
 /// others are not affected.
 async fn find_entity(
-    root: &dyn ContainerType,
+    root: ObjectRef<'_>,
     ctx: Context<'_>,
     representation: &Value,
 ) -> ServerResult<Value> {
@@ -57,24 +58,40 @@ async fn find_entity(
     Ok(Value::Null)
 }
 
+/// Resolves `__schema`.
+pub(crate) async fn resolve_schema(ctx: &Context<'_>) -> ServerResult<Value> {
+    check_introspection(ctx)?;
+    let known = ctx.query_env.known_schema();
+    // It is that of the operation itself. A field may return the root again, and then
+    // there is another one in it. An extension may do something else for each field,
+    // every time.
+    let is_first = ctx.path_node.is_some_and(|node| node.parent.is_none());
+    let known = known.filter(|_| is_first && !ctx.query_env.extensions.has_resolve_hooks());
+    let errors = ctx.query_env.spent().errors();
+    if let Some(value) = known.and_then(KnownSchema::value) {
+        return Ok(value);
+    }
+    let mut ctx_obj = ctx.with_selection_set(&ctx.item.node.selection_set);
+    ctx_obj.is_for_introspection = true;
+    let visible_types = ctx.schema_env.registry.find_visible_types(ctx);
+    let schema = __Schema::new(&ctx.schema_env.registry, &visible_types);
+    let value = resolve_output(&schema, &ctx_obj, ctx.item, None).await?;
+    // An error is not in the value. With `ValidationMode::Fast` there may be some.
+    if let Some(known) = known
+        && ctx.query_env.spent().errors() == errors
+    {
+        known.keep(&value);
+    }
+    Ok(value)
+}
+
 /// Resolves one of the fields that every query object has. `None` for any other.
 pub(crate) async fn resolve_meta_field(
-    root: &dyn ContainerType,
+    root: ObjectRef<'_>,
     ctx: &Context<'_>,
 ) -> ServerResult<Option<Value>> {
     if ctx.item.node.name.node == "__schema" {
-        check_introspection(ctx)?;
-        let mut ctx_obj = ctx.with_selection_set(&ctx.item.node.selection_set);
-        ctx_obj.is_for_introspection = true;
-        let visible_types = ctx.schema_env.registry.find_visible_types(ctx);
-        return resolve_output(
-            &__Schema::new(&ctx.schema_env.registry, &visible_types),
-            &ctx_obj,
-            ctx.item,
-            Some("__Schema!"),
-        )
-        .await
-        .map(Some);
+        return resolve_schema(ctx).await.map(Some);
     } else if ctx.item.node.name.node == "__type" {
         if let Err(error) = check_introspection(ctx) {
             ctx.add_error_for_null(error)?;
@@ -93,7 +110,7 @@ pub(crate) async fn resolve_meta_field(
                 .map(|ty| __Type::new_simple(&ctx.schema_env.registry, &visible_types, ty)),
             &ctx_obj,
             ctx.item,
-            Some("__Type"),
+            None,
         )
         .await
         .map(Some);
@@ -124,7 +141,7 @@ pub(crate) async fn resolve_meta_field(
                 },
                 &ctx_obj,
                 ctx.item,
-                Some("_Service!"),
+                None,
             )
             .await
             .map(Some);

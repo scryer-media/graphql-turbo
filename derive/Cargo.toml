@@ -22,7 +22,7 @@ resolvers = []
 graphql-turbo-codegen.workspace = true
 
 proc-macro2 = "1.0.79"
-syn = { version = "3.0.10", default-features = false, features = ["derive"] }
+syn = { version = "3.0.10", default-features = false }
 
 [dev-dependencies]
 # Another name than that of the library, for `tests/renamed.rs`.

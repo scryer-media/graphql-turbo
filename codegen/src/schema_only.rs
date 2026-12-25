@@ -3,9 +3,11 @@
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{
-    Attribute, GenericArgument, ImplItemFn, PathArguments, ReturnType, Type, TypeParamBound,
+    FnArg, GenericArgument, ImplItemFn, PathArguments, ReturnType, Type, TypeParamBound,
     parse_quote, punctuated::Punctuated,
 };
+
+use crate::utils::quiet_signature;
 
 /// Attributes that say something about a method and do not look into it. Another one,
 /// such as `#[instrument]`, may need the body or the type that are gone.
@@ -28,22 +30,34 @@ const KEPT_ATTRIBUTES: [&str; 9] = [
 /// A type that only the body knows has to come from somewhere, which is a stream
 /// that never yields. For any other such type the body stays.
 pub fn empty(crate_name: &syn::Path, method: &mut ImplItemFn) {
-    let value = match &method.sig.output {
-        ReturnType::Default => Some(refuse(crate_name)),
+    let body = match &method.sig.output {
+        ReturnType::Default => Some(Body::Refuse),
         ReturnType::Type(_, ty) => instead(crate_name, ty),
     };
-    let Some(mut value) = value else {
+    let Some(body) = body else {
         return;
     };
-    if method.sig.asyncness.take().is_some() {
+    let is_async = method.sig.asyncness.take().is_some();
+    if is_async {
         let ty: Type = match &method.sig.output {
             ReturnType::Default => parse_quote!(()),
             ReturnType::Type(_, ty) => (**ty).clone(),
         };
         method.sig.output = parse_quote!(-> ::std::future::Ready<#ty>);
-        value = quote!(::std::future::ready(#value));
     }
+    let value = match body {
+        Body::Refuse => refuse(crate_name),
+        Body::Value(value) if is_async => quote!(::std::future::ready(#value)),
+        Body::Value(value) => value,
+    };
     method.block = parse_quote!({ #value });
+    // It does not use what it is given, and nothing may call it.
+    quiet_signature(method);
+    for input in &mut method.sig.inputs {
+        if let FnArg::Typed(input) = input {
+            input.pat = parse_quote!(_);
+        }
+    }
     method.attrs.retain(|attr| {
         KEPT_ATTRIBUTES
             .iter()
@@ -51,23 +65,24 @@ pub fn empty(crate_name: &syn::Path, method: &mut ImplItemFn) {
     });
 }
 
-/// Keeps the compiler from saying that the resolvers do not use what they are given.
-/// Once for all of them, since there may be many.
-pub fn allow_unused(attrs: &mut Vec<Attribute>) {
-    attrs.push(parse_quote!(#[allow(unused, clippy::all, clippy::pedantic)]));
-}
-
 /// The body of a function that cannot return an error.
 pub fn refuse(crate_name: &syn::Path) -> TokenStream {
     quote!(#crate_name::resolver_utils::schema_only())
 }
 
-/// A value of the type a resolver returns.
-fn instead(crate_name: &syn::Path, ty: &Type) -> Option<TokenStream> {
+/// What is left of a resolver.
+enum Body {
+    /// It does not return, whatever its type is.
+    Refuse,
+    /// A value, for a type that the compiler has to find from one.
+    Value(TokenStream),
+}
+
+/// A body for the type a resolver returns.
+fn instead(crate_name: &syn::Path, ty: &Type) -> Option<Body> {
     match ty {
-        Type::ImplTrait(ty) => {
-            is_stream(&ty.bounds).then(|| quote!(#crate_name::futures_util::stream::pending()))
-        }
+        Type::ImplTrait(ty) => is_stream(&ty.bounds)
+            .then(|| Body::Value(quote!(#crate_name::resolver_utils::pending()))),
         Type::Paren(ty) => instead(crate_name, &ty.elem),
         Type::Group(ty) => instead(crate_name, &ty.elem),
         Type::Path(path) => {
@@ -82,12 +97,12 @@ fn instead(crate_name: &syn::Path, ty: &Type) -> Option<TokenStream> {
             match first {
                 Some(GenericArgument::Type(Type::ImplTrait(value))) => is_stream(&value.bounds)
                     .then(|| {
-                        quote!(::std::result::Result::Ok(#crate_name::futures_util::stream::pending()))
+                        Body::Value(quote!(::std::result::Result::Ok(#crate_name::resolver_utils::pending())))
                     }),
-                _ => Some(refuse(crate_name)),
+                _ => Some(Body::Refuse),
             }
         }
-        _ => Some(refuse(crate_name)),
+        _ => Some(Body::Refuse),
     }
 }
 

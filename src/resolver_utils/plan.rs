@@ -1,19 +1,19 @@
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize};
 
 use graphql_turbo_value::Key;
 
-use crate::hash::HashSet;
 use crate::{
     Context, ContextBase, Data, ErrorCode, JsonWriter, Name, Positioned, QueryPathNode,
     QueryPathSegment, SchemaEnv, ServerError, ServerResult, Value,
-    context::QueryEnv,
-    hash::{IndexMap, IndexSet},
+    context::{QueryEnv, is_same_name},
+    hash::{HashMap, IndexSet},
     parser::types::{
         Field, Selection, SelectionSet, TypeCondition,
-        plan::{IMMEDIATE, IMMEDIATE_CHECKED, NOT_IMMEDIATE, Plan, PlannedField, Source},
+        plan::{IMMEDIATE, IMMEDIATE_CHECKED, NOT_IMMEDIATE, Plan, PlannedField, Settled, Source},
     },
     registry::{MetaField, MetaType, MetaTypeName},
-    resolver_utils::container::{ContainerType, Found, Located, locate},
+    resolver_utils::container::{Found, Located, ObjectRef, locate},
+    validation::UniqueNames,
 };
 
 /// How much text there is before it is noted. All threads that work on a batch
@@ -46,6 +46,17 @@ impl<'a> WriteScope<'a> {
     /// Whether any whole number is an `Int`.
     pub(super) fn has_long_ints(&self) -> bool {
         self.schema_env.registry.int_width == crate::IntWidth::Bits64
+    }
+
+    /// Whether an extension is told of a field of an object with this type.
+    pub(super) fn tells(&self, type_name: &str, planned: &PlannedField) -> bool {
+        let extensions = &self.query_env.extensions;
+        extensions.tells(extensions.unwanted(
+            &planned.unwanted,
+            type_name,
+            &planned.field.node.name.node,
+            self.is_for_introspection,
+        ))
     }
 
     /// Reports an error of a value that is null because of it, see
@@ -93,7 +104,7 @@ impl<'a> WriteScope<'a> {
 
     /// Notes some of the response that is no text yet.
     pub(crate) fn add_bytes(&self, len: usize) -> Result<(), Box<ServerError>> {
-        self.query_env.spent().add_bytes(len);
+        self.query_env.add_bytes(len);
         if self.is_over() {
             self.check_over()
         } else {
@@ -133,14 +144,27 @@ impl<'a> WriteScope<'a> {
     pub(super) fn plan<'s>(
         &self,
         selection_set: &'s SelectionSet,
-        object: &dyn ContainerType,
+        object: ObjectRef<'_>,
     ) -> ServerResult<&'s Plan> {
         // A table has the name of its type, or the code that tells it, so the
         // name is only asked for once per table.
         let table = object.table();
-        if let Some(plan) = selection_set.plans.of_table(table.address()) {
-            return Ok(plan);
+        match selection_set.plans.of_table(table.address()) {
+            Some(plan) => Ok(plan),
+            None => self.first_plan(selection_set, object),
         }
+    }
+
+    /// The same for the first object with this table. It is not in [`Self::plan`],
+    /// which is only inlined everywhere if it is small.
+    #[cold]
+    #[inline(never)]
+    fn first_plan<'s>(
+        &self,
+        selection_set: &'s SelectionSet,
+        object: ObjectRef<'_>,
+    ) -> ServerResult<&'s Plan> {
+        let table = object.table();
         selection_set.plans.get_or_build(table.address(), || {
             let name = table.type_name();
             // Only the root that stands in for the query has none.
@@ -160,12 +184,13 @@ impl<'a> WriteScope<'a> {
         self,
         selection_set: &SelectionSet,
         type_name: &str,
-        object: &dyn ContainerType,
+        object: ObjectRef<'_>,
     ) -> ServerResult<Plan> {
-        let ty = self.schema_env.registry.types.get(type_name);
+        let ty = self.schema_env.registry.types.get_key_value(type_name);
+        let (known_name, ty) = ty.unzip();
         let mut fields = Vec::with_capacity(selection_set.items.len());
         let mut add = |field: Positioned<Field>| {
-            let key = Key::new(&field.node.response_key().node);
+            let key = Key::new(&field.node.response_key().node, fields.is_empty());
             let mut planned = plan_field(object, key, field);
             let field = ty.and_then(|ty| ty.field_by_name(&planned.field.node.name.node));
             planned.nullable = field.is_some_and(|field| !field.ty.ends_with('!'));
@@ -175,14 +200,17 @@ impl<'a> WriteScope<'a> {
         if only_fields(selection_set) {
             fields_of(selection_set).cloned().for_each(&mut add);
         } else {
-            let mut selected = IndexMap::default();
+            let mut selected = Selected {
+                fields: Vec::with_capacity(selection_set.items.len()),
+                index: None,
+            };
             self.select(
                 selection_set,
                 type_name,
                 &mut selected,
-                &mut HashSet::default(),
+                &mut UniqueNames::default(),
             )?;
-            selected.into_values().for_each(&mut add);
+            selected.fields.into_iter().for_each(&mut add);
         }
         fields.shrink_to_fit();
         let keys: usize = fields.iter().map(|field| field.key.heap_size()).sum();
@@ -199,8 +227,13 @@ impl<'a> WriteScope<'a> {
                 Source::Typename | Source::Now(_) | Source::Nested(_)
             )
         });
+        // The first object has to do with a guess.
+        let size = |field: &PlannedField| field.key.as_bytes().len() + 8;
+        let size = fields.iter().map(size).sum();
         Ok(Plan {
-            type_name: type_name.into(),
+            type_name: known_name
+                .cloned()
+                .unwrap_or_else(|| type_name.to_owned().into()),
             table: object.table().address(),
             immediate: AtomicU8::new(match (immediate, is_checked) {
                 (false, _) => NOT_IMMEDIATE,
@@ -210,8 +243,8 @@ impl<'a> WriteScope<'a> {
             is_checked,
             batches: any(&|source| matches!(source, Source::Batch(_))),
             calls,
-            settled: AtomicU8::new(0),
-            size: AtomicUsize::new(0),
+            settled: Settled::default(),
+            size: AtomicUsize::new(size),
             futures: AtomicUsize::new(0),
             slots: fields
                 .iter()
@@ -235,25 +268,24 @@ impl<'a> WriteScope<'a> {
         self,
         selection_set: &SelectionSet,
         type_name: &str,
-        selected: &mut IndexMap<Name, Positioned<Field>>,
-        spread: &mut HashSet<&'a Name>,
+        selected: &mut Selected,
+        spread: &mut UniqueNames<'a>,
     ) -> ServerResult<()> {
         for selection in &selection_set.items {
             match &selection.node {
                 Selection::Field(field) => {
-                    selected
-                        .entry(field.node.response_key().node.clone())
-                        .and_modify(|first| {
-                            let more = &field.node.selection_set.node.items;
-                            if more.is_empty() {
-                                return;
-                            }
-                            let first = &mut first.node.selection_set.node.items;
-                            first.to_mut().extend(more.iter().cloned());
-                            // The list is no longer the one in the query.
-                            self.query_env.prepared.grew(2 * size_of_val(&**more));
-                        })
-                        .or_insert_with(|| field.clone());
+                    let Some(first) = selected.first(&field.node.response_key().node) else {
+                        selected.add(field.clone());
+                        continue;
+                    };
+                    let more = &field.node.selection_set.node.items;
+                    if more.is_empty() {
+                        continue;
+                    }
+                    let first = &mut first.node.selection_set.node.items;
+                    first.to_mut().extend(more.iter().cloned());
+                    // The list is no longer the one in the query.
+                    self.query_env.prepared.grew(2 * size_of_val(&**more));
                 }
                 Selection::FragmentSpread(found) => {
                     let name = &found.node.fragment_name.node;
@@ -301,7 +333,7 @@ impl<'a> WriteScope<'a> {
         if !field.sure || shared.contains(name) {
             return 0;
         }
-        match registry.types.get(name) {
+        match field.concrete_type(registry) {
             Some(MetaType::Object { .. }) => 1,
             Some(ty) => ty
                 .possible_types()
@@ -318,16 +350,43 @@ impl<'a> WriteScope<'a> {
             return true;
         };
         let condition = condition.node.on.node.as_str();
-        let registry = &self.schema_env.registry;
-        type_name == condition
-            || registry
-                .implements
-                .get(type_name)
-                .is_some_and(|interfaces| interfaces.contains(condition))
-            || registry
-                .types
-                .get(condition)
-                .is_some_and(|ty| ty.is_possible_type(type_name))
+        self.schema_env.registry.covers(condition, type_name)
+    }
+}
+
+/// The fields that were selected so far, each once.
+struct Selected {
+    fields: Vec<Positioned<Field>>,
+    /// Where they are, by the name that they have in the response. Only once there
+    /// are many, a few are found sooner without.
+    index: Option<HashMap<Name, usize>>,
+}
+
+impl Selected {
+    const FEW: usize = 16;
+
+    /// The field that has the name in the response already.
+    fn first(&mut self, key: &Name) -> Option<&mut Positioned<Field>> {
+        let at = match &self.index {
+            Some(index) => *index.get(key)?,
+            None => self
+                .fields
+                .iter()
+                .position(|field| is_same_name(&field.node.response_key().node, key))?,
+        };
+        self.fields.get_mut(at)
+    }
+
+    /// Adds a field whose name is not there.
+    fn add(&mut self, field: Positioned<Field>) {
+        let key = |field: &Positioned<Field>| field.node.response_key().node.clone();
+        if let Some(index) = &mut self.index {
+            index.insert(key(&field), self.fields.len());
+        } else if self.fields.len() == Self::FEW {
+            let all = self.fields.iter().chain([&field]).map(key);
+            self.index = Some(all.zip(0..).collect());
+        }
+        self.fields.push(field);
     }
 }
 
@@ -367,7 +426,7 @@ pub(super) fn field_path<'a>(
 }
 
 /// Works out how an object's field is had.
-fn plan_field(object: &dyn ContainerType, key: Key, field: Positioned<Field>) -> PlannedField {
+fn plan_field(object: ObjectRef<'_>, key: Key, field: Positioned<Field>) -> PlannedField {
     let mut planned = PlannedField {
         key,
         source: Source::Typename,
@@ -376,6 +435,8 @@ fn plan_field(object: &dyn ContainerType, key: Key, field: Positioned<Field>) ->
         guard: false,
         nullable: false,
         types: 0,
+        settled: Settled::default(),
+        unwanted: AtomicU64::new(0),
         field,
     };
     let field = &planned.field.node;

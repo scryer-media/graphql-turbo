@@ -145,7 +145,7 @@ const MUTATION: &str = r"mutation CreateOrder($input: NewOrder!) {
   }
 }";
 
-const INTROSPECTION: &str = r"query IntrospectionQuery {
+pub const INTROSPECTION: &str = r"query IntrospectionQuery {
   __schema {
     queryType { name }
     mutationType { name }
@@ -203,6 +203,15 @@ pub fn cases() -> Vec<Case> {
             "first: 2) {\n    ...O",
             "first: 2) @skip(if: true) {\n    ...O",
         );
+    // The same for what is in memory.
+    let stored = REAL_WORLD
+        .replacen(") {", ") { store {", 1)
+        .replacen("}\n\nfragment", "} }\n\nfragment", 1)
+        .replace("on Order ", "on StoredOrder ")
+        .replace("on Customer ", "on StoredCustomer ")
+        .replace("on Line ", "on StoredLine ")
+        .replace("on Product ", "on StoredProduct ")
+        .replace("on Gift ", "on StoredGift ");
     vec![
         Case {
             over_http: Some(40_000),
@@ -236,10 +245,34 @@ pub fn cases() -> Vec<Case> {
             r#"{ arguments { sum(a: 1, b: 2) text(text: "abc", id: "7", up: true) } }"#.to_owned(),
             200,
         ),
+        case(
+            "100 loads, 10 keys",
+            "{ loads { name } }".to_owned(),
+            500,
+        ),
+        case(
+            "100 loads, 100 keys",
+            "{ loads { own } }".to_owned(),
+            500,
+        ),
+        case(
+            "100 loads, 10 keys, cache",
+            "{ loads { kept } }".to_owned(),
+            500,
+        ),
+        case(
+            "100 objects, text arguments that are read",
+            r#"{ reads { length(text: "abc", other: "hello world") } }"#.to_owned(),
+            200,
+        ),
         Case {
             variables: real_world.clone(),
             over_http: Some(8_000),
             ..case("real-world query", REAL_WORLD.to_owned(), 200)
+        },
+        Case {
+            variables: real_world.clone(),
+            ..case("real-world query, all of it in memory", stored, 200)
         },
         Case {
             variables: real_world,

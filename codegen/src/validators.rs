@@ -1,3 +1,4 @@
+use crate::code::code;
 use proc_macro2::{Ident, Span, TokenStream};
 use quote::{ToTokens, quote};
 use syn::{Expr, Lit, Meta};
@@ -23,11 +24,11 @@ impl FromMeta for Number {
 impl ToTokens for Number {
     fn to_tokens(&self, tokens: &mut TokenStream) {
         match self {
-            Number::F64(n) => tokens.extend(quote!(#n as f64)),
+            Number::F64(n) => tokens.extend(quote!(#n)),
             // The check of an `i64` is compiled once for most of them.
             Number::Int(n) => tokens.extend(match i64::try_from(*n) {
-                Ok(n) => quote!(#n as i64),
-                Err(_) => quote!(#n as i128),
+                Ok(n) => quote!(#n),
+                Err(_) => quote!(#n),
             }),
         }
     }
@@ -145,6 +146,64 @@ pub struct Check {
 }
 
 impl Validators {
+    /// The method of a field's options that takes the limits there are, if there is
+    /// nothing else to check: no pattern, no code of the user and no items on their own.
+    pub fn limits(&self, crate_name: &syn::Path) -> Option<TokenStream> {
+        let this = &self.0;
+        if this.regex.is_some() || !this.custom.is_empty() || this.list {
+            return None;
+        }
+        let limit = |name: &str, value: TokenStream| {
+            let name = Ident::new(name, Span::call_site());
+            code!([crate_name, name, value] #crate_name::validators::limits::Limit::#name(#value),)
+        };
+        let number = |name, value: &Option<Number>| {
+            let bound = match value.as_ref()? {
+                Number::F64(value) => quote!(Float(#value)),
+                Number::Int(value) => quote!(Int(#value)),
+            };
+            let bound = quote!(#crate_name::validators::limits::Bound::#bound);
+            Some(limit(name, bound))
+        };
+        let size = |name, value: Option<usize>| Some(limit(name, value?.into_token_stream()));
+        let mut of_each = [
+            (
+                "text",
+                vec![
+                    size("MaxLength", this.max_length),
+                    size("MinLength", this.min_length),
+                    size("CharsMaxLength", this.chars_max_length),
+                    size("CharsMinLength", this.chars_min_length),
+                ],
+            ),
+            (
+                "number",
+                vec![
+                    number("MultipleOf", &this.multiple_of),
+                    number("Maximum", &this.maximum),
+                    number("Minimum", &this.minimum),
+                ],
+            ),
+            (
+                "items",
+                vec![
+                    size("MaxItems", this.max_items),
+                    size("MinItems", this.min_items),
+                ],
+            ),
+        ]
+        .into_iter()
+        .map(|(method, limits)| (method, limits.into_iter().flatten().collect::<Vec<_>>()))
+        .filter(|(_, limits)| !limits.is_empty());
+        // No type has two kinds of them.
+        let (Some((method, limits)), None) = (of_each.next(), of_each.next()) else {
+            return None;
+        };
+        let method = Ident::new(method, Span::call_site());
+        let limits: TokenStream = limits.into_iter().collect();
+        Some(quote!(.#method(&[#limits])))
+    }
+
     /// The code that checks `value`. `on_check` gets each check and makes a
     /// statement of it.
     pub fn create_validators(
@@ -173,7 +232,9 @@ impl Validators {
     ) -> TokenStream {
         let raw =
             |value: &TokenStream| quote!(#crate_name::resolver_utils::BorrowedText::text(#value));
-        let custom = quote!(&::std::string::String::from(__raw_value));
+        let custom = quote!(&<::std::string::String as ::std::convert::From<
+            &::std::primitive::str,
+        >>::from(__raw_value));
         let of_text = quote!(#crate_name::validators::borrowed);
         let parts = [value, TokenStream::new(), custom, of_text];
         self.checks(crate_name, parts, secret, &raw, on_check)
@@ -243,7 +304,7 @@ impl Validators {
                 (
                     "regex",
                     this.regex.as_ref().map(|pattern| {
-                        quote!({
+                        code!([crate_name, pattern] {
                             static PATTERN: #crate_name::validators::Pattern =
                                 #crate_name::validators::Pattern::new(#pattern);
                             &PATTERN
@@ -255,7 +316,7 @@ impl Validators {
 
         // Runs the checks of a list or a value that is not `null`.
         let of_value = |checks: &TokenStream| {
-            quote! {
+            code! {[raw_value, checks]
                 if let ::std::option::Option::Some(__raw_value) = #raw_value {
                     #checks
                 }
@@ -265,7 +326,7 @@ impl Validators {
             if !this.list {
                 return of_value(checks);
             }
-            quote! {
+            code! {[raw_value, raw_item, checks]
                 if let ::std::option::Option::Some(__list) = #raw_value {
                     for (__index, __item) in ::std::iter::Iterator::enumerate(
                         ::std::iter::IntoIterator::into_iter(__list),
@@ -285,7 +346,7 @@ impl Validators {
             codes.extend(of_elems(&of_elem));
         }
         for expr in &this.custom {
-            let check = quote!(#crate_name::CustomValidator::check(&(#expr), #custom_value));
+            let check = code!([crate_name, expr, custom_value] #crate_name::CustomValidator::check(&(#expr), #custom_value));
             codes.extend(of_elems(&on_check(check, this.list)));
         }
         codes

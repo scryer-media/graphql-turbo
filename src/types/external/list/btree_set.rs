@@ -1,8 +1,9 @@
 use std::{borrow::Cow, collections::BTreeSet};
 
-use super::{list_qualified_type_name, list_type_info, list_type_name, list_value, parse_list};
+use super::{list_qualified_type_name, list_type_info, list_type_name, list_value, read_list};
 use crate::{
-    InputType, InputValueResult, Output, OutputType, Value, registry, resolver_utils::View,
+    InputType, InputValueResult, Output, OutputType, Value, registry,
+    resolver_utils::{InputErrorParts, Supplied, View, from_read},
 };
 
 impl<T: InputType + Ord> InputType for BTreeSet<T> {
@@ -10,8 +11,7 @@ impl<T: InputType + Ord> InputType for BTreeSet<T> {
 
     const HAS_ORDER: bool = false;
 
-    const TYPE_REF: registry::TypeRef =
-        registry::TypeRef::new(&registry::TypeRefKind::List(T::TYPE_REF));
+    const TYPE_REF: registry::TypeRef = T::TYPE_REF.list();
 
     fn type_name() -> Cow<'static, str> {
         list_type_name(T::qualified_type_name)
@@ -26,8 +26,12 @@ impl<T: InputType + Ord> InputType for BTreeSet<T> {
     }
 
     fn parse(value: Option<Value>) -> InputValueResult<Self> {
+        from_read(Self::read_value(&mut Supplied::from(value)))
+    }
+
+    fn read_value(value: &mut Supplied<'_>) -> Result<Self, Box<InputErrorParts>> {
         let mut items = Self::default();
-        parse_list(value, |item| {
+        read_list::<T, Self>(value, |item| {
             items.insert(item);
         })?;
         Ok(items)

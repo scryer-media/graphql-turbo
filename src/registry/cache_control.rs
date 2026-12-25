@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 /// How long something may be cached, and by whom.
 ///
 /// Objects and fields say this with the attribute `cache_control`, and a response
@@ -148,17 +150,19 @@ impl CacheControl {
     /// Get 'Cache-Control' header value.
     #[must_use]
     pub fn value(&self) -> Option<String> {
-        let max_age = match self.max_age {
-            Self::NO_STORE => return Some("no-store".to_string()),
-            Self::NO_CACHE => Some("no-cache".to_string()),
-            1.. => Some(format!("max-age={}", self.max_age)),
-            _ => None,
-        };
-        match (max_age, self.public) {
-            (max_age, true) => max_age,
-            (Some(max_age), false) => Some(format!("{max_age}, private")),
-            (None, false) => Some("private".to_string()),
-        }
+        self.header().map(Cow::into_owned)
+    }
+
+    pub(crate) fn header(&self) -> Option<Cow<'static, str>> {
+        Some(match (self.max_age, self.public) {
+            (Self::NO_STORE, _) => Cow::Borrowed("no-store"),
+            (Self::NO_CACHE, true) => Cow::Borrowed("no-cache"),
+            (Self::NO_CACHE, false) => Cow::Borrowed("no-cache, private"),
+            (max_age @ 1.., true) => Cow::Owned(format!("max-age={max_age}")),
+            (max_age @ 1.., false) => Cow::Owned(format!("max-age={max_age}, private")),
+            (_, true) => return None,
+            (_, false) => Cow::Borrowed("private"),
+        })
     }
 
     pub(crate) fn has_max_age(&self) -> bool {

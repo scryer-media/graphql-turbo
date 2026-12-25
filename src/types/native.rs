@@ -2,11 +2,12 @@
 
 use std::{any::type_name, borrow::Cow, fmt::Display};
 
+#[cfg(feature = "resolvers")]
+use crate::resolver_utils::Leaf;
 use crate::{
     InputType, InputValueError, InputValueResult, OutputType, ScalarType, Value,
     error::InputErrorParts,
     registry::{MetaType, MetaTypeId, Registry, Text, scalar_check},
-    resolver_utils::Leaf,
 };
 
 /// A scalar of the library. A type of another crate that is the same scalar is
@@ -76,7 +77,7 @@ pub(crate) fn unreadable<N: NativeScalar, T: InputType>(
     value: &Value,
 ) -> InputValueError<T> {
     InputValueError::from_parts(InputErrorParts::about(
-        T::type_name,
+        &T::type_name,
         &format_args!("{why} in "),
         &crate::echo(value),
         &format_args!(", expected {}", N::EXPECTED),
@@ -110,6 +111,13 @@ macro_rules! native_scalar {
                 <$ty as $crate::ScalarType>::parse(value.unwrap_or_default())
             }
 
+            #[cfg(feature = "resolvers")]
+            fn read_value(
+                value: &mut $crate::resolver_utils::Supplied<'_>,
+            ) -> Result<Self, Box<$crate::resolver_utils::InputErrorParts>> {
+                $crate::resolver_utils::read_scalar(value)
+            }
+
             fn to_value(&self) -> $crate::Result<$crate::Value> {
                 $crate::ScalarType::try_to_value(self, None)
             }
@@ -121,6 +129,9 @@ macro_rules! native_scalar {
         }
 
         impl $crate::OutputType for $ty {
+            const SHOWS: $crate::resolver_utils::Shows<Self> =
+                $crate::resolver_utils::Shows::coded();
+
             fn type_name() -> ::std::borrow::Cow<'static, str> {
                 ::std::borrow::Cow::Borrowed(<$native as $crate::types::NativeScalar>::NAME)
             }
@@ -168,8 +179,8 @@ macro_rules! native_text {
             }
         }
 
-        impl ::serde::Serialize for $ty {
-            fn serialize<S: ::serde::Serializer>(
+        impl ::serde_core::Serialize for $ty {
+            fn serialize<S: ::serde_core::Serializer>(
                 &self,
                 serializer: S,
             ) -> ::std::result::Result<S::Ok, S::Error> {
@@ -177,20 +188,20 @@ macro_rules! native_text {
             }
         }
 
-        impl<'de> ::serde::Deserialize<'de> for $ty {
-            fn deserialize<D: ::serde::Deserializer<'de>>(
+        impl<'de> ::serde_core::Deserialize<'de> for $ty {
+            fn deserialize<D: ::serde_core::Deserializer<'de>>(
                 deserializer: D,
             ) -> ::std::result::Result<Self, D::Error> {
                 struct Text;
 
-                impl ::serde::de::Visitor<'_> for Text {
+                impl ::serde_core::de::Visitor<'_> for Text {
                     type Value = $ty;
 
                     fn expecting(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
                         f.write_str(<$ty as $crate::types::NativeScalar>::EXPECTED)
                     }
 
-                    fn visit_str<E: ::serde::de::Error>(
+                    fn visit_str<E: ::serde_core::de::Error>(
                         self,
                         text: &str,
                     ) -> ::std::result::Result<$ty, E> {
@@ -282,7 +293,7 @@ impl std::fmt::Write for InlineText {
     }
 }
 
-#[cfg(feature = "jiff")]
+#[cfg(all(feature = "resolvers", feature = "jiff"))]
 impl Leaf for InlineText {
     fn write(&self, out: &mut crate::JsonWriter) -> bool {
         match self.as_str() {
@@ -301,6 +312,7 @@ impl Leaf for InlineText {
     }
 }
 
+#[cfg(feature = "resolvers")]
 impl ShortScalar {
     pub(crate) fn leaf(&self) -> &dyn Leaf {
         match self {
@@ -403,12 +415,14 @@ macro_rules! short_scalar {
         }
 
         impl $crate::ScalarType for $ty {
+            const LOOKS: bool = true;
+
             fn parse(value: $crate::Value) -> $crate::InputValueResult<Self> {
-                $crate::types::native::parse_text::<Self, _, _>(&value, Self::parse)
+                Self::parse_ref(&value)
             }
 
-            fn check(value: &$crate::Value) -> Result<(), $crate::InputValueError<Self>> {
-                $crate::types::native::parse_text::<Self, _, _>(value, Self::parse).map(drop)
+            fn parse_ref(value: &$crate::Value) -> $crate::InputValueResult<Self> {
+                $crate::types::native::parse_text::<Self, _, _>(value, Self::parse)
             }
 
             fn to_value(&self) -> $crate::Value {

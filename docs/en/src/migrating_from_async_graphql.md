@@ -42,13 +42,13 @@ All crates of a build that share types with your schema have to use the same pac
 
 ### Features
 
-**If you write `default-features = false`, name `resolvers`.** It is new and a default, and without it the macros do not compile your resolvers. Such a build is for a program that [writes the schema to a file](compile_time.md#a-program-that-exports-the-schema): it compiles, and answers every other request with the code `SCHEMA_ONLY`. The integrations with axum and actix-web turn it on.
+**If you write `default-features = false`, name `resolvers`.** It is new and a default, and without it the macros do not compile your resolvers. Such a build is for a program that [writes the schema to a file](compile_time.md#a-program-that-exports-the-schema): it has the types and `Schema::sdl`, but not introspection, `Schema::execute`, `Request` or anything else that executes a request, and it needs neither JSON library. The integrations with axum and actix-web turn it on.
 
 Only `resolvers` and `serde_json` are on by default. async-graphql also had `dynamic-schema`, `graphiql` and `tempfile` in its defaults.
 
 | You used | Now |
 | --- | --- |
-| `async_graphql::dynamic` | Turn on `dynamic-schema` |
+| `async_graphql::dynamic` | Turn on `dynamic-schema`, which turns `resolvers` on |
 | `http::GraphiQLSource` | Turn on `graphiql` |
 | Uploads | Turn on `tempfile` for files on the disk, or only `multipart` for files in memory. **Without either, everything compiles and each upload gets status 415** |
 | Subscriptions over WebSockets | Turn on `ws` of `graphql-turbo-axum` or `graphql-turbo-actix-web` |
@@ -61,12 +61,14 @@ These are new:
 | Feature | What it does |
 | --- | --- |
 | `resolvers` | Compiles the resolvers, and all else that executes a request. A default |
+| `bytes` | The `Bytes` of the crate `bytes` as a scalar. On with `resolvers` |
+| `chrono-local` | The scalar for `chrono::DateTime<Local>`. On with `resolvers` and `chrono` |
 | `serde_json` | Reads and writes JSON with serde_json, and converts from and to its types. A default |
 | `sonic-rs` | Reads and writes JSON with sonic-rs, also if `serde_json` is on |
 | `hash-rapidhash` | Hashes with rapidhash in the tables of the library, in place of foldhash |
 | `hash-siphash` | Hashes with the hasher of the standard library, also if `hash-rapidhash` is on |
 
-One of `serde_json` and `sonic-rs` has to be on, so name one, and `resolvers`, if you write `default-features = false`:
+With `resolvers`, one of `serde_json` and `sonic-rs` has to be on, so name both if you write `default-features = false`:
 
 ```toml
 [dependencies]
@@ -98,9 +100,14 @@ Some features of other crates were on because async-graphql needed them. A crate
 
 | You use | Turn on |
 | --- | --- |
+| `Value::Binary` of `graphql-turbo-value` with `default-features = false` | `bytes` of `graphql-turbo-value`. Without it, the value in `Binary` has a type of that crate and not `bytes::Bytes`. `graphql_turbo_value::Bytes` is the name of either |
 | `serde` for the types of a parsed document | `serde` of `graphql-turbo-parser`. `Pos` has it always |
 | `bytes::Bytes` with `serde` | `serde` of `bytes` |
 | `Sink`, or the macros `join!` and `select!`, through `async_graphql::futures_util` | `sink`, or `async-await-macro`, of `futures-util` |
+| `#[tracing::instrument]` | `attributes` of `tracing`, which is one of its default features |
+| `date!`, `datetime!` and other macros of `time` | `macros` of `time` |
+| `Uuid::new_v4` | `v4` of `uuid` |
+| Time zones by name with `jiff` | The default features of `jiff` |
 
 ```toml
 [dependencies]
@@ -120,6 +127,7 @@ They are in the order in which a build shows them: first what Cargo and the impo
 | ``cannot find `async_trait` in `async_graphql` ``, ``unresolved import `async_graphql::static_assertions_next` `` | [Exports that are gone](#exports-that-are-gone) |
 | ``method `resolve` is not a member of trait `OutputType` `` | [Types by hand](#types-by-hand) |
 | ``lifetime parameters do not match the trait definition`` (with `#[async_trait]`), ``method `request` has an incompatible type for trait`` (without) | [Extensions and directives](#extensions-and-directives) |
+| ``unresolved import `graphql_turbo::futures_util` ``, ``no method named `execute` found for struct `Schema` ``, or no `Request`, `Response` or `extensions` in `graphql_turbo` | `resolvers` is off: [Features](#features) |
 | ``no method named `execute` found for enum `Result` `` | [`finish` returns a `Result`](#finish-returns-a-result) |
 | ``the `?` operator can only be applied to values that implement `Try` `` | [A resolver that is called directly](#a-resolver-that-is-called-directly), [Uploads](#uploads) |
 | ``method `is_valid` is not a member of trait `ScalarType` `` | [Scalars of your own](#scalars-of-your-own) |
@@ -129,16 +137,26 @@ They are in the order in which a build shows them: first what Cargo and the impo
 | ``expected tuple struct or tuple variant, found enum `SchemaError` `` | [`SchemaError` has variants](#schemaerror-has-variants) |
 | ``expected `Result<(), _>`, found `bool` `` at `Scalar::validator` | [Values of a dynamic schema](#values-of-a-dynamic-schema) |
 | `validator`, `default` or `secret` is refused on a `SimpleObject` | [Attributes for input](#attributes-for-input) |
+| `rename_args`, `input_name`, `key`, `getters` or `complex` is refused, or a `derived` needs `name` or `into` | [Attributes for input](#attributes-for-input) |
+| ``the trait `graphql_turbo::Output` is not dyn compatible`` | `Output` cannot be a trait object. Use an enum with `Union` or `Interface`, or a trait of yours with `#[Object]` on `impl dyn YourTrait` |
 | ``doesn't implement `std::fmt::Display` `` for a `LoadError` | [DataLoader](#dataloader) |
+| ``to be a future that resolves to `Result<Vec<Option<..>>, ..>`, but it resolves to `Result<HashMap<..>, ..>` `` | [DataLoader values](#dataloader-values) |
 | ``method `encode_cursor` has an incompatible type for trait`` | [Connections](#connections) |
 | ``method `to_value` has an incompatible type for trait`` | [Types by hand](#types-by-hand) |
 | ``the trait bound `Value: From<f64>` is not satisfied`` | [Errors in nullable fields](#errors-in-nullable-fields), [Values of a dynamic schema](#values-of-a-dynamic-schema) |
 | ``missing field `code` in initializer`` | [Errors with a code](#errors-with-a-code) |
 | ``attempted to take value of method `extensions` on type `ServerError` ``, or `locations`, `path`, `source`, and also on `Error` | [Errors with a code](#errors-with-a-code) |
 | ``type annotations needed`` at `.layer(..)` | [What a real port ran into](#what-a-real-port-ran-into) |
+| ``struct takes 0 generic arguments but 1 generic argument was supplied`` at `GraphQL`, `GraphQLSubscription` or `GraphQLWebSocket` | [The options of requests](#the-options-of-requests) |
+| ``no method named `with_data` found for struct `GraphQLSubscription` `` | [What a real port ran into](#what-a-real-port-ran-into) |
+| ``implementation of `FnOnce` is not general enough`` in a resolver | [Streams of futures that borrow](query_and_mutation.md#streams-of-futures-that-borrow). async-graphql has the same limit |
 | ``expected `DocumentCacheOptions`, found `NonZero<usize>` `` | [The document cache](#the-document-cache) |
 | ``found struct `IndexMap<_, _, RandomState>` `` | [Maps](#maps) |
 | ``expected `Value`, found a different `Value` ``, ``expected `Number`, found a different `Number` `` | [JSON types](#json-types) |
+
+Two fields, arguments or items with the same name are an error now, and so is `flatten` on something that is not an object. Both compiled before, and left something out of the schema.
+
+Where no macro sees both fields, `finish` returns `SchemaError::Duplicate`, which names the type and the field, such as `Film.title`. That is so for a field of a `SimpleObject` and one of its `ComplexObject`, for fields that `flatten` adds, for those of the members of a `MergedObject` or `MergedSubscription`, and for those added to a `Connection` or an `Edge`. If the one in the `ComplexObject` is to be used, put `#[graphql(skip)]` on the field of the struct.
 
 ## Building the schema
 
@@ -877,7 +895,7 @@ Now:
 
 ```rust
 # extern crate graphql_turbo;
-# use std::{collections::HashMap, fmt};
+# use std::fmt;
 # use graphql_turbo::{Result, dataloader::{DataLoader, Loader}};
 # #[derive(Debug, Clone)]
 # enum MyError { Offline, Broken }
@@ -888,7 +906,7 @@ Now:
 # impl Loader<u64> for UserLoader {
 #     type Value = String;
 #     type Error = MyError;
-#     async fn load(&self, _: &[u64]) -> Result<HashMap<u64, String>, MyError> { Ok(HashMap::new()) }
+#     async fn load(&self, ids: &[u64]) -> Result<Vec<Option<String>>, MyError> { Ok(vec![None; ids.len()]) }
 # }
 use graphql_turbo::dataloader::LoadError;
 
@@ -939,13 +957,12 @@ Now:
 
 ```rust
 # extern crate graphql_turbo;
-# use std::collections::HashMap;
 # use graphql_turbo::{Error, Result, dataloader::{DataLoader, Loader}};
 # struct UserLoader;
 # impl Loader<u64> for UserLoader {
 #     type Value = String;
 #     type Error = Error;
-#     async fn load(&self, _: &[u64]) -> Result<HashMap<u64, String>> { Ok(HashMap::new()) }
+#     async fn load(&self, ids: &[u64]) -> Result<Vec<Option<String>>> { Ok(vec![None; ids.len()]) }
 # }
 async fn user(loader: &DataLoader<UserLoader>, id: u64) -> Result<Option<String>> {
     Ok(loader.load_one(id).await?)
@@ -957,13 +974,13 @@ From 7.x, `DataLoader::new` also takes a timer, and a spawner in place of a func
 ```rust
 # extern crate graphql_turbo;
 # extern crate tokio;
-# use std::{collections::HashMap, convert::Infallible};
+# use std::convert::Infallible;
 # use graphql_turbo::dataloader::*;
 # struct UserLoader;
 # impl Loader<u64> for UserLoader {
 #     type Value = String;
 #     type Error = Infallible;
-#     async fn load(&self, _: &[u64]) -> Result<HashMap<u64, String>, Infallible> { Ok(HashMap::new()) }
+#     async fn load(&self, ids: &[u64]) -> Result<Vec<Option<String>>, Infallible> { Ok(vec![None; ids.len()]) }
 # }
 # #[tokio::main(flavor = "current_thread")]
 # async fn main() {
@@ -974,6 +991,190 @@ let loader = DataLoader::new(UserLoader, TokioSpawner::current(), TokioTimer::de
 # assert_eq!(loader.load_one(1).await, Ok(None));
 # }
 ```
+
+### DataLoader cache
+
+A `HashMapCache` holds at most 100,000 entries for each type of keys, and then forgets those that nobody asked for in a while. It had no limit. A loader that has to keep more says how many:
+
+Before:
+
+```rust,ignore
+let cache = HashMapCache::default();
+```
+
+Now:
+
+```rust
+# extern crate graphql_turbo;
+# use graphql_turbo::dataloader::*;
+let cache = HashMapCache::default().max_entries(1_000_000);
+```
+
+### DataLoader values
+
+`Loader::load` returns one value for each key, in the order of the keys, and `None` for a key that has none. It returned a map. The library takes each value from its place and searches for none.
+
+A loader that makes a value of each key returns them as they come. One that asks a database or another service gets the rows in an order of their own, and gives them to `in_order` with their keys:
+
+Before:
+
+```rust,ignore
+impl Loader<u64> for UserLoader {
+    type Value = User;
+    type Error = StoreError;
+
+    async fn load(&self, ids: &[u64]) -> Result<HashMap<u64, User>, StoreError> {
+        // SELECT id, name FROM users WHERE id = ANY ($1)
+        let users = self.store.users(ids).await?;
+        Ok(users.into_iter().map(|user| (user.id, user)).collect())
+    }
+}
+```
+
+Now:
+
+```rust
+# extern crate graphql_turbo;
+# extern crate tokio;
+# use graphql_turbo::{dataloader::{DataLoader, Loader}, runtime::{TokioSpawner, TokioTimer}};
+# #[derive(Clone, Debug, PartialEq)]
+# struct User { id: u64 }
+# #[derive(Clone, Debug, PartialEq)]
+# struct StoreError;
+# struct Store;
+# impl Store {
+#     async fn users(&self, ids: &[u64]) -> Result<Vec<User>, StoreError> {
+#         Ok(ids.iter().rev().filter(|id| **id != 7).map(|id| User { id: *id }).collect())
+#     }
+# }
+# struct UserLoader { store: Store }
+use graphql_turbo::dataloader::in_order;
+
+impl Loader<u64> for UserLoader {
+    type Value = User;
+    type Error = StoreError;
+
+    async fn load(&self, ids: &[u64]) -> Result<Vec<Option<User>>, StoreError> {
+        // SELECT id, name FROM users WHERE id = ANY ($1)
+        let users = self.store.users(ids).await?;
+        Ok(in_order(ids, users.into_iter().map(|user| (user.id, user))))
+    }
+}
+# #[tokio::main(flavor = "current_thread")]
+# async fn main() {
+# let loader = DataLoader::new(UserLoader { store: Store }, TokioSpawner::current(), TokioTimer::default());
+# let users = loader.load_each([3, 7, 1].map(Some)).await;
+# assert_eq!(users, Ok(vec![Some(User { id: 3 }), None, Some(User { id: 1 })]));
+# }
+```
+
+A loader that already has a map passes that: `in_order(keys, map)`. If `load` returns more or fewer values than there are keys, all who wait for it get `LoadError::NotLoaded`, and with the feature `tracing` the log says which loader it was.
+
+A body that makes a map, and leaves with `?` or `return` in several places, can stay as it is in a block of its own. In a macro that writes many loaders this is one change for all of them:
+
+Before:
+
+```rust,ignore
+async fn load(&self, ids: &[u64]) -> Result<HashMap<u64, User>, StoreError> {
+    let mut users = HashMap::new();
+    for page in ids.chunks(1000) {
+        users.extend(self.store.users(page).await?);
+    }
+    Ok(users)
+}
+```
+
+Now:
+
+```rust
+# extern crate graphql_turbo;
+# extern crate tokio;
+# use std::collections::HashMap;
+# use graphql_turbo::{dataloader::{DataLoader, Loader, in_order}, runtime::{TokioSpawner, TokioTimer}};
+# #[derive(Clone, Debug, PartialEq)]
+# struct User { id: u64 }
+# #[derive(Clone, Debug, PartialEq)]
+# struct StoreError;
+# struct Store;
+# impl Store {
+#     async fn users(&self, ids: &[u64]) -> Result<Vec<(u64, User)>, StoreError> {
+#         Ok(ids.iter().rev().filter(|id| **id != 7).map(|id| (*id, User { id: *id })).collect())
+#     }
+# }
+# struct UserLoader { store: Store }
+# impl Loader<u64> for UserLoader {
+#     type Value = User;
+#     type Error = StoreError;
+async fn load(&self, ids: &[u64]) -> Result<Vec<Option<User>>, StoreError> {
+    let users: Result<HashMap<u64, User>, StoreError> = async {
+        let mut users = HashMap::new();
+        for page in ids.chunks(1000) {
+            users.extend(self.store.users(page).await?);
+        }
+        Ok(users)
+    }
+    .await;
+    Ok(in_order(ids, users?))
+}
+# }
+# #[tokio::main(flavor = "current_thread")]
+# async fn main() {
+# let loader = DataLoader::new(UserLoader { store: Store }, TokioSpawner::current(), TokioTimer::default());
+# let users = loader.load_each([3, 7, 1].map(Some)).await;
+# assert_eq!(users, Ok(vec![Some(User { id: 3 }), None, Some(User { id: 1 })]));
+# }
+```
+
+`load_many` and `get_cached_values` return a `graphql_turbo::hash::HashMap`, which is the map of the standard library with the hash function of this library. Code that names the type changes, and code that has to have the one of the standard library collects it again. `load_each` returns the values in the order of the keys, without a map:
+
+Before:
+
+```rust,ignore
+let users: std::collections::HashMap<u64, User> = loader.load_many(ids).await?;
+```
+
+Now:
+
+```rust,ignore
+let users: graphql_turbo::hash::HashMap<u64, User> = loader.load_many(ids).await?;
+```
+
+### DataLoader delay
+
+In a request, a loader no longer waits for a millisecond. It loads once the resolvers of all fields that are there have asked, so a query of three levels takes three milliseconds less. A resolver that waits for something else before it loads is now in a later batch, also if that takes less than a millisecond, and requests that happen to run at the same time have batches of their own. A resolver must not block its thread until the loader answers, as with a `block_on` in it. The poll of the request then never ends, and nothing is loaded. With a delay and a runtime of several threads it still works. If that makes more batches than before, set the delay that was the default:
+
+Before:
+
+```rust,ignore
+let loader = DataLoader::new(UserLoader, tokio::spawn);
+```
+
+Now:
+
+```rust
+# extern crate graphql_turbo;
+# extern crate tokio;
+# use std::convert::Infallible;
+# use graphql_turbo::{dataloader::*, runtime::{TokioSpawner, TokioTimer}};
+# struct UserLoader;
+# impl Loader<u64> for UserLoader {
+#     type Value = String;
+#     type Error = Infallible;
+#     async fn load(&self, ids: &[u64]) -> Result<Vec<Option<String>>, Infallible> { Ok(vec![None; ids.len()]) }
+# }
+# #[tokio::main(flavor = "current_thread")]
+# async fn main() {
+use std::time::Duration;
+
+let loader = DataLoader::new(UserLoader, TokioSpawner::current(), TokioTimer::default())
+    .delay(Duration::from_millis(1));
+# assert_eq!(loader.load_one(1).await, Ok(None));
+# }
+```
+
+Outside of a request, as in a task of its own, the default is still a millisecond.
+
+A loader that already calls `.delay(Duration::from_millis(1))`, which was the default, still waits that long for every batch. Remove the call to load without a wait.
 
 ### DataLoader keys
 
@@ -996,7 +1197,7 @@ Now:
 ```rust
 # extern crate graphql_turbo;
 # extern crate tokio;
-# use std::{collections::HashMap, convert::Infallible, sync::{Arc, Mutex}};
+# use std::{convert::Infallible, sync::{Arc, Mutex}};
 # use graphql_turbo::{dataloader::*, runtime::{TokioSpawner, TokioTimer}};
 # #[derive(Clone, Default)]
 # struct Names(Arc<Mutex<Vec<u64>>>);
@@ -1004,9 +1205,9 @@ impl Loader<u64> for Names {
     type Value = String;
     type Error = Infallible;
 
-    async fn load(&self, keys: &[u64]) -> Result<HashMap<u64, String>, Infallible> {
+    async fn load(&self, keys: &[u64]) -> Result<Vec<Option<String>>, Infallible> {
 #         self.0.lock().unwrap().extend(keys);
-        Ok(keys.iter().map(|key| (*key, format!("user {key}"))).collect())
+        Ok(keys.iter().map(|key| Some(format!("user {key}"))).collect())
     }
 }
 # #[tokio::main(flavor = "current_thread")]
@@ -1328,6 +1529,17 @@ struct NewUser {
 
 They now do what they say on an argument of an entity resolver, and `process_with` on one of a directive. They were ignored there.
 
+These did nothing either and are an error now. Remove them:
+
+- `rename_args` on a `SimpleObject`, which has no arguments.
+- `input_name` on a type that is not an input object as well.
+- `getters`, `complex` and `shareable` on an `InputObject`, and `skip_output` and `shareable` on its fields, if it is not a `SimpleObject` as well.
+- `key` on an argument of a method that is not an `entity`.
+- A `derived` without `name` or without `into`.
+- What an `entity` resolver has no use for, since it is not in the schema: `name`, `visible`, `deprecation`, `cache_control`, `complexity`, `tag` and the like on the method, and `default`, `desc`, `visible` and the like on its arguments. `guard` on the method works, and so do `key`, `name`, `validator`, `process_with` and `secret` on an argument.
+
+Two others did nothing and work now, so look at them before you upgrade. `cache_control` on a `MergedObject` is part of the `Cache-Control` of a response that has the object, and `input_name` in a `concrete` of a `OneofObject` is the name of the type in the schema.
+
 ### Types by hand
 
 This is only for code that implements the traits of the library itself, without its macros.
@@ -1457,6 +1669,8 @@ let first = connection.edges.first().map(|edge| edge.cursor.0);
 assert_eq!(first, Some(5));
 ```
 
+The type of a connection has a description now, which changes the exported SDL. `ConnectionNameType::description` and `EdgeNameType::description` [set or remove it](cursor_connections.md#names-descriptions-and-fields).
+
 `CursorType::write_cursor` is new and optional. It writes the text into the response, without a `String` for each edge.
 
 ### Maps
@@ -1512,6 +1726,7 @@ assert_eq!(names(&document.fragments), ["B", "A"]);
 | `Variables::from_json(json)` | Needs the feature `serde_json`. Without it, `Variables::from_value(value)` |
 | `Value::from_json`, `Value::into_json`, a field of the type `serde_json::Value` | Need the feature `serde_json`. Without it, `Json<Value>` for the field |
 | `ConstValue::into_value(value)` of the crate `graphql-turbo-value` | Returns a `Result` |
+| `if let Value::Object(map) = &response.data` | The data of an answer is JSON text, `Value::Rendered`. Use `if let Value::Object(map) = response.data.into_tree()?`. Comparing it with `value!` works as before |
 | `ParseRequestError::InvalidRequest` with a `serde_json::Error` | With a `json::Error`, which has a `line` and a `column` and no text of the request |
 
 A callback of a WebSocket:
@@ -1793,6 +2008,11 @@ Nothing warns you about these. "Who" says where the difference shows.
 | [WebSockets close with the codes of the protocol](#websockets) | Clients that look at close codes | Send `connection_init` within 3 seconds |
 | [More guards are asked](#guards) | Federation and flattened objects | Check these guards |
 | [Limits count the operation that runs](#limits-on-queries) | Documents with several operations | Nothing |
+| [Queries and responses have limits](#limits-on-queries) | Introspection by tools with deep queries, responses over 256 MiB | Set the limits of `SchemaBuilder` |
+| [Loaders wait for no time](#dataloader-delay) | Resolvers that wait before they load, and `block_on` in a resolver | Set a delay |
+| [`HashMapCache` has a limit](#dataloader-cache) | Loaders that keep over 100,000 entries | Set `max_entries` |
+| [Spans have no personal data](#the-extension-tracing) | Dashboards that read the document or messages in `Tracing` or `OpenTelemetry` | Turn them on, or use the codes |
+| [`GraphQL` for actix-web answers batches](#batches-with-actix-web) | Servers that relied on a refusal | `allow_batch(false)` |
 | [`Cache-Control` is stricter](#cache-control) | Caches | Give a max age to every field that may be cached |
 | [An error in a stream is one event](#subscriptions) | Subscriptions | Nothing, or end the stream yourself |
 | [New cursors have more digits](#cursors) | `DateTime` cursors | Nothing |
@@ -2230,7 +2450,7 @@ subscription Tick { tick { __typename } }
 
 ### Limits on queries
 
-`limit_depth`, `limit_complexity`, `limit_recursive_depth`, `limit_directives` and `limit_aliases` count the operation that runs, with its fragments. The other operations of the document do not count. These limits are checked first, so a request that passes one has that error only. An error about a limit has the `limit` in its extensions.
+`limit_depth`, `limit_complexity`, `limit_recursive_depth`, `limit_directives` and `limit_aliases` count the operation that runs, with its fragments. The other operations of the document do not count. These limits are checked first, so a request that passes one has that error only. `limit_directives` is for each place that can have directives: a field, a fragment, a spread of one, a variable and the operation, and not only a field, and is 32 unless you set it. An error about a limit has the `limit` in its extensions.
 
 Some limits have a default now, see [Query complexity and depth](depth_and_complexity.md#limits-that-are-always-there).
 
@@ -2243,7 +2463,7 @@ A response is cacheable if every field that needs a max age has one. A field nee
 - `private` without a max age gives `no-store`.
 - `SchemaBuilder::default_max_age` is for the fields that have none.
 - Only the operation that runs counts.
-- A schema without any cache control gets no header, as before. A refused request has `no-store`.
+- A schema without any cache control gets no header, as before. A refused request has `no-store`, and so has a response with an error of a field, which had no header.
 
 See [Cache control](cache_control.md).
 
@@ -2284,6 +2504,54 @@ let header = async |document: &str| schema.execute(document).await.cache_control
 assert_eq!(header("{ news weather }").await.as_deref(), Some("max-age=30"));
 assert_eq!(header("{ news user }").await.as_deref(), Some("no-store"));
 # }
+```
+
+### The extension Tracing
+
+Its spans and events have no values of a client or a resolver, which can be personal data: no `source` at the span `parse`, and at the event `error` a `code` and a `path` in place of the text. The spans `field` are at the level `DEBUG` in place of `INFO`, so a filter that wants them has `graphql_turbo::graphql=debug`. An error is one event, and not one for each object around it.
+
+Before, with the document and the text of errors:
+
+```rust,ignore
+let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+    .extension(Tracing)
+    .finish()
+    .unwrap();
+```
+
+Now, for the same:
+
+```rust
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+# struct Query;
+# #[Object]
+# impl Query { async fn version(&self) -> &str { "1.0" } }
+use graphql_turbo::extensions::Tracing;
+
+let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+    .extension(Tracing::config().with_document(true).with_error_messages(true))
+    .finish()
+    .unwrap();
+```
+
+### The extension OpenTelemetry
+
+Its spans have no values of a client or a resolver either: no `graphql.source` and no `graphql.variables` at the span `parse`, and at the event `error` a `graphql.error.code` in place of the text as `graphql.error`. Each error is an event of the span `request` or `subscribe`, with its `graphql.error.path`, and also of the span of its field if that has one: a scalar has none by default. It is in the crate `graphql-turbo-extras`.
+
+Before, with all of them:
+
+```rust,ignore
+OpenTelemetry::new(tracer)
+```
+
+Now, for the same:
+
+```rust,ignore
+OpenTelemetry::new(tracer)
+    .with_document(true)
+    .with_variables(true)
+    .with_error_messages(true)
 ```
 
 ### Federation
@@ -2390,7 +2658,101 @@ let app = App::new().app_data(options);
 
 Its WebSockets use a channel of `tokio` in place of `async-channel`, which changes nothing in your code.
 
+**A handler without the type of the schema.** `GraphQL` and `GraphQLSubscription`, and `GraphQLWebSocket` of the axum integration, have no type parameters. Leave them out where your code names one of these types:
+
+Before:
+
+```rust,ignore
+fn endpoint(schema: AppSchema) -> GraphQL<AppSchema> {
+    GraphQL::new(schema)
+}
+```
+
+Now:
+
+```rust
+# extern crate graphql_turbo;
+# extern crate graphql_turbo_axum;
+# use graphql_turbo::*;
+use graphql_turbo_axum::GraphQL;
+
+# struct Query;
+# #[Object]
+# impl Query { async fn value(&self) -> i32 { 1 } }
+# type AppSchema = Schema<Query, EmptyMutation, EmptySubscription>;
+fn endpoint(schema: AppSchema) -> GraphQL {
+    GraphQL::new(schema)
+}
+```
+
+`http::WebSocket`, for an integration of your own, only has the type of its stream: `WebSocket<S>` in place of `WebSocket<S, E, OnInit, OnPing>`.
+
 ### What a real port ran into
+
+**Data of the HTTP request without a handler.** A handler whose only purpose is to pass a header or an extension on still works. `GraphQL::request_data` does that too, and `GraphQLSubscription` has `request_data` and the callbacks and timeouts of `GraphQLWebSocket`. The last crate of the benchmark of this library, a server with four routes, takes 80,037 lines of LLVM IR with services alone, and 105,832 if two of the routes are handlers. See [the chapter on axum](integrations_to_axum.md#services-and-handlers).
+
+Before, and still possible:
+
+```rust,ignore
+async fn graphql(
+    State(schema): State<AppSchema>,
+    headers: HeaderMap,
+    request: GraphQLRequest,
+) -> GraphQLResponse {
+    schema.execute(request.into_inner().data(headers)).await.into()
+}
+
+let app = Router::new().route("/graphql", post(graphql)).with_state(schema);
+```
+
+Now:
+
+```rust
+# extern crate graphql_turbo;
+# extern crate graphql_turbo_axum;
+# extern crate axum;
+# use graphql_turbo::*;
+# #[derive(Default, SimpleObject)]
+# struct Query { a: i32 }
+# let schema = Schema::build(Query::default(), EmptyMutation, EmptySubscription).finish().unwrap();
+use axum::{Router, routing::post_service};
+use graphql_turbo_axum::GraphQL;
+
+let service = GraphQL::new(schema).request_data(|parts, data| {
+    data.insert(parts.headers.clone());
+});
+let app: Router = Router::new().route("/graphql", post_service(service));
+```
+
+**Callbacks of a subscription in actix-web.** `GraphQLSubscription` serves any number of connections, so it calls `on_connection_init` and `on_ping` more than once: they are `Fn`, and clone what they give to their future. `with_data` is an argument of `start_with_data`. It can also be built once, given to `web::get().to(..)`, and take data from the HTTP request with `request_data`.
+
+Before:
+
+```rust,ignore
+GraphQLSubscription::new(schema)
+    .with_data(data)
+    .on_connection_init(move |payload| async move { connect(pool, payload).await })
+    .start(&request, payload)
+```
+
+Now:
+
+```rust
+# extern crate graphql_turbo_actix_web;
+# extern crate graphql_turbo;
+# extern crate actix_web;
+# use actix_web::{HttpRequest, HttpResponse, web};
+# use graphql_turbo::*;
+# use graphql_turbo_actix_web::GraphQLSubscription;
+# #[derive(Clone)]
+# struct Pool;
+# async fn connect(_: Pool, _: Value) -> Result<Data> { Ok(Data::default()) }
+# fn start(schema: impl Executor, pool: Pool, data: Data, request: HttpRequest, payload: web::Payload) -> actix_web::Result<HttpResponse> {
+GraphQLSubscription::new(schema)
+    .on_connection_init(move |payload| connect(pool.clone(), payload))
+    .start_with_data(&request, payload, data)
+# }
+```
 
 **A layer after another on one route.** With `axum::Extension(options)` as the second `.layer` of a `MethodRouter`, the compiler cannot tell the error type of the first (``type annotations needed``). `GraphQLOptions` of the axum integration needs no type:
 
@@ -2428,6 +2790,32 @@ use graphql_turbo::registry::Registry;
 
 fn query(registry: &Registry) -> &str {
     &registry.query_type
+}
+```
+
+**The types of a registry.** `Registry::types` is a `graphql_turbo::hash::IndexMap`. It is read as before, and in a finished schema it is still in the order of the names. Only its type has to be written in another way, and it has no `range`:
+
+Before:
+
+```rust,ignore
+fn connections(types: &BTreeMap<String, MetaType>) -> usize {
+    let types = types.range("A".to_string().."N".to_string());
+    types.filter(|(name, _)| name.ends_with("Connection")).count()
+}
+```
+
+Now:
+
+```rust
+# extern crate graphql_turbo;
+use graphql_turbo::{
+    hash::IndexMap,
+    registry::{MetaType, Text},
+};
+
+fn connections(types: &IndexMap<Text, MetaType>) -> usize {
+    let types = types.iter().filter(|(name, _)| ("A".."N").contains(&&***name));
+    types.filter(|(name, _)| name.ends_with("Connection")).count()
 }
 ```
 
@@ -2472,6 +2860,36 @@ async fn on_connection_init(value: Value) -> Result<Data> {
     data.insert(value["token"].to_string());
     Ok(data)
 }
+```
+
+### Batches with actix-web
+
+The handler `GraphQL` answers a list of requests with a list of responses, as that of axum does. It refused one, which `allow_batch(false)` still does.
+
+Before, for a server that takes no batches:
+
+```rust,ignore
+let app = App::new().service(web::resource("/").to(GraphQL::new(schema)));
+```
+
+Now:
+
+```rust
+# extern crate graphql_turbo_actix_web;
+# extern crate graphql_turbo;
+# extern crate actix_web;
+# use graphql_turbo::{EmptyMutation, EmptySubscription, Object, Schema};
+# struct Query;
+# #[Object]
+# impl Query { async fn version(&self) -> &str { "1.0" } }
+# let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+use actix_web::{App, web};
+use graphql_turbo::http::RequestOptions;
+use graphql_turbo_actix_web::GraphQL;
+
+let app = App::new()
+    .app_data(RequestOptions::default().allow_batch(false))
+    .service(web::resource("/").to(GraphQL::new(schema)));
 ```
 
 ### HTTP statuses and content types
@@ -2551,16 +2969,17 @@ With the protocol `graphql-transport-ws`:
 
 | Close code | When | Before |
 | --- | --- | --- |
-| 4400 | A message that is not of the protocol, or has no `query` | 1002 |
+| 3008 | Nothing from the client in the time of `keepalive_timeout` | It could stay connected |
+| 4400 | A message that is not of the protocol, has no `query`, or has an id of more than 1,024 bytes | 1002 |
 | 4401 | `subscribe` before the connection is accepted | 1011 |
 | 4403 | `on_connection_init` returned an error | 1002 |
 | 4408 | No `connection_init` in time | |
 | 4409 | An id that is in use | The new operation took its place |
 | 4429 | A second `connection_init` | |
 
-- The time for `connection_init` is 3 seconds in both integrations and with both protocols. `connection_init_timeout` of `GraphQLWebSocket` (axum) or `GraphQLSubscription` (actix-web) changes it.
+- The time for `connection_init` is 3 seconds in both integrations and with both protocols. `connection_init_timeout` of `GraphQLSubscription`, or of `GraphQLWebSocket` in axum, changes it.
 - An operation that is refused ends with one `error` message, and no longer with a `next` and a `complete`.
-- A connection has at most 1,000 operations at once, set with `max_operations`. One more ends with an `error` message with the code `TOO_MANY_OPERATIONS`.
+- A connection has at most 10,000 operations at once, set with `max_operations`. One more ends with an `error` message with the code `TOO_MANY_OPERATIONS`.
 - With `GraphQLSubscription`, a message has at most `max_json_size` of the `RequestOptions`, which is 16 MiB.
 - With the older protocol `graphql-ws`, `keepalive_timeout` is the time between two `ka` messages. It closed the connection of a client that sent nothing.
 
@@ -2589,7 +3008,7 @@ async fn serve(stream: WebSocket, schema: impl Executor, protocol: GraphQLProtoc
 
 ## The parser
 
-This is for code that uses `graphql-turbo-parser` itself.
+This is for code that uses `graphql-turbo-parser` itself, or `graphql_turbo::parser`, which is the same. `parser::Value` is a value that may have variables, such as `Field::get_argument` returns. `graphql_turbo::Value` is one without them, and `graphql_turbo::ConstValue` is the same type. You need no dependency on `graphql-turbo-value` for these names.
 
 | Before | Now |
 | --- | --- |
@@ -2778,6 +3197,27 @@ let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
 
 The protocol of the clients is the same: `extensions.persistedQuery` with a `sha256Hash`. The answers have codes: `PERSISTED_QUERY_NOT_FOUND` and `PERSISTED_QUERY_NOT_SUPPORTED` with status 200, so that a client sends the text, and `PERSISTED_QUERY_HASH_MISMATCH`, `PERSISTED_QUERY_INVALID` or `PERSISTED_QUERY_NOT_IN_LIST` for a refusal. The first two have the messages `PersistedQueryNotFound` and `PersistedQueryNotSupported`, which Apollo's clients look for. A query is registered only after it passed the validation.
 
+An extension that reads the hash finds it in `Request::persisted_query`. It is not in `Request::extensions` any more, which is a `BTreeMap` in place of a `HashMap`.
+
+Before:
+
+```rust,ignore
+let hash = request.extensions.get("persistedQuery");
+request.extensions = Extensions(HashMap::from([("name".to_string(), value!(1))]));
+```
+
+Now:
+
+```rust
+# extern crate graphql_turbo;
+# use std::collections::BTreeMap;
+# use graphql_turbo::*;
+# let mut request = Request::new("{ value }");
+let hash = request.persisted_query.map(|hash| hash.to_string());
+request.extensions = BTreeMap::from([("name".to_string(), value!(1))]).into();
+# assert_eq!(hash, None);
+```
+
 Without the feature or with `PersistedQueries::Off`, a request that only has a hash gets `PERSISTED_QUERY_NOT_SUPPORTED`. It was a syntax error.
 
 ### Validators that are gone
@@ -2921,6 +3361,7 @@ assert_eq!(resolve().unwrap_err().sent_code(), Some("OFFLINE"));
 - [Persisted queries](persisted_queries.md) are part of the schema. `PersistedQueries::Automatic` lets clients register them, and `PersistedQueries::Allowlist` only runs those of a manifest that you load with `Schema::load_persisted_queries`. A known query is not parsed or validated again.
 - [Codes for errors](error_handling.md): `Error::coded` gives an error one of the codes, and `SchemaBuilder::map_errors` sees each error once before it is sent, to hide the text of internal ones or to log them.
 - `RequestOptions` and `MultipartOptions` have all limits of requests in one place, for [axum](integrations_to_axum.md) and [actix-web](integrations_to_actix_web.md).
+- `Lookahead::on::<T>()` and `Lookahead::for_type` ask what is selected for one type of an [interface or a union](context.md#interfaces-and-unions). Without them `look_ahead` still answers for any type, so a resolver that loads by it may read more than a request needs.
 - The feature `sonic-rs`. Responses are written by this library itself with either engine, so the choice is about reading: request bodies, variables, and JSON scalars. It can pay off for a server that reads large ones, and makes little difference for small queries. Measure it with your own requests. `serde_json` is still built if `axum` has its feature `json`, and always with `actix-web`.
 - The features `hash-rapidhash` and `hash-siphash`. The default is foldhash, which is fast and has a random seed in each process. Take `hash-siphash` if your policy asks for the hasher of the standard library.
 

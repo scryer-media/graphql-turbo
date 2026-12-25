@@ -15,7 +15,6 @@ proc-macro2 = "1.0.79"
 quote = "1.0.35"
 syn = { version = "3.0.10", default-features = false, features = [
   "clone-impls",
-  "derive",
   "full",
   "parsing",
   "printing",

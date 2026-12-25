@@ -1,7 +1,8 @@
 use crate::hash::IndexMap;
 use crate::{
-    Context, ErrorCode, InputType, Name, ServerError, ServerResult, Value, context::Argument,
-    resolver_utils::ContainerType,
+    Context, ErrorCode, InputType, Name, ServerError, ServerResult, Value,
+    context::Argument,
+    resolver_utils::{ObjectRef, Supplied},
 };
 
 /// The name and the keys in a representation of an entity.
@@ -39,18 +40,16 @@ pub fn entity_param<T: InputType>(
     name: &str,
     ctx: &Context<'_>,
 ) -> ServerResult<T> {
-    let value = Ok(params.get(name).cloned());
-    let argument = Argument::new(ctx.item.pos, value, ctx.schema_env.registry.input);
-    argument.parse(None).map(|(_, value)| value)
+    let value = Ok(params.get(name).map_or(Supplied::Absent, Supplied::Lent));
+    let mut argument = Argument::new(ctx.item.pos);
+    argument.enter(ctx.schema_env.registry.input);
+    argument.parse(value, None).map(|(_, value)| value)
 }
 
 /// The objects a resolver for many of them is called with, with their type: all
 /// of `objects`, or only `object` when there are none.
 #[doc(hidden)]
-pub fn batch_objects<'a, T: 'static>(
-    object: &'a T,
-    objects: &'a [&'a dyn ContainerType],
-) -> Vec<&'a T> {
+pub fn batch_objects<'a, T: 'static>(object: &'a T, objects: &'a [ObjectRef<'a>]) -> Vec<&'a T> {
     if objects.is_empty() {
         return vec![object];
     }

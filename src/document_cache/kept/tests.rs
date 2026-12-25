@@ -87,6 +87,28 @@ fn plans_that_grow_push_others_out() {
     assert!(counted(&cache) <= 100_000);
 }
 
+/// Another request may still add to a plan while the first one is done with it.
+#[test]
+fn a_plan_grows_while_it_is_counted() {
+    let cache = cache(DocumentCacheOptions::default());
+    let known = insert(&cache, "{ a }");
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                for _ in 0..5_000 {
+                    let prepared = known.clone().prepare(None, &Variables::default()).unwrap();
+                    prepared.grew(super::super::MAX_PREPARED_SIZE);
+                    for _ in 0..100 {
+                        prepared.grew(1);
+                    }
+                }
+            });
+        }
+    });
+    known.trim();
+    assert_eq!(counted(&cache), known.base_size);
+}
+
 #[test]
 fn what_is_too_large_is_not_kept() {
     let options = DocumentCacheOptions {

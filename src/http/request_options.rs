@@ -10,6 +10,23 @@ static PREFLIGHT_HEADERS: [Cow<'static, str>; 2] = [
     Cow::Borrowed("apollo-require-preflight"),
 ];
 
+#[cfg(feature = "persisted-queries")]
+static CREDENTIAL_HEADERS: [Cow<'static, str>; 2] =
+    [Cow::Borrowed("authorization"), Cow::Borrowed("cookie")];
+
+/// See [`RequestOptions::etag_seed`].
+#[cfg(feature = "persisted-queries")]
+#[derive(Clone, Copy)]
+pub(crate) struct EtagSeed(pub(crate) u64);
+
+#[cfg(feature = "persisted-queries")]
+impl std::fmt::Debug for EtagSeed {
+    // With it, someone could look for two responses with one tag.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("..")
+    }
+}
+
 /// What a server accepts as a GraphQL request over HTTP.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -57,6 +74,45 @@ pub struct RequestOptions {
     /// a body that is not JSON, nor for a mutation that came with `GET`, nor for
     /// clients that prefer `application/graphql-response+json`.
     pub legacy_status: bool,
+    /// Whether the response to a `GET` request has an `ETag`, and is
+    /// `304 Not Modified` without a body if the client sends that tag in
+    /// `If-None-Match`. It is not by default.
+    ///
+    /// The request is executed for that in either case. The tag is a hash of the
+    /// response, or what a resolver sets as the header `ETag`. Only a response
+    /// without errors that may be kept has one:
+    ///
+    /// - A response has `Cache-Control: no-store`, and no tag, if it has errors or
+    ///   if the [cache control](crate::CacheControl) of the schema says so.
+    /// - It has `no-cache` if the schema says nothing, so that whoever keeps it asks
+    ///   each time.
+    /// - It is `private` if the request has one of the
+    ///   [`credential_headers`](RequestOptions::credential_headers), whatever the
+    ///   schema or a resolver says.
+    /// - `Vary` names `accept` and those headers.
+    ///
+    /// The hash has a seed that is another one in each process. See
+    /// [`etag_seed`](RequestOptions::etag_seed) for several servers, or for tags that
+    /// are still good after a restart.
+    #[cfg(feature = "persisted-queries")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "persisted-queries")))]
+    pub conditional_get: bool,
+    /// The headers that say who the client is, for
+    /// [`conditional_get`](RequestOptions::conditional_get). `authorization` and
+    /// `cookie` by default.
+    ///
+    /// Every other header that a resolver reads has to be here as well, or a cache
+    /// gives one client the response of another.
+    /// [`also_credential_headers`](RequestOptions::also_credential_headers) adds to
+    /// these, and
+    /// [`only_credential_headers`](RequestOptions::only_credential_headers) replaces
+    /// them.
+    #[cfg(feature = "persisted-queries")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "persisted-queries")))]
+    pub credential_headers: Cow<'static, [Cow<'static, str>]>,
+    /// See [`etag_seed`](RequestOptions::etag_seed).
+    #[cfg(feature = "persisted-queries")]
+    pub(crate) etag_seed: Option<EtagSeed>,
 }
 
 impl Default for RequestOptions {
@@ -70,6 +126,12 @@ impl Default for RequestOptions {
             preflight_headers: Cow::Borrowed(&PREFLIGHT_HEADERS),
             accept_check: true,
             legacy_status: false,
+            #[cfg(feature = "persisted-queries")]
+            conditional_get: false,
+            #[cfg(feature = "persisted-queries")]
+            credential_headers: Cow::Borrowed(&CREDENTIAL_HEADERS),
+            #[cfg(feature = "persisted-queries")]
+            etag_seed: None,
         }
     }
 }
@@ -154,6 +216,79 @@ impl RequestOptions {
             ..self
         }
     }
+
+    /// Set whether the response to a `GET` request has an `ETag`, and is
+    /// `304 Not Modified` for a client that has it already. See
+    /// [`conditional_get`](RequestOptions#structfield.conditional_get).
+    #[cfg(feature = "persisted-queries")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "persisted-queries")))]
+    #[must_use]
+    pub fn conditional_get(self, conditional_get: bool) -> Self {
+        Self {
+            conditional_get,
+            ..self
+        }
+    }
+
+    /// Add headers that say who the client is to the
+    /// [`credential_headers`](RequestOptions#structfield.credential_headers), which
+    /// are `authorization` and `cookie` by default.
+    #[cfg(feature = "persisted-queries")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "persisted-queries")))]
+    #[must_use]
+    pub fn also_credential_headers<H: Into<Cow<'static, str>>>(
+        mut self,
+        headers: impl IntoIterator<Item = H>,
+    ) -> Self {
+        let all = self.credential_headers.to_mut();
+        for header in headers {
+            let header = header.into();
+            if !all.iter().any(|it| it.eq_ignore_ascii_case(&header)) {
+                all.push(header);
+            }
+        }
+        self
+    }
+
+    /// Replace the
+    /// [`credential_headers`](RequestOptions#structfield.credential_headers).
+    ///
+    /// `authorization` and `cookie` no longer make a response `private` unless they
+    /// are named here again. A cache in front of the server can then give one client
+    /// the response of another, if a resolver reads them.
+    #[cfg(feature = "persisted-queries")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "persisted-queries")))]
+    #[must_use]
+    pub fn only_credential_headers<H: Into<Cow<'static, str>>>(
+        self,
+        headers: impl IntoIterator<Item = H>,
+    ) -> Self {
+        Self {
+            credential_headers: headers.into_iter().map(Into::into).collect(),
+            ..self
+        }
+    }
+
+    /// Set the seed of the hash in an `ETag`, for
+    /// [`conditional_get`](RequestOptions#structfield.conditional_get).
+    ///
+    /// Without one, each process makes up a seed when it starts. So no tag is good
+    /// after a restart, and two servers have two tags for one response. Several
+    /// servers behind one cache or one load balancer need the same seed.
+    ///
+    /// Choose a random number, and keep it to yourself: the hash is not a
+    /// cryptographic one, and someone who knows the seed and has a say in the
+    /// responses could make two that have one tag. The features that choose the hash
+    /// function of the tables choose this one too.
+    #[cfg(feature = "persisted-queries")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "persisted-queries")))]
+    #[must_use]
+    pub fn etag_seed(self, seed: u64) -> Self {
+        Self {
+            etag_seed: Some(EtagSeed(seed)),
+            ..self
+        }
+    }
 }
 
 /// Where the GraphQL request of an HTTP request is.
@@ -162,8 +297,12 @@ pub enum RequestSource {
     /// In the query of the URL, for
     /// [`parse_query_string`](super::parse_query_string).
     QueryString,
-    /// In the body, for [`receive_batch_body`](super::receive_batch_body).
-    Body,
+    /// In the body, which is JSON, for [`JsonBody`](super::JsonBody) or
+    /// [`receive_batch_body`](super::receive_batch_body).
+    Json,
+    /// In the body, which has parts, for
+    /// [`receive_batch_body`](super::receive_batch_body).
+    Multipart,
 }
 
 /// Decides from what comes before the body whether an HTTP request is one that a
@@ -212,14 +351,11 @@ fn check(
             RequestSource::QueryString,
             matches!(BodyType::parse(content_type), Ok(BodyType::Json)),
         ),
-        "POST" => (
-            RequestSource::Body,
-            match BodyType::parse(content_type)? {
-                _ if encoded => return Err(ParseRequestError::UnsupportedContentEncoding),
-                BodyType::Json => true,
-                BodyType::Multipart(_) => false,
-            },
-        ),
+        "POST" => match BodyType::parse(content_type)? {
+            _ if encoded => return Err(ParseRequestError::UnsupportedContentEncoding),
+            BodyType::Json => (RequestSource::Json, true),
+            BodyType::Multipart(_) => (RequestSource::Multipart, false),
+        },
         _ => return Err(ParseRequestError::UnsupportedMethod),
     };
     if preflighted || preflight_header || !opts.preflight_check {
@@ -247,6 +383,10 @@ pub(super) enum BodyType {
 
 impl BodyType {
     pub(super) fn parse(content_type: Option<&str>) -> Result<Self, ParseRequestError> {
+        // What nearly every client sends.
+        if content_type.is_some_and(|it| it.eq_ignore_ascii_case("application/json")) {
+            return Ok(Self::Json);
+        }
         let mime = content_type
             .and_then(|content_type| content_type.parse::<Mime>().ok())
             .ok_or(ParseRequestError::UnsupportedContentType)?;
@@ -312,7 +452,8 @@ mod tests {
             }
             for encodings in [&[][..], &[""], &["identity"], &["Identity , identity"]] {
                 let source = check("POST", content_type, encodings).unwrap();
-                assert_eq!(source, RequestSource::Body, "{encodings:?}");
+                let json = content_type == "application/json";
+                assert_eq!(source == RequestSource::Json, json, "{encodings:?}");
             }
         }
         // It has no body that is read.
@@ -347,7 +488,7 @@ mod tests {
         ] {
             assert_eq!(
                 check("POST", Some(content_type), "", &opts),
-                Ok(RequestSource::Body)
+                Ok(RequestSource::Json)
             );
         }
     }
@@ -387,7 +528,11 @@ mod tests {
         let opts = RequestOptions::default();
         let off = RequestOptions::default().preflight_check(false);
         let expected = if cfg!(feature = "multipart") {
-            [Err(400), Ok(RequestSource::Body), Ok(RequestSource::Body)]
+            [
+                Err(400),
+                Ok(RequestSource::Multipart),
+                Ok(RequestSource::Multipart),
+            ]
         } else {
             [Err(415); 3]
         };

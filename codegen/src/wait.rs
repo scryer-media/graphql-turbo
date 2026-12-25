@@ -14,7 +14,7 @@ use syn::{
     parse_quote,
 };
 
-use crate::utils::mentions;
+use crate::utils::{mentions, quiet};
 
 /// Macros that do not wait unless there is an `await` in what they are given.
 const KNOWN: &[&str] = &[
@@ -85,11 +85,13 @@ pub fn split(method: &mut ImplItemFn) -> Option<ImplItemFn> {
             _ => return None,
         };
         input.attrs.clear();
+        let mut ident = ident;
+        ident.set_span(quiet(&ident));
         input.pat = parse_quote!(#ident);
         args.push(ident);
     }
     let name = &method.sig.ident;
-    let inner = Ident::new(&format!("__gql_now_{}", name.unraw()), name.span());
+    let inner = Ident::new(&format!("__gql_now_{}", name.unraw()), quiet(name));
     let returns = match &outer.sig.output {
         ReturnType::Default => parse_quote!(()),
         ReturnType::Type(_, ty) => ty.clone(),

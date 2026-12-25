@@ -119,6 +119,12 @@ impl Rendered {
     }
 
     /// How long the text is, or a little less when it has values that are not text.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn size(&self) -> usize {
+        self.len()
+    }
+
     fn len(&self) -> usize {
         self.0.len()
     }
@@ -129,8 +135,31 @@ impl Rendered {
     /// A long answer is nearly always one long list with little around it.
     /// Copying that once more takes as much memory again, and for that much the
     /// system hands out fresh pages each time, which is slower than the copy.
-    fn into_text(self, mut before: Vec<u8>, after: &[u8]) -> Vec<u8> {
+    fn into_text(self, before: Cow<'_, [u8]>, after: &[u8]) -> Vec<u8> {
+        let len = self.len();
+        if len <= COPY_MAX {
+            let mut out = match before {
+                Cow::Owned(before) => before,
+                Cow::Borrowed(before) => {
+                    let mut out = Vec::with_capacity(before.len() + len + after.len());
+                    out.extend_from_slice(before);
+                    out
+                }
+            };
+            out.reserve_exact(len + after.len());
+            self.write_to(&mut out);
+            out.extend_from_slice(after);
+            keep_spare(self.0);
+            return out;
+        }
         let mut rendered = self;
+        if rendered.0.holes.is_empty() {
+            let mut out = rendered.take_text();
+            wrap(&mut out, &before, after.len());
+            out.extend_from_slice(after);
+            return out;
+        }
+        let mut before = before.into_owned();
         // What comes after, from the outside in.
         let mut afters = vec![after.to_vec()];
         while let Some(at) = rendered.long_hole() {
@@ -150,15 +179,21 @@ impl Rendered {
             rendered.write_to(&mut before);
             before
         } else {
-            let mut out = rendered.0.text;
-            out.reserve_exact(before.len() + after_len);
-            out.splice(0..0, before);
+            let mut out = rendered.take_text();
+            wrap(&mut out, &before, after_len);
             out
         };
         for after in afters.iter().rev() {
             out.extend_from_slice(after);
         }
         out
+    }
+
+    /// The text of one without holes. The rest of its memory is kept.
+    fn take_text(mut self) -> Vec<u8> {
+        let text = std::mem::take(&mut self.0.text);
+        JsonWriter(self).keep_memory();
+        text
     }
 
     /// The hole that has more in it than there is around it, if that is much.
@@ -183,6 +218,12 @@ impl Rendered {
     pub(crate) fn write_to(&self, out: &mut impl Output) {
         self.write_range(0..self.0.holes.len(), 0..self.0.text.len(), out);
     }
+}
+
+/// Puts `before` before a text, and makes room for as many bytes after it.
+fn wrap(text: &mut Vec<u8>, before: &[u8], after: usize) {
+    text.reserve_exact(before.len() + after);
+    text.splice(0..0, before.iter().copied());
 }
 
 impl From<Rendered> for ConstValue {
@@ -560,7 +601,7 @@ impl JsonWriter {
 
     /// Writes an integer.
     pub fn uint(&mut self, value: u64) {
-        json::write_int(&mut self.0.0.text, value);
+        json::write_uint(&mut self.0.0.text, value);
     }
 
     /// Writes a float.
@@ -624,11 +665,11 @@ impl JsonWriter {
         &mut self.0.0.text
     }
 
-    /// Writes the key of a field. The first one opens the object.
+    /// Writes the key of a field. That of the first one opens the object.
     #[doc(hidden)]
     #[inline]
-    pub fn key(&mut self, key: &Key, first: bool) {
-        key.write(&mut self.0.0.text, first);
+    pub fn key(&mut self, key: &Key) {
+        key.write(&mut self.0.0.text);
     }
 
     #[doc(hidden)]
@@ -824,23 +865,27 @@ impl JsonWriter {
     /// the next one.
     #[doc(hidden)]
     pub fn keep_memory(self) {
-        let mut parts = self.0.0;
-        if parts.text.capacity() > SPARE_TEXT
-            || parts.holes.capacity() * size_of::<Hole>() > SPARE_HOLES
-        {
-            return;
-        }
-        parts.text.clear();
-        parts.holes.clear();
-        parts.beside = 0;
-        parts.charged = 0;
-        SPARE.with(|spare| {
-            let mut spare = spare.borrow_mut();
-            if spare.len() < SPARE_MAX {
-                spare.push(parts);
-            }
-        });
+        keep_spare(self.0.0);
     }
+}
+
+/// Keeps a buffer that nothing needs any more for [`JsonWriter::with_capacity`].
+fn keep_spare(mut parts: Box<Parts>) {
+    if parts.text.capacity() > SPARE_TEXT
+        || parts.holes.capacity() * size_of::<Hole>() > SPARE_HOLES
+    {
+        return;
+    }
+    parts.text.clear();
+    parts.holes.clear();
+    parts.beside = 0;
+    parts.charged = 0;
+    SPARE.with(|spare| {
+        let mut spare = spare.borrow_mut();
+        if spare.len() < SPARE_MAX {
+            spare.push(parts);
+        }
+    });
 }
 
 impl ConstValue {
@@ -858,8 +903,8 @@ impl ConstValue {
             }
             ConstValue::String(text) => json::write_str(out, text),
             ConstValue::Enum(name) => json::write_str(out, name),
-            ConstValue::Binary(bytes) => json::write_list(out, bytes, |out, byte| {
-                json::write_int(out, *byte);
+            ConstValue::Binary(bytes) => json::write_list(out, bytes.iter(), |out, byte| {
+                json::write_uint(out, u64::from(*byte));
             }),
             ConstValue::Rendered(rendered) => rendered.write_to(out),
             ConstValue::List(items) => {
@@ -873,13 +918,14 @@ impl ConstValue {
     /// this does not copy it.
     #[doc(hidden)]
     #[must_use]
-    pub fn into_json_between(self, mut before: Vec<u8>, after: &[u8]) -> Vec<u8> {
+    pub fn into_json_between(self, before: Cow<'_, [u8]>, after: &[u8]) -> Vec<u8> {
         match self {
             ConstValue::Rendered(rendered) => rendered.into_text(before, after),
             value => {
-                value.write_json(&mut before);
-                before.extend_from_slice(after);
-                before
+                let mut out = before.into_owned();
+                value.write_json(&mut out);
+                out.extend_from_slice(after);
+                out
             }
         }
     }

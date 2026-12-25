@@ -17,7 +17,7 @@ use crate::{
 /// Why a schema is not valid.
 ///
 /// `at`, and the like, say where: the text of a [`SchemaCoordinate`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SchemaError {
     /// Two types have this name.
@@ -29,7 +29,8 @@ pub enum SchemaError {
         rust_types: Option<[&'static str; 2]>,
     },
     /// A type has two fields, or enum values, of one name, a field has two such
-    /// arguments, or the schema two such directives.
+    /// arguments, or the schema two such directives. The fields of a type are also
+    /// those of its `ComplexObject` and what is flattened or merged into it.
     Duplicate {
         /// The second of them.
         at: String,
@@ -290,6 +291,16 @@ pub enum SchemaError {
         /// The directive.
         at: String,
     },
+}
+
+// As the text says, since `unwrap` shows this. A derived one is `#[inline]`, so
+// each crate that builds a schema would compile it.
+impl fmt::Debug for SchemaError {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("SchemaError")
+            .field(&format_args!("{self}"))
+            .finish()
+    }
 }
 
 impl Display for SchemaError {
@@ -633,19 +644,28 @@ impl Registry {
         at: SchemaCoordinate<'_>,
         name: &str,
     ) -> std::result::Result<&MetaType, SchemaError> {
-        let name = MetaTypeName::concrete_typename(name);
-        self.types
-            .get(name)
-            .ok_or_else(|| SchemaError::UnknownType {
-                at: at.to_string(),
-                name: name.to_string(),
-            })
+        self.known_type(at, self.concrete_type_by_name(name), name)
+    }
+
+    fn known_type<'a>(
+        &self,
+        at: SchemaCoordinate<'_>,
+        ty: Option<&'a MetaType>,
+        name: &str,
+    ) -> std::result::Result<&'a MetaType, SchemaError> {
+        ty.ok_or_else(|| SchemaError::UnknownType {
+            at: at.to_string(),
+            name: MetaTypeName::concrete_typename(name).to_string(),
+        })
     }
 
     fn check_field(&self, parent: &str, field: &MetaField) -> Result {
         let at = SchemaCoordinate::Type(parent).member(&field.name);
         check_name(&field.name, at)?;
-        if matches!(self.known(at, &field.ty)?, MetaType::InputObject { .. }) {
+        if matches!(
+            self.known_type(at, field.concrete_type(self), &field.ty)?,
+            MetaType::InputObject { .. }
+        ) {
             return Err(SchemaError::NotOutputType {
                 at: at.to_string(),
                 ty: field.ty.to_string(),
@@ -754,7 +774,10 @@ impl Registry {
             _ => __DirectiveLocation::ARGUMENT_DEFINITION,
         };
         self.check_directives(at, location, &value.directive_invocations)?;
-        if !self.known(at, &value.ty)?.is_input() {
+        if !self
+            .known_type(at, value.concrete_type(self), &value.ty)?
+            .is_input()
+        {
             return Err(SchemaError::NotInputType {
                 at: at.to_string(),
                 ty: value.ty.to_string(),

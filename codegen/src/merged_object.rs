@@ -1,17 +1,18 @@
 use crate::attrs::Data;
-use proc_macro2::Span;
 use proc_macro2::TokenStream;
 use quote::quote;
-use syn::{Error, LitInt};
+use syn::Error;
 
 use crate::{
     Mode,
     args::{self, RenameTarget, TypeDirectiveLocation},
+    code::code,
+    entry::Object,
     static_desc,
     table::{ObjectImpl, Table, object_name},
     utils::{
-        GeneratorResult, description, gen_directive_calls, get_crate_path, texts, type_name_of,
-        visible_fn,
+        GeneratorResult, description, gen_directive_calls, get_crate_path, member, texts,
+        type_name_of, visible_fn,
     },
 };
 
@@ -57,9 +58,9 @@ pub fn generate(object_args: &args::MergedObject, mode: Mode) -> GeneratorResult
     // The members are parts of the object, the last one first: of two fields with
     // one name the later one counts, as in the schema.
     let mut table = Table::new(&crate_name, mode);
-    for number in (0..types.len()).rev() {
-        let number = LitInt::new(&number.to_string(), Span::call_site());
-        table.part(quote!(&self.#number));
+    for (number, field) in s.fields.iter().enumerate().rev() {
+        let member = member(&field.ident, number);
+        table.part(quote!(&self.#member));
     }
     let name = object_name(&crate_name, object_args.name_type, &type_name);
     let impls = ObjectImpl {
@@ -71,48 +72,80 @@ pub fn generate(object_args: &args::MergedObject, mode: Mode) -> GeneratorResult
         serial: object_args.serial,
         complex: false,
         is_dyn: false,
+        tabled: false,
         methods: TokenStream::new(),
     }
     .generate(&table);
 
     let visible = visible_fn(&object_args.visible);
+    let table = (object_args.generics.params.is_empty()
+        && !object_args.name_type
+        && object_args.directives.is_empty())
+    .then(|| {
+        let fields = static_desc::merged(&crate_name, ident, &types, "OutputType")?;
+        static_desc::object(
+            &crate_name,
+            [&ident.to_string(), &type_name],
+            static_desc::doc_literal(&object_args.attrs)
+                .ok()?
+                .as_deref(),
+            &Object {
+                cache_control: &object_args.cache_control,
+                extends,
+                shareable,
+                resolvable: true,
+                keys: None,
+                visible: &object_args.visible,
+                inaccessible,
+                interface_object,
+                subscription: false,
+                tags: &object_args.tags,
+                requires_scopes: &[],
+            },
+            &fields,
+            None,
+        )
+    })
+    .flatten();
     let type_ref = static_desc::object_ref(&crate_name);
-    let expanded = quote! {
+    let cache_control = static_desc::cache_control(&crate_name, &object_args.cache_control)
+        .unwrap_or_else(|| quote!(::std::default::Default::default()));
+    let type_info = static_desc::type_info(&gql_typename, table, || {
+        code! {[type_ref, crate_name, gql_typename, desc, extends, shareable, inaccessible, interface_object, visible, cache_control; types, tags, directives]
+                #type_ref
+
+                fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
+                    registry.create_output_type::<Self, _>(#crate_name::registry::MetaTypeId::Object, |registry| {
+                        let (fields, cache_control) = registry.merged_object(#cache_control, &[
+                            #(<#types as #crate_name::OutputType>::create_type_info),*
+                        ]);
+                        #crate_name::registry::MetaType::Object {
+                            name: #gql_typename,
+                            description: #desc,
+                            fields,
+                            cache_control,
+                            extends: #extends,
+                            shareable: #shareable,
+                            resolvable: true,
+                            inaccessible: #inaccessible,
+                            interface_object: #interface_object,
+                            tags: ::std::vec![ #(#tags),* ],
+                            keys: ::std::option::Option::None,
+                            visible: #visible,
+                            is_subscription: false,
+                            rust_typename: ::std::option::Option::Some(::std::any::type_name::<Self>()),
+                            directive_invocations: ::std::vec![ #(#directives),* ],
+                            requires_scopes: ::std::vec![],
+                        }
+                    })
+                }
+        }
+    });
+    let expanded = code! {[impls, impl_generics, crate_name, ident, ty_generics, where_clause, type_info]
         #impls
 
-        #[allow(clippy::all, clippy::pedantic)]
         impl #impl_generics #crate_name::OutputType for #ident #ty_generics #where_clause {
-            #type_ref
-
-            fn type_name() -> ::std::borrow::Cow<'static, ::std::primitive::str> {
-                #gql_typename
-            }
-
-            fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
-                registry.create_output_type::<Self, _>(#crate_name::registry::MetaTypeId::Object, |registry| {
-                    let (fields, cache_control) = registry.merged_fields(&[
-                        #(<#types as #crate_name::OutputType>::create_type_info),*
-                    ]);
-                    #crate_name::registry::MetaType::Object {
-                        name: #gql_typename,
-                        description: #desc,
-                        fields,
-                        cache_control,
-                        extends: #extends,
-                        shareable: #shareable,
-                        resolvable: true,
-                        inaccessible: #inaccessible,
-                        interface_object: #interface_object,
-                        tags: ::std::vec![ #(#tags),* ],
-                        keys: ::std::option::Option::None,
-                        visible: #visible,
-                        is_subscription: false,
-                        rust_typename: ::std::option::Option::Some(::std::any::type_name::<Self>()),
-                        directive_invocations: ::std::vec![ #(#directives),* ],
-                        requires_scopes: ::std::vec![],
-                    }
-                })
-            }
+            #type_info
         }
     };
     Ok(expanded)

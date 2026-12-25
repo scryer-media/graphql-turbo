@@ -8,8 +8,8 @@ use crate::{
 
 enum TypeDetail<'a> {
     Named(&'a registry::MetaType),
-    NonNull(String),
-    List(String),
+    NonNull(&'a str),
+    List(&'a str),
 }
 
 pub struct __Type<'a> {
@@ -36,18 +36,18 @@ impl<'a> __Type<'a> {
     pub fn new(
         registry: &'a registry::Registry,
         visible_types: &'a HashSet<&'a str>,
-        type_name: &str,
+        type_name: &'a str,
     ) -> __Type<'a> {
         match registry::MetaTypeName::create(type_name) {
             registry::MetaTypeName::NonNull(ty) => __Type {
                 registry,
                 visible_types,
-                detail: TypeDetail::NonNull(ty.to_string()),
+                detail: TypeDetail::NonNull(ty),
             },
             registry::MetaTypeName::List(ty) => __Type {
                 registry,
                 visible_types,
-                detail: TypeDetail::List(ty.to_string()),
+                detail: TypeDetail::List(ty),
             },
             registry::MetaTypeName::Named(ty) => __Type {
                 registry,
@@ -160,8 +160,8 @@ impl<'a> __Type<'a> {
                 self.registry
                     .implements
                     .get(name)
-                    .unwrap_or(&Default::default())
-                    .iter()
+                    .into_iter()
+                    .flatten()
                     .filter(|ty| self.visible_types.contains(ty.as_ref()))
                     .map(|ty| __Type::new(self.registry, self.visible_types, ty))
                     .collect(),
@@ -236,9 +236,9 @@ impl<'a> __Type<'a> {
     #[inline]
     async fn of_type(&self) -> Option<__Type<'a>> {
         if let TypeDetail::List(ty) = &self.detail {
-            Some(__Type::new(self.registry, self.visible_types, &ty))
+            Some(__Type::new(self.registry, self.visible_types, ty))
         } else if let TypeDetail::NonNull(ty) = &self.detail {
-            Some(__Type::new(self.registry, self.visible_types, &ty))
+            Some(__Type::new(self.registry, self.visible_types, ty))
         } else {
             None
         }

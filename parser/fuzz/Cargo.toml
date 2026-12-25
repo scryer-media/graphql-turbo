@@ -3,7 +3,7 @@ name = "graphql-turbo-parser-fuzz"
 version = "0.0.0"
 authors = ["Automatically generated"]
 publish = false
-edition = "2018"
+edition = "2024"
 
 [package.metadata]
 cargo-fuzz = true
@@ -68,5 +68,23 @@ doc = false
 [[bin]]
 name = "accept"
 path = "fuzz_targets/accept.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "request"
+path = "fuzz_targets/request.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "client_message"
+path = "fuzz_targets/client_message.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "multipart_scan"
+path = "fuzz_targets/multipart_scan.rs"
 test = false
 doc = false

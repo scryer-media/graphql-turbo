@@ -176,6 +176,25 @@ async fn a_response_is_so_long_only() {
     }
 }
 
+/// What a schema answers about itself is kept, and counts each time.
+#[tokio::test]
+async fn an_answer_that_is_kept_counts_too() {
+    let query = "{ __schema { types { name kind } } }";
+    let response = build().finish().unwrap().execute(query).await;
+    let len = serde_json::to_vec(&response).unwrap().len();
+    for (limit, is_enough) in [(len - 9, true), (len - 10, false)] {
+        let schema = build().limit_response_bytes(limit).finish().unwrap();
+        for _ in 0..4 {
+            let response = schema.execute(query).await;
+            if is_enough {
+                assert_eq!(response.errors, []);
+            } else {
+                assert_too_large(&response, limit);
+            }
+        }
+    }
+}
+
 trait Run {
     async fn data_and_execute(&self, query: &str, calls: &Calls) -> Response;
 }

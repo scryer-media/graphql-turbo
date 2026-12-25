@@ -1,6 +1,6 @@
 Define a merged subscription with multiple subscription types.
 
-*[See also the Book](https://async-graphql.github.io/async-graphql/en/merging_objects.html).*
+*[See also the Book](https://github.com/scryer-media/graphql-turbo/blob/main/docs/en/src/merging_objects.md).*
 
 # Macro attributes
 
@@ -9,7 +9,7 @@ Define a merged subscription with multiple subscription types.
 | name      | Object name                                                                                                                                                 | string | Y        |
 | name_type | If `true`, the object name will be specified from [`graphql_turbo::TypeName`](https://docs.rs/graphql-turbo/latest/graphql_turbo/trait.TypeName.html) trait | bool   | Y        |
 | extends   | Add fields to an entity that's defined in another service                                                                                                   | bool   | Y        |
-| visible   | If `false`, it will not be displayed in introspection. *[See also the Book](https://async-graphql.github.io/async-graphql/en/visibility.html).*             | bool   | Y        |
+| visible   | If `false`, it will not be displayed in introspection. *[See also the Book](https://github.com/scryer-media/graphql-turbo/blob/main/docs/en/src/visibility.md).*             | bool   | Y        |
 | visible   | Call the specified function. If the return value is `false`, it will not be displayed in introspection.                                                     | string | Y        |
 
 # Examples

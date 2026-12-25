@@ -1,14 +1,17 @@
 use proc_macro2::TokenStream;
 use quote::{ToTokens, quote};
-use syn::{FnArg, ItemFn, Pat};
+use syn::{FnArg, ItemFn, Pat, Visibility, ext::IdentExt};
 
 use crate::{
     args::{self, Argument, TypeDirectiveLocation},
+    code::code,
     entry::{InputMap, InputValue},
+    item::Docs,
     resolver::arg_name,
     utils::{
-        GeneratorResult, Text, description, extract_directive_call_path, gen_deprecation,
-        gen_directive_calls, get_crate_path, parse_graphql_attrs, remove_graphql_attrs, visible_fn,
+        GeneratorResult, Text, description, doc_or, extract_directive_call_path, gen_deprecation,
+        gen_directive_calls, get_crate_path, parse_graphql_attrs, quiet, remove_graphql_attrs,
+        visible_fn,
     },
 };
 
@@ -17,24 +20,32 @@ pub fn generate(
     item_fn: &mut ItemFn,
 ) -> GeneratorResult<TokenStream> {
     let crate_name = get_crate_path(&directive_args.crate_path, directive_args.internal);
-    let ident = &item_fn.sig.ident;
-    let vis = &item_fn.vis;
+    let mut ident = item_fn.sig.ident.clone();
+    ident.set_span(quiet(&ident));
+    let ident = &ident;
+    // The struct is what the user sees of the function.
+    let vis = std::mem::replace(&mut item_fn.vis, Visibility::Inherited);
+    let docs: Vec<_> = item_fn
+        .attrs
+        .extract_if(.., |attr| attr.path().is_ident("doc"))
+        .collect();
     let directive_name = if !directive_args.name_type {
         let name = directive_args
             .name
             .clone()
-            .unwrap_or_else(|| item_fn.sig.ident.to_string());
+            .unwrap_or_else(|| ident.unraw().to_string());
         quote!(::std::borrow::Cow::Borrowed(#name))
     } else {
         quote!(<Self as #crate_name::TypeName>::type_name())
     };
-    let desc = description(&item_fn.attrs)?;
+    let desc = description(&Docs::of(&docs))?;
+    let docs = doc_or(&docs, "A directive.");
     let visible = visible_fn(&directive_args.visible);
     let repeatable = directive_args.repeatable;
     let deprecation = gen_deprecation(&directive_args.deprecation, &crate_name);
 
     let composable = match directive_args.composable.as_ref() {
-        Some(url) => quote!(::std::option::Option::Some(::std::borrow::Cow::Borrowed(#url))),
+        Some(url) => code!([url] ::std::option::Option::Some(::std::borrow::Cow::Borrowed(#url))),
         None => quote!(::std::option::Option::None),
     };
 
@@ -89,9 +100,9 @@ pub fn generate(
 
         input_args.push(quote! { #arg });
 
-        directive_input_args.push(quote! {
-            if let Some(val) = #crate_name::InputType::as_raw_value(&#arg_ident) {
-                #crate_name::registry::add_directive_argument(&mut directive, #name, val)?;
+        directive_input_args.push(code! {[crate_name, arg_ident, name]
+            if let ::std::option::Option::Some(val) = #crate_name::InputType::as_raw_value(&#arg_ident) {
+                #crate_name::registry::add_directive_argument(&mut __directive, #name, val)?;
             }
         });
     }
@@ -121,16 +132,15 @@ pub fn generate(
 
     // Directives that are applied to each other's arguments must not go round.
     let first = uses_directives.then(|| {
-        quote! {
+        code! {[directive_name]
             if !registry.starts_directive(&#directive_name) {
                 return;
             }
         }
     });
 
-    let expanded = quote! {
-        #[allow(missing_docs)]
-        #[allow(non_camel_case_types)]
+    let expanded = code! {[docs, vis, ident, crate_name, directive_name, first, desc, repeatable, deprecation, visible, composable; locations, schema_args, location_traits, input_args, directive_input_args]
+        #docs
         #vis struct #ident;
 
         impl #crate_name::TypeDirective for #ident {
@@ -143,9 +153,8 @@ pub fn generate(
                 let meta = #crate_name::registry::MetaDirective {
                     name: #directive_name,
                     description: #desc,
-                    locations: vec![#(#locations),*],
+                    locations: ::std::vec![#(#locations),*],
                     args: {
-                        #[allow(unused_mut)]
                         let mut args = #crate_name::hash::map();
                         #(#schema_args)*
                         args
@@ -163,15 +172,14 @@ pub fn generate(
        #(impl #crate_name::registry::location_traits::#location_traits for #ident {})*
 
         impl #ident {
-            #[allow(missing_docs)]
+            #[doc = "A use of the directive."]
             pub fn apply(#(#input_args),*) -> ::std::result::Result<#crate_name::registry::MetaDirectiveInvocation, #crate_name::SchemaError> {
-                #[allow(unused_mut)]
-                let mut directive = #crate_name::registry::MetaDirectiveInvocation {
+                let mut __directive = #crate_name::registry::MetaDirectiveInvocation {
                     name: #directive_name,
                     args: #crate_name::hash::map(),
                 };
                 #(#directive_input_args)*
-                ::std::result::Result::Ok(directive)
+                ::std::result::Result::Ok(__directive)
             }
         }
     };

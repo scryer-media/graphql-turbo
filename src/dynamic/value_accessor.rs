@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 
-use serde::de::DeserializeOwned;
+use serde_core::de::DeserializeOwned;
 
 use crate::{Error, ErrorCode, Name, Result, Upload, Value, hash::IndexMap};
 

@@ -74,6 +74,10 @@ fn check_duplicate_directive(ctx: &mut VisitorContext<'_>, directives: &[Positio
                     vec![directive.pos],
                     format!("Duplicate directive \"{}\"", crate::echo(name)),
                 );
+                // Nobody reads the rest.
+                if ctx.is_stopped() {
+                    return;
+                }
                 continue;
             }
             exists.insert(name);

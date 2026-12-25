@@ -22,6 +22,8 @@ impl<'a> Visitor<'a> for DefaultValuesOfCorrectType {
                 None,
                 ctx.values,
                 &variable_definition.node.var_type.to_string(),
+                ctx.registry
+                    .concrete_type_by_parsed_type(&variable_definition.node.var_type.node),
                 Input::Const(&value.node),
                 QueryPathNode {
                     parent: None,

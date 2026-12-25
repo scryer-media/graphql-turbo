@@ -47,10 +47,9 @@ fn arguments_of_a_type() {
             "cache_control(max_age = \"30\", private), unresolvable",
             &[],
         ),
-        (
-            "rename_fields = \"lowercase\", rename_args(snake_case)",
-            &[],
-        ),
+        ("rename_fields = \"lowercase\"", &[]),
+        // Its fields have no arguments.
+        ("rename_args(snake_case)", &["Unknown field: `rename_args`"]),
         (
             "nam = \"B\"",
             &["Unknown field: `nam`. Did you mean `name`?"],
@@ -148,6 +147,97 @@ fn arguments_of_attribute_macros() {
     assert_eq!(
         errors(MacroKind::Object, "", item),
         ["Unexpected type `path`"]
+    );
+}
+
+/// What would do nothing is refused.
+#[test]
+fn arguments_without_a_use() {
+    for (kind, item, expected) in [
+        (
+            MacroKind::Object,
+            "impl A { async fn a(&self, #[graphql(key)] b: i32) -> i32 { b } }",
+            "Only an argument of an `entity` resolver can be a `key`.",
+        ),
+        (
+            MacroKind::SimpleObject,
+            "struct A { #[graphql(derived(name = \"c\"))] b: i32 }",
+            "Missing field `into`",
+        ),
+        (
+            MacroKind::Object,
+            "impl A { #[graphql(derived(into = \"B\"))] async fn a(&self) -> i32 { 0 } }",
+            "Missing field `name`",
+        ),
+    ] {
+        assert_eq!(errors(kind, "", item), [expected], "{item}");
+    }
+    let args = "concrete(name = \"B\", params(i32), input_name = \"C\")";
+    let item = "impl<T: OutputType> A<T> { async fn a(&self) -> i32 { 0 } }";
+    assert_eq!(
+        errors(MacroKind::Object, args, item),
+        ["`input_name` is for the derive macros, not for `#[Object]`."]
+    );
+}
+
+/// It is no field of the schema, and its arguments are none either.
+#[test]
+fn arguments_of_an_entity_resolver() {
+    let entity = |more: &str, arg: &str| {
+        let item = format!(
+            "impl A {{ #[graphql(entity{more})] async fn a(&self, {arg} b: i32) -> A {{ A }} }}"
+        );
+        errors(MacroKind::Object, "", &item)
+    };
+    let all = "#[graphql(key, name = \"c\", validator(maximum = 1), process_with = f, secret)]";
+    assert_eq!(entity(", guard = A", all), [""; 0]);
+    for (more, name) in [
+        ("skip", "skip"),
+        ("name = \"b\"", "name"),
+        ("deprecation = \"no\"", "deprecation"),
+        ("cache_control(max_age = 1)", "cache_control"),
+        ("visible = false", "visible"),
+        ("complexity = 5", "complexity"),
+        ("flatten", "flatten"),
+        ("tag = \"b\"", "tag"),
+        ("shareable", "shareable"),
+    ] {
+        let expected =
+            format!("An entity resolver has no use for `{name}`: it is not in the schema.");
+        assert_eq!(entity(&format!(", {more}"), ""), [expected], "{more}");
+    }
+    for (arg, name) in [
+        ("desc = \"b\"", "desc"),
+        ("default = 1", "default"),
+        ("default", "default"),
+        ("default_with = \"1\"", "default_with"),
+        ("visible = false", "visible"),
+        ("inaccessible", "inaccessible"),
+        ("deprecation", "deprecation"),
+        ("tag = \"b\"", "tag"),
+        ("directive = a::apply()", "directive"),
+    ] {
+        let expected = format!(
+            "An argument of an entity resolver has no use for `{name}`: it is not in the schema."
+        );
+        assert_eq!(
+            entity("", &format!("#[graphql({arg})]")),
+            [expected],
+            "{arg}"
+        );
+    }
+}
+
+/// `Description` has no arguments of its own, so those of the type are for the others.
+#[test]
+fn arguments_of_a_description() {
+    let item =
+        "#[graphql(name = \"B\", tag = \"a\", crate = \"a::b\", validator(c))] struct A(i32);";
+    assert_eq!(errors(MacroKind::Description, "", item), [""; 0]);
+    let item = "#[graphql(crate = 1)] struct A(i32);";
+    assert_eq!(
+        errors(MacroKind::Description, "", item),
+        ["Unexpected type `int`"]
     );
 }
 
@@ -283,4 +373,117 @@ fn only_text_is_borrowed() {
     );
     let item = "impl A { async fn a(&self, _: &Context<'_>, b: &str) -> i32 { 0 } }";
     assert_eq!(errors(MacroKind::Object, "", item), [""; 0]);
+}
+
+/// The last one would take the place of the first otherwise.
+#[test]
+fn two_of_the_same_name() {
+    let error = |what: &str| {
+        vec![format!(
+            "There is {what} `a` already. Give one of them another name with \
+             `#[graphql(name = \"...\")]`"
+        )]
+    };
+    use MacroKind::*;
+    for (kind, item, expected) in [
+        (
+            SimpleObject,
+            "struct A { a: i32, #[graphql(name = \"a\")] b: i32 }",
+            error("a field"),
+        ),
+        (
+            SimpleObject,
+            "#[graphql(rename_fields = \"lowercase\")] struct A { a: i32, A: i32 }",
+            error("a field"),
+        ),
+        (
+            InputObject,
+            "struct A { a: i32, #[graphql(name = \"a\")] b: i32 }",
+            error("a field"),
+        ),
+        (
+            OneofObject,
+            "enum A { A(i32), #[graphql(name = \"a\")] B(i32) }",
+            error("a field"),
+        ),
+        (
+            Enum,
+            "enum A { #[graphql(name = \"a\")] A, #[graphql(name = \"a\")] B }",
+            error("an item"),
+        ),
+        (
+            Interface,
+            "#[graphql(field(name = \"a\", ty = \"i32\"), field(name = \"a\", ty = \"i32\"))] \
+             enum A { B(B) }",
+            error("a field"),
+        ),
+        (
+            Object,
+            "impl A { async fn a(&self) -> i32 { 1 } \
+             #[graphql(name = \"a\")] async fn b(&self) -> i32 { 1 } }",
+            error("a field"),
+        ),
+        (
+            ComplexObject,
+            "impl A { async fn a(&self) -> i32 { 1 } \
+             #[graphql(name = \"a\")] async fn b(&self) -> i32 { 1 } }",
+            error("a field"),
+        ),
+        (
+            Subscription,
+            "impl A { async fn a(&self) -> S { S } \
+             #[graphql(name = \"a\")] async fn b(&self) -> S { S } }",
+            error("a field"),
+        ),
+        (
+            Object,
+            "impl A { async fn f(&self, a: i32, #[graphql(name = \"a\")] b: i32) -> i32 { 1 } }",
+            error("an argument"),
+        ),
+        // Only one of the two is there.
+        (
+            Object,
+            "impl A { #[cfg(a)] async fn a(&self) -> i32 { 1 } \
+             #[cfg(not(a))] async fn a(&self) -> i32 { 1 } }",
+            vec![],
+        ),
+        // What is left out has no name, and neither has what is flattened.
+        (
+            SimpleObject,
+            "struct A { a: i32, #[graphql(skip, name = \"a\")] b: i32, \
+             #[graphql(flatten, name = \"a\")] c: C }",
+            vec![],
+        ),
+    ] {
+        assert_eq!(errors(kind, "", item), expected, "{item}");
+    }
+}
+
+#[test]
+fn a_field_without_a_type() {
+    let expected = "Resolver must have a return type: every field has a value. \
+                    A mutation without a result can return `bool`";
+    for kind in [
+        MacroKind::Object,
+        MacroKind::ComplexObject,
+        MacroKind::Subscription,
+    ] {
+        assert_eq!(
+            errors(kind, "", "impl A { async fn a(&self) {} }"),
+            [expected]
+        );
+    }
+}
+
+/// Letters that changed places are a likely mistake.
+#[test]
+fn swapped_letters() {
+    assert_eq!(
+        errors(
+            MacroKind::SimpleObject,
+            "",
+            "struct A { #[graphql(nmae = \"b\")] a: i32 }"
+        ),
+        ["Unknown field: `nmae`. Did you mean `name`?"]
+    );
 }

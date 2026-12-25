@@ -6,9 +6,12 @@ use std::{
 use graphql_turbo_value::ConstValue;
 
 use crate::{
-    ContainerType, Context, Error, InputValueError, InputValueResult, Value,
+    Context, Error, InputValueResult, Value,
+    error::InputErrorParts,
     registry::{self, Registry},
-    resolver_utils::{Call, ObjectTable, Output, Returned, View},
+    resolver_utils::{
+        Call, ObjectTable, Output, Reads, Returned, Shows, Supplied, View, from_read, layout,
+    },
 };
 
 #[doc(hidden)]
@@ -25,10 +28,16 @@ pub trait TypeName: Send + Sync {
 /// What a type is called that is not nullable.
 #[inline(never)]
 pub(crate) fn non_null(type_name: fn() -> Cow<'static, str>) -> registry::Text {
-    registry::Text::Owned(format!("{}!", type_name()))
+    registry::non_null_name(&type_name())
 }
 
 /// Represents a GraphQL input type.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is no GraphQL input type",
+    label = "an argument or a field of an input object cannot be this",
+    note = "derive `InputObject`, `OneofObject`, `Enum` or `NewType` for it, or use `#[Scalar]`",
+    note = "the context is `ctx: &Context<'_>` right after `&self`, and borrowed text is written as `&str` and not as a type alias"
+)]
 pub trait InputType: Send + Sync + Sized {
     /// The raw type used for validator.
     ///
@@ -45,17 +54,39 @@ pub trait InputType: Send + Sync + Sized {
     #[doc(hidden)]
     const HAS_ORDER: bool = true;
 
-    /// Type the name.
-    #[cfg(feature = "resolvers")]
-    fn type_name() -> Cow<'static, str>;
-
-    // The defaults of this method and others are for the macros, which write only
-    // what the schema needs without `resolvers`. Code by hand has to have them, or
-    // it does not compile with `resolvers`.
-    #[cfg(not(feature = "resolvers"))]
-    #[allow(missing_docs)]
+    /// The name of the type.
+    ///
+    /// This and [`create_type_info`](Self::create_type_info) have a default for the
+    /// types of the derive macros, which have a table. Another type does not compile
+    /// where it is used without them.
+    ///
+    /// ```compile_fail,E0080
+    /// use graphql_turbo::*;
+    ///
+    /// struct Number(i32);
+    ///
+    /// impl InputType for Number {
+    ///     type RawValueType = Self;
+    ///
+    ///     fn parse(_: Option<Value>) -> InputValueResult<Self> {
+    ///         Ok(Self(1))
+    ///     }
+    ///
+    ///     fn to_value(&self) -> Result<Value> {
+    ///         Ok(Value::from(self.0))
+    ///     }
+    ///
+    ///     fn as_raw_value(&self) -> Option<&Self> {
+    ///         Some(self)
+    ///     }
+    /// }
+    ///
+    /// # fn main() {
+    /// Number::type_name();
+    /// # }
+    /// ```
     fn type_name() -> Cow<'static, str> {
-        Self::TYPE_REF.type_name()
+        Cow::Borrowed(const { Self::TYPE_REF.table_name() })
     }
 
     /// Qualified typename.
@@ -64,30 +95,74 @@ pub trait InputType: Send + Sync + Sized {
     }
 
     /// Create type information in the registry and return qualified typename.
-    #[cfg(feature = "resolvers")]
-    fn create_type_info(registry: &mut registry::Registry) -> registry::Text;
-
-    #[cfg(not(feature = "resolvers"))]
-    #[allow(missing_docs)]
     fn create_type_info(registry: &mut registry::Registry) -> registry::Text {
-        registry.create_type_by_ref(Self::TYPE_REF)
+        registry.create_type_by_ref(const { Self::TYPE_REF.with_table() })
     }
 
     /// Where the derive macros' static tables find this type: its own table,
     /// a wrapper of another type's, or `create_type_info`.
     #[doc(hidden)]
-    const TYPE_REF: registry::TypeRef = registry::TypeRef::new(&registry::TypeRefKind::Code(
-        <Self as InputType>::create_type_info,
-    ));
+    const TYPE_REF: registry::TypeRef = match Self::READS.type_ref() {
+        Some(table) => table,
+        None => registry::TypeRef::input_code::<Self>(),
+    };
+
+    /// How the library reads a value of this type without code for it.
+    #[doc(hidden)]
+    const READS: Reads<Self> = Reads::UNKNOWN;
 
     /// Parse from `Value`. None represents undefined.
-    #[cfg(feature = "resolvers")]
-    fn parse(value: Option<Value>) -> InputValueResult<Self>;
+    ///
+    /// This, [`to_value`](Self::to_value) and [`as_raw_value`](Self::as_raw_value)
+    /// have a default for the types of the derive macros. Another type does not
+    /// compile where it is used without them.
+    ///
+    /// ```compile_fail,E0080
+    /// use graphql_turbo::*;
+    ///
+    /// struct Number(i32);
+    ///
+    /// impl InputType for Number {
+    ///     type RawValueType = Self;
+    ///
+    ///     fn type_name() -> std::borrow::Cow<'static, str> {
+    ///         "Number".into()
+    ///     }
+    ///
+    ///     fn create_type_info(_: &mut registry::Registry) -> registry::Text {
+    ///         "Number!".into()
+    ///     }
+    /// }
+    ///
+    /// # fn main() {
+    /// Number::parse(None);
+    /// # }
+    /// ```
+    fn parse(value: Option<Value>) -> InputValueResult<Self> {
+        #[cfg(not(feature = "resolvers"))]
+        {
+            let _ = value;
+            crate::resolver_utils::schema_only_input()
+        }
+        #[cfg(feature = "resolvers")]
+        {
+            const { Self::READS.expect() }
+            from_read(layout::read(&mut Supplied::from(value)))
+        }
+    }
 
-    #[cfg(not(feature = "resolvers"))]
-    #[allow(missing_docs)]
-    fn parse(_value: Option<Value>) -> InputValueResult<Self> {
-        crate::resolver_utils::schema_only_input()
+    /// The same for a value that stays where it is, with the error that all types
+    /// share: code that is compiled for every type does with less that way.
+    #[doc(hidden)]
+    fn read_value(value: &mut Supplied<'_>) -> Result<Self, Box<InputErrorParts>> {
+        #[cfg(feature = "resolvers")]
+        if const { Self::READS.is_known() } {
+            return layout::read(value);
+        }
+        match Self::parse(value.take()) {
+            Ok(value) => Ok(value),
+            Err(error) => Err(error.parts),
+        }
     }
 
     /// Convert to a `Value`, for defaults and the arguments of directives.
@@ -95,29 +170,36 @@ pub trait InputType: Send + Sync + Sized {
     /// # Errors
     ///
     /// When there is no value for it, such as for a number that is not finite.
-    fn to_value(&self) -> crate::Result<Value>;
+    fn to_value(&self) -> crate::Result<Value> {
+        const { Self::READS.expect() }
+        layout::write(self)
+    }
 
     /// Returns a reference to the raw value.
-    #[cfg(feature = "resolvers")]
-    fn as_raw_value(&self) -> Option<&Self::RawValueType>;
-
-    #[cfg(not(feature = "resolvers"))]
-    #[allow(missing_docs)]
     fn as_raw_value(&self) -> Option<&Self::RawValueType> {
-        None
+        #[cfg(feature = "resolvers")]
+        const {
+            Self::READS.expect()
+        }
+        Self::READS.raw(self)
     }
 }
 
 /// Represents a GraphQL output type. What a value of it is, [`Output`] says.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is no GraphQL output type",
+    label = "a field cannot return this",
+    note = "derive `SimpleObject`, `Enum`, `Union`, `Interface` or `NewType` for it, or use `#[Object]` or `#[Scalar]`",
+    note = "a type with `InputObject` is for arguments only: it can derive `SimpleObject` as well"
+)]
 pub trait OutputType: Output {
-    /// Type the name.
-    #[cfg(feature = "resolvers")]
-    fn type_name() -> Cow<'static, str>;
-
-    #[cfg(not(feature = "resolvers"))]
-    #[allow(missing_docs)]
+    /// The name of the type.
+    ///
+    /// This and [`create_type_info`](Self::create_type_info) have a default for the
+    /// types of the derive macros, which have a table. Another type does not compile
+    /// where it is used without them.
     fn type_name() -> Cow<'static, str> {
-        Self::TYPE_REF.type_name()
+        Cow::Borrowed(const { Self::TYPE_REF.table_name() })
     }
 
     /// Qualified typename.
@@ -126,21 +208,21 @@ pub trait OutputType: Output {
     }
 
     /// Create type information in the registry and return qualified typename.
-    #[cfg(feature = "resolvers")]
-    fn create_type_info(registry: &mut registry::Registry) -> registry::Text;
-
-    #[cfg(not(feature = "resolvers"))]
-    #[allow(missing_docs)]
     fn create_type_info(registry: &mut registry::Registry) -> registry::Text {
-        registry.create_type_by_ref(Self::TYPE_REF)
+        registry.create_type_by_ref(const { Self::TYPE_REF.with_table() })
     }
 
     /// Where the derive macros' static tables find this type: its own table,
     /// a wrapper of another type's, or `create_type_info`.
     #[doc(hidden)]
-    const TYPE_REF: registry::TypeRef = registry::TypeRef::new(&registry::TypeRefKind::Code(
-        <Self as OutputType>::create_type_info,
-    ));
+    const TYPE_REF: registry::TypeRef = match Self::SHOWS.type_ref() {
+        Some(table) => table,
+        None => registry::TypeRef::output_code::<Self>(),
+    };
+
+    /// How the library gets to the view of a value without code for this type.
+    #[doc(hidden)]
+    const SHOWS: Shows<Self> = Self::HELD;
 }
 
 impl<T: Output + ?Sized> Output for &T {
@@ -220,6 +302,8 @@ impl<T: OutputType, E: Into<Error> + Send + Sync + Clone> Output for Result<T, E
 }
 
 impl<T: OutputType + ?Sized> OutputType for &T {
+    const SHOWS: Shows<Self> = Shows::reference();
+
     const TYPE_REF: registry::TypeRef = T::TYPE_REF;
 
     fn type_name() -> Cow<'static, str> {
@@ -252,6 +336,11 @@ impl<T: OutputType + Sync, E: Into<Error> + Send + Sync + Clone> OutputType for 
 }
 
 /// A GraphQL object.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is no GraphQL object",
+    label = "this has to be an object",
+    note = "derive `SimpleObject` for it, or use `#[Object]`"
+)]
 pub trait ObjectType: OutputType {
     /// Whether it stands for no object at all, as [`EmptyMutation`] does.
     ///
@@ -275,12 +364,19 @@ pub trait InterfaceType: OutputType {}
 pub trait UnionType: OutputType {}
 
 /// A GraphQL input object.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is no GraphQL input object",
+    label = "this has to be an input object",
+    note = "derive `InputObject` or `OneofObject` for it"
+)]
 pub trait InputObjectType: InputType {}
 
 /// A GraphQL oneof input object.
 pub trait OneofObjectType: InputObjectType {}
 
 impl<T: OutputType + ?Sized> OutputType for Box<T> {
+    const SHOWS: Shows<Self> = Shows::boxed();
+
     const TYPE_REF: registry::TypeRef = T::TYPE_REF;
 
     fn type_name() -> Cow<'static, str> {
@@ -297,6 +393,8 @@ impl<T: OutputType + ?Sized> OutputType for Box<T> {
 }
 
 impl<T: InputType> InputType for Box<T> {
+    const READS: Reads<Self> = Reads::boxed();
+
     type RawValueType = T::RawValueType;
 
     const TYPE_REF: registry::TypeRef = T::TYPE_REF;
@@ -314,13 +412,15 @@ impl<T: InputType> InputType for Box<T> {
     }
 
     fn parse(value: Option<ConstValue>) -> InputValueResult<Self> {
-        T::parse(value)
-            .map(Box::new)
-            .map_err(InputValueError::propagate)
+        from_read(layout::read(&mut Supplied::from(value)))
+    }
+
+    fn read_value(value: &mut Supplied<'_>) -> Result<Self, Box<InputErrorParts>> {
+        layout::read(value)
     }
 
     fn to_value(&self) -> crate::Result<ConstValue> {
-        T::to_value(&self)
+        T::to_value(self)
     }
 
     fn as_raw_value(&self) -> Option<&Self::RawValueType> {
@@ -329,6 +429,8 @@ impl<T: InputType> InputType for Box<T> {
 }
 
 impl<T: OutputType + ?Sized> OutputType for Arc<T> {
+    const SHOWS: Shows<Self> = Shows::shared();
+
     const TYPE_REF: registry::TypeRef = T::TYPE_REF;
 
     fn type_name() -> Cow<'static, str> {
@@ -345,7 +447,11 @@ impl<T: OutputType + ?Sized> OutputType for Arc<T> {
 }
 
 impl<T: InputType> InputType for Arc<T> {
+    const READS: Reads<Self> = Reads::shared();
+
     type RawValueType = T::RawValueType;
+
+    const TYPE_REF: registry::TypeRef = T::TYPE_REF;
 
     fn type_name() -> Cow<'static, str> {
         T::type_name()
@@ -360,13 +466,15 @@ impl<T: InputType> InputType for Arc<T> {
     }
 
     fn parse(value: Option<ConstValue>) -> InputValueResult<Self> {
-        T::parse(value)
-            .map(Arc::new)
-            .map_err(InputValueError::propagate)
+        from_read(layout::read(&mut Supplied::from(value)))
+    }
+
+    fn read_value(value: &mut Supplied<'_>) -> Result<Self, Box<InputErrorParts>> {
+        layout::read(value)
     }
 
     fn to_value(&self) -> crate::Result<ConstValue> {
-        T::to_value(&self)
+        T::to_value(self)
     }
 
     fn as_raw_value(&self) -> Option<&Self::RawValueType> {
@@ -389,10 +497,19 @@ impl<T: OutputType + ?Sized> OutputType for Weak<T> {
 }
 
 #[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` has `#[graphql(complex)]` and no resolvers",
+    label = "there is no `#[ComplexObject]` for this",
+    note = "write `#[ComplexObject] impl {Self} {{ .. }}`, or remove `complex`"
+)]
 pub trait ComplexObject: Send + Sync {
+    /// The fields for the schema. An impl has this or `FIELD_LIST`: it does not compile
+    /// where it is used without both.
     fn fields(
         registry: &mut registry::Registry,
-    ) -> Vec<(crate::registry::Text, registry::MetaField)>;
+    ) -> Vec<(crate::registry::Text, registry::MetaField)> {
+        const { Self::FIELD_LIST.expect_static() }.build(registry)
+    }
 
     /// The fields for the `SimpleObject`'s static table: a table of their own
     /// when the derive could build one, otherwise `fields`.
@@ -414,7 +531,7 @@ pub trait ComplexObject: Send + Sync {
     fn batch<'a>(
         &'a self,
         _slot: u16,
-        _objects: &'a [&'a dyn ContainerType],
+        _objects: &'a [crate::resolver_utils::ObjectRef<'a>],
         _ctx: &'a Context<'a>,
     ) -> Call<'a> {
         Call::none()

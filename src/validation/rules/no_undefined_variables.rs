@@ -22,12 +22,15 @@ impl<'a> Visitor<'a> for NoUndefinedVariables {
             let variables = Variables::new(&operation.node.variable_definitions);
             for index in reached.only_from(usage, index) {
                 // One error for each variable of a definition, at its last use.
-                let mut undefined = HashMap::default();
+                let mut undefined = None;
                 for variable in usage.variables(*index) {
                     if variables.find(variable.name).is_some() {
                         continue;
                     }
-                    let at = *undefined.entry(variable.name).or_insert(errors.len());
+                    let at = *undefined
+                        .get_or_insert_with(HashMap::default)
+                        .entry(variable.name)
+                        .or_insert(errors.len());
                     if at == errors.len() {
                         let variable = variable.name;
                         errors.push(RuleError::new(

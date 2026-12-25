@@ -80,11 +80,11 @@ impl fmt::Debug for QueryHash {
 /// How long it takes does not say where the two differ.
 impl PartialEq for QueryHash {
     fn eq(&self, other: &Self) -> bool {
-        let differ = self
-            .0
-            .iter()
-            .zip(&other.0)
-            .fold(0, |differ, (a, b)| std::hint::black_box(differ | (a ^ b)));
+        let (words, _) = self.0.as_chunks::<8>();
+        let (others, _) = other.0.as_chunks::<8>();
+        let differ = words.iter().zip(others).fold(0, |differ, (a, b)| {
+            std::hint::black_box(differ | (u64::from_ne_bytes(*a) ^ u64::from_ne_bytes(*b)))
+        });
         differ == 0
     }
 }

@@ -1,11 +1,15 @@
 use std::fmt;
 
+#[cfg(feature = "resolvers")]
 use base64_simd::{Base64, STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
 
 use super::native::{NativeScalar, native_error, native_scalar, native_text, parse_text};
+#[cfg(not(feature = "resolvers"))]
+use crate::schema_only::base64::{Base64, STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
+use crate::{InputValueError, InputValueResult, ScalarType, Value, int_width::InputRules};
+#[cfg(feature = "resolvers")]
 use crate::{
-    InputValueError, InputValueResult, JsonWriter, Output, ScalarType, Value,
-    int_width::InputRules,
+    JsonWriter, Output,
     resolver_utils::{Returned, View},
 };
 
@@ -117,7 +121,13 @@ impl Bytes {
     }
 }
 
+/// The text of the bytes.
+pub(crate) fn encode(bytes: &[u8]) -> String {
+    STANDARD.encode_to_string(bytes)
+}
+
 /// Appends the text with its quotes.
+#[cfg(feature = "resolvers")]
 pub(crate) fn write(bytes: &[u8], out: &mut JsonWriter) {
     let out = out.text_mut();
     out.push(b'"');
@@ -126,8 +136,10 @@ pub(crate) fn write(bytes: &[u8], out: &mut JsonWriter) {
 }
 
 /// A scalar that is kept as it is, and not as text, until the response is written.
+#[cfg(feature = "resolvers")]
 pub(crate) struct Kept<T>(pub(crate) T);
 
+#[cfg(feature = "resolvers")]
 impl<T: ScalarType + Send + Sync> Output for Kept<T> {
     fn view(&self) -> View<'_> {
         self.0.scalar_view()
@@ -138,8 +150,12 @@ impl fmt::Display for Bytes {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // A multiple of three, so that only the last text has padding.
         for bytes in self.0.chunks(768) {
+            #[cfg(feature = "resolvers")]
             let mut text = [0; 1024];
+            #[cfg(feature = "resolvers")]
             let text = STANDARD.encode_as_str(bytes, base64_simd::Out::from_slice(&mut text));
+            #[cfg(not(feature = "resolvers"))]
+            let text = &STANDARD.encode_to_string(bytes);
             f.write_str(text)?;
         }
         Ok(())
@@ -177,14 +193,20 @@ native_scalar!(Bytes as Bytes);
 native_text!(Bytes, BytesError);
 
 /// Reads an argument of a schema, which may have a limit of its own.
-pub(crate) fn parse_bytes<T: crate::InputType + From<Bytes>>(value: Value) -> InputValueResult<T> {
+pub(crate) fn parse_bytes<T: crate::InputType + From<Bytes>>(value: &Value) -> InputValueResult<T> {
     parse_text::<Bytes, _, _>(&value, |text| {
         Bytes::parse_with_limit(text, InputRules::current().bytes).map(T::from)
     })
 }
 
 impl ScalarType for Bytes {
+    const LOOKS: bool = true;
+
     fn parse(value: Value) -> InputValueResult<Self> {
+        Self::parse_ref(&value)
+    }
+
+    fn parse_ref(value: &Value) -> InputValueResult<Self> {
         parse_bytes(value)
     }
 
@@ -200,13 +222,15 @@ impl ScalarType for Bytes {
     }
 
     fn to_value(&self) -> Value {
-        Value::String(STANDARD.encode_to_string(&self.0))
+        Value::String(encode(&self.0))
     }
 
+    #[cfg(feature = "resolvers")]
     fn write_json(&self, out: &mut JsonWriter) {
         write(&self.0, out);
     }
 
+    #[cfg(feature = "resolvers")]
     fn into_scalar_returned<'a>(self, _name: Option<&str>) -> Returned<'a> {
         Kept(self).into_returned()
     }

@@ -307,12 +307,12 @@ fn compare_large(a: u128, b: f64) -> Option<Ordering> {
 
 /// Which side of its limit a number has to be on.
 #[derive(Clone, Copy)]
-enum Side {
+pub(super) enum Side {
     AtMost,
     AtLeast,
 }
 
-fn check_side(
+pub(super) fn check_side(
     value: &dyn Number,
     side: Side,
     limit: &dyn Number,
@@ -338,7 +338,7 @@ fn check_side(
     }
 }
 
-fn check_multiple(
+pub(super) fn check_multiple(
     value: &dyn Number,
     of: &dyn Number,
     type_name: super::TypeName,

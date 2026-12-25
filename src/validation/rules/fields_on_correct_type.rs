@@ -33,7 +33,7 @@ impl<'a> Visitor<'a> for FieldsOnCorrectType {
                     if ctx.registry.enable_suggestions {
                         make_suggestion(
                             " Did you mean",
-                            parent_type
+                            &mut parent_type
                                 .fields()
                                 .iter()
                                 .map(|fields| fields.keys())

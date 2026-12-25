@@ -515,3 +515,78 @@ async fn test_options() {
         assert_eq!(response.status(), status);
     }
 }
+
+struct Asks;
+
+#[graphql_turbo::Object]
+impl Asks {
+    async fn user(&self, ctx: &graphql_turbo::Context<'_>) -> Option<String> {
+        ctx.data_opt::<String>().cloned()
+    }
+}
+
+#[actix_rt::test]
+async fn each_request_has_data_of_the_http_request() {
+    let schema = Schema::new(Asks, EmptyMutation, EmptySubscription).unwrap();
+    let handler = graphql_turbo_actix_web::GraphQL::new(schema).request_data(|request, data| {
+        if let Some(user) = request.headers().get("x-user") {
+            data.insert(user.to_str().unwrap().to_owned());
+        }
+    });
+    let app = App::new().service(web::resource("/").to(handler));
+    let app = test::init_service(app).await;
+    // Nothing stays for the next one.
+    for (user, body) in [
+        (Some("a"), r#"{"data":{"user":"a"}}"#),
+        (None, r#"{"data":{"user":null}}"#),
+    ] {
+        let mut request = test::TestRequest::post()
+            .insert_header(("content-type", "application/json"))
+            .set_payload(r#"{"query":"{ user }"}"#);
+        if let Some(user) = user {
+            request = request.insert_header(("x-user", user));
+        }
+        let response = test::call_service(&app, request.to_request()).await;
+        let response = test::read_body(response).await;
+        assert_eq!(response, body.as_bytes());
+    }
+}
+
+#[actix_rt::test]
+async fn the_handler_takes_a_batch() {
+    const BATCH: &str = r#"[{"query":"{ user }"},{"query":"{ user }"}]"#;
+    let schema = Schema::new(Asks, EmptyMutation, EmptySubscription).unwrap();
+    let handler = graphql_turbo_actix_web::GraphQL::new(schema).request_data(|request, data| {
+        data.insert(request.path().to_owned());
+    });
+    let one = http::RequestOptions::default().max_batch_size(1);
+    let none = http::RequestOptions::default().allow_batch(false);
+    let app = App::new()
+        .service(web::resource("/any").to(handler.clone()))
+        .service(web::resource("/one").app_data(one).to(handler.clone()))
+        .service(web::resource("/none").app_data(none).to(handler));
+    let app = test::init_service(app).await;
+    let mixed = r#"multipart/mixed;boundary="graphql";subscriptionSpec="1.0""#;
+    for (path, accept, status, body) in [
+        (
+            "/any",
+            "application/json",
+            200,
+            r#"[{"data":{"user":"/any"}},{"data":{"user":"/any"}}]"#,
+        ),
+        ("/any", mixed, 422, "BATCH_NOT_SUPPORTED"),
+        ("/one", "application/json", 422, "BATCH_TOO_LARGE"),
+        ("/none", "application/json", 422, "BATCH_NOT_SUPPORTED"),
+    ] {
+        let request = test::TestRequest::with_uri(path)
+            .method(actix_http::Method::POST)
+            .insert_header(("content-type", "application/json"))
+            .insert_header(("accept", accept))
+            .set_payload(BATCH);
+        let response = app.call(request.to_request()).await.unwrap();
+        assert_eq!(response.status(), status, "{path} {accept}");
+        let answer = test::read_body(response).await;
+        let answer = std::str::from_utf8(&answer).unwrap();
+        assert!(answer.contains(body), "{path} {accept}: {answer}");
+    }
+}

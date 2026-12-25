@@ -2,13 +2,16 @@ use std::{borrow::Cow, marker::PhantomData};
 
 use super::{EnableNodesField, NodesFieldSwitcherSealed};
 use crate::{
-    ObjectType, OutputType, TypeName,
+    Error, ObjectType, OutputType, TypeName, Value,
     connection::{
         ConnectionNameType, DefaultConnectionName, DefaultEdgeName, EdgeNameType, PageInfo,
         edge::Edge,
     },
-    registry::{MetaTypeId, ObjectBuilder, Registry, TypeRef, TypeRefKind, add_field},
-    resolver_utils::{ContainerType, List, ObjectName, ObjectTable, Output, View},
+    registry::{
+        MetaTypeId, ObjectBuilder, Registry, TypeRef, TypeTable, add_field, list_name,
+        non_null_name,
+    },
+    resolver_utils::{ContainerType, Leaf, List, ObjectName, ObjectTable, Output, View},
     types::connection::{CursorType, EmptyFields},
 };
 
@@ -128,19 +131,10 @@ where
 
     fn held(&self, slot: u16) -> View<'_> {
         match slot {
-            0 => {
-                let cursors = cursor(self.edges.first())
-                    .and_then(|start| Ok((start, cursor(self.edges.last())?)));
-                match cursors {
-                    Ok((start_cursor, end_cursor)) => View::made(PageInfo {
-                        has_previous_page: self.has_previous_page,
-                        has_next_page: self.has_next_page,
-                        start_cursor,
-                        end_cursor,
-                    }),
-                    Err(err) => View::error(err),
-                }
-            }
+            0 => page_info(
+                [self.has_previous_page, self.has_next_page],
+                [self.edges.first().map(leaf), self.edges.last().map(leaf)],
+            ),
             1 => self.edges.view(),
             // The list this is of itself.
             2 => View::list(self, self.edges.len()),
@@ -153,18 +147,28 @@ where
     }
 }
 
-fn cursor<Cursor, Node, EdgeFields, EdgeName>(
-    edge: Option<&Edge<Cursor, Node, EdgeFields, EdgeName>>,
-) -> crate::Result<Option<String>>
-where
-    Cursor: CursorType + Send + Sync,
-    Node: OutputType,
-    EdgeFields: ObjectType,
-    EdgeName: EdgeNameType,
-{
-    match edge {
-        Some(edge) => edge.cursor.encode_cursor().map(Some),
-        None => Ok(None),
+/// An edge as its cursor.
+fn leaf<'a>(edge: &'a (impl Leaf + 'a)) -> &'a dyn Leaf {
+    edge
+}
+
+/// Not generic, so every connection shares it.
+fn page_info<'a>(
+    [has_previous_page, has_next_page]: [bool; 2],
+    [first, last]: [Option<&dyn Leaf>; 2],
+) -> View<'a> {
+    let cursor = |edge: Option<&dyn Leaf>| match edge.map(Leaf::value).transpose()? {
+        Some(Value::String(cursor)) => Ok::<_, Error>(Some(cursor)),
+        _ => Ok(None),
+    };
+    match cursor(first).and_then(|start| Ok((start, cursor(last)?))) {
+        Ok((start_cursor, end_cursor)) => View::made(PageInfo {
+            has_previous_page,
+            has_next_page,
+            start_cursor,
+            end_cursor,
+        }),
+        Err(err) => View::error(err),
     }
 }
 
@@ -229,7 +233,7 @@ where
     NodesField: NodesFieldSwitcherSealed,
 {
     const TYPE_REF: TypeRef =
-        TypeRef::new(&TypeRefKind::Object(<Self as OutputType>::create_type_info));
+        TypeRef::new(const { &TypeTable::code_object(<Self as OutputType>::create_type_info) });
 
     fn type_name() -> Cow<'static, str> {
         <Self as TypeName>::type_name()
@@ -239,6 +243,7 @@ where
         create_type_info(
             registry,
             <Self as TypeName>::type_name(),
+            Name::description::<Node>,
             std::any::type_name::<Self>(),
             Edge::<Cursor, Node, EdgeFields, EdgeName>::TYPE_REF,
             if NodesField::NODES {
@@ -254,6 +259,7 @@ where
 fn create_type_info(
     registry: &mut Registry,
     name: crate::registry::Text,
+    description: fn() -> Option<Cow<'static, str>>,
     rust_typename: &'static str,
     edge: TypeRef,
     node: Option<TypeRef>,
@@ -274,26 +280,28 @@ fn create_type_info(
         );
         field(
             "edges",
-            format!("[{}]!", registry.create_type_by_ref(edge)).into(),
+            list_name(&registry.create_type_by_ref(edge)),
             "A list of edges.",
             edge.is_sure(),
         );
         if let Some(node) = node {
             field(
                 "nodes",
-                format!("[{}]!", registry.create_type_by_ref(node)).into(),
+                list_name(&registry.create_type_by_ref(node)),
                 "A list of nodes.",
                 node.is_sure(),
             );
         }
-        fields.extend(registry.merged_fields(&[additional_fields]).0);
+        let more = registry.merged_fields(&[additional_fields]).0;
+        registry.join_fields(&mut fields, more.into_iter().collect());
         ObjectBuilder::new(name.clone(), fields)
+            .description(description().map(Into::into))
             .shareable(true)
             .rust_typename(rust_typename)
             .build()
     };
     registry.create_type(&mut create, name.clone(), rust_typename, MetaTypeId::Object);
-    format!("{name}!").into()
+    non_null_name(&name)
 }
 
 impl<Cursor, Node, ConnectionFields, EdgeFields, Name, EdgeName, NodesField> TypeName

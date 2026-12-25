@@ -41,8 +41,14 @@ fn view(date: Date) -> View<'static> {
 native_scalar!(Date as crate::Date);
 
 impl ScalarType for Date {
+    const LOOKS: bool = true;
+
     fn parse(value: Value) -> InputValueResult<Self> {
-        parse_as::<crate::Date, _>(&value)
+        Self::parse_ref(&value)
+    }
+
+    fn parse_ref(value: &Value) -> InputValueResult<Self> {
+        parse_as::<crate::Date, _>(value)
     }
 
     fn to_value(&self) -> Value {

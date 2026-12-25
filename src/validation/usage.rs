@@ -81,7 +81,9 @@ pub(crate) struct VariablePosition<'a> {
 pub(crate) struct Usage<'a> {
     /// The fragments and then the operations, each in the order of the document.
     definitions: Vec<(Definition<'a>, Starts)>,
-    fragments: HashMap<&'a str, usize>,
+    /// The fragments by name, if there are any.
+    fragments: Option<HashMap<&'a str, usize>>,
+    fragment_count: usize,
     spreads: Vec<Spread<'a>>,
     variables: Vec<VariableUse<'a>>,
     positions: Vec<VariablePosition<'a>>,
@@ -99,18 +101,19 @@ impl<'a> Usage<'a> {
         definitions.extend(
             operations.map(|(name, operation)| unread(Definition::Operation(name, operation))),
         );
-        definitions[..count].sort_by_key(|(definition, _)| definition.pos());
-        definitions[count..].sort_by_key(|(definition, _)| definition.pos());
+        let (fragments, operations) = definitions.split_at_mut(count);
+        for part in [fragments, operations] {
+            part.sort_by_key(|(definition, _)| definition.pos());
+        }
 
+        let names = definitions[..count].iter().enumerate();
+        let names = names.filter_map(|(index, (definition, _))| match definition {
+            Definition::Fragment(name, _) => Some((name.as_str(), index)),
+            Definition::Operation(..) => None,
+        });
         Self {
-            fragments: definitions[..count]
-                .iter()
-                .enumerate()
-                .filter_map(|(index, (definition, _))| match definition {
-                    Definition::Fragment(name, _) => Some((name.as_str(), index)),
-                    Definition::Operation(..) => None,
-                })
-                .collect(),
+            fragments: (count > 0).then(|| names.collect()),
+            fragment_count: count,
             definitions,
             ..Self::default()
         }
@@ -118,7 +121,7 @@ impl<'a> Usage<'a> {
 
     /// The index of a fragment.
     pub(crate) fn fragment(&self, name: &str) -> Option<usize> {
-        self.fragments.get(name).copied()
+        self.fragments.as_ref()?.get(name).copied()
     }
 
     /// The indices of the fragments and the operations.
@@ -127,11 +130,11 @@ impl<'a> Usage<'a> {
     }
 
     pub(crate) fn fragments(&self) -> Range<usize> {
-        0..self.fragments.len()
+        0..self.fragment_count
     }
 
     pub(crate) fn operations(&self) -> Range<usize> {
-        self.fragments.len()..self.definitions.len()
+        self.fragment_count..self.definitions.len()
     }
 
     pub(crate) fn definition(&self, index: usize) -> Definition<'a> {
@@ -243,6 +246,8 @@ const STEPS_PER_ENTRY: usize = 8;
 pub(crate) struct Reached {
     /// The definitions, each before those that it leads to.
     order: Vec<usize>,
+    /// The one that leads nowhere, if no definition spreads a fragment.
+    only: Option<[usize; 1]>,
     seen: Vec<bool>,
     pending: Vec<usize>,
     /// The definition that all of them are reached from, if it is one.
@@ -256,6 +261,7 @@ impl Reached {
     /// Goes on from another definition. What was reached before is not again.
     pub(crate) fn follow(&mut self, usage: &Usage<'_>, from: usize) {
         self.from = None;
+        self.only = None;
         self.seen.resize(usage.definitions.len(), false);
         self.pending.push(from);
         while let Some(index) = self.pending.pop() {
@@ -279,13 +285,18 @@ impl Reached {
             if self.is_exhausted {
                 return &[];
             }
-            for index in self.order.drain(..) {
-                self.seen[index] = false;
+            if usage.spreads.is_empty() {
+                self.only = Some([from]);
+                self.steps += usage.len(from);
+            } else {
+                for index in self.order.drain(..) {
+                    self.seen[index] = false;
+                }
+                self.follow(usage, from);
             }
-            self.follow(usage, from);
             self.from = Some(from);
         }
-        &self.order
+        self.only.as_ref().map_or(&self.order, |only| only)
     }
 
     pub(crate) fn contains(&self, index: usize) -> bool {
@@ -293,23 +304,29 @@ impl Reached {
     }
 }
 
+/// Whether the names are the same. A document has the text of each name once.
+fn is_same(name: &str, other: &str) -> bool {
+    std::ptr::eq(name, other) || name == other
+}
+
 /// Where the variables of an operation are, by name. Only for many of them, few
 /// are found sooner without.
 #[derive(Default)]
-pub(crate) struct DefinitionIndex(HashMap<Name, usize>);
+pub(crate) struct DefinitionIndex(Option<HashMap<Name, usize>>);
 
 impl DefinitionIndex {
     const FEW: usize = 8;
 
     pub(crate) fn new(definitions: &[Positioned<VariableDefinition>]) -> Self {
-        let mut index = HashMap::default();
-        if definitions.len() > Self::FEW {
-            index.reserve(definitions.len());
-            for (at, definition) in definitions.iter().enumerate() {
-                index.entry(definition.node.name.node.clone()).or_insert(at);
-            }
+        if definitions.len() <= Self::FEW {
+            return Self(None);
         }
-        Self(index)
+        let mut index = HashMap::default();
+        index.reserve(definitions.len());
+        for (at, definition) in definitions.iter().enumerate() {
+            index.entry(definition.node.name.node.clone()).or_insert(at);
+        }
+        Self(Some(index))
     }
 
     /// The index of the first one with the name.
@@ -318,12 +335,12 @@ impl DefinitionIndex {
         definitions: &[Positioned<VariableDefinition>],
         name: &str,
     ) -> Option<usize> {
-        if definitions.len() > Self::FEW {
-            return self.0.get(name).copied();
+        if let Some(index) = &self.0 {
+            return index.get(name).copied();
         }
         definitions
             .iter()
-            .position(|definition| definition.node.name.node == name)
+            .position(|definition| is_same(&definition.node.name.node, name))
     }
 
     /// The first one with the name, in the definitions that this was made of.
@@ -337,7 +354,7 @@ impl DefinitionIndex {
 
     /// About how many bytes it takes.
     pub(crate) fn size(&self) -> usize {
-        self.0.capacity() * (size_of::<(Name, usize)>() + 1)
+        self.0.as_ref().map_or(0, HashMap::capacity) * (size_of::<(Name, usize)>() + 1)
     }
 }
 

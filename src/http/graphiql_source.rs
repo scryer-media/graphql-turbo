@@ -1,5 +1,7 @@
 use std::{collections::HashMap, fmt, fmt::Write};
 
+use crate::by_name::sort_by_name;
+
 /// Indicates whether the user agent should send or receive user credentials
 /// (cookies, basic http auth, etc.) from the other domain in the case of
 /// cross-origin requests.
@@ -204,7 +206,7 @@ impl<'a> GraphiQLSource<'a> {
             let Some(values) = values else { continue };
             // In the same order every time.
             let mut values: Vec<_> = values.iter().collect();
-            values.sort_unstable();
+            sort_by_name(&mut values, |(name, _)| name);
             writeln!(page, "        {name}: {{")?;
             for (key, value) in values {
                 writeln!(page, "          '{}': '{}',", Script(key), Script(value))?;

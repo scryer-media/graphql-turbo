@@ -1,18 +1,13 @@
-#![allow(dead_code)]
-
 use std::fmt;
 
+use proc_macro2::TokenStream;
 use quote::format_ident;
-use syn::{
-    Attribute, Expr, GenericParam, Generics, Ident, Lit, LitBool, LitStr, Meta, Path, Type,
-    Visibility,
-};
+use syn::{Expr, GenericParam, Generics, Ident, Lit, LitBool, LitStr, Meta, Path, Type};
 
 use crate::{
-    attrs::{
-        Data, Error, Fields, FromMeta, Ignored, NestedMeta, Result, attributes, docs, read_choice,
-    },
+    attrs::{Data, Error, Fields, FromMeta, Ignored, NestedMeta, Result, attributes, read_choice},
     case,
+    item::{self, Docs, Item, Ty},
     validators::Validators,
 };
 
@@ -125,6 +120,12 @@ pub enum Deprecation {
     },
 }
 
+impl Deprecation {
+    fn is_set(&self) -> bool {
+        matches!(self, Self::Deprecated { .. })
+    }
+}
+
 impl FromMeta for Deprecation {
     fn from_word() -> Result<Self> {
         Ok(Deprecation::Deprecated { reason: None })
@@ -169,11 +170,11 @@ impl FromMeta for Resolvability {
 }
 
 attributes! {
-    pub struct SimpleObjectField from field: syn::Field {
-        ident: Option<Ident> = field.ident.clone(),
-        ty: Type = field.ty.clone(),
-        vis: Visibility = field.vis.clone(),
-        attrs: Vec<Attribute> = docs(&field.attrs),
+    pub struct SimpleObjectField from field: item::Field {
+        ident: Option<Ident> = field.ident,
+        ty: Ty = field.ty,
+        vis: TokenStream = field.vis,
+        attrs: Docs = field.attrs.docs,
     }
     one {
         skip: bool,
@@ -212,7 +213,7 @@ attributes! {
 impl SimpleObjectField {
     /// Whether it has something that only the derive macro of an input object
     /// reads.
-    pub fn is_for_input(&self) -> bool {
+    fn is_for_input(&self) -> bool {
         self.validator.is_some()
             || self.default.is_some()
             || self.default_with.is_some()
@@ -222,12 +223,12 @@ impl SimpleObjectField {
 }
 
 attributes! {
-    pub struct SimpleObject from input: syn::DeriveInput {
-        ident: Ident = input.ident.clone(),
-        generics: Generics = input.generics.clone(),
-        attrs: Vec<Attribute> = docs(&input.attrs),
+    pub struct SimpleObject from input: Item {
+        ident: Ident = input.ident,
+        generics: Generics = input.generics,
+        attrs: Docs = input.attrs.docs,
     }
-    body { data: Data<Ignored, SimpleObjectField> = &input.data }
+    body { data: Data<Ignored, SimpleObjectField> = input.body }
     one {
         internal: bool,
         /// Generates a getter per field, `fn field(&self, ctx) -> impl Future`,
@@ -238,7 +239,6 @@ attributes! {
         name: Option<String>,
         name_type: bool,
         rename_fields: Option<RenameRule>,
-        rename_args: Option<RenameRule>,
         cache_control: CacheControl,
         extends: bool,
         shareable: bool,
@@ -258,6 +258,34 @@ attributes! {
         directives("directive"): Expr,
         requires_scopes: String,
     }
+}
+
+impl SimpleObject {
+    /// What has something that only the derive macro of an input object reads.
+    pub fn for_input(&self) -> Option<&Ident> {
+        let Data::Struct(all) = &self.data else {
+            return None;
+        };
+        let reads =
+            |field: &&SimpleObjectField| field.is_for_input() && !(field.skip || field.skip_input);
+        let field = all.fields.iter().find(reads);
+        field.and_then(|field| field.ident.as_ref()).or(for_input(
+            &self.ident,
+            &self.input_name,
+            &self.concretes,
+        ))
+    }
+}
+
+/// The type, if a name is given to it as an input type.
+fn for_input<'a>(
+    ident: &'a Ident,
+    input_name: &Option<String>,
+    concretes: &[ConcreteType],
+) -> Option<&'a Ident> {
+    let mut concretes = concretes.iter();
+    let named = input_name.is_some() || concretes.any(|concrete| concrete.input_name.is_some());
+    named.then_some(ident)
 }
 
 attributes! {
@@ -280,6 +308,29 @@ attributes! {
     many {
         tags("tag"): String,
         directives("directive"): Expr,
+    }
+}
+
+/// The first of these that has been set.
+fn first_set(all: &[(&'static str, bool)]) -> Option<&'static str> {
+    all.iter()
+        .find(|(_, is_set)| *is_set)
+        .map(|(name, _)| *name)
+}
+
+impl Argument {
+    /// What an entity resolver does nothing with, as its arguments are not in the schema.
+    pub fn unused_by_entity(&self) -> Option<&'static str> {
+        first_set(&[
+            ("desc", self.desc.is_some()),
+            ("default", self.default.is_some()),
+            ("default_with", self.default_with.is_some()),
+            ("visible", self.visible.is_some()),
+            ("inaccessible", self.inaccessible),
+            ("deprecation", self.deprecation.is_set()),
+            ("tag", !self.tags.is_empty()),
+            ("directive", !self.directives.is_empty()),
+        ])
     }
 }
 
@@ -343,25 +394,57 @@ attributes! {
     }
 }
 
+impl ObjectField {
+    /// What an entity resolver does nothing with, as it is not in the schema.
+    pub fn unused_by_entity(&self) -> Option<&'static str> {
+        let cache = &self.cache_control;
+        first_set(&[
+            ("skip", self.skip),
+            ("name", self.name.is_some()),
+            ("deprecation", self.deprecation.is_set()),
+            (
+                "cache_control",
+                cache.public.is_some()
+                    || cache.private
+                    || cache.no_cache
+                    || cache.max_age.is_some(),
+            ),
+            ("external", self.external),
+            ("provides", self.provides.is_some()),
+            ("requires", self.requires.is_some()),
+            ("shareable", self.shareable),
+            ("inaccessible", self.inaccessible),
+            ("override_from", self.override_from.is_some()),
+            ("visible", self.visible.is_some()),
+            ("complexity", self.complexity.is_some()),
+            ("flatten", self.flatten),
+            ("tag", !self.tags.is_empty()),
+            ("directive", !self.directives.is_empty()),
+            ("requires_scopes", !self.requires_scopes.is_empty()),
+        ])
+    }
+}
+
 attributes! {
     /// Derivied fields arguments: are used to generate derivied fields.
-    #[derive(Default, Clone)]
+    #[derive(Clone)]
     pub struct DerivedField from list
+    needs {
+        name: Ident,
+        into: String,
+    }
     one {
-        name: Option<Ident>,
-        into: Option<String>,
         with: Option<Path>,
         owned: Option<bool>,
     }
 }
 
 attributes! {
-    pub struct Enum from input: syn::DeriveInput {
-        ident: Ident = input.ident.clone(),
-        generics: Generics = input.generics.clone(),
-        attrs: Vec<Attribute> = docs(&input.attrs),
+    pub struct Enum from input: Item {
+        ident: Ident = input.ident,
+        attrs: Docs = input.attrs.docs,
     }
-    body { data: Data<EnumItem, Ignored> = &input.data }
+    body { data: Data<EnumItem, Ignored> = input.body }
     one {
         internal: bool,
         name: Option<String>,
@@ -381,12 +464,12 @@ attributes! {
 }
 
 attributes! {
-    pub struct EnumItem from variant: syn::Variant {
-        ident: Ident = variant.ident.clone(),
-        attrs: Vec<Attribute> = docs(&variant.attrs),
-        numbered: bool = variant.discriminant.is_some(),
+    pub struct EnumItem from variant: item::Variant {
+        ident: Ident = variant.ident,
+        attrs: Docs = variant.attrs.docs,
+        numbered: bool = variant.numbered,
     }
-    body { fields: Fields<Ignored> = &variant.fields }
+    body { fields: Fields<Ignored> = variant.fields }
     one {
         name: Option<String>,
         deprecation: Deprecation,
@@ -400,12 +483,12 @@ attributes! {
 }
 
 attributes! {
-    pub struct Union from input: syn::DeriveInput {
-        ident: Ident = input.ident.clone(),
-        generics: Generics = input.generics.clone(),
-        attrs: Vec<Attribute> = docs(&input.attrs),
+    pub struct Union from input: Item {
+        ident: Ident = input.ident,
+        generics: Generics = input.generics,
+        attrs: Docs = input.attrs.docs,
     }
-    body { data: Data<UnionItem, Ignored> = &input.data }
+    body { data: Data<UnionItem, Ignored> = input.body }
     one {
         internal: bool,
         name: Option<String>,
@@ -423,11 +506,19 @@ attributes! {
     }
 }
 
-attributes! {
-    pub struct UnionItem from variant: syn::Variant {
-        ident: Ident = variant.ident.clone(),
+impl Union {
+    /// The type, if it has something that only the derive macro of an input object
+    /// reads.
+    pub fn for_input(&self) -> Option<&Ident> {
+        for_input(&self.ident, &self.input_name, &self.concretes)
     }
-    body { fields: Fields<syn::Type> = &variant.fields }
+}
+
+attributes! {
+    pub struct UnionItem from variant: item::Variant {
+        ident: Ident = variant.ident,
+    }
+    body { fields: Fields<Ty> = variant.fields }
     one {
         flatten: bool,
     }
@@ -435,11 +526,10 @@ attributes! {
 }
 
 attributes! {
-    pub struct InputObjectField from field: syn::Field {
-        ident: Option<Ident> = field.ident.clone(),
-        ty: Type = field.ty.clone(),
-        vis: Visibility = field.vis.clone(),
-        attrs: Vec<Attribute> = docs(&field.attrs),
+    pub struct InputObjectField from field: item::Field {
+        ident: Option<Ident> = field.ident,
+        ty: Ty = field.ty,
+        attrs: Docs = field.attrs.docs,
     }
     one {
         name: Option<String>,
@@ -465,16 +555,15 @@ attributes! {
 }
 
 attributes! {
-    pub struct InputObject from input: syn::DeriveInput {
-        ident: Ident = input.ident.clone(),
-        generics: Generics = input.generics.clone(),
-        attrs: Vec<Attribute> = docs(&input.attrs),
+    pub struct InputObject from input: Item {
+        ident: Ident = input.ident,
+        generics: Generics = input.generics,
+        attrs: Docs = input.attrs.docs,
     }
-    body { data: Data<Ignored, InputObjectField> = &input.data }
+    body { data: Data<Ignored, InputObjectField> = input.body }
     one {
         internal: bool,
         /// Belongs to `SimpleObject`, accepted here so a type can derive both.
-        #[allow(dead_code)]
         getters: bool,
         name: Option<String>,
         name_type: bool,
@@ -495,12 +584,28 @@ attributes! {
     }
 }
 
-attributes! {
-    pub struct OneofObjectField from variant: syn::Variant {
-        ident: Ident = variant.ident.clone(),
-        attrs: Vec<Attribute> = docs(&variant.attrs),
+impl InputObject {
+    /// What has something that only the derive macro of an output object reads.
+    pub fn for_output(&self) -> Option<&Ident> {
+        let Data::Struct(all) = &self.data else {
+            return None;
+        };
+        let reads = |field: &&InputObjectField| {
+            (field.skip_output || field.shareable) && !(field.skip || field.skip_input)
+        };
+        let field = all.fields.iter().find(reads);
+        field
+            .and_then(|field| field.ident.as_ref())
+            .or((self.getters || self.complex || self.shareable).then_some(&self.ident))
     }
-    body { fields: Fields<syn::Type> = &variant.fields }
+}
+
+attributes! {
+    pub struct OneofObjectField from variant: item::Variant {
+        ident: Ident = variant.ident,
+        attrs: Docs = variant.attrs.docs,
+    }
+    body { fields: Fields<Ty> = variant.fields }
     one {
         name: Option<String>,
         validator: Option<Validators>,
@@ -516,12 +621,12 @@ attributes! {
 }
 
 attributes! {
-    pub struct OneofObject from input: syn::DeriveInput {
-        ident: Ident = input.ident.clone(),
-        generics: Generics = input.generics.clone(),
-        attrs: Vec<Attribute> = docs(&input.attrs),
+    pub struct OneofObject from input: Item {
+        ident: Ident = input.ident,
+        generics: Generics = input.generics,
+        attrs: Docs = input.attrs.docs,
     }
-    body { data: Data<OneofObjectField, Ignored> = &input.data }
+    body { data: Data<OneofObjectField, Ignored> = input.body }
     one {
         internal: bool,
         name: Option<String>,
@@ -612,19 +717,19 @@ attributes! {
 }
 
 attributes! {
-    pub struct InterfaceMember from variant: syn::Variant {
-        ident: Ident = variant.ident.clone(),
+    pub struct InterfaceMember from variant: item::Variant {
+        ident: Ident = variant.ident,
     }
-    body { fields: Fields<syn::Type> = &variant.fields }
+    body { fields: Fields<Ty> = variant.fields }
 }
 
 attributes! {
-    pub struct Interface from input: syn::DeriveInput {
-        ident: Ident = input.ident.clone(),
-        generics: Generics = input.generics.clone(),
-        attrs: Vec<Attribute> = docs(&input.attrs),
+    pub struct Interface from input: Item {
+        ident: Ident = input.ident,
+        generics: Generics = input.generics,
+        attrs: Docs = input.attrs.docs,
     }
-    body { data: Data<InterfaceMember, Ignored> = &input.data }
+    body { data: Data<InterfaceMember, Ignored> = input.body }
     one {
         internal: bool,
         name: Option<String>,
@@ -643,6 +748,14 @@ attributes! {
         tags("tag"): String,
         directives("directive"): Expr,
         requires_scopes: String,
+    }
+}
+
+impl Interface {
+    /// The type, if it has something that only the derive macro of an input object
+    /// reads.
+    pub fn for_input(&self) -> Option<&Ident> {
+        for_input(&self.ident, &self.input_name, &[])
     }
 }
 
@@ -703,18 +816,19 @@ attributes! {
 }
 
 attributes! {
-    pub struct MergedObjectField from field: syn::Field {
-        ty: Type = field.ty.clone(),
+    pub struct MergedObjectField from field: item::Field {
+        ident: Option<Ident> = field.ident,
+        ty: Ty = field.ty,
     }
 }
 
 attributes! {
-    pub struct MergedObject from input: syn::DeriveInput {
-        ident: Ident = input.ident.clone(),
-        generics: Generics = input.generics.clone(),
-        attrs: Vec<Attribute> = docs(&input.attrs),
+    pub struct MergedObject from input: Item {
+        ident: Ident = input.ident,
+        generics: Generics = input.generics,
+        attrs: Docs = input.attrs.docs,
     }
-    body { data: Data<Ignored, MergedObjectField> = &input.data }
+    body { data: Data<Ignored, MergedObjectField> = input.body }
     one {
         internal: bool,
         name: Option<String>,
@@ -735,18 +849,19 @@ attributes! {
 }
 
 attributes! {
-    pub struct MergedSubscriptionField from field: syn::Field {
-        ty: Type = field.ty.clone(),
+    pub struct MergedSubscriptionField from field: item::Field {
+        ident: Option<Ident> = field.ident,
+        ty: Ty = field.ty,
     }
 }
 
 attributes! {
-    pub struct MergedSubscription from input: syn::DeriveInput {
-        ident: Ident = input.ident.clone(),
-        generics: Generics = input.generics.clone(),
-        attrs: Vec<Attribute> = docs(&input.attrs),
+    pub struct MergedSubscription from input: Item {
+        ident: Ident = input.ident,
+        generics: Generics = input.generics,
+        attrs: Docs = input.attrs.docs,
     }
-    body { data: Data<Ignored, MergedSubscriptionField> = &input.data }
+    body { data: Data<Ignored, MergedSubscriptionField> = input.body }
     one {
         internal: bool,
         name: Option<String>,
@@ -844,16 +959,16 @@ impl RenameRuleExt for Option<RenameRule> {
 }
 
 attributes! {
-    pub struct Description from input: syn::DeriveInput {
-        ident: Ident = input.ident.clone(),
-        generics: Generics = input.generics.clone(),
-        attrs: Vec<Attribute> = docs(&input.attrs),
+    pub struct Description from input: Item {
+        ident: Ident = input.ident,
+        generics: Generics = input.generics,
+        attrs: Docs = input.attrs.docs,
     }
-    one {
+    // The others are for the other derive macros of the type.
+    any {
         internal: bool,
         crate_path("crate"): Option<Path>,
     }
-    many {}
 }
 
 #[derive(Debug, Default)]
@@ -883,12 +998,12 @@ impl FromMeta for NewTypeName {
 }
 
 attributes! {
-    pub struct NewType from input: syn::DeriveInput {
-        ident: Ident = input.ident.clone(),
-        generics: Generics = input.generics.clone(),
-        attrs: Vec<Attribute> = docs(&input.attrs),
+    pub struct NewType from input: Item {
+        ident: Ident = input.ident,
+        generics: Generics = input.generics,
+        attrs: Docs = input.attrs.docs,
     }
-    body { data: Data<Ignored, syn::Type> = &input.data }
+    body { data: Data<Ignored, Ty> = input.body }
     one {
         internal: bool,
         name: NewTypeName,

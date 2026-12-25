@@ -16,7 +16,10 @@ version = "8.0.0"
 apollo_tracing = ["dep:chrono"]
 chrono = ["dep:chrono"]
 chrono-duration = ["dep:chrono"]
-dataloader = ["dep:lru"]
+# The scalar for `chrono::DateTime<Local>`, which is there with `resolvers` anyway.
+chrono-local = ["chrono", "chrono/clock"]
+chrono-tz = ["dep:chrono-tz"]
+dataloader = ["dep:futures-util", "dep:lru"]
 decimal = ["dep:rust_decimal"]
 default = ["resolvers", "serde_json"]
 log = ["dep:log"]
@@ -31,8 +34,8 @@ time = ["dep:time"]
 tokio = ["dep:tokio"]
 url = ["dep:url"]
 uuid = ["dep:uuid"]
-tracing = ["dep:tracing", "dep:tracing-futures"]
-dynamic-schema = ["dep:asynk-strim"]
+tracing = ["dep:tracing"]
+dynamic-schema = ["resolvers"]
 graphiql = []
 # What the hash tables hash with instead of foldhash. If both are enabled, it is
 # SipHash of the standard library.
@@ -40,14 +43,23 @@ hash-rapidhash = ["graphql-turbo-value/hash-rapidhash"]
 hash-siphash = ["graphql-turbo-value/hash-siphash"]
 # The scalars `BigInt` and `BigDecimal`.
 big-numbers = []
+# The type of the crate `bytes` as the scalar `Bytes` and in `Value::Binary`. It is
+# there with `resolvers` anyway.
+bytes = ["dep:bytes", "graphql-turbo-value/bytes"]
 # Run queries by their hash, or only those of a list.
 persisted-queries = ["dep:sha2"]
 # Compile the resolvers and all else that executes a request. A build without it is
 # for a program that writes the schema to a file.
 resolvers = [
+  "bytes",
+  "chrono?/clock",
   "dep:asynk-strim",
+  "dep:base64-simd",
+  "dep:futures-util",
+  "dep:http",
   "dep:lru",
   "dep:mime",
+  "dep:pin-project-lite",
   "graphql-turbo-derive/resolvers",
 ]
 raw_value = ["serde_json", "graphql-turbo-value/raw_value"]
@@ -77,25 +89,26 @@ graphql-turbo-value.workspace = true
 
 
 asynk-strim = { version = "0.1.5", optional = true }
-bytes.workspace = true
-futures-util = { workspace = true, features = ["std", "io"] }
+bytes = { workspace = true, optional = true }
+futures-core = "0.3.30"
+futures-util = { workspace = true, features = ["std", "io"], optional = true }
 indexmap.workspace = true
-lru = { version = "0.19.0", optional = true }
+lru = { version = "0.19.0", default-features = false, features = ["hashbrown"], optional = true }
 mime = { version = "0.3.17", optional = true }
-pin-project-lite = "0.2.14"
-serde.workspace = true
+pin-project-lite = { version = "0.2.14", optional = true }
+serde_core.workspace = true
 serde_json = { workspace = true, optional = true }
-base64-simd = "0.8.0"
-http.workspace = true
-rustc-hash = "2.1.1"
+base64-simd = { version = "0.8.0", default-features = false, features = ["std", "detect"], optional = true }
+http = { workspace = true, optional = true }
+rustc-hash = { version = "2.1.1", default-features = false, features = ["std"] }
 
 # Feature optional dependencies
 chrono = { version = "0.4.37", optional = true, default-features = false, features = [
-  "clock",
   "std",
 ] }
-chrono-tz = { version = "0.10.0", optional = true }
-jiff = { version = "0.2.18", optional = true }
+chrono-tz = { version = "0.10.0", default-features = false, features = ["std"], optional = true }
+# Without the time zones of the system: an offset is all that a scalar has.
+jiff = { version = "0.2.18", default-features = false, features = ["std"], optional = true }
 log = { version = "0.4.21", optional = true }
 num-traits = { version = "0.2.18", optional = true }
 
@@ -111,24 +124,20 @@ regex = { version = "1.10.4", default-features = false, features = [
     "perf-literal",
 ], optional = true }
 # The parser of `regex`, which says where in a pattern an error is.
-regex-syntax = { version = "0.8.5", optional = true }
+regex-syntax = { version = "0.8.5", default-features = false, features = ["std", "unicode"], optional = true }
 rust_decimal = { version = "1.35.0", optional = true, default-features = false }
 secrecy = { version = "0.10.3", optional = true }
-time = { version = "0.3.36", optional = true, features = [
+time = { version = "0.3.36", default-features = false, features = [
+  "std",
   "parsing",
   "formatting",
-  "macros",
-] }
+], optional = true }
 tokio = { version = "1.37.0", features = ["rt", "time"], optional = true }
-tracing-futures = { version = "0.2.5", optional = true, features = [
-  "std-future",
-  "futures-03",
-] }
-tracing = { version = "0.1.41", features = ["attributes"], optional = true }
-url = { version = "2.5.0", optional = true }
-uuid = { version = "1.8.0", optional = true, features = ["v4", "serde"] }
+tracing = { version = "0.1.41", default-features = false, features = ["std"], optional = true }
+url = { version = "2.5.0", default-features = false, features = ["std"], optional = true }
+uuid = { version = "1.8.0", default-features = false, features = ["std", "serde"], optional = true }
 tempfile = { version = "3.10.1", optional = true }
-sha2 = { version = "0.11.3", optional = true }
+sha2 = { version = "0.11.3", default-features = false, optional = true }
 
 [dev-dependencies]
 futures-channel = { version = "0.3.30", features = ["sink"] }
@@ -141,11 +150,14 @@ tokio = { version = "1.37.0", features = [
   "time",
 ] }
 criterion = { version = "0.8.1", features = ["html_reports", "async_tokio"] }
+serde.workspace = true
 slab = "0.4.9"
 bytes = { workspace = true, features = ["serde"] }
 uuid = { version = "1.8.0", features = ["serde", "v4"] }
 expect-test = "1.5.1"
+jiff = "0.2.18"
 thiserror.workspace = true
+time = { version = "0.3.36", features = ["macros"] }
 # The tests compare floats with those that it reads.
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 
@@ -165,6 +177,9 @@ members = [
   "integrations/axum",
   "extras",
   "docs/book-tests",
+  "tests/consumer",
+  "tests/names",
+  "tests/names_integrations",
   "tests/merge_recursion_depth/member_types",
   "tests/merge_recursion_depth/merged_schema",
   "xtask",
@@ -178,16 +193,16 @@ graphql-turbo-parser = { path = "parser", version = "8.0.0" }
 graphql-turbo-value = { path = "value", version = "8.0.0", default-features = false }
 
 
-serde = { version = "1.0.197", features = ["derive"] }
+serde = { version = "1.0.197", default-features = false, features = ["std", "derive"] }
 # The traits of serde without its derive macro, which takes long to compile.
-serde_core = "1.0.221"
-serde_json = "1.0.115"
-indexmap = { version = "2", features = ["serde"] }
-bytes = "1.6.0"
+serde_core = { version = "1.0.221", default-features = false, features = ["std", "result"] }
+serde_json = { version = "1.0.115", default-features = false, features = ["std"] }
+indexmap = { version = "2", default-features = false, features = ["std", "serde"] }
+bytes = { version = "1.6.0", default-features = false, features = ["std"] }
 thiserror = "2.0.17"
 futures-util = { version = "0.3.30", default-features = false }
 tokio-util = { version = "0.7.10", default-features = false }
-http = { package = "http", version = "1.1.0" }
+http = { version = "1.1.0", default-features = false, features = ["std"] }
 
 # No debug info in dev and test builds: it is most of the size of `target`.
 # Set CARGO_PROFILE_DEV_DEBUG=true for a debugger session.

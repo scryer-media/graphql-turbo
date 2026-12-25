@@ -1,6 +1,7 @@
 //! WebSocket transport for subscription
 
 use std::{
+    fmt,
     future::Future,
     pin::Pin,
     sync::Arc,
@@ -8,22 +9,19 @@ use std::{
     time::Duration,
 };
 
-use futures_util::{
-    FutureExt, StreamExt,
-    future::{BoxFuture, Ready},
-    stream::{BoxStream, Stream},
-};
+use futures_util::{FutureExt, StreamExt, future::BoxFuture, stream::Stream};
 use graphql_turbo_value::json;
 use pin_project_lite::pin_project;
-use serde::Deserialize;
+use serde_core::de::{Error as _, IgnoredAny, MapAccess, Visitor};
 
 use crate::{
-    Data, Error, ErrorCode, Executor, Request, Response, Result, ServerError, Value, hash::HashMap,
-    runtime::Timer as RtTimer,
+    AnyExecutor, Data, Error, ErrorCode, Executor, Request, Response, Result, ServerError, Value,
+    http::operations::Operations, members::OneOf, runtime::Timer as RtTimer,
 };
 
-/// How many operations a connection has at once if nothing else is set.
-pub const DEFAULT_MAX_OPERATIONS: usize = 1_000;
+/// How many operations a connection has at once if nothing else is set. An idle
+/// subscription takes about 3 KB.
+pub const DEFAULT_MAX_OPERATIONS: usize = 10_000;
 
 /// How long the id of an operation can be. Each message of it has the id again.
 const MAX_ID: usize = 1_024;
@@ -124,26 +122,34 @@ pin_project! {
     ///
     /// - [subscriptions-transport-ws](https://github.com/apollographql/subscriptions-transport-ws/blob/master/PROTOCOL.md)
     /// - [graphql-ws](https://github.com/enisdenjo/graphql-ws/blob/master/PROTOCOL.md)
-    pub struct WebSocket<S, E, OnInit, OnPing> {
-        on_connection_init: Option<OnInit>,
-        on_ping: OnPing,
-        executor: E,
+    pub struct WebSocket<S: Stream> {
         #[pin]
         stream: S,
+        parse: fn(S::Item) -> json::Result<ClientMessage>,
         connection: Connection,
     }
 }
 
-/// What a connection has that does not depend on the types of a [`WebSocket`].
+type OnInit = Box<dyn FnOnce(Value) -> BoxFuture<'static, Result<Data>> + Send>;
+type OnPing = Box<
+    dyn FnMut(Option<&Data>, Option<Value>) -> BoxFuture<'static, Result<Option<Value>>> + Send,
+>;
+
+/// What a connection has beside the messages of the client. It is compiled once,
+/// in this crate.
 struct Connection {
+    executor: AnyExecutor,
+    /// Without one the client is let in, and has no data of its own.
+    on_connection_init: Option<OnInit>,
+    /// Without one the answer has no payload.
+    on_ping: Option<OnPing>,
+    /// Whether the message that initialises the connection was there.
+    is_initialised: bool,
     init_fut: Option<BoxFuture<'static, Result<Data>>>,
     ping_fut: Option<BoxFuture<'static, Result<Option<Value>>>>,
     connection_data: Option<Data>,
     data: Option<Arc<Data>>,
-    streams: HashMap<String, BoxStream<'static, Response>>,
-    /// The place of the operation that is asked first, after the one that had the
-    /// last response. Else one that always has a response would be the only one.
-    turn: usize,
+    operations: Operations,
     max_operations: usize,
     protocol: Protocols,
     keepalive_timer: Option<Timer>,
@@ -155,122 +161,45 @@ struct Connection {
     close: bool,
 }
 
-/// What a connection needs of the types of a [`WebSocket`]. All else is
-/// compiled once, in this crate.
-trait Host {
-    fn poll_message(&mut self, cx: &mut Context<'_>) -> Poll<Option<json::Result<ClientMessage>>>;
+/// What gives a connection the messages of the client.
+type Messages<'a> =
+    &'a mut dyn FnMut(&mut Context<'_>) -> Poll<Option<json::Result<ClientMessage>>>;
 
-    /// `None` if the connection was initialised before.
-    fn init(&mut self, payload: Value) -> Option<BoxFuture<'static, Result<Data>>>;
-
-    fn ping(
-        &mut self,
-        data: Option<&Data>,
-        payload: Option<Value>,
-    ) -> BoxFuture<'static, Result<Option<Value>>>;
-
-    fn start(&mut self, request: Request, data: Arc<Data>) -> BoxStream<'static, Response>;
-}
-
-struct Parts<'a, S, E, OnInit, OnPing> {
-    on_connection_init: &'a mut Option<OnInit>,
-    on_ping: &'a mut OnPing,
-    executor: &'a mut E,
-    stream: Pin<&'a mut S>,
-}
-
-impl<S, E, OnInit, InitFut, OnPing, PingFut> Host for Parts<'_, S, E, OnInit, OnPing>
-where
-    E: Executor,
-    S: Stream<Item = json::Result<ClientMessage>>,
-    OnInit: FnOnce(Value) -> InitFut,
-    InitFut: Future<Output = Result<Data>> + Send + 'static,
-    OnPing: FnOnce(Option<&Data>, Option<Value>) -> PingFut + Clone,
-    PingFut: Future<Output = Result<Option<Value>>> + Send + 'static,
-{
-    fn poll_message(&mut self, cx: &mut Context<'_>) -> Poll<Option<json::Result<ClientMessage>>> {
-        self.stream.as_mut().poll_next(cx)
-    }
-
-    fn init(&mut self, payload: Value) -> Option<BoxFuture<'static, Result<Data>>> {
-        let on_connection_init = self.on_connection_init.take()?;
-        Some(Box::pin(on_connection_init(payload)))
-    }
-
-    fn ping(
-        &mut self,
-        data: Option<&Data>,
-        payload: Option<Value>,
-    ) -> BoxFuture<'static, Result<Option<Value>>> {
-        Box::pin(self.on_ping.clone()(data, payload))
-    }
-
-    fn start(&mut self, request: Request, data: Arc<Data>) -> BoxStream<'static, Response> {
-        self.executor.execute_stream(request, Some(data))
-    }
-}
-
-type MessageMapStream<S> =
-    futures_util::stream::Map<S, fn(<S as Stream>::Item) -> json::Result<ClientMessage>>;
-
-/// Default connection initializer type.
-pub type DefaultOnConnInitType = fn(Value) -> Ready<Result<Data>>;
-
-/// Default ping handler type.
-pub type DefaultOnPingType = fn(Option<&Data>, Option<Value>) -> Ready<Result<Option<Value>>>;
-
-/// Default connection initializer function.
-pub fn default_on_connection_init(_: Value) -> Ready<Result<Data>> {
-    futures_util::future::ready(Ok(Data::default()))
-}
-
-/// Default ping handler function.
-pub fn default_on_ping(_: Option<&Data>, _: Option<Value>) -> Ready<Result<Option<Value>>> {
-    futures_util::future::ready(Ok(None))
-}
-
-impl<S, E> WebSocket<S, E, DefaultOnConnInitType, DefaultOnPingType>
-where
-    E: Executor,
-    S: Stream<Item = json::Result<ClientMessage>>,
-{
+impl<S: Stream<Item = json::Result<ClientMessage>>> WebSocket<S> {
     /// Create a new websocket from [`ClientMessage`] stream.
-    pub fn from_message_stream(executor: E, stream: S, protocol: Protocols) -> Self {
+    pub fn from_message_stream(executor: impl Executor, stream: S, protocol: Protocols) -> Self {
         WebSocket {
-            on_connection_init: Some(default_on_connection_init),
-            on_ping: default_on_ping,
-            executor,
             stream,
-            connection: Connection::new(protocol),
+            parse: |message| message,
+            connection: Connection::new(executor.into_any(), protocol),
         }
     }
 }
 
-impl<S, E> WebSocket<MessageMapStream<S>, E, DefaultOnConnInitType, DefaultOnPingType>
-where
-    E: Executor,
-    S: Stream,
-    S::Item: AsRef<[u8]>,
-{
+impl<S: Stream> WebSocket<S> {
     /// Create a new websocket from bytes stream.
-    pub fn new(executor: E, stream: S, protocol: Protocols) -> Self {
-        let stream =
-            stream.map(ClientMessage::from_bytes as fn(S::Item) -> json::Result<ClientMessage>);
-        WebSocket::from_message_stream(executor, stream, protocol)
+    pub fn new(executor: impl Executor, stream: S, protocol: Protocols) -> Self
+    where
+        S::Item: AsRef<[u8]>,
+    {
+        WebSocket {
+            stream,
+            parse: ClientMessage::from_bytes,
+            connection: Connection::new(executor.into_any(), protocol),
+        }
     }
-}
 
-impl<S, E, OnInit, OnPing> WebSocket<S, E, OnInit, OnPing>
-where
-    E: Executor,
-    S: Stream<Item = json::Result<ClientMessage>>,
-{
+    /// The stream of the messages of the client, for a transport that sends with
+    /// the same object.
+    pub fn stream_mut(self: Pin<&mut Self>) -> Pin<&mut S> {
+        self.project().stream
+    }
+
     /// Specify a connection data.
     ///
     /// This data usually comes from HTTP requests.
-    /// When the `GQL_CONNECTION_INIT` message is received, this data will be
-    /// merged with the data returned by the closure specified by
-    /// `with_initializer` into the final subscription context data.
+    /// The data that [`on_connection_init`](Self::on_connection_init) returns is
+    /// added to it, and takes the place of what has the same type.
     #[must_use]
     pub fn connection_data(mut self, data: Data) -> Self {
         self.connection.connection_data = Some(data);
@@ -283,18 +212,14 @@ where
     /// client in the [`GQL_CONNECTION_INIT` message](https://github.com/apollographql/subscriptions-transport-ws/blob/master/PROTOCOL.md#gql_connection_init).
     /// From that point on the returned data will be accessible to all requests.
     #[must_use]
-    pub fn on_connection_init<F, R>(self, callback: F) -> WebSocket<S, E, F, OnPing>
+    pub fn on_connection_init<F, R>(mut self, callback: F) -> Self
     where
         F: FnOnce(Value) -> R + Send + 'static,
         R: Future<Output = Result<Data>> + Send + 'static,
     {
-        WebSocket {
-            on_connection_init: Some(callback),
-            on_ping: self.on_ping,
-            executor: self.executor,
-            stream: self.stream,
-            connection: self.connection,
-        }
+        self.connection.on_connection_init =
+            Some(Box::new(move |payload| Box::pin(callback(payload))));
+        self
     }
 
     /// Specify a ping callback function.
@@ -306,18 +231,15 @@ where
     ///
     /// NOTE: Only used for the `graphql-ws` protocol.
     #[must_use]
-    pub fn on_ping<F, R>(self, callback: F) -> WebSocket<S, E, OnInit, F>
+    pub fn on_ping<F, R>(mut self, callback: F) -> Self
     where
         F: FnOnce(Option<&Data>, Option<Value>) -> R + Send + Clone + 'static,
         R: Future<Output = Result<Option<Value>>> + Send + 'static,
     {
-        WebSocket {
-            on_connection_init: self.on_connection_init,
-            on_ping: callback,
-            executor: self.executor,
-            stream: self.stream,
-            connection: self.connection,
-        }
+        self.connection.on_ping = Some(Box::new(move |data, payload| {
+            Box::pin(callback.clone()(data, payload))
+        }));
+        self
     }
 
     /// Closes the connection if the client does not send the message that
@@ -366,25 +288,18 @@ where
     }
 }
 
-impl<S, E, OnInit, InitFut, OnPing, PingFut> Stream for WebSocket<S, E, OnInit, OnPing>
-where
-    E: Executor,
-    S: Stream<Item = json::Result<ClientMessage>>,
-    OnInit: FnOnce(Value) -> InitFut + Send + 'static,
-    InitFut: Future<Output = Result<Data>> + Send + 'static,
-    OnPing: FnOnce(Option<&Data>, Option<Value>) -> PingFut + Clone + Send + 'static,
-    PingFut: Future<Output = Result<Option<Value>>> + Send + 'static,
-{
+impl<S: Stream> Stream for WebSocket<S> {
     type Item = WsMessage;
 
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context) -> Poll<Option<Self::Item>> {
-        let this = self.project();
+        let mut this = self.project();
+        let parse = *this.parse;
         this.connection.poll(
-            &mut Parts {
-                on_connection_init: this.on_connection_init,
-                on_ping: this.on_ping,
-                executor: this.executor,
-                stream: this.stream,
+            &mut |cx| {
+                this.stream
+                    .as_mut()
+                    .poll_next(cx)
+                    .map(|item| item.map(parse))
             },
             cx,
         )
@@ -392,14 +307,17 @@ where
 }
 
 impl Connection {
-    fn new(protocol: Protocols) -> Self {
+    fn new(executor: AnyExecutor, protocol: Protocols) -> Self {
         Self {
+            executor,
+            on_connection_init: None,
+            on_ping: None,
+            is_initialised: false,
             init_fut: None,
             ping_fut: None,
             connection_data: None,
             data: None,
-            streams: HashMap::default(),
-            turn: 0,
+            operations: Operations::new(),
             max_operations: DEFAULT_MAX_OPERATIONS,
             protocol,
             keepalive_timer: None,
@@ -409,7 +327,7 @@ impl Connection {
         }
     }
 
-    fn poll(&mut self, host: &mut dyn Host, cx: &mut Context<'_>) -> Poll<Option<WsMessage>> {
+    fn poll(&mut self, messages: Messages<'_>, cx: &mut Context<'_>) -> Poll<Option<WsMessage>> {
         if self.close {
             return Poll::Ready(None);
         }
@@ -417,18 +335,6 @@ impl Connection {
         if self.keepalive_due {
             self.keepalive_due = false;
             return Poll::Ready(Some(ServerMessage::KeepAlive.into()));
-        }
-
-        // The older protocol has nothing to keep alive before the connection is
-        // accepted.
-        if (self.protocol == Protocols::GraphQLWS || self.data.is_some())
-            && let Some(keepalive_timer) = &mut self.keepalive_timer
-            && let Poll::Ready(Some(())) = keepalive_timer.poll_next_unpin(cx)
-        {
-            return Poll::Ready(Some(match self.protocol {
-                Protocols::SubscriptionsTransportWS => ServerMessage::KeepAlive.into(),
-                Protocols::GraphQLWS => self.close(3008, "timeout"),
-            }));
         }
 
         loop {
@@ -457,7 +363,7 @@ impl Connection {
                 break;
             }
 
-            match host.poll_message(cx) {
+            match messages(cx) {
                 Poll::Pending => break,
                 Poll::Ready(None) => {
                     self.close = true;
@@ -471,7 +377,7 @@ impl Connection {
                     return Poll::Ready(Some(self.close(code, &err.to_string())));
                 }
                 Poll::Ready(Some(Ok(message))) => {
-                    if let Some(answer) = self.receive(message, host) {
+                    if let Some(answer) = self.receive(message) {
                         return Poll::Ready(Some(answer));
                     }
                     if self.close {
@@ -489,36 +395,37 @@ impl Connection {
             return Poll::Ready(Some(self.refuse(4408, "Connection initialisation timeout")));
         }
 
-        let first = self.turn.min(self.streams.len());
-        let places = [(first, usize::MAX), (0, first)];
-        for (skipped, taken) in places {
-            let streams = self.streams.iter_mut().enumerate();
-            for (place, (id, stream)) in streams.skip(skipped).take(taken) {
-                let message = match stream.poll_next_unpin(cx) {
-                    Poll::Pending => continue,
-                    Poll::Ready(Some(response)) if !response.is_request_error() => {
-                        self.turn = place + 1;
-                        let message = ServerMessage::Next(self.protocol, id, response).into();
-                        return Poll::Ready(Some(message));
-                    }
-                    Poll::Ready(Some(response)) => {
-                        ServerMessage::Error(self.protocol, id, &response.errors).into()
-                    }
-                    Poll::Ready(None) => ServerMessage::Complete(id).into(),
-                };
-                self.turn = place;
-                let id = id.clone();
-                self.streams.remove(&id);
-                return Poll::Ready(Some(message));
-            }
+        // After the messages, for each of them starts its time again, and a new timer
+        // wakes this task only once it was asked.
+        //
+        // The older protocol has nothing to keep alive before the connection is
+        // accepted.
+        if (self.protocol == Protocols::GraphQLWS || self.data.is_some())
+            && let Some(keepalive_timer) = &mut self.keepalive_timer
+            && let Poll::Ready(Some(())) = keepalive_timer.poll_next_unpin(cx)
+        {
+            return Poll::Ready(Some(match self.protocol {
+                Protocols::SubscriptionsTransportWS => ServerMessage::KeepAlive.into(),
+                Protocols::GraphQLWS => self.close(3008, "timeout"),
+            }));
         }
 
-        Poll::Pending
+        self.operations.poll(cx).map(|(id, response)| {
+            let message = match response {
+                Some(response) if response.is_request_error() => {
+                    self.operations.remove(&id);
+                    ServerMessage::Error(self.protocol, &id, &response.errors).into()
+                }
+                Some(response) => ServerMessage::Next(self.protocol, &id, response).into(),
+                None => ServerMessage::Complete(&id).into(),
+            };
+            Some(message)
+        })
     }
 
     /// Takes a message of the client. The answer is `None` if there is none, or
     /// if there is one later.
-    fn receive(&mut self, message: ClientMessage, host: &mut dyn Host) -> Option<WsMessage> {
+    fn receive(&mut self, message: ClientMessage) -> Option<WsMessage> {
         if self.protocol == Protocols::GraphQLWS
             && let Some(keepalive_timer) = &mut self.keepalive_timer
         {
@@ -528,9 +435,14 @@ impl Connection {
         match (self.protocol, message) {
             (_, ClientMessage::ConnectionInit { payload }) => {
                 self.init_timer = None;
-                match host.init(payload.unwrap_or_default()) {
-                    Some(init_fut) => self.init_fut = Some(init_fut),
-                    None => return Some(self.refuse(4429, "Too many initialisation requests")),
+                if std::mem::replace(&mut self.is_initialised, true) {
+                    return Some(self.refuse(4429, "Too many initialisation requests"));
+                }
+                match self.on_connection_init.take() {
+                    Some(callback) => {
+                        self.init_fut = Some(callback(payload.unwrap_or_default()));
+                    }
+                    None => return Some(self.initialised(Ok(Data::default()))),
                 }
             }
             (
@@ -560,16 +472,17 @@ impl Connection {
                     };
                     return Some(self.close(code, "The id is longer than 1024 bytes"));
                 }
-                if protocol == Protocols::GraphQLWS && self.streams.contains_key(&id) {
+                if protocol == Protocols::GraphQLWS && self.operations.contains(&id) {
                     return Some(self.close(4409, "Subscriber for this id already exists"));
                 }
-                if self.streams.len() >= self.max_operations && !self.streams.contains_key(&id) {
+                if self.operations.len() >= self.max_operations && !self.operations.contains(&id) {
                     return Some(self.too_many_operations(&id));
                 }
-                self.streams.insert(id, host.start(payload, data));
+                let responses = self.executor.execute_stream(payload, Some(data));
+                self.operations.insert(id, responses);
             }
             (protocol, ClientMessage::Stop { id } | ClientMessage::Complete { id }) => {
-                let stopped = self.streams.remove(&id).is_some();
+                let stopped = self.operations.remove(&id);
                 if stopped && protocol == Protocols::SubscriptionsTransportWS {
                     return Some(ServerMessage::Complete(&id).into());
                 }
@@ -578,9 +491,12 @@ impl Connection {
                 self.close = true;
             }
             // Pong must be sent in response from the receiving party as soon as possible.
-            (_, ClientMessage::Ping { payload }) => {
-                self.ping_fut = Some(host.ping(self.data.as_deref(), payload));
-            }
+            (_, ClientMessage::Ping { payload }) => match &mut self.on_ping {
+                Some(callback) => {
+                    self.ping_fut = Some(callback(self.data.as_deref(), payload));
+                }
+                None => return Some(ServerMessage::Pong(None).into()),
+            },
             (_, ClientMessage::Pong { .. }) => {}
         }
         None
@@ -673,8 +589,6 @@ impl std::str::FromStr for Protocols {
 }
 
 /// A websocket message received from the client
-#[derive(Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
 #[allow(clippy::large_enum_variant)] // Request is at fault
 pub enum ClientMessage {
     /// A new connection
@@ -722,10 +636,108 @@ pub enum ClientMessage {
     ///
     /// Reference: <https://github.com/enisdenjo/graphql-ws/blob/master/PROTOCOL.md#pong>
     Pong {
-        /// Additional details about the pong.
+        /// Additional details about the pong. Always `None` in a message that was
+        /// read, as nothing needs them.
         payload: Option<Value>,
     },
 }
+
+/// Reads a message, whose type says what its payload is.
+struct Message {
+    /// The type, if the message was read before and the payload came first.
+    ty: Option<&'static str>,
+}
+
+enum Read {
+    Message(ClientMessage),
+    /// It has this type, which came after the payload. So the payload was left out, and
+    /// takes no memory until it is read as what it is.
+    Again(&'static str),
+}
+
+impl<'de> Visitor<'de> for Message {
+    type Value = Read;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a message")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Read, A::Error> {
+        let mut ty = self.ty;
+        let (mut has_type, mut has_payload, mut skipped) = (false, false, false);
+        let (mut id, mut request, mut value) = (None, None, None);
+        while let Some(name) = map.next_key_seed(OneOf(&["type", "id", "payload"]))? {
+            match name {
+                Some("type") if !has_type => {
+                    let Some(known) = map.next_value_seed(OneOf(MESSAGES))? else {
+                        return Err(A::Error::custom("a message of an unknown type"));
+                    };
+                    has_type = true;
+                    ty = Some(known);
+                }
+                // It may be one of a message that has none.
+                Some("id") if id.is_none() => id = Some(map.next_value::<Value>()?),
+                Some("payload") if !has_payload => {
+                    has_payload = true;
+                    match ty {
+                        Some("start" | "subscribe") => request = Some(map.next_value()?),
+                        Some("connection_init" | "ping") => value = map.next_value()?,
+                        // Nothing reads that of another one.
+                        _ => {
+                            skipped = ty.is_none();
+                            map.next_value::<IgnoredAny>()?;
+                        }
+                    }
+                }
+                Some(name) => return Err(A::Error::duplicate_field(name)),
+                None => {
+                    map.next_value::<IgnoredAny>()?;
+                }
+            }
+        }
+
+        let Some(ty) = ty else {
+            return Err(A::Error::missing_field("type"));
+        };
+        if skipped && matches!(ty, "start" | "subscribe" | "connection_init" | "ping") {
+            return Ok(Read::Again(ty));
+        }
+        let id = || match id {
+            Some(Value::String(id)) => Ok(id),
+            Some(_) => Err(A::Error::custom("the id is no string")),
+            None => Err(A::Error::missing_field("id")),
+        };
+        let request = || request.ok_or_else(|| A::Error::missing_field("payload"));
+        Ok(Read::Message(match ty {
+            "connection_init" => ClientMessage::ConnectionInit { payload: value },
+            "start" => ClientMessage::Start {
+                id: id()?,
+                payload: request()?,
+            },
+            "subscribe" => ClientMessage::Subscribe {
+                id: id()?,
+                payload: request()?,
+            },
+            "stop" => ClientMessage::Stop { id: id()? },
+            "complete" => ClientMessage::Complete { id: id()? },
+            "connection_terminate" => ClientMessage::ConnectionTerminate,
+            "ping" => ClientMessage::Ping { payload: value },
+            _ => ClientMessage::Pong { payload: None },
+        }))
+    }
+}
+
+/// The types of the messages of a client.
+const MESSAGES: &[&str] = &[
+    "connection_init",
+    "start",
+    "subscribe",
+    "stop",
+    "complete",
+    "connection_terminate",
+    "ping",
+    "pong",
+];
 
 impl ClientMessage {
     /// Creates a ClientMessage from an array of bytes
@@ -736,66 +748,14 @@ impl ClientMessage {
         Self::parse(message.as_ref())
     }
 
-    /// Reads the message twice, first for its type only. The derived implementation
-    /// keeps a copy of all that comes with the type, until it knows the type.
     fn parse(message: &[u8]) -> json::Result<Self> {
-        #[derive(Deserialize)]
-        struct Typed {
-            r#type: Type,
-        }
-
-        #[derive(Deserialize)]
-        #[serde(rename_all = "snake_case")]
-        enum Type {
-            ConnectionInit,
-            Start,
-            Subscribe,
-            Stop,
-            Complete,
-            ConnectionTerminate,
-            Ping,
-            Pong,
-        }
-
-        #[derive(Deserialize)]
-        struct Operation {
-            id: String,
-            payload: Request,
-        }
-
-        #[derive(Deserialize)]
-        struct End {
-            id: String,
-        }
-
-        #[derive(Deserialize)]
-        struct Details {
-            payload: Option<Value>,
-        }
-
-        let details = || json::from_slice(message).map(|Details { payload }| payload);
-        let end = || json::from_slice(message).map(|End { id }| id);
-        Ok(match json::from_slice::<Typed>(message)?.r#type {
-            Type::ConnectionInit => Self::ConnectionInit {
-                payload: details()?,
-            },
-            Type::Start => {
-                let Operation { id, payload } = json::from_slice(message)?;
-                Self::Start { id, payload }
+        let mut ty = None;
+        loop {
+            match json::from_slice_with(message, Message { ty })? {
+                Read::Message(message) => return Ok(message),
+                Read::Again(known) => ty = Some(known),
             }
-            Type::Subscribe => {
-                let Operation { id, payload } = json::from_slice(message)?;
-                Self::Subscribe { id, payload }
-            }
-            Type::Stop => Self::Stop { id: end()? },
-            Type::Complete => Self::Complete { id: end()? },
-            Type::ConnectionTerminate => Self::ConnectionTerminate,
-            Type::Ping => Self::Ping {
-                payload: details()?,
-            },
-            // Nothing reads it.
-            Type::Pong => Self::Pong { payload: None },
-        })
+        }
     }
 }
 
@@ -829,6 +789,9 @@ impl ServerMessage<'_> {
             }
             Self::ConnectionAck => out.extend_from_slice(b"{\"type\":\"connection_ack\""),
             Self::Next(protocol, id, response) => {
+                // Mostly exactly as long as the message.
+                let around = r#"{"type":"next","id":"","payload":{"data":}}"#.len();
+                out.reserve_exact(around + id.len() + response.json_size_hint());
                 out.extend_from_slice(match protocol {
                     Protocols::SubscriptionsTransportWS => b"{\"type\":\"data\",\"id\":",
                     Protocols::GraphQLWS => b"{\"type\":\"next\",\"id\":",

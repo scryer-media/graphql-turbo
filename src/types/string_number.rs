@@ -1,15 +1,15 @@
 use std::fmt::Display;
 
 use num_traits::Num;
-use serde::{Deserialize, Serialize};
 
-use crate::{InputValueError, InputValueResult, Scalar, ScalarType, Value};
+use crate::{InputValueError, InputValueResult, Scalar, ScalarType, Value, members::transparent};
 
 /// A numeric value represented by a string.
-#[derive(Clone, Ord, PartialOrd, Eq, PartialEq, Hash, Debug, Serialize, Deserialize)]
-#[serde(transparent)]
+#[derive(Clone, Ord, PartialOrd, Eq, PartialEq, Hash, Debug)]
 #[cfg_attr(docsrs, doc(cfg(feature = "string_number")))]
 pub struct StringNumber<T: Num + Display>(pub T);
+
+transparent!(StringNumber<T: Num: Display>);
 
 impl<T: Num + Display + Default> Default for StringNumber<T> {
     #[inline]
@@ -23,14 +23,20 @@ impl<T: Num + Display + Send + Sync> ScalarType for StringNumber<T>
 where
     <T as Num>::FromStrRadixErr: Display,
 {
+    const LOOKS: bool = true;
+
     fn parse(value: Value) -> InputValueResult<Self> {
+        Self::parse_ref(&value)
+    }
+
+    fn parse_ref(value: &Value) -> InputValueResult<Self> {
         match value {
             Value::String(s) => {
-                let n = T::from_str_radix(&s, 10)
+                let n = T::from_str_radix(s, 10)
                     .map_err(|err| InputValueError::custom(err.to_string()))?;
                 Ok(StringNumber(n))
             }
-            _ => Err(InputValueError::expected_type(value)),
+            _ => Err(InputValueError::expected_type(value.clone())),
         }
     }
 

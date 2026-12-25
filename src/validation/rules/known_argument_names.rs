@@ -34,8 +34,8 @@ fn get_suggestion(
     if !registry.enable_suggestions {
         return String::new();
     }
-    let names = arguments.keys().map(AsRef::as_ref);
-    make_suggestion(" Did you mean", names, name).unwrap_or_default()
+    let mut names = arguments.keys().map(AsRef::as_ref);
+    make_suggestion(" Did you mean", &mut names, name).unwrap_or_default()
 }
 
 impl<'a> Visitor<'a> for KnownArgumentNames<'a> {

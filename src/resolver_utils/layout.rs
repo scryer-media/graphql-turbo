@@ -1,0 +1,3892 @@
+//! The fields of a struct as data: where each one is, and what is done with its
+//! type. An object hands out a field and an input object is read without any code
+//! for the type itself, by the functions here that all types share.
+//!
+//! [`Fields<S, _>`](Fields) is the proof that a table is right about `S`. Only the
+//! two macros here make one, and they take the place of a field from the struct
+//! itself. Their `unsafe` stays in here: a crate that forbids `unsafe` code can use
+//! the derive macros, which only call them.
+
+use std::{
+    alloc::{self, Layout},
+    borrow::Cow,
+    marker::PhantomData,
+    mem::{ManuallyDrop, MaybeUninit, offset_of},
+    sync::Arc,
+};
+
+#[cfg(feature = "resolvers")]
+use crate::{Context, ServerError, context::Argument};
+use crate::{
+    InputType, InputValueError, InputValueResult, Name, Output, OutputType, PathSegment, Value,
+    error::InputErrorParts,
+    hash::IndexMap,
+    registry::{
+        DefaultValue, FieldExtra, InputFields, InputMore, InputObjectDesc, InputValueExtra, Kept,
+        ObjectDesc, ObjectFields, Text, TypeKind, TypeRef, TypeTable,
+    },
+    resolver_utils::{
+        ObjectName, ObjectTable, Supplied, View,
+        r#enum::{EnumTable, enum_name, enum_ref, find_name},
+        output::Viewed,
+    },
+    validators::limits::{self, Limit},
+};
+
+/// A table that is right about the struct `S`: each entry with a place is about a
+/// field of `S` that is there and has the type of the entry.
+#[doc(hidden)]
+pub struct Fields<S, D> {
+    entries: D,
+    of: PhantomData<fn(&mut S)>,
+}
+
+impl<S, D: Copy> Fields<S, D> {
+    /// # Safety
+    ///
+    /// The entries have the places and the types of fields of `S`, no two have the
+    /// same one, and those of an input object have all of them.
+    pub const unsafe fn new(entries: D) -> Self {
+        Self {
+            entries,
+            of: PhantomData,
+        }
+    }
+
+    /// The entries, for those who only want to know the names and the types.
+    pub const fn entries(&self) -> D {
+        self.entries
+    }
+}
+
+/// An object whose fields are in a table.
+#[doc(hidden)]
+pub trait HeldFields: Sized {
+    const FIELDS: Fields<Self, HeldColumns>;
+}
+
+/// An input object whose fields are in a table.
+#[doc(hidden)]
+pub trait ReadFields: Sized {
+    const FIELDS: Fields<Self, ReadColumns>;
+}
+
+/// A field that an object holds. It says nothing about any struct until it is in a
+/// [`Fields`].
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct HeldField {
+    look: Kept<Look>,
+    offset: usize,
+}
+
+/// The fields that an object holds.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct HeldColumns {
+    fields: &'static [HeldField],
+    /// Their names and descriptions, as in [`Columns`](crate::registry::Columns).
+    texts: &'static str,
+    /// What some have beside that, each with the index of the one it is for.
+    more: &'static [(usize, FieldExtra)],
+}
+
+impl HeldColumns {
+    pub(super) const NONE: Self = Self::new(&[], "", &[]);
+
+    pub const fn new(
+        fields: &'static [HeldField],
+        texts: &'static str,
+        more: &'static [(usize, FieldExtra)],
+    ) -> Self {
+        Self {
+            fields,
+            texts,
+            more,
+        }
+    }
+
+    pub(crate) const fn len(&self) -> usize {
+        self.fields.len()
+    }
+
+    /// The names of the fields.
+    pub(super) fn names(&self) -> impl Iterator<Item = &'static str> {
+        let names = self.texts.split('\0').step_by(2);
+        names.zip(self.fields).map(|(name, _)| name)
+    }
+
+    /// The name and the description of each, its type, and what most do not have.
+    pub(crate) fn describe(
+        self,
+    ) -> impl Iterator<Item = ([&'static str; 2], AnyType, Option<&'static FieldExtra>)> {
+        let mut texts = self.texts.split('\0');
+        let mut more = self.more.iter().peekable();
+        self.fields.iter().enumerate().map(move |(index, field)| {
+            let texts = [(); 2].map(|()| texts.next().unwrap_or_default());
+            let extra = more.next_if(|(of, _)| *of == index);
+            (
+                texts,
+                AnyType::Shown(field.look.get().way),
+                extra.map(|(_, extra)| extra),
+            )
+        })
+    }
+}
+
+/// The places of fields of a struct, each with the type that the field has there. A
+/// `*mut` is for no other type, however related.
+///
+/// The compiler looks at one type and one call for all fields of a struct, and not at
+/// one for each.
+macro_rules! places {
+    () => {
+        #[doc(hidden)]
+        #[repr(C)]
+        pub struct Places0();
+
+        impl ReadPlaces for Places0 {
+            const OF: Placed<Ops> = Placed::NONE;
+        }
+
+        impl MadePlaces for Places0 {
+            const OF: Placed<Ops> = Placed::NONE;
+        }
+    };
+    ($name:ident $first:ident $($names:ident $rest:ident)*) => {
+        #[doc(hidden)]
+        #[repr(C)]
+        pub struct $name<$first, $($rest),*>(pub *mut $first, $(pub *mut $rest),*);
+
+        impl<$first: OutputType, $($rest: OutputType),*> HeldPlaces for $name<$first, $($rest),*> {
+            const OF: Placed<&'static Look> =
+                Placed::new(&[Known::<$first>::LOOK, $(Known::<$rest>::LOOK),*]);
+        }
+
+        impl<$first: InputType, $($rest: InputType),*> ReadPlaces for $name<$first, $($rest),*> {
+            const OF: Placed<Ops> =
+                Placed::new(&[Known::<$first>::OPS, $(Known::<$rest>::OPS),*]);
+        }
+
+        impl<$first: Default, $($rest: Default),*> MadePlaces for $name<$first, $($rest),*> {
+            const OF: Placed<Ops> =
+                Placed::new(&[Known::<$first>::MADE, $(Known::<$rest>::MADE),*]);
+        }
+
+        places!($($names $rest)*);
+    };
+}
+
+// The macros know how many there are at most.
+places!(
+    Places32 A Places31 B Places30 C Places29 D Places28 E Places27 F Places26 G Places25 H
+    Places24 I Places23 J Places22 K Places21 L Places20 M Places19 N Places18 O Places17 P
+    Places16 Q Places15 R Places14 S Places13 T Places12 U Places11 V Places10 W Places9 X
+    Places8 Y Places7 Z Places6 A1 Places5 B1 Places4 C1 Places3 D1 Places2 E1 Places1 F1
+);
+
+/// More places than there are in the largest of these: `A` is a full one.
+#[doc(hidden)]
+#[repr(C)]
+pub struct PlacesThen<A, B>(pub A, pub B);
+
+/// What is known of the types of some fields, in the order of their places.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct Placed<D: 'static> {
+    each: &'static [D],
+    next: Option<&'static Placed<D>>,
+}
+
+impl<D> Placed<D> {
+    const NONE: Self = Self::new(&[]);
+
+    const fn new(each: &'static [D]) -> Self {
+        Self { each, next: None }
+    }
+}
+
+/// What is known of a type. It is made once for each: in a function or in a block with
+/// other type parameters the compiler would make it for each set of these.
+struct Known<T>(PhantomData<T>);
+
+impl<T: OutputType> Known<T> {
+    const LOOK: &'static Look = &Look::by::<T>(way_of::<T>());
+}
+
+impl<T: InputType> Known<T> {
+    const OPS: Ops = ops_of::<T>();
+}
+
+impl<T: Default> Known<T> {
+    const MADE: Ops = Ops::new(const { &made_of::<T>() });
+}
+
+/// The places of fields of output types.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(message = "the types of these fields are not all output types")]
+pub trait HeldPlaces {
+    const OF: Placed<&'static Look>;
+}
+
+/// The places of fields of input types.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(message = "the types of these fields are not all input types")]
+pub trait ReadPlaces {
+    const OF: Placed<Ops>;
+}
+
+/// The places of fields that are not in the schema, and are always their default.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(message = "the types of these fields are not all `Default`")]
+pub trait MadePlaces {
+    const OF: Placed<Ops>;
+}
+
+impl<A: HeldPlaces, B: HeldPlaces> HeldPlaces for PlacesThen<A, B> {
+    const OF: Placed<&'static Look> = Placed {
+        each: A::OF.each,
+        next: Some(&B::OF),
+    };
+}
+
+impl<A: ReadPlaces, B: ReadPlaces> ReadPlaces for PlacesThen<A, B> {
+    const OF: Placed<Ops> = Placed {
+        each: A::OF.each,
+        next: Some(&B::OF),
+    };
+}
+
+impl<A: MadePlaces, B: MadePlaces> MadePlaces for PlacesThen<A, B> {
+    const OF: Placed<Ops> = Placed {
+        each: A::OF.each,
+        next: Some(&B::OF),
+    };
+}
+
+/// The fields at `places` of the struct at `object`.
+///
+/// It does not compile in a constant if one is in a packed struct, whose fields cannot
+/// be borrowed. A struct that is packed to `n` is aligned to `n` at most, and a field in
+/// it is where it should be unless its type is aligned to more than `n`. So all fields
+/// are where they should be if the struct is aligned to as much as each of them.
+///
+/// # Safety
+///
+/// `P` has nothing but the places of fields of the struct at `object`, which there is
+/// room for.
+#[doc(hidden)]
+pub const unsafe fn held_fields<S, P: HeldPlaces, const N: usize>(
+    object: *const S,
+    places: P,
+) -> [HeldField; N] {
+    assert!(size_of::<P>() == size_of::<[*const u8; N]>());
+    let mut fields = [HeldField {
+        look: Kept::new(Look::NONE),
+        offset: 0,
+    }; N];
+    let places = ManuallyDrop::new(places);
+    // SAFETY: the size of `P` is that of as many places, and there is nothing else in it.
+    let places = unsafe { &*(&raw const places as *const [*const u8; N]) };
+    // SAFETY: as the caller says.
+    unsafe {
+        place_held(
+            &mut fields,
+            P::OF,
+            places,
+            object as *const u8,
+            align_of::<S>(),
+        )
+    };
+    fields
+}
+
+/// Not for each struct: the compiler would go through its types at each step. It has to do
+/// these steps itself for every field, which take it as long as some lines of code do, and
+/// a call as long as several. So there is only the one call.
+///
+/// # Safety
+///
+/// The `places` are in the struct at `object`.
+const unsafe fn place_held(
+    fields: &mut [HeldField],
+    of: Placed<&'static Look>,
+    places: &[*const u8],
+    object: *const u8,
+    align: usize,
+) {
+    let mut done = 0;
+    let mut of = &of;
+    loop {
+        let (looks, mut index) = (of.each, 0);
+        while index < looks.len() {
+            let look = looks[index];
+            if look.align > align {
+                panic!("{}", PACKED);
+            }
+            fields[done].look = Kept::new(look);
+            // SAFETY: as above.
+            fields[done].offset = unsafe { places[done].offset_from(object) } as usize;
+            index += 1;
+            done += 1;
+        }
+        of = match of.next {
+            Some(next) => next,
+            None => break,
+        };
+    }
+    assert!(done == fields.len(), "there are more places than types");
+}
+
+const PACKED: &str = "a field of a packed struct cannot be borrowed";
+
+/// A type in one of the tables that are here, or in one of the registry.
+#[derive(Clone, Copy)]
+pub(crate) enum AnyType {
+    Ref(TypeRef),
+    Shown(Way),
+    Read(Ops),
+}
+
+/// What there is around a type.
+pub(crate) enum Around {
+    Nullable(AnyType),
+    List(AnyType),
+    Nothing(TypeRef),
+}
+
+impl AnyType {
+    pub(crate) fn around(self) -> Around {
+        match self {
+            Self::Ref(ty) => Around::Nothing(ty),
+            Self::Shown(mut way) => loop {
+                way = match way {
+                    // The first two are not in a table.
+                    Way::Unknown | Way::Coded(_) => return Around::Nothing(TypeRef::UNSET),
+                    Way::Code(_, ty) => return Around::Nothing(ty),
+                    Way::Enum(head) => return Around::Nothing(head.get().ty),
+                    Way::Object(table) => {
+                        return Around::Nothing(TypeRef::new(&table.get().ty));
+                    }
+                    Way::Nullable(_, inner) => return Around::Nullable(Self::Shown(*inner.get())),
+                    Way::List(_, item) => return Around::List(Self::Shown(item.get().look.way)),
+                    Way::Through(_, inner) | Way::Behind(inner) => *inner.get(),
+                }
+            },
+            Self::Read(mut ops) => loop {
+                ops = match ops.get().how {
+                    How::Code { ty, .. } | How::Object { ty, .. } => return Around::Nothing(ty),
+                    How::Enum(head) => return Around::Nothing(head.get().ty),
+                    How::Nullable { inner, .. } => return Around::Nullable(Self::Read(inner)),
+                    How::List { inner, .. } => return Around::List(Self::Read(inner)),
+                    How::Boxed(inner) | How::Shared { inner, .. } => inner,
+                }
+            },
+        }
+    }
+}
+
+/// How values of the type `T` are shown, for the functions here that all types
+/// share. It is known only for a type with a size.
+///
+/// What is in it can only be made here, so it is right about `T`.
+#[doc(hidden)]
+pub struct Shows<T: ?Sized> {
+    way: Way,
+    of: PhantomData<fn(&mut T)>,
+}
+
+/// The way from the address of a value to its view.
+///
+/// A wrapper is a step of it. So there is no code for `Option<T>` or `Vec<T>` but the
+/// function of the standard library that gives access to what is in there.
+#[derive(Clone, Copy)]
+pub(crate) enum Way {
+    /// [`Output::view`], and what the type is in the schema.
+    Code(ViewAt, TypeRef),
+    /// The first only, for a type that says so itself.
+    Coded(ViewAt),
+    /// The type says nothing, so [`Output::view`] is to be asked.
+    Unknown,
+    /// An object that only holds its fields.
+    Object(Table),
+    /// An enum with a table.
+    Enum(Kept<EnumHead>),
+    /// `Option::as_ref`, and the way of what may be in there.
+    Nullable(Step, Kept<Way>),
+    /// `Arc::deref`, or another function from a reference to one, and the way from
+    /// there.
+    Through(Step, Kept<Way>),
+    /// A reference or a `Box` is there, whose layout is that of a pointer.
+    Behind(Kept<Way>),
+    /// `Vec::as_slice`, and what the items are.
+    List(SliceAt, Kept<Item>),
+}
+
+/// A `fn(&A) -> &B` or a `fn(&A) -> Option<&B>`.
+type Step = unsafe fn(*const u8) -> *const u8;
+/// A `fn(&A) -> &[B]`. The length is that of the items, not of bytes.
+type SliceAt = unsafe fn(*const u8) -> *const [u8];
+
+impl<T: ?Sized> Shows<T> {
+    pub const UNKNOWN: Self = Self::by(Way::Unknown);
+
+    const fn by(way: Way) -> Self {
+        Self {
+            way,
+            of: PhantomData,
+        }
+    }
+
+    /// A step before `way`, unless that is `Unknown`.
+    const fn before(way: &'static Way, step: Option<Step>) -> Self {
+        Self::by(match (way, step) {
+            (Way::Unknown, _) => Way::Unknown,
+            (way, Some(step)) => Way::Through(step, Kept::new(way)),
+            (way, None) => Way::Behind(Kept::new(way)),
+        })
+    }
+}
+
+impl<T: Output> Shows<T> {
+    /// By its `view`.
+    #[must_use]
+    pub const fn coded() -> Self {
+        Self::by(Way::Coded(ViewOf::<T>::AT))
+    }
+}
+
+/// The way of a type that may have no size, and is not known then.
+const fn any_way_of<T: OutputType + ?Sized>() -> Way {
+    match T::SHOWS.way {
+        Way::Coded(view) => with_ref::<T>(view),
+        way => way,
+    }
+}
+
+/// A function, as the compiler makes the constants of a branch that it does not take, but
+/// not those of a function that is not called.
+const fn with_ref<T: OutputType + ?Sized>(view: ViewAt) -> Way {
+    Way::Code(view, T::TYPE_REF)
+}
+
+const fn asked<T: OutputType>() -> Way {
+    Way::Code(ViewOf::<T>::AT, T::TYPE_REF)
+}
+
+/// The way of a type with a size, which is always known.
+const fn way_of<T: OutputType>() -> Way {
+    match T::SHOWS.way {
+        Way::Coded(view) => with_ref::<T>(view),
+        Way::Unknown => asked::<T>(),
+        way => way,
+    }
+}
+
+/// A [`HeldHead`], which may lead to a type that leads to it again. See
+/// [`TypeRef`].
+#[derive(Clone, Copy)]
+pub(crate) struct Table(Kept<HeldHead>);
+
+impl Table {
+    const fn get(self) -> &'static HeldHead {
+        self.0.get()
+    }
+}
+
+/// Everything there is to know of an object type that only holds its fields: one table
+/// for its values and for the schema.
+///
+/// It is for a `static`, which gives the address of itself. The object is not in the type
+/// of it: the compiler goes through all parts of every type that a `static` has.
+#[doc(hidden)]
+pub struct HeldTable<const N: usize> {
+    head: Sealed<HeldHead, { words::<HeldHead>() }>,
+    fields: [HeldField; N],
+}
+
+/// A `T` in as many words as it has.
+///
+/// The compiler asks of the type of each constant and static whether something in it can
+/// change after all. It goes through all parts of the type for that, and does so again
+/// each time, since it does not keep the answer for a type with a `&'static` in it. That
+/// was a fifth of what a small type of the derive macros took. Here it finds nothing to
+/// go through.
+#[repr(transparent)]
+struct Sealed<T, const WORDS: usize> {
+    words: [MaybeUninit<*const u8>; WORDS],
+    of: PhantomData<fn() -> T>,
+}
+
+const fn words<T>() -> usize {
+    size_of::<T>() / size_of::<*const u8>()
+}
+
+impl<T, const WORDS: usize> Sealed<T, WORDS> {
+    const FITS: () = {
+        assert!(size_of::<T>() == size_of::<Self>());
+        assert!(align_of::<T>() <= align_of::<Self>());
+        assert!(!std::mem::needs_drop::<T>());
+    };
+
+    const fn new(value: T) -> Self {
+        // Not `transmute_copy`, which takes the compiler many more steps.
+        union Both<T, U: Copy> {
+            value: ManuallyDrop<T>,
+            words: U,
+        }
+        const { Self::FITS };
+        let both = Both {
+            value: ManuallyDrop::new(value),
+        };
+        // SAFETY: it is as large, and any bytes are words that may have no value. They keep
+        // what a pointer in them may be used for, which starts where a word does.
+        let words = unsafe { both.words };
+        Self {
+            words,
+            of: PhantomData,
+        }
+    }
+
+    /// For a `Sealed` that is not there yet, whose address is known.
+    const fn get(&self) -> &T {
+        const { Self::FITS };
+        // SAFETY: there is a `T` in there, and it is aligned as one.
+        unsafe { &*(&raw const *self as *const T) }
+    }
+
+    const fn all(of: &[Self]) -> &[T] {
+        const { Self::FITS };
+        // SAFETY: as above, for each of them.
+        unsafe { std::slice::from_raw_parts(of.as_ptr().cast::<T>(), of.len()) }
+    }
+}
+
+impl<T: Copy, const WORDS: usize> Clone for Sealed<T, WORDS> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T: Copy, const WORDS: usize> Copy for Sealed<T, WORDS> {}
+
+// SAFETY: it is a `T`, and gives access to nothing else.
+unsafe impl<T: Send, const WORDS: usize> Send for Sealed<T, WORDS> {}
+// SAFETY: as above.
+unsafe impl<T: Sync, const WORDS: usize> Sync for Sealed<T, WORDS> {}
+
+/// What there is of a [`HeldTable`] without its type.
+struct HeldHead {
+    table: ObjectTable,
+    ty: TypeTable,
+    kind: TypeKind,
+}
+
+// SAFETY: the parts of it can all be shared, as a test says. The compiler would go through
+// all of them for each type.
+unsafe impl<const N: usize> Sync for HeldTable<N> {}
+
+/// What most objects have not.
+#[doc(hidden)]
+pub struct HeldMore(pub &'static [(usize, FieldExtra)], pub ObjectDesc);
+
+impl<const N: usize> HeldTable<N> {
+    /// `texts` are as in [`HeldColumns`].
+    ///
+    /// # Safety
+    ///
+    /// As for [`held_fields`], and `this` is the table that this becomes.
+    pub const unsafe fn new<S, P: HeldPlaces, const M: usize>(
+        this: &'static Self,
+        [rust_typename, qualified, description, texts]: [&'static str; 4],
+        more: [&'static HeldMore; M],
+        object: *const S,
+        places: P,
+    ) -> Self {
+        let (more, desc) = match more.as_slice() {
+            [HeldMore(more, desc), ..] => (*more, desc),
+            [] => (&[] as &[_], &ObjectDesc::DEFAULT),
+        };
+        let fields = HeldColumns::new(&this.fields, texts, more);
+        Self {
+            head: Sealed::new(HeldHead {
+                table: ObjectTable {
+                    name: ObjectName::Qualified(qualified),
+                    fields,
+                    ..ObjectTable::EMPTY
+                },
+                ty: TypeTable::of(rust_typename, qualified, description, &this.head.get().kind),
+                kind: TypeKind::ObjectOf(ObjectFields::Held(fields), desc),
+            }),
+            // SAFETY: as the caller says.
+            fields: unsafe { held_fields(object, places) },
+        }
+    }
+}
+
+impl<S> Shows<S> {
+    /// # Safety
+    ///
+    /// The table is that of `S`.
+    #[must_use]
+    pub const unsafe fn object<const N: usize>(table: &'static HeldTable<N>) -> Self {
+        Self::by(Way::Object(Table(Kept::new(table.head.get()))))
+    }
+}
+
+impl<T: ?Sized> Shows<T> {
+    pub(super) const fn is_enum(self) -> bool {
+        matches!(self.way, Way::Enum(_))
+    }
+
+    /// What the schema has for an object with a table.
+    pub(crate) const fn type_ref(self) -> Option<TypeRef> {
+        match self.way {
+            Way::Object(table) => Some(TypeRef::new(&table.get().ty)),
+            Way::Enum(head) => Some(head.get().ty),
+            _ => None,
+        }
+    }
+}
+
+/// The view of a value whose type says in [`Output::HELD`] how to get to it. Without
+/// `resolvers` a type need not say it, and then there is nothing to see.
+#[inline]
+pub(super) fn held_view<T: Output + ?Sized>(value: &T) -> View<'_> {
+    let way = const {
+        assert!(
+            cfg!(not(feature = "resolvers")) || !matches!(T::HELD.way, Way::Unknown),
+            "an impl of `Output` has to have `view`"
+        );
+        &T::HELD.way
+    };
+    // SAFETY: it is the way of `T`, which has a size as there is one. The view is borrowed
+    // from the value by the lifetime that this function returns it with.
+    unsafe { view_by(std::ptr::from_ref(value).cast(), way) }
+}
+
+const fn step_into_option<T>() -> Step {
+    let step: for<'a> fn(&'a Option<T>) -> Option<&'a T> = Option::as_ref;
+    // SAFETY: a reference is passed and returned as a pointer is, and so is an
+    // `Option` of one, where nothing is the null pointer.
+    unsafe { std::mem::transmute::<for<'a> fn(&'a Option<T>) -> Option<&'a T>, Step>(step) }
+}
+
+/// Not to be used if `T` has no size, for a reference to it is not one pointer.
+const fn step_into_arc<T: ?Sized>() -> Step {
+    let step: for<'a> fn(&'a Arc<T>) -> &'a T = std::ops::Deref::deref;
+    // SAFETY: a reference is passed and returned as a pointer is.
+    unsafe { std::mem::transmute::<for<'a> fn(&'a Arc<T>) -> &'a T, Step>(step) }
+}
+
+const fn slice_of_vec<T>() -> SliceAt {
+    let step: for<'a> fn(&'a Vec<T>) -> &'a [T] = Vec::as_slice;
+    // SAFETY: a reference to a slice is returned as a pointer to one is, whatever the
+    // items are.
+    unsafe { std::mem::transmute::<for<'a> fn(&'a Vec<T>) -> &'a [T], SliceAt>(step) }
+}
+
+/// The items of a `Vec`, by a pointer that is good for all of its memory, which the slice
+/// of them is not if there is room for more.
+const fn start_of_vec<T>() -> unsafe fn(*mut u8) -> *mut u8 {
+    let start: for<'a> fn(&'a mut Vec<T>) -> *mut T = Vec::as_mut_ptr;
+    // SAFETY: a reference is passed as a pointer is, and it is the same for one to any
+    // type that has a size.
+    unsafe {
+        std::mem::transmute::<for<'a> fn(&'a mut Vec<T>) -> *mut T, unsafe fn(*mut u8) -> *mut u8>(
+            start,
+        )
+    }
+}
+
+const fn room_of_vec<T>() -> unsafe fn(*const u8) -> usize {
+    let room: for<'a> fn(&'a Vec<T>) -> usize = Vec::capacity;
+    // SAFETY: a reference is passed as a pointer is.
+    unsafe {
+        std::mem::transmute::<for<'a> fn(&'a Vec<T>) -> usize, unsafe fn(*const u8) -> usize>(room)
+    }
+}
+
+impl<T: OutputType> Shows<Option<T>> {
+    pub(crate) const fn option() -> Self {
+        Self::by(Way::Nullable(
+            step_into_option::<T>(),
+            Kept::new(const { &way_of::<T>() }),
+        ))
+    }
+}
+
+impl<T: OutputType> Shows<Vec<T>> {
+    pub(crate) const fn vec() -> Self {
+        Self::by(Way::List(
+            slice_of_vec::<T>(),
+            Kept::new(const { &Item::of::<T>() }),
+        ))
+    }
+}
+
+impl<T: OutputType + ?Sized> Shows<Box<T>> {
+    pub(crate) const fn boxed() -> Self {
+        // What is known has a size, so the `Box` is one pointer.
+        Self::before(const { &any_way_of::<T>() }, None)
+    }
+}
+
+impl<T: OutputType + ?Sized> Shows<&T> {
+    pub(crate) const fn reference() -> Self {
+        Self::before(const { &any_way_of::<T>() }, None)
+    }
+}
+
+impl<T: OutputType + ?Sized> Shows<Arc<T>> {
+    pub(crate) const fn shared() -> Self {
+        // No way of a type without a size is known, so `before` does not use the step.
+        Self::before(const { &any_way_of::<T>() }, Some(step_into_arc::<T>()))
+    }
+}
+
+/// [`Output::view`], for a value there is only the address of.
+///
+/// # Safety
+///
+/// There is one of the right type at the address, and the view is gone before it is.
+type ViewAt = unsafe fn(*const u8) -> View<'static>;
+
+struct ViewOf<T>(PhantomData<T>);
+
+impl<T: Output> ViewOf<T> {
+    const AT: ViewAt = {
+        let view: for<'a> fn(&'a T) -> View<'a> = T::view;
+        // SAFETY: a reference is passed as a pointer is, and the two results only
+        // differ in their lifetime. Who calls it knows that there is a `T`.
+        unsafe { std::mem::transmute::<for<'a> fn(&'a T) -> View<'a>, ViewAt>(view) }
+    };
+}
+
+/// A [`Way`], and the function in it if there is nothing but that: nearly every value
+/// is a scalar.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct Look {
+    view: Option<ViewAt>,
+    way: Way,
+    /// The alignment of the type.
+    align: usize,
+}
+
+impl Look {
+    const NONE: &'static Self = &Self::by::<()>(Way::Unknown);
+
+    const fn by<T>(way: Way) -> Self {
+        Self {
+            view: match way {
+                Way::Coded(view) | Way::Code(view, _) => Some(view),
+                _ => None,
+            },
+            way,
+            align: align_of::<T>(),
+        }
+    }
+}
+
+/// The view of a value.
+///
+/// # Safety
+///
+/// `look` is that of the type of the value at `at`, which is there for `'a`.
+#[cfg(feature = "resolvers")]
+#[inline]
+unsafe fn view_at<'a>(at: *const u8, look: &'static Look) -> View<'a> {
+    if let Some(view) = look.view {
+        // SAFETY: as above.
+        return unsafe { view(at) };
+    }
+    // SAFETY: as above.
+    unsafe { view_by(at, &look.way) }
+}
+
+/// The same for a value whose type has the way itself.
+///
+/// # Safety
+///
+/// As for [`view_at`].
+#[cfg(feature = "resolvers")]
+#[inline]
+unsafe fn view_by<'a>(at: *const u8, way: &'static Way) -> View<'a> {
+    match way {
+        Way::Object(table) => View::plain(HeldObject {
+            start: at,
+            table: &table.get().table,
+            of: PhantomData,
+        }),
+        // SAFETY: as above, and `step` is for the type that `look` is of.
+        Way::Nullable(step, inner) => unsafe { view_nullable(step(at), inner.get()) },
+        // An enum as well: what it takes would have to be made room for in every call.
+        // SAFETY: as above.
+        way => unsafe { view_through(at, way) },
+    }
+}
+
+/// Nobody looks at a value without the feature `resolvers`.
+///
+/// # Safety
+///
+/// There is nothing to be careful about.
+#[cfg(not(feature = "resolvers"))]
+unsafe fn view_at<'a>(_at: *const u8, _look: &'static Look) -> View<'a> {
+    View::null()
+}
+
+/// As the other one.
+///
+/// # Safety
+///
+/// There is nothing to be careful about.
+#[cfg(not(feature = "resolvers"))]
+unsafe fn view_by<'a>(_at: *const u8, _way: &'static Way) -> View<'a> {
+    View::null()
+}
+
+/// The view of what is in an `Option`, where `at` is that or null.
+///
+/// # Safety
+///
+/// `inner` is that of the type of the value at `at`, which is there for `'a` if `at`
+/// is not null.
+#[cfg(feature = "resolvers")]
+#[inline(never)]
+unsafe fn view_nullable<'a>(at: *const u8, inner: &'static Way) -> View<'a> {
+    if at.is_null() {
+        return View::null();
+    }
+    if let Way::Coded(view) | Way::Code(view, _) = inner {
+        // SAFETY: as above.
+        let mut view = unsafe { view(at) };
+        view.nullable = true;
+        return view;
+    }
+    // SAFETY: as above.
+    let mut view = unsafe { view_through(at, inner) };
+    view.nullable = true;
+    view
+}
+
+/// # Safety
+///
+/// As for [`view_at`].
+#[cfg(feature = "resolvers")]
+#[inline(never)]
+unsafe fn view_through<'a>(mut at: *const u8, mut way: &'static Way) -> View<'a> {
+    let mut nullable = false;
+    // SAFETY: `at` is where a value of the type of `way` is. Each step gets the
+    // address of what is in that value, and goes on with the way of it. All of it is
+    // there for as long as the value is.
+    let mut view = loop {
+        way = match way {
+            Way::Unknown => break View::null(),
+            Way::Coded(view) | Way::Code(view, _) => break unsafe { view(at) },
+            Way::Object(table) => {
+                break View::plain(HeldObject {
+                    start: at,
+                    table: &table.get().table,
+                    of: PhantomData,
+                });
+            }
+            Way::Enum(head) => {
+                break View::enumeration(unsafe { head.get().name_at(at) });
+            }
+            Way::Nullable(step, inner) => {
+                at = unsafe { step(at) };
+                if at.is_null() {
+                    return View::null();
+                }
+                nullable = true;
+                inner.get()
+            }
+            Way::Through(step, inner) => {
+                at = unsafe { step(at) };
+                inner.get()
+            }
+            Way::Behind(inner) => {
+                at = unsafe { at.cast::<*const u8>().read() };
+                inner.get()
+            }
+            Way::List(items, item) => {
+                let items = unsafe { items(at) };
+                break View::items_at(Slice {
+                    start: items.cast(),
+                    len: items.len(),
+                    item: item.get(),
+                    of: PhantomData,
+                });
+            }
+        };
+    };
+    view.nullable |= nullable;
+    view
+}
+
+/// How to get to the view of a value whose type may have code for it.
+const fn held_way<T: Output>() -> Way {
+    match T::HELD.way {
+        Way::Unknown => Way::Coded(ViewOf::<T>::AT),
+        way => way,
+    }
+}
+
+/// The items of a list that are next to each other, without their type.
+#[derive(Clone, Copy)]
+pub(super) struct Slice<'a> {
+    start: *const u8,
+    len: usize,
+    item: &'static Item,
+    of: PhantomData<&'a dyn Viewed>,
+}
+
+pub(crate) struct Item {
+    size: usize,
+    look: &'static Look,
+}
+
+impl Item {
+    const fn of<T: OutputType>() -> Self {
+        Self {
+            size: size_of::<T>(),
+            look: Known::<T>::LOOK,
+        }
+    }
+}
+
+// SAFETY: it is a reference to items that can be shared with other threads and sent
+// to them, as anything that is `Output` can.
+unsafe impl Send for Slice<'_> {}
+// SAFETY: as above.
+unsafe impl Sync for Slice<'_> {}
+
+impl<'a> Slice<'a> {
+    pub(super) fn new<T: Output>(items: &'a [T]) -> Self {
+        Self {
+            start: items.as_ptr().cast(),
+            len: items.len(),
+            item: const {
+                &Item {
+                    size: size_of::<T>(),
+                    look: const { &Look::by::<T>(held_way::<T>()) },
+                }
+            },
+            of: PhantomData,
+        }
+    }
+
+    pub(super) const fn len(self) -> usize {
+        self.len
+    }
+
+    /// The item at `index`, or `null` if there are not that many.
+    #[inline]
+    pub(super) fn at(self, index: usize) -> View<'a> {
+        if index >= self.len {
+            return View::null();
+        }
+        // SAFETY: there are `len` items of this size from `start` on, which `way` is
+        // for. They are there for `'a`.
+        unsafe { view_at(self.start.add(index * self.item.size), self.item.look) }
+    }
+}
+
+/// The value of a field that an object holds.
+#[doc(hidden)]
+#[inline]
+pub fn held<S: HeldFields>(object: &S, slot: u16) -> View<'_> {
+    let fields = const { S::FIELDS.entries().fields };
+    // SAFETY: `S::FIELDS` is right about `S`. The view is borrowed from the object
+    // by the lifetime that this function returns it with.
+    unsafe { view_of(std::ptr::from_ref(object).cast(), fields, slot) }
+}
+
+/// An object that only holds its fields, without its type.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct HeldObject<'a> {
+    start: *const u8,
+    table: &'static ObjectTable,
+    of: PhantomData<&'a dyn Viewed>,
+}
+
+// SAFETY: it is a reference to an object that can be shared with other threads,
+// since `new` only takes those.
+unsafe impl Send for HeldObject<'_> {}
+// SAFETY: as above.
+unsafe impl Sync for HeldObject<'_> {}
+
+impl<'a> HeldObject<'a> {
+    /// The table has the fields that `S` has, and no others.
+    const fn table_of<S: HeldFields>(name: ObjectName) -> ObjectTable {
+        ObjectTable {
+            name,
+            fields: S::FIELDS.entries(),
+            ..ObjectTable::EMPTY
+        }
+    }
+
+    #[inline]
+    pub(super) const fn table(self) -> &'static ObjectTable {
+        self.table
+    }
+
+    /// Two of one type at the same place are the same, even without a size: all
+    /// there is to an object like this is what is there.
+    pub(super) fn address(self) -> usize {
+        self.start as usize
+    }
+
+    #[inline]
+    pub(super) fn held(self, slot: u16) -> View<'a> {
+        // SAFETY: the table is from `table_of` for the type of the object, which is
+        // there for `'a`.
+        unsafe { view_of(self.start, self.table.fields.fields, slot) }
+    }
+}
+
+/// An object whose type has a table with its name.
+#[doc(hidden)]
+#[inline]
+pub fn plain<S: HeldFields + OutputType + Send + Sync>(object: &S) -> HeldObject<'_> {
+    HeldObject {
+        start: std::ptr::from_ref(object).cast(),
+        table: const { &HeldObject::table_of::<S>(ObjectName::Static(S::TYPE_REF.table_name())) },
+        of: PhantomData,
+    }
+}
+
+/// The same for a type that registers itself in code.
+#[doc(hidden)]
+#[inline]
+pub fn plain_coded<S: HeldFields + OutputType + Send + Sync>(object: &S) -> HeldObject<'_> {
+    HeldObject {
+        start: std::ptr::from_ref(object).cast(),
+        table: const { &HeldObject::table_of::<S>(ObjectName::Code(S::type_name)) },
+        of: PhantomData,
+    }
+}
+
+/// # Safety
+///
+/// `fields` is right about what is at `object`, which is there for `'a`.
+unsafe fn view_of<'a>(object: *const u8, fields: &'static [HeldField], slot: u16) -> View<'a> {
+    match fields.get(usize::from(slot)) {
+        // SAFETY: as above, so the place is in the object.
+        Some(field) => unsafe { view_at(object.add(field.offset), field.look.get()) },
+        None => View::null(),
+    }
+}
+
+/// The same for a field of an input object.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct ReadField {
+    name: &'static str,
+    ops: Ops,
+    offset: usize,
+    options: ReadOptions,
+}
+
+/// The fields of an input object.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct ReadColumns {
+    fields: &'static [ReadField],
+    /// Their descriptions, with a `\0` between any two. Nothing if none has one.
+    descriptions: &'static str,
+}
+
+impl ReadColumns {
+    pub const fn new(fields: &'static [ReadField], descriptions: &'static str) -> Self {
+        Self {
+            fields,
+            descriptions,
+        }
+    }
+
+    pub(crate) const fn len(&self) -> usize {
+        self.fields.len()
+    }
+
+    /// The name and the description of each field in the schema, its type, and what most
+    /// do not have.
+    pub(crate) fn describe(self) -> impl Iterator<Item = ([&'static str; 2], AnyType, InputMore)> {
+        let mut descriptions = self.descriptions.split('\0');
+        self.fields.iter().filter_map(move |field| {
+            let ReadOptions {
+                role,
+                default_value,
+                extra,
+                ..
+            } = field.options;
+            let more = InputMore {
+                default_value,
+                extra,
+            };
+            let texts = [field.name, descriptions.next().unwrap_or_default()];
+            (role != Role::Skipped).then_some((texts, AnyType::Read(field.ops), more))
+        })
+    }
+}
+
+/// The options of the field that has its place at `slot` of the places of a struct. They
+/// are for the type that is there.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct Given {
+    slot: *const u8,
+    options: ReadOptions,
+}
+
+impl Given {
+    #[must_use]
+    pub const fn new<T>(slot: &*mut T, options: Options<T>) -> Self {
+        Self {
+            slot: std::ptr::from_ref(slot).cast(),
+            options: options.all,
+        }
+    }
+}
+
+macro_rules! given_one {
+    ($($name:ident $([$kind:ident])? ($($arg:ident: $ty:ty),*) $([$($bounds:tt)+])?;)*) => {
+        /// Each with one of the calls on [`Options`], see [`__given!`].
+        impl Given {$(
+            #[must_use]
+            pub const fn $name<T $(, $kind)?>(slot: &*mut T $(, $arg: $ty)*) -> Self
+            $(where $($bounds)+)?
+            {
+                Self::new(slot, Options::NONE.$name($($arg),*))
+            }
+        )*}
+    };
+}
+
+given_one! {
+    flattened();
+    or(text: Option<DefaultValue>, default: fn() -> T);
+    is(text: &'static str, default: &'static T) [T: Copy + Send + Sync];
+    check(check: fn(&mut T, bool) -> Option<Refusal>);
+    text[Kind](limits: &'static [Limit])
+        [T: InputType, T::RawValueType: crate::validators::Text<Kind>];
+    number(limits: &'static [Limit])
+        [T: InputType, T::RawValueType: crate::validators::Number + InputType];
+    items[E](limits: &'static [Limit])
+        [T: InputType, T::RawValueType: std::ops::Deref<Target = [E]> + InputType];
+    secret();
+    extra(extra: &'static InputValueExtra);
+}
+
+/// A [`Given`] of the calls on [`Options`]. Most fields that have any have one, and then
+/// the compiler has one function to look at and not three.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __given {
+    ($slot:expr, .$name:ident($($of:tt)*)) => {
+        $crate::resolver_utils::Given::$name($slot, $($of)*)
+    };
+    ($slot:expr, $($options:tt)+) => {
+        $crate::resolver_utils::Given::new(
+            $slot,
+            $crate::resolver_utils::Options::NONE $($options)+,
+        )
+    };
+}
+
+/// The fields at `places` of the struct at `object`, and after these the ones at
+/// `skipped`, which are not in the schema.
+///
+/// It does not compile in a constant if one is in a packed struct, as [`held_fields`].
+///
+/// # Safety
+///
+/// `P` and `Q` have nothing but the places of fields of the struct at `object`, which
+/// there is room for. Each of `given` is for a place that is in `places`, where a `P` is.
+#[doc(hidden)]
+pub const unsafe fn read_fields<
+    S,
+    P: ReadPlaces,
+    Q: MadePlaces,
+    const N: usize,
+    const K: usize,
+    const G: usize,
+>(
+    object: *const S,
+    names: &[&'static str; K],
+    places: *const P,
+    given: [Given; G],
+    skipped: Q,
+) -> [ReadField; N] {
+    let mut fields = [ReadField {
+        name: "",
+        ops: Known::<()>::MADE,
+        offset: 0,
+        options: ReadOptions::NONE,
+    }; N];
+    let place = size_of::<*const u8>();
+    assert!(size_of::<P>() == K * place);
+    assert!(size_of::<P>() + size_of::<Q>() == N * place);
+    // SAFETY: as the caller says, and the sizes of `P` and `Q` are those of as many places.
+    unsafe {
+        let named = &*(places as *const [*const u8; K]);
+        let object = object as *const u8;
+        place_read(&mut fields, 0, P::OF, named, names, object, align_of::<S>());
+        if K < N {
+            let skipped = std::ptr::from_ref(&skipped).cast();
+            let skipped = std::slice::from_raw_parts(skipped, N - K);
+            place_read(&mut fields, K, Q::OF, skipped, &[], object, align_of::<S>());
+        }
+    }
+    std::mem::forget(skipped);
+    let mut index = 0;
+    while index < G {
+        let Given { slot, options } = given[index];
+        // SAFETY: as the caller says, so this is the index of the place, and the options
+        // are for the type of it.
+        let slot = unsafe { slot.offset_from(places.cast()) };
+        fields[slot.cast_unsigned() / place].options = options;
+        index += 1;
+    }
+    fields
+}
+
+/// As [`place_held`], for fields that have `names`, or for some that are not in the schema
+/// if there are none. The first is the one at `start`.
+///
+/// # Safety
+///
+/// The `places` are in the struct at `object`.
+const unsafe fn place_read(
+    fields: &mut [ReadField],
+    start: usize,
+    of: Placed<Ops>,
+    places: &[*const u8],
+    names: &[&'static str],
+    object: *const u8,
+    align: usize,
+) {
+    let mut done = 0;
+    let mut of = &of;
+    loop {
+        let (each, mut index) = (of.each, 0);
+        while index < each.len() {
+            let ops = each[index];
+            if ops.get().align > align {
+                panic!("{}", PACKED);
+            }
+            fields[start + done].ops = ops;
+            // SAFETY: as above.
+            fields[start + done].offset = unsafe { places[done].offset_from(object) } as usize;
+            if names.len() == 0 {
+                fields[start + done].options.role = Role::Skipped;
+            } else {
+                fields[start + done].name = names[done];
+            }
+            index += 1;
+            done += 1;
+        }
+        of = match of.next {
+            Some(next) => next,
+            None => break,
+        };
+    }
+    assert!(done == places.len(), "there are more places than types");
+}
+
+/// What few fields of an input object have.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct ReadOptions {
+    role: Role,
+    default: Option<Preset>,
+    default_value: Option<DefaultValue>,
+    check: Option<Check>,
+    /// Whether errors are not to say what the value was.
+    secret: bool,
+    extra: Option<&'static InputValueExtra>,
+}
+
+impl ReadOptions {
+    const NONE: Self = Self {
+        role: Role::Named,
+        default: None,
+        default_value: None,
+        check: None,
+        secret: false,
+        extra: None,
+    };
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Role {
+    /// It is read from the value of its name.
+    Named,
+    /// It is read from the whole object.
+    Flattened,
+    /// It is not in the schema, and always has its default.
+    Skipped,
+}
+
+/// A `fn() -> T`, where `T` is the type of the field.
+type Fill = unsafe fn();
+/// What a field is when it is not given.
+#[derive(Clone, Copy)]
+enum Preset {
+    Made(FillAt, Fill),
+    /// A copy of the value there, whose type can be copied.
+    Copied(*const u8),
+}
+
+// SAFETY: the only pointer is to a value that is there for good and that any thread may
+// read, as `Options::is` only takes those.
+unsafe impl Send for Preset {}
+// SAFETY: as above.
+unsafe impl Sync for Preset {}
+
+/// What puts what it returns at an address.
+type FillAt = unsafe fn(*mut u8, Fill);
+/// What looks at a field that is read.
+#[derive(Clone, Copy)]
+enum Check {
+    Code(CheckAt),
+    /// What it has to be within.
+    Limits(&'static [Limit], WithinAt),
+}
+
+/// A `fn(&mut T, bool) -> Option<Refusal>`.
+type CheckAt = unsafe fn(*mut u8, bool) -> Option<Refusal>;
+type WithinAt = unsafe fn(*const u8, &[Limit]) -> Option<Refusal>;
+
+impl Check {
+    /// # Safety
+    ///
+    /// There is a value of the type that it is for at `at`, and nothing else uses it.
+    unsafe fn of(self, at: *mut u8, given: bool) -> Option<Refusal> {
+        // SAFETY: as above.
+        unsafe {
+            match self {
+                Self::Code(check) => check(at, given),
+                Self::Limits(limits, within) => within(at, limits),
+            }
+        }
+    }
+}
+
+/// How a value of the type `T` is read, for the functions here that all types share.
+///
+/// What is in it can only be made here, so it is right about `T`.
+#[doc(hidden)]
+pub struct Reads<T: InputType> {
+    known: ReadBy,
+    of: PhantomData<fn(&mut T)>,
+}
+
+/// What a [`Reads`] has.
+#[derive(Clone, Copy)]
+struct ReadBy {
+    ops: Option<Ops>,
+    /// What the schema has for it, if that is in the same table. It is here as well,
+    /// as the table cannot be looked into while it is made, and it may lead back here.
+    ty: Option<TypeRef>,
+    /// Whether the type is its own raw value. The function for it is not here: the
+    /// compiler would look at its type for each constant.
+    itself: bool,
+}
+
+/// A [`ReadOps`], which may lead to a type that leads to it again. See [`TypeRef`].
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct Ops(Kept<ReadOps>);
+
+impl Ops {
+    const fn new(ops: &'static ReadOps) -> Self {
+        Self(Kept::new(ops))
+    }
+
+    const fn get(self) -> &'static ReadOps {
+        self.0.get()
+    }
+}
+
+/// What is known of a type that values are read of.
+struct ReadOps {
+    size: usize,
+    align: usize,
+    gone: Gone,
+    how: How,
+}
+
+/// How a value is dropped that was read in vain, since there was an error after it.
+///
+/// Only the values that are in no other are dropped by code for their type. The rest is
+/// done with the tables: the compiler has nothing to make for it.
+#[derive(Clone, Copy)]
+enum Gone {
+    /// There is nothing to drop.
+    Nothing,
+    /// By `drop_in_place`.
+    By(unsafe fn(*mut u8)),
+    /// What is in it is dropped, and then the memory that it has of its own.
+    Within,
+}
+
+const fn dropped_by<T>() -> Gone {
+    if !std::mem::needs_drop::<T>() {
+        return Gone::Nothing;
+    }
+    // SAFETY: the two only differ in what the pointer is to, and who calls it knows that
+    // there is a `T`.
+    Gone::By(unsafe {
+        std::mem::transmute::<unsafe fn(*mut T), unsafe fn(*mut u8)>(std::ptr::drop_in_place::<T>)
+    })
+}
+
+/// How it is read, into room that there is for it.
+///
+/// A wrapper is a step around what it is of. So there is no code for `Option<T>` or
+/// `Vec<T>` but what puts one together, whose layout only the compiler knows.
+enum How {
+    /// It is asked to.
+    Code {
+        ty: TypeRef,
+        qualified: fn() -> Text,
+        read: unsafe fn(*mut u8, &mut Supplied<'_>) -> Option<Box<InputErrorParts>>,
+        write: unsafe fn(*const u8) -> crate::Result<Value>,
+    },
+    Object {
+        ty: TypeRef,
+        name: ObjectName,
+        fields: &'static [ReadField],
+        /// Whether one of the fields is flattened.
+        flattened: bool,
+    },
+    Enum(Kept<EnumHead>),
+    Nullable {
+        inner: Ops,
+        /// A `None`.
+        none: *const u8,
+        /// Turns the `T` at an address into an `Option<T>` there. Nothing if it is one
+        /// already.
+        some: Option<unsafe fn(*mut u8)>,
+        step: Step,
+    },
+    Boxed(Ops),
+    Shared {
+        inner: Ops,
+        /// Makes an `Arc` at the first address of the second, which is from
+        /// `Arc::into_raw`.
+        make: unsafe fn(*mut u8, *const u8),
+        step: Step,
+    },
+    List {
+        inner: Ops,
+        /// Makes a `Vec` at the first address of the items at the second, of which
+        /// there are as many as the first number says, in room for the second.
+        make: unsafe fn(*mut u8, *mut u8, usize, usize),
+        items: SliceAt,
+        /// `Vec::as_mut_ptr`, to drop them.
+        start: unsafe fn(*mut u8) -> *mut u8,
+        /// `Vec::capacity`
+        room: unsafe fn(*const u8) -> usize,
+    },
+}
+
+// SAFETY: the pointers in there are to values that never change. Those of an enum are
+// `Send`, and there is nothing in a `None`.
+unsafe impl Sync for ReadOps {}
+
+impl ReadOps {
+    /// Nothing but what is in it has to be dropped, as `how` says.
+    const fn of<T>(how: How) -> Self {
+        Self {
+            size: size_of::<T>(),
+            align: align_of::<T>(),
+            gone: if std::mem::needs_drop::<T>() {
+                Gone::Within
+            } else {
+                Gone::Nothing
+            },
+            how,
+        }
+    }
+
+    /// The type drops it, whatever that does.
+    const fn coded<T>(how: How) -> Self {
+        Self {
+            gone: dropped_by::<T>(),
+            ..Self::of::<T>(how)
+        }
+    }
+
+    /// How many bytes there are from one value to the next, and how they are aligned.
+    /// `None` if that is more than there can be.
+    fn layout(&self, len: usize) -> Option<Layout> {
+        let size = self.size.checked_mul(len)?;
+        Layout::from_size_align(size, self.align).ok()
+    }
+
+    /// Gives back memory that has room for `len` values, which are gone.
+    ///
+    /// # Safety
+    ///
+    /// It was allocated as a `Vec` does it, and is not used again.
+    unsafe fn free(&self, start: *mut u8, len: usize) {
+        if let Some(layout) = self.layout(len).filter(|layout| layout.size() > 0) {
+            // SAFETY: that is what it was allocated with.
+            unsafe { alloc::dealloc(start, layout) };
+        }
+    }
+
+    /// Drops the value at `at`.
+    ///
+    /// # Safety
+    ///
+    /// There is one, and it is not used again.
+    unsafe fn drop_at(&self, at: *mut u8) {
+        // SAFETY: each step gets the address of what is in the value, which is there, and
+        // goes on with the type of it. It is not used again, as the value is not.
+        unsafe {
+            match (self.gone, &self.how) {
+                (Gone::Nothing, _) => {}
+                (Gone::By(drop), _) => drop(at),
+                (Gone::Within, How::Object { fields, .. }) => drop_fields(fields, at),
+                (Gone::Within, How::Nullable { inner, step, .. }) => {
+                    // The address is in the value that `at` may be used to change.
+                    let inside = step(at);
+                    if !inside.is_null() {
+                        let offset = inside.offset_from_unsigned(at);
+                        inner.get().drop_at(at.add(offset));
+                    }
+                }
+                (Gone::Within, How::Boxed(inner)) => {
+                    let inner = inner.get();
+                    let memory = Memory {
+                        of: inner,
+                        start: at.cast::<*mut u8>().read(),
+                        room: 1,
+                    };
+                    inner.drop_at(memory.start);
+                }
+                (
+                    Gone::Within,
+                    How::List {
+                        inner,
+                        items,
+                        start,
+                        room,
+                        ..
+                    },
+                ) => {
+                    let inner = inner.get();
+                    let (len, room) = (items(at).len(), room(at));
+                    let start = start(at);
+                    let _memory = Memory {
+                        of: inner,
+                        start,
+                        room,
+                    };
+                    inner.drop_all(start, len);
+                }
+                // These are dropped by code.
+                (Gone::Within, How::Shared { .. } | How::Code { .. } | How::Enum(_)) => {}
+            }
+        }
+    }
+
+    /// The same for `len` values from `start` on.
+    ///
+    /// # Safety
+    ///
+    /// As for [`drop_at`](Self::drop_at).
+    unsafe fn drop_all(&self, start: *mut u8, len: usize) {
+        if matches!(self.gone, Gone::Nothing) {
+            return;
+        }
+        // SAFETY: as above.
+        each_dropped(len, &|index| unsafe {
+            self.drop_at(start.add(index * self.size));
+        });
+    }
+}
+
+/// Memory without the values that were in it. It is given back, also if one of them
+/// panics when it is dropped.
+struct Memory<'a> {
+    of: &'a ReadOps,
+    start: *mut u8,
+    room: usize,
+}
+
+impl Drop for Memory<'_> {
+    fn drop(&mut self) {
+        // SAFETY: whoever makes one says that it was allocated for `room` of them, and that
+        // this is the last use of it.
+        unsafe { self.of.free(self.start, self.room) };
+    }
+}
+
+/// Calls `drop` for every number below `len`. If one of them panics the others are
+/// dropped all the same, as everywhere in Rust.
+fn each_dropped(len: usize, drop: &dyn Fn(usize)) {
+    struct Rest<'a> {
+        next: usize,
+        len: usize,
+        drop: &'a dyn Fn(usize),
+    }
+
+    impl Rest<'_> {
+        fn run(&mut self) {
+            while self.next < self.len {
+                self.next += 1;
+                (self.drop)(self.next - 1);
+            }
+        }
+    }
+
+    impl Drop for Rest<'_> {
+        fn drop(&mut self) {
+            self.run();
+        }
+    }
+
+    Rest { next: 0, len, drop }.run();
+}
+
+/// Drops these fields of the object at `object`.
+///
+/// # Safety
+///
+/// They are there, and not used again.
+unsafe fn drop_fields(fields: &[ReadField], object: *mut u8) {
+    each_dropped(fields.len(), &|index| {
+        if let Some(field) = fields.get(index) {
+            // SAFETY: as above, so the place is in the object.
+            unsafe { field.ops.get().drop_at(object.add(field.offset)) };
+        }
+    });
+}
+
+/// A `T` that is asked to read itself.
+const fn coded_of<T: InputType>() -> ReadOps {
+    let write: for<'a> fn(&'a T) -> crate::Result<Value> = T::to_value;
+    ReadOps::coded::<T>(How::Code {
+        ty: T::TYPE_REF,
+        qualified: T::qualified_type_name,
+        read: read_at::<T>,
+        // SAFETY: a reference is passed as a pointer is, and who calls it knows that
+        // there is a `T`.
+        write: unsafe {
+            std::mem::transmute::<
+                for<'a> fn(&'a T) -> crate::Result<Value>,
+                unsafe fn(*const u8) -> crate::Result<Value>,
+            >(write)
+        },
+    })
+}
+
+/// The same for a field that is not in the schema, so `T` need not be a type of it.
+const fn made_of<T: Default>() -> ReadOps {
+    ReadOps::coded::<T>(How::Code {
+        ty: TypeRef::UNSET,
+        qualified: || Text::Borrowed(""),
+        read: made_at::<T>,
+        // It is not written.
+        write: nothing_at,
+    })
+}
+
+/// # Safety
+///
+/// There is nothing to it: it reads nothing.
+unsafe fn nothing_at(_: *const u8) -> crate::Result<Value> {
+    Ok(Value::Null)
+}
+
+const fn ops_of<T: InputType>() -> Ops {
+    match T::READS.known.ops {
+        Some(ops) => ops,
+        None => coded_ops::<T>(),
+    }
+}
+
+/// See [`with_ref`].
+const fn coded_ops<T: InputType>() -> Ops {
+    Ops::new(const { &coded_of::<T>() })
+}
+
+impl<T: InputType> Reads<T> {
+    pub const UNKNOWN: Self = Self::known(None, None, false);
+
+    const fn known(ops: Option<Ops>, ty: Option<TypeRef>, itself: bool) -> Self {
+        Self {
+            known: ReadBy { ops, ty, itself },
+            of: PhantomData,
+        }
+    }
+
+    const fn by(ops: Ops) -> Self {
+        Self::known(Some(ops), None, false)
+    }
+
+    /// Whether it is, for the defaults of `InputType`.
+    ///
+    /// # Panics
+    ///
+    /// If it is not, which makes it an error of the compiler: it is for constants.
+    pub(crate) const fn expect(self) {
+        assert!(
+            self.known.ops.is_some(),
+            "an impl of `InputType` has to have `parse`, `to_value` and `as_raw_value`"
+        );
+    }
+
+    pub(crate) const fn is_known(self) -> bool {
+        self.known.ops.is_some()
+    }
+
+    /// What the schema has for a type with a table.
+    pub(crate) const fn type_ref(self) -> Option<TypeRef> {
+        self.known.ty
+    }
+
+    #[inline]
+    pub(crate) fn raw(self, value: &T) -> Option<&T::RawValueType> {
+        // SAFETY: it is only set where the two types are the same.
+        self.known
+            .itself
+            .then(|| unsafe { std::mem::transmute_copy::<&T, &T::RawValueType>(&value) })
+    }
+}
+
+impl<T: super::EnumType + InputType<RawValueType = T>> Reads<T> {
+    /// An enum that registers itself in code. It is one of its values.
+    #[must_use]
+    pub const fn enumeration() -> Self {
+        let ops = Ops::new(
+            const {
+                &enum_of::<T>(
+                    const {
+                        &EnumHead::of::<T>(
+                            TypeRef::new(
+                                const { &TypeTable::code(<T as InputType>::create_type_info) },
+                            ),
+                            ObjectName::Code(<T as InputType>::type_name),
+                        )
+                    },
+                )
+            },
+        );
+        Self::known(Some(ops), None, true)
+    }
+
+    /// An enum with a table, in which its name is.
+    #[must_use]
+    pub const fn named() -> Self {
+        let ops = Ops::new(const { &enum_of::<T>(HeadOf::<T>::HEAD) });
+        Self::known(Some(ops), Some(HeadOf::<T>::HEAD.ty), true)
+    }
+}
+
+impl<T: super::EnumType> Shows<T> {
+    /// The same for the values of one.
+    #[must_use]
+    pub const fn named() -> Self {
+        Self::by(Way::Enum(Kept::new(HeadOf::<T>::HEAD)))
+    }
+}
+
+/// What there is to know of an enum without its type.
+pub(crate) struct EnumHead {
+    ty: TypeRef,
+    name: ObjectName,
+    names: &'static [&'static str],
+    /// One for each of these names, in a row.
+    values: *const u8,
+    len: usize,
+    size: usize,
+    /// The name of a value, or `None` if it is found by the byte of it.
+    shown: Option<unsafe fn(*const u8) -> &'static str>,
+}
+
+// SAFETY: the only pointer is to values that are there for good, and `EnumType` is `Send`
+// and `Copy`: another thread copies them, and does nothing else with them.
+unsafe impl Send for EnumHead {}
+// SAFETY: as above.
+unsafe impl Sync for EnumHead {}
+
+impl EnumHead {
+    const fn of<T: super::EnumType>(ty: TypeRef, name: ObjectName) -> Self {
+        Self {
+            ty,
+            name,
+            names: T::NAMES,
+            values: T::VALUES.as_ptr().cast(),
+            len: T::VALUES.len(),
+            size: size_of::<T>(),
+            shown: if T::TABLE.whole {
+                None
+            } else {
+                Some(name_at::<T>())
+            },
+        }
+    }
+
+    /// # Safety
+    ///
+    /// There is a value of the enum at `at`.
+    #[inline]
+    unsafe fn name_at(&self, at: *const u8) -> &'static str {
+        // SAFETY: as above. Without a function for it, the enum is a whole one, and so are
+        // its values.
+        unsafe {
+            match self.shown {
+                None => name_of_bytes(self.names, self.values, self.len, self.size, at),
+                Some(name) => name(at),
+            }
+        }
+    }
+}
+
+impl<T> EnumTable<T> {
+    /// The same for an enum, so that the library finds the names without code for it.
+    ///
+    /// # Safety
+    ///
+    /// If a `T` has the size of one byte, that has been written in all there are.
+    pub const unsafe fn whole(
+        texts: [&'static str; 3],
+        names: &'static [&'static str],
+        values: &'static [T],
+        descriptions: &'static [&'static str],
+    ) -> Self {
+        let mut table = Self::new(texts, names, values, descriptions);
+        table.whole = size_of::<T>() <= 1;
+        table
+    }
+}
+
+/// The name of a value of an enum whose table is a `whole` one.
+pub(super) fn whole_name<T: super::EnumType>(value: &T) -> &'static str {
+    assert!(T::TABLE.whole);
+    // SAFETY: so all bytes of this and of the others have been written, which have the
+    // same size.
+    unsafe {
+        name_of_bytes(
+            T::NAMES,
+            T::VALUES.as_ptr().cast(),
+            T::VALUES.len(),
+            size_of::<T>(),
+            std::ptr::from_ref(value).cast(),
+        )
+    }
+}
+
+/// The name of the value at `at`, which is the one of `len` from `values` on that has the
+/// same byte. Every enum shares it.
+///
+/// # Safety
+///
+/// All of these are there, and have `size` bytes, at most one, which have been written.
+#[inline]
+unsafe fn name_of_bytes(
+    names: &[&'static str],
+    values: *const u8,
+    len: usize,
+    size: usize,
+    at: *const u8,
+) -> &'static str {
+    if size == 0 {
+        return enum_name(names, 0);
+    }
+    // SAFETY: as the caller says.
+    let (value, values) = unsafe { (at.read(), std::slice::from_raw_parts(values, len)) };
+    // Most count from 0, as the names do.
+    let index = usize::from(value);
+    if values.get(index) == Some(&value) {
+        return enum_name(names, index);
+    }
+    let index = values.iter().position(|other| *other == value);
+    enum_name(names, index.unwrap_or(usize::MAX))
+}
+
+/// See [`with_ref`].
+const fn name_at<T: super::EnumType>() -> unsafe fn(*const u8) -> &'static str {
+    // SAFETY: who calls it knows that there is a `T`, which can be copied.
+    |at| unsafe { at.cast::<T>().read() }.name()
+}
+
+/// The one of an enum with a table.
+struct HeadOf<T>(PhantomData<T>);
+
+impl<T: super::EnumType> HeadOf<T> {
+    const HEAD: &'static EnumHead =
+        &EnumHead::of::<T>(enum_ref::<T>(), ObjectName::Qualified(T::TABLE.qualified));
+}
+
+/// Not one more function for each step: the compiler goes through them for each enum.
+#[inline]
+const fn enum_of<T: super::EnumType>(head: &'static EnumHead) -> ReadOps {
+    ReadOps {
+        size: size_of::<T>(),
+        align: align_of::<T>(),
+        // It can be copied.
+        gone: Gone::Nothing,
+        how: How::Enum(Kept::new(head)),
+    }
+}
+
+impl<T: InputType> Reads<Option<T>> {
+    pub(crate) const fn option() -> Self {
+        Self::by(Ops::new(
+            const {
+                assert!(size_of::<T>() <= size_of::<Option<T>>());
+                assert!(align_of::<T>() <= align_of::<Option<T>>());
+                &ReadOps::of::<Option<T>>(How::Nullable {
+                    inner: ops_of::<T>(),
+                    none: std::ptr::from_ref(const { &None::<T> }).cast(),
+                    // Without room for anything else, all of a `Some` is the `T` in it,
+                    // to which `Option::as_mut` gives access: whatever `T` is written
+                    // there, it stays a `Some`. So a `T` is one from the start on.
+                    some: if size_of::<T>() == size_of::<Option<T>>() {
+                        None
+                    } else {
+                        Some(some_at::<T>)
+                    },
+                    step: step_into_option::<T>(),
+                })
+            },
+        ))
+    }
+}
+
+impl<T: InputType> Reads<Vec<T>> {
+    pub(crate) const fn vec() -> Self {
+        Self::by(Ops::new(
+            const {
+                &ReadOps::of::<Vec<T>>(How::List {
+                    inner: ops_of::<T>(),
+                    make: vec_at::<T>,
+                    items: slice_of_vec::<T>(),
+                    start: start_of_vec::<T>(),
+                    room: room_of_vec::<T>(),
+                })
+            },
+        ))
+    }
+}
+
+impl<T: InputType> Reads<Box<T>> {
+    pub(crate) const fn boxed() -> Self {
+        Self::by(Ops::new(
+            const { &ReadOps::of::<Box<T>>(How::Boxed(ops_of::<T>())) },
+        ))
+    }
+}
+
+impl<T: InputType> Reads<Arc<T>> {
+    pub(crate) const fn shared() -> Self {
+        Self::by(Ops::new(
+            const {
+                assert!(
+                    align_of::<T>() <= 128,
+                    "there is no input type in an `Arc` with an alignment of more than 128"
+                );
+                &ReadOps {
+                    gone: Gone::By(drop_arc_at::<T>),
+                    ..ReadOps::of::<Arc<T>>(How::Shared {
+                        inner: ops_of::<T>(),
+                        make: arc_at::<T>,
+                        step: step_into_arc::<T>(),
+                    })
+                }
+            },
+        ))
+    }
+}
+
+/// `Dropped::<T>::BY_ITSELF` is whether there is an `impl Drop for T`, for a type without
+/// parameters: the constant of the type is found before the one of the trait, but only for
+/// what it is there for.
+#[doc(hidden)]
+pub struct Dropped<T>(PhantomData<T>);
+
+#[allow(drop_bounds)]
+impl<T: Drop> Dropped<T> {
+    pub const BY_ITSELF: bool = true;
+}
+
+/// See [`Dropped`].
+#[doc(hidden)]
+pub trait NotDropped {
+    const BY_ITSELF: bool = false;
+}
+
+impl<T> NotDropped for Dropped<T> {}
+
+/// Everything there is to know of an input object, as [`HeldTable`] is for an object.
+#[doc(hidden)]
+pub struct ReadTable<const N: usize> {
+    head: Sealed<ReadHead, { words::<ReadHead>() }>,
+    fields: [Sealed<ReadField, { words::<ReadField>() }>; N],
+}
+
+/// What there is of a [`ReadTable`] without its type.
+struct ReadHead {
+    ty: TypeTable,
+    kind: TypeKind,
+    ops: ReadOps,
+}
+
+// SAFETY: as for `HeldTable`.
+unsafe impl<const N: usize> Sync for ReadTable<N> {}
+
+impl<const N: usize> ReadTable<N> {
+    /// `has_drop` is whether `S` itself is [`Drop`], see [`Dropped`].
+    ///
+    /// # Safety
+    ///
+    /// As for [`read_fields`], with all fields of `S`, each one once, and `this` is the
+    /// table that this becomes.
+    pub const unsafe fn new<
+        S,
+        P: ReadPlaces,
+        Q: MadePlaces,
+        const M: usize,
+        const K: usize,
+        const G: usize,
+    >(
+        this: &'static Self,
+        [rust_typename, qualified, description, descriptions]: [&'static str; 4],
+        more: [&'static InputObjectDesc; M],
+        has_drop: bool,
+        object: *mut S,
+        names: &[&'static str; K],
+        places: *const P,
+        given: [Given; G],
+        skipped: Q,
+    ) -> Self {
+        // SAFETY: as the caller says.
+        let fields: [ReadField; N] = unsafe { read_fields(object, names, places, given, skipped) };
+        let how = How::Object {
+            ty: TypeRef::new(&this.head.get().ty),
+            name: ObjectName::Qualified(qualified),
+            fields: Sealed::all(&this.fields),
+            flattened: gives_flattened(&given),
+        };
+        let head = ReadHead {
+            ops: if has_drop {
+                ReadOps::coded::<S>(how)
+            } else {
+                ReadOps::of::<S>(how)
+            },
+            ty: TypeTable::of(rust_typename, qualified, description, &this.head.get().kind),
+            kind: TypeKind::InputObjectOf(
+                InputFields::Read(ReadColumns::new(Sealed::all(&this.fields), descriptions)),
+                match more.as_slice() {
+                    [more, ..] => more,
+                    [] => &InputObjectDesc::DEFAULT,
+                },
+            ),
+        };
+        Self {
+            head: Sealed::new(head),
+            // SAFETY: each `Sealed` is what is in it.
+            fields: unsafe { *(&raw const fields as *const [Sealed<ReadField, _>; N]) },
+        }
+    }
+}
+
+impl<S: InputType<RawValueType = S>> Reads<S> {
+    /// # Safety
+    ///
+    /// The table is that of `S`.
+    #[must_use]
+    pub const unsafe fn object<const N: usize>(table: &'static ReadTable<N>) -> Self {
+        let head = table.head.get();
+        Self::known(
+            Some(Ops::new(&head.ops)),
+            Some(TypeRef::new(&head.ty)),
+            true,
+        )
+    }
+}
+
+/// # Safety
+///
+/// There is room for an `Option<T>` at `to`, and there is a `T`.
+unsafe fn some_at<T>(to: *mut u8) {
+    // SAFETY: as above. The `T` is moved out before the `Option` is put there.
+    unsafe { std::ptr::write(to as *mut Option<T>, Some(std::ptr::read(to as *const T))) };
+}
+
+/// # Safety
+///
+/// There is room for a `Vec<T>` at `to`, and `len` items at `items` in memory of the
+/// global allocator for `room` of them.
+unsafe fn vec_at<T>(to: *mut u8, items: *mut u8, len: usize, room: usize) {
+    // SAFETY: as above.
+    unsafe {
+        std::ptr::write(
+            to as *mut Vec<T>,
+            Vec::from_raw_parts(items as *mut T, len, room),
+        )
+    };
+}
+
+/// # Safety
+///
+/// There is room for an `Arc<T>` at `to`, and `value` is what `Arc::from_raw` asks for.
+unsafe fn arc_at<T>(to: *mut u8, value: *const u8) {
+    // SAFETY: as above.
+    unsafe { std::ptr::write(to as *mut Arc<T>, Arc::from_raw(value as *const T)) };
+}
+
+/// The memory of an `Arc` for a value of this size and alignment that is moved there from
+/// `value`, as from `Arc::into_raw`.
+///
+/// # Safety
+///
+/// There is one at `value`, and it is not used again.
+unsafe fn into_arc(value: *const u8, size: usize, align: usize) -> *const u8 {
+    /// # Safety
+    ///
+    /// As above, for a value aligned like `U`, and `size` is a multiple of that of a `U`.
+    unsafe fn by<U>(value: *const u8, size: usize) -> *const u8 {
+        let mut room = Arc::<[U]>::new_uninit_slice(size / size_of::<U>());
+        if let Some(room) = Arc::get_mut(&mut room) {
+            // SAFETY: as above, so there are `size` bytes in both.
+            unsafe { value.copy_to_nonoverlapping(room.as_mut_ptr().cast(), size) };
+        }
+        Arc::into_raw(room).cast()
+    }
+
+    // SAFETY: as above. The size of every type is a multiple of its alignment.
+    unsafe {
+        match align {
+            1 => by::<Aligned1>(value, size),
+            2 => by::<Aligned2>(value, size),
+            4 => by::<Aligned4>(value, size),
+            8 => by::<Aligned8>(value, size),
+            16 => by::<Aligned16>(value, size),
+            32 => by::<Aligned32>(value, size),
+            64 => by::<Aligned64>(value, size),
+            _ => by::<Aligned128>(value, size),
+        }
+    }
+}
+
+macro_rules! aligned {
+    ($($name:ident $align:literal)*) => {$(
+        /// Room that is aligned as its name says.
+        #[repr(C, align($align))]
+        struct $name([u8; $align]);
+    )*};
+}
+
+aligned!(Aligned1 1 Aligned2 2 Aligned4 4 Aligned8 8 Aligned16 16 Aligned32 32 Aligned64 64 Aligned128 128);
+
+/// Any value, to be dropped by what an `Arc` of it knows.
+trait Shared {}
+
+impl<T> Shared for T {}
+
+/// # Safety
+///
+/// There is an `Arc<T>` at `at`, which is not used again.
+unsafe fn drop_arc_at<T>(at: *mut u8) {
+    // SAFETY: as above.
+    let value = unsafe { std::ptr::read(at as *const Arc<T>) };
+    drop_shared(value);
+}
+
+/// Code for this is here, and not once for each type.
+fn drop_shared(value: Arc<dyn Shared + '_>) {
+    drop(value);
+}
+
+/// # Safety
+///
+/// There is room for a `T` at `to`.
+unsafe fn made_at<T: Default>(
+    to: *mut u8,
+    _value: &mut Supplied<'_>,
+) -> Option<Box<InputErrorParts>> {
+    // SAFETY: as above.
+    unsafe { to.cast::<T>().write(T::default()) };
+    None
+}
+
+/// # Safety
+///
+/// There is room for a `T` at `to`. It is there unless an error is returned.
+unsafe fn read_at<T: InputType>(
+    to: *mut u8,
+    value: &mut Supplied<'_>,
+) -> Option<Box<InputErrorParts>> {
+    // It is moved out by hand, for otherwise there is code for every type that drops
+    // it if there is a panic in here, and there is nothing that could.
+    let read = ManuallyDrop::new(T::read_value(value));
+    match &*read {
+        // SAFETY: as above, and what is copied is not used again.
+        Ok(value) => unsafe {
+            std::ptr::copy_nonoverlapping(value, to.cast(), 1);
+            None
+        },
+        // SAFETY: as above.
+        Err(error) => Some(unsafe { std::ptr::read(error) }),
+    }
+}
+
+/// # Safety
+///
+/// There is room for a `T` at `to`, and `default` is a `fn() -> T`.
+unsafe fn default_at<T>(to: *mut u8, default: Fill) {
+    // SAFETY: as above.
+    unsafe {
+        let default = std::mem::transmute::<Fill, fn() -> T>(default);
+        to.cast::<T>().write(default());
+    }
+}
+
+/// The options of a field of the type `T`.
+#[doc(hidden)]
+pub struct Options<T> {
+    all: ReadOptions,
+    /// It both takes and makes a `T`, so it is for no other type, however related.
+    of: PhantomData<fn(T) -> T>,
+}
+
+impl<T> Options<T> {
+    pub const NONE: Self = Self::new(ReadOptions::NONE);
+
+    const fn new(all: ReadOptions) -> Self {
+        Self {
+            all,
+            of: PhantomData,
+        }
+    }
+
+    /// The field reads the whole object.
+    #[must_use]
+    pub const fn flattened(self) -> Self {
+        Self::new(ReadOptions {
+            role: Role::Flattened,
+            ..self.all
+        })
+    }
+
+    /// What the field is when it is not given.
+    #[must_use]
+    pub const fn or(self, text: Option<DefaultValue>, default: fn() -> T) -> Self {
+        Self::new(ReadOptions {
+            // SAFETY: it is only called as what it is, by the `default_at` with it.
+            default: Some(Preset::Made(default_at::<T>, unsafe {
+                std::mem::transmute::<fn() -> T, Fill>(default)
+            })),
+            default_value: text,
+            ..self.all
+        })
+    }
+
+    /// The same for one that can be copied, such as a number, with its text.
+    #[must_use]
+    pub const fn is(self, text: &'static str, default: &'static T) -> Self
+    where
+        T: Copy + Send + Sync,
+    {
+        Self::new(ReadOptions {
+            default: Some(Preset::Copied(std::ptr::from_ref(default).cast())),
+            default_value: Some(DefaultValue::Text(text)),
+            ..self.all
+        })
+    }
+
+    /// What looks at the field once it is read, and is told whether it was given.
+    #[must_use]
+    pub const fn check(self, check: fn(&mut T, bool) -> Option<Refusal>) -> Self {
+        Self::new(ReadOptions {
+            // SAFETY: a reference is passed as a pointer is, and who calls it knows
+            // that there is a `T`.
+            check: Some(Check::Code(unsafe {
+                std::mem::transmute::<fn(&mut T, bool) -> Option<Refusal>, CheckAt>(check)
+            })),
+            ..self.all
+        })
+    }
+
+    /// The limits of a text, which are checked once it is read.
+    #[must_use]
+    pub const fn text<Kind>(self, limits: &'static [Limit]) -> Self
+    where
+        T: InputType,
+        T::RawValueType: crate::validators::Text<Kind>,
+    {
+        self.limits(limits, text_at::<T, Kind>)
+    }
+
+    /// The same for a number.
+    #[must_use]
+    pub const fn number(self, limits: &'static [Limit]) -> Self
+    where
+        T: InputType,
+        T::RawValueType: crate::validators::Number + InputType,
+    {
+        self.limits(limits, number_at::<T>)
+    }
+
+    /// The same for how many items a list has.
+    #[must_use]
+    pub const fn items<E>(self, limits: &'static [Limit]) -> Self
+    where
+        T: InputType,
+        T::RawValueType: std::ops::Deref<Target = [E]> + InputType,
+    {
+        self.limits(limits, items_at::<T, E>)
+    }
+
+    const fn limits(self, limits: &'static [Limit], within: WithinAt) -> Self {
+        Self::new(ReadOptions {
+            check: Some(Check::Limits(limits, within)),
+            ..self.all
+        })
+    }
+
+    /// The errors do not say what the value was.
+    #[must_use]
+    pub const fn secret(self) -> Self {
+        Self::new(ReadOptions {
+            secret: true,
+            ..self.all
+        })
+    }
+
+    #[must_use]
+    pub const fn extra(self, extra: &'static InputValueExtra) -> Self {
+        Self::new(ReadOptions {
+            extra: Some(extra),
+            ..self.all
+        })
+    }
+}
+
+/// # Safety
+///
+/// There is a `T` at `at`.
+unsafe fn text_at<T: InputType, Kind>(at: *const u8, limits: &[Limit]) -> Option<Refusal>
+where
+    T::RawValueType: crate::validators::Text<Kind>,
+{
+    // SAFETY: as above.
+    within(unsafe { &*at.cast::<T>() }, limits, limits::text)
+}
+
+/// # Safety
+///
+/// As for [`text_at`].
+unsafe fn number_at<T: InputType>(at: *const u8, limits: &[Limit]) -> Option<Refusal>
+where
+    T::RawValueType: crate::validators::Number + InputType,
+{
+    // SAFETY: as above.
+    within(unsafe { &*at.cast::<T>() }, limits, limits::number)
+}
+
+/// # Safety
+///
+/// As for [`text_at`].
+unsafe fn items_at<T: InputType, E>(at: *const u8, limits: &[Limit]) -> Option<Refusal>
+where
+    T::RawValueType: std::ops::Deref<Target = [E]> + InputType,
+{
+    // SAFETY: as above.
+    within(unsafe { &*at.cast::<T>() }, limits, limits::items)
+}
+
+fn within<T: InputType>(value: &T, limits: &[Limit], within: limits::Within<T>) -> Option<Refusal>
+where
+    T::RawValueType: InputType,
+{
+    let mut error = within(value, limits)?;
+    if T::TYPE_REF.is_secret() {
+        error.hide_value();
+    }
+    Some(Refusal {
+        error,
+        from: T::RawValueType::type_name(),
+    })
+}
+
+/// What a validator says of a field.
+#[doc(hidden)]
+pub struct Refusal {
+    error: Box<InputErrorParts>,
+    from: Cow<'static, str>,
+}
+
+/// What a validator says of a field.
+#[doc(hidden)]
+pub fn refusal<T: InputType>(error: InputValueError<T>) -> Option<Refusal> {
+    Some(Refusal {
+        error: error.parts,
+        from: T::type_name(),
+    })
+}
+
+const fn any_flattened(fields: &[ReadField]) -> bool {
+    let mut index = 0;
+    while index < fields.len() {
+        if matches!(fields[index].options.role, Role::Flattened) {
+            return true;
+        }
+        index += 1;
+    }
+    false
+}
+
+/// The same of what they are given, which is less to go through.
+const fn gives_flattened(given: &[Given]) -> bool {
+    let mut index = 0;
+    while index < given.len() {
+        if matches!(given[index].options.role, Role::Flattened) {
+            return true;
+        }
+        index += 1;
+    }
+    false
+}
+
+/// Reads an input object.
+#[doc(hidden)]
+pub fn read_object<S: ReadFields + InputType>(
+    value: &mut Supplied<'_>,
+) -> Result<S, Box<InputErrorParts>> {
+    let mut object = MaybeUninit::<S>::uninit();
+    let (fields, flattened) = const {
+        let fields = S::FIELDS.entries().fields;
+        (fields, any_flattened(fields))
+    };
+    let start = object.as_mut_ptr().cast();
+    // SAFETY: `S::FIELDS` is right about `S`, and there is room for one.
+    match unsafe { read_all(value, fields, flattened, &S::type_name, start) } {
+        // SAFETY: there was no error, so every field is there.
+        None => Ok(unsafe { object.assume_init() }),
+        Some(error) => Err(error),
+    }
+}
+
+/// The fields that are read already. They are dropped with it.
+struct Filled {
+    object: *mut u8,
+    fields: &'static [ReadField],
+}
+
+impl Drop for Filled {
+    fn drop(&mut self) {
+        // SAFETY: only fields that are there are put in here, and `read_all` forgets them
+        // when the object is complete.
+        unsafe { drop_fields(self.fields, self.object) };
+    }
+}
+
+/// Reads the fields into `object`, up to the first error. Without one all of them are
+/// there, and with one none is.
+///
+/// # Safety
+///
+/// `fields` is right about a struct that there is room for at `object`.
+unsafe fn read_all(
+    value: &mut Supplied<'_>,
+    fields: &'static [ReadField],
+    flattened: bool,
+    type_name: &dyn Fn() -> Cow<'static, str>,
+    object: *mut u8,
+) -> Option<Box<InputErrorParts>> {
+    if !value.is_object() {
+        return Some(value.unexpected(type_name()));
+    }
+    if flattened && matches!(value, Supplied::Owned(_)) {
+        // Such a field reads the whole object, so the others leave their values in it.
+        // SAFETY: as for this.
+        return unsafe { read_all(&mut value.lend(), fields, flattened, type_name, object) };
+    }
+    let mut filled = Filled {
+        object,
+        fields: &[],
+    };
+    for (index, field) in fields.iter().enumerate() {
+        let ReadField {
+            name, ops, options, ..
+        } = field;
+        let mut value = match options.role {
+            Role::Named => value.field(name),
+            Role::Flattened => value.lend(),
+            Role::Skipped => Supplied::Absent,
+        };
+        let given = !matches!(value, Supplied::Absent) || options.default.is_none();
+        // SAFETY: `fields` is right, so there is room for the field, and nothing is
+        // there yet, since each one is in there once.
+        let at = unsafe { object.add(field.offset) };
+        let read = match options.default {
+            Some(preset) if !given => {
+                // SAFETY: as above, and the options are for the type of the field.
+                unsafe {
+                    match preset {
+                        Preset::Made(fill, default) => fill(at, default),
+                        Preset::Copied(value) => {
+                            at.copy_from_nonoverlapping(value, ops.get().size);
+                        }
+                    }
+                }
+                None
+            }
+            // SAFETY: as above.
+            _ => unsafe { read_one(ops.get(), at, &mut value) },
+        };
+        let refusal = match read {
+            Some(error) => Some(Refusal {
+                error,
+                from: ops.get().name(),
+            }),
+            None => {
+                filled.fields = &fields[..=index];
+                // SAFETY: the field is there now, and nothing else uses it.
+                options
+                    .check
+                    .and_then(|check| unsafe { check.of(at, given) })
+            }
+        };
+        if let Some(Refusal { mut error, from }) = refusal {
+            if options.role == Role::Named {
+                error.push_step(PathSegment::Field((*name).to_owned()));
+            }
+            let mut error = error.propagated(from, type_name());
+            if options.secret {
+                error.hide_value();
+            }
+            // Before the error is returned: it would stay in memory if one of them panics
+            // after that.
+            drop(filled);
+            return Some(error);
+        }
+    }
+    std::mem::forget(filled);
+    None
+}
+
+/// Room for values of one type, which are in there from the start on.
+struct Room {
+    start: *mut u8,
+    /// How many are there. They are dropped with it.
+    len: usize,
+    /// For how many there is room.
+    room: usize,
+    ops: &'static ReadOps,
+}
+
+impl Room {
+    const fn new(ops: &'static ReadOps) -> Self {
+        Self {
+            start: std::ptr::without_provenance_mut(ops.align),
+            len: 0,
+            room: 0,
+            ops,
+        }
+    }
+
+    /// Makes room for one more, and more than that if there are to be `all` of them.
+    /// `false` if there cannot be.
+    #[inline(never)]
+    fn grow(&mut self, all: usize) -> bool {
+        /// A list that takes no more than this many bytes gets them at once. For a
+        /// longer one, whoever sent it has to send what is right first.
+        const FIRST: usize = 1024;
+
+        let room = self
+            .room
+            .saturating_mul(2)
+            .max(FIRST / self.ops.size.clamp(1, FIRST / 4))
+            .min(all)
+            .max(self.len + 1);
+        let (Some(old), Some(new)) = (self.ops.layout(self.room), self.ops.layout(room)) else {
+            return false;
+        };
+        if new.size() > 0 {
+            // SAFETY: neither has the size 0, and the memory there is, if there is
+            // any, was allocated here with the layout `old`.
+            let start = unsafe {
+                if old.size() == 0 {
+                    alloc::alloc(new)
+                } else {
+                    alloc::realloc(self.start, old, new.size())
+                }
+            };
+            if start.is_null() {
+                alloc::handle_alloc_error(new);
+            }
+            self.start = start;
+        }
+        self.room = room;
+        true
+    }
+
+    /// Reads one more.
+    #[inline]
+    fn read(&mut self, all: usize, value: &mut Supplied<'_>) -> Option<Box<InputErrorParts>> {
+        if self.len == self.room && !self.grow(all) {
+            return Some(InputErrorParts::new(
+                "There are too many items.".to_owned(),
+                None,
+            ));
+        }
+        // SAFETY: there is room for one more after the `len` that are there.
+        let error = unsafe {
+            let at = self.start.add(self.len * self.ops.size);
+            read_one(self.ops, at, value)
+        };
+        if error.is_none() {
+            self.len += 1;
+        }
+        error
+    }
+
+    /// The first of them, all of which are someone else's from now on, as is the
+    /// memory.
+    fn into_start(self) -> *mut u8 {
+        ManuallyDrop::new(self).start
+    }
+}
+
+impl Drop for Room {
+    fn drop(&mut self) {
+        // SAFETY: there are `len` of them in memory that was allocated here for `room`, and
+        // neither is used again.
+        unsafe {
+            let _memory = Memory {
+                of: self.ops,
+                start: self.start,
+                room: self.room,
+            };
+            self.ops.drop_all(self.start, self.len);
+        }
+    }
+}
+
+impl ReadOps {
+    /// The name of the type.
+    fn name(&'static self) -> Cow<'static, str> {
+        match self.how {
+            How::Code { qualified, .. } => match qualified() {
+                Cow::Borrowed(name) => Cow::Borrowed(name.strip_suffix('!').unwrap_or(name)),
+                Cow::Owned(mut name) => {
+                    if name.ends_with('!') {
+                        name.pop();
+                    }
+                    Cow::Owned(name)
+                }
+            },
+            How::Object { name, .. } => name.get(),
+            How::Enum(head) => head.get().name.get(),
+            How::Nullable { inner, .. } | How::Boxed(inner) | How::Shared { inner, .. } => {
+                inner.get().name()
+            }
+            How::List { inner, .. } => Cow::Owned(format!("[{}]", inner.get().qualified())),
+        }
+    }
+
+    /// The same, with a `!` at the end if it is not nullable.
+    fn qualified(&'static self) -> Text {
+        match self.how {
+            How::Code { qualified, .. } => qualified(),
+            How::Nullable { inner, .. } => inner.get().name(),
+            How::Boxed(inner) | How::Shared { inner, .. } => inner.get().qualified(),
+            How::Object { .. } | How::Enum(_) | How::List { .. } => {
+                Cow::Owned(format!("{}!", self.name()))
+            }
+        }
+    }
+}
+
+/// [`read_into`], without a call of it for a scalar, as nearly every value is.
+///
+/// # Safety
+///
+/// As for [`read_into`].
+#[inline]
+unsafe fn read_one(
+    ops: &'static ReadOps,
+    to: *mut u8,
+    value: &mut Supplied<'_>,
+) -> Option<Box<InputErrorParts>> {
+    if let How::Code { read, .. } = ops.how {
+        // SAFETY: as above.
+        return unsafe { read(to, value) };
+    }
+    // SAFETY: as above.
+    unsafe { read_into(ops, to, value) }
+}
+
+/// Reads a value into `to`. It is there unless an error is returned.
+///
+/// # Safety
+///
+/// There is room for a value of the type of `ops`.
+unsafe fn read_into(
+    ops: &'static ReadOps,
+    to: *mut u8,
+    value: &mut Supplied<'_>,
+) -> Option<Box<InputErrorParts>> {
+    match &ops.how {
+        // SAFETY: as above.
+        How::Code { read, .. } => unsafe { read(to, value) },
+        // SAFETY: as above. The fields are those of the type, as `ReadTable` says.
+        How::Object {
+            fields,
+            flattened,
+            name,
+            ..
+        } => unsafe { read_all(value, fields, *flattened, &|| name.get(), to) },
+        How::Enum(head) => {
+            let EnumHead {
+                name,
+                names,
+                values,
+                len,
+                ..
+            } = head.get();
+            let mut index = 0;
+            let error = find_name(value, names, *len, &|| name.get(), &mut index);
+            if error.is_none() {
+                // SAFETY: there is a value for each name, which can be copied.
+                // It is not read as a number: nobody says that all of it was written.
+                unsafe {
+                    match ops.size {
+                        // As nearly every enum is, and there is no call for it then.
+                        1 => values.add(index).copy_to_nonoverlapping(to, 1),
+                        size => values.add(index * size).copy_to_nonoverlapping(to, size),
+                    }
+                };
+            }
+            error
+        }
+        How::Nullable {
+            inner, none, some, ..
+        } => {
+            // SAFETY: an `Option` has room for what it is of. That is there then, and
+            // `some` turns it into the `Option`. A `None` has nothing in it that cannot be
+            // copied.
+            unsafe {
+                if value.is_null() {
+                    none.copy_to_nonoverlapping(to, ops.size);
+                    return None;
+                }
+                let error = read_one(inner.get(), to, value);
+                if error.is_none()
+                    && let Some(some) = some
+                {
+                    some(to);
+                }
+                error
+            }
+        }
+        // SAFETY: as above.
+        How::Boxed(_) | How::Shared { .. } => unsafe { read_behind(ops, to, value) },
+        // SAFETY: as above.
+        How::List { inner, make, .. } => unsafe { read_list(ops, inner.get(), *make, to, value) },
+    }
+}
+
+/// Reads what a `Box` or an `Arc` is of, and nothing for any other type.
+///
+/// # Safety
+///
+/// As for [`read_into`].
+#[inline(never)]
+unsafe fn read_behind(
+    ops: &'static ReadOps,
+    to: *mut u8,
+    value: &mut Supplied<'_>,
+) -> Option<Box<InputErrorParts>> {
+    let (inner, make) = match ops.how {
+        How::Boxed(inner) => (inner, None),
+        How::Shared { inner, make, .. } => (inner, Some(make)),
+        _ => return Some(value.unexpected(ops.name())),
+    };
+    let mut room = Room::new(inner.get());
+    let error = room.read(1, value);
+    if error.is_some() {
+        // As in `read_all`.
+        drop(room);
+        return error;
+    }
+    match make {
+        // SAFETY: a `Box` is a pointer to a value in memory of the global allocator
+        // with the layout of the value, which is what is in `room`.
+        None => unsafe { to.cast::<*mut u8>().write(room.into_start()) },
+        Some(make) => {
+            room.len = 0;
+            let ReadOps { size, align, .. } = *room.ops;
+            // SAFETY: the value is there, and `room` does not drop it any more. There is an
+            // `Arc` of just that size and alignment around it then.
+            unsafe { make(to, into_arc(room.start, size, align)) };
+        }
+    }
+    None
+}
+
+/// Reads a list. A value that is neither a list nor null stands for a list of one.
+///
+/// # Safety
+///
+/// There is room for a `Vec` of values of the type of `inner`, which `make` is for.
+#[inline(never)]
+unsafe fn read_list(
+    ops: &'static ReadOps,
+    inner: &'static ReadOps,
+    make: unsafe fn(*mut u8, *mut u8, usize, usize),
+    to: *mut u8,
+    value: &mut Supplied<'_>,
+) -> Option<Box<InputErrorParts>> {
+    let mut items = Room::new(inner);
+    let wrong = |error: Box<InputErrorParts>| error.propagated(inner.name(), ops.name());
+    let mut read = |all, value: &mut Supplied<'_>| {
+        items.read(all, value).map(|error| {
+            let mut error = wrong(error);
+            error.push_step(PathSegment::Index(items.len));
+            error
+        })
+    };
+    let error = match value {
+        Supplied::Lent(Value::List(values)) => values
+            .iter()
+            .find_map(|value| read(values.len(), &mut Supplied::Lent(value))),
+        Supplied::Owned(Value::List(values)) => {
+            let all = values.len();
+            values
+                .iter_mut()
+                .find_map(|value| read(all, &mut Supplied::Owned(std::mem::take(value))))
+        }
+        Supplied::WrittenList(values, env) => values
+            .iter()
+            .find_map(|value| read(values.len(), &mut Supplied::written_item(value, env))),
+        value if value.is_null() => return Some(value.unexpected(ops.name())),
+        value => items.read(1, value).map(wrong),
+    };
+    if error.is_some() {
+        // As in `read_all`.
+        drop(items);
+        return error;
+    }
+    let (len, room) = (items.len, items.room);
+    // SAFETY: `len` items are there, in memory for `room` of them.
+    unsafe { make(to, items.into_start(), len, room) };
+    None
+}
+
+/// The value of what is at `at`, or the first error.
+///
+/// # Safety
+///
+/// A value of the type of `ops` is there.
+unsafe fn write_from(ops: &'static ReadOps, at: *const u8) -> crate::Result<Value> {
+    // SAFETY: each step gets the address of what is in the value that is there, and
+    // goes on with the type of it.
+    unsafe {
+        match ops.how {
+            How::Code { write, .. } => write(at),
+            How::Object { fields, .. } => write_all(at, fields),
+            How::Enum(head) => Ok(super::enum_name_value(head.get().name_at(at))),
+            How::Nullable { inner, step, .. } => {
+                let at = step(at);
+                if at.is_null() {
+                    return Ok(Value::Null);
+                }
+                write_from(inner.get(), at)
+            }
+            How::Boxed(inner) => write_from(inner.get(), at.cast::<*const u8>().read()),
+            How::Shared { inner, step, .. } => write_from(inner.get(), step(at)),
+            How::List { inner, items, .. } => {
+                let (inner, items) = (inner.get(), items(at));
+                (0..items.len())
+                    .map(|index| write_from(inner, items.cast::<u8>().add(index * inner.size)))
+                    .collect::<crate::Result<_>>()
+                    .map(Value::List)
+            }
+        }
+    }
+}
+
+/// Reads a value whose type has a [`Reads`].
+#[inline]
+pub(crate) fn read<T: InputType>(value: &mut Supplied<'_>) -> Result<T, Box<InputErrorParts>> {
+    let mut room = MaybeUninit::<T>::uninit();
+    // SAFETY: there is room for a `T`.
+    match unsafe { read_into(ops_of::<T>().get(), room.as_mut_ptr().cast(), value) } {
+        // SAFETY: there was no error, so it is there.
+        None => Ok(unsafe { room.assume_init() }),
+        Some(error) => Err(error),
+    }
+}
+
+/// The types of the arguments of a field, as a tuple of them.
+///
+/// # Safety
+///
+/// `OF` has what is known of each type, and where it is in the tuple.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(message = "the types of these arguments are not all input types")]
+pub unsafe trait Args: Sized {
+    const OF: &'static [ArgPlace];
+}
+
+/// Where an argument is in the tuple of all of them.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct ArgPlace(Ops, usize);
+
+macro_rules! args {
+    ($($name:ident $index:tt)*) => {
+        args!(@ [] $($name $index)*);
+    };
+    (@ [$($done:tt)*]) => {};
+    (@ [$($done:ident $at:tt)*] $name:ident $index:tt $($rest:tt)*) => {
+        // SAFETY: these are the types, and the compiler says where each one is.
+        unsafe impl<$($done: InputType,)* $name: InputType> Args for ($($done,)* $name,) {
+            const OF: &'static [ArgPlace] = &[
+                $(ArgPlace(Known::<$done>::OPS, offset_of!(Self, $at)),)*
+                ArgPlace(Known::<$name>::OPS, offset_of!(Self, $index)),
+            ];
+        }
+        args!(@ [$($done $at)* $name $index] $($rest)*);
+    };
+}
+args!(A 0 B 1 C 2 D 3 E 4 F 5 G 6 H 7 I 8 J 9 K 10 L 11);
+
+#[cfg(feature = "resolvers")]
+/// Arguments of a field, up to the first one that is wrong.
+#[doc(hidden)]
+pub fn args<T: Args>(ctx: &Context<'_>, names: &[&str]) -> Result<T, Box<ServerError>> {
+    let mut all = MaybeUninit::<T>::uninit();
+    // SAFETY: `T::OF` is right about `T`, and there is room for one.
+    match unsafe { read_args(ctx, names, T::OF, all.as_mut_ptr().cast()) } {
+        // SAFETY: there was no error, so all of them are there.
+        None => Ok(unsafe { all.assume_init() }),
+        Some(err) => Err(err),
+    }
+}
+
+#[cfg(feature = "resolvers")]
+/// Reads the arguments into `to`. Without an error all of them are there, and with one
+/// none is.
+///
+/// # Safety
+///
+/// There is room at `to` for a tuple that `of` is right about.
+pub(super) unsafe fn read_args(
+    ctx: &Context<'_>,
+    names: &[&str],
+    of: &'static [ArgPlace],
+    to: *mut u8,
+) -> Option<Box<ServerError>> {
+    /// Those that are read already.
+    struct Read {
+        of: &'static [ArgPlace],
+        at: *mut u8,
+    }
+
+    impl Drop for Read {
+        fn drop(&mut self) {
+            each_dropped(self.of.len(), &|index| {
+                if let Some(ArgPlace(ops, offset)) = self.of.get(index) {
+                    // SAFETY: only those that are there are put in here, and they are
+                    // forgotten when all of them are.
+                    unsafe { ops.get().drop_at(self.at.add(*offset)) };
+                }
+            });
+        }
+    }
+
+    let mut read = Read { of: &[], at: to };
+    for (index, ArgPlace(ops, offset)) in of.iter().enumerate() {
+        let mut argument = Argument::default();
+        let name = names.get(index).copied().unwrap_or_default();
+        let err = match ctx.argument(name, &mut argument) {
+            Ok(mut value) => {
+                // SAFETY: `of` is right, so there is room for it.
+                let error = unsafe { read_one(ops.get(), to.add(*offset), &mut value) };
+                value.discard();
+                error.map(|error| argument.refused(error))
+            }
+            Err(err) => Some(err),
+        };
+        if err.is_some() {
+            // Before the error is returned: it would stay in memory if one of them panics
+            // after that.
+            drop(read);
+            return err;
+        }
+        read.of = &of[..=index];
+    }
+    std::mem::forget(read);
+    None
+}
+
+/// The value of one whose type has a [`Reads`].
+#[inline]
+pub(crate) fn write<T: InputType>(value: &T) -> crate::Result<Value> {
+    // SAFETY: a `T` is there.
+    unsafe { write_from(ops_of::<T>().get(), std::ptr::from_ref(value).cast()) }
+}
+
+/// The value of an input object, or the first error.
+#[doc(hidden)]
+pub fn write_object<S: ReadFields>(object: &S) -> crate::Result<Value> {
+    let fields = const { S::FIELDS.entries().fields };
+    // SAFETY: `S::FIELDS` is right about `S`.
+    unsafe { write_all(std::ptr::from_ref(object).cast(), fields) }
+}
+
+/// # Safety
+///
+/// `fields` is right about what is at `object`.
+unsafe fn write_all(object: *const u8, fields: &'static [ReadField]) -> crate::Result<Value> {
+    let mut values = IndexMap::with_capacity_and_hasher(fields.len(), Default::default());
+    for field in fields {
+        let role = field.options.role;
+        if role == Role::Skipped {
+            continue;
+        }
+        // SAFETY: as above, so the field is there.
+        let value = unsafe { write_from(field.ops.get(), object.add(field.offset)) }?;
+        match (role, value) {
+            (Role::Flattened, Value::Object(more)) => values.extend(more),
+            (Role::Flattened, _) => {}
+            (_, value) => {
+                values.insert(Name::new(field.name), value);
+            }
+        }
+    }
+    Ok(Value::Object(values))
+}
+
+/// What `InputType::parse` returns for what `InputType::read_value` does.
+#[doc(hidden)]
+#[inline]
+pub fn from_read<T>(value: Result<T, Box<InputErrorParts>>) -> InputValueResult<T> {
+    value.map_err(InputValueError::from_parts)
+}
+
+/// What the validator of an input object says.
+#[doc(hidden)]
+pub fn rejected<S, T>(error: InputValueError<T>) -> Result<S, Box<InputErrorParts>> {
+    Err(error.parts)
+}
+
+/// The places of these fields of the struct that the pointer `$object` is for. It is for
+/// an `unsafe` block, and takes nothing but names.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __places {
+    ($object:ident $places:ident $($field:ident)*) => {
+        $crate::resolver_utils::$places($(&raw mut (*$object).$field),*)
+    };
+    ($object:ident $places:ident $($field:ident)*; $($rest:tt)+) => {
+        $crate::resolver_utils::PlacesThen(
+            $crate::resolver_utils::$places($(&raw mut (*$object).$field),*),
+            $crate::__places!($object $($rest)+),
+        )
+    };
+}
+
+/// The [`Fields`] of an object, `Self`: how many there are, the fields of the struct, the
+/// texts and the rest that are in the [`HeldColumns`]. No more than 32 fields are after
+/// the name of what has the places of so many, and a `;` is between any two of these.
+///
+/// ```
+/// use graphql_turbo::resolver_utils::{Fields, HeldColumns};
+///
+/// struct Size {
+///     width: i32,
+///     height: i32,
+/// }
+///
+/// impl Size {
+///     const FIELDS: Fields<Self, HeldColumns> = graphql_turbo::__held_fields!(
+///         2 [Places2 width height] "width\0\0height\0" []
+///     );
+/// }
+/// # fn main() {
+/// Size::FIELDS.entries();
+/// # }
+/// ```
+///
+/// A field of a packed struct cannot be borrowed:
+///
+/// ```compile_fail,E0080
+/// #[derive(graphql_turbo::SimpleObject)]
+/// #[repr(packed)]
+/// struct Packed {
+///     small: bool,
+///     wide: f64,
+/// }
+/// # fn main() {
+/// graphql_turbo::resolver_utils::plain(&Packed { small: true, wide: 0.5 });
+/// # }
+/// ```
+///
+/// The fields are those of no other struct:
+///
+/// ```compile_fail,E0308
+/// # use graphql_turbo::resolver_utils::{Fields, HeldColumns};
+/// struct Small {
+///     value: bool,
+/// }
+/// struct Large {
+///     value: String,
+/// }
+///
+/// impl Small {
+///     const FIELDS: Fields<Large, HeldColumns> =
+///         graphql_turbo::__held_fields!(1 [Places1 value] "value\0" []);
+/// }
+/// ```
+///
+/// Nor are they those of a union:
+///
+/// ```compile_fail
+/// # use graphql_turbo::resolver_utils::{Fields, HeldColumns};
+/// union Either {
+///     number: u64,
+///     text: &'static str,
+/// }
+///
+/// impl Either {
+///     const FIELDS: Fields<Self, HeldColumns> =
+///         graphql_turbo::__held_fields!(1 [Places1 text] "text\0" []);
+/// }
+/// ```
+///
+/// There are as many as it says:
+///
+/// ```compile_fail,E0080
+/// # use graphql_turbo::resolver_utils::{Fields, HeldColumns};
+/// struct Small {
+///     value: bool,
+/// }
+///
+/// impl Small {
+///     const FIELDS: Fields<Self, HeldColumns> =
+///         graphql_turbo::__held_fields!(2 [Places1 value] "value\0" []);
+/// }
+/// # fn main() {
+/// Small::FIELDS.entries();
+/// # }
+/// ```
+///
+/// A call of the functions that this is made of is no way around `unsafe`:
+///
+/// ```compile_fail,E0133
+/// use graphql_turbo::resolver_utils::{HeldField, Places1, held_fields};
+///
+/// let (one, mut two) = (1_u8, true);
+/// let _: [HeldField; 1] = held_fields(&raw const one, Places1(&raw mut two));
+/// ```
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __held_fields {
+    (
+        $count:literal [$($places:ident $($field:ident)*);+] $texts:literal $more:expr
+    ) => {{
+        // What comes from outside is not in the `unsafe` block.
+        let __gql_more = const { &$more };
+        let __gql_fields: &'static [_; $count] = &const {
+            let mut __gql_object = $crate::resolver_utils::mem::MaybeUninit::<Self>::uninit();
+            let __gql_object = &raw mut __gql_object as *mut Self;
+            // SAFETY: as in `__held_object`.
+            unsafe {
+                let Self { .. } = *__gql_object;
+                $crate::resolver_utils::held_fields(
+                    __gql_object,
+                    $crate::__places!(__gql_object $($places $($field)*);+),
+                )
+            }
+        };
+        // SAFETY: the places are those of fields of an object of this type.
+        unsafe {
+            $crate::resolver_utils::Fields::<Self, _>::new(
+                $crate::resolver_utils::HeldColumns::new(__gql_fields, $texts, __gql_more),
+            )
+        }
+    }};
+}
+
+/// All that an object needs that only holds its fields: how many there are, its name and
+/// its description in the schema, the texts and the fields as for [`__held_fields!`], and
+/// a [`HeldMore`] if there is more to it.
+///
+/// One static has all of it, so that the compiler checks and evaluates one.
+///
+/// What is written in it is no way around `unsafe`:
+///
+/// ```compile_fail,E0133
+/// struct Small {
+///     value: bool,
+/// }
+/// graphql_turbo::__held_object! {
+///     Small 1 "Small!" "" "value\0" [Places1 value] std::mem::zeroed()
+/// }
+/// # fn main() {}
+/// ```
+///
+/// Nor can it be used for a union:
+///
+/// ```compile_fail
+/// union Either {
+///     number: u64,
+///     text: &'static str,
+/// }
+/// graphql_turbo::__held_object! { Either 1 "Either!" "" "text\0" [Places1 text] }
+/// # fn main() {}
+/// ```
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __held_object {
+    (
+        $(#[$allow:meta])?
+        $ty:ident $count:literal $name:literal $description:literal $texts:literal
+        [$($places:ident $($field:ident)*);+] $($more:expr)?
+    ) => {
+        impl $crate::ObjectType for $ty {}
+        impl $crate::OutputType for $ty {}
+        $(#[$allow])?
+        impl $crate::resolver_utils::Output for $ty {
+            const HELD: $crate::resolver_utils::Shows<Self> = {
+                static __GQL_TABLE: $crate::resolver_utils::HeldTable<$count> = {
+                    // What comes from outside is not in the `unsafe` block.
+                    let __gql_more = [$(const { &$more })?];
+                    let mut __gql_object =
+                        $crate::resolver_utils::mem::MaybeUninit::<$ty>::uninit();
+                    let __gql_object = &raw mut __gql_object as *mut $ty;
+                    // SAFETY: only places are taken, and nothing of the object is read, for
+                    // the pattern takes nothing of it. It does not compile for a union,
+                    // whose patterns have no `..`, and a constant does not compile if the
+                    // field is one of what the type is a `Deref` to. So the places are those
+                    // of fields of an object of this type, and it is this static that the
+                    // table is for.
+                    unsafe {
+                        let $ty { .. } = *__gql_object;
+                        $crate::resolver_utils::HeldTable::new(
+                            &__GQL_TABLE,
+                            [$crate::__rust_name!($ty), $name, $description, $texts],
+                            __gql_more,
+                            __gql_object,
+                            $crate::__places!(__gql_object $($places $($field)*);+),
+                        )
+                    }
+                };
+                // SAFETY: it is the table of this type.
+                unsafe { $crate::resolver_utils::Shows::object(&__GQL_TABLE) }
+            };
+        }
+    };
+}
+
+/// The same for an input object, which has to have every field of the struct: how many
+/// there are, the names in the schema, their descriptions, the fields, the calls on
+/// [`Options`] for some, each after where its field is in the places, and the fields that
+/// are not in the schema.
+///
+/// ```
+/// use graphql_turbo::resolver_utils::{Fields, ReadColumns};
+///
+/// struct Size {
+///     width: i32,
+///     height: i32,
+/// }
+///
+/// impl Size {
+///     const FIELDS: Fields<Self, ReadColumns> = graphql_turbo::__read_fields!(
+///         2 ["width" "height"] "" [Places2 width height] [[1](.or(None, || 2))] [Places0]
+///     );
+/// }
+/// # fn main() {
+/// Size::FIELDS.entries();
+/// # }
+/// ```
+///
+/// One is missing here:
+///
+/// ```compile_fail,E0027
+/// # use graphql_turbo::resolver_utils::{Fields, ReadColumns};
+/// # struct Size {
+/// #     width: i32,
+/// #     height: i32,
+/// # }
+/// # impl Size {
+/// const FIELDS: Fields<Self, ReadColumns> = graphql_turbo::__read_fields!(
+///     1 ["width"] "" [Places1 width] [] [Places0]
+/// );
+/// # }
+/// ```
+///
+/// And there twice here:
+///
+/// ```compile_fail,E0025
+/// # use graphql_turbo::resolver_utils::{Fields, ReadColumns};
+/// # struct Size {
+/// #     width: i32,
+/// #     height: i32,
+/// # }
+/// # impl Size {
+/// const FIELDS: Fields<Self, ReadColumns> = graphql_turbo::__read_fields!(
+///     3 ["width" "height"] "" [Places2 width height] [] [Places1 width]
+/// );
+/// # }
+/// ```
+///
+/// A default is not in an `unsafe` block, nor may it be of another type:
+///
+/// ```compile_fail,E0133
+/// # use graphql_turbo::resolver_utils::{Fields, ReadColumns};
+/// # struct Size {
+/// #     width: i32,
+/// # }
+/// unsafe fn width() -> i32 {
+///     1
+/// }
+/// # impl Size {
+/// const FIELDS: Fields<Self, ReadColumns> = graphql_turbo::__read_fields!(
+///     1 ["width"] "" [Places1 width] [[0](.or(None, || width()))] [Places0]
+/// );
+/// # }
+/// ```
+///
+/// ```compile_fail,E0308
+/// # use graphql_turbo::resolver_utils::{Fields, ReadColumns};
+/// # struct Size {
+/// #     width: i32,
+/// # }
+/// # impl Size {
+/// const FIELDS: Fields<Self, ReadColumns> = graphql_turbo::__read_fields!(
+///     1 ["width"] "" [Places1 width] [[0](.or(None, || 1_i64))] [Places0]
+/// );
+/// # }
+/// ```
+///
+/// ```compile_fail,E0308
+/// # use graphql_turbo::resolver_utils::{Fields, ReadColumns};
+/// # struct Size {
+/// #     width: i32,
+/// # }
+/// # impl Size {
+/// const FIELDS: Fields<Self, ReadColumns> = graphql_turbo::__read_fields!(
+///     1 ["width"] "" [Places1 width] [[0](.is("1", &1_i64))] [Places0]
+/// );
+/// # }
+/// ```
+///
+/// The fields are those of no other struct, nor of a union:
+///
+/// ```compile_fail,E0308
+/// # use graphql_turbo::resolver_utils::{Fields, ReadColumns};
+/// # struct Size {
+/// #     width: i32,
+/// # }
+/// struct Large {
+///     width: String,
+/// }
+/// # impl Size {
+/// const FIELDS: Fields<Large, ReadColumns> =
+///     graphql_turbo::__read_fields!(1 ["width"] "" [Places1 width] [] [Places0]);
+/// # }
+/// ```
+///
+/// ```compile_fail
+/// # use graphql_turbo::resolver_utils::{Fields, ReadColumns};
+/// union Either {
+///     width: i32,
+/// }
+/// impl Either {
+///     const FIELDS: Fields<Self, ReadColumns> =
+///         graphql_turbo::__read_fields!(1 ["width"] "" [Places1 width] [] [Places0]);
+/// }
+/// ```
+///
+/// A field that is a `fn(&'a str)` is not one that is only for a `&'static str`, although
+/// that is a supertype of it. It would keep the text of a caller for good:
+///
+/// ```compile_fail
+/// use std::borrow::Cow;
+///
+/// use graphql_turbo::{registry::*, *};
+///
+/// struct Keep<'a>(fn(&'a str));
+///
+/// impl InputType for Keep<'static> {
+///     type RawValueType = Self;
+///
+///     fn type_name() -> Cow<'static, str> {
+///         "Keep".into()
+///     }
+///
+///     fn create_type_info(registry: &mut Registry) -> Text {
+///         <bool as InputType>::create_type_info(registry)
+///     }
+///
+///     fn parse(_: Option<Value>) -> InputValueResult<Self> {
+///         Ok(Keep(|_| {}))
+///     }
+///
+///     fn to_value(&self) -> Result<Value> {
+///         Ok(Value::Null)
+///     }
+///
+///     fn as_raw_value(&self) -> Option<&Self> {
+///         Some(self)
+///     }
+/// }
+///
+/// #[derive(InputObject)]
+/// struct Holder<'a> {
+///     keep: Keep<'a>,
+/// }
+/// # fn main() {}
+/// ```
+///
+/// What is written in it is no way around `unsafe`:
+///
+/// ```compile_fail,E0133
+/// # use graphql_turbo::resolver_utils::{Fields, ReadColumns};
+/// # const unsafe fn seven() -> fn() -> u8 {
+/// #     || 7
+/// # }
+/// struct Small {
+///     value: u8,
+/// }
+/// impl Small {
+///     const FIELDS: Fields<Self, ReadColumns> = graphql_turbo::__read_fields!(
+///         1 ["value"] "" [Places1 value] [[0](.or(None, seven()))] [Places0]
+///     );
+/// }
+/// ```
+///
+/// ```compile_fail,E0133
+/// use graphql_turbo::resolver_utils::{Places0, Places1, ReadField, read_fields};
+///
+/// let (one, mut two) = (1_u8, true);
+/// let places = Places1(&raw mut two);
+/// let _: [ReadField; 1] = read_fields(&raw const one, &[""], &places, [], Places0());
+/// ```
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __read_fields {
+    (
+        $count:literal [$($name:literal)*] $descriptions:literal
+        [$($places:ident $($field:ident)*);+] [$([$($slot:tt)+]($($options:tt)+))*]
+        [$($more_places:ident $($skipped:ident)*);+]
+    ) => {{
+        let __gql_fields: &'static [_; $count] = &const {
+            let mut __gql_object = $crate::resolver_utils::mem::MaybeUninit::<Self>::uninit();
+            let __gql_object = &raw mut __gql_object as *mut Self;
+            // SAFETY: as in `__read_object`.
+            let mut __gql_places = unsafe {
+                let Self { $($($field: _,)*)+ $($($skipped: _,)*)+ } = *__gql_object;
+                let Self { .. } = *__gql_object;
+                $crate::__places!(__gql_object $($places $($field)*);+)
+            };
+            // What comes from outside is not in the `unsafe` block.
+            let __gql_given = [$($crate::__given!(&__gql_places.$($slot)+, $($options)+)),*];
+            // SAFETY: as above.
+            unsafe {
+                $crate::resolver_utils::read_fields(
+                    __gql_object,
+                    &[$($name),*],
+                    &raw mut __gql_places,
+                    __gql_given,
+                    $crate::__places!(__gql_object $($more_places $($skipped)*);+),
+                )
+            }
+        };
+        // SAFETY: the places are those of fields of an object of this type, and there is
+        // one for each of these.
+        unsafe {
+            $crate::resolver_utils::Fields::<Self, _>::new(
+                $crate::resolver_utils::ReadColumns::new(__gql_fields, $descriptions),
+            )
+        }
+    }};
+}
+
+/// All that an input object needs whose fields are read without any code for it: its name
+/// and its description in the schema, the same as for [`__read_fields!`], and an
+/// [`InputObjectDesc`] if there is more to it.
+///
+/// ```compile_fail,E0133
+/// struct Small {
+///     value: u8,
+/// }
+/// graphql_turbo::__read_object! {
+///     Small "Small!" "" 1 ["value"] "" [Places1 value] [] [Places0] std::mem::zeroed()
+/// }
+/// # fn main() {}
+/// ```
+///
+/// ```compile_fail,E0027
+/// struct Small {
+///     value: u8,
+///     other: u8,
+/// }
+/// graphql_turbo::__read_object! {
+///     Small "Small!" "" 1 ["value"] "" [Places1 value] [] [Places0]
+/// }
+/// # fn main() {}
+/// ```
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __read_object {
+    (
+        $(#[$allow:meta])?
+        $ty:ident $qualified:literal $description:literal
+        $count:literal [$($name:literal)*] $descriptions:literal
+        [$($places:ident $($field:ident)*);+] [$([$($slot:tt)+]($($options:tt)+))*]
+        [$($more_places:ident $($skipped:ident)*);+] $($more:expr)?
+    ) => {
+        $(#[$allow])?
+        impl $crate::InputType for $ty {
+            type RawValueType = Self;
+
+            const READS: $crate::resolver_utils::Reads<Self> = {
+                static __GQL_TABLE: $crate::resolver_utils::ReadTable<$count> = {
+                    use $crate::resolver_utils::NotDropped as _;
+
+                    let mut __gql_object =
+                        $crate::resolver_utils::mem::MaybeUninit::<$ty>::uninit();
+                    let __gql_object = &raw mut __gql_object as *mut $ty;
+                    // SAFETY: only places are taken, and nothing of the object is read, for
+                    // the patterns take nothing of it. The first one does not compile if a
+                    // field is missing or there twice, nor if one is no field of the type
+                    // itself. The second one does not for a union.
+                    let mut __gql_places = unsafe {
+                        let $ty { $($($field: _,)*)+ $($($skipped: _,)*)+ } = *__gql_object;
+                        let $ty { .. } = *__gql_object;
+                        $crate::__places!(__gql_object $($places $($field)*);+)
+                    };
+                    // What comes from outside is not in the `unsafe` block.
+                    let __gql_given = [$($crate::__given!(&__gql_places.$($slot)+, $($options)+)),*];
+                    let __gql_more = [$(const { &$more })?];
+                    // SAFETY: as above, so the places are those of the fields of an object
+                    // of this type, and there is one for each of these. The options are for
+                    // some that are in there, and it is this static that the table is for.
+                    unsafe {
+                        $crate::resolver_utils::ReadTable::new(
+                            &__GQL_TABLE,
+                            [$crate::__rust_name!($ty), $qualified, $description, $descriptions],
+                            __gql_more,
+                            $crate::resolver_utils::Dropped::<$ty>::BY_ITSELF,
+                            __gql_object,
+                            &[$($name),*],
+                            &raw mut __gql_places,
+                            __gql_given,
+                            $crate::__places!(__gql_object $($more_places $($skipped)*);+),
+                        )
+                    }
+                };
+                // SAFETY: it is the table of this type.
+                unsafe { $crate::resolver_utils::Reads::object(&__GQL_TABLE) }
+            };
+        }
+        impl $crate::InputObjectType for $ty {}
+    };
+}
+
+#[cfg(all(test, feature = "resolvers"))]
+mod tests {
+    use std::{
+        panic::{AssertUnwindSafe, catch_unwind},
+        sync::{
+            Mutex,
+            atomic::{AtomicUsize, Ordering},
+        },
+    };
+
+    use super::{super::output::Kind, *};
+    use crate::{Enum, InputObject, SimpleObject, resolver_utils::ObjectRef, value};
+
+    #[derive(Enum, Copy, Clone, Debug, Eq, PartialEq)]
+    #[graphql(internal)]
+    enum Color {
+        Red,
+        Green,
+    }
+
+    /// Nobody's word is taken for the parts of the tables, and none is left out.
+    #[test]
+    fn tables_can_be_shared() {
+        fn is_sync<T: Sync>(_: &T) {}
+        fn held<const N: usize>(table: &HeldTable<N>) {
+            let HeldTable { head, fields } = table;
+            is_sync(head);
+            is_sync(fields);
+        }
+        fn read<const N: usize>(table: &ReadTable<N>) {
+            let ReadTable { head, fields } = table;
+            is_sync(head);
+            is_sync(fields);
+        }
+        let _ = (held::<1>, read::<1>);
+    }
+
+    fn size(value: &mut u8) {
+        *value *= 2;
+    }
+
+    /// Fields of many sizes, in an order that the compiler changes.
+    #[derive(InputObject, SimpleObject, Debug, PartialEq)]
+    #[graphql(internal, input_name = "MixedInput")]
+    struct Mixed {
+        small: bool,
+        text: String,
+        #[graphql(default = 3, process_with = "size")]
+        byte: u8,
+        next: Option<Box<Mixed>>,
+        #[graphql(default)]
+        numbers: Vec<i64>,
+        color: Option<Color>,
+        #[graphql(skip)]
+        hidden: u16,
+        wide: f64,
+    }
+
+    fn mixed() -> Mixed {
+        Mixed {
+            small: true,
+            text: "outer".to_owned(),
+            byte: 6,
+            next: Some(Box::new(Mixed {
+                small: false,
+                text: "inner".to_owned(),
+                byte: 3,
+                next: None,
+                numbers: vec![],
+                color: None,
+                hidden: 0,
+                wide: -0.5,
+            })),
+            numbers: vec![1, 2],
+            color: Some(Color::Green),
+            hidden: 0,
+            wide: 2.5,
+        }
+    }
+
+    fn mixed_value() -> Value {
+        value!({
+            "wide": 2.5,
+            "color": "GREEN",
+            "small": true,
+            "text": "outer",
+            "byte": 3,
+            "next": { "small": false, "text": "inner", "wide": -0.5 },
+            "numbers": [1, 2],
+        })
+    }
+
+    #[test]
+    fn an_object_is_read_and_written() {
+        let object = Mixed::read_value(&mut Supplied::Owned(mixed_value())).unwrap();
+        assert_eq!(object, mixed());
+        assert_eq!(
+            object.to_value().unwrap().to_string(),
+            "{small: true, text: \"outer\", byte: 6, next: {small: false, text: \"inner\", \
+             byte: 3, next: null, numbers: [], color: null, wide: -0.5}, numbers: [1, 2], \
+             color: GREEN, wide: 2.5}"
+        );
+    }
+
+    fn text(view: &View<'_>) -> String {
+        match &view.kind {
+            Kind::Str(text) => (*text).to_owned(),
+            _ => panic!("no text"),
+        }
+    }
+
+    #[test]
+    fn an_object_shows_its_fields() {
+        let objects = vec![mixed(), mixed()];
+        let list = Slice::new(&objects);
+        assert_eq!(list.len(), 2);
+        for index in 0..2 {
+            let view = list.at(index);
+            let Kind::Object(ObjectRef::Plain(object)) = view.kind else {
+                panic!("no object");
+            };
+            let names: Vec<_> = object.table().fields.names().collect();
+            assert_eq!(
+                names,
+                ["small", "text", "byte", "next", "numbers", "color", "wide"]
+            );
+            assert_eq!(text(&object.held(1)), "outer");
+            assert!(matches!(object.held(0).kind, Kind::Bool(true)));
+            let next = object.held(3);
+            let Kind::Object(ObjectRef::Plain(next)) = next.kind else {
+                panic!("no object");
+            };
+            assert_eq!(text(&next.held(1)), "inner");
+            assert!(matches!(next.held(3).kind, Kind::Null));
+            // There is no such field.
+            assert!(matches!(object.held(7).kind, Kind::Null));
+            assert!(matches!(object.held(u16::MAX).kind, Kind::Null));
+        }
+        assert!(matches!(list.at(2).kind, Kind::Null));
+        assert!(matches!(list.at(usize::MAX).kind, Kind::Null));
+        assert_eq!(Slice::new::<Mixed>(&[]).len(), 0);
+    }
+
+    /// Held by who counts.
+    static ALL: Mutex<()> = Mutex::new(());
+    static LIVE: AtomicUsize = AtomicUsize::new(0);
+    static MADE: AtomicUsize = AtomicUsize::new(0);
+
+    #[derive(Debug)]
+    struct Tracked(#[allow(dead_code)] String);
+
+    impl Tracked {
+        fn new(text: &str) -> Self {
+            LIVE.fetch_add(1, Ordering::Relaxed);
+            MADE.fetch_add(1, Ordering::Relaxed);
+            Self(text.to_owned())
+        }
+    }
+
+    impl Drop for Tracked {
+        fn drop(&mut self) {
+            LIVE.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+
+    impl InputType for Tracked {
+        type RawValueType = Self;
+
+        fn type_name() -> Cow<'static, str> {
+            "Tracked".into()
+        }
+
+        fn create_type_info(_: &mut crate::registry::Registry) -> crate::registry::Text {
+            "Tracked!".into()
+        }
+
+        fn parse(value: Option<Value>) -> InputValueResult<Self> {
+            match value {
+                Some(Value::String(text)) if text == "panic" => panic!("asked for"),
+                Some(Value::String(text)) => Ok(Self::new(&text)),
+                value => Err(InputValueError::expected_type(value.unwrap_or_default())),
+            }
+        }
+
+        fn to_value(&self) -> crate::Result<Value> {
+            Ok(Value::Null)
+        }
+
+        fn as_raw_value(&self) -> Option<&Self> {
+            Some(self)
+        }
+    }
+
+    fn refuse(value: &mut Tracked) {
+        assert!(value.0 != "refused", "asked for");
+    }
+
+    #[derive(InputObject, Debug)]
+    #[graphql(internal)]
+    struct Three {
+        #[allow(dead_code)]
+        one: Tracked,
+        #[graphql(default_with = "Tracked::new(\"two\")", process_with = "refuse")]
+        #[allow(dead_code)]
+        two: Tracked,
+        #[allow(dead_code)]
+        three: Tracked,
+    }
+
+    /// Every field that was read is dropped once, and no other is.
+    #[test]
+    fn what_was_read_is_dropped() {
+        let _all = ALL.lock().unwrap();
+        for (value, made, is_there) in [
+            (value!({"one": "1", "two": "2", "three": "3"}), 3, true),
+            (value!({"one": "1", "three": "3"}), 3, true),
+            (value!({"one": "1", "two": "2", "three": 3}), 2, false),
+            (value!({"one": "1", "two": 2, "three": "3"}), 1, false),
+            (value!({"one": 1}), 0, false),
+            (value!({}), 0, false),
+            (value!([]), 0, false),
+            (value!({"one": "1", "two": "refused"}), 2, false),
+            (value!({"one": "1", "two": "2", "three": "panic"}), 2, false),
+            (value!({"one": "panic"}), 0, false),
+        ] {
+            MADE.store(0, Ordering::Relaxed);
+            let said = value.to_string();
+            let read = catch_unwind(AssertUnwindSafe(|| {
+                Three::read_value(&mut Supplied::Owned(value)).ok()
+            }));
+            assert_eq!(matches!(read, Ok(Some(_))), is_there, "{said}");
+            assert_eq!(MADE.load(Ordering::Relaxed), made, "{said}");
+            let left = if is_there { 3 } else { 0 };
+            assert_eq!(LIVE.load(Ordering::Relaxed), left, "{said}");
+            drop(read);
+            assert_eq!(LIVE.load(Ordering::Relaxed), 0, "{said}");
+        }
+    }
+
+    #[derive(SimpleObject, Clone)]
+    #[graphql(internal)]
+    struct Borrowed<'a> {
+        text: &'a str,
+        more: Vec<&'a str>,
+    }
+
+    /// The view may be there longer than the object, if what it shows is.
+    #[test]
+    fn a_borrowed_text() {
+        let owned = "text".to_owned();
+        let object = Borrowed {
+            text: &owned,
+            more: vec![&owned; 2],
+        };
+        let plain = plain_coded(&object);
+        assert_eq!(text(&plain.held(0)), "text");
+        let more = plain.held(1);
+        let Kind::Slice(more) = more.kind else {
+            panic!("no slice");
+        };
+        assert_eq!(text(&more.at(1)), "text");
+    }
+
+    struct Unit;
+
+    impl Output for Unit {
+        fn view(&self) -> View<'_> {
+            true.into_returned().0
+        }
+    }
+
+    impl OutputType for Unit {
+        fn type_name() -> Cow<'static, str> {
+            "Unit".into()
+        }
+
+        fn create_type_info(_: &mut crate::registry::Registry) -> crate::registry::Text {
+            "Unit!".into()
+        }
+    }
+
+    #[test]
+    fn items_without_a_size() {
+        let items = Slice::new(&[Unit, Unit, Unit]);
+        assert!(matches!(items.at(2).kind, Kind::Bool(true)));
+        assert!(matches!(items.at(3).kind, Kind::Null));
+    }
+}

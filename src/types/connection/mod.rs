@@ -5,7 +5,7 @@ mod cursor;
 mod edge;
 mod page_info;
 
-use std::{fmt::Display, future::Future};
+use std::{borrow::Cow, fmt::Display, future::Future};
 
 pub use connection_type::Connection;
 pub use cursor::{CursorType, FloatCursorError, OpaqueCursor};
@@ -19,10 +19,16 @@ use crate::{Error, ErrorCode, ObjectType, OutputType, Result, SimpleObject};
 #[graphql(internal, fake)]
 pub struct EmptyFields;
 
-/// Used to specify the edge name.
+/// Used to specify the name and the description of the edge type.
 pub trait EdgeNameType: Send + Sync {
     /// Returns the edge type name.
     fn type_name<T: OutputType>() -> String;
+
+    /// Returns the description of the edge type, or `None` for a type without
+    /// one. `T` is the type of the node.
+    fn description<T: OutputType>() -> Option<Cow<'static, str>> {
+        Some("An edge in a connection.".into())
+    }
 }
 
 /// Name the edge type by default with the default format.
@@ -30,14 +36,27 @@ pub struct DefaultEdgeName;
 
 impl EdgeNameType for DefaultEdgeName {
     fn type_name<T: OutputType>() -> String {
-        format!("{}Edge", T::type_name())
+        named(T::type_name(), "Edge")
     }
 }
 
-/// Used to specify the connection name.
+/// Not generic, so every type of node shares it.
+fn named(node: Cow<'static, str>, what: &str) -> String {
+    let mut name = node.into_owned();
+    name.push_str(what);
+    name
+}
+
+/// Used to specify the name and the description of the connection type.
 pub trait ConnectionNameType: Send + Sync {
     /// Returns the connection type name.
     fn type_name<T: OutputType>() -> String;
+
+    /// Returns the description of the connection type, or `None` for a type
+    /// without one. `T` is the type of the node.
+    fn description<T: OutputType>() -> Option<Cow<'static, str>> {
+        Some("One page of a list.".into())
+    }
 }
 
 /// Name the connection type by default with the default format.
@@ -45,7 +64,7 @@ pub struct DefaultConnectionName;
 
 impl ConnectionNameType for DefaultConnectionName {
     fn type_name<T: OutputType>() -> String {
-        format!("{}Connection", T::type_name())
+        named(T::type_name(), "Connection")
     }
 }
 
@@ -72,9 +91,15 @@ impl NodesFieldSwitcherSealed for DisableNodesField {}
 impl NodesFieldSwitcherSealed for EnableNodesField {}
 
 /// Enable (at compile time) `nodes` field in GQL output of [`Connection`]
+///
+/// The Relay specification allows this field and does not ask for it. It is
+/// there by default.
 pub struct EnableNodesField;
 
 /// Disable (at compile time) `nodes` field in GQL output of [`Connection`]
+///
+/// What is left is what the Relay specification asks for: `pageInfo` and
+/// `edges`, and any additional fields.
 pub struct DisableNodesField;
 
 /// Parses the parameters and executes the query.
@@ -338,13 +363,13 @@ where
 /// }));
 /// # });
 /// ```
-pub async fn query_with<Cursor, T, F, R, E>(
+pub fn query_with<Cursor, T, F, R, E>(
     after: Option<String>,
     before: Option<String>,
     first: Option<i32>,
     last: Option<i32>,
     f: F,
-) -> Result<T>
+) -> impl Future<Output = Result<T>>
 where
     Cursor: CursorType + Send + Sync,
     <Cursor as CursorType>::Error: Display + Send + Sync + 'static,
@@ -352,8 +377,12 @@ where
     R: Future<Output = Result<T, E>>,
     E: Into<Error>,
 {
-    let (after, before, first, last) = arguments(after, before, first, last)?;
-    f(after, before, first, last).await.map_err(Into::into)
+    // The future is compiled for every connection, so all there is in it is `f`.
+    let arguments = arguments(after, before, first, last);
+    async move {
+        let (after, before, first, last) = arguments?;
+        f(after, before, first, last).await.map_err(Into::into)
+    }
 }
 
 type Arguments<Cursor> = (Option<Cursor>, Option<Cursor>, Option<usize>, Option<usize>);

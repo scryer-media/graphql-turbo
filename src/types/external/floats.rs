@@ -26,12 +26,14 @@ fn read_single(value: &Value) -> InputValueResult<f32> {
 /// The `Float` scalar type represents signed double-precision fractional values as specified by [IEEE 754](https://en.wikipedia.org/wiki/IEEE_floating_point).
 #[Scalar(internal, name = "Float")]
 impl ScalarType for f32 {
+    const LOOKS: bool = true;
+
     fn parse(value: Value) -> InputValueResult<Self> {
-        read_single(&value)
+        Self::parse_ref(&value)
     }
 
-    fn check(value: &Value) -> Result<(), InputValueError<Self>> {
-        read_single(value).map(drop)
+    fn parse_ref(value: &Value) -> InputValueResult<Self> {
+        read_single(value)
     }
 
     fn to_value(&self) -> Value {
@@ -70,12 +72,14 @@ impl ScalarType for f32 {
 /// The `Float` scalar type represents signed double-precision fractional values as specified by [IEEE 754](https://en.wikipedia.org/wiki/IEEE_floating_point).
 #[Scalar(internal, name = "Float")]
 impl ScalarType for f64 {
+    const LOOKS: bool = true;
+
     fn parse(value: Value) -> InputValueResult<Self> {
-        read(&value).map(|number| number as Self)
+        Self::parse_ref(&value)
     }
 
-    fn check(value: &Value) -> Result<(), InputValueError<Self>> {
-        read(value).map(drop)
+    fn parse_ref(value: &Value) -> InputValueResult<Self> {
+        read(value).map(|number| number as Self)
     }
 
     fn to_value(&self) -> Value {

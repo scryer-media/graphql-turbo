@@ -1,48 +1,40 @@
-//! Helpers for the static type tables (`registry::TypeDesc`) the derives emit
+//! Helpers for the static type tables (`registry::TypeTable`) the derives emit
 //! for non-generic types. A type the tables cannot describe (generic, with
 //! directives, flattened fields, docs from `include_str!` and the like) keeps
 //! its generated `create_type_info`.
 
 use proc_macro2::{Group, Span, TokenStream, TokenTree};
 use quote::{ToTokens, quote};
-use syn::{Attribute, Expr, ExprLit, Ident, Lit, Meta, Type};
+use syn::Ident;
 
 use crate::{
-    Mode,
     args::{self, CacheControl},
+    code::code,
     entry::{Field, InputObject, InputValue, Object, has_visible},
+    item::{Doc, Docs},
     utils::{GeneratorResult, with_lifetimes},
 };
 
 /// The doc comment as one literal, trimmed exactly as `get_rustdoc` trims it
 /// at run time. `Err` when a doc comes from a macro such as `include_str!`.
-pub fn doc_literal(attrs: &[Attribute]) -> Result<Option<String>, ()> {
+pub fn doc_literal(docs: &Docs) -> Result<Option<String>, ()> {
     let mut combined = String::new();
-    let mut any = false;
-    for attr in attrs {
-        if let Meta::NameValue(nv) = &attr.meta
-            && nv.path.is_ident("doc")
-        {
-            match &nv.value {
-                Expr::Lit(ExprLit {
-                    lit: Lit::Str(doc), ..
-                }) => {
-                    any = true;
-                    combined += "\n";
-                    combined += doc.value().trim();
-                }
-                Expr::Macro(_) => return Err(()),
-                _ => (),
+    for doc in &docs.0 {
+        match doc {
+            Doc::Text(text) => {
+                combined += "\n";
+                combined += text.trim();
             }
+            Doc::Code(_) => return Err(()),
         }
     }
-    Ok(any.then(|| combined.trim().to_string()))
+    Ok((!docs.0.is_empty()).then(|| combined.trim().to_owned()))
 }
 
 /// The tokens of a field's type for use in a static: every named lifetime
 /// becomes `'static` and `Self` becomes the type itself. `None` when the type
 /// cannot be named there (`impl Trait`, `_`, a macro, `Self::Assoc`).
-pub fn static_type(ty: &Type, self_ty: Option<&Type>) -> Option<TokenStream> {
+pub fn static_type(ty: &dyn ToTokens, self_ty: Option<&dyn ToTokens>) -> Option<TokenStream> {
     fn rewrite(tokens: TokenStream, self_ty: &Option<TokenStream>) -> Option<TokenStream> {
         let mut new = TokenStream::new();
         let mut tokens = tokens.into_iter().peekable();
@@ -73,8 +65,21 @@ pub fn static_type(ty: &Type, self_ty: Option<&Type>) -> Option<TokenStream> {
         Some(new)
     }
 
-    let ty = with_lifetimes(ty.to_token_stream(), "static");
+    let ty = ty.to_token_stream();
+    if ty.clone().into_iter().all(|token| is_simple(&token)) {
+        return Some(ty);
+    }
+    let ty = with_lifetimes(ty, "static");
     rewrite(ty, &self_ty.map(ToTokens::to_token_stream))
+}
+
+/// Whether there is nothing to rewrite in a part of a type, as in most.
+fn is_simple(token: &TokenTree) -> bool {
+    match token {
+        TokenTree::Ident(ident) => ident != "Self" && ident != "impl" && ident != "_",
+        TokenTree::Punct(punct) => matches!(punct.as_char(), ':' | '<' | '>' | ','),
+        _ => false,
+    }
 }
 
 /// Whether tokens mention `Self`, which a static cannot name.
@@ -91,10 +96,7 @@ pub fn mentions_self(tokens: &TokenStream) -> bool {
 pub fn entry(ty: TokenStream, parts: &[(&str, TokenStream)]) -> TokenStream {
     let mut left_out = false;
     let set = parts.iter().filter_map(|(name, value)| {
-        if matches!(
-            &*value.to_string(),
-            ":: std :: option :: Option :: None" | "false" | "& []"
-        ) {
+        if is_default(value) {
             left_out = true;
             return None;
         }
@@ -104,6 +106,28 @@ pub fn entry(ty: TokenStream, parts: &[(&str, TokenStream)]) -> TokenStream {
     let set: Vec<_> = set.collect();
     let rest = left_out.then(|| quote!(..#ty::DEFAULT));
     quote!(#ty { #(#set,)* #rest })
+}
+
+/// The same, or `None` if every part is at its default.
+pub fn unless_default(ty: TokenStream, parts: &[(&str, TokenStream)]) -> Option<TokenStream> {
+    let all_default = parts.iter().all(|(_, value)| is_default(value));
+    (!all_default).then(|| entry(ty, parts))
+}
+
+/// Whether a part is what the `DEFAULT` of its type has.
+fn is_default(value: &TokenStream) -> bool {
+    let mut trees = value.clone().into_iter();
+    match (trees.next(), trees.next()) {
+        (Some(TokenTree::Ident(ident)), None) => ident == "false",
+        (Some(TokenTree::Punct(and)), Some(TokenTree::Group(list))) => {
+            and.as_char() == '&' && list.stream().is_empty() && trees.next().is_none()
+        }
+        // Nothing but `Option::None` that is a part ends with that.
+        (Some(_), Some(_)) => {
+            matches!(trees.last(), Some(TokenTree::Ident(ident)) if ident == "None")
+        }
+        _ => false,
+    }
 }
 
 pub fn opt_str(value: Option<&str>) -> TokenStream {
@@ -121,11 +145,11 @@ pub fn deprecation(deprecation: &args::Deprecation) -> TokenStream {
     match deprecation {
         args::Deprecation::NoDeprecated => quote!(::std::option::Option::None),
         args::Deprecation::Deprecated { reason: None } => {
-            quote!(::std::option::Option::Some(::std::option::Option::None))
+            code!([] ::std::option::Option::Some(::std::option::Option::None))
         }
         args::Deprecation::Deprecated {
             reason: Some(reason),
-        } => quote!(::std::option::Option::Some(::std::option::Option::Some(#reason))),
+        } => code!([reason] ::std::option::Option::Some(::std::option::Option::Some(#reason))),
     }
 }
 
@@ -141,7 +165,7 @@ pub fn cache_control(crate_name: &syn::Path, cache_control: &CacheControl) -> Op
         None => 0,
     };
     (!public || max_age != 0)
-        .then(|| quote!(#crate_name::CacheControl { public: #public, max_age: #max_age }))
+        .then(|| code!([crate_name, public, max_age] #crate_name::CacheControl { public: #public, max_age: #max_age }))
 }
 
 /// A `visible` function for a static: `None` when its path mentions `Self`.
@@ -159,33 +183,182 @@ pub fn type_ref(crate_name: &syn::Path, ty: &TokenStream, input: bool) -> TokenS
     }
 }
 
-/// The constant pointing at a type's table: a static declared inside the
-/// constant, so it needs no name of its own in the module.
-pub fn type_ref_const(crate_name: &syn::Path, rust_name: &str, desc: TokenStream) -> TokenStream {
-    quote! {
-        #[doc(hidden)]
-        const TYPE_REF: #crate_name::registry::TypeRef = {
-            static DESC: #crate_name::registry::TypeRefKind = #crate_name::registry::TypeRefKind::Desc(
-                #crate_name::registry::TypeDesc {
-                    rust_typename: ::std::concat!(::std::module_path!(), "::", #rust_name),
-                    #desc
-                },
-            );
-            #crate_name::registry::TypeRef::new(&DESC)
+/// The name of a type with that of its module.
+fn path_of(crate_name: &syn::Path, rust_name: &str) -> TokenStream {
+    quote!(#crate_name::__rust_name!(#rust_name))
+}
+
+/// What a table says of a type.
+pub struct Desc {
+    /// The variant of `TypeKind`.
+    kind: &'static str,
+    rust_name: String,
+    pub qualified: String,
+    pub description: String,
+    /// What the fields are, if it has any.
+    fields: Option<FieldTable>,
+    /// What else there is. Most types have nothing but fields.
+    more: Option<TokenStream>,
+}
+
+impl Desc {
+    /// `parts` are those of the struct for this kind of type.
+    pub fn new(
+        crate_name: &syn::Path,
+        [rust_name, name]: [&str; 2],
+        description: Option<&str>,
+        kind: &'static str,
+        fields: Option<&FieldTable>,
+        parts: &[(&str, TokenStream)],
+    ) -> Self {
+        let all_default = parts.iter().all(|(_, value)| is_default(value));
+        let more = (fields.is_none() || !all_default).then(|| {
+            let of = Ident::new(&format!("{kind}Desc"), Span::call_site());
+            entry(quote!(#crate_name::registry::#of), parts)
+        });
+        Self {
+            kind,
+            rust_name: rust_name.to_owned(),
+            qualified: format!("{name}!"),
+            description: type_description(description),
+            fields: fields.cloned(),
+            more,
+        }
+    }
+
+    /// What else there is: nothing if there is nothing, unless something is `needed`.
+    pub fn more_or(&self, crate_name: &syn::Path, needed: bool) -> Option<TokenStream> {
+        let more = self.more.clone();
+        more.or_else(|| needed.then(|| self.default(crate_name)))
+    }
+
+    /// What it has if there is nothing else than fields.
+    fn default(&self, crate_name: &syn::Path) -> TokenStream {
+        let desc = Ident::new(&format!("{}Desc", self.kind), Span::call_site());
+        quote!(#crate_name::registry::#desc::DEFAULT)
+    }
+
+    /// The `TypeKind` for these fields, `None` if there is nothing but what each has.
+    fn kind(&self, crate_name: &syn::Path, columns: &Columns) -> Option<TokenStream> {
+        if self.more.is_none() && columns.more.is_empty() {
+            return None;
+        }
+        let kind = Ident::new(self.kind, Span::call_site());
+        let entries = &columns.more;
+        let more = self.more.clone();
+        let more = more.unwrap_or_else(|| self.default(crate_name));
+        Some(
+            code!([crate_name, kind, more; entries] &#crate_name::registry::TypeKind::#kind(&[ #(#entries),* ], &#more)),
+        )
+    }
+
+    /// All that a type needs, from a macro of the library. `None` if that is not for a
+    /// type with these fields. `members` is what goes between the types and the rest.
+    pub fn from_library(
+        &self,
+        crate_name: &syn::Path,
+        make: &str,
+        ident: &Ident,
+        members: Option<TokenStream>,
+    ) -> Option<TokenStream> {
+        let Some(FieldTable::Columns(columns)) = &self.fields else {
+            return None;
         };
+        let (types, texts) = (columns.tuple()?, &columns.texts);
+        let extra = self.kind(crate_name, columns);
+        let make = Ident::new(make, Span::call_site());
+        let (qualified, description) = (&self.qualified, &self.description);
+        Some(
+            code! {[crate_name, make, ident, qualified, description, texts, types, members, extra]
+                #crate_name::#make! { #ident #qualified #description #texts #types #members #extra }
+            },
+        )
+    }
+
+    /// The constant pointing at a type's table: a static declared inside the
+    /// constant, so it needs no name of its own in the module.
+    pub fn type_ref(&self, crate_name: &syn::Path) -> TokenStream {
+        let Self {
+            kind,
+            rust_name,
+            qualified,
+            description,
+            fields,
+            more,
+        } = self;
+        let rust_name = path_of(crate_name, rust_name);
+        let table = match fields {
+            Some(FieldTable::Columns(columns)) if columns.tuple().is_some() => {
+                let extra = self.kind(crate_name, columns);
+                let make = match (columns.input, extra.is_none()) {
+                    (false, true) => "object",
+                    (false, false) => "object_with",
+                    (true, true) => "input_object",
+                    (true, false) => "input_object_with",
+                };
+                let make = Ident::new(make, Span::call_site());
+                let (types, texts) = (columns.tuple(), &columns.texts);
+                let extra = extra.map(|extra| quote!(, #extra));
+                code!([make, types, rust_name, qualified, description, texts, extra] #make::<#types>(#rust_name, #qualified, #description, #texts #extra))
+            }
+            fields => {
+                let variant = match fields {
+                    Some(_) => format!("{kind}Of"),
+                    None => (*kind).to_owned(),
+                };
+                let variant = Ident::new(&variant, Span::call_site());
+                let more = more.clone().unwrap_or_else(|| self.default(crate_name));
+                let parts = match fields {
+                    Some(fields) => quote!(#fields, &#more),
+                    None => more,
+                };
+                code! {[rust_name, qualified, description, crate_name, variant, parts]
+                    of(
+                        #rust_name,
+                        #qualified,
+                        #description,
+                        &#crate_name::registry::TypeKind::#variant(#parts)
+                    )
+                }
+            }
+        };
+        code! {[crate_name, table]
+            #[doc(hidden)]
+            const TYPE_REF: #crate_name::registry::TypeRef = {
+                static TABLE: #crate_name::registry::TypeTable =
+                    #crate_name::registry::TypeTable::#table;
+                #crate_name::registry::TypeRef::new(&TABLE)
+            };
+        }
     }
 }
 
-/// An `InputValueDesc`, or `None` when it cannot be static. `ty` is the type
-/// its `TYPE_REF` is taken from, already rewritten by [`static_type`].
-pub fn input_value(
+/// The description of a type in its table: none is empty, and one that is there and
+/// is empty is a `\0`.
+pub fn type_description(description: Option<&str>) -> String {
+    match description {
+        Some("") => "\0".to_owned(),
+        description => description.unwrap_or_default().to_owned(),
+    }
+}
+
+/// What an `InputValueDesc` has beside a name, a description and a type.
+pub struct InputParts {
+    /// An `Option<DefaultValue>`, if there is a default.
+    pub default_value: Option<TokenStream>,
+    /// An `InputValueExtra`, if it is not at its default.
+    pub extra: Option<TokenStream>,
+}
+
+/// The parts of an `InputValueDesc`, or `None` when they cannot be static. `ty` is
+/// its type.
+pub fn input_parts(
     crate_name: &syn::Path,
     value: &InputValue<'_>,
     ty: &TokenStream,
-    description: Option<&str>,
-) -> Option<TokenStream> {
+) -> Option<InputParts> {
     let InputValue {
-        name,
+        name: _,
         default,
         default_text,
         deprecation: dep,
@@ -195,23 +368,22 @@ pub fn input_value(
         secret,
         pattern,
     } = value;
-    let ty_ref = type_ref(crate_name, ty, true);
     let default_value = match default {
         Some(value) => {
             if mentions_self(value) {
                 return None;
             }
-            if let Some(text) = default_text {
-                quote!(::std::option::Option::Some(#crate_name::registry::DefaultValue::Text(#text)))
+            Some(if let Some(text) = default_text {
+                code!([crate_name, text] ::std::option::Option::Some(#crate_name::registry::DefaultValue::Text(#text)))
             } else {
-                quote! {
+                code! {[crate_name, ty, value]
                     ::std::option::Option::Some(#crate_name::registry::DefaultValue::Code(
                         || #crate_name::registry::default_text::<#ty>(&#value)
                     ))
                 }
-            }
+            })
         }
-        None => quote!(::std::option::Option::None),
+        None => None,
     };
     let has_extra = !matches!(dep, args::Deprecation::NoDeprecated)
         || has_visible(vis)
@@ -223,7 +395,7 @@ pub fn input_value(
         let dep = deprecation(dep);
         let vis = visible(vis)?;
         let tags = str_slice(tags);
-        let extra = entry(
+        Some(entry(
             quote!(#crate_name::registry::InputValueExtra),
             &[
                 ("deprecation", dep),
@@ -233,59 +405,200 @@ pub fn input_value(
                 ("is_secret", quote!(#secret)),
                 ("pattern", opt_str(*pattern)),
             ],
-        );
-        quote!(::std::option::Option::Some(&#extra))
+        ))
     } else {
-        quote!(::std::option::Option::None)
+        None
     };
-    if !has_extra && default.is_none() && description != Some("") {
-        return Some(plain_entry(
-            quote!(#crate_name::registry::input_value),
-            name,
-            description,
-            Some(ty_ref),
-        ));
-    }
-    let description = opt_str(description);
-    Some(entry(
-        quote!(#crate_name::registry::InputValueDesc),
-        &[
-            ("name", quote!(#name)),
-            ("description", description),
-            ("ty", ty_ref),
-            ("default_value", default_value),
-            ("extra", extra),
-        ],
-    ))
+    Some(InputParts {
+        default_value,
+        extra,
+    })
 }
 
-/// An entry that has a name, a description and maybe a type and nothing else, made
-/// by a function: one call costs the compiler less than a struct that takes what
-/// it leaves out from another. Every other entry is written by [`entry`].
-pub fn plain_entry(
-    function: TokenStream,
-    name: &str,
-    description: Option<&str>,
-    ty: Option<TokenStream>,
-) -> TokenStream {
-    let description = description.unwrap_or_default();
-    match ty {
-        Some(ty) => quote!(#function(#name, #description, #ty)),
-        None => quote!(#function(#name, #description)),
+/// `Some` of a reference to the tokens, or `None`.
+fn opt_ref(value: Option<TokenStream>) -> TokenStream {
+    match value {
+        Some(value) => quote!(::std::option::Option::Some(&#value)),
+        None => quote!(::std::option::Option::None),
     }
 }
 
-/// A `FieldDesc`, or `None` when it cannot be static. `ty` is already
-/// rewritten by [`static_type`].
-pub fn field(
+/// A field or an argument in a table.
+pub struct Column {
+    /// The name and the description, with a `\0` between them.
+    texts: String,
+    ty: TokenStream,
+    /// What else there is, if there is something.
+    more: Option<TokenStream>,
+}
+
+impl Column {
+    /// `None` if the table cannot say it: no text has a `\0` in it, and there is no
+    /// difference between an empty description and none.
+    fn new(
+        [name, description]: [Option<&str>; 2],
+        ty: TokenStream,
+        more: Option<TokenStream>,
+    ) -> Option<Self> {
+        let (name, text) = (name?, description.unwrap_or_default());
+        let is_text = |text: &str| !text.contains('\0');
+        (description != Some("") && is_text(name) && is_text(text)).then(|| Self {
+            texts: format!("{name}\0{text}"),
+            ty,
+            more,
+        })
+    }
+}
+
+/// What is between the name and the default value of an argument in a table.
+const DEFAULT: char = '\u{1}';
+
+/// How many types the tuples may have that the library has a list of types for.
+pub const MOST_IN_TUPLE: usize = 32;
+
+/// `(A, B,)`, if the library has something for a tuple of that many.
+pub fn tuple(items: impl ExactSizeIterator<Item: ToTokens>) -> Option<TokenStream> {
+    (1..=MOST_IN_TUPLE)
+        .contains(&items.len())
+        .then(|| quote!(( #(#items,)* )))
+}
+
+/// The `Columns` of fields or arguments.
+#[derive(Clone)]
+pub struct Columns {
+    crate_name: syn::Path,
+    input: bool,
+    texts: String,
+    types: Vec<TokenStream>,
+    more: Vec<TokenStream>,
+}
+
+impl Columns {
+    /// All types in one, which costs the compiler less than a constant of each.
+    fn tuple(&self) -> Option<TokenStream> {
+        tuple(self.types.iter())
+    }
+}
+
+impl ToTokens for Columns {
+    fn to_tokens(&self, tokens: &mut TokenStream) {
+        let Self {
+            crate_name,
+            input,
+            texts,
+            types,
+            more,
+        } = self;
+        let types = match self.tuple() {
+            Some(types) if *input => quote!(<#types as #crate_name::registry::InputTypes>::LIST),
+            Some(types) => quote!(<#types as #crate_name::registry::OutputTypes>::LIST),
+            None => {
+                let types = types.iter().map(|ty| type_ref(crate_name, ty, *input));
+                quote!(&[ #(#types),* ])
+            }
+        };
+        tokens.extend(code! {[crate_name, texts, types; more]
+            #crate_name::registry::Columns(#texts, #types, &[ #(#more),* ])
+        });
+    }
+}
+
+/// `input` is whether they are arguments, or fields of an input object.
+fn columns(crate_name: &syn::Path, columns: &[Column], input: bool) -> Columns {
+    let mut texts = String::new();
+    let mut more = Vec::new();
+    for (index, column) in columns.iter().enumerate() {
+        if index > 0 {
+            texts.push('\0');
+        }
+        texts.push_str(&column.texts);
+        if let Some(entry) = &column.more {
+            more.push(quote!((#index, #entry)));
+        }
+    }
+    Columns {
+        crate_name: crate_name.clone(),
+        input,
+        texts,
+        types: columns.iter().map(|column| column.ty.clone()).collect(),
+        more,
+    }
+}
+
+/// The fields of a type in a table, or the values of an enum.
+#[derive(Clone)]
+pub enum FieldTable {
+    Columns(Columns),
+    Other(TokenStream),
+}
+
+impl ToTokens for FieldTable {
+    fn to_tokens(&self, tokens: &mut TokenStream) {
+        match self {
+            Self::Columns(columns) => {
+                let crate_name = &columns.crate_name;
+                tokens.extend(if columns.input {
+                    quote!(#crate_name::registry::InputFields::Described(#columns))
+                } else {
+                    quote!(#crate_name::registry::ObjectFields::Described(#columns))
+                });
+            }
+            Self::Other(fields) => fields.to_tokens(tokens),
+        }
+    }
+}
+
+/// The table of the fields of an object.
+pub fn described(crate_name: &syn::Path, fields: &[Column]) -> FieldTable {
+    FieldTable::Columns(columns(crate_name, fields, false))
+}
+
+/// The same for an input object.
+pub fn described_inputs(crate_name: &syn::Path, fields: &[Column]) -> FieldTable {
+    FieldTable::Columns(columns(crate_name, fields, true))
+}
+
+/// The same for the fields of a `ComplexObject`, which are not a type of their own.
+pub fn complex(crate_name: &syn::Path, fields: &[Column]) -> TokenStream {
+    columns(crate_name, fields, false).to_token_stream()
+}
+
+/// An argument or a field of an input object, or `None` when it cannot be static.
+/// `ty` is the type its `TYPE_REF` is taken from, already rewritten by
+/// [`static_type`].
+pub fn input_value(
     crate_name: &syn::Path,
-    field: &Field<'_>,
+    value: &InputValue<'_>,
     ty: &TokenStream,
     description: Option<&str>,
-    args: &[TokenStream],
-) -> Option<TokenStream> {
+) -> Option<Column> {
+    let InputParts {
+        default_value,
+        extra,
+    } = input_parts(crate_name, value, ty)?;
+    // Nearly every default is a literal, which goes in the text.
+    let in_text = |text: &&String| !text.contains('\0') && !value.name.contains(DEFAULT);
+    let default = (value.default.as_ref())
+        .and(value.default_text.as_ref())
+        .filter(in_text);
+    let default_value = default_value.filter(|_| default.is_none());
+    let named = default.map(|text| format!("{}{DEFAULT}{text}", value.name));
+    let name = named.as_deref().unwrap_or(value.name);
+    let more = (extra.is_some() || default_value.is_some()).then(|| {
+        let default_value = default_value.unwrap_or_else(|| opt_str(None));
+        entry(
+            quote!(#crate_name::registry::InputMore),
+            &[("default_value", default_value), ("extra", opt_ref(extra))],
+        )
+    });
+    Column::new([Some(name), description], ty.clone(), more)
+}
+
+/// The `FieldExtra` of a field, and `None` in it if it is at its default. `None` when
+/// it cannot be static.
+pub fn field_extra(crate_name: &syn::Path, field: &Field<'_>) -> Option<Option<TokenStream>> {
     let Field {
-        name,
+        name: _,
         deprecation: dep,
         cache_control: cc,
         external,
@@ -298,7 +611,6 @@ pub fn field(
         override_from,
         requires_scopes,
     } = field;
-    let ty_ref = type_ref(crate_name, ty, false);
     let cc = cache_control(crate_name, cc);
     let has_extra = !matches!(dep, args::Deprecation::NoDeprecated)
         || cc.is_some()
@@ -311,66 +623,83 @@ pub fn field(
         || !tags.is_empty()
         || override_from.is_some()
         || !requires_scopes.is_empty();
-    let extra = if has_extra {
-        let dep = deprecation(dep);
-        let cc = cc.unwrap_or_else(|| opt_str(None));
-        let requires = opt_str(*requires);
-        let provides = opt_str(*provides);
-        let vis = visible(vis)?;
-        let tags = str_slice(tags);
-        let override_from = opt_str(*override_from);
-        let requires_scopes = str_slice(requires_scopes);
-        let extra = entry(
-            quote!(#crate_name::registry::FieldExtra),
-            &[
-                ("deprecation", dep),
-                ("cache_control", cc),
-                ("external", quote!(#external)),
-                ("requires", requires),
-                ("provides", provides),
-                ("visible", vis),
-                ("shareable", quote!(#shareable)),
-                ("inaccessible", quote!(#inaccessible)),
-                ("tags", tags),
-                ("override_from", override_from),
-                ("compute_complexity", opt_str(None)),
-                ("requires_scopes", requires_scopes),
-            ],
-        );
-        quote!(::std::option::Option::Some(&#extra))
-    } else {
-        quote!(::std::option::Option::None)
-    };
-    if !has_extra && args.is_empty() && description != Some("") {
-        return Some(plain_entry(
-            quote!(#crate_name::registry::field),
-            name,
-            description,
-            Some(ty_ref),
-        ));
+    if !has_extra {
+        return Some(None);
     }
-    let description = opt_str(description);
-    Some(entry(
-        quote!(#crate_name::registry::FieldDesc),
+    let dep = deprecation(dep);
+    let cc = cc.unwrap_or_else(|| opt_str(None));
+    let requires = opt_str(*requires);
+    let provides = opt_str(*provides);
+    let vis = visible(vis)?;
+    let tags = str_slice(tags);
+    let override_from = opt_str(*override_from);
+    let requires_scopes = str_slice(requires_scopes);
+    Some(Some(entry(
+        quote!(#crate_name::registry::FieldExtra),
         &[
-            ("name", quote!(#name)),
-            ("description", description),
-            ("ty", ty_ref),
-            ("args", quote!(&[ #(#args),* ])),
-            ("extra", extra),
+            ("deprecation", dep),
+            ("cache_control", cc),
+            ("external", quote!(#external)),
+            ("requires", requires),
+            ("provides", provides),
+            ("visible", vis),
+            ("shareable", quote!(#shareable)),
+            ("inaccessible", quote!(#inaccessible)),
+            ("tags", tags),
+            ("override_from", override_from),
+            ("compute_complexity", opt_str(None)),
+            ("requires_scopes", requires_scopes),
         ],
-    ))
+    )))
 }
 
-/// The fields of a `TypeDesc` for an object (all but `rust_typename`).
+/// A field, or `None` when it cannot be static. `ty` is already rewritten by
+/// [`static_type`].
+pub fn field(
+    crate_name: &syn::Path,
+    field: &Field<'_>,
+    ty: &TokenStream,
+    description: Option<&str>,
+    args: &[Column],
+) -> Option<Column> {
+    let extra = field_extra(crate_name, field)?;
+    let more = match (args, extra) {
+        ([], None) => None,
+        ([], Some(extra)) => Some(quote!(Extra(&#extra))),
+        (args, extra) => {
+            let args = columns(crate_name, args, true);
+            Some(match extra {
+                None => quote!(Args(#args)),
+                Some(extra) => quote!(Both(#args, &#extra)),
+            })
+        }
+    };
+    let more = more.map(|more| quote!(#crate_name::registry::FieldMore::#more));
+    Column::new([Some(field.name), description], ty.clone(), more)
+}
+
+/// The `TYPE_REF` of an object, or `None` when it cannot be static.
 pub fn object(
     crate_name: &syn::Path,
-    name: &str,
+    names: [&str; 2],
     description: Option<&str>,
     object: &Object<'_>,
-    fields: &[TokenStream],
+    fields: &FieldTable,
     complex: Option<TokenStream>,
 ) -> Option<TokenStream> {
+    let desc = object_desc(crate_name, names, description, object, fields, complex)?;
+    Some(desc.type_ref(crate_name))
+}
+
+/// What its table has.
+pub fn object_desc(
+    crate_name: &syn::Path,
+    names: [&str; 2],
+    description: Option<&str>,
+    object: &Object<'_>,
+    fields: &FieldTable,
+    complex: Option<TokenStream>,
+) -> Option<Desc> {
     let Object {
         cache_control: cc,
         extends,
@@ -380,24 +709,49 @@ pub fn object(
         visible: vis,
         inaccessible,
         interface_object,
+        subscription,
         tags,
         requires_scopes,
     } = object;
-    let description = opt_str(description);
+    let more = complex.is_some()
+        || *extends
+        || *shareable
+        || !resolvable
+        || keys.is_some()
+        || has_visible(vis)
+        || *inaccessible
+        || *interface_object
+        || *subscription
+        || !tags.is_empty()
+        || !requires_scopes.is_empty();
+    let cc = cache_control(crate_name, cc);
+    if !more && cc.is_none() {
+        return Some(Desc::new(
+            crate_name,
+            names,
+            description,
+            "Object",
+            Some(fields),
+            &[],
+        ));
+    }
     let complex = match complex {
         Some(complex) => quote!(::std::option::Option::Some(#complex)),
         None => quote!(::std::option::Option::None),
     };
-    let cc = cache_control(crate_name, cc).unwrap_or_else(|| opt_str(None));
+    let cc = cc.unwrap_or_else(|| opt_str(None));
     let not_resolvable = !resolvable;
     let keys = opt_str(keys.as_deref());
     let vis = visible(vis)?;
     let tags = str_slice(tags);
     let requires_scopes = str_slice(requires_scopes);
-    let desc = entry(
-        quote!(#crate_name::registry::ObjectDesc),
+    Some(Desc::new(
+        crate_name,
+        names,
+        description,
+        "Object",
+        Some(fields),
         &[
-            ("fields", quote!(&[ #(#fields),* ])),
             ("complex", complex),
             ("cache_control", cc),
             ("extends", quote!(#extends)),
@@ -407,47 +761,84 @@ pub fn object(
             ("visible", vis),
             ("inaccessible", quote!(#inaccessible)),
             ("interface_object", quote!(#interface_object)),
+            ("subscription", quote!(#subscription)),
             ("tags", tags),
             ("requires_scopes", requires_scopes),
         ],
-    );
-    let qualified = format!("{name}!");
-    Some(quote! {
-        qualified: #qualified,
-        description: #description,
-        kind: #crate_name::registry::TypeDescKind::Object(#desc),
-    })
+    ))
+}
+
+/// The references of these types, each of which has to be an `of`, as a slice.
+fn type_refs(crate_name: &syn::Path, types: &[TokenStream], of: &str) -> TokenStream {
+    if let Some(types) = tuple(types.iter()).filter(|_| of == "OutputType") {
+        return quote!(<#types as #crate_name::registry::OutputTypes>::LIST);
+    }
+    let of = Ident::new(of, Span::call_site());
+    code!([crate_name, of; types] &[ #(<#types as #crate_name::#of>::TYPE_REF),* ])
+}
+
+/// The fields of an object that are those of others, `None` if one of these cannot be
+/// named in a table.
+pub fn merged(
+    crate_name: &syn::Path,
+    self_ty: &dyn ToTokens,
+    members: &[impl ToTokens],
+    of: &str,
+) -> Option<FieldTable> {
+    let members = members
+        .iter()
+        .map(|ty| static_type(ty, Some(self_ty)))
+        .collect::<Option<Vec<_>>>()?;
+    let members = type_refs(crate_name, &members, of);
+    Some(FieldTable::Other(
+        quote!(#crate_name::registry::ObjectFields::Merged(#members)),
+    ))
 }
 
 /// The `TYPE_REF` of an input object, or `None` when it cannot be static.
 pub fn input_object(
     crate_name: &syn::Path,
-    rust_name: &str,
-    name: &str,
+    names: [&str; 2],
     object: &InputObject<'_>,
-    fields: &[TokenStream],
+    fields: &FieldTable,
 ) -> Option<TokenStream> {
-    let description = opt_str(doc_literal(object.attrs).ok()?.as_deref());
+    let desc = input_object_desc(crate_name, names, object, fields)?;
+    Some(desc.type_ref(crate_name))
+}
+
+/// What its table has.
+pub fn input_object_desc(
+    crate_name: &syn::Path,
+    names: [&str; 2],
+    object: &InputObject<'_>,
+    fields: &FieldTable,
+) -> Option<Desc> {
+    let description = doc_literal(object.attrs).ok()?;
     let (oneof, inaccessible) = (object.oneof, object.inaccessible);
-    let desc = entry(
-        quote!(#crate_name::registry::InputObjectDesc),
+    let plain = !(oneof || inaccessible || has_visible(object.visible)) && object.tags.is_empty();
+    if plain {
+        let description = description.as_deref();
+        return Some(Desc::new(
+            crate_name,
+            names,
+            description,
+            "InputObject",
+            Some(fields),
+            &[],
+        ));
+    }
+    Some(Desc::new(
+        crate_name,
+        names,
+        description.as_deref(),
+        "InputObject",
+        Some(fields),
         &[
-            ("fields", quote!(&[ #(#fields),* ])),
             ("oneof", quote!(#oneof)),
             ("visible", visible(object.visible)?),
             ("inaccessible", quote!(#inaccessible)),
             ("tags", str_slice(object.tags)),
         ],
-    );
-    let qualified = format!("{name}!");
-    Some(type_ref_const(
-        crate_name,
-        rust_name,
-        quote! {
-            qualified: #qualified,
-            description: #description,
-            kind: #crate_name::registry::TypeDescKind::InputObject(#desc),
-        },
     ))
 }
 
@@ -470,70 +861,52 @@ pub fn lazily() -> TokenStream {
     quote!(#[inline])
 }
 
+/// What a type with parameters is called in Rust, for the error that says that two
+/// types have the same name in the schema.
+pub fn rust_name(ty: &TokenStream) -> String {
+    ty.to_string().replace(' ', "")
+}
+
 /// The `TYPE_REF` of an object that registers itself in code.
 pub fn object_ref(crate_name: &syn::Path) -> TokenStream {
-    code_ref(crate_name, &quote!(Object), None)
+    let create = quote!(<Self as #crate_name::OutputType>::create_type_info);
+    code_ref(crate_name, &quote!(code_object(#create)))
 }
 
 /// The `TYPE_REF` of an interface or a union that registers itself in code.
-/// `members` are the references of what is in it.
+/// `members` are the types that are in it.
 pub fn one_of_ref(crate_name: &syn::Path, members: &[TokenStream]) -> TokenStream {
-    code_ref(crate_name, &quote!(OneOf), Some(quote!(&[ #(#members),* ])))
+    let create = quote!(<Self as #crate_name::OutputType>::create_type_info);
+    let members = type_refs(crate_name, members, "OutputType");
+    let kind = quote!(&#crate_name::registry::TypeKind::OneOf(#members));
+    code_ref(crate_name, &quote!(coded(#create, #kind)))
 }
 
-fn code_ref(
-    crate_name: &syn::Path,
-    kind: &TokenStream,
-    members: Option<TokenStream>,
-) -> TokenStream {
-    let create = quote!(<Self as #crate_name::OutputType>::create_type_info);
-    let members = members.map(|members| quote!(, #members));
-    quote! {
+fn code_ref(crate_name: &syn::Path, table: &TokenStream) -> TokenStream {
+    code! {[crate_name, table]
         #[doc(hidden)]
         const TYPE_REF: #crate_name::registry::TypeRef = #crate_name::registry::TypeRef::new(
-            &#crate_name::registry::TypeRefKind::#kind(#create #members),
+            const { &#crate_name::registry::TypeTable::#table },
         );
     }
 }
 
-/// `create_type_info` for a type with a table.
-fn create_type_info(crate_name: &syn::Path, trait_name: &TokenStream) -> TokenStream {
-    let lazily = lazily();
-    quote! {
-        #lazily
-        fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
-            registry.create_type_by_ref(<Self as #crate_name::#trait_name>::TYPE_REF)
-        }
-    }
-}
-
-/// What `trait_name`, `InputType` or `OutputType`, says of the type itself: the
-/// table if there is one and `code`, which is `create_type_info`, if not. The
-/// library finds all of it in the table without `resolvers`.
+/// What `InputType` or `OutputType` says of the type itself: the table if there is
+/// one, in which the library finds all of it, or its name and `code`, which is
+/// `create_type_info`.
 pub fn type_info(
-    crate_name: &syn::Path,
-    mode: Mode,
-    trait_name: TokenStream,
     name: &TokenStream,
     table: Option<TokenStream>,
     code: impl FnOnce() -> TokenStream,
 ) -> TokenStream {
-    if mode == Mode::SchemaOnly && table.is_some() {
-        return quote!(#table);
-    }
-    let create = match table {
-        Some(_) => create_type_info(crate_name, &trait_name),
-        None => code(),
-    };
-    let lazily = lazily();
-    quote! {
-        #lazily
-        fn type_name() -> ::std::borrow::Cow<'static, ::std::primitive::str> {
-            #name
+    table.unwrap_or_else(|| {
+        let create = code();
+        code! {[name, create]
+            fn type_name() -> ::std::borrow::Cow<'static, ::std::primitive::str> {
+                #name
+            }
+
+            #create
         }
-
-        #table
-
-        #create
-    }
+    })
 }

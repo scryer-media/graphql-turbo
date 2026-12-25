@@ -4,10 +4,10 @@ use graphql_turbo_value::{ConstValue, Name, Number, Value, Variables};
 
 use crate::{
     ErrorExtensionValues, QueryPathSegment,
-    context::QueryPathNode,
+    context::{QueryPathNode, find_field},
     error::{Reason, Shown, hide_value},
     hash::{HashSet, IndexMap},
-    registry::{MetaInputValue, MetaType, MetaTypeName, Registry, Text},
+    registry::{MetaInputValue, MetaType, MetaTypeName, Registry},
     spent::{Values, literal_weight, weight},
 };
 
@@ -65,7 +65,7 @@ fn valid_error(path_node: &QueryPathNode, msg: String) -> InvalidValue {
 pub struct UniqueNames<'a> {
     names: Vec<&'a str>,
     /// All of them, once there are many. Few are compared sooner than hashed.
-    many: HashSet<&'a str>,
+    many: Option<HashSet<&'a str>>,
 }
 
 impl<'a> UniqueNames<'a> {
@@ -73,10 +73,8 @@ impl<'a> UniqueNames<'a> {
 
     pub fn clear(&mut self) {
         self.names.clear();
-        // Not `clear`, which goes over the room there is for each field.
-        if !self.many.is_empty() {
-            self.many = HashSet::default();
-        }
+        // Not `clear` of the set, which goes over the room there is for each field.
+        self.many = None;
     }
 
     /// Returns `false` if the name is there.
@@ -88,10 +86,10 @@ impl<'a> UniqueNames<'a> {
             }
             return is_new;
         }
-        if self.many.is_empty() {
-            self.many.extend(&self.names);
-        }
-        self.many.insert(name)
+        let many = self
+            .many
+            .get_or_insert_with(|| self.names.iter().copied().collect());
+        many.insert(name)
     }
 }
 
@@ -163,9 +161,9 @@ impl<'a> Fields<'a> {
 
     fn get(self, name: &str) -> Option<Input<'a>> {
         match self {
-            Fields::Literal(fields) => fields.get(name).map(Input::Literal),
-            Fields::Const(fields) => fields.get(name).map(Input::Const),
-            Fields::Variable(fields) => fields.get(name).map(Input::Variable),
+            Fields::Literal(fields) => find_field(fields, name).map(Input::Literal),
+            Fields::Const(fields) => find_field(fields, name).map(Input::Const),
+            Fields::Variable(fields) => find_field(fields, name).map(Input::Variable),
         }
     }
 
@@ -178,15 +176,10 @@ impl<'a> Fields<'a> {
             _ => None,
         }
     }
+}
 
-    /// The first field that is not one of the type.
-    fn unknown(self, known: &IndexMap<Text, MetaInputValue>) -> Option<&'a Name> {
-        let is_unknown = |name: &&Name| !known.contains_key(name.as_str());
-        match self {
-            Fields::Literal(fields) => fields.keys().find(is_unknown),
-            Fields::Const(fields) | Fields::Variable(fields) => fields.keys().find(is_unknown),
-        }
-    }
+fn is_required(field: &MetaInputValue) -> bool {
+    field.default_value.is_none() && field.ty.ends_with('!')
 }
 
 /// Says what is wrong with the default of an argument or input field.
@@ -204,6 +197,7 @@ pub(crate) fn invalid_default(
         None,
         Values::UNCOUNTED,
         &definition.ty,
+        definition.concrete_type(registry),
         Input::Const(default),
         path_node,
     )
@@ -211,6 +205,8 @@ pub(crate) fn invalid_default(
 }
 
 /// Says what is wrong with a value for a type, if anything is.
+///
+/// `ty` is what the type is without the lists and non-nulls around it.
 ///
 /// Nothing is said about the place of a variable. Its value is checked against the
 /// type of the variable, and that one fits the place. Only null may still not, which
@@ -224,6 +220,7 @@ pub(crate) fn is_valid_input_value(
     variables: Option<&Variables>,
     values: Values<'_>,
     type_name: &str,
+    ty: Option<&MetaType>,
     value: Input<'_>,
     path_node: QueryPathNode,
 ) -> Option<InvalidValue> {
@@ -242,7 +239,7 @@ pub(crate) fn is_valid_input_value(
         MetaTypeName::NonNull(type_name) if is_null => expected(type_name),
         _ if is_null => None,
         MetaTypeName::NonNull(type_name) => {
-            is_valid_input_value(registry, variables, values, type_name, value, path_node)
+            is_valid_input_value(registry, variables, values, type_name, ty, value, path_node)
         }
         MetaTypeName::List(type_name) => {
             let check = |(idx, elem)| {
@@ -250,7 +247,7 @@ pub(crate) fn is_valid_input_value(
                     parent: Some(&path_node),
                     segment: QueryPathSegment::Index(idx),
                 };
-                is_valid_input_value(registry, variables, values, type_name, elem, path_node)
+                is_valid_input_value(registry, variables, values, type_name, ty, elem, path_node)
             };
             match value {
                 Input::Literal(Value::List(elems)) => {
@@ -264,11 +261,13 @@ pub(crate) fn is_valid_input_value(
                     .map(Input::Variable)
                     .enumerate()
                     .find_map(check),
-                _ => is_valid_input_value(registry, variables, values, type_name, value, path_node),
+                _ => is_valid_input_value(
+                    registry, variables, values, type_name, ty, value, path_node,
+                ),
             }
         }
         MetaTypeName::Named(type_name) => {
-            match registry.types.get(type_name)? {
+            match ty? {
                 // Whichever Rust type is behind it.
                 MetaType::Scalar { .. } if type_name == "Int" => {
                     let number = value.number();
@@ -360,28 +359,40 @@ pub(crate) fn is_valid_input_value(
                         return None;
                     }
 
-                    // A type may have a lot more fields than are written.
+                    // A type may have a lot more fields than are written. Each is
+                    // looked up once, as long as there is nothing wrong.
+                    let (mut required, mut unknown) = (0, None);
                     for (name, value) in fields.iter() {
                         let Some(field) = input_fields.get(name.as_str()) else {
+                            unknown = unknown.or(Some(name));
                             continue;
                         };
+                        required += usize::from(is_required(field));
                         let path_node = QueryPathNode {
                             parent: Some(&path_node),
                             segment: QueryPathSegment::Name(&field.name),
                         };
-                        let reason = is_valid_input_value(
-                            registry, variables, values, &field.ty, value, path_node,
-                        );
-                        if reason.is_some() {
-                            return reason;
+                        if let Some(mut invalid) = is_valid_input_value(
+                            registry,
+                            variables,
+                            values,
+                            &field.ty,
+                            field.concrete_type(registry),
+                            value,
+                            path_node,
+                        ) {
+                            if field.is_secret {
+                                invalid.hide_value();
+                            }
+                            return Some(invalid);
                         }
                     }
-                    let missing = input_fields.values().find(|field| {
-                        field.ty.ends_with('!')
-                            && field.default_value.is_none()
-                            && fields.get(&field.name).is_none()
-                    });
-                    if let Some(field) = missing {
+                    let all_required = input_fields.values().filter(|field| is_required(field));
+                    if all_required.clone().count() != required
+                        && let Some(field) = all_required
+                            .into_iter()
+                            .find(|field| fields.get(&field.name).is_none())
+                    {
                         return Some(valid_error(
                             &path_node,
                             format!(
@@ -391,7 +402,7 @@ pub(crate) fn is_valid_input_value(
                         ));
                     }
 
-                    fields.unknown(input_fields).map(|name| {
+                    unknown.map(|name| {
                         valid_error(
                             &path_node,
                             format!(

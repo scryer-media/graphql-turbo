@@ -5,10 +5,10 @@ use std::{
 };
 
 use graphql_turbo_value::ConstValue;
-use serde::{Deserialize, Serialize};
 
 use crate::{
     InputValueError, InputValueResult, JsonWriter, Scalar, ScalarType, Value,
+    members::transparent,
     resolver_utils::{Returned, View},
 };
 
@@ -16,9 +16,10 @@ use crate::{
 ///
 /// The input is a `&str`, `String`, `usize` or `uuid::UUID`, and the output is
 /// a string.
-#[derive(Clone, Ord, PartialOrd, Eq, PartialEq, Hash, Debug, Serialize, Deserialize, Default)]
-#[serde(transparent)]
+#[derive(Clone, Ord, PartialOrd, Eq, PartialEq, Hash, Debug, Default)]
 pub struct ID(pub String);
+
+transparent!(ID);
 
 impl AsRef<str> for ID {
     fn as_ref(&self) -> &str {
@@ -130,6 +131,13 @@ impl ScalarType for ID {
             Value::Number(n) if let Some(n) = n.as_i64() => Ok(ID(n.to_string())),
             Value::String(s) => Ok(ID(s)),
             _ => Err(InputValueError::expected_type(value)),
+        }
+    }
+
+    fn parse_ref(value: &Value) -> InputValueResult<Self> {
+        match value {
+            Value::String(s) => Ok(ID(s.clone())),
+            _ => Self::parse(value.clone()),
         }
     }
 

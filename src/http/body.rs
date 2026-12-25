@@ -1,19 +1,22 @@
 use std::pin::{Pin, pin};
 
+use bytes::Bytes;
 use futures_util::{
     future::BoxFuture,
     io::{AsyncRead, AsyncReadExt},
 };
-use graphql_turbo_value::{Extensions, json};
+use graphql_turbo_value::{Variables, json};
 
 #[cfg(feature = "multipart")]
 use super::multipart;
 use super::{
     RequestOptions,
-    query_string::{self, ParameterError},
+    query_string::{self, ParameterError, decode},
     request_options::BodyType,
 };
-use crate::{BatchRequest, ParseRequestError, Request, request::BatchVisitor};
+use crate::{
+    BatchRequest, ParseRequestError, Request, persisted_queries::Received, request::BatchVisitor,
+};
 
 /// Parse a GraphQL request from the query string of a `GET` request.
 ///
@@ -26,38 +29,44 @@ pub fn parse_query_string(input: &str) -> Result<Request, ParseRequestError> {
         }
         _ => ParseRequestError::NotARequest(Box::new(err)),
     };
-    let request = query_string::Parameters::parse(input).map_err(invalid)?;
-    let variables = request
-        .variables
-        .map(|data| json::from_str(&data))
-        .transpose()
-        .map_err(|err| invalid(ParameterError::Invalid("variables", err)))?
-        .unwrap_or_default();
-    let extensions: Extensions = request
-        .extensions
-        .map(|data| json::from_str(&data))
-        .transpose()
-        .map_err(|err| invalid(ParameterError::Invalid("extensions", err)))?
-        .unwrap_or_default();
-    let query = match request.query {
-        Some(query) => query,
+    let parameters = query_string::Parameters::parse(input).map_err(invalid)?;
+    let mut buffer = Vec::new();
+    let variables = match parameters.variables {
+        Some(text) => json::from_str(&decode(text, &mut buffer))
+            .map_err(|err| invalid(ParameterError::Invalid("variables", err)))?,
+        None => Variables::default(),
+    };
+    let extensions = match parameters.extensions {
+        Some(text) => {
+            let text = decode(text, &mut buffer);
+            match Received::only_hash(&text) {
+                Some(received) => received,
+                None => json::from_str(&text)
+                    .map_err(|err| invalid(ParameterError::Invalid("extensions", err)))?,
+            }
+        }
+        None => Received::default(),
+    };
+    let query = match parameters.query {
+        Some(text) => decode(text, &mut buffer).into_owned(),
         // As in JSON, an extension may know the query by something else.
         None if !extensions.is_empty() => String::new(),
         None => return Err(invalid(ParameterError::Missing("query"))),
     };
 
-    Ok(Request {
-        operation_name: request.operation_name,
-        variables,
-        extensions,
-        ..Request::new(query).only_queries()
-    })
+    let mut request = Request::new(query).only_queries();
+    request.operation_name = parameters
+        .operation_name
+        .map(|text| decode(text, &mut buffer).into_owned());
+    request.variables = variables;
+    extensions.put_into(&mut request);
+    Ok(request)
 }
 
 /// Receive a GraphQL request from a content type and body. A list of requests is
 /// refused.
 ///
-/// This does not see the headers of the request, so call [`check_request`]
+/// This does not see the headers of the request, so call [`check_request`](crate::http::check_request)
 /// first.
 pub fn receive_body<'a>(
     content_type: Option<impl AsRef<str>>,
@@ -70,7 +79,7 @@ pub fn receive_body<'a>(
 
 /// Receive a GraphQL request or a list of them from a content type and body.
 ///
-/// This does not see the headers of the request, so call [`check_request`]
+/// This does not see the headers of the request, so call [`check_request`](crate::http::check_request)
 /// first.
 pub fn receive_batch_body<'a>(
     content_type: Option<impl AsRef<str>>,
@@ -145,6 +154,69 @@ pub async fn receive_batch_json(
     parse_batch(&data, opts)
 }
 
+/// The JSON of a request whose body comes in pieces, for a server that has them
+/// in memory.
+///
+/// A body that is one piece is read where it is. [`receive_batch_json`] is for a
+/// body that is read from.
+///
+/// ```
+/// use graphql_turbo::http::{JsonBody, RequestOptions};
+///
+/// let options = RequestOptions::default();
+/// let mut body = JsonBody::default();
+/// body.push(r#"{"query":"#.into(), &options)?;
+/// body.push(r#""{ value }"}"#.into(), &options)?;
+/// let request = body.parse(&options)?.into_single()?;
+/// assert_eq!(request.query, "{ value }");
+/// # Ok::<_, graphql_turbo::ParseRequestError>(())
+/// ```
+#[derive(Debug, Default)]
+pub struct JsonBody {
+    first: Bytes,
+    /// All of it, once there is a second piece.
+    all: Vec<u8>,
+}
+
+impl JsonBody {
+    /// Takes the next piece.
+    ///
+    /// # Errors
+    ///
+    /// [`ParseRequestError::PayloadTooLarge`] if it is more than
+    /// [`RequestOptions::max_json_size`] with it.
+    pub fn push(&mut self, piece: Bytes, opts: &RequestOptions) -> Result<(), ParseRequestError> {
+        let max = opts.max_json_size;
+        if piece.len() > max.saturating_sub(self.data().len()) {
+            return Err(ParseRequestError::PayloadTooLarge(max));
+        }
+        if self.data().is_empty() {
+            self.first = piece;
+        } else {
+            if self.all.is_empty() {
+                self.all.reserve(self.first.len() + piece.len());
+                self.all.extend_from_slice(&self.first);
+                self.first = Bytes::new();
+            }
+            self.all.extend_from_slice(&piece);
+        }
+        Ok(())
+    }
+
+    /// The request, or the list of them, once every piece is there.
+    pub fn parse(&self, opts: &RequestOptions) -> Result<BatchRequest, ParseRequestError> {
+        parse_batch(self.data(), opts)
+    }
+
+    fn data(&self) -> &[u8] {
+        if self.all.is_empty() {
+            &self.first
+        } else {
+            &self.all
+        }
+    }
+}
+
 pub(crate) fn parse_batch(
     data: &[u8],
     opts: &RequestOptions,
@@ -173,10 +245,8 @@ pub(crate) fn parse_batch(
 
 #[cfg(test)]
 mod tests {
-    use crate::hash::HashMap;
-
     use super::*;
-    use crate::{Variables, value};
+    use crate::value;
 
     #[cfg(not(feature = "multipart"))]
     #[tokio::test]
@@ -196,19 +266,49 @@ mod tests {
     }
 
     #[test]
+    fn a_json_body_of_any_pieces() {
+        let text = r#"{"query":"{ value }"}"#;
+        for size in 1..=text.len() {
+            let opts = RequestOptions::default().max_json_size(text.len());
+            let mut body = JsonBody::default();
+            for piece in text.as_bytes().chunks(size) {
+                body.push(Bytes::copy_from_slice(piece), &opts).unwrap();
+                body.push(Bytes::new(), &opts).unwrap();
+            }
+            let request = body.parse(&opts).unwrap().into_single().unwrap();
+            assert_eq!(request.query, "{ value }");
+
+            let opts = opts.max_json_size(text.len() - 1);
+            let mut body = JsonBody::default();
+            let mut pieces = text.as_bytes().chunks(size);
+            let err =
+                pieces.find_map(|piece| body.push(Bytes::copy_from_slice(piece), &opts).err());
+            assert!(matches!(err, Some(ParseRequestError::PayloadTooLarge(20))));
+        }
+        let opts = RequestOptions::default();
+        assert!(JsonBody::default().parse(&opts).is_err());
+    }
+
+    #[test]
     fn test_parse_query_string() {
         let request = parse_query_string("variables=%7B%7D&extensions=%7B%22persistedQuery%22%3A%7B%22sha256Hash%22%3A%22cde5de0a350a19c59f8ddcd9646e5f260b2a7d5649ff6be8e63e9462934542c3%22%2C%22version%22%3A1%7D%7D").unwrap();
         assert!(request.queries_only);
         assert_eq!(request.query.as_str(), "");
         assert_eq!(request.variables, Variables::default());
-        assert_eq!(request.extensions, {
-            let mut extensions = HashMap::default();
-            extensions.insert("persistedQuery".to_string(), value!({
+        #[cfg(feature = "persisted-queries")]
+        {
+            let hash = "cde5de0a350a19c59f8ddcd9646e5f260b2a7d5649ff6be8e63e9462934542c3";
+            assert_eq!(request.persisted_query, hash.parse().ok());
+            assert!(request.extensions.is_empty());
+        }
+        #[cfg(not(feature = "persisted-queries"))]
+        assert_eq!(
+            request.extensions["persistedQuery"],
+            value!({
                 "sha256Hash": "cde5de0a350a19c59f8ddcd9646e5f260b2a7d5649ff6be8e63e9462934542c3",
                 "version": 1,
-            }));
-            Extensions(extensions)
-        });
+            })
+        );
 
         let request = parse_query_string("query={a}&variables=%7B%22a%22%3A10%7D").unwrap();
         assert_eq!(request.query.as_str(), "{a}");

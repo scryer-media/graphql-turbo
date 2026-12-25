@@ -3,22 +3,38 @@ use std::collections::HashSet;
 use crate::attrs::{Data, Style};
 use proc_macro2::{Ident, Span, TokenStream};
 use quote::{ToTokens, quote};
-use syn::{Error, Type};
+use syn::{Error, Type, spanned::Spanned};
 
 use crate::{
     Mode,
     args::{self, InterfaceField, RenameRuleExt, RenameTarget, TypeDirectiveLocation},
-    assertion::{TypeKind, assert_kind},
+    assertion::{Also, Derived, TypeKind, assert_kind},
+    code::code,
     entry::{Field, FieldCode, InputMap, InputValue},
     output_type::OutputType,
     static_desc,
     utils::{
-        GeneratorResult, default_text, description, gen_directive_calls, generate_default,
-        get_crate_path, schema_type, texts, type_name_of, visible_fn, without_lifetimes,
+        GeneratorResult, Names, at, default_text, description, gen_directive_calls,
+        generate_default, get_crate_path, schema_type, texts, type_name_of, visible_fn,
+        without_lifetimes,
     },
 };
 
 pub fn generate(interface_args: &args::Interface, mode: Mode) -> GeneratorResult<TokenStream> {
+    let mut expanded = expand(interface_args, mode)?;
+    let derived = Derived {
+        crate_path: &interface_args.crate_path,
+        internal: interface_args.internal,
+        ident: &interface_args.ident,
+        generics: &interface_args.generics,
+        concretes: &[],
+    };
+    let for_input = interface_args.for_input();
+    expanded.extend(derived.assert_also(Also::Input, for_input));
+    Ok(expanded)
+}
+
+fn expand(interface_args: &args::Interface, mode: Mode) -> GeneratorResult<TokenStream> {
     let crate_name = get_crate_path(&interface_args.crate_path, interface_args.internal);
     let ident = &interface_args.ident;
     let type_params = interface_args.generics.type_params().collect::<Vec<_>>();
@@ -90,7 +106,7 @@ pub fn generate(interface_args: &args::Interface, mode: Mode) -> GeneratorResult
 
     let mut registry_types = Vec::new();
     let mut possible_types = Vec::new();
-    let mut type_refs = Vec::new();
+    let mut members = Vec::new();
     let mut views = Vec::new();
 
     for variant in s {
@@ -118,7 +134,7 @@ pub fn generate(interface_args: &args::Interface, mode: Mode) -> GeneratorResult
             }
         };
 
-        if let Type::Path(p) = ty {
+        if let Type::Path(p) = ty.parsed() {
             // This validates that the field type wasn't already used
             if !enum_items.insert(quote!(#p).to_string()) {
                 return Err(
@@ -133,30 +149,29 @@ pub fn generate(interface_args: &args::Interface, mode: Mode) -> GeneratorResult
                 TypeKind::InterfaceMember,
             );
 
-            type_into_impls.push(quote! {
+            type_into_impls.push(code! {[assertion, impl_generics, p, ident, ty_generics, where_clause, enum_name]
                 #assertion
 
-                #[allow(clippy::all, clippy::pedantic)]
                 impl #impl_generics ::std::convert::From<#p> for #ident #ty_generics #where_clause {
                     fn from(obj: #p) -> Self {
                         #ident::#enum_name(obj)
                     }
                 }
             });
-            enum_names.push(enum_name);
+            enum_names.push((enum_name, at(p.span())));
 
-            registry_types.push(quote! {
+            registry_types.push(code! {[p, crate_name, gql_typename]
                 <#p as #crate_name::OutputType>::create_type_info(registry);
                 registry.add_implements(<#p as #crate_name::OutputType>::type_name(), #gql_typename);
             });
 
-            type_refs.push(quote!(<#p as #crate_name::OutputType>::TYPE_REF));
+            members.push(quote!(#p));
 
-            possible_types.push(quote! {
+            possible_types.push(code! {[p, crate_name]
                 possible_types.insert(<#p as #crate_name::OutputType>::type_name());
             });
 
-            views.push(quote! {
+            views.push(code! {[ident, enum_name, crate_name]
                 #ident::#enum_name(obj) => #crate_name::resolver_utils::Output::view(obj)
             });
         } else {
@@ -166,6 +181,7 @@ pub fn generate(interface_args: &args::Interface, mode: Mode) -> GeneratorResult
 
     let mut methods = Vec::new();
     let mut schema_fields = Vec::new();
+    let mut names = Names::of("a field");
 
     if interface_args.fields.is_empty() {
         return Err(Error::new_spanned(
@@ -205,6 +221,7 @@ pub fn generate(interface_args: &args::Interface, mode: Mode) -> GeneratorResult
                 method_name,
             )
         };
+        names.add(&name, ident)?;
         let mut calls = Vec::new();
         let mut use_params = Vec::new();
         let mut decl_params = Vec::new();
@@ -245,14 +262,18 @@ pub fn generate(interface_args: &args::Interface, mode: Mode) -> GeneratorResult
             ));
         }
 
-        for enum_name in enum_names.iter().filter(|_| mode == Mode::Full) {
-            calls.push(quote! {
-                #ident::#enum_name(obj) => {
-                    use #crate_name::resolver_utils::{FieldReturnResult as _, FieldReturnValue as _};
-                    let value = obj.#method_name(#(#use_params),*).await;
-                    (&value).field_return_kind().convert(value).map(::std::convert::Into::into)
-                }
-            });
+        for (enum_name, member) in enum_names.iter().filter(|_| mode == Mode::Full) {
+            // Where the compiler says that a member has no method for a field.
+            let mut method_name = method_name.clone();
+            method_name.set_span(*member);
+            calls.push(
+                code! {[ident, enum_name, crate_name, method_name; use_params]
+                    #ident::#enum_name(obj) => {
+                        #crate_name::__returned!(obj.#method_name(#(#use_params),*).await)
+                            .map(::std::convert::Into::into)
+                    }
+                },
+            );
         }
 
         let oty = OutputType::parse(ty)?;
@@ -264,8 +285,8 @@ pub fn generate(interface_args: &args::Interface, mode: Mode) -> GeneratorResult
 
         let returned = quote!(#crate_name::Result<#ty>);
         if mode == Mode::Full {
-            methods.push(quote! {
-                #[allow(missing_docs)]
+            methods.push(code! {[method_name, returned; decl_params, calls]
+                #[doc = "The value of the field of the object that this is."]
                 #[inline]
                 pub async fn #method_name<'ctx>(&self, #(#decl_params),*) -> #returned {
                     match self {
@@ -309,7 +330,7 @@ pub fn generate(interface_args: &args::Interface, mode: Mode) -> GeneratorResult
     let field_count = schema_fields.len();
     // Without resolvers no value is made or looked at.
     let view = (mode == Mode::Full).then(|| {
-        quote! {
+        code! {[crate_name; views]
             fn view(&self) -> #crate_name::resolver_utils::View<'_> {
                 match self { #(#views),* }
             }
@@ -319,25 +340,22 @@ pub fn generate(interface_args: &args::Interface, mode: Mode) -> GeneratorResult
         type_into_impls.clear();
     }
     let methods = (!methods.is_empty()).then(|| {
-        quote! {
-            #[allow(clippy::all, clippy::pedantic)]
+        code! {[impl_generics, ident, ty_generics, where_clause; methods]
             impl #impl_generics #ident #ty_generics #where_clause {
                 #(#methods)*
             }
         }
     });
-    let type_ref = static_desc::one_of_ref(&crate_name, &type_refs);
-    let expanded = quote! {
+    let type_ref = static_desc::one_of_ref(&crate_name, &members);
+    let expanded = code! {[methods, impl_generics, crate_name, ident, ty_generics, where_clause, view, type_ref, gql_typename, desc, field_count, extends, visible, inaccessible; type_into_impls, registry_types, schema_fields, possible_types, tags, directives, requires_scopes]
         #(#type_into_impls)*
 
         #methods
 
-        #[allow(clippy::all, clippy::pedantic)]
         impl #impl_generics #crate_name::resolver_utils::Output for #ident #ty_generics #where_clause {
             #view
         }
 
-        #[allow(clippy::all, clippy::pedantic)]
         impl #impl_generics #crate_name::OutputType for #ident #ty_generics #where_clause {
             #type_ref
 

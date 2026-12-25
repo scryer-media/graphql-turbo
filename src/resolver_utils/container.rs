@@ -1,4 +1,4 @@
-use std::{any::Any, borrow::Cow, future::Future, pin::Pin};
+use std::{any::Any, borrow::Cow, future::Future, pin::Pin, sync::atomic::AtomicU64};
 
 #[cfg(feature = "dynamic-schema")]
 use indexmap::map::Entry;
@@ -13,8 +13,9 @@ use crate::{
         plan::{PlannedField, Source},
     },
     resolver_utils::{
-        list::{Begun, item_of, resolve_items},
-        output::{Call, Output, Returned, View},
+        HeldColumns, HeldObject,
+        list::{Begun, Told, resolve_items},
+        output::{Call, Kind, Returned, View, Viewed},
         pinned::{Pinned, pin},
         rows::single_batch_value,
         value::resolve_view,
@@ -31,7 +32,10 @@ use crate::{
 pub trait ContainerType: Send + Sync {
     /// The object's fields.
     #[doc(hidden)]
-    fn table(&self) -> &'static ObjectTable;
+    fn table(&self) -> &'static ObjectTable {
+        const EMPTY: &ObjectTable = &ObjectTable::EMPTY;
+        EMPTY
+    }
 
     /// The value of a field that the object holds.
     #[doc(hidden)]
@@ -57,7 +61,7 @@ pub trait ContainerType: Send + Sync {
     fn batch<'a>(
         &'a self,
         _slot: u16,
-        _objects: &'a [&'a dyn ContainerType],
+        _objects: &'a [ObjectRef<'a>],
         _ctx: &'a Context<'a>,
     ) -> Call<'a> {
         Call::none()
@@ -113,7 +117,7 @@ impl<T: ContainerType + ?Sized> ContainerType for &T {
     fn batch<'a>(
         &'a self,
         slot: u16,
-        objects: &'a [&'a dyn ContainerType],
+        objects: &'a [ObjectRef<'a>],
         ctx: &'a Context<'a>,
     ) -> Call<'a> {
         T::batch(self, slot, objects, ctx)
@@ -141,6 +145,106 @@ impl<T: ContainerType + ?Sized> ContainerType for &T {
     }
 }
 
+/// An object of any type, as what resolves it gets it.
+///
+/// Most only hold their fields. Those come without a trait object, so the compiler
+/// makes no code for each such type that nothing here would ever call.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub enum ObjectRef<'a> {
+    Plain(HeldObject<'a>),
+    Dyn(&'a dyn ContainerType),
+}
+
+impl<'a> ObjectRef<'a> {
+    #[inline]
+    pub(super) fn table(self) -> &'static ObjectTable {
+        match self {
+            Self::Plain(object) => object.table(),
+            Self::Dyn(object) => object.table(),
+        }
+    }
+
+    #[inline]
+    pub(super) fn held(self, slot: u16) -> View<'a> {
+        match self {
+            Self::Plain(object) => object.held(slot),
+            Self::Dyn(object) => object.held(slot),
+        }
+    }
+
+    #[inline]
+    pub(super) fn call(self, slot: u16, ctx: &'a Context<'a>) -> Call<'a> {
+        match self {
+            Self::Plain(_) => Call::none(),
+            Self::Dyn(object) => object.call(slot, ctx),
+        }
+    }
+
+    pub(super) fn guard(self, slot: u16, ctx: &'a Context<'a>) -> Call<'a> {
+        match self {
+            Self::Plain(_) => Call::refuse(ctx),
+            Self::Dyn(object) => object.guard(slot, ctx),
+        }
+    }
+
+    pub(super) fn batch(
+        self,
+        slot: u16,
+        objects: &'a [ObjectRef<'a>],
+        ctx: &'a Context<'a>,
+    ) -> Call<'a> {
+        match self {
+            Self::Plain(_) => Call::none(),
+            Self::Dyn(object) => object.batch(slot, objects, ctx),
+        }
+    }
+
+    pub(super) fn as_any(self) -> Option<&'a dyn Any> {
+        match self {
+            Self::Plain(_) => None,
+            Self::Dyn(object) => object.as_any(),
+        }
+    }
+
+    pub(super) fn part(self, number: u16) -> View<'a> {
+        match self {
+            Self::Plain(_) => View::null(),
+            Self::Dyn(object) => object.part(number),
+        }
+    }
+
+    fn flattened(self, number: u16, ctx: &'a Context<'a>) -> Call<'a> {
+        match self {
+            Self::Plain(_) => Call::none(),
+            Self::Dyn(object) => object.flattened(number, ctx),
+        }
+    }
+
+    fn find_entity(
+        self,
+        ctx: &'a Context<'a>,
+        typename: &str,
+        params: &'a IndexMap<Name, Value>,
+    ) -> Option<Call<'a>> {
+        match self {
+            Self::Plain(_) => None,
+            Self::Dyn(object) => object.find_entity(ctx, typename, params),
+        }
+    }
+
+    /// Where the object is. Nothing for one without a size, which may be in the
+    /// same place as others.
+    pub(super) fn address(self) -> Option<usize> {
+        match self {
+            Self::Plain(object) => Some(object.address()),
+            Self::Dyn(object) => {
+                (size_of_val(object) > 0).then(|| std::ptr::from_ref(object).cast::<()>() as usize)
+            }
+        }
+    }
+}
+
 /// The fields of an object type, by how their values are had. The slots count
 /// through `held`, `calls` and `batches`, and go on with those of `complex`.
 #[doc(hidden)]
@@ -152,6 +256,9 @@ pub struct ObjectTable {
     /// The fields [`ContainerType::held`] knows. A name that is empty is of a
     /// field that is not compiled in.
     pub held: &'static [&'static str],
+    /// The same for an object that is a struct, in place of `held`. Only
+    /// [`held`](super::held) knows where they are.
+    pub fields: HeldColumns,
     /// The fields [`ContainerType::call`] knows.
     pub calls: &'static [&'static str],
     /// How many of these, from the first one, have a resolver that returns
@@ -174,7 +281,19 @@ pub struct ObjectTable {
 #[derive(Clone, Copy)]
 pub enum ObjectName {
     Static(&'static str),
+    /// The same with a `!` at the end, as the schema has it.
+    Qualified(&'static str),
     Code(fn() -> Cow<'static, str>),
+}
+
+impl ObjectName {
+    pub(super) fn get(self) -> Cow<'static, str> {
+        match self {
+            Self::Static(name) => Cow::Borrowed(name),
+            Self::Qualified(name) => Cow::Borrowed(name.strip_suffix('!').unwrap_or(name)),
+            Self::Code(name) => name(),
+        }
+    }
 }
 
 impl ObjectTable {
@@ -183,6 +302,7 @@ impl ObjectTable {
         name: ObjectName::Static(""),
         serial: false,
         held: &[],
+        fields: HeldColumns::NONE,
         calls: &[],
         now: 0,
         batches: &[],
@@ -193,16 +313,18 @@ impl ObjectTable {
     };
 
     pub(crate) fn type_name(&self) -> Cow<'static, str> {
-        match self.name {
-            ObjectName::Static(name) => Cow::Borrowed(name),
-            ObjectName::Code(name) => name(),
-        }
+        self.name.get()
+    }
+
+    /// How many fields the object holds.
+    const fn held(&self) -> usize {
+        self.held.len() + self.fields.len()
     }
 
     /// How many slots the table has without those of `complex`. The code the
     /// macros generate counts the same.
     const fn len(&self) -> usize {
-        self.held.len() + self.calls.len() + self.batches.len()
+        self.held() + self.calls.len() + self.batches.len()
     }
 
     /// Tells tables apart. One that is there twice may have two addresses, and
@@ -221,7 +343,8 @@ impl ObjectTable {
 
     fn find(&self, name: &str) -> Option<(Found, usize)> {
         let slot = |names: &[&str]| names.iter().position(|it| *it == name);
-        if let Some(slot) = slot(self.held) {
+        let field = || self.fields.names().position(|it| it == name);
+        if let Some(slot) = slot(self.held).or_else(field) {
             return Some((Found::Held, slot));
         }
         if let Some(slot) = slot(self.calls) {
@@ -230,9 +353,9 @@ impl ObjectTable {
             } else {
                 Found::Call
             };
-            return Some((found, self.held.len() + slot));
+            return Some((found, self.held() + slot));
         }
-        slot(self.batches).map(|slot| (Found::Batch, self.held.len() + self.calls.len() + slot))
+        slot(self.batches).map(|slot| (Found::Batch, self.held() + self.calls.len() + slot))
     }
 
     fn has_guard(&self, slot: usize) -> bool {
@@ -268,7 +391,7 @@ pub(super) enum Located {
 }
 
 /// Looks for a field in an object and its parts.
-pub(super) fn locate(object: &dyn ContainerType, name: &str) -> Located {
+pub(super) fn locate(object: ObjectRef<'_>, name: &str) -> Located {
     let mut parts = Vec::new();
     let mut later = false;
     match locate_in(object, name, &mut parts, &mut later) {
@@ -279,7 +402,7 @@ pub(super) fn locate(object: &dyn ContainerType, name: &str) -> Located {
 }
 
 fn locate_in(
-    object: &dyn ContainerType,
+    object: ObjectRef<'_>,
     name: &str,
     parts: &mut Vec<u16>,
     later: &mut bool,
@@ -321,10 +444,7 @@ fn locate_in(
 /// The part of an object that a planned field is in. `None` if this object is
 /// not like the one the plan was made with.
 #[inline]
-pub(super) fn part_of<'a>(
-    object: &'a dyn ContainerType,
-    planned: &PlannedField,
-) -> Option<&'a dyn ContainerType> {
+pub(super) fn part_of<'a>(object: ObjectRef<'a>, planned: &PlannedField) -> Option<ObjectRef<'a>> {
     if planned.parts.is_empty() {
         Some(object)
     } else {
@@ -333,12 +453,12 @@ pub(super) fn part_of<'a>(
 }
 
 #[inline(never)]
-fn inner_part<'a>(
-    mut object: &'a dyn ContainerType,
-    planned: &PlannedField,
-) -> Option<&'a dyn ContainerType> {
+fn inner_part<'a>(mut object: ObjectRef<'a>, planned: &PlannedField) -> Option<ObjectRef<'a>> {
     for part in &planned.parts {
-        object = object.part(*part).into_object().ok()??;
+        let Kind::Object(part) = object.part(*part).kind else {
+            return None;
+        };
+        object = part;
     }
     (object.table().address() == planned.table).then_some(object)
 }
@@ -351,11 +471,31 @@ pub type BoxFieldResult<'a> =
 #[derive(Clone, Copy)]
 pub(super) struct Way<'a> {
     pub type_name: &'a str,
-    /// Whether extensions want to see each field resolve.
+    /// Whether extensions are told of some fields of the object, or of what is in
+    /// them.
     pub hooks: bool,
     /// Whether the object is the query root, which has more fields than those
     /// in its table.
     pub query_root: bool,
+}
+
+impl Way<'_> {
+    #[inline(never)]
+    fn unwanted(self, ctx: &Context<'_>, planned: &PlannedField) -> u32 {
+        ctx.query_env.extensions.unwanted(
+            &planned.unwanted,
+            self.type_name,
+            &planned.field.node.name.node,
+            ctx.is_for_introspection,
+        )
+    }
+
+    /// Whether an extension is told of the field.
+    #[inline(always)]
+    fn tells(self, ctx: &Context<'_>, planned: &PlannedField) -> bool {
+        let extensions = &ctx.query_env.extensions;
+        self.hooks && extensions.tells(self.unwanted(ctx, planned))
+    }
 }
 
 /// The same for what stays in here.
@@ -364,16 +504,18 @@ pub(super) type FieldFuture<'a> =
 
 /// The future of a field.
 pub(super) fn resolve_field<'a>(
-    object: &'a dyn ContainerType,
+    object: ObjectRef<'a>,
     planned: &'a PlannedField,
     way: Way<'a>,
     ctx: Context<'a>,
 ) -> FieldFuture<'a> {
-    if way.hooks || !planned.field.node.directives.is_empty() {
+    let tells = way.tells(&ctx, planned);
+    if tells || !planned.field.node.directives.is_empty() {
         return pin(async move {
-            let ty = item_type(&ctx, way);
-            let mut future = Box::pin(run_field(object, planned, way, &ctx, ty));
-            resolve_field_with_hooks(&ctx, Cow::Borrowed(way.type_name), &mut future)
+            let told = tells.then(|| told_of(&ctx, planned, way)).flatten();
+            let mut future = Box::pin(run_field(object, planned, way, &ctx, told.as_ref()));
+            let type_name = Cow::Borrowed(way.type_name);
+            resolve_field_with_hooks(&ctx, type_name, &planned.unwanted, &mut future)
                 .await
                 .or_else(|err| failed(&ctx, planned.nullable, err).map(Some))
         });
@@ -398,22 +540,23 @@ pub(super) fn failed(ctx: &Context<'_>, nullable: bool, err: ServerError) -> Ser
     Ok(Value::Null)
 }
 
-/// The type a field has in the schema, when extensions are to be told.
-fn item_type<'a>(ctx: &Context<'a>, way: Way<'_>) -> Option<&'a str> {
-    if !way.hooks {
-        return None;
-    }
+/// What extensions are told of the items of a field, if any of them wants it.
+fn told_of<'a>(ctx: &Context<'a>, planned: &PlannedField, way: Way<'_>) -> Option<Told<'a>> {
     let ty = ctx.schema_env.registry.types.get(way.type_name)?;
     let field = ty.field_by_name(ctx.item.node.name.node.as_str())?;
-    Some(&field.ty)
+    let unwanted = way.unwanted(ctx, planned);
+    Some(Told {
+        ty: &field.ty,
+        unwanted,
+    })
 }
 
 async fn run_field<'a>(
-    object: &'a dyn ContainerType,
+    object: ObjectRef<'a>,
     planned: &'a PlannedField,
     way: Way<'a>,
     ctx: &'a Context<'a>,
-    ty: Option<&'a str>,
+    told: Option<&'a Told<'a>>,
 ) -> ServerResult<Option<Value>> {
     if way.query_root {
         if let Some(value) = resolve_meta_field(object, ctx).await? {
@@ -427,18 +570,18 @@ async fn run_field<'a>(
         (Source::Unknown, _) => return Ok(None),
         (Source::Typename, _) => return Ok(Some(Value::from(way.type_name))),
         (Source::Flattened, _) | (_, None) => {
-            return run_named(object, ctx, ty)
+            return run_named(object, ctx, told)
                 .await
                 .map_err(|err| ctx.complete_error_path(err));
         }
         (Source::Now(slot) | Source::Nested(slot) | Source::Held(slot), Some(part)) => {
-            run_slot(part, Found::Held, slot, planned.guard, ctx, ty).await
+            run_slot(part, Found::Held, slot, planned.guard, ctx, told).await
         }
         (Source::Quick(slot) | Source::Ready(slot) | Source::Call(slot), Some(part)) => {
-            run_slot(part, Found::Call, slot, planned.guard, ctx, ty).await
+            run_slot(part, Found::Call, slot, planned.guard, ctx, told).await
         }
         (Source::Batch(slot) | Source::BatchOfOne(slot), Some(part)) => {
-            run_slot(part, Found::Batch, slot, planned.guard, ctx, ty).await
+            run_slot(part, Found::Batch, slot, planned.guard, ctx, told).await
         }
     };
     value.map(Some).map_err(|err| ctx.complete_error_path(err))
@@ -447,12 +590,12 @@ async fn run_field<'a>(
 /// Resolves the field at a slot. Every guard of a field that is not resolved
 /// for many objects at once is asked here, before anything else is done.
 async fn run_slot<'a>(
-    object: &'a dyn ContainerType,
+    object: ObjectRef<'a>,
     found: Found,
     slot: u16,
     guard: bool,
     ctx: &'a Context<'a>,
-    ty: Option<&'a str>,
+    told: Option<&'a Told<'a>>,
 ) -> ServerResult<Value> {
     if guard {
         object.guard(slot, ctx).wait(ctx).await?;
@@ -466,19 +609,19 @@ async fn run_slot<'a>(
                 &single_batch_value(ctx, &values.as_view())?,
                 &ctx.with_selection_set(&ctx.item.node.selection_set),
                 ctx.item,
-                ty.map(item_of),
+                told,
             )
             .await;
         }
     };
-    finish(returned, ctx, ty).await
+    finish(returned, ctx, told).await
 }
 
 /// Resolves what a resolver returned.
 pub(super) async fn finish(
     returned: Returned<'_>,
     ctx: &Context<'_>,
-    ty: Option<&str>,
+    told: Option<&Told<'_>>,
 ) -> ServerResult<Value> {
     let returned = match returned.into_value() {
         Ok(value) => return Ok(value),
@@ -488,7 +631,7 @@ pub(super) async fn finish(
         &returned.as_view(),
         &ctx.with_selection_set(&ctx.item.node.selection_set),
         ctx.item,
-        ty,
+        told,
     )
     .await
 }
@@ -531,9 +674,9 @@ pub(super) fn finish_list<'a>(
 /// Resolves the field an object has by the name in `ctx`, when the plan does not
 /// say where it is.
 fn run_named<'a>(
-    object: &'a dyn ContainerType,
+    object: ObjectRef<'a>,
     ctx: &'a Context<'a>,
-    ty: Option<&'a str>,
+    told: Option<&'a Told<'a>>,
 ) -> BoxFieldResult<'a> {
     Box::pin(async move {
         if let Located::Here(place) = locate(object, ctx.item.node.name.node.as_str()) {
@@ -544,7 +687,7 @@ fn run_named<'a>(
                     Ok(None) | Err(_) => return Ok(None),
                 }
             }
-            return run_slot(part, place.found, place.slot, place.guard, ctx, ty)
+            return run_slot(part, place.found, place.slot, place.guard, ctx, told)
                 .await
                 .map(Some);
         }
@@ -555,7 +698,7 @@ fn run_named<'a>(
                 .into_object()
                 .map_err(|err| err.into_server_error(ctx.item.pos))?;
             if let Some(part) = part
-                && let Some(value) = run_named(part, ctx, ty).await?
+                && let Some(value) = run_named(part, ctx, told).await?
             {
                 return Ok(Some(value));
             }
@@ -564,7 +707,7 @@ fn run_named<'a>(
             let returned = object.flattened(number, ctx).wait(ctx).await?;
             let view = returned.as_view();
             if let Some(part) = view.as_object()
-                && let Some(value) = run_named(part, ctx, ty).await?
+                && let Some(value) = run_named(part, ctx, told).await?
             {
                 return Ok(Some(value));
             }
@@ -575,7 +718,7 @@ fn run_named<'a>(
 
 /// Finds an entity in an object or its parts, and resolves it.
 pub(crate) fn resolve_entity<'a>(
-    object: &'a dyn ContainerType,
+    object: ObjectRef<'a>,
     ctx: &'a Context<'a>,
     typename: &'a str,
     params: &'a IndexMap<Name, Value>,
@@ -596,16 +739,15 @@ pub(crate) fn resolve_entity<'a>(
     })
 }
 
-/// Resolves a value with the selection set of its field. `ty` is its type in
-/// the schema.
-#[doc(hidden)]
-pub fn resolve_output<'a>(
-    value: &'a dyn Output,
+/// Resolves a value with the selection set of its field. `told` is what
+/// extensions are told of its items.
+pub(crate) fn resolve_output<'a>(
+    value: &'a dyn Viewed,
     ctx: &'a ContextSelectionSet<'a>,
     field: &'a Positioned<Field>,
-    ty: Option<&'a str>,
+    told: Option<&'a Told<'a>>,
 ) -> Pin<Box<dyn Future<Output = ServerResult<Value>> + Send + 'a>> {
-    Box::pin(async move { resolve_view(&value.view(), ctx, field, ty).await })
+    Box::pin(async move { resolve_view(&value.viewed(), ctx, field, told).await })
 }
 
 #[cfg(feature = "dynamic-schema")]
@@ -647,46 +789,46 @@ fn merge_value(prev_value: &mut Value, value: Value) {
 }
 
 /// Runs a field's resolver through the request's extensions and the field's
-/// custom directives.
+/// custom directives. `known` is where it is kept which extensions do not want
+/// the field.
 pub(crate) async fn resolve_field_with_hooks(
     ctx_field: &Context<'_>,
     type_name: Cow<'_, str>,
+    known: &AtomicU64,
     resolve_fut: ResolveFut<'_>,
 ) -> ServerResult<Option<Value>> {
     let field = ctx_field.item;
     let field_name = &field.node.response_key().node;
     let extensions = &ctx_field.query_env.extensions;
+    let registry = &ctx_field.schema_env.registry;
+    let ty = registry.types.get(type_name.as_ref());
+    let meta = ty.and_then(|ty| ty.field_by_name(field.node.name.node.as_str()));
+    let Some(meta) = meta else {
+        return Err(ServerError::coded(
+            ErrorCode::ValidationFailed,
+            format!(
+                r#"Cannot query field "{}" on type "{}"."#,
+                field_name, type_name
+            ),
+            Some(ctx_field.item.pos),
+        ));
+    };
+    let is_for_introspection = ctx_field.is_for_introspection;
+    let unwanted = extensions.unwanted(known, &type_name, &meta.name, is_for_introspection);
     let resolve_info = ResolveInfo {
         path_node: ctx_field.path_node.as_ref().unwrap(),
         parent_type: &type_name,
-        return_type: match ctx_field
-            .schema_env
-            .registry
-            .types
-            .get(type_name.as_ref())
-            .and_then(|ty| ty.field_by_name(field.node.name.node.as_str()))
-            .map(|field| &field.ty)
-        {
-            Some(ty) => &ty,
-            None => {
-                return Err(ServerError::coded(
-                    ErrorCode::ValidationFailed,
-                    format!(
-                        r#"Cannot query field "{}" on type "{}"."#,
-                        field_name, type_name
-                    ),
-                    Some(ctx_field.item.pos),
-                ));
-            }
-        },
+        return_type: &meta.ty,
         name: field.node.name.node.as_str(),
         alias: field.node.alias.as_ref().map(|alias| alias.node.as_str()),
-        is_for_introspection: ctx_field.is_for_introspection,
+        is_for_introspection,
         field: &field.node,
     };
 
     if field.node.directives.is_empty() {
-        return extensions.resolve(resolve_info, resolve_fut).await;
+        return extensions
+            .resolve(unwanted, resolve_info, resolve_fut)
+            .await;
     }
 
     let mut resolve_fut: BoxFieldResult<'_> = Box::pin(resolve_fut);
@@ -716,5 +858,7 @@ pub(crate) async fn resolve_field_with_hooks(
         }
     }
 
-    extensions.resolve(resolve_info, &mut resolve_fut).await
+    extensions
+        .resolve(unwanted, resolve_info, &mut resolve_fut)
+        .await
 }

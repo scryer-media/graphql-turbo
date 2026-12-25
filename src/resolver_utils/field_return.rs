@@ -47,3 +47,22 @@ impl ValueReturn {
         Ok(value)
     }
 }
+
+/// Both traits, without names. One of the two is of no use to a type, which the compiler
+/// says about an import of each of them and not about one of all that is in here.
+#[doc(hidden)]
+pub mod returns {
+    pub use super::{FieldReturnResult as _, FieldReturnValue as _};
+}
+
+/// What a field method returned, as a `Result` with the error of the library. It is in
+/// one place, and not in what is made for each field.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __returned {
+    ($value:expr) => {{
+        use $crate::resolver_utils::returns::*;
+        let value = $value;
+        (&value).field_return_kind().convert(value)
+    }};
+}

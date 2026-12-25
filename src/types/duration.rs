@@ -4,7 +4,7 @@ use super::{
     native::{NativeScalar, native_error, native_scalar, parse_text, returned_short, short_scalar},
     short_text::ShortText,
 };
-use crate::{InputValueError, InputValueResult, JsonWriter, ScalarType, Value};
+use crate::{InputValueResult, JsonWriter, ScalarType, Value};
 
 const MINUTE: u64 = 60;
 const HOUR: u64 = 60 * MINUTE;
@@ -230,12 +230,14 @@ short_scalar!(Duration, DurationError);
 native_scalar!(std::time::Duration as Duration);
 
 impl ScalarType for std::time::Duration {
+    const LOOKS: bool = true;
+
     fn parse(value: Value) -> InputValueResult<Self> {
-        parse_text::<Duration, _, _>(&value, |text| Duration::parse(text).map(Into::into))
+        Self::parse_ref(&value)
     }
 
-    fn check(value: &Value) -> Result<(), InputValueError<Self>> {
-        <Duration as ScalarType>::check(value).map_err(InputValueError::propagate)
+    fn parse_ref(value: &Value) -> InputValueResult<Self> {
+        parse_text::<Duration, _, _>(value, |text| Duration::parse(text).map(Into::into))
     }
 
     fn to_value(&self) -> Value {
@@ -257,8 +259,14 @@ macro_rules! signed_duration {
         $crate::types::native::native_scalar!($ty as $crate::Duration);
 
         impl $crate::ScalarType for $ty {
+            const LOOKS: bool = true;
+
             fn parse(value: $crate::Value) -> $crate::InputValueResult<Self> {
-                $crate::types::native::parse_text::<$crate::Duration, _, _>(&value, |text| {
+                Self::parse_ref(&value)
+            }
+
+            fn parse_ref(value: &$crate::Value) -> $crate::InputValueResult<Self> {
+                $crate::types::native::parse_text::<$crate::Duration, _, _>(value, |text| {
                     $crate::Duration::parse(text)?.try_into()
                 })
             }

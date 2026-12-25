@@ -1,7 +1,10 @@
 //! Items that only compile if a type is what the generated code needs.
 
-use proc_macro2::TokenStream;
+use proc_macro2::{Ident, TokenStream};
 use quote::quote;
+use syn::Generics;
+
+use crate::{args::ConcreteType, code::code, utils::get_crate_path};
 
 /// What a type in the generated code has to be.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,9 +31,9 @@ pub fn assert_kind(
         TypeKind::InterfaceMember => quote!(interface_member::<#ty, _>),
     };
     if generics.is_empty() {
-        quote!(const _: fn() = #crate_name::assertions::#assertion;)
+        code!([crate_name, assertion] const _: fn() = #crate_name::assertions::#assertion;)
     } else {
-        quote! {
+        code! {[generics, crate_name, assertion]
             const _: () = {
                 fn _assert<#generics>() {
                     #crate_name::assertions::#assertion();
@@ -40,18 +43,82 @@ pub fn assert_kind(
     }
 }
 
-/// An item that does not compile if `ty` is no input type. `generics` are with
-/// their angle brackets.
-pub fn assert_also_input(
+/// What another derive macro makes of the same type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Also {
+    Input,
+    Output,
+}
+
+/// The type a derive macro is on.
+pub struct Derived<'a> {
+    pub crate_path: &'a Option<syn::Path>,
+    pub internal: bool,
+    pub ident: &'a Ident,
+    pub generics: &'a Generics,
+    pub concretes: &'a [ConcreteType],
+}
+
+impl Derived<'_> {
+    /// Items that do not compile if the type is not `also` that, for the attribute `at`
+    /// that is there for another derive macro. One does not see the others of its type,
+    /// so the compiler has to say it if none of them is there to read the attribute.
+    pub fn assert_also(&self, also: Also, at: Option<&Ident>) -> TokenStream {
+        let Some(at) = at else {
+            return TokenStream::new();
+        };
+        let crate_name = get_crate_path(self.crate_path, self.internal);
+        let mut ident = self.ident.clone();
+        ident.set_span(at.span());
+        if self.concretes.is_empty() {
+            let (generics, ty_generics, where_clause) = self.generics.split_for_impl();
+            return assert_also(
+                &crate_name,
+                also,
+                (!self.generics.params.is_empty()).then(|| quote!(#generics)),
+                &quote!(#ident #ty_generics),
+                &quote!(#where_clause),
+            );
+        }
+        let lifetimes: Vec<_> = self.generics.lifetimes().collect();
+        self.concretes
+            .iter()
+            .map(|concrete| {
+                let (params, bounds) = (&concrete.params.0, &concrete.bounds.0);
+                assert_also(
+                    &crate_name,
+                    also,
+                    (!(lifetimes.is_empty() && bounds.is_empty()))
+                        .then(|| quote!(<#(#lifetimes,)* #(#bounds),*>)),
+                    &quote!(#ident<#(#lifetimes,)* #(#params),*>),
+                    &TokenStream::new(),
+                )
+            })
+            .collect()
+    }
+}
+
+/// `generics` are with their angle brackets.
+fn assert_also(
     crate_name: &syn::Path,
-    generics: &TokenStream,
+    also: Also,
+    generics: Option<TokenStream>,
     ty: &TokenStream,
     where_clause: &TokenStream,
 ) -> TokenStream {
-    quote! {
+    let assertion = match also {
+        Also::Input => quote!(also_input),
+        Also::Output => quote!(also_output),
+    };
+    let Some(generics) = generics else {
+        return code!([crate_name, assertion, ty]
+            const _: fn() = #crate_name::assertions::#assertion::<#ty>;
+        );
+    };
+    code! {[generics, where_clause, crate_name, assertion, ty]
         const _: () = {
             fn _assert #generics () #where_clause {
-                #crate_name::assertions::also_input::<#ty>();
+                #crate_name::assertions::#assertion::<#ty>();
             }
         };
     }

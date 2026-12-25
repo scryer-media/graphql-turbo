@@ -8,7 +8,7 @@ use super::native::{
     NativeScalar, native_error, native_scalar, native_text, parse_text, unreadable,
 };
 use crate::{
-    InputValueError, InputValueResult, JsonWriter, Number, ScalarType, Value,
+    InputValueResult, JsonWriter, Number, ScalarType, Value,
     int_width::InputRules,
     resolver_utils::{Returned, View},
     validators::Digits,
@@ -512,12 +512,14 @@ macro_rules! big_number {
         }
 
         impl ScalarType for $ty {
+            const LOOKS: bool = true;
+
             fn parse(value: Value) -> InputValueResult<Self> {
-                parse_number(&value, Self::parse_with_limit, $err::Inexact)
+                Self::parse_ref(&value)
             }
 
-            fn check(value: &Value) -> Result<(), InputValueError<Self>> {
-                parse_number(value, Self::parse_with_limit, $err::Inexact).map(drop)
+            fn parse_ref(value: &Value) -> InputValueResult<Self> {
+                parse_number(value, Self::parse_with_limit, $err::Inexact)
             }
 
             fn to_value(&self) -> Value {

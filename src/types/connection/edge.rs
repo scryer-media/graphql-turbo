@@ -3,7 +3,7 @@ use std::{borrow::Cow, marker::PhantomData};
 use crate::{
     JsonWriter, ObjectType, OutputType, Result, TypeName, Value,
     connection::{DefaultEdgeName, EmptyFields},
-    registry::{MetaTypeId, ObjectBuilder, Registry, TypeRef, TypeRefKind, add_field},
+    registry::{MetaTypeId, ObjectBuilder, Registry, TypeRef, TypeTable, add_field, non_null_name},
     resolver_utils::{ContainerType, Leaf, ObjectName, ObjectTable, Output, View},
     types::connection::{CursorType, EdgeNameType},
 };
@@ -101,7 +101,7 @@ where
     Name: EdgeNameType,
 {
     const TYPE_REF: TypeRef =
-        TypeRef::new(&TypeRefKind::Object(<Self as OutputType>::create_type_info));
+        TypeRef::new(const { &TypeTable::code_object(<Self as OutputType>::create_type_info) });
 
     fn type_name() -> Cow<'static, str> {
         <Self as TypeName>::type_name()
@@ -111,6 +111,7 @@ where
         create_type_info(
             registry,
             <Self as TypeName>::type_name(),
+            Name::description::<Node>,
             std::any::type_name::<Self>(),
             Node::TYPE_REF,
             EdgeFields::create_type_info,
@@ -121,6 +122,7 @@ where
 fn create_type_info(
     registry: &mut Registry,
     name: crate::registry::Text,
+    description: fn() -> Option<Cow<'static, str>>,
     rust_typename: &'static str,
     node: TypeRef,
     additional_fields: fn(&mut Registry) -> crate::registry::Text,
@@ -131,18 +133,19 @@ fn create_type_info(
         let field = add_field(&mut fields, "node", ty);
         field.description = Some("The item at the end of the edge".into());
         field.sure = node.is_sure();
-        fields.extend(registry.merged_fields(&[additional_fields]).0);
-        let cursor = <String as OutputType>::create_type_info(registry);
-        add_field(&mut fields, "cursor", cursor).description =
-            Some("A cursor for use in pagination".into());
+        let more = registry.merged_fields(&[additional_fields]).0;
+        registry.join_fields(&mut fields, more.into_iter().collect());
+        registry
+            .add_field(&mut fields, "cursor", <String as OutputType>::TYPE_REF)
+            .description = Some("A cursor for use in pagination".into());
         ObjectBuilder::new(name.clone(), fields)
-            .description(Some("An edge in a connection.".into()))
+            .description(description().map(Into::into))
             .shareable(true)
             .rust_typename(rust_typename)
             .build()
     };
     registry.create_type(&mut create, name.clone(), rust_typename, MetaTypeId::Object);
-    format!("{name}!").into()
+    non_null_name(&name)
 }
 
 impl<Cursor, Node, EdgeFields, Name> TypeName for Edge<Cursor, Node, EdgeFields, Name>

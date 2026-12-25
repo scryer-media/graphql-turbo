@@ -4,12 +4,14 @@
 mod ci;
 mod compile_bench;
 mod release;
+mod run_bench;
 
 use std::{env, process::ExitCode};
 
 const TASKS: &str = "\
 cargo xtask ci             run what CI runs
 cargo xtask compile-bench  measure what a large schema costs to build
+cargo xtask run-bench      count what requests take, for two settings of a build
 cargo xtask release        the steps of a release
 
 Each says more with `--help`.";
@@ -22,6 +24,7 @@ fn main() -> ExitCode {
     match args.next().as_deref() {
         Some("ci") => ci::ci(args),
         Some("compile-bench") => compile_bench::compile_bench(args),
+        Some("run-bench") => run_bench::run_bench(args),
         Some("release") => release::release(args),
         Some("-h" | "--help") | None => {
             println!("{TASKS}");

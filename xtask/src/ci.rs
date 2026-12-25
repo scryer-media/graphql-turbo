@@ -3,8 +3,8 @@
 
 use std::{
     env, fs,
-    path::Path,
-    process::{Command, ExitCode},
+    path::{Path, PathBuf},
+    process::{Command, ExitCode, Stdio},
 };
 
 use crate::compile_bench;
@@ -16,20 +16,24 @@ cargo xtask ci <check>...
   clippy  lints of the core crates, the integrations and this task
   build   the core crates and the integrations, with their default features and
           with all of them, and the root crate and the actix-web integration
-          with sonic-rs in place of their default features, and the value,
-          parser and derive crates by themselves
+          with sonic-rs in place of their default features, and the root,
+          value, parser and derive crates by themselves with no features, and
+          two crates that name the types of other crates in the public signatures
+          of these
   test    their tests, for which cargo-nextest has to be installed, with each
           JSON library and with both, and with each hasher, and their
           documentation examples; and those of the root crate with few
           features: with its default ones, for which its benchmarks are checked
-          too, and its unit tests with sonic-rs alone
+          too, its unit tests with sonic-rs alone, and without `resolvers`.
+          It fails if their code names a feature that no manifest declares
   msrv    checks the core crates and the integrations with the oldest Rust
           version that Cargo.toml allows, for which that has to be installed
   miri    runs the tests of the unsafe code in Miri, for which the toolchain
           nightly has to be installed with miri and rust-src
   bench   checks the crate that `cargo xtask compile-bench` builds, which is a
           workspace of its own, and that a build without `resolvers` leaves its
-          SDL as it is
+          SDL as it is, and that the lock file of the comparison with
+          async-graphql is up to date
 
 The core crates are graphql-turbo and its derive, codegen, parser and value
 crates. The integrations are those for axum and actix-web.";
@@ -53,7 +57,8 @@ const CRATES: &[&str] = &[
 ];
 
 /// What `test` runs in one build: `CRATES`, with the schema that guards against
-/// overflowing the compiler's recursion limit, and with the tests of this task.
+/// overflowing the compiler's recursion limit, the crate that uses every macro, and
+/// the tests of this task.
 const TESTED: &[&str] = &[
     "-p",
     "graphql-turbo",
@@ -71,6 +76,8 @@ const TESTED: &[&str] = &[
     "graphql-turbo-actix-web",
     "-p",
     "merge-recursion-merged-schema",
+    "-p",
+    "graphql-turbo-consumer",
     "-p",
     "xtask",
 ];
@@ -115,7 +122,7 @@ pub fn ci(args: impl Iterator<Item = String>) -> ExitCode {
             "test" => test(),
             "msrv" => msrv(),
             "miri" => miri(),
-            "bench" => compile_bench::check(),
+            "bench" => compile_bench::check() & versus_lock(),
             other => {
                 eprintln!("ci: unknown check '{other}'\n\n{USAGE}");
                 return ExitCode::from(2);
@@ -150,7 +157,9 @@ fn clippy() -> bool {
     cargo(&[
         &["clippy", "--locked"],
         CRATES,
-        &["-p", "xtask", "--no-deps", "--", "-D", "warnings"],
+        // What the macros write has to pass the lints of the crates that use them.
+        &["-p", "graphql-turbo-consumer", "-p", "xtask"],
+        &["--no-deps", "--", "-D", "warnings"],
     ])
 }
 
@@ -168,6 +177,14 @@ fn build() -> bool {
             "--features",
             "sonic-rs",
         ]])
+        // What writes a schema to a file reads and writes no JSON.
+        & cargo(&[&[
+            "build",
+            "--locked",
+            "-p",
+            "graphql-turbo",
+            "--no-default-features",
+        ]])
         & cargo(&[&[
             "build",
             "--locked",
@@ -181,6 +198,11 @@ fn build() -> bool {
         & cargo(&[&["build", "--locked", "-p", "graphql-turbo-value", "--no-default-features"]])
         & cargo(&[&["build", "--locked", "-p", "graphql-turbo-parser", "--no-default-features"]])
         & cargo(&[&["build", "--locked", "-p", "graphql-turbo-derive"]])
+        // Every macro without `resolvers`.
+        & cargo(&[&["build", "--locked", "-p", "graphql-turbo-consumer", "--no-default-features"]])
+        // What is in public signatures has a name without a dependency on where it is from.
+        & cargo(&[&["build", "--locked", "-p", "graphql-turbo-names"]])
+        & cargo(&[&["build", "--locked", "-p", "graphql-turbo-names-integrations"]])
 }
 
 fn test() -> bool {
@@ -189,30 +211,40 @@ fn test() -> bool {
     let features: &[&str] = &["--features", &features];
     let serde_json = tested_features(&manifest, &[SONIC_FEATURES, &["hash-siphash"]].concat());
     let sonic = tested_features(&manifest, SERDE_JSON_FEATURES);
-    cargo(&[
-        &["nextest", "run", "--locked"],
-        TESTED,
-        features,
-        &["--no-fail-fast"],
-    ]) & cargo(&[
-        &["nextest", "run", "--locked"],
-        JSON_CRATES,
-        &["--features", &serde_json, "--no-fail-fast"],
-    ]) & cargo(&[
-        &["nextest", "run", "--locked"],
-        JSON_CRATES,
-        &[
-            "--no-default-features",
-            "--features",
-            &sonic,
-            "--no-fail-fast",
-        ],
-    ]) & few_features()
+    features_are_declared()
+        & cargo(&[
+            &["nextest", "run", "--locked"],
+            TESTED,
+            features,
+            &["--no-fail-fast"],
+        ])
+        & cargo(&[
+            &["nextest", "run", "--locked"],
+            JSON_CRATES,
+            &["--features", &serde_json, "--no-fail-fast"],
+        ])
+        & cargo(&[
+            &["nextest", "run", "--locked"],
+            JSON_CRATES,
+            &[
+                "--no-default-features",
+                "--features",
+                &sonic,
+                "--no-fail-fast",
+            ],
+        ])
+        & few_features()
         & cargo(&[
             &["nextest", "run", "--locked", "-p", "graphql-turbo"],
             // Without `resolvers`.
             &["--no-default-features", "--features", "serde_json,tokio"],
             &["--tests", "--no-fail-fast"],
+        ])
+        & cargo(&[
+            &["nextest", "run", "--locked", "-p", "graphql-turbo"],
+            // Nor anything that has JSON.
+            &["--no-default-features", "--test", "schema_only"],
+            &["--no-fail-fast"],
         ])
         & cargo(&[
             &["test", "--doc", "--locked"],
@@ -266,9 +298,26 @@ fn miri() -> bool {
     };
     const ROOT: &[&str] = &["-p", "graphql-turbo", "--lib", "--features", "multipart"];
     const VALUE: &[&str] = &["-p", "graphql-turbo-value", "--lib"];
+    // What the macros make of the tables, for types as a user has them, and requests whose
+    // futures share memory.
+    const TABLES: &[&str] = &[
+        "-p",
+        "graphql-turbo",
+        "--test",
+        "drops_in_field_tables",
+        "--test",
+        "drops_when_a_value_fails",
+        "--test",
+        "field_table_shapes",
+        "--test",
+        "wrappers_in_field_tables",
+        "--test",
+        "waiting_lists",
+    ];
     const TESTS: &[&str] = &[
         "resolver_utils::pinned::",
         "registry::static_desc::",
+        "resolver_utils::layout::",
         "http::multipart_scan::",
     ];
 
@@ -295,6 +344,7 @@ fn miri() -> bool {
     let once = "-Zmiri-strict-provenance";
     let many = "-Zmiri-strict-provenance -Zmiri-many-seeds=0..32";
     run_with("", once, ROOT, TESTS)
+        & run_with("", once, TABLES, &[])
         & run_with("", once, VALUE, &["escape::"])
         & run_with("-Ctarget-feature=+avx2", once, VALUE, &["escape::"])
         // Each seed is another order of the threads.
@@ -306,6 +356,89 @@ fn miri() -> bool {
         )
 }
 
+/// The comparison with async-graphql is a workspace of its own, which nothing here
+/// builds. Its lock file has the crates of this library, so it goes stale with them.
+fn versus_lock() -> bool {
+    let cargo = env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    run(
+        Command::new(cargo).stdout(Stdio::null()),
+        &[&[
+            "metadata",
+            "--locked",
+            "--format-version",
+            "1",
+            "--manifest-path",
+            "benches/versus/Cargo.toml",
+        ]],
+    )
+}
+
+/// Whether the manifests of the core crate and the value crate declare each feature
+/// that their code and tests name. An optional dependency is a feature without being
+/// declared, and then `tested_features` does not know it: the tests that need it
+/// would be left out, and nobody would see it.
+fn features_are_declared() -> bool {
+    let mut passed = true;
+    for directory in [".", "value"] {
+        let directory = Path::new(directory);
+        let manifest = fs::read_to_string(directory.join("Cargo.toml")).expect("read a manifest");
+        let declared: Vec<&str> = features(&manifest).collect();
+        for folder in ["src", "tests", "benches"] {
+            for file in rust_files(&directory.join(folder)) {
+                let source = fs::read_to_string(&file).expect("read a source file");
+                // Names some that there are not, on purpose.
+                if source.contains("allow(unexpected_cfgs)") {
+                    continue;
+                }
+                for name in named_features(&source) {
+                    if !declared.contains(&name) {
+                        eprintln!(
+                            "ci: {} needs the feature `{name}`, which is not in [features] of {}",
+                            file.display(),
+                            directory.join("Cargo.toml").display()
+                        );
+                        passed = false;
+                    }
+                }
+            }
+        }
+    }
+    passed
+}
+
+/// The Rust files in a folder of a crate and in the folders in it. Folders that are
+/// crates of their own are not part of it.
+fn rust_files(folder: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    let Ok(entries) = fs::read_dir(folder) else {
+        return files;
+    };
+    for entry in entries {
+        let path = entry.expect("read a folder").path();
+        if path.is_dir() {
+            if !path.join("Cargo.toml").exists() {
+                files.extend(rust_files(&path));
+            }
+        } else if path.extension().is_some_and(|extension| extension == "rs") {
+            files.push(path);
+        }
+    }
+    files
+}
+
+/// The features that the conditions in a source file name, without those of the
+/// processor and those in comments.
+fn named_features(source: &str) -> impl Iterator<Item = &str> {
+    source
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .flat_map(|line| {
+            line.match_indices("feature = \"")
+                .filter(|(at, _)| !line[..*at].ends_with('_'))
+                .filter_map(|(at, start)| line[at + start.len()..].split('"').next())
+        })
+}
+
 fn manifest() -> String {
     fs::read_to_string("Cargo.toml").expect("read Cargo.toml")
 }
@@ -314,6 +447,15 @@ fn manifest() -> String {
 /// those in `without`. They are read from the manifest so that a new feature is
 /// tested without a change here.
 fn tested_features(manifest: &str, without: &[&str]) -> String {
+    features(manifest)
+        .filter(|name| !without.contains(name))
+        .map(|name| format!("graphql-turbo/{name}"))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// The names in the table `[features]`.
+fn features(manifest: &str) -> impl Iterator<Item = &str> {
     manifest
         .lines()
         .skip_while(|line| line.trim() != "[features]")
@@ -322,10 +464,6 @@ fn tested_features(manifest: &str, without: &[&str]) -> String {
         .filter(|line| !line.starts_with('#'))
         .filter_map(|line| line.split_once('='))
         .map(|(name, _)| name.trim())
-        .filter(|name| !without.contains(name))
-        .map(|name| format!("graphql-turbo/{name}"))
-        .collect::<Vec<_>>()
-        .join(",")
 }
 
 /// The oldest Rust version the core crate says it supports.
@@ -352,7 +490,9 @@ fn run(command: &mut Command, args: &[&[&str]]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{SERDE_JSON_FEATURES, SONIC_FEATURES, rust_version, tested_features};
+    use super::{
+        SERDE_JSON_FEATURES, SONIC_FEATURES, named_features, rust_version, tested_features,
+    };
 
     const MANIFEST: &str = r#"[package]
 name = "graphql-turbo"
@@ -381,6 +521,20 @@ mime = "0.3.17"
         assert_eq!(
             tested_features(MANIFEST, &["default"]),
             "graphql-turbo/tempfile,graphql-turbo/string_number"
+        );
+    }
+
+    #[test]
+    fn features_are_found_in_conditions() {
+        let source = r#"
+#![cfg(all(feature = "resolvers", not(feature = "chrono-tz")))]
+// #[cfg(feature = "in-a-comment")]
+#[cfg(target_feature = "avx2")]
+fn a() {}
+"#;
+        assert_eq!(
+            named_features(source).collect::<Vec<_>>(),
+            ["resolvers", "chrono-tz"]
         );
     }
 

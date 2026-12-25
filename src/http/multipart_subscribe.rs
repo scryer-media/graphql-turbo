@@ -59,21 +59,27 @@ fn mixed_stream<'a>(
     .boxed()
 }
 
-fn parse_accept(accept: &str) -> Vec<Mime> {
-    let mut items = accept
-        .split(',')
-        .map(str::trim)
-        .filter_map(|item| {
-            let mime: Mime = item.parse().ok()?;
-            let q = mime
-                .get_param("q")
-                .and_then(|value| Some((value.as_str().parse::<f32>().ok()? * 1000.0) as i32))
-                .unwrap_or(1000);
-            Some((mime, q))
-        })
-        .collect::<Vec<_>>();
-    items.sort_by(|(_, qa), (_, qb)| qb.cmp(qa));
-    items.into_iter().map(|(mime, _)| mime).collect()
+/// How much a type of an `Accept` header is wanted, in thousandths.
+fn quality(mime: &Mime) -> i32 {
+    mime.get_param("q")
+        .and_then(|value| value.as_str().parse::<f32>().ok())
+        .map_or(1000, |quality| (quality * 1000.0) as i32)
+}
+
+/// Whether the type asks for a stream of parts. `None` if it is no answer.
+fn is_mixed(mime: &Mime) -> Option<bool> {
+    if mime.type_() == mime::APPLICATION && mime.subtype() == mime::JSON {
+        return Some(false);
+    }
+    let has = |name: &str, wanted: &str| {
+        mime.get_param(name)
+            .is_some_and(|value| value.as_str() == wanted)
+    };
+    let is_mixed = mime.type_() == mime::MULTIPART
+        && mime.subtype() == "mixed"
+        && has("boundary", "graphql")
+        && has("subscriptionSpec", "1.0");
+    is_mixed.then_some(true)
 }
 
 /// Check accept is multipart-mixed
@@ -89,24 +95,26 @@ fn parse_accept(accept: &str) -> Vec<Mime> {
 ///
 /// Reference: <https://www.apollographql.com/docs/router/executing-operations/subscription-multipart-protocol/>
 pub fn is_accept_multipart_mixed(accept: &str) -> bool {
-    for mime in parse_accept(accept) {
-        if mime.type_() == mime::APPLICATION && mime.subtype() == mime::JSON {
-            return false;
-        }
-
-        if mime.type_() == mime::MULTIPART
-            && mime.subtype() == "mixed"
-            && mime.get_param(mime::BOUNDARY).map(|value| value.as_str()) == Some("graphql")
-            && mime
-                .get_param("subscriptionSpec")
-                .map(|value| value.as_str())
-                == Some("1.0")
-        {
-            return true;
-        }
+    // It has parameters. Most clients name types without any, and then nothing
+    // needs to be read.
+    if !accept.bytes().any(|byte| byte == b';') {
+        return false;
     }
 
-    false
+    // Of those that are wanted as much, the first one counts.
+    let mut wanted = None;
+    for item in accept.split(',') {
+        let Ok(mime) = item.trim().parse::<Mime>() else {
+            continue;
+        };
+        let quality = quality(&mime);
+        if let Some(is_mixed) = is_mixed(&mime)
+            && wanted.is_none_or(|(most, _)| quality > most)
+        {
+            wanted = Some((quality, is_mixed));
+        }
+    }
+    wanted.is_some_and(|(_, is_mixed)| is_mixed)
 }
 
 #[cfg(test)]
@@ -129,6 +137,25 @@ mod tests {
             } else {
                 Box::pin(ready(()))
             }
+        }
+    }
+
+    #[test]
+    fn the_type_that_is_wanted_most_counts() {
+        const MIXED: &str = r#"multipart/mixed; boundary="graphql"; subscriptionSpec="1.0""#;
+
+        for (accept, expected) in [
+            (MIXED.to_string(), true),
+            (format!("{MIXED}, application/json"), true),
+            (format!("application/json, {MIXED}"), false),
+            (format!("text/html, not a type, {MIXED}"), true),
+            (format!("application/json;q=0.9, {MIXED}"), true),
+            (format!("{MIXED}; q=0.5, application/json;q=0.6"), false),
+            (format!("{MIXED}; q=x, application/json;q=0.6"), true),
+            ("multipart/mixed; boundary=graphql".to_string(), false),
+            ("text/html; q=0.5".to_string(), false),
+        ] {
+            assert_eq!(is_accept_multipart_mixed(&accept), expected, "{accept}");
         }
     }
 

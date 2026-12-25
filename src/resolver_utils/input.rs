@@ -1,22 +1,23 @@
-//! What the input object derives share: reading an object's fields and writing
-//! them back. Of these functions, `input_object` is compiled per input object, and
-//! `input_field`, `input_flatten`, `InputFields::refuse` and the methods of
-//! `InputFieldValue` per type of field.
+//! What a `OneofObject` derive reads its one field with, and what writes the
+//! fields of an input object back. Of these functions, `input_object` is compiled
+//! per object, and `input_field`, `InputFields::refuse` and the methods of
+//! `InputFieldValue` per type of field. The fields of an `InputObject` are read
+//! in `layout`.
 
-use std::{borrow::Cow, mem::take};
+use std::borrow::Cow;
 
-use crate::hash::IndexMap;
-use crate::{InputType, InputValueError, InputValueResult, Name, Value, error::InputErrorParts};
+use super::Supplied;
+use crate::{
+    InputType, InputValueError, Name, PathSegment, Value, error::InputErrorParts, hash::IndexMap,
+    registry::TypeRef,
+};
 
 /// An input object that is being read. It keeps the first error, after which
 /// no more fields are read.
 #[doc(hidden)]
-pub struct InputFields {
-    values: IndexMap<Name, Value>,
+pub struct InputFields<'a, 'v> {
+    value: &'a mut Supplied<'v>,
     type_name: fn() -> Cow<'static, str>,
-    /// Whether a flattened field reads the whole object, so that the other
-    /// fields' values have to stay in it.
-    keep: bool,
     error: Option<Box<InputErrorParts>>,
 }
 
@@ -24,52 +25,32 @@ pub struct InputFields {
 /// left an error, or when the object itself is what is wrong.
 #[doc(hidden)]
 pub fn input_object<T: InputType>(
-    value: Option<Value>,
-    keep: bool,
-    read: impl FnOnce(&mut InputFields) -> Option<T>,
-) -> InputValueResult<T> {
-    let mut fields = input_fields(value, T::type_name, keep);
+    value: &mut Supplied<'_>,
+    read: impl FnOnce(&mut InputFields<'_, '_>) -> Option<T>,
+) -> Result<T, Box<InputErrorParts>> {
+    let mut fields = input_fields(value, T::type_name);
     match read(&mut fields) {
         Some(object) => Ok(object),
-        None => Err(InputValueError::from_parts(fields.take_error())),
+        None => Err(fields.take_error()),
     }
 }
 
-fn input_fields(
-    value: Option<Value>,
+fn input_fields<'a, 'v>(
+    value: &'a mut Supplied<'v>,
     type_name: fn() -> Cow<'static, str>,
-    keep: bool,
-) -> InputFields {
-    let (values, error) = match value.unwrap_or_default() {
-        Value::Object(values) => (values, None),
-        value => (
-            IndexMap::default(),
-            Some(InputErrorParts::expected_type(type_name, value)),
-        ),
-    };
+) -> InputFields<'a, 'v> {
+    let error = (!value.is_object()).then(|| value.unexpected(type_name()));
     InputFields {
-        values,
+        value,
         type_name,
-        keep,
         error,
     }
 }
 
-impl InputFields {
-    /// Whether the field is to be read rather than given its default. After an
-    /// error it is, so that reading it reports the error.
-    pub fn given(&self, name: &str) -> bool {
-        self.error.is_some() || self.values.contains_key(name)
-    }
-
+impl InputFields<'_, '_> {
     /// Whether this is the only field of the object.
     pub fn only(&self, name: &str) -> bool {
-        self.error.is_none() && self.values.len() == 1 && self.values.contains_key(name)
-    }
-
-    /// Whether there was an error.
-    pub fn failed(&self) -> bool {
-        self.error.is_some()
+        self.value.is_only(name)
     }
 
     /// Leaves what a validator says of a field.
@@ -77,26 +58,10 @@ impl InputFields {
         self.set_error(error.parts, T::type_name);
     }
 
-    /// Leaves what a validator says of the object.
-    pub fn reject<T>(&mut self, error: InputValueError<T>) {
-        self.error = Some(error.parts);
-    }
-
     fn take_error(&mut self) -> Box<InputErrorParts> {
         match self.error.take() {
             Some(error) => error,
-            None => InputErrorParts::expected_type(
-                self.type_name,
-                Value::Object(take(&mut self.values)),
-            ),
-        }
-    }
-
-    fn take(&mut self, name: &str) -> Option<Value> {
-        if self.keep {
-            self.values.get(name).cloned()
-        } else {
-            self.values.swap_remove(name)
+            None => self.value.unexpected((self.type_name)()),
         }
     }
 
@@ -108,61 +73,92 @@ impl InputFields {
     }
 
     fn set_error(&mut self, error: Box<InputErrorParts>, from: fn() -> Cow<'static, str>) {
-        self.error = Some(error.propagated(from, self.type_name));
+        self.error = Some(error.propagated(from(), (self.type_name)()));
     }
 }
 
 /// Reads a field. `None` after an error, which [`input_object`] returns.
 #[doc(hidden)]
-pub fn input_field<T: InputType>(fields: &mut InputFields, name: &str) -> Option<T> {
-    if fields.failed() {
+pub fn input_field<T: InputType>(fields: &mut InputFields<'_, '_>, name: &str) -> Option<T> {
+    if fields.error.is_some() {
         return None;
     }
-    match T::parse(fields.take(name)) {
+    match T::read_value(&mut fields.value.field(name)) {
         Ok(value) => Some(value),
-        Err(error) => {
-            fields.set_error(error.at_field(name).parts, T::type_name);
+        Err(mut error) => {
+            error.push_step(PathSegment::Field(name.to_owned()));
+            fields.set_error(error, T::type_name);
             None
         }
     }
 }
 
-/// Reads a flattened field, which sees the whole object.
-#[doc(hidden)]
-pub fn input_flatten<T: InputType>(fields: &mut InputFields) -> Option<T> {
-    if fields.failed() {
-        return None;
-    }
-    match T::parse(Some(Value::Object(fields.values.clone()))) {
-        Ok(value) => Some(value),
-        Err(error) => {
-            fields.set_error(error.parts, T::type_name);
-            None
-        }
-    }
-}
-
-/// The value of an input object with these fields, or the first error. A field
-/// without a name is a flattened one, whose own fields are added.
+/// The value of an input object with these fields, or the first error. There is a
+/// `\0` between two names, and an empty one is for a flattened field, whose own fields
+/// are added.
 ///
 /// The fields are in a table, so an input object has no code for each.
 #[doc(hidden)]
 pub fn input_object_value(
-    names: &[Option<&'static str>],
+    names: &'static str,
     fields: &[&dyn InputFieldValue],
 ) -> crate::Result<Value> {
-    let mut values = IndexMap::with_capacity_and_hasher(names.len(), Default::default());
-    for (name, field) in names.iter().zip(fields) {
+    object_value(&mut names.split('\0'), fields)
+}
+
+fn object_value(
+    names: &mut dyn Iterator<Item = &'static str>,
+    fields: &[&dyn InputFieldValue],
+) -> crate::Result<Value> {
+    let mut values = IndexMap::with_capacity_and_hasher(fields.len(), Default::default());
+    for (name, field) in names.zip(fields) {
         match (name, field.field_value()?) {
-            (Some(name), value) => {
+            ("", Value::Object(more)) => values.extend(more),
+            ("", _) => {}
+            (name, value) => {
                 values.insert(Name::new(name), value);
             }
-            (None, Value::Object(more)) => values.extend(more),
-            (None, _) => {}
         }
     }
     Ok(Value::Object(values))
 }
+
+/// The same with all fields in one tuple, of which the compiler makes nothing unless
+/// this is called, and the names from the table of the type.
+#[doc(hidden)]
+#[inline]
+pub fn table_value(ty: TypeRef, fields: impl InputFieldValues) -> crate::Result<Value> {
+    fields.with(&mut |fields| object_value(&mut ty.field_names(), fields))
+}
+
+/// References to the fields that [`table_value`] reads.
+#[doc(hidden)]
+pub trait InputFieldValues {
+    fn with(
+        self,
+        read: &mut dyn FnMut(&[&dyn InputFieldValue]) -> crate::Result<Value>,
+    ) -> crate::Result<Value>;
+}
+
+macro_rules! field_values {
+    ($($first:ident $($rest:ident)*)?) => {$(
+        impl<$first: InputType, $($rest: InputType),*> InputFieldValues for (&$first, $(&$rest,)*) {
+            #[allow(non_snake_case)]
+            fn with(
+                self,
+                read: &mut dyn FnMut(&[&dyn InputFieldValue]) -> crate::Result<Value>,
+            ) -> crate::Result<Value> {
+                let ($first, $($rest,)*) = self;
+                read(&[$first, $($rest),*])
+            }
+        }
+
+        field_values!($($rest)*);
+    )?};
+}
+
+// The macros know how many there are at most.
+field_values!(A B C D E F G H I J K L M N O P Q R S T U V W X Y Z A1 B1 C1 D1 E1 F1);
 
 /// A field that [`input_object_value`] reads.
 #[doc(hidden)]

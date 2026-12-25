@@ -8,6 +8,8 @@ use crate::{ErrorCode, InputType, InputValueError, Value, error::InputErrorParts
 pub mod borrowed;
 mod digits;
 mod length;
+#[doc(hidden)]
+pub mod limits;
 mod number;
 #[cfg(feature = "regex")]
 #[cfg_attr(docsrs, doc(cfg(feature = "regex")))]
@@ -82,7 +84,7 @@ fn refuse(
 ) -> Box<InputErrorParts> {
     let mut parts = match message {
         Message::Value(before, value, after) => {
-            InputErrorParts::about(type_name, before, value, after)
+            InputErrorParts::about(&type_name, before, value, after)
         }
         #[cfg(feature = "regex")]
         Message::Without(message) => InputErrorParts::custom(type_name, message),

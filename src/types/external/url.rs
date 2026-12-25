@@ -5,10 +5,16 @@ use crate::{InputValueError, InputValueResult, JsonWriter, Scalar, ScalarType, V
 #[Scalar(internal, specified_by_url = "https://url.spec.whatwg.org/")]
 /// URL is a String implementing the [URL Standard](https://url.spec.whatwg.org/)
 impl ScalarType for Url {
+    const LOOKS: bool = true;
+
     fn parse(value: Value) -> InputValueResult<Self> {
+        Self::parse_ref(&value)
+    }
+
+    fn parse_ref(value: &Value) -> InputValueResult<Self> {
         match value {
-            Value::String(s) => Ok(Url::parse(&s)?),
-            _ => Err(InputValueError::expected_type(value)),
+            Value::String(s) => Ok(Url::parse(s)?),
+            _ => Err(InputValueError::expected_type(value.clone())),
         }
     }
 

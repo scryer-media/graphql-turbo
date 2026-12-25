@@ -7,6 +7,11 @@ use crate::{Context, Result};
 ///
 /// Guard is a pre-condition for a field that is resolved if `Ok(())` is
 /// returned, otherwise an error is returned.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is no guard",
+    label = "this has to be a guard",
+    note = "implement `Guard` for it, or give a function that takes `&Context<'_>` and returns a `Result<()>`"
+)]
 pub trait Guard {
     /// Check whether the guard will allow access to the field.
     ///

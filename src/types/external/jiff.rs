@@ -44,8 +44,14 @@ impl TryFrom<crate::Date> for Date {
 native_scalar!(Date as crate::Date);
 
 impl ScalarType for Date {
+    const LOOKS: bool = true;
+
     fn parse(value: Value) -> InputValueResult<Self> {
-        parse_as::<crate::Date, _>(&value)
+        Self::parse_ref(&value)
+    }
+
+    fn parse_ref(value: &Value) -> InputValueResult<Self> {
+        parse_as::<crate::Date, _>(value)
     }
 
     fn write_json(&self, out: &mut JsonWriter) {
@@ -94,8 +100,14 @@ impl TryFrom<LocalTime> for Time {
 native_scalar!(Time as LocalTime);
 
 impl ScalarType for Time {
+    const LOOKS: bool = true;
+
     fn parse(value: Value) -> InputValueResult<Self> {
-        parse_as::<LocalTime, _>(&value)
+        Self::parse_ref(&value)
+    }
+
+    fn parse_ref(value: &Value) -> InputValueResult<Self> {
+        parse_as::<LocalTime, _>(value)
     }
 
     fn to_value(&self) -> Value {
@@ -158,8 +170,14 @@ impl TryFrom<crate::DateTime> for Zoned {
 native_scalar!(Timestamp as crate::DateTime);
 
 impl ScalarType for Timestamp {
+    const LOOKS: bool = true;
+
     fn parse(value: Value) -> InputValueResult<Self> {
-        parse_as::<crate::DateTime, _>(&value)
+        Self::parse_ref(&value)
+    }
+
+    fn parse_ref(value: &Value) -> InputValueResult<Self> {
+        parse_as::<crate::DateTime, _>(value)
     }
 
     fn write_json(&self, out: &mut JsonWriter) {
@@ -183,10 +201,16 @@ impl ScalarType for Timestamp {
     specified_by_url = "https://datatracker.ietf.org/doc/html/rfc8536"
 )]
 impl ScalarType for Zoned {
+    const LOOKS: bool = true;
+
     fn parse(value: Value) -> InputValueResult<Self> {
+        Self::parse_ref(&value)
+    }
+
+    fn parse_ref(value: &Value) -> InputValueResult<Self> {
         match value {
             Value::String(s) => Ok(s.parse()?),
-            _ => Err(InputValueError::expected_type(value)),
+            _ => Err(InputValueError::expected_type(value.clone())),
         }
     }
 
@@ -242,10 +266,16 @@ static SPAN: SpanParser = SpanParser::new();
     specified_by_url = "https://scalars.graphql.org/chillicream/duration.html"
 )]
 impl ScalarType for Span {
+    const LOOKS: bool = true;
+
     fn parse(value: Value) -> InputValueResult<Self> {
-        match &value {
+        Self::parse_ref(&value)
+    }
+
+    fn parse_ref(value: &Value) -> InputValueResult<Self> {
+        match value {
             Value::String(s) => Ok(SPAN.parse_span(s)?),
-            _ => Err(InputValueError::expected_type(value)),
+            _ => Err(InputValueError::expected_type(value.clone())),
         }
     }
 

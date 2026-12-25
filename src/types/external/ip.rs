@@ -11,10 +11,16 @@ use crate::{InputValueError, InputValueResult, JsonWriter, Scalar, ScalarType, V
     specified_by_url = "https://en.wikipedia.org/wiki/IP_address"
 )]
 impl ScalarType for IpAddr {
+    const LOOKS: bool = true;
+
     fn parse(value: Value) -> InputValueResult<Self> {
-        match &value {
+        Self::parse_ref(&value)
+    }
+
+    fn parse_ref(value: &Value) -> InputValueResult<Self> {
+        match value {
             Value::String(s) => Ok(s.parse()?),
-            _ => Err(InputValueError::expected_type(value)),
+            _ => Err(InputValueError::expected_type(value.clone())),
         }
     }
 

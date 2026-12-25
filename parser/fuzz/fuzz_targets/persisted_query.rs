@@ -5,9 +5,9 @@ use std::sync::LazyLock;
 
 use futures_util::FutureExt;
 use graphql_turbo::{
+    EmptyMutation, EmptySubscription, Object, Request, Schema,
     json::{self, ErrorKind},
     persisted_queries::{PersistedQueries, QueryHash},
-    EmptyMutation, EmptySubscription, Object, Request, Schema,
 };
 use libfuzzer_sys::fuzz_target;
 use serde_json::Value;

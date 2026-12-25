@@ -10,16 +10,20 @@ publish = false
 
 [features]
 default = ["resolvers"]
-resolvers = ["graphql-turbo/resolvers"]
+# With all that only resolvers use, as a schema that is exported should have it.
+resolvers = [
+  "chrono/clock",
+  "graphql-turbo/dataloader",
+  "graphql-turbo/resolvers",
+  "graphql-turbo/serde_json",
+  "graphql-turbo/tokio",
+]
 # What `--server` adds: the schema behind an HTTP and WebSocket server.
 server = ["dep:axum", "dep:graphql-turbo-axum"]
 
 [dependencies]
 graphql-turbo = { path = "../..", default-features = false, features = [
   "chrono",
-  "dataloader",
-  "serde_json",
-  "tokio",
 ] }
 graphql-turbo-axum = { path = "../../integrations/axum", features = [
   "ws",
@@ -28,9 +32,10 @@ axum = { version = "0.8.1", default-features = false, features = [
   "ws",
 ], optional = true }
 chrono = { version = "0.4.37", default-features = false, features = [
-  "clock",
   "std",
 ] }
+# The streams that the signatures of the subscription name.
+futures-core = "0.3.30"
 
 # For the example alone, which the benchmark does not build.
 [dev-dependencies]

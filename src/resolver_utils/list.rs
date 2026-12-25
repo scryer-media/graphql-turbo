@@ -12,11 +12,14 @@ use crate::{
     parser::types::Field,
     resolver_utils::{
         WriteScope,
-        output::{List, View},
-        pinned::pin,
+        layout::Slice,
+        output::{Kind, List, View},
+        pinned::{Batch, Lender},
         rows::{may_batch, resolve_list_rows},
         turns::Turns,
-        value::{BoxValue, FEW, Room, Wrote, resolve_view, write_inner, write_leaf, write_view},
+        value::{
+            BoxValue, FEW, Room, Wrote, resolve_view, write_in, write_inner, write_leaf, write_view,
+        },
     },
 };
 
@@ -24,6 +27,7 @@ use crate::{
 #[derive(Clone, Copy)]
 pub(super) enum Items<'a> {
     List(&'a dyn List, usize),
+    Slice(Slice<'a>),
     Views(&'a [View<'a>]),
 }
 
@@ -31,6 +35,7 @@ impl<'a> Items<'a> {
     pub(super) fn len(self) -> usize {
         match self {
             Self::List(_, len) => len,
+            Self::Slice(items) => items.len(),
             Self::Views(views) => views.len(),
         }
     }
@@ -39,6 +44,7 @@ impl<'a> Items<'a> {
     pub(super) fn at(self, index: usize) -> View<'a> {
         match self {
             Self::List(list, _) => list.at(index),
+            Self::Slice(items) => items.at(index),
             Self::Views(views) => match views.get(index) {
                 Some(view) => View::borrowed(view),
                 None => View::null(),
@@ -47,8 +53,26 @@ impl<'a> Items<'a> {
     }
 }
 
+/// What extensions are told of the items of a list.
+#[derive(Clone, Copy)]
+pub(crate) struct Told<'a> {
+    /// The type of the list, as the schema has it.
+    pub ty: &'a str,
+    /// Which of the extensions are not told.
+    pub unwanted: u32,
+}
+
+impl Told<'_> {
+    pub(super) fn of_item(self) -> Self {
+        Self {
+            ty: item_of(self.ty),
+            ..self
+        }
+    }
+}
+
 /// The type of the items of a list, both as the schema has them.
-pub(super) fn item_of(list: &str) -> &str {
+fn item_of(list: &str) -> &str {
     let list = list.strip_suffix('!').unwrap_or(list);
     list.strip_prefix('[')
         .and_then(|list| list.strip_suffix(']'))
@@ -109,15 +133,14 @@ impl<'a> ItemTexts<'a> {
         &mut self,
         mut future: BoxValue<'a>,
         left: usize,
+        (batch, lender): (&mut Batch, Lender<'_>),
         task: &Waker,
         scope: &WriteScope<'_>,
     ) -> ServerResult<()> {
         let at = self.items.len();
         let waker = self.turns.waker(at, task);
-        let polled = future
-            .as_mut()
-            .poll(&mut std::task::Context::from_waker(waker))?;
-        match polled {
+        let mut cx = std::task::Context::from_waker(waker);
+        match batch.poll(lender, &mut future, &mut cx)? {
             Poll::Ready(value) if self.is_open() => self.write(value, scope)?,
             Poll::Ready(value) => self.items.push(Item::Done(value)),
             Poll::Pending => {
@@ -143,9 +166,10 @@ impl<'a> ItemTexts<'a> {
             self.turns.begin(task);
             let mut turns = std::mem::take(&mut self.turns);
             turns.each(self.written, self.items.len(), task, |at, cx| {
-                if let Item::Waiting(future) = &mut self.items[at]
-                    && let Poll::Ready(value) = future.as_mut().poll(cx)?
-                {
+                if let Item::Waiting(future) = &mut self.items[at] {
+                    let Poll::Ready(value) = future.as_mut().poll(cx)? else {
+                        return Ok(true);
+                    };
                     if at == self.written {
                         self.items[at] = Item::Written;
                         self.write(value, scope)?;
@@ -154,7 +178,8 @@ impl<'a> ItemTexts<'a> {
                         self.items[at] = Item::Done(value);
                     }
                 }
-                self.write_done(scope)
+                self.write_done(scope)?;
+                Ok::<_, ServerError>(false)
             })?;
             self.turns = turns;
         }
@@ -219,7 +244,12 @@ pub(super) fn begin_items(
             parent: at,
             segment: QueryPathSegment::Index(index),
         };
-        match write_inner(&item, scope, Some(&at), field, out) {
+        let wrote = match item.kind {
+            // These are most of them, and have nothing to drop either.
+            Kind::Object(object) => write_in(&object, item.nullable, scope, Some(&at), field, out),
+            _ => write_inner(&item, scope, Some(&at), field, out),
+        };
+        match wrote {
             Wrote::Done => {}
             Wrote::Failed(err) => return Err(err),
             Wrote::Waits => {
@@ -248,9 +278,15 @@ pub(super) async fn resolve_items<'a>(
     begun: Option<Begun>,
     ctx: &'a ContextSelectionSet<'a>,
     field: &'a Positioned<Field>,
-    ty: Option<&'a str>,
+    told: Option<&'a Told<'a>>,
 ) -> ServerResult<Value> {
-    let hooks = ctx.query_env.extensions.has_resolve_hooks();
+    let extensions = &ctx.query_env.extensions;
+    let mut told = told;
+    // Whether extensions are told of the items, or of what is in them.
+    let hooks = extensions.has_resolve_hooks() && {
+        told = told.filter(|told| extensions.tells(told.unwanted));
+        told.is_some() || !field.node.selection_set.node.items.is_empty()
+    };
     let scope = WriteScope::new(ctx);
     if begun.is_none() && !hooks && may_batch(items, &scope, field) {
         return resolve_list_rows(ctx, field, items).await;
@@ -286,53 +322,75 @@ pub(super) async fn resolve_items<'a>(
         }
         started = true;
         let len = items.len();
-        // For the text of one that has to go beside, until there is some.
-        let mut beside = None;
-        for index in begun.items..len {
-            let item = items.at(index);
-            // The first of these is known to wait.
-            if !hooks && index > begun.items {
-                let at = QueryPathNode {
-                    parent: ctx.path_node.as_ref(),
-                    segment: QueryPathSegment::Index(index),
-                };
-                if texts.is_open() {
-                    texts
-                        .room
-                        .make(&mut texts.out, texts.in_text, &scope)
-                        .map_err(|err| *err)?;
-                    let mark = texts.out.mark();
-                    texts.separate();
-                    match write_view(&item, &scope, Some(&at), field, &mut texts.out) {
-                        Wrote::Done => {
-                            texts.in_text += 1;
-                            continue;
+        Lender::with(|lender| {
+            let mut batch = Batch::default();
+            // For the text of one that has to go beside, until there is some.
+            let mut beside = None;
+            for index in begun.items..len {
+                let item = items.at(index);
+                // The first of these is known to wait. If the item before one waits, an
+                // object of the same type is not done at once either.
+                let may_be_done = !hooks
+                    && index > begun.items
+                    && !(batch.waits() && is_same_type(&items.at(index - 1), &item));
+                if may_be_done {
+                    let at = QueryPathNode {
+                        parent: ctx.path_node.as_ref(),
+                        segment: QueryPathSegment::Index(index),
+                    };
+                    if texts.is_open() {
+                        texts
+                            .room
+                            .make(&mut texts.out, texts.in_text, &scope)
+                            .map_err(|err| *err)?;
+                        let mark = texts.out.mark();
+                        texts.separate();
+                        match write_view(&item, &scope, Some(&at), field, &mut texts.out) {
+                            Wrote::Done => {
+                                texts.in_text += 1;
+                                continue;
+                            }
+                            Wrote::Failed(err) => return Err(*err),
+                            Wrote::Waits => texts.out.rollback(mark),
                         }
-                        Wrote::Failed(err) => return Poll::Ready(Err(*err)),
-                        Wrote::Waits => texts.out.rollback(mark),
-                    }
-                } else {
-                    let mut out = beside.take().unwrap_or_default();
-                    match write_view(&item, &scope, Some(&at), field, &mut out) {
-                        Wrote::Done => {
-                            texts.items.push(Item::Done(scope.finish(out)?));
-                            continue;
-                        }
-                        Wrote::Failed(err) => return Poll::Ready(Err(*err)),
-                        Wrote::Waits => {
-                            out.rollback(Mark::default());
-                            beside = Some(out);
+                    } else {
+                        let mut out = beside.take().unwrap_or_default();
+                        match write_view(&item, &scope, Some(&at), field, &mut out) {
+                            Wrote::Done => {
+                                texts.items.push(Item::Done(scope.finish(out)?));
+                                continue;
+                            }
+                            Wrote::Failed(err) => return Err(*err),
+                            Wrote::Waits => {
+                                out.rollback(Mark::default());
+                                beside = Some(out);
+                            }
                         }
                     }
                 }
+                let ctx = ctx.with_index(index);
+                let future = box_item(item, ctx, field, told, &mut batch, len - index);
+                texts.start(
+                    future,
+                    len - index,
+                    (&mut batch, lender),
+                    cx.waker(),
+                    &scope,
+                )?;
             }
-            let ctx = ctx.with_index(index);
-            let future = box_item(item, ctx, field, ty, hooks);
-            texts.start(future, len - index, cx.waker(), &scope)?;
-        }
+            Ok(())
+        })?;
         texts.poll(cx.waker(), true, &scope)
     })
     .await
+}
+
+/// Whether these are objects with the same table.
+fn is_same_type(one: &View<'_>, other: &View<'_>) -> bool {
+    match (&one.kind, &other.kind) {
+        (Kind::Object(one), Kind::Object(other)) => std::ptr::eq(one.table(), other.table()),
+        _ => false,
+    }
 }
 
 /// The future of an item. Items may have lists in them, and so on.
@@ -340,18 +398,14 @@ fn box_item<'a>(
     item: View<'a>,
     ctx: ContextSelectionSet<'a>,
     field: &'a Positioned<Field>,
-    ty: Option<&'a str>,
-    hooks: bool,
+    told: Option<&'a Told<'a>>,
+    batch: &mut Batch,
+    left: usize,
 ) -> BoxValue<'a> {
-    if hooks {
-        pin(resolve_item_with_hooks(
-            item,
-            ctx,
-            field,
-            ty.unwrap_or_default(),
-        ))
+    if let Some(told) = told {
+        batch.pin(left, resolve_item_with_hooks(item, ctx, field, told))
     } else {
-        pin(resolve_item(item, ctx, field, None))
+        batch.pin(left, resolve_item(item, ctx, field, None))
     }
 }
 
@@ -359,9 +413,9 @@ async fn resolve_item<'a>(
     item: View<'a>,
     ctx: ContextSelectionSet<'a>,
     field: &'a Positioned<Field>,
-    ty: Option<&'a str>,
+    told: Option<&'a Told<'a>>,
 ) -> ServerResult<Value> {
-    resolve_view(&item, &ctx, field, ty)
+    resolve_view(&item, &ctx, field, told)
         .await
         .map_err(|err| ctx.complete_error_path(err))
 }
@@ -371,20 +425,24 @@ async fn resolve_item_with_hooks<'a>(
     item: View<'a>,
     ctx: ContextSelectionSet<'a>,
     field: &'a Positioned<Field>,
-    list: &'a str,
+    told: &'a Told<'a>,
 ) -> ServerResult<Value> {
-    let ty = item_of(list);
+    let of_item = &told.of_item();
     let Some(path_node) = &ctx.path_node else {
-        return resolve_item(item, ctx, field, Some(ty)).await;
+        return resolve_item(item, ctx, field, Some(of_item)).await;
     };
     let mut future = Box::pin({
         let ctx = ctx.clone();
-        async move { resolve_item(item, ctx, field, Some(ty)).await.map(Some) }
+        async move {
+            resolve_item(item, ctx, field, Some(of_item))
+                .await
+                .map(Some)
+        }
     });
     let resolve_info = ResolveInfo {
         path_node,
-        parent_type: list.strip_suffix('!').unwrap_or(list),
-        return_type: ty,
+        parent_type: told.ty.strip_suffix('!').unwrap_or(told.ty),
+        return_type: of_item.ty,
         name: field.node.name.node.as_str(),
         alias: field.node.alias.as_ref().map(|alias| alias.node.as_str()),
         is_for_introspection: ctx.is_for_introspection,
@@ -392,7 +450,7 @@ async fn resolve_item_with_hooks<'a>(
     };
     ctx.query_env
         .extensions
-        .resolve(resolve_info, &mut future)
+        .resolve(told.unwanted, resolve_info, &mut future)
         .await
         .map(Option::unwrap_or_default)
 }

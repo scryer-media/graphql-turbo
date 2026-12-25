@@ -14,7 +14,7 @@ Bind every change + review, agent or human. Terse on purpose. Maintainer = the h
 - Root = `graphql-turbo` crate. `value/`, `parser/`: crates it is built from. `codegen/`: macro generator as a library. `derive/`: the proc-macro wrapper around it.
 - `integrations/`: axum, actix-web. No others.
 - `extras/`: optional extensions. `docs/`: the book, English + Chinese; `docs/book-tests` compiles its examples.
-- `xtask/`: repository tasks, CI steps, release. `benches/compile-schema`: what `cargo xtask compile-bench` builds; own workspace, generated from `xtask/src/compile_bench/schema.rs`.
+- `xtask/`: repository tasks, CI steps, release. `benches/compile-schema`: what `cargo xtask compile-bench` builds; own workspace, generated from `xtask/src/compile_bench/schema.rs`. `benches/compile-server`: a program that serves that schema, for `ir-report --binary`; own workspace.
 - Generated file: never edited by hand; the test or task that owns it rewrites it.
 
 ## Task execution
@@ -54,6 +54,7 @@ The reason this fork exists. A consumer defining a schema must build fast on a s
 - Responses are written straight to JSON text. No value tree built to serialize.
 - No allocation, clone or lookup per field that one per request or per type would answer.
 - Compile-time change that touches execution: run the run-time benches before + after and report both.
+- Instructions per request: `cargo xtask run-bench`, which has a column for default codegen units (what consumers get) and one for a single unit. Report both columns.
 - Optimisation keeps behaviour: same result, order, errors. Proven with explicit expectations, not by comparing against the old code.
 
 ## Requests are hostile
@@ -69,7 +70,7 @@ Query, variables, upload, WebSocket message: chosen by whoever sends them.
 
 ## `unsafe`, SIMD, intrinsics
 
-- `unsafe` denied per crate; allowed only in a named module: today `escape` in the value crate, `registry::static_desc`, `http::multipart_scan` and `resolver_utils::pinned` in the root crate. New module: say why, add it here.
+- `unsafe` denied per crate; allowed only in a named module: today `escape` in the value crate, `registry::static_desc`, `http::multipart_scan`, `context::shared` and `resolver_utils::{layout, method, pinned, sent}` in the root crate. New module: say why, add it here.
 - Every block: `SAFETY:` comment saying why it is sound.
 - Safe erasure first. `unsafe` erasure only with a measured gain, reported separately. Lifetimes + `Send` stay in shim signatures. Tables are unforgeable: no public constructor that can build an unsound one. Miri in CI for any `unsafe` erasure.
 - SIMD welcome on a hot path the change names. `core::arch` only.

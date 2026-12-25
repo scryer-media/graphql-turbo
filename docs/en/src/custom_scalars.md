@@ -34,6 +34,8 @@ A value that `parse` refuses is an error of the request, and nothing of the requ
 
 If that takes long, write `ScalarType::check` too. It gets the value without a copy of it, and says why it is not one of the scalar. What it does not find is found by `parse`, and is an error of the field.
 
+The value of a variable stays with the request, and `parse` gets a copy of it. If looking at the value is enough, or if only a part of it is kept, write `ScalarType::parse_ref` too: it does the same as `parse` for a `&Value`, and nothing is copied for it. A `NewType` with a name of its own reads the scalar in it with `parse_long_ref`, so write that as well if there is one: it may call `parse_ref`.
+
 A value in the query may be an object or a list with variables in it, as `{ from: $start }` for a scalar that takes any JSON. It is checked with the values that the variables have in this request, so the same query may be refused for one request and not for another. If one of the variables has no value, nothing is checked before the request runs. Its key is left out of the object, and an error in the rest is that of the field.
 
 ## Dates and times

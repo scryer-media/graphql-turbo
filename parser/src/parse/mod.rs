@@ -6,6 +6,8 @@ mod cursor;
 mod executable;
 mod service;
 
+use std::iter;
+
 use cursor::{Cursor, Word};
 pub use executable::parse_query;
 use graphql_turbo_value::{ConstValue, Name, Number, Value, hash::IndexMap, indexmap::map::Entry};
@@ -123,6 +125,20 @@ pub fn parse_const_value<T: AsRef<str>>(input: T) -> Result<ConstValue> {
     }
 }
 
+/// More of them are not copied to where they stay.
+const LONG_LIST: usize = 1024;
+
+/// Takes what a list has from `start` on.
+#[inline]
+fn taken<T, C: FromIterator<T>>(list: &mut Vec<T>, start: usize) -> C {
+    if start == 0 && list.len() > LONG_LIST {
+        // A `Vec` is made of the same memory again.
+        list.shrink_to_fit();
+        return std::mem::take(list).into_iter().collect();
+    }
+    list.drain(start..).collect()
+}
+
 impl Cursor<'_> {
     /// Reads all of a list: `open`, one item or more, and `close`. The result is
     /// empty if the list is not there, which this finds out without a call.
@@ -152,9 +168,15 @@ impl Cursor<'_> {
         self.expect(open)?;
         loop {
             let item = item(self)?;
-            list(&mut self.lists).push(item);
-            if self.eat(close) {
-                return Ok(list(&mut self.lists).drain(start..).collect());
+            let is_last = self.eat(close);
+            let items = list(&mut self.lists);
+            if is_last && items.len() == start {
+                // The only one is not put into the list of the others.
+                return Ok(iter::once(item).collect());
+            }
+            items.push(item);
+            if is_last {
+                return Ok(taken(items, start));
             }
         }
     }
@@ -173,7 +195,7 @@ impl Cursor<'_> {
             let item = item(self)?;
             list(&mut self.lists).push(item);
         }
-        Ok(list(&mut self.lists).drain(start..).collect())
+        Ok(taken(list(&mut self.lists), start))
     }
 
     fn description(&mut self) -> Result<Option<Positioned<String>>> {
@@ -255,7 +277,7 @@ impl Cursor<'_> {
             let arguments = self.arguments::<V, A>()?;
             list(&mut self.lists).push(directive(pos, name, arguments));
         }
-        Ok(list(&mut self.lists).drain(start..).collect())
+        Ok(taken(list(&mut self.lists), start))
     }
 
     fn directives(&mut self) -> Result<Shared<Positioned<Directive>>> {

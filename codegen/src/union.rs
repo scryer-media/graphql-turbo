@@ -9,7 +9,8 @@ use syn::{Error, Type};
 use crate::{
     Mode,
     args::{self, RenameTarget, TypeDirectiveLocation},
-    assertion::{TypeKind, assert_kind},
+    assertion::{Also, Derived, TypeKind, assert_kind},
+    code::code,
     static_desc,
     utils::{
         GeneratorResult, description, gen_directive_calls, get_crate_path, texts, type_name_of,
@@ -18,6 +19,20 @@ use crate::{
 };
 
 pub fn generate(union_args: &args::Union, mode: Mode) -> GeneratorResult<TokenStream> {
+    let mut expanded = expand(union_args, mode)?;
+    let derived = Derived {
+        crate_path: &union_args.crate_path,
+        internal: union_args.internal,
+        ident: &union_args.ident,
+        generics: &union_args.generics,
+        concretes: &union_args.concretes,
+    };
+    let for_input = union_args.for_input();
+    expanded.extend(derived.assert_also(Also::Input, for_input));
+    Ok(expanded)
+}
+
+fn expand(union_args: &args::Union, mode: Mode) -> GeneratorResult<TokenStream> {
     let crate_name = get_crate_path(&union_args.crate_path, union_args.internal);
     let ident = &union_args.ident;
     let type_params = union_args.generics.type_params().collect::<Vec<_>>();
@@ -79,7 +94,7 @@ pub fn generate(union_args: &args::Union, mode: Mode) -> GeneratorResult<TokenSt
             }
         };
 
-        let mut ty = ty;
+        let mut ty = ty.parsed();
         while let Type::Group(group) = ty {
             ty = &*group.elem;
         }
@@ -105,10 +120,9 @@ pub fn generate(union_args: &args::Union, mode: Mode) -> GeneratorResult<TokenSt
                 &without_lifetimes(ty),
                 kind,
             );
-            type_into_impls.push(quote! {
+            type_into_impls.push(code! {[assertion, impl_generics, ty, ident, ty_generics, where_clause, enum_name]
                 #assertion
 
-                #[allow(clippy::all, clippy::pedantic)]
                 impl #impl_generics ::std::convert::From<#ty> for #ident #ty_generics #where_clause {
                     fn from(obj: #ty) -> Self {
                         #ident::#enum_name(obj)
@@ -121,7 +135,7 @@ pub fn generate(union_args: &args::Union, mode: Mode) -> GeneratorResult<TokenSt
                 flatten: variant.flatten,
             });
 
-            views.push(quote! {
+            views.push(code! {[ident, enum_name, crate_name]
                 #ident::#enum_name(obj) => #crate_name::resolver_utils::Output::view(obj)
             });
         } else {
@@ -140,40 +154,43 @@ pub fn generate(union_args: &args::Union, mode: Mode) -> GeneratorResult<TokenSt
     let visible = visible_fn(&union_args.visible);
 
     let registry_types = |lazy_types: Vec<LazyType>| {
-        lazy_types.into_iter().filter_map(|lazy| {
-            let ty = lazy.ty;
-            if !lazy.flatten {
-                Some(quote! {
-                    <#ty as #crate_name::OutputType>::create_type_info(registry);
-                })
-            } else {
-                None
-            }
-        })
+        lazy_types
+            .into_iter()
+            .filter_map(|lazy| {
+                let ty = lazy.ty;
+                if !lazy.flatten {
+                    Some(code! {[ty, crate_name]
+                        <#ty as #crate_name::OutputType>::create_type_info(registry);
+                    })
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>()
     };
 
     let possible_types = |lazy_types: Vec<LazyType>| {
         lazy_types.into_iter().map(|lazy| {
         let ty = lazy.ty;
         if !lazy.flatten {
-            quote! {
+            code! {[ty, crate_name]
                 possible_types.insert(<#ty as #crate_name::OutputType>::type_name());
             }
         } else {
-            quote! {
+            code! {[crate_name, ty]
                 if let #crate_name::registry::MetaType::Union { possible_types: possible_types2, .. } =
                     registry.create_fake_output_type::<#ty>() {
-                    possible_types.extend(possible_types2);
+                    ::std::iter::Extend::extend(&mut possible_types, possible_types2);
                 }
             }
         }
-    })
+    }).collect::<Vec<_>>()
     };
 
     let type_ref = |lazy_types: &[LazyType]| {
         let members: Vec<_> = lazy_types
             .iter()
-            .map(|LazyType { ty, .. }| static_desc::type_ref(&crate_name, &quote!(#ty), false))
+            .map(|LazyType { ty, .. }| quote!(#ty))
             .collect();
         static_desc::one_of_ref(&crate_name, &members)
     };
@@ -184,44 +201,38 @@ pub fn generate(union_args: &args::Union, mode: Mode) -> GeneratorResult<TokenSt
         && !union_args.name_type
         && lazy_types.iter().all(|lazy| !lazy.flatten))
     .then(|| {
-        let self_type: Type = syn::parse_quote!(#ident);
         let members = lazy_types
             .iter()
             .map(|lazy| {
-                let ty = static_desc::static_type(&lazy.ty, Some(&self_type))?;
+                let ty = static_desc::static_type(&lazy.ty, Some(ident))?;
                 Some(static_desc::type_ref(&crate_name, &ty, false))
             })
             .collect::<Option<Vec<_>>>()?;
         let description = static_desc::doc_literal(&union_args.attrs).ok()?;
-        let description = static_desc::opt_str(description.as_deref());
-        let name = &type_name;
         let visible = static_desc::visible(&union_args.visible)?;
         let tags = static_desc::str_slice(&union_args.tags);
-        let desc = static_desc::entry(
-            quote!(#crate_name::registry::UnionDesc),
-            &[
-                ("possible_types", quote!(&[ #(#members),* ])),
-                ("visible", quote!(#visible)),
-                ("inaccessible", quote!(#inaccessible)),
-                ("tags", quote!(#tags)),
-            ],
-        );
-        let qualified = format!("{name}!");
-        Some(static_desc::type_ref_const(
-            &crate_name,
-            &ident.to_string(),
-            quote! {
-                qualified: #qualified,
-                description: #description,
-                kind: #crate_name::registry::TypeDescKind::Union(#desc),
-            },
-        ))
+        Some(
+            static_desc::Desc::new(
+                &crate_name,
+                [&ident.to_string(), &type_name],
+                description.as_deref(),
+                "Union",
+                None,
+                &[
+                    ("possible_types", quote!(&[ #(#members),* ])),
+                    ("visible", quote!(#visible)),
+                    ("inaccessible", quote!(#inaccessible)),
+                    ("tags", quote!(#tags)),
+                ],
+            )
+            .type_ref(&crate_name),
+        )
     })
     .flatten();
 
     // Without resolvers no value is made or looked at.
     let view = (mode == Mode::Full).then(|| {
-        quote! {
+        code! {[crate_name; views]
             fn view(&self) -> #crate_name::resolver_utils::View<'_> {
                 match self { #(#views),* }
             }
@@ -235,49 +246,40 @@ pub fn generate(union_args: &args::Union, mode: Mode) -> GeneratorResult<TokenSt
         let registry_types = registry_types(lazy_types.clone());
         let possible_types = possible_types(lazy_types.clone());
         let type_ref = type_ref(&lazy_types);
-        let type_info = static_desc::type_info(
-            &crate_name,
-            mode,
-            quote!(OutputType),
-            &gql_typename,
-            static_desc,
-            || {
-                quote! {
-                        #type_ref
+        let type_info = static_desc::type_info(&gql_typename, static_desc, || {
+            code! {[type_ref, crate_name, gql_typename, desc, visible, inaccessible; registry_types, possible_types, tags, directives]
+                    #type_ref
 
-                        fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
-                            registry.create_output_type::<Self, _>(#crate_name::registry::MetaTypeId::Union, |registry| {
-                                #(#registry_types)*
+                    fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
+                        registry.create_output_type::<Self, _>(#crate_name::registry::MetaTypeId::Union, |registry| {
+                            #(#registry_types)*
 
-                                #crate_name::registry::MetaType::Union {
-                                    name: #gql_typename,
-                                    description: #desc,
-                                    possible_types: {
-                                        let mut possible_types = #crate_name::hash::set();
-                                        #(#possible_types)*
-                                        possible_types
-                                    },
-                                    visible: #visible,
-                                    inaccessible: #inaccessible,
-                                    tags: ::std::vec![ #(#tags),* ],
-                                    rust_typename: ::std::option::Option::Some(::std::any::type_name::<Self>()),
-                                    directive_invocations: ::std::vec![ #(#directives),* ],
-                                }
-                            })
-                        }
-                }
-            },
-        );
+                            #crate_name::registry::MetaType::Union {
+                                name: #gql_typename,
+                                description: #desc,
+                                possible_types: {
+                                    let mut possible_types = #crate_name::hash::set();
+                                    #(#possible_types)*
+                                    possible_types
+                                },
+                                visible: #visible,
+                                inaccessible: #inaccessible,
+                                tags: ::std::vec![ #(#tags),* ],
+                                rust_typename: ::std::option::Option::Some(::std::any::type_name::<Self>()),
+                                directive_invocations: ::std::vec![ #(#directives),* ],
+                            }
+                        })
+                    }
+            }
+        });
 
-        quote! {
+        code! {[impl_generics, crate_name, ident, ty_generics, where_clause, view, type_info; type_into_impls]
             #(#type_into_impls)*
 
-            #[allow(clippy::all, clippy::pedantic)]
             impl #impl_generics #crate_name::resolver_utils::Output for #ident #ty_generics #where_clause {
                 #view
             }
 
-            #[allow(clippy::all, clippy::pedantic)]
             impl #impl_generics #crate_name::OutputType for #ident #ty_generics #where_clause {
                 #type_info
             }
@@ -365,13 +367,11 @@ pub fn generate(union_args: &args::Union, mode: Mode) -> GeneratorResult<TokenSt
             let possible_types = possible_types(lazy_types.clone());
             let type_ref = type_ref(&lazy_types);
 
-            let expanded = quote! {
-                #[allow(clippy::all, clippy::pedantic)]
+            let expanded = code! {[def_bounds, crate_name, concrete_type, view, type_ref, gql_typename, desc, visible, inaccessible; registry_types, possible_types, tags, directives]
                 impl #def_bounds #crate_name::resolver_utils::Output for #concrete_type {
                     #view
                 }
 
-                #[allow(clippy::all, clippy::pedantic)]
                 impl #def_bounds #crate_name::OutputType for #concrete_type {
                     #type_ref
 

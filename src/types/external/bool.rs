@@ -6,16 +6,15 @@ use crate::{
 /// The `Boolean` scalar type represents `true` or `false`.
 #[Scalar(internal, name = "Boolean")]
 impl ScalarType for bool {
+    const LOOKS: bool = true;
+
     fn parse(value: Value) -> InputValueResult<Self> {
-        match value {
-            Value::Boolean(n) => Ok(n),
-            _ => Err(InputValueError::expected_type(value)),
-        }
+        Self::parse_ref(&value)
     }
 
-    fn check(value: &Value) -> Result<(), InputValueError<Self>> {
+    fn parse_ref(value: &Value) -> InputValueResult<Self> {
         match value {
-            Value::Boolean(_) => Ok(()),
+            Value::Boolean(n) => Ok(*n),
             _ => Err(InputValueError::expected_type(value.clone())),
         }
     }

@@ -4,12 +4,13 @@ use syn::{ImplItem, ItemImpl, Type};
 
 use crate::{
     Mode, args,
+    code::code,
     resolver::{Resolvers, add_derived, refuse_unknown},
-    schema_only,
+    schema_only, static_desc,
     table::Table,
     utils::{
-        GeneratorResult, get_crate_path, get_type_path_and_name, parse_graphql_attrs,
-        remove_graphql_attrs,
+        GeneratorResult, Names, allow_signatures, get_crate_path, get_type_path_and_name,
+        parse_graphql_attrs, remove_graphql_attrs,
     },
 };
 
@@ -36,17 +37,16 @@ pub fn generate(
         rename_fields: object_args.rename_fields,
         rename_args: object_args.rename_args,
         guard: object_args.guard.as_ref(),
-        complex: Some(&generics),
+        complex: true,
+        names: Names::of("a field"),
         table: Table::new(&crate_name, mode),
         fields: Vec::new(),
         entries,
     };
 
-    add_derived(&crate_name, self_ty, &mut item_impl.items)?;
+    add_derived(&crate_name, &mut item_impl.items)?;
 
-    if mode == Mode::SchemaOnly {
-        schema_only::allow_unused(&mut item_impl.attrs);
-    }
+    allow_signatures(&mut item_impl.attrs);
     for item in &mut item_impl.items {
         if let ImplItem::Fn(method) = item {
             let field: args::ObjectField = parse_graphql_attrs(&method.attrs)?.unwrap_or_default();
@@ -65,17 +65,16 @@ pub fn generate(
     }
 
     let field_list = match &resolvers.entries {
-        Some(fields) => quote! {
+        Some(fields) => {
+            let fields = static_desc::complex(&crate_name, fields);
+            code! {[crate_name, fields]
             const FIELD_LIST: #crate_name::registry::FieldList =
-                #crate_name::registry::FieldList::Static(&[ #(#fields),* ]);
-
-            fn fields(registry: &mut #crate_name::registry::Registry) -> ::std::vec::Vec<(#crate_name::registry::Text, #crate_name::registry::MetaField)> {
-                <Self as #crate_name::ComplexObject>::FIELD_LIST.build(registry)
+                #crate_name::registry::FieldList::Static(#fields);
             }
-        },
+        }
         None => {
             let schema_fields = resolvers.register()?;
-            quote! {
+            code! {[crate_name; schema_fields]
                 fn fields(registry: &mut #crate_name::registry::Registry) -> ::std::vec::Vec<(#crate_name::registry::Text, #crate_name::registry::MetaField)> {
                     let mut fields = ::std::vec::Vec::new();
                     #(#schema_fields)*
@@ -94,10 +93,9 @@ pub fn generate(
         ),
     };
     let shims = table.shims(quote!(impl #generics #self_ty), quote!(#where_clause));
-    let expanded = quote! {
+    let expanded = code! {[shims, generics, crate_name, self_ty, where_clause, field_list, table_entries, slots]
         #shims
 
-        #[allow(clippy::all, clippy::pedantic, unused_variables, unused_braces, unused_parens)]
         impl #generics #crate_name::ComplexObject for #self_ty #where_clause {
             #field_list
 

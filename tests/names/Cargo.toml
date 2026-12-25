@@ -1,0 +1,17 @@
+# Depends on `graphql-turbo` and on nothing else. See `src/lib.rs`.
+[package]
+name = "graphql-turbo-names"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+graphql-turbo = { path = "../..", default-features = false, features = [
+    "dataloader",
+    "dynamic-schema",
+    "multipart",
+    "persisted-queries",
+    "resolvers",
+    "serde_json",
+    "tokio",
+] }

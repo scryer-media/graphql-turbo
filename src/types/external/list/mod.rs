@@ -6,10 +6,11 @@ mod slice;
 mod vec;
 mod vec_deque;
 
-use std::{borrow::Cow, marker::PhantomData};
+use std::{borrow::Cow, mem::take};
 
 use crate::{
-    InputType, InputValueError, PathSegment, Value, error::InputErrorParts, registry::Registry,
+    InputType, PathSegment, Value, error::InputErrorParts, registry::Registry,
+    resolver_utils::Supplied,
 };
 
 // Every list type has a copy of its methods per type of item, in the crates
@@ -22,7 +23,7 @@ fn list_type_name(item: fn() -> crate::registry::Text) -> Cow<'static, str> {
 
 #[inline(never)]
 fn list_qualified_type_name(item: fn() -> crate::registry::Text) -> crate::registry::Text {
-    crate::registry::Text::Owned(format!("[{}]!", item()))
+    crate::registry::list_name(&item())
 }
 
 #[inline(never)]
@@ -37,14 +38,20 @@ fn list_type_info(
 
 /// Parses the items of the list type `L`. A value that is neither a list nor null
 /// stands for a list of one.
-fn parse_list<T: InputType, L: InputType>(
-    value: Option<Value>,
-    add: impl FnMut(T),
-) -> Result<(), InputValueError<L>> {
-    let mut each = Each::<T, L, _>(add, PhantomData);
-    match for_each_item(value, L::type_name, &mut each) {
-        Ok(()) => Ok(()),
-        Err(parts) => Err(InputValueError::from_parts(parts)),
+fn read_list<T: InputType, L: InputType>(
+    value: &mut Supplied<'_>,
+    mut add: impl FnMut(T),
+) -> Result<(), Box<InputErrorParts>> {
+    let mut each = |value: &mut Supplied<'_>| match T::read_value(value) {
+        Ok(item) => {
+            add(item);
+            None
+        }
+        Err(error) => Some(error),
+    };
+    match for_each_item(value, L::type_name, T::type_name, &mut each) {
+        None => Ok(()),
+        Some(error) => Err(error),
     }
 }
 
@@ -56,46 +63,39 @@ fn list_value<'a, T: InputType + 'a>(
     items.map(Value::List)
 }
 
-/// Where the items of a list are parsed to.
-///
-/// A trait and not a `dyn FnMut`, for which each type of item would have another
-/// function that calls the closure by value.
-trait Items {
-    fn add(&mut self, value: Value) -> Result<(), Box<InputErrorParts>>;
-}
-
-/// The items go to a function, as items of the list type `L`.
-struct Each<T, L, F>(F, PhantomData<fn(T) -> L>);
-
-impl<T: InputType, L: InputType, F: FnMut(T)> Items for Each<T, L, F> {
-    fn add(&mut self, value: Value) -> Result<(), Box<InputErrorParts>> {
-        match T::parse(Some(value)) {
-            Ok(item) => {
-                self.0(item);
-                Ok(())
-            }
-            Err(err) => Err(err.parts.propagated(T::type_name, L::type_name)),
-        }
-    }
-}
-
+/// Not generic, so what it does for an item is compiled once.
 #[inline(never)]
 fn for_each_item(
-    value: Option<Value>,
+    value: &mut Supplied<'_>,
     list_name: fn() -> Cow<'static, str>,
-    items: &mut dyn Items,
-) -> Result<(), Box<InputErrorParts>> {
-    match value.unwrap_or_default() {
-        Value::List(values) => values
-            .into_iter()
+    item_name: fn() -> Cow<'static, str>,
+    read: &mut dyn FnMut(&mut Supplied<'_>) -> Option<Box<InputErrorParts>>,
+) -> Option<Box<InputErrorParts>> {
+    let mut read = |value: &mut Supplied<'_>| {
+        read(value).map(|error| error.propagated(item_name(), list_name()))
+    };
+    let read_at = |(index, mut value): (usize, Supplied<'_>)| {
+        let mut error = read(&mut value)?;
+        error.push_step(PathSegment::Index(index));
+        Some(error)
+    };
+    match value {
+        Supplied::Lent(Value::List(values)) => values
+            .iter()
+            .map(Supplied::Lent)
             .enumerate()
-            .try_for_each(|(index, value)| {
-                items.add(value).map_err(|mut parts| {
-                    parts.push_step(PathSegment::Index(index));
-                    parts
-                })
-            }),
-        Value::Null => Err(InputErrorParts::expected_type(list_name, Value::Null)),
-        value => items.add(value),
+            .find_map(read_at),
+        Supplied::Owned(Value::List(values)) => take(values)
+            .into_iter()
+            .map(Supplied::Owned)
+            .enumerate()
+            .find_map(read_at),
+        Supplied::WrittenList(values, env) => values
+            .iter()
+            .map(|value| Supplied::written_item(value, env))
+            .enumerate()
+            .find_map(read_at),
+        value if value.is_null() => Some(value.unexpected(list_name())),
+        value => read(value),
     }
 }

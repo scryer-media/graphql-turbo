@@ -3,12 +3,13 @@
 //! ([`static_desc`]) cannot describe, and sets only what is
 //! not at its default.
 
+use crate::item::Docs;
 use proc_macro2::{Ident, Span, TokenStream};
 use quote::{ToTokens, quote};
-use syn::Attribute;
 
 use crate::{
     args::{CacheControl, Deprecation, Visible},
+    code::code,
     static_desc,
     utils::{gen_deprecation, some_text, texts, visible_fn},
 };
@@ -32,7 +33,10 @@ fn text_list(values: &[String]) -> Option<TokenStream> {
 }
 
 fn list(values: &[TokenStream]) -> Option<TokenStream> {
-    when(!values.is_empty(), || quote!(::std::vec![ #(#values),* ]))
+    when(
+        !values.is_empty(),
+        || code!([; values] ::std::vec![ #(#values),* ]),
+    )
 }
 
 fn yes(value: bool) -> Option<TokenStream> {
@@ -59,7 +63,7 @@ fn add_with(
     if set.is_empty() && first.is_empty() {
         return quote!({ #add; });
     }
-    quote! {
+    code! {[variable, add, set; first]
         {
             let #variable = #add;
             #(#first)*
@@ -108,7 +112,7 @@ impl InputValue<'_> {
         let name = self.name;
         let ty = ty.to_token_stream();
         let default = self.default.as_ref().map(|value| {
-            quote! {
+            code! {[crate_name, ty, value]
                 ::std::option::Option::Some(#crate_name::registry::default_text::<#ty>(&#value))
             }
         });
@@ -119,7 +123,7 @@ impl InputValue<'_> {
         };
         add_with(
             "arg",
-            quote! {
+            code! {[crate_name, ty, map, name]
                 #crate_name::registry::add_input::<#ty>(&mut #map, registry, #name)
             },
             &[],
@@ -192,7 +196,7 @@ impl Field<'_> {
         };
         add_with(
             "field",
-            quote! {
+            code! {[function, name, ty, crate_name]
                 registry.#function(
                     &mut fields,
                     #name,
@@ -236,11 +240,35 @@ pub struct Object<'a> {
     pub visible: &'a Option<Visible>,
     pub inaccessible: bool,
     pub interface_object: bool,
+    pub subscription: bool,
     pub tags: &'a [String],
     pub requires_scopes: &'a [String],
 }
 
-impl Object<'_> {
+impl<'a> Object<'a> {
+    /// All there is to say of a subscription.
+    pub fn subscription(extends: bool, visible: &'a Option<Visible>) -> Self {
+        const NO_CACHE_CONTROL: &CacheControl = &CacheControl {
+            no_cache: false,
+            public: None,
+            private: false,
+            max_age: None,
+        };
+        Self {
+            cache_control: NO_CACHE_CONTROL,
+            extends,
+            shareable: false,
+            resolvable: true,
+            keys: None,
+            visible,
+            inaccessible: false,
+            interface_object: false,
+            subscription: true,
+            tags: &[],
+            requires_scopes: &[],
+        }
+    }
+
     /// The calls on an `ObjectBuilder` that say it, with a leading dot each.
     pub fn build(
         &self,
@@ -249,7 +277,7 @@ impl Object<'_> {
         directives: &[TokenStream],
     ) -> TokenStream {
         let keys = self.keys.as_ref().map(|keys| {
-            quote!(::std::option::Option::Some(
+            code!([keys] ::std::option::Option::Some(
                 ::std::vec![ ::std::borrow::Cow::Borrowed(#keys) ]
             ))
         });
@@ -286,7 +314,7 @@ impl Object<'_> {
 
 /// What is known about an input object beside its fields.
 pub struct InputObject<'a> {
-    pub attrs: &'a [Attribute],
+    pub attrs: &'a Docs,
     pub visible: &'a Option<Visible>,
     pub inaccessible: bool,
     pub tags: &'a [String],

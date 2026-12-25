@@ -291,7 +291,7 @@ fn write_short(out: &mut Vec<u8>, bytes: &[u8]) {
 
 /// Appends bytes as they are. Most of what a response has between its strings is
 /// a few bytes long, for which a call of `memcpy` takes longer than the copy.
-#[inline]
+#[inline(always)]
 pub(crate) fn append(out: &mut Vec<u8>, bytes: &[u8]) {
     let len = bytes.len();
     if !(1..=32).contains(&len) {

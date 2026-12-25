@@ -13,14 +13,14 @@ pub(super) enum Unit {
 
 /// On which side of its limit the count is.
 #[derive(Clone, Copy)]
-enum Wrong {
+pub(super) enum Wrong {
     Above,
     Below,
 }
 
 #[cold]
 #[inline(never)]
-fn wrong_length(
+pub(super) fn wrong_length(
     unit: Unit,
     wrong: Wrong,
     actual: usize,

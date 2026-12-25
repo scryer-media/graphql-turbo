@@ -124,6 +124,10 @@ schema.load_persisted_queries(manifest)?;
 # }
 ```
 
+`PersistedOperation::new(name, body)` works out the `id`, and `PersistedQueryManifest::to_json` or `write_json` writes the manifest. The operations are sorted by their `id`, so the same operations always give the same file.
+
+A schema does not give the texts back. `PersistedQueryManifest::into_list` makes a `PersistedQueryList`, which has the operation for a `QueryHash` in `get`, and all of them in `iter`. A clone of it shares the operations.
+
 Every operation is checked against the schema and its limits. If one is wrong, the errors name it, and the list that was loaded before stays. A running server can load a new list at any time, which takes the place of the old one as a whole. Until the first list is loaded, every query is refused.
 
 A client can send a listed query by its hash or as text. With `ad_hoc: true` any other text runs as well, which is handy during development.
@@ -142,7 +146,7 @@ A refused request has one error with a `code` in its extensions, and a `Cache-Co
 
 ## GET requests and CDNs
 
-A `GET` request with a hash has a short URL that is the same for every client: `?extensions={"persistedQuery":{"version":1,"sha256Hash":"…"}}&variables={"id":5}`, with both values percent-encoded. A CDN can keep the answer if it has a `Cache-Control` header, which the integrations set from the [cache control](cache_control.md) of the fields.
+A `GET` request with a hash has a short URL that is the same for every client: `?extensions={"persistedQuery":{"version":1,"sha256Hash":"…"}}&variables={"id":5}`, with both values percent-encoded. A CDN can keep the answer if it has a `Cache-Control` header, which the integrations set from the [cache control](cache_control.md) of the fields. With `RequestOptions::conditional_get` it also has an `ETag`, and [a client that has the answer](cache_control.md#requests-for-what-has-changed) gets it with no body.
 
 A `GET` request only executes queries, also from a hash. It needs the header `x-graphql-turbo-preflight` or `apollo-require-preflight`, or a JSON content type. The CDN has to pass that header on, and does not need it in its cache key.
 
