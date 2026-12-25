@@ -311,6 +311,8 @@ mod error_order;
 #[cfg(feature = "resolvers")]
 mod executor;
 mod guard;
+#[cfg(feature = "resolvers")]
+mod hex;
 mod int_width;
 #[cfg(feature = "resolvers")]
 mod introspection;

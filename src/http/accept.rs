@@ -143,13 +143,19 @@ fn parse_weight(value: &str) -> Option<u16> {
     }
 }
 
+/// Whether the byte is in the text. It goes over all of it, many bytes at once.
+pub(super) fn has(text: &str, byte: u8) -> bool {
+    text.bytes().fold(false, |has, it| has | (it == byte))
+}
+
 /// The trimmed parts between the separators that are not in quotes, without the
 /// empty ones.
 fn split(text: &str, separator: u8) -> impl Iterator<Item = &str> {
     let mut rest = Some(text);
+    let quotes = has(text, b'"');
     std::iter::from_fn(move || {
         while let Some(text) = rest {
-            let part = match end(text, separator) {
+            let part = match end(text, separator, quotes) {
                 Some(end) => {
                     rest = Some(&text[end + 1..]);
                     &text[..end]
@@ -168,7 +174,10 @@ fn split(text: &str, separator: u8) -> impl Iterator<Item = &str> {
     })
 }
 
-fn end(text: &str, separator: u8) -> Option<usize> {
+fn end(text: &str, separator: u8, quotes: bool) -> Option<usize> {
+    if !quotes {
+        return text.bytes().position(|byte| byte == separator);
+    }
     let mut quoted = false;
     let mut escaped = false;
     text.bytes().position(|byte| {

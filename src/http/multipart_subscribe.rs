@@ -8,6 +8,7 @@ use futures_util::{
 };
 use mime::Mime;
 
+use super::accept::has;
 use crate::{Response, runtime::Timer};
 
 static PART_HEADER: Bytes =
@@ -97,7 +98,7 @@ fn is_mixed(mime: &Mime) -> Option<bool> {
 pub fn is_accept_multipart_mixed(accept: &str) -> bool {
     // It has parameters. Most clients name types without any, and then nothing
     // needs to be read.
-    if !accept.bytes().any(|byte| byte == b';') {
+    if !has(accept, b';') {
         return false;
     }
 

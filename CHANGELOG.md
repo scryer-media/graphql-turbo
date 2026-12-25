@@ -400,11 +400,11 @@ What a crate that implements the traits of the library itself has to change:
   compared for fields that cannot be merged, and does not count towards
   `limit_field_comparisons`. A document without `@skip` and `@include` is not
   copied. The smallest query takes a fifth fewer instructions.
-- The smallest query takes 26,100 instructions with the axum service in place of
+- The smallest query takes 25,900 instructions with the axum service in place of
   50,000, and 16 allocations in place of 51. A body that came in one piece is read where it is, in one future
   for the whole request, and the headers of a response are moved. actix-web reads
   its bodies in the same way.
-- A `GET` request that names a query by its hash and has no variables takes 21,700
+- A `GET` request that names a query by its hash and has no variables takes 20,200
   instructions and 11 allocations with the axum service, for an answer with one
   number.
 - A subscription that waits for a message no longer holds the request it came from,
