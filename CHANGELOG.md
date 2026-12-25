@@ -306,6 +306,13 @@ And with both protocols:
   a response without making a `Value` or a string first.
 - The axum and actix-web integrations and `multipart/mixed` answers send a long
   response from the memory that it was written to, without copying it.
+- The cursors of a connection are written into the response without a resolver, a
+  `Value` or a string for each: a page of 100 cursors that took 36 µs and 1189
+  allocations takes 11 µs and 291. `CursorType::write_cursor` does this for a
+  cursor of your own.
+- `OpaqueCursor` uses `base64-simd` instead of `base64`, and reads a short cursor
+  without memory from the heap. The cursors are the same, and so is what is
+  refused.
 
 What a crate that uses the library has to change:
 
@@ -325,6 +332,10 @@ What a crate that uses the library has to change:
   `into_directive` of a constant directive return a `Result`. The conversion from
   a constant value to a `Value` with variables is `TryFrom`.
 - Cursors made by `OpaqueCursor` may have other bytes than before.
+- `Edge::cursor` is an `EdgeCursor`, with the cursor in its field `0`. It
+  dereferences to the cursor.
+- A cursor that is not base64 is refused with a text of its own, which does not
+  have any part of the cursor. The error is not a `base64::DecodeError`.
 - `graphql-turbo-axum` enables only the feature `ws` of axum. An application
   enables the others it needs, such as `http1`, `tokio` and `json`, itself.
 - `Rendered::deduplicate`, which wrote repeated objects only once, is removed.

@@ -78,7 +78,7 @@ pin-project-lite = "0.2.14"
 serde.workspace = true
 serde_json = { workspace = true, optional = true }
 static_assertions_next = "1.1.2"
-base64 = "0.22.0"
+base64-simd = "0.8.0"
 http.workspace = true
 rustc-hash = "2.1.1"
 

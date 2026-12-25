@@ -172,7 +172,7 @@ fn check_len(len: usize) -> Result<()> {
 /// The JSON library: `sonic-rs`.
 #[cfg(feature = "sonic-rs")]
 mod engine {
-    pub use sonic_rs::{Error, from_str, to_string, to_vec};
+    pub use sonic_rs::{Error, from_str, to_string, to_vec, to_writer};
 
     pub fn deserializer(json: &[u8]) -> sonic_rs::Deserializer<sonic_rs::Read<'_>> {
         sonic_rs::Deserializer::from_slice(json)
@@ -182,7 +182,7 @@ mod engine {
 /// The JSON library: `serde_json`.
 #[cfg(not(feature = "sonic-rs"))]
 mod engine {
-    pub use serde_json::{Error, from_str, to_string, to_vec};
+    pub use serde_json::{Error, from_str, to_string, to_vec, to_writer};
 
     pub fn deserializer(json: &[u8]) -> serde_json::Deserializer<serde_json::de::SliceRead<'_>> {
         serde_json::Deserializer::from_slice(json)
@@ -249,6 +249,12 @@ fn read_error(err: &engine::Error, json: &[u8]) -> Error {
 /// When the value has something in it that JSON has not.
 pub fn to_vec<T: Serialize + ?Sized>(value: &T) -> Result<Vec<u8>> {
     engine::to_vec(value).map_err(|_| Error::new(ErrorKind::Unwritable))
+}
+
+/// Appends the JSON of any value. After an error there may be a part of it.
+#[doc(hidden)]
+pub fn write<T: Serialize + ?Sized>(out: &mut Vec<u8>, value: &T) -> Result<()> {
+    engine::to_writer(out, value).map_err(|_| Error::new(ErrorKind::Unwritable))
 }
 
 /// The JSON of any value.

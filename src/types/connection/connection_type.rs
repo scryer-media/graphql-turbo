@@ -129,8 +129,8 @@ where
         page_info(
             self.has_previous_page,
             self.has_next_page,
-            self.edges.first().map(|edge| &edge.cursor),
-            self.edges.last().map(|edge| &edge.cursor),
+            self.edges.first().map(|edge| &edge.cursor.0),
+            self.edges.last().map(|edge| &edge.cursor.0),
         )
     }
 
@@ -163,8 +163,8 @@ where
         page_info(
             self.has_previous_page,
             self.has_next_page,
-            self.edges.first().map(|edge| &edge.cursor),
-            self.edges.last().map(|edge| &edge.cursor),
+            self.edges.first().map(|edge| &edge.cursor.0),
+            self.edges.last().map(|edge| &edge.cursor.0),
         )
     }
 

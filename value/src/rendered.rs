@@ -480,6 +480,12 @@ impl JsonWriter {
         json::write_raw(&mut self.0.0.text, json.as_bytes());
     }
 
+    /// The text, to append a value to it.
+    #[doc(hidden)]
+    pub fn text_mut(&mut self) -> &mut Vec<u8> {
+        &mut self.0.0.text
+    }
+
     #[doc(hidden)]
     #[must_use]
     pub fn len(&self) -> usize {

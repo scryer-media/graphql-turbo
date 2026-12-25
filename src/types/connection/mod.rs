@@ -9,7 +9,7 @@ use std::{fmt::Display, future::Future};
 
 pub use connection_type::Connection;
 pub use cursor::{CursorType, OpaqueCursor};
-pub use edge::Edge;
+pub use edge::{Edge, EdgeCursor};
 pub use page_info::PageInfo;
 
 use crate::{Error, ErrorCode, ObjectType, OutputType, Result, SimpleObject};
