@@ -503,6 +503,18 @@ impl<'a, T> ContextBase<'a, T> {
             .map_err(|err| *err)
     }
 
+    /// The same, but the value of a variable is lent.
+    #[cfg(feature = "dynamic-schema")]
+    pub(crate) fn lend_input_value(
+        &self,
+        value: &'a Positioned<InputValue>,
+    ) -> ServerResult<Option<std::borrow::Cow<'a, Value>>> {
+        self.query_env
+            .supply_input_value(&self.schema_env.limits, &value.node, value.pos)
+            .map(Supplied::into_cow)
+            .map_err(|err| *err)
+    }
+
     #[doc(hidden)]
     #[must_use]
     pub fn with_index(&'a self, idx: usize) -> ContextBase<'a, T>
@@ -711,10 +723,20 @@ impl QueryEnv {
         value: &InputValue,
         pos: Pos,
     ) -> Result<Option<Value>, Box<ServerError>> {
+        self.supply_input_value(limits, value, pos)
+            .map(|mut value| value.take())
+    }
+
+    /// What is written is copied, and the value of a variable is lent.
+    fn supply_input_value<'v>(
+        &'v self,
+        limits: &Limits,
+        value: &'v InputValue,
+        pos: Pos,
+    ) -> Result<Supplied<'v>, Box<ServerError>> {
         read_input_value(value, pos, None, || self.values(limits), &|name, pos| {
             self.var_value(limits, name, pos)
         })
-        .map(|mut value| value.take())
     }
 }
 

@@ -13,6 +13,7 @@ use crate::{
     },
     registry::{MetaField, MetaType, MetaTypeName},
     resolver_utils::container::{Found, Located, ObjectRef, locate},
+    spent::Spent,
     validation::UniqueNames,
 };
 
@@ -77,6 +78,11 @@ impl<'a> WriteScope<'a> {
     pub(super) fn check_over(&self) -> Result<(), Box<ServerError>> {
         let spent = self.query_env.spent();
         spent.check(&self.schema_env.limits).map_err(Box::new)
+    }
+
+    /// What the request has used up.
+    pub(super) fn spent(&self) -> &'a Spent {
+        self.query_env.spent()
     }
 
     /// How much longer the response may get.
@@ -188,8 +194,7 @@ impl<'a> WriteScope<'a> {
     ) -> ServerResult<Plan> {
         let ty = self.schema_env.registry.types.get_key_value(type_name);
         let (known_name, ty) = ty.unzip();
-        let mut fields = Vec::with_capacity(selection_set.items.len());
-        let mut add = |field: Positioned<Field>| {
+        let add = |fields: &mut Vec<PlannedField>, field: Positioned<Field>| {
             let key = Key::new(&field.node.response_key().node, fields.is_empty());
             let mut planned = plan_field(object, key, field);
             let field = ty.and_then(|ty| ty.field_by_name(&planned.field.node.name.node));
@@ -197,11 +202,13 @@ impl<'a> WriteScope<'a> {
             planned.types = field.map_or(0, |field| self.types_in(field));
             fields.push(planned);
         };
+        let mut fields;
         if only_fields(selection_set) {
-            fields_of(selection_set).cloned().for_each(&mut add);
+            fields = Vec::with_capacity(selection_set.items.len());
+            fields_of(selection_set).for_each(|field| add(&mut fields, field.clone()));
         } else {
             let mut selected = Selected {
-                fields: Vec::with_capacity(selection_set.items.len()),
+                fields: Vec::with_capacity(room_for(selection_set).max(Selected::FEW)),
                 index: None,
             };
             self.select(
@@ -210,9 +217,12 @@ impl<'a> WriteScope<'a> {
                 &mut selected,
                 &mut UniqueNames::default(),
             )?;
-            selected.fields.into_iter().for_each(&mut add);
+            // It is kept for as long as the document is, so there is no room to spare.
+            fields = Vec::with_capacity(selected.fields.len());
+            for field in selected.fields {
+                add(&mut fields, field.into_field());
+            }
         }
-        fields.shrink_to_fit();
         let keys: usize = fields.iter().map(|field| field.key.heap_size()).sum();
         self.query_env
             .prepared
@@ -246,6 +256,7 @@ impl<'a> WriteScope<'a> {
             settled: Settled::default(),
             size: AtomicUsize::new(size),
             futures: AtomicUsize::new(0),
+            beside: AtomicUsize::new(0),
             slots: fields
                 .iter()
                 .filter(|field| !matches!(field.source, Source::Typename | Source::Now(_)))
@@ -264,25 +275,28 @@ impl<'a> WriteScope<'a> {
     /// `spread` has the fragments that are in already. What such a one asks for
     /// is there, so going over it again would only take time: twice as much for
     /// every level of fragments that each spread the next one twice.
-    fn select(
+    fn select<'s>(
         self,
-        selection_set: &SelectionSet,
+        selection_set: &'s SelectionSet,
         type_name: &str,
-        selected: &mut Selected,
+        selected: &mut Selected<'s>,
         spread: &mut UniqueNames<'a>,
-    ) -> ServerResult<()> {
+    ) -> ServerResult<()>
+    where
+        'a: 's,
+    {
         for selection in &selection_set.items {
             match &selection.node {
                 Selection::Field(field) => {
                     let Some(first) = selected.first(&field.node.response_key().node) else {
-                        selected.add(field.clone());
+                        selected.add(field);
                         continue;
                     };
                     let more = &field.node.selection_set.node.items;
                     if more.is_empty() {
                         continue;
                     }
-                    let first = &mut first.node.selection_set.node.items;
+                    let first = &mut first.merged().node.selection_set.node.items;
                     first.to_mut().extend(more.iter().cloned());
                     // The list is no longer the one in the query.
                     self.query_env.prepared.grew(2 * size_of_val(&**more));
@@ -355,31 +369,61 @@ impl<'a> WriteScope<'a> {
 }
 
 /// The fields that were selected so far, each once.
-struct Selected {
-    fields: Vec<Positioned<Field>>,
+struct Selected<'s> {
+    fields: Vec<Picked<'s>>,
     /// Where they are, by the name that they have in the response. Only once there
     /// are many, a few are found sooner without.
     index: Option<HashMap<Name, usize>>,
 }
 
-impl Selected {
+/// A field that was selected.
+struct Picked<'s> {
+    /// The first one of the document with its name.
+    field: &'s Positioned<Field>,
+    /// The same with the selections of the others, if these have any.
+    merged: Option<Box<Positioned<Field>>>,
+}
+
+impl<'s> Picked<'s> {
+    fn response_key(&self) -> &'s Name {
+        &self.field.node.response_key().node
+    }
+
+    fn merged(&mut self) -> &mut Positioned<Field> {
+        let field = self.field;
+        self.merged.get_or_insert_with(|| Box::new(field.clone()))
+    }
+
+    fn into_field(self) -> Positioned<Field> {
+        match self.merged {
+            Some(field) => *field,
+            None => self.field.clone(),
+        }
+    }
+}
+
+impl<'s> Selected<'s> {
     const FEW: usize = 16;
 
     /// The field that has the name in the response already.
-    fn first(&mut self, key: &Name) -> Option<&mut Positioned<Field>> {
+    fn first(&mut self, key: &Name) -> Option<&mut Picked<'s>> {
         let at = match &self.index {
             Some(index) => *index.get(key)?,
             None => self
                 .fields
                 .iter()
-                .position(|field| is_same_name(&field.node.response_key().node, key))?,
+                .position(|field| is_same_name(field.response_key(), key))?,
         };
         self.fields.get_mut(at)
     }
 
     /// Adds a field whose name is not there.
-    fn add(&mut self, field: Positioned<Field>) {
-        let key = |field: &Positioned<Field>| field.node.response_key().node.clone();
+    fn add(&mut self, field: &'s Positioned<Field>) {
+        let field = Picked {
+            field,
+            merged: None,
+        };
+        let key = |field: &Picked<'s>| field.response_key().clone();
         if let Some(index) = &mut self.index {
             index.insert(key(&field), self.fields.len());
         } else if self.fields.len() == Self::FEW {
@@ -396,6 +440,15 @@ fn fields_of(selection_set: &SelectionSet) -> impl Iterator<Item = &Positioned<F
         Selection::Field(field) => Some(field),
         _ => None,
     })
+}
+
+/// How many fields a selection set most likely comes to, going one level deep.
+fn room_for(selection_set: &SelectionSet) -> usize {
+    let of = |selection: &Positioned<Selection>| match &selection.node {
+        Selection::InlineFragment(fragment) => fragment.node.selection_set.node.items.len(),
+        _ => 1,
+    };
+    selection_set.items.iter().map(of).sum()
 }
 
 /// Whether a selection set has nothing but a few fields, each once: then these

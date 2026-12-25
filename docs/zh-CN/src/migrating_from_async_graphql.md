@@ -396,6 +396,8 @@ let even = Scalar::new("Even").validator(|value| match value {
 });
 ```
 
+`ObjectAccessor::to_index_map` 取代了 `as_index_map`，返回 `Cow`：字段的参数会为此复制到一个映射中。`get`、`iter`、`keys` 和 `values` 读取参数时不复制。
+
 ### 文档缓存
 
 `SchemaBuilder::document_cache` 接受 `DocumentCacheOptions`，而不再是一个数字：

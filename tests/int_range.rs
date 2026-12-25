@@ -520,8 +520,11 @@ async fn dynamic_schemas() {
 
     let build = |default: i64| -> SchemaBuilder {
         let field = Field::new("n", TypeRef::named(TypeRef::STRING), |ctx| {
-            let args = ctx.args.as_index_map().values();
-            let text = args.map(ToString::to_string).collect::<Vec<_>>().join(" ");
+            let args = ctx.args.values();
+            let text = args
+                .map(|value| value.as_value().to_string())
+                .collect::<Vec<_>>()
+                .join(" ");
             FieldFuture::from_value(Some(Value::from(text)))
         })
         .argument(InputValue::new("n", TypeRef::named_list(TypeRef::INT)))

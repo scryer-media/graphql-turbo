@@ -6,10 +6,10 @@ use crate::{
     parser::types::Field,
     resolver_utils::{
         WriteScope,
-        container::{ObjectRef, resolve_output},
-        fields::{resolve_object, write_object_now},
-        list::{Items, Told, resolve_items},
-        output::{Kind, Returned, View, signed_fits, unsigned_fits},
+        container::ObjectRef,
+        fields::write_object_now,
+        list::{Items, Told},
+        output::{Kind, Returned, View, Viewed, signed_fits, unsigned_fits},
         pinned::Pinned,
         plan::CHARGED_AT_ONCE,
     },
@@ -17,29 +17,105 @@ use crate::{
 
 pub(super) type BoxValue<'a> = Pinned<dyn Future<Output = ServerResult<Value>> + Send + 'a>;
 
-/// Resolves a value with the selection set of its field. `told` is what extensions
+/// What there is to do for a value.
+pub(super) enum Inside<'a> {
+    Object(ObjectRef<'a>),
+    Items(Items<'a>),
+    /// There may be another one of these in it, and so on.
+    Output(&'a (dyn Viewed + 'a)),
+    /// Nothing has to be resolved for it.
+    Plain,
+}
+
+impl<'a> Inside<'a> {
+    /// What it is, and whether an error in it turns it into `null`.
+    pub(super) fn of(view: &'a View<'a>) -> (Self, bool) {
+        let nullable = view.nullable;
+        let mut view = view;
+        while let Kind::Borrowed(inner) = &view.kind {
+            view = inner;
+        }
+        let inside = match &view.kind {
+            Kind::Object(object) => Self::Object(*object),
+            Kind::OwnedObject(object) => Self::Object(ObjectRef::Dyn(&**object)),
+            Kind::Owned(output) => Self::Output(output.get()),
+            _ => match view.as_items() {
+                Some(items) => Self::Items(items),
+                None => Self::Plain,
+            },
+        };
+        (inside, nullable)
+    }
+}
+
+/// Resolves a value with the selection set of its field. `$told` is what extensions
 /// are told of the items in it.
+///
+/// Values are in one another as deep as a query is, and all that is between two of
+/// them is on the stack once for each. So this is no function, and what is not for the
+/// way down is in functions of its own: without optimizations the frame of one has room
+/// for each value that it ever moves.
+macro_rules! resolve_inside {
+    ($view:expr, $ctx:expr, $field:expr, $told:expr) => {{
+        use $crate::resolver_utils::{container, fields, list, value};
+        let (view, ctx, field, told) = ($view, $ctx, $field, $told);
+        let (inside, nullable) = value::Inside::of(view);
+        let result = match inside {
+            // Awaited where they are: `await` would copy them, each time in the frame.
+            value::Inside::Object(object) => {
+                std::pin::pin!(fields::resolve_object(ctx, object, None)).await
+            }
+            value::Inside::Items(items) => {
+                std::pin::pin!(list::resolve_items(items, None, ctx, field, told)).await
+            }
+            value::Inside::Output(output) => {
+                container::resolve_output(output, ctx, field, told).await
+            }
+            value::Inside::Plain => value::plain_value(view, ctx, field),
+        };
+        value::or_null(result, nullable, ctx)
+    }};
+}
+pub(super) use resolve_inside;
+
+/// Resolves a value with the selection set of its field.
 pub(super) async fn resolve_view<'a>(
     view: &'a View<'a>,
     ctx: &'a ContextSelectionSet<'a>,
     field: &'a Positioned<Field>,
     told: Option<&'a Told<'a>>,
 ) -> ServerResult<Value> {
-    let nullable = view.nullable;
+    resolve_inside!(view, ctx, field, told)
+}
+
+/// `null` for an error in a value that may be that.
+#[inline]
+pub(super) fn or_null(
+    result: ServerResult<Value>,
+    nullable: bool,
+    ctx: &ContextSelectionSet<'_>,
+) -> ServerResult<Value> {
+    match result {
+        Err(err) if nullable => {
+            ctx.add_error_for_null(ctx.complete_error_path(err))?;
+            Ok(Value::Null)
+        }
+        result => result,
+    }
+}
+
+/// The value of something in which there is nothing to resolve.
+#[inline(never)]
+pub(super) fn plain_value(
+    view: &View<'_>,
+    ctx: &ContextSelectionSet<'_>,
+    field: &Positioned<Field>,
+) -> ServerResult<Value> {
     let mut view = view;
     while let Kind::Borrowed(inner) = &view.kind {
         view = inner;
     }
-    let result = match &view.kind {
-        Kind::Object(object) => resolve_object(ctx, *object, None).await,
-        Kind::OwnedObject(object) => resolve_object(ctx, ObjectRef::Dyn(&**object), None).await,
-        Kind::List(list, len) => {
-            resolve_items(Items::List(*list, *len), None, ctx, field, told).await
-        }
-        Kind::Slice(items) => resolve_items(Items::Slice(*items), None, ctx, field, told).await,
-        Kind::Items(items) => resolve_items(Items::Views(items), None, ctx, field, told).await,
-        // There may be another one of these in it, and so on.
-        Kind::Owned(output) => resolve_output(output.get(), ctx, field, told).await,
+    match &view.kind {
         Kind::Error(err) => {
             let err = Clone::clone(&**err).into_server_error(field.pos);
             Err(ctx.set_error_path(err))
@@ -59,13 +135,6 @@ pub(super) async fn resolve_view<'a>(
             let code = ErrorCode::InternalServerError;
             ctx.set_error_path(ServerError::coded(code, err, Some(field.pos)))
         }),
-    };
-    match result {
-        Err(err) if nullable => {
-            ctx.add_error_for_null(ctx.complete_error_path(err))?;
-            Ok(Value::Null)
-        }
-        result => result,
     }
 }
 
@@ -277,9 +346,10 @@ pub(super) struct Room {
 /// What a string asks for beyond its length, at least.
 const SPARE: usize = 32;
 
-/// The most room that is made at once for items that are not written yet, unless
-/// there is more than that already: then the text may double.
-const MAX_ROOM: usize = 1 << 20;
+/// So much room may be made at once for items that are not written yet. Beyond this it
+/// is three times the text there is: the first item may be the only long one, and there
+/// may be thousands of such lists.
+const FIRST_ROOM: usize = 4 * 1024;
 
 /// A list that is no longer than this needs none of it: the text of an object has
 /// room for about what the last one took.
@@ -335,15 +405,14 @@ impl Room {
         let left = left.saturating_add(left / 8 + 64);
         // No more than what the response may have, and so that it can get longer than
         // that.
-        let most = scope.bytes_left().saturating_add(CHARGED_AT_ONCE);
-        out.reserve_exact(left.min(MAX_ROOM.max(written)).min(most.max(self.want)));
+        let unused = scope.bytes_left().saturating_sub(out.uncharged());
+        let most = unused.saturating_add(CHARGED_AT_ONCE);
+        out.reserve_exact(
+            left.min(FIRST_ROOM.max(written.saturating_mul(3)))
+                .min(most.max(self.want)),
+        );
         Ok(())
     }
-}
-
-/// The most room for `count` texts that are about `size` long.
-pub(super) fn room_for(size: usize, count: usize) -> usize {
-    size.saturating_mul(count).min(MAX_ROOM)
 }
 
 fn write_items(

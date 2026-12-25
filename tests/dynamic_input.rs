@@ -11,7 +11,7 @@ use graphql_turbo::{
 
 /// The first argument, as text.
 fn print(ctx: ResolverContext<'_>) -> FieldFuture<'_> {
-    let value = ctx.args.as_index_map().values().next().unwrap().to_string();
+    let value = ctx.args.to_index_map().values().next().unwrap().to_string();
     FieldFuture::from_value(Some(Value::from(value)))
 }
 
@@ -77,4 +77,88 @@ async fn null_for_a_oneof_field() {
     assert_eq!(err.path(), [PathSegment::Field("find".into())]);
     assert_eq!(err.code, Some(ErrorCode::BadUserInput));
     assert_eq!(response.data, value!({ "find": null }));
+}
+
+/// Where the value of the argument is, and what it is.
+fn place(ctx: ResolverContext<'_>) -> FieldFuture<'_> {
+    let value = ctx.args.try_get("of").unwrap().as_value();
+    let place = std::ptr::from_ref(value).addr();
+    FieldFuture::from_value(Some(Value::from(format!("{place} {value}"))))
+}
+
+#[tokio::test]
+async fn a_variable_is_lent_unless_it_changes() {
+    let field = |name: &str, ty: TypeRef| {
+        let argument = InputValue::new("of", ty);
+        Field::new(name.to_string(), TypeRef::named(TypeRef::STRING), place).argument(argument)
+    };
+    let part = InputObject::new("Part")
+        .field(InputValue::new("n", TypeRef::named(TypeRef::INT)))
+        .field(InputValue::new("ids", TypeRef::named_list(TypeRef::ID)));
+    let filled = InputObject::new("Filled")
+        .field(InputValue::new("n", TypeRef::named(TypeRef::INT)))
+        .field(InputValue::new("size", TypeRef::named(TypeRef::INT)).default_value(7));
+    let query = Object::new("Query")
+        .field(field("part", TypeRef::named("Part")))
+        .field(field("filled", TypeRef::named("Filled")))
+        .field(field("ints", TypeRef::named_nn_list(TypeRef::INT)));
+    let schema = Schema::build("Query", None, None)
+        .register(part)
+        .register(filled)
+        .register(query)
+        .finish()
+        .unwrap();
+    for (field, ty, value, expected, is_lent) in [
+        ("part", "Part", value!({ "n": 1 }), "{n: 1}", true),
+        (
+            "part",
+            "Part",
+            value!({ "ids": ["a"] }),
+            "{ids: [\"a\"]}",
+            true,
+        ),
+        (
+            "part",
+            "Part",
+            value!({ "ids": "a" }),
+            "{ids: [\"a\"]}",
+            false,
+        ),
+        (
+            "part",
+            "Part",
+            value!({ "ids": [1] }),
+            "{ids: [\"1\"]}",
+            false,
+        ),
+        ("filled", "Filled", value!({ "size": 1 }), "{size: 1}", true),
+        (
+            "filled",
+            "Filled",
+            value!({ "n": 1 }),
+            "{n: 1, size: 7}",
+            false,
+        ),
+        ("ints", "[Int!]", value!([1, 2]), "[1, 2]", true),
+        ("ints", "[Int!]", value!(1), "[1]", false),
+    ] {
+        let query = format!("query($v: {ty}) {{ a: {field}(of: $v) b: {field}(of: $v) }}");
+        let variables = Variables::from_value(value!({ "v": value.clone() }));
+        let response = schema
+            .execute(Request::new(query).variables(variables))
+            .await;
+        let data = response.into_result().unwrap().data.into_json().unwrap();
+        let read = |name: &str| {
+            let text = data[name].as_str().unwrap();
+            let (place, value) = text.split_once(' ').unwrap();
+            assert_eq!(value, expected, "{field}, {value}");
+            place.to_string()
+        };
+        if is_lent {
+            assert_eq!(read("a"), read("b"), "{expected}");
+        } else {
+            read("a");
+            read("b");
+        }
+    }
 }

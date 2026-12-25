@@ -396,6 +396,8 @@ let even = Scalar::new("Even").validator(|value| match value {
 });
 ```
 
+`ObjectAccessor::to_index_map` takes the place of `as_index_map` and returns a `Cow`: the arguments of a field are copied into a map for it. `get`, `iter`, `keys` and `values` read them without a copy.
+
 ### The document cache
 
 `SchemaBuilder::document_cache` takes `DocumentCacheOptions` in place of a number:

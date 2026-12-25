@@ -400,11 +400,11 @@ What a crate that implements the traits of the library itself has to change:
   compared for fields that cannot be merged, and does not count towards
   `limit_field_comparisons`. A document without `@skip` and `@include` is not
   copied. The smallest query takes a fifth fewer instructions.
-- The smallest query takes 26,100 instructions with the axum service in place of
+- The smallest query takes 25,900 instructions with the axum service in place of
   50,000, and 16 allocations in place of 51. A body that came in one piece is read where it is, in one future
   for the whole request, and the headers of a response are moved. actix-web reads
   its bodies in the same way.
-- A `GET` request that names a query by its hash and has no variables takes 21,700
+- A `GET` request that names a query by its hash and has no variables takes 20,200
   instructions and 11 allocations with the axum service, for an answer with one
   number.
 - A subscription that waits for a message no longer holds the request it came from,
@@ -509,8 +509,13 @@ What a crate that implements the traits of the library itself has to change:
   named a variable used to get a copy of its whole value, and each flattened input
   object one of the object that it is in. A list or an object that is written in the
   query is read there too, with the variables in it: an input object of numbers and
-  variables allocates nothing. Only a scalar of your own that takes one, and the
-  schemas of `dynamic`, get a copy.
+  variables allocates nothing. Only a scalar of your own that takes one gets a copy.
+- A resolver of a schema of `dynamic` gets the value of a variable, or a default, where
+  it is, unless a missing field, a single value for a list, a number for an `ID`, a
+  validator or `process_with` makes another one of it. Ten fields that read a list of
+  100 strings take 38% of the instructions, and 100 allocations in place of 1,110.
+  `ObjectAccessor::to_index_map` takes the place of `as_index_map`, and copies the
+  arguments of a field into a map of their own: `get`, `iter` and `values` do not.
 - `ScalarType::parse_ref` parses a value that stays where it is. A scalar of your own
   does not have to have it: it copies the value for `parse` then, as before. The
   scalars of this library only look at the value. `check`, unless you write it, calls
@@ -518,8 +523,8 @@ What a crate that implements the traits of the library itself has to change:
 - The memory of a list of up to 1 KiB in an argument is asked for once, and does not
   double from four items on.
 - The futures of resolvers no longer take an allocation each. A thread keeps the
-  memory of those that are gone for the next ones of about the same size, 4 KiB at
-  most, until it ends. A field whose resolver waits takes a third fewer instructions.
+  memory of those that are gone for the next ones of about the same size, 128 KiB
+  at most, until it ends. A field whose resolver waits takes a third fewer instructions.
 - The memory that the futures of one object share is freed with the last of them. Its
   size follows what those of earlier objects of the same selection needed, and is never
   over 4 KiB, besides what the fields themselves need. A request holds at most that for
@@ -530,7 +535,23 @@ What a crate that implements the traits of the library itself has to change:
   one when a resolver returns them, and none in a field without a resolver.
 - What a query run keeps to run again is stored at its size, and all of it counts
   toward the limit of one document.
-- One huge object no longer makes the small ones after it reserve as much.
+- What a cached document remembers of the objects before is a hint for how much memory
+  the next one gets, and has a limit: 16 KiB for a text and 4 KiB for the futures of an
+  object. Of many objects that wait, each that begins leaves the next one half of it,
+  down to 512 bytes. A query for large objects made the same query for 1,000 small ones
+  reserve gigabytes; those take 1.8 MB now, 1.3 MB of it their own. All objects of a
+  request together get 1 MiB for this reason, besides what the response has so far.
+- A deep query takes about a third of the stack in a build without optimizations. With
+  32 objects in one another, lists of lists of them and an extension with `resolve`,
+  that was 2,500 KiB, more than the 2 MiB that a thread most often has, and is 860 KiB.
+  Without an extension it was 1,240 KiB, and is 510 KiB.
+- The buffers that the text of objects and lists is written to are used again also
+  when the object waited, or was kept beside the text around it. A thread keeps 256
+  of them at most, with 512 KiB in all. A string of less than 16 bytes with nothing
+  to escape asks for no more room than it takes, and the fields that are written
+  before one that waits get as much as those of the last such object took. A query of
+  80 fields over nested lists with resolvers that wait takes 19% fewer instructions
+  with this, and half the allocations.
 - The registry borrows the names, types, descriptions and default values that a
   program holds as `&'static str` and no longer copies them. Its fields, maps and
   sets are `registry::Text`, which is `Cow<'static, str>`, and so are the results
@@ -547,8 +568,8 @@ What a crate that implements the traits of the library itself has to change:
   28 in all; it was 1,189. The text of a cursor goes straight into the response,
   which `CursorType::write_cursor` does for a cursor type of your own.
 - The text of a long list is not made by doubling a short one: the items that are
-  written tell how much room the others need, at most 1 MiB at a time unless there
-  is more already. A query whose answer is 242 KB peaks at 392 KB; it was 508 KB.
+  written tell how much room the others need, at most 4 KiB at first and then three
+  times what there is, as the first item may be the only long one.
 - A number, boolean or string of a scalar made with `scalar!` is written into the
   response without a `Value` in between, through the new `JsonWriter::serialize`.
 - A concrete type of a generic `SimpleObject` with `complex` no longer copies the
