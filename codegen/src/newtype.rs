@@ -39,6 +39,7 @@ pub fn generate(newtype_args: &args::NewType) -> GeneratorResult<TokenStream> {
         Some(name) => quote! { ::std::borrow::Cow::Borrowed(#name) },
         None => quote! { <#inner_ty as #crate_name::InputType>::type_name() },
     };
+    let renamed = gql_typename.is_some().then(|| quote! { .renamed() });
     let create_type_info = if let Some(name) = &gql_typename {
         let specified_by_url = match &newtype_args.specified_by_url {
             Some(specified_by_url) => quote! { ::std::option::Option::Some(#specified_by_url) },
@@ -78,11 +79,11 @@ pub fn generate(newtype_args: &args::NewType) -> GeneratorResult<TokenStream> {
             }
 
             fn scalar_view(&self) -> #crate_name::resolver_utils::View<'_> {
-                <#inner_ty as #crate_name::ScalarType>::scalar_view(&self.0)
+                <#inner_ty as #crate_name::ScalarType>::scalar_view(&self.0)#renamed
             }
 
             fn into_scalar_returned<'__gql>(self) -> #crate_name::resolver_utils::Returned<'__gql> {
-                <#inner_ty as #crate_name::ScalarType>::into_scalar_returned(self.0)
+                <#inner_ty as #crate_name::ScalarType>::into_scalar_returned(self.0)#renamed
             }
         }
 

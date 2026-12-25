@@ -30,6 +30,18 @@ use crate::{
 ///     }
 /// }
 /// ```
+///
+/// An `Int` has 32 bits, and a larger `i64` or `u64` in a response is an error.
+/// A scalar of your own can have more:
+///
+/// ```rust
+/// use graphql_turbo::*;
+///
+/// /// A whole number of 64 bits.
+/// #[derive(NewType)]
+/// #[graphql(name = "Long")]
+/// struct Long(i64);
+/// ```
 pub trait ScalarType: Sized + Send {
     /// Parse a scalar value.
     fn parse(value: Value) -> InputValueResult<Self>;
@@ -169,6 +181,10 @@ macro_rules! scalar_internal {
 
             fn to_value(&self) -> $crate::Value {
                 $crate::to_value(self).unwrap_or_else(|_| $crate::Value::Null)
+            }
+
+            fn write_json(&self, out: &mut $crate::JsonWriter) {
+                out.serialize(self);
             }
         }
 

@@ -131,6 +131,8 @@ What a crate that implements the traits of the library itself has to change:
 - The text of a long list is not made by doubling a short one: the items that are
   written tell how much room the others need, at most 1 MiB at a time unless there
   is more already. A query whose answer is 242 KB peaks at 392 KB; it was 508 KB.
+- A number, boolean or string of a scalar made with `scalar!` is written into the
+  response without a `Value` in between, through the new `JsonWriter::serialize`.
 - A response is printed as GraphQL, with `to_string` or `{:?}`, from its text and
   not from a tree of values made for it: 17 allocations for that answer in place of
   45,441.
@@ -229,6 +231,12 @@ What a crate that uses the library has to change:
 - A float that is infinite or not a number is an error at its field, as the
   specification has it. It was written as `null`, also where the type does not
   allow that.
+- `Int` has 32 bits in a response, as the specification has it. An `i64`, `u64`,
+  `u32`, `usize`, `isize` or `NonZero` of these that does not fit is an error at
+  its field. Give larger numbers a scalar of their own, and return that:
+  `#[derive(NewType)] #[graphql(name = "Long")] struct Long(i64);`
+- `View::int` takes an `i32`. `View::wide_int` and `View::wide_uint` check that a
+  number fits, and `View::long` and `View::ulong` are for scalars of 64 bits.
 - A value of the `time` crate that has no text, such as a year before 0 as
   RFC3339, is an error at its field. It used to panic.
 - `Decimal` keeps all digits of a whole number in its input.

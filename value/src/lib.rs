@@ -19,6 +19,8 @@ mod extensions;
 #[cfg(feature = "json")]
 pub mod json;
 mod key;
+#[cfg(feature = "json")]
+mod leaf;
 mod macros;
 mod number;
 #[cfg(feature = "json")]

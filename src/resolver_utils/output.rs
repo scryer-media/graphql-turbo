@@ -41,6 +41,9 @@ pub(super) enum Kind<'a> {
     Bool(bool),
     Int(i64),
     UInt(u64),
+    /// An error unless it fits in an `Int`.
+    WideInt(i64),
+    WideUInt(u64),
     Float(f64),
     Str(&'a str),
     Enum(&'static str),
@@ -101,29 +104,47 @@ impl<'a> View<'a> {
         Self::of(Kind::Bool(value))
     }
 
-    /// A signed number of 32 bits or less.
+    /// An `Int`.
     #[must_use]
-    pub const fn int(value: i64) -> Self {
-        Self::of(Kind::Int(value))
+    pub const fn int(value: i32) -> Self {
+        Self::of(Kind::Int(value as i64))
     }
 
-    /// An unsigned number of 16 bits or less.
+    /// An `Int` that comes from a wider number. An error unless it fits.
     #[must_use]
-    pub const fn uint(value: u64) -> Self {
-        Self::of(Kind::UInt(value))
+    pub const fn wide_int(value: i64) -> Self {
+        Self::of(Kind::WideInt(value))
     }
 
-    /// A signed number that an `Int` of the specification may not hold. All
-    /// types that are that wide come through here.
+    /// An `Int` that comes from an unsigned number. An error unless it fits.
+    #[must_use]
+    pub const fn wide_uint(value: u64) -> Self {
+        Self::of(Kind::WideUInt(value))
+    }
+
+    /// A whole number of 64 bits, for a scalar that is not `Int`.
     #[must_use]
     pub const fn long(value: i64) -> Self {
         Self::of(Kind::Int(value))
     }
 
-    /// The same for an unsigned number.
+    /// The same without a sign.
     #[must_use]
     pub const fn ulong(value: u64) -> Self {
         Self::of(Kind::UInt(value))
+    }
+
+    /// The same view for a scalar of another name than that of the type it is
+    /// made of. The bounds of `Int` are not its own.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn renamed(self) -> Self {
+        let kind = match self.kind {
+            Kind::WideInt(value) => Kind::Int(value),
+            Kind::WideUInt(value) => Kind::UInt(value),
+            kind => kind,
+        };
+        Self { kind, ..self }
     }
 
     /// A number with a fraction. An error unless it is finite.
@@ -237,6 +258,18 @@ impl<'a> View<'a> {
     }
 }
 
+/// Whether an `Int` can be the number.
+#[inline]
+pub(super) const fn signed_fits(value: i64) -> bool {
+    value == value as i32 as i64
+}
+
+/// Whether an `Int` can be the number.
+#[inline]
+pub(super) const fn unsigned_fits(value: u64) -> bool {
+    value <= i32::MAX as u64
+}
+
 /// What a resolver returned.
 pub struct Returned<'a>(pub(super) Kept<'a>);
 
@@ -262,6 +295,16 @@ impl<'a> Returned<'a> {
         Self::view(View::value(value))
     }
 
+    /// See [`View::renamed`].
+    #[doc(hidden)]
+    #[must_use]
+    pub fn renamed(self) -> Self {
+        Self(match self.0 {
+            Kept::View(view) => Kept::View(view.renamed()),
+            kept => kept,
+        })
+    }
+
     /// See [`View::nullable`].
     #[must_use]
     pub fn nullable(self) -> Self {
@@ -284,6 +327,8 @@ impl<'a> Returned<'a> {
             Kind::Bool(value) => Value::Boolean(value),
             Kind::Int(value) => Value::from(value),
             Kind::UInt(value) => Value::from(value),
+            Kind::WideInt(value) if signed_fits(value) => Value::from(value),
+            Kind::WideUInt(value) if unsigned_fits(value) => Value::from(value),
             Kind::Float(value) if value.is_finite() => Value::from(value),
             Kind::Str(value) => Value::from(value),
             Kind::Enum(name) => Value::Enum(Name::new(name)),

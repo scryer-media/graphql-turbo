@@ -557,6 +557,15 @@ impl JsonWriter {
         value.write_json(&mut self.0.0.text);
     }
 
+    /// Writes a value as [`to_value`](crate::to_value) reads it, or `null` if
+    /// that fails. No [`ConstValue`] is made for a number, a boolean, a string
+    /// or a type that is one of these inside.
+    pub fn serialize<T: Serialize + ?Sized>(&mut self, value: &T) {
+        if value.serialize(crate::leaf::Leaf(self)).is_err() {
+            self.value(&crate::to_value(value).unwrap_or_default());
+        }
+    }
+
     /// Writes text that is a string's content and needs no escaping, such as a
     /// number, a date or a uuid.
     pub fn display(&mut self, value: impl fmt::Display) {

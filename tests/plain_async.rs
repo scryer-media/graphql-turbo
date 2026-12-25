@@ -67,8 +67,8 @@ impl Item {
         vec![waits_inside!(self.number)]
     }
 
-    async fn no_number(&self) -> f64 {
-        f64::NAN
+    async fn no_number(&self) -> Option<f64> {
+        None
     }
 }
 

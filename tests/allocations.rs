@@ -9,9 +9,8 @@ use std::{
 
 use futures_util::FutureExt;
 use graphql_turbo::{
-    EmptyMutation, EmptySubscription, Object, Request, Schema, SimpleObject, Variables,
     connection::{Connection, Edge},
-    value,
+    *,
 };
 
 struct Counting;
@@ -99,9 +98,63 @@ impl Query {
         page
     }
 
+    /// As a number of 64 bits, in the three ways to make a scalar of it.
+    async fn longs(&self, first: usize) -> Vec<Longs> {
+        let long = |id: i32| i64::MAX - i64::from(id);
+        self.items[..first]
+            .iter()
+            .map(|item| Longs {
+                new_type: Long(long(item.id)),
+                serde: Tick(long(item.id)),
+                by_hand: Mask(long(item.id)),
+            })
+            .collect()
+    }
+
     /// The items behind resolvers.
     async fn shown(&self, first: usize) -> Vec<Shown<'_>> {
         self.items[..first].iter().map(Shown).collect()
+    }
+}
+
+#[derive(NewType)]
+#[graphql(name = "Long")]
+struct Long(i64);
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Tick(i64);
+
+scalar!(Tick);
+
+struct Mask(i64);
+
+#[Scalar]
+impl ScalarType for Mask {
+    fn parse(value: Value) -> InputValueResult<Self> {
+        Err(InputValueError::expected_type(value))
+    }
+
+    fn to_value(&self) -> Value {
+        self.0.into()
+    }
+}
+
+#[derive(SimpleObject)]
+#[graphql(complex)]
+struct Longs {
+    new_type: Long,
+    serde: Tick,
+    by_hand: Mask,
+}
+
+#[ComplexObject]
+impl Longs {
+    async fn returned(&self) -> Long {
+        Long(self.new_type.0)
+    }
+
+    async fn returned_serde(&self) -> Tick {
+        Tick(self.serde.0)
     }
 }
 
@@ -149,6 +202,7 @@ fn held_fields_and_resolvers_that_do_not_wait_allocate_nothing() {
         "items(first: $first) { id title note score }",
         "items(first: $first) { id id2: id t2: title title note score n: note }",
         "shown(first: $first) { title double t: double(by: 3) }",
+        "longs(first: $first) { newType serde byHand returned returnedSerde }",
     ] {
         let (few, _) = run(&schema, fields, 100);
         let (many, _) = run(&schema, fields, 400);

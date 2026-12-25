@@ -39,11 +39,11 @@ impl ScalarType for NonZeroI8 {
     }
 
     fn scalar_view(&self) -> View<'_> {
-        View::int(self.get() as i64)
+        View::int(i32::from(self.get()))
     }
 
     fn into_scalar_returned<'a>(self) -> Returned<'a> {
-        Returned::view(View::int(self.get() as i64))
+        Returned::view(View::int(i32::from(self.get())))
     }
 }
 
@@ -78,11 +78,11 @@ impl ScalarType for NonZeroI16 {
     }
 
     fn scalar_view(&self) -> View<'_> {
-        View::int(self.get() as i64)
+        View::int(i32::from(self.get()))
     }
 
     fn into_scalar_returned<'a>(self) -> Returned<'a> {
-        Returned::view(View::int(self.get() as i64))
+        Returned::view(View::int(i32::from(self.get())))
     }
 }
 
@@ -117,11 +117,11 @@ impl ScalarType for NonZeroI32 {
     }
 
     fn scalar_view(&self) -> View<'_> {
-        View::int(self.get() as i64)
+        View::int(i32::from(self.get()))
     }
 
     fn into_scalar_returned<'a>(self) -> Returned<'a> {
-        Returned::view(View::int(self.get() as i64))
+        Returned::view(View::int(i32::from(self.get())))
     }
 }
 
@@ -152,11 +152,11 @@ impl ScalarType for NonZeroI64 {
     }
 
     fn scalar_view(&self) -> View<'_> {
-        View::long(self.get())
+        View::wide_int(self.get())
     }
 
     fn into_scalar_returned<'a>(self) -> Returned<'a> {
-        Returned::view(View::long(self.get()))
+        Returned::view(View::wide_int(self.get()))
     }
 }
 
@@ -192,11 +192,11 @@ impl ScalarType for NonZeroIsize {
     }
 
     fn scalar_view(&self) -> View<'_> {
-        View::long(self.get() as i64)
+        View::wide_int(self.get() as i64)
     }
 
     fn into_scalar_returned<'a>(self) -> Returned<'a> {
-        Returned::view(View::long(self.get() as i64))
+        Returned::view(View::wide_int(self.get() as i64))
     }
 }
 
@@ -231,11 +231,11 @@ impl ScalarType for NonZeroU8 {
     }
 
     fn scalar_view(&self) -> View<'_> {
-        View::uint(self.get() as u64)
+        View::int(i32::from(self.get()))
     }
 
     fn into_scalar_returned<'a>(self) -> Returned<'a> {
-        Returned::view(View::uint(self.get() as u64))
+        Returned::view(View::int(i32::from(self.get())))
     }
 }
 
@@ -270,11 +270,11 @@ impl ScalarType for NonZeroU16 {
     }
 
     fn scalar_view(&self) -> View<'_> {
-        View::uint(self.get() as u64)
+        View::int(i32::from(self.get()))
     }
 
     fn into_scalar_returned<'a>(self) -> Returned<'a> {
-        Returned::view(View::uint(self.get() as u64))
+        Returned::view(View::int(i32::from(self.get())))
     }
 }
 
@@ -309,11 +309,11 @@ impl ScalarType for NonZeroU32 {
     }
 
     fn scalar_view(&self) -> View<'_> {
-        View::ulong(self.get() as u64)
+        View::wide_uint(self.get() as u64)
     }
 
     fn into_scalar_returned<'a>(self) -> Returned<'a> {
-        Returned::view(View::ulong(self.get() as u64))
+        Returned::view(View::wide_uint(self.get() as u64))
     }
 }
 
@@ -344,11 +344,11 @@ impl ScalarType for NonZeroU64 {
     }
 
     fn scalar_view(&self) -> View<'_> {
-        View::ulong(self.get())
+        View::wide_uint(self.get())
     }
 
     fn into_scalar_returned<'a>(self) -> Returned<'a> {
-        Returned::view(View::ulong(self.get()))
+        Returned::view(View::wide_uint(self.get()))
     }
 }
 
@@ -384,10 +384,10 @@ impl ScalarType for NonZeroUsize {
     }
 
     fn scalar_view(&self) -> View<'_> {
-        View::ulong(self.get() as u64)
+        View::wide_uint(self.get() as u64)
     }
 
     fn into_scalar_returned<'a>(self) -> Returned<'a> {
-        Returned::view(View::ulong(self.get() as u64))
+        Returned::view(View::wide_uint(self.get() as u64))
     }
 }

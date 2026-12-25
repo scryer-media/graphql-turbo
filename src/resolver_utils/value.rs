@@ -9,7 +9,7 @@ use crate::{
         container::{ContainerType, resolve_output},
         fields::{resolve_object, write_object_now},
         list::{Items, resolve_items},
-        output::{Kind, Returned, View},
+        output::{Kind, Returned, View, signed_fits, unsigned_fits},
     },
 };
 
@@ -39,12 +39,8 @@ pub(super) async fn resolve_view<'a>(
             let err = Clone::clone(&**err).into_server_error(field.pos);
             Err(ctx.set_error_path(err))
         }
-        Kind::Float(value) if !value.is_finite() => {
-            let err = ServerError::new(
-                format!("Float cannot represent the value {value}."),
-                Some(field.pos),
-            );
-            Err(ctx.set_error_path(err))
+        kind if let Some(err) = out_of_range(kind) => {
+            Err(ctx.set_error_path(ServerError::new(err, Some(field.pos))))
         }
         kind => Ok(leaf(kind)),
     };
@@ -57,12 +53,26 @@ pub(super) async fn resolve_view<'a>(
     }
 }
 
+/// What is wrong with a number that its scalar cannot represent.
+// The one place that makes these errors, so the one to give them a code.
+fn out_of_range(kind: &Kind<'_>) -> Option<String> {
+    match kind {
+        Kind::WideInt(value) if !signed_fits(*value) => {}
+        Kind::WideUInt(value) if !unsigned_fits(*value) => {}
+        Kind::Float(value) if !value.is_finite() => {
+            return Some(format!("Float cannot represent the value {value}."));
+        }
+        _ => return None,
+    }
+    Some("Int cannot represent a value that does not fit in 32 bits.".to_owned())
+}
+
 /// The value of something that has nothing in it. Others are not asked for.
 fn leaf(kind: &Kind<'_>) -> Value {
     match kind {
         Kind::Bool(value) => Value::Boolean(*value),
-        Kind::Int(value) => Value::from(*value),
-        Kind::UInt(value) => Value::from(*value),
+        Kind::Int(value) | Kind::WideInt(value) => Value::from(*value),
+        Kind::UInt(value) | Kind::WideUInt(value) => Value::from(*value),
         Kind::Float(value) => Value::from(*value),
         Kind::Str(value) => Value::from(*value),
         Kind::Enum(name) => Value::Enum(Name::new(name)),
@@ -136,6 +146,8 @@ pub(super) fn write_leaf(view: &View<'_>, out: &mut JsonWriter) -> bool {
         Kind::Bool(value) => out.bool(*value),
         Kind::Int(value) => out.int(*value),
         Kind::UInt(value) => out.uint(*value),
+        Kind::WideInt(value) if signed_fits(*value) => out.int(*value),
+        Kind::WideUInt(value) if unsigned_fits(*value) => out.uint(*value),
         Kind::Float(value) if value.is_finite() => out.float(*value),
         Kind::Str(value) => out.string(value),
         Kind::Enum(name) => out.string(name),
