@@ -4,11 +4,7 @@
 //! an object. Everything else works on that, so it is compiled here once and
 //! not again for every type of a schema.
 
-use std::{
-    future::Future,
-    pin::Pin,
-    task::{Poll, ready},
-};
+use std::{future::Future, pin::Pin, task::Poll};
 
 use crate::{
     Context, Error, Guard, InputType, JsonWriter, Name, OutputType, ScalarType, ServerError,
@@ -414,7 +410,10 @@ where
     T: OutputType + 'a,
     F: Future<Output = T> + Send + 'a,
 {
-    Call(Called::Later(Box::pin(Later { future, returned })))
+    Call(Called::Later(Box::pin(Later {
+        future,
+        returned: polled,
+    })))
 }
 
 /// The resolver returned a future that may fail.
@@ -427,7 +426,7 @@ where
 {
     Call(Called::Later(Box::pin(Later {
         future,
-        returned: try_returned,
+        returned: try_polled,
     })))
 }
 
@@ -454,7 +453,9 @@ pin_project_lite::pin_project! {
     struct Later<'a, F: Future> {
         #[pin]
         future: F,
-        returned: fn(F::Output) -> Result<Returned<'a>, Error>,
+        // One per type that is returned. It takes what the future's poll gives
+        // as it is, so that there is next to no code per resolver.
+        returned: fn(Poll<F::Output>) -> Poll<Result<Returned<'a>, Error>>,
     }
 }
 
@@ -463,13 +464,29 @@ impl<'a, F: Future> Future for Later<'a, F> {
 
     fn poll(self: Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> Poll<Self::Output> {
         let this = self.project();
-        let output = ready!(this.future.poll(cx));
-        Poll::Ready((this.returned)(output))
+        (this.returned)(this.future.poll(cx))
     }
 }
 
 fn returned<'a, T: OutputType + 'a>(value: T) -> Result<Returned<'a>, Error> {
     Ok(value.into_returned())
+}
+
+fn polled<'a, T: OutputType + 'a>(value: Poll<T>) -> Poll<Result<Returned<'a>, Error>> {
+    // `map` is one more function for each type.
+    match value {
+        Poll::Ready(value) => Poll::Ready(returned(value)),
+        Poll::Pending => Poll::Pending,
+    }
+}
+
+fn try_polled<'a, T: OutputType + 'a, E: Into<Error>>(
+    result: Poll<Result<T, E>>,
+) -> Poll<Result<Returned<'a>, Error>> {
+    match result {
+        Poll::Ready(result) => Poll::Ready(try_returned(result)),
+        Poll::Pending => Poll::Pending,
+    }
 }
 
 fn try_returned<'a, T: OutputType + 'a, E: Into<Error>>(
