@@ -6,17 +6,19 @@ use quote::{ToTokens, quote};
 use syn::{Error, Type};
 
 use crate::{
+    Mode,
     args::{self, InterfaceField, RenameRuleExt, RenameTarget, TypeDirectiveLocation},
     assertion::{TypeKind, assert_kind},
     entry::{Field, FieldCode, InputMap, InputValue},
     output_type::OutputType,
+    schema_only,
     utils::{
         GeneratorResult, description, gen_directive_calls, generate_default, get_crate_path, texts,
         type_name_of, visible_fn, without_lifetimes,
     },
 };
 
-pub fn generate(interface_args: &args::Interface) -> GeneratorResult<TokenStream> {
+pub fn generate(interface_args: &args::Interface, mode: Mode) -> GeneratorResult<TokenStream> {
     let crate_name = get_crate_path(&interface_args.crate_path, interface_args.internal);
     let ident = &interface_args.ident;
     let type_params = interface_args.generics.type_params().collect::<Vec<_>>();
@@ -238,7 +240,7 @@ pub fn generate(interface_args: &args::Interface) -> GeneratorResult<TokenStream
             ));
         }
 
-        for enum_name in &enum_names {
+        for enum_name in enum_names.iter().filter(|_| mode == Mode::Full) {
             calls.push(quote! {
                 #ident::#enum_name(obj) => {
                     use #crate_name::resolver_utils::{FieldReturnResult as _, FieldReturnValue as _};
@@ -255,12 +257,24 @@ pub fn generate(interface_args: &args::Interface) -> GeneratorResult<TokenStream
         };
         let schema_ty = oty.value_type();
 
-        methods.push(quote! {
-            #[allow(missing_docs)]
-            #[inline]
-            pub async fn #method_name<'ctx>(&self, #(#decl_params),*) -> #crate_name::Result<#ty> {
-                match self {
-                    #(#calls,)*
+        let returned = quote!(#crate_name::Result<#ty>);
+        methods.push(match mode {
+            Mode::Full => quote! {
+                #[allow(missing_docs)]
+                #[inline]
+                pub async fn #method_name<'ctx>(&self, #(#decl_params),*) -> #returned {
+                    match self {
+                        #(#calls,)*
+                    }
+                }
+            },
+            Mode::SchemaOnly => {
+                let body = schema_only::refuse(&crate_name);
+                quote! {
+                    #[allow(missing_docs, unused)]
+                    pub fn #method_name<'ctx>(&self, #(#decl_params),*) -> ::std::future::Ready<#returned> {
+                        #body
+                    }
                 }
             }
         });
@@ -297,6 +311,10 @@ pub fn generate(interface_args: &args::Interface) -> GeneratorResult<TokenStream
 
     let visible = visible_fn(&interface_args.visible);
     let field_count = schema_fields.len();
+    let view = match mode {
+        Mode::Full => quote!(match self { #(#views),* }),
+        Mode::SchemaOnly => quote!(#crate_name::resolver_utils::View::null()),
+    };
     let expanded = quote! {
         #(#type_into_impls)*
 
@@ -308,9 +326,7 @@ pub fn generate(interface_args: &args::Interface) -> GeneratorResult<TokenStream
         #[allow(clippy::all, clippy::pedantic)]
         impl #impl_generics #crate_name::resolver_utils::Output for #ident #ty_generics #where_clause {
             fn view(&self) -> #crate_name::resolver_utils::View<'_> {
-                match self {
-                    #(#views),*
-                }
+                #view
             }
         }
 

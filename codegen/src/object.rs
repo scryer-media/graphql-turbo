@@ -3,11 +3,12 @@ use quote::quote;
 use syn::{Error, ImplItem, ItemImpl, Type};
 
 use crate::{
+    Mode,
     args::{self, RenameTarget, Resolvability, TypeDirectiveLocation},
     entry::Object,
     output_type::OutputType,
     resolver::{Resolvers, add_derived, arg_name, output_type, refuse_unknown},
-    static_desc,
+    schema_only, static_desc,
     table::{Method, ObjectImpl, Table, object_name},
     utils::{
         GeneratorResult, extract_input_args, gen_directive_calls, get_cfg_attrs, get_crate_path,
@@ -19,6 +20,7 @@ use crate::{
 pub fn generate(
     object_args: &args::Object,
     item_impl: &mut ItemImpl,
+    mode: Mode,
 ) -> GeneratorResult<TokenStream> {
     let crate_name = get_crate_path(&object_args.crate_path, object_args.internal);
     let (self_ty, self_name) = get_type_path_and_name(item_impl.self_ty.as_ref())?;
@@ -63,18 +65,22 @@ pub fn generate(
         .then(Vec::new);
     let mut resolvers = Resolvers {
         crate_name: &crate_name,
+        mode,
         self_type: self_type.as_ref(),
         rename_fields: object_args.rename_fields,
         rename_args: object_args.rename_args,
         guard: object_args.guard.as_ref(),
         complex: None,
-        table: Table::new(&crate_name),
+        table: Table::new(&crate_name, mode),
         register: Vec::new(),
         entries,
     };
 
     add_derived(&crate_name, self_ty, &mut item_impl.items)?;
 
+    if mode == Mode::SchemaOnly {
+        schema_only::allow_unused(&mut item_impl.attrs);
+    }
     for item in &mut item_impl.items {
         if let ImplItem::Fn(method) = item {
             let method_args: args::ObjectField =
@@ -171,6 +177,9 @@ pub fn generate(
                 has_fields = true;
             }
 
+            if mode == Mode::SchemaOnly && !method_args.skip {
+                schema_only::empty(&crate_name, method);
+            }
             remove_graphql_attrs(&mut method.attrs);
         }
     }

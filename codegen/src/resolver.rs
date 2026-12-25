@@ -11,6 +11,7 @@ use syn::{
 };
 
 use crate::{
+    Mode,
     args::{
         Argument, DerivedField, ObjectField, RenameRule, RenameRuleExt, RenameTarget,
         TypeDirectiveLocation,
@@ -123,6 +124,7 @@ pub fn output_type<'a>(output: &'a ReturnType, otherwise: &str) -> GeneratorResu
 /// The fields of an object, from the resolvers that were read so far.
 pub struct Resolvers<'a> {
     pub crate_name: &'a syn::Path,
+    pub mode: Mode,
     /// The type itself, for a table that has to name it.
     pub self_type: Option<&'a Type>,
     pub rename_fields: Option<RenameRule>,
@@ -207,8 +209,14 @@ impl Resolvers<'_> {
             false => ty.value_type(),
         };
 
+        // What a field costs only matters to a query.
+        let complexity = field
+            .complexity
+            .as_ref()
+            .filter(|_| self.mode == Mode::Full);
+
         let entry = field.entry(&name);
-        if !cfg.is_empty() || !field.directives.is_empty() || field.complexity.is_some() {
+        if !cfg.is_empty() || !field.directives.is_empty() || complexity.is_some() {
             self.entries = None;
         }
         if let Some(entries) = &mut self.entries {
@@ -228,7 +236,7 @@ impl Resolvers<'_> {
             FieldCode {
                 description: get_rustdoc(&method.attrs)?,
                 args: &arguments.register,
-                complexity: gen_complexity(field.complexity.as_ref(), &args, self.rename_args)?,
+                complexity: gen_complexity(complexity, &args, self.rename_args)?,
                 directives: &gen_directive_calls(
                     crate_name,
                     &field.directives,
@@ -238,6 +246,9 @@ impl Resolvers<'_> {
             },
         );
         self.register.push(quote!(#(#cfg)* #register));
+        if self.mode == Mode::SchemaOnly {
+            return Ok(name);
+        }
 
         if !field.batch
             && let Some(outer) = wait::split(method)

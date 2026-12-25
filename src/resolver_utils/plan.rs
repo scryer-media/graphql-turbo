@@ -78,7 +78,14 @@ impl<'a> WriteScope<'a> {
             return Ok(plan);
         }
         selection_set.plans.get_or_build(table.address(), || {
-            self.build(selection_set, &table.type_name(), object)
+            let name = table.type_name();
+            // Only the root that stands in for the query has none.
+            let name = if name.is_empty() {
+                &self.schema_env.registry.query_type
+            } else {
+                &*name
+            };
+            self.build(selection_set, name, object)
         })
     }
 

@@ -4,6 +4,7 @@ use quote::{ToTokens, quote};
 use syn::{Error, ext::IdentExt};
 
 use crate::{
+    Mode,
     args::{self, RenameRuleExt, RenameTarget, TypeDirectiveLocation},
     assertion::{TypeKind, assert_kind},
     entry::{InputMap, InputObject, InputValue},
@@ -14,7 +15,7 @@ use crate::{
     },
 };
 
-pub fn generate(object_args: &args::InputObject) -> GeneratorResult<TokenStream> {
+pub fn generate(object_args: &args::InputObject, mode: Mode) -> GeneratorResult<TokenStream> {
     let crate_name = get_crate_path(&object_args.crate_path, object_args.internal);
     let (impl_generics, ty_generics, where_clause) = object_args.generics.split_for_impl();
     let ident = &object_args.ident;
@@ -225,17 +226,20 @@ pub fn generate(object_args: &args::InputObject) -> GeneratorResult<TokenStream>
             }
         });
     let check = (!reads).then(|| quote!(if __fields.failed() { #fail; }));
-    let parse_body = quote! {
-        let mut __fields = #crate_name::resolver_utils::input_fields(
-            value,
-            <Self as #crate_name::InputType>::type_name,
-            #keep_values,
-        );
-        #check
-        #(#get_fields)*
-        let obj = Self { #(#fields),* };
-        #obj_validator
-        ::std::result::Result::Ok(obj)
+    let parse_body = match mode {
+        Mode::SchemaOnly => quote!(#crate_name::resolver_utils::schema_only_input()),
+        Mode::Full => quote! {
+            let mut __fields = #crate_name::resolver_utils::input_fields(
+                value,
+                <Self as #crate_name::InputType>::type_name,
+                #keep_values,
+            );
+            #check
+            #(#get_fields)*
+            let obj = Self { #(#fields),* };
+            #obj_validator
+            ::std::result::Result::Ok(obj)
+        },
     };
     let to_value_body = quote! {
         let mut __values = #crate_name::resolver_utils::input_values();

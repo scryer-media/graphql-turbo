@@ -173,10 +173,15 @@ fn build() -> bool {
 
 fn test() -> bool {
     let manifest = manifest();
-    let features = tested_features(&manifest, HASH_FEATURES);
+    // It leaves out what most tests are about.
+    const SCHEMA_ONLY: &[&str] = &["schema-only"];
+    let features = tested_features(&manifest, &[HASH_FEATURES, SCHEMA_ONLY].concat());
     let features: &[&str] = &["--features", &features];
-    let serde_json = tested_features(&manifest, &[SONIC_FEATURES, &["hash-siphash"]].concat());
-    let sonic = tested_features(&manifest, SERDE_JSON_FEATURES);
+    let serde_json = tested_features(
+        &manifest,
+        &[SONIC_FEATURES, SCHEMA_ONLY, &["hash-siphash"]].concat(),
+    );
+    let sonic = tested_features(&manifest, &[SERDE_JSON_FEATURES, SCHEMA_ONLY].concat());
     cargo(&[
         &["nextest", "run", "--locked"],
         TESTED,
@@ -195,6 +200,9 @@ fn test() -> bool {
             &sonic,
             "--no-fail-fast",
         ],
+    ]) & cargo(&[
+        &["nextest", "run", "--locked", "-p", "graphql-turbo"],
+        &["--features", "schema-only,tokio", "--test", "schema_only"],
     ]) & cargo(&[
         &["test", "--doc", "--locked"],
         CRATES,

@@ -1,0 +1,123 @@
+"""
+A film.
+"""
+type Film implements Node @audited(by: "the house") {
+	"""
+	Its key.
+	"""
+	id: Int!
+	title: String! @deprecated(reason: "use `name`")
+	name: String! @deprecated(reason: "use `name`")
+	director: String @audited(by: "them", times: 2)
+	key: Int!
+	copies(
+		"""
+		At most.
+		"""
+		atMost: Int! = 50
+	): [Series!]!
+}
+
+input FilmBy @oneOf {
+	id: FilmId
+	title: String
+}
+
+input FilmFilter {
+	of: Kind
+	title: String! = "a \"title\""
+	number: Int! = 1
+	size: Int! = 25
+}
+
+"""
+The key of a film.
+"""
+scalar FilmId
+
+type FilmList {
+	items: [Film!]!
+	length: Minutes!
+}
+
+union Found = Film | Series
+
+"""
+Which films.
+"""
+enum Kind {
+	"""
+	In colour.
+	"""
+	COLOUR
+	BW @deprecated(reason: "nobody asks")
+}
+
+"""
+How long a film is.
+"""
+scalar Minutes
+
+type Mutation {
+	add(times: Int! = 0): Boolean!
+}
+
+"""
+What has a key.
+"""
+interface Node {
+	"""
+	The key.
+	"""
+	key: Int!
+}
+
+type Query {
+	"""
+	How many there are.
+	"""
+	count(of: Kind): Int!
+	film(by: FilmBy!): Film
+	list(filter: FilmFilter): FilmList!
+	stars: Int!
+	sameFilm(by: FilmBy!): Film
+	node: Node!
+	search(text: String!): [Found!]!
+	_service: _Service!
+	_entities(representations: [_Any!]!): [_Entity]!
+}
+
+type Series implements Node {
+	id: Int!
+	of: Kind!
+	key: Int!
+}
+
+type Subscriptions {
+	counts(to: Int! = 3): Int!
+	checked: Int!
+	names: String!
+}
+
+"""
+The `_Any` scalar is used to pass representations of entities from external
+services into the root `_entities` field for execution.
+"""
+scalar _Any
+
+union _Entity = Film
+
+type _Service {
+	sdl: String!
+}
+
+directive @audited(by: String!, times: Int) on FIELD_DEFINITION | OBJECT
+"""
+Says it louder.
+"""
+directive @loud(times: Int! = 2) on FIELD
+schema {
+	query: Query
+	mutation: Mutation
+	subscription: Subscriptions
+}

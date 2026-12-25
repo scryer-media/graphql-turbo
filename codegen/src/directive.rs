@@ -3,6 +3,7 @@ use quote::{ToTokens, quote};
 use syn::{Error, FnArg, ItemFn, Pat};
 
 use crate::{
+    Mode,
     args::{self, Argument},
     entry::{InputMap, InputValue},
     resolver::arg_name,
@@ -15,6 +16,7 @@ use crate::{
 pub fn generate(
     directive_args: &args::Directive,
     item_fn: &mut ItemFn,
+    mode: Mode,
 ) -> GeneratorResult<TokenStream> {
     let crate_name = get_crate_path(&directive_args.crate_path, directive_args.internal);
     let ident = &item_fn.sig.ident;
@@ -110,6 +112,17 @@ pub fn generate(
         .into());
     }
 
+    let create = match mode {
+        Mode::Full => quote! {
+            #item_fn
+
+            #(#get_params)*
+            Ok(::std::boxed::Box::new(#ident(#(#use_params),*)))
+        },
+        Mode::SchemaOnly => quote! {
+            ::std::result::Result::Err(#crate_name::resolver_utils::schema_only_error())
+        },
+    };
     let expanded = quote! {
         #[allow(non_camel_case_types)]
         #vis struct #ident;
@@ -137,15 +150,13 @@ pub fn generate(
                 registry.add_directive(meta);
             }
 
+            #[allow(unused_variables)]
             fn create(
                 &self,
                 ctx: &#crate_name::ContextDirective<'_>,
                 directive: &#crate_name::parser::types::Directive,
             ) -> #crate_name::ServerResult<::std::boxed::Box<dyn #crate_name::CustomDirective>> {
-                #item_fn
-
-                #(#get_params)*
-                Ok(::std::boxed::Box::new(#ident(#(#use_params),*)))
+                #create
             }
         }
     };

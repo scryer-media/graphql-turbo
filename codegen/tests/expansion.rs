@@ -5,7 +5,7 @@
 //! to a limit here. A change that makes an expansion smaller lowers the limit.
 //! `cargo nextest run -p graphql-turbo-codegen --no-capture` prints the sizes.
 
-use graphql_turbo_codegen::{MacroKind, expand};
+use graphql_turbo_codegen::{MacroKind, Mode, expand};
 use syn::parse_quote;
 
 /// An object with ten fields, each with a description.
@@ -93,9 +93,13 @@ impl Subscription {
 }";
 
 fn size(kind: MacroKind, item: &str) -> usize {
-    let tokens = expand(kind, Default::default(), item.parse().unwrap(), || {
-        parse_quote!(::graphql_turbo)
-    })
+    let tokens = expand(
+        kind,
+        Mode::Full,
+        Default::default(),
+        item.parse().unwrap(),
+        || parse_quote!(::graphql_turbo),
+    )
     .unwrap_or_else(|errors| panic!("{kind:?}: {errors}"));
     let file: syn::File =
         syn::parse2(tokens.clone()).unwrap_or_else(|err| panic!("{kind:?}: {err}"));
@@ -127,9 +131,17 @@ fn expansions_stay_small() {
 }
 
 fn text(kind: MacroKind, item: &str) -> String {
-    expand(kind, Default::default(), item.parse().unwrap(), || {
-        parse_quote!(::graphql_turbo)
-    })
+    text_in(Mode::Full, kind, item)
+}
+
+fn text_in(mode: Mode, kind: MacroKind, item: &str) -> String {
+    expand(
+        kind,
+        mode,
+        Default::default(),
+        item.parse().unwrap(),
+        || parse_quote!(::graphql_turbo),
+    )
     .unwrap_or_else(|errors| panic!("{kind:?}: {errors}"))
     .to_string()
 }
@@ -174,6 +186,7 @@ fn an_expansion_depends_on_its_item_only() {
 fn errors_name_what_is_wrong() {
     let errors = expand(
         MacroKind::SimpleObject,
+        Mode::Full,
         Default::default(),
         "struct Unit;".parse().unwrap(),
         || parse_quote!(::graphql_turbo),
@@ -201,5 +214,67 @@ fn description_uses_the_crate_it_is_told() {
             expanded.contains(&format!("impl {path} for A")),
             "{attribute}: {expanded}"
         );
+    }
+}
+
+/// Without execution nothing is left of a resolver but its signature and what
+/// describes it.
+#[test]
+fn a_schema_alone_has_no_resolvers() {
+    const ITEM: &str = "
+    impl Methods {
+        /// Described.
+        #[graphql(guard = \"Guarded\", complexity = \"costs(child_complexity)\", deprecation = \"old\")]
+        async fn field(
+            &self,
+            #[graphql(default_with = \"kept()\", validator(custom = \"Validated\"))] first: i32,
+        ) -> Result<i32> { body(first) }
+        #[graphql(skip)]
+        fn helper(&self) -> i32 { helped() }
+    }";
+    let dropped = ["Guarded", "costs", "Validated", "body"];
+    let kept = ["kept", "Described", "old", "helped"];
+    for kind in [MacroKind::Object, MacroKind::ComplexObject] {
+        let full = text(kind, ITEM);
+        let schema = text_in(Mode::SchemaOnly, kind, ITEM);
+        for name in dropped {
+            assert!(full.contains(name), "{kind:?} {name}");
+            assert!(!schema.contains(name), "{kind:?} {name}: {schema}");
+        }
+        for name in kept {
+            assert!(schema.contains(name), "{kind:?} {name}: {schema}");
+        }
+    }
+
+    // The types of the library itself are not part of this.
+    let internal = "#[graphql(internal)] pub struct Known { pub a: i32 }";
+    assert_eq!(
+        text_in(Mode::SchemaOnly, MacroKind::SimpleObject, internal),
+        text(MacroKind::SimpleObject, internal)
+    );
+}
+
+/// A resolver whose type only its body knows still has one.
+#[test]
+fn a_schema_alone_has_streams() {
+    for (returns, instead) in [
+        (
+            "impl Stream<Item = i32>",
+            "ready (:: graphql_turbo :: futures_util :: stream :: pending ())",
+        ),
+        (
+            "Result<impl Stream<Item = i32> + use<>>",
+            "Result :: Ok (:: graphql_turbo",
+        ),
+        (
+            "BoxStream<'static, i32>",
+            "resolver_utils :: schema_only ()",
+        ),
+        ("impl Ticks<Item = i32>", "ticks ()"),
+    ] {
+        let item =
+            format!("impl Subscription {{ async fn ticks(&self) -> {returns} {{ ticks() }} }}");
+        let schema = text_in(Mode::SchemaOnly, MacroKind::Subscription, &item);
+        assert!(schema.contains(instead), "{returns}: {schema}");
     }
 }

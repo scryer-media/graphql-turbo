@@ -34,6 +34,7 @@ use crate::{
     persisted_queries::{Lookup, Origin, Persisted, PersistedQueryError},
     registry::{MetaTypeName, Registry, SDLExportOptions, SchemaError},
     resolver_utils::{Output, Root, resolve_object},
+    schema_only::{self, SCHEMA_ONLY},
     subscription::{RootSubscription, collect_subscription_streams},
     validation::{Input, Limits, ValidationMode, check_rules, is_valid_input_value},
 };
@@ -833,6 +834,9 @@ impl SchemaInner {
     }
 
     async fn execute_once(&self, env: &QueryEnv, execute_data: Option<&Data>) -> Response {
+        if SCHEMA_ONLY && let Err(err) = schema_only::check(env) {
+            return Response::from_request_errors(vec![err]);
+        }
         // execute
         let ctx = ContextBase {
             path_node: None,
@@ -844,7 +848,14 @@ impl SchemaInner {
         };
 
         let res = match &env.prepared.operation.node.ty {
-            OperationType::Query => resolve_root(&ctx, &*self.query, Root::Query).await,
+            OperationType::Query => {
+                let root = if SCHEMA_ONLY {
+                    &schema_only::SchemaRoot
+                } else {
+                    &*self.query
+                };
+                resolve_root(&ctx, root, Root::Query).await
+            }
             OperationType::Mutation => {
                 let root = if self.introspection_only(env) {
                     &EmptyMutation
@@ -969,7 +980,7 @@ impl SchemaInner {
                     }
                 };
 
-                if env.prepared.operation.node.ty != OperationType::Subscription {
+                if SCHEMA_ONLY || env.prepared.operation.node.ty != OperationType::Subscription {
                     let (env, schema) = (&env, &schema);
                     let f = move |execute_data: Option<Data>| async move {
                         schema

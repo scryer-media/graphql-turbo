@@ -75,6 +75,7 @@
 //! | **`persisted-queries`**        | Accept the hash of a query in place of its text, with [persisted queries](persisted_queries/index.html).                                                                                      |
 //! | **`raw_value`**                | Write a `RawValue` of [`serde_json`](https://crates.io/crates/serde_json) as it is. For other JSON text there is [Rendered::from_json].                                                       |
 //! | **`regex`**                    | Support the `regex` validator, with the [`regex` crate](https://crates.io/crates/regex).                                                                                                      |
+//! | **`schema-only`**              | Build only what describes the schema, for a program that writes [`Schema::sdl`] to a file. See [below](#writing-the-schema-to-a-file).                                                        |
 //! | **`secrecy`**                  | Integrate with the [`secrecy` crate](https://crates.io/crates/secrecy).                                                                                                                       |
 //! | **`serde_json`**               | Read and write JSON with [`serde_json`](https://crates.io/crates/serde_json), and convert from and to its types. Activated by default.                                                        |
 //! | **`sonic-rs`**                 | Read and write JSON with [`sonic-rs`](https://crates.io/crates/sonic-rs), also when `serde_json` is activated.                                                                                |
@@ -84,6 +85,24 @@
 //! | **`tempfile`**                 | Accept uploaded files, and save them in temporary files. Includes `multipart`.                                                                                                                |
 //! | **`uuid`**                     | Integrate with the [`uuid` crate](https://crates.io/crates/uuid).                                                                                                                             |
 //! | **`url`**                      | Integrate with the [`url` crate](https://crates.io/crates/url).                                                                                                                               |
+//!
+//! ### Writing the schema to a file
+//!
+//! A program that writes [`Schema::sdl`] to a file needs no resolvers, and with the
+//! feature `schema-only` they are not compiled:
+//!
+//! ```shell
+//! cargo run --bin export-schema --features graphql-turbo/schema-only > schema.graphql
+//! ```
+//!
+//! The text is the same as without the feature. The macros give each resolver an empty
+//! body, and leave out guards, validators and complexities, so what only these use is
+//! never compiled either. The compiler warns that it is not used, which
+//! `#![cfg_attr(feature = "…", allow(unused))]` with a feature of your own that
+//! activates this one prevents.
+//!
+//! A schema that was built like this answers introspection and refuses everything else
+//! with [`ErrorCode::SchemaOnly`]. Never activate the feature for a server.
 //!
 //! ## Integrations
 //!
@@ -188,6 +207,7 @@ mod model;
 mod request;
 mod response;
 mod schema;
+mod schema_only;
 mod subscription;
 mod validation;
 

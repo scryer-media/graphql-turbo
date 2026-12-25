@@ -5,6 +5,7 @@ use quote::quote;
 use syn::{Error, LitInt};
 
 use crate::{
+    Mode,
     args::{self, RenameTarget, TypeDirectiveLocation},
     table::{ObjectImpl, Table, object_name},
     utils::{
@@ -13,7 +14,7 @@ use crate::{
     },
 };
 
-pub fn generate(object_args: &args::MergedObject) -> GeneratorResult<TokenStream> {
+pub fn generate(object_args: &args::MergedObject, mode: Mode) -> GeneratorResult<TokenStream> {
     let crate_name = get_crate_path(&object_args.crate_path, object_args.internal);
     let ident = &object_args.ident;
     let (impl_generics, ty_generics, where_clause) = object_args.generics.split_for_impl();
@@ -54,7 +55,7 @@ pub fn generate(object_args: &args::MergedObject) -> GeneratorResult<TokenStream
 
     // The members are parts of the object, the last one first: of two fields with
     // one name the later one counts, as in the schema.
-    let mut table = Table::new(&crate_name);
+    let mut table = Table::new(&crate_name, mode);
     for number in (0..types.len()).rev() {
         let number = LitInt::new(&number.to_string(), Span::call_site());
         table.part(quote!(&self.#number));
