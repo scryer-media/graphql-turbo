@@ -18,12 +18,13 @@ use pin_project_lite::pin_project;
 use serde::Deserialize;
 
 use crate::{
-    Data, Error, ErrorCode, Executor, Request, Response, Result, ServerError, Value, hash::HashMap,
-    runtime::Timer as RtTimer,
+    Data, Error, ErrorCode, Executor, Request, Response, Result, ServerError, Value,
+    http::operations::Operations, runtime::Timer as RtTimer,
 };
 
-/// How many operations a connection has at once if nothing else is set.
-pub const DEFAULT_MAX_OPERATIONS: usize = 1_000;
+/// How many operations a connection has at once if nothing else is set. An idle
+/// subscription takes about 3 KB.
+pub const DEFAULT_MAX_OPERATIONS: usize = 10_000;
 
 /// How long the id of an operation can be. Each message of it has the id again.
 const MAX_ID: usize = 1_024;
@@ -140,10 +141,7 @@ struct Connection {
     ping_fut: Option<BoxFuture<'static, Result<Option<Value>>>>,
     connection_data: Option<Data>,
     data: Option<Arc<Data>>,
-    streams: HashMap<String, BoxStream<'static, Response>>,
-    /// The place of the operation that is asked first, after the one that had the
-    /// last response. Else one that always has a response would be the only one.
-    turn: usize,
+    operations: Operations,
     max_operations: usize,
     protocol: Protocols,
     keepalive_timer: Option<Timer>,
@@ -398,8 +396,7 @@ impl Connection {
             ping_fut: None,
             connection_data: None,
             data: None,
-            streams: HashMap::default(),
-            turn: 0,
+            operations: Operations::new(),
             max_operations: DEFAULT_MAX_OPERATIONS,
             protocol,
             keepalive_timer: None,
@@ -489,31 +486,17 @@ impl Connection {
             return Poll::Ready(Some(self.refuse(4408, "Connection initialisation timeout")));
         }
 
-        let first = self.turn.min(self.streams.len());
-        let places = [(first, usize::MAX), (0, first)];
-        for (skipped, taken) in places {
-            let streams = self.streams.iter_mut().enumerate();
-            for (place, (id, stream)) in streams.skip(skipped).take(taken) {
-                let message = match stream.poll_next_unpin(cx) {
-                    Poll::Pending => continue,
-                    Poll::Ready(Some(response)) if !response.is_request_error() => {
-                        self.turn = place + 1;
-                        let message = ServerMessage::Next(self.protocol, id, response).into();
-                        return Poll::Ready(Some(message));
-                    }
-                    Poll::Ready(Some(response)) => {
-                        ServerMessage::Error(self.protocol, id, &response.errors).into()
-                    }
-                    Poll::Ready(None) => ServerMessage::Complete(id).into(),
-                };
-                self.turn = place;
-                let id = id.clone();
-                self.streams.remove(&id);
-                return Poll::Ready(Some(message));
-            }
-        }
-
-        Poll::Pending
+        self.operations.poll(cx).map(|(id, response)| {
+            let message = match response {
+                Some(response) if response.is_request_error() => {
+                    self.operations.remove(&id);
+                    ServerMessage::Error(self.protocol, &id, &response.errors).into()
+                }
+                Some(response) => ServerMessage::Next(self.protocol, &id, response).into(),
+                None => ServerMessage::Complete(&id).into(),
+            };
+            Some(message)
+        })
     }
 
     /// Takes a message of the client. The answer is `None` if there is none, or
@@ -560,16 +543,16 @@ impl Connection {
                     };
                     return Some(self.close(code, "The id is longer than 1024 bytes"));
                 }
-                if protocol == Protocols::GraphQLWS && self.streams.contains_key(&id) {
+                if protocol == Protocols::GraphQLWS && self.operations.contains(&id) {
                     return Some(self.close(4409, "Subscriber for this id already exists"));
                 }
-                if self.streams.len() >= self.max_operations && !self.streams.contains_key(&id) {
+                if self.operations.len() >= self.max_operations && !self.operations.contains(&id) {
                     return Some(self.too_many_operations(&id));
                 }
-                self.streams.insert(id, host.start(payload, data));
+                self.operations.insert(id, host.start(payload, data));
             }
             (protocol, ClientMessage::Stop { id } | ClientMessage::Complete { id }) => {
-                let stopped = self.streams.remove(&id).is_some();
+                let stopped = self.operations.remove(&id);
                 if stopped && protocol == Protocols::SubscriptionsTransportWS {
                     return Some(ServerMessage::Complete(&id).into());
                 }

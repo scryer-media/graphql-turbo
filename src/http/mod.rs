@@ -21,6 +21,8 @@ mod multipart_scan;
 #[cfg(feature = "resolvers")]
 mod multipart_subscribe;
 #[cfg(feature = "resolvers")]
+mod operations;
+#[cfg(feature = "resolvers")]
 mod query_string;
 #[cfg(feature = "resolvers")]
 mod request_options;

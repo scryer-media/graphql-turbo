@@ -1258,7 +1258,7 @@ async fn a_connection_has_so_many_operations_at_once() {
         WebSocketProtocols::SubscriptionsTransportWS,
     ] {
         for set in [None, Some(3)] {
-            let max = set.unwrap_or(1000);
+            let max = set.unwrap_or(10_000);
             let schema = Schema::new(Query, EmptyMutation, Subscription).unwrap();
             let (tx, rx) = mpsc::unbounded();
             let mut stream = http::WebSocket::new(schema, rx, protocol);
@@ -1308,6 +1308,30 @@ async fn a_connection_has_so_many_operations_at_once() {
             assert!(messages.iter().any(|message| {
                 message["id"] == "again" && message["payload"]["data"]["value"] == 10
             }));
+        }
+    }
+}
+
+/// Only those that run at the same time count.
+#[tokio::test]
+async fn a_connection_can_have_any_number_of_operations_one_after_the_other() {
+    let schema = Schema::new(AnyQuery, EmptyMutation, EmptySubscription).unwrap();
+    let (tx, rx) = mpsc::unbounded();
+    let protocol = WebSocketProtocols::GraphQLWS;
+    let mut stream = http::WebSocket::new(schema, rx, protocol).max_operations(2);
+    let send = |message: Value| {
+        tx.unbounded_send(serde_json::to_string(&message).unwrap())
+            .unwrap();
+    };
+    send(value!({ "type": "connection_init" }));
+    stream.next().await.unwrap();
+    for id in 0..5_000 {
+        let payload = value!({ "query": "{ value }" });
+        send(value!({ "type": "subscribe", "id": id.to_string(), "payload": payload }));
+        for ty in ["next", "complete"] {
+            let message = stream.next().await.unwrap().unwrap_text();
+            let message: serde_json::Value = serde_json::from_str(&message).unwrap();
+            assert_eq!(message["type"], ty);
         }
     }
 }

@@ -622,7 +622,9 @@ And with both protocols:
   older protocol.
 - The operations of a connection take turns. One that always had a response could
   be the only one that got any.
-- A connection has at most 1,000 operations at once, and `max_operations` changes
+- A connection asks only those of its operations that were woken. Each response was
+  looked for in all of them, so 1,000 quiet subscriptions slowed down one busy one.
+- A connection has at most 10,000 operations at once, and `max_operations` changes
   this. One more is answered with an `error` message, which has the code
   `ErrorCode::TooManyOperations`, and the connection stays. There was no limit.
 - The id of an operation has at most 1,024 bytes. The connection is closed for a

@@ -2560,7 +2560,7 @@ With the protocol `graphql-transport-ws`:
 
 - The time for `connection_init` is 3 seconds in both integrations and with both protocols. `connection_init_timeout` of `GraphQLWebSocket` (axum) or `GraphQLSubscription` (actix-web) changes it.
 - An operation that is refused ends with one `error` message, and no longer with a `next` and a `complete`.
-- A connection has at most 1,000 operations at once, set with `max_operations`. One more ends with an `error` message with the code `TOO_MANY_OPERATIONS`.
+- A connection has at most 10,000 operations at once, set with `max_operations`. One more ends with an `error` message with the code `TOO_MANY_OPERATIONS`.
 - With `GraphQLSubscription`, a message has at most `max_json_size` of the `RequestOptions`, which is 16 MiB.
 - With the older protocol `graphql-ws`, `keepalive_timeout` is the time between two `ka` messages. It closed the connection of a client that sent nothing.
 
