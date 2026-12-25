@@ -7,7 +7,7 @@ use crate::{
     args::{self, RenameRuleExt, RenameTarget, SubscriptionField, TypeDirectiveLocation},
     entry::{Field, FieldCode},
     output_type::OutputType,
-    resolver::{Arguments, output_type},
+    resolver::{Arguments, output_type, register_args},
     schema_only,
     table::{check, read_args},
     utils::{
@@ -78,8 +78,13 @@ pub fn generate(
             }
 
             let args = extract_input_args(&crate_name, method)?;
-            let arguments =
-                Arguments::new(&crate_name, &args, subscription_args.rename_args, None)?;
+            let arguments = Arguments::new(
+                &crate_name,
+                &args,
+                subscription_args.rename_args,
+                None,
+                false,
+            )?;
             let ty = output_type(&method.sig.output, "Resolver must have a return type")?;
             let res_ty = ty.value_type();
             let stream_ty = if let Type::ImplTrait(TypeImplTrait { bounds, .. }) = &res_ty {
@@ -113,7 +118,7 @@ pub fn generate(
                 &quote!(<#stream_ty as #crate_name::futures_util::stream::Stream>::Item),
                 FieldCode {
                     description: get_rustdoc(&method.attrs)?,
-                    args: &arguments.register,
+                    args: &register_args(&crate_name, &args, subscription_args.rename_args)?,
                     complexity: gen_complexity(
                         // What a field costs only matters to a query.
                         field.complexity.as_ref().filter(|_| mode == Mode::Full),

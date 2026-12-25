@@ -1,6 +1,6 @@
 use proc_macro2::TokenStream;
 use quote::quote;
-use syn::{Error, ImplItem, ItemImpl, Type};
+use syn::{Attribute, Error, ImplItem, ItemImpl, Type};
 
 use crate::{
     Mode,
@@ -25,24 +25,11 @@ pub fn generate(
     let crate_name = get_crate_path(&object_args.crate_path, object_args.internal);
     let (self_ty, self_name) = get_type_path_and_name(item_impl.self_ty.as_ref())?;
     let (impl_generics, _, where_clause) = item_impl.generics.split_for_impl();
-    let directives = gen_directive_calls(
-        &crate_name,
-        &object_args.directives,
-        TypeDirectiveLocation::Object,
-    );
     let type_name = object_args
         .name
         .clone()
         .unwrap_or_else(|| RenameTarget::Type.rename(self_name.clone()));
     let gql_typename = type_name_of(&crate_name, object_args.name_type, &type_name);
-
-    let desc = if object_args.use_type_description {
-        Some(some_text(Some(
-            &quote!(<Self as #crate_name::Description>::description()),
-        )))
-    } else {
-        get_rustdoc(&item_impl.attrs)?.map(|docs| some_text(Some(&docs)))
-    };
 
     let mut find_entities = Vec::new();
     let mut add_keys = Vec::new();
@@ -72,7 +59,7 @@ pub fn generate(
         guard: object_args.guard.as_ref(),
         complex: None,
         table: Table::new(&crate_name, mode),
-        register: Vec::new(),
+        fields: Vec::new(),
         entries,
     };
 
@@ -87,6 +74,7 @@ pub fn generate(
                 parse_graphql_attrs(&method.attrs)?.unwrap_or_default();
 
             refuse_unknown(method, method_args.batch, "batch")?;
+            let skip = method_args.skip;
             if method_args.entity {
                 resolvers.entries = None;
                 let cfg_attrs = get_cfg_attrs(&method.attrs);
@@ -172,12 +160,12 @@ pub fn generate(
             } else if method_args.flatten && !method_args.skip {
                 resolvers.flatten(method, &method_args)?;
             } else if !method_args.skip {
-                unresolvable_key.push_str(&resolvers.field(method, &method_args)?);
+                unresolvable_key.push_str(&resolvers.field(method, method_args)?);
                 unresolvable_key.push(' ');
                 has_fields = true;
             }
 
-            if mode == Mode::SchemaOnly && !method_args.skip {
+            if mode == Mode::SchemaOnly && !skip {
                 schema_only::empty(&crate_name, method);
             }
             remove_graphql_attrs(&mut method.attrs);
@@ -232,30 +220,39 @@ pub fn generate(
         }
     };
 
-    let Resolvers {
-        table,
-        register: schema_fields,
-        entries,
-        ..
-    } = resolvers;
-    let field_count = schema_fields.len();
-    let object_builder = object.build(&crate_name, desc, &directives);
-
     let name = object_name(&crate_name, object_args.name_type, &type_name);
-    let shims = table.shims(quote!(impl #impl_generics #self_ty), quote!(#where_clause));
-
-    let static_desc = entries.and_then(|entries| {
+    let static_desc = resolvers.entries.as_ref().and_then(|entries| {
         let description = static_desc::doc_literal(&item_impl.attrs).ok()?;
         let desc = static_desc::object(
             &crate_name,
             &type_name,
             description.as_deref(),
             &object,
-            &entries,
+            entries,
             None,
         )?;
         Some(static_desc::type_ref_const(&crate_name, &self_name, desc))
     });
+    // Only what has no table needs code.
+    let code = match static_desc {
+        Some(_) => None,
+        None => Some((
+            resolvers.register()?,
+            object.build(
+                &crate_name,
+                description(object_args, &item_impl.attrs, &crate_name)?,
+                &gen_directive_calls(
+                    &crate_name,
+                    &object_args.directives,
+                    TypeDirectiveLocation::Object,
+                ),
+            ),
+        )),
+    };
+    let (schema_fields, object_builder) = code.unwrap_or_default();
+    let field_count = schema_fields.len();
+    let table = resolvers.table;
+    let shims = table.shims(quote!(impl #impl_generics #self_ty), quote!(#where_clause));
     let type_ref = static_desc::object_ref(&crate_name);
     let type_info = static_desc::type_info(
         &crate_name,
@@ -399,4 +396,17 @@ pub fn generate(
     };
 
     Ok(expanded)
+}
+
+fn description(
+    object_args: &args::Object,
+    attrs: &[Attribute],
+    crate_name: &syn::Path,
+) -> GeneratorResult<Option<TokenStream>> {
+    if object_args.use_type_description {
+        return Ok(Some(some_text(Some(
+            &quote!(<Self as #crate_name::Description>::description()),
+        ))));
+    }
+    Ok(get_rustdoc(attrs)?.map(|docs| some_text(Some(&docs))))
 }
