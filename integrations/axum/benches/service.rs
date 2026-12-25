@@ -6,6 +6,10 @@
 //! cargo bench -p graphql-turbo-axum --features ws --bench service
 //! ```
 //!
+//! With `--features ws,tracing,graphql-turbo/tracing`, there are also the requests of a schema with the
+//! extension `Tracing`, for a subscriber that takes nothing, the level `INFO`, or
+//! all levels. The subscriber does nothing with what it is told.
+//!
 //! With the name of a case, that one runs over and over, for a profiler.
 
 #[path = "../../../tests/support/counting.rs"]
@@ -216,6 +220,86 @@ fn protocol() -> GraphQLProtocol {
     protocol.unwrap().unwrap()
 }
 
+#[cfg(feature = "tracing")]
+mod traced {
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+
+    use graphql_turbo::extensions::Tracing;
+    use tracing::{
+        Event, Metadata, Subscriber,
+        level_filters::LevelFilter,
+        span::{Attributes, Id, Record},
+    };
+
+    use super::*;
+
+    const LEVELS: [(&str, LevelFilter); 3] = [
+        ("off", LevelFilter::OFF),
+        ("INFO", LevelFilter::INFO),
+        ("TRACE", LevelFilter::TRACE),
+    ];
+
+    /// Which of [`LEVELS`] it takes.
+    static TAKES: AtomicUsize = AtomicUsize::new(0);
+
+    struct Sink;
+
+    impl Subscriber for Sink {
+        fn enabled(&self, metadata: &Metadata<'_>) -> bool {
+            *metadata.level() <= LEVELS[TAKES.load(Ordering::Relaxed)].1
+        }
+
+        fn max_level_hint(&self) -> Option<LevelFilter> {
+            Some(LEVELS[TAKES.load(Ordering::Relaxed)].1)
+        }
+
+        fn new_span(&self, span: &Attributes<'_>) -> Id {
+            static NEXT: AtomicU64 = AtomicU64::new(1);
+            black_box(span);
+            Id::from_u64(NEXT.fetch_add(1, Ordering::Relaxed))
+        }
+
+        fn record(&self, _: &Id, _: &Record<'_>) {}
+
+        fn record_follows_from(&self, _: &Id, _: &Id) {}
+
+        fn event(&self, event: &Event<'_>) {
+            black_box(event);
+        }
+
+        fn enter(&self, _: &Id) {}
+
+        fn exit(&self, _: &Id) {}
+    }
+
+    pub fn run() {
+        let build = || Schema::build(Query, EmptyMutation, Events);
+        let plain = build().finish().unwrap();
+        let schema = build().extension(Tracing).finish().unwrap();
+        let all = Tracing::config().with_trace_scalars(true);
+        let all = build().extension(all).finish().unwrap();
+        let ask = |name: String, schema: &Schema<_, _, _>| {
+            measure(
+                &name,
+                || graphql_turbo::json::from_str::<Request>(ROWS).unwrap(),
+                |request| {
+                    let response = schema.execute(request).now_or_never().unwrap();
+                    black_box(response.into_json_text());
+                },
+            );
+        };
+        ask("rows, no Tracing".to_string(), &plain);
+        ask("rows, no one".to_string(), &schema);
+        tracing::subscriber::set_global_default(Sink).unwrap();
+        for (level, (name, _)) in LEVELS.iter().enumerate() {
+            TAKES.store(level, Ordering::Relaxed);
+            tracing::callsite::rebuild_interest_cache();
+            ask(format!("rows, {name}"), &schema);
+        }
+        ask("scalars, TRACE".to_string(), &all);
+    }
+}
+
 fn main() {
     // For the timer of a connection.
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -329,4 +413,6 @@ fn main() {
         let connection = GraphQLWebSocket::new(client, schema.clone(), protocol);
         connection.serve().now_or_never().unwrap();
     });
+    #[cfg(feature = "tracing")]
+    traced::run();
 }

@@ -2288,6 +2288,35 @@ assert_eq!(header("{ news user }").await.as_deref(), Some("no-store"));
 # }
 ```
 
+### The extension Tracing
+
+Its spans and events have no values of a client or a resolver, which can be personal data: no `source` at the span `parse`, and at the event `error` a `code` and a `path` in place of the text. The spans `field` are at the level `DEBUG` in place of `INFO`, so a filter that wants them has `graphql_turbo::graphql=debug`. An error is one event, and not one for each object around it.
+
+Before, with the document and the text of errors:
+
+```rust,ignore
+let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+    .extension(Tracing)
+    .finish()
+    .unwrap();
+```
+
+Now, for the same:
+
+```rust
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+# struct Query;
+# #[Object]
+# impl Query { async fn version(&self) -> &str { "1.0" } }
+use graphql_turbo::extensions::Tracing;
+
+let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+    .extension(Tracing::config().with_document(true).with_error_messages(true))
+    .finish()
+    .unwrap();
+```
+
 ### Federation
 
 `_entities` answers each representation on its own. One that is not found is `null`, and one that fails is `null` with an error that has its index in the path. One failure left no data before, so a resolver may now say that there is no such entity:

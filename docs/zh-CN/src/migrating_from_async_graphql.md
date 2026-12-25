@@ -2288,6 +2288,35 @@ assert_eq!(header("{ news user }").await.as_deref(), Some("no-store"));
 # }
 ```
 
+### Tracing 扩展
+
+它的 span 和事件不再包含来自客户端或 Resolver 的值，因为那可能是个人数据：span `parse` 没有 `source`，事件 `error` 有 `code` 和 `path`，而没有文本。span `field` 的级别是 `DEBUG`，不再是 `INFO`，需要它们时请在过滤器中使用 `graphql_turbo::graphql=debug`。一个错误只有一个事件，而不是外层的每个对象各有一个。
+
+以前，包含文档和错误的文本：
+
+```rust,ignore
+let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+    .extension(Tracing)
+    .finish()
+    .unwrap();
+```
+
+现在，同样的效果：
+
+```rust
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+# struct Query;
+# #[Object]
+# impl Query { async fn version(&self) -> &str { "1.0" } }
+use graphql_turbo::extensions::Tracing;
+
+let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+    .extension(Tracing::config().with_document(true).with_error_messages(true))
+    .finish()
+    .unwrap();
+```
+
 ### 联邦
 
 `_entities` 分别回答每个 representation。找不到的是 `null`，失败的也是 `null`，且错误的路径中带有它的索引。以前一次失败会使全部数据丢失，所以现在解析函数可以表示没有这样的实体：

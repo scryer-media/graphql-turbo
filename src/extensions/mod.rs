@@ -30,7 +30,7 @@ pub use self::apollo_tracing::ApolloTracing;
 #[cfg(feature = "log")]
 pub use self::logger::Logger;
 #[cfg(feature = "tracing")]
-pub use self::tracing::Tracing;
+pub use self::tracing::{Tracing, TracingConfig};
 use crate::{
     Data, DataContext, Error, ErrorCode, QueryPathNode, Request, Response, Result,
     SDLExportOptions, SchemaEnv, ServerError, ServerResult, SharedData, ValidationResult, Value,
@@ -474,14 +474,23 @@ impl<'a> NextResolve<'a> {
     where
         'a: 's,
     {
-        if let Some((first, next)) = self.chain.split_first() {
+        let known = self.pass_through.load(Ordering::Relaxed);
+        let (mut chain, mut index) = (self.chain, self.index);
+        // What would only call the next one is left out.
+        while index < 64
+            && known & (1 << index) != 0
+            && let Some((_, next)) = chain.split_first()
+        {
+            (chain, index) = (next, index + 1);
+        }
+        if let Some((first, next)) = chain.split_first() {
             NextFuture::hook(first.resolve(
                 ctx,
                 info,
                 NextResolve {
                     chain: next,
                     resolve_fut: self.resolve_fut,
-                    index: self.index + 1,
+                    index: index + 1,
                     current: Some(&**first),
                     pass_through: self.pass_through,
                 },
@@ -594,6 +603,14 @@ pub trait Extension: Sync + Send + 'static {
         next.run(ctx, info).into_boxed()
     }
 
+    /// Whether [`resolve`](Extension::resolve) has anything to do in this request.
+    ///
+    /// This is asked once, when the request starts. If no extension says so, no
+    /// field pays for the hook.
+    fn has_resolve(&self) -> bool {
+        true
+    }
+
     /// The type of the extension itself, also behind a `dyn Extension`.
     #[doc(hidden)]
     fn extension_type(&self) -> TypeId {
@@ -607,13 +624,20 @@ pub trait Extension: Sync + Send + 'static {
 pub trait ExtensionFactory: Send + Sync + 'static {
     /// Create an extended instance.
     fn create(&self) -> Arc<dyn Extension>;
+
+    /// Whether a request has an instance at all. This is asked when the request
+    /// starts. A request without extensions runs as fast as that of a schema
+    /// without any.
+    fn is_enabled(&self) -> bool {
+        true
+    }
 }
 
 #[doc(hidden)]
 pub struct Extensions {
     extensions: Vec<Arc<dyn Extension>>,
-    /// Bit `i` is set once extension `i` is seen to use the default
-    /// [`Extension::resolve`]. When every extension does, fields and list items
+    /// Bit `i` is set if extension `i` has nothing to do for a field, or once it is
+    /// seen to use the default [`Extension::resolve`]. When every extension does, fields and list items
     /// skip the per-field hooks, which would only pass each one straight through.
     pass_through_resolve: AtomicU64,
     schema_env: SchemaEnv,
@@ -641,9 +665,16 @@ impl Extensions {
         schema_env: SchemaEnv,
         session_data: SharedData,
     ) -> Self {
+        let extensions: Vec<_> = extensions.into_iter().collect();
+        let pass_through = extensions
+            .iter()
+            .take(64)
+            .enumerate()
+            .filter(|(_, extension)| !extension.has_resolve())
+            .fold(0, |bits, (idx, _)| bits | 1 << idx);
         Extensions {
-            extensions: extensions.into_iter().collect(),
-            pass_through_resolve: AtomicU64::new(0),
+            extensions,
+            pass_through_resolve: AtomicU64::new(pass_through),
             schema_env,
             session_data,
             query_data: None,

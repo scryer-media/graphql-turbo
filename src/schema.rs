@@ -974,7 +974,10 @@ fn create_registry(
 impl SchemaInner {
     fn create_extensions(&self, session_data: SharedData) -> Extensions {
         Extensions::new(
-            self.extensions.iter().map(|f| f.create()),
+            self.extensions
+                .iter()
+                .filter(|factory| factory.is_enabled())
+                .map(|factory| factory.create()),
             self.env.clone(),
             session_data,
         )
@@ -1035,7 +1038,8 @@ impl SchemaInner {
     fn execute(&self, mut request: Request) -> BoxFuture<'_, Response> {
         let format = request.response_format;
         Box::pin(async move {
-            let response = if self.extensions.is_empty() {
+            let hooks = self.extensions.iter().any(|factory| factory.is_enabled());
+            let response = if !hooks {
                 OwnRules {
                     future: self.answer(None, &mut request),
                 }
@@ -1075,7 +1079,7 @@ impl SchemaInner {
             let prepared = prepare_request(
                 match extensions {
                     Some(extensions) => extensions.clone(),
-                    None => self.create_extensions(Default::default()),
+                    None => Extensions::new([], self.env.clone(), Default::default()),
                 },
                 request,
                 &self.env.registry,

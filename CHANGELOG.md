@@ -250,7 +250,7 @@ What a crate that implements the traits of the library itself has to change:
   It has `sha2` 0.11, which uses the SHA-256 instructions of AArch64 and x86-64
   processors that have them, and no longer needs `scc`.
 - Maps and sets of the library that are part of its interface, such as the one in
-  `Value::Object` and in `Extensions`, are the types of the new module `hash`.
+  `Value::Object`, are the types of the new module `hash`.
   `IndexMap::new()` and `HashMap::new()` make other ones: write
   `hash::IndexMap::default()`, or collect into it.
 
@@ -318,6 +318,14 @@ What a crate that implements the traits of the library itself has to change:
   for a small schema: the names of non-null scalars are not made each time, the
   tables of arguments have the size that they need, and a type that was just asked
   for is not searched for again.
+- The extension `Tracing` takes no part in a request if no subscriber takes its
+  spans, and is not told about fields if none takes the spans of those. This is
+  asked once for a request. For a list of 50 objects with two fields, the feature
+  took 700,000 instructions and 518 allocations in place of 87,000 and 91, also
+  without a subscriber. With one at the level `INFO` it takes 96,000 and 105,
+  and what that adds does not grow with the number of fields.
+- `ExtensionFactory::is_enabled` says that for an extension of your own, and
+  `Extension::has_resolve` whether it wants to be told about fields.
 - `Response::into_json_text` puts a short answer into memory of its exact size, and
   the buffer of the answer is used for the next one.
 - `cargo bench --bench instructions` counts the instructions of a request on macOS,
@@ -823,6 +831,18 @@ What a crate that uses the library has to change:
 
 ### Behaviour
 
+- What the extension `Tracing` tells a subscriber has no values of a client or a
+  resolver any more. The span `parse` had the document with its variables as
+  `source`, which `Tracing::config().with_document(true)` puts back. The event
+  `error` has the `code` and the `path` of an error in place of the text;
+  `with_error_messages(true)` adds that as `error`.
+- The spans `field` are at the level `DEBUG`. They were at `INFO`. The span
+  `execute` has the name of the `operation`.
+- Each error of a response is one event, also one that is not of a field. An error
+  that made the objects around it `null` was told once for each of them.
+- `extensions::TracingConfig` can be named.
+- With the feature `tracing`, the spans of the methods of `DataLoader` are at the
+  level `DEBUG`, and a load is not put into a span that nobody takes.
 - The macros say what is wrong with an argument that is a reference to something
   other than text, such as `&[u8]`, and with a `&Context` that does not come right
   after `&self`. Both were errors in the generated code.

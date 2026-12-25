@@ -27,4 +27,34 @@ This extension is available in the [`graphql-turbo-extras`](https://crates.io/cr
 ## Tracing
 *Available in the repository*
 
-Tracing is a simple extension allowing you to add some tracing feature to `graphql-turbo`. A little like the `Logger` extension. 
+Tracing is an extension that tells the subscriber of the [tracing crate](https://crates.io/crates/tracing) what a request does. It needs the feature `tracing`. All of it has the target `graphql_turbo::graphql`:
+
+| Level | What |
+|---|---|
+| `INFO` | the spans `request` or `subscribe`, `parse`, `validation` and `execute` with the name of the `operation`, and an event `error` for each error with its `code` and `path` |
+| `DEBUG` | a span `field` with its `path`, `parent_type` and `return_type` for each field that is not a scalar or an enum |
+
+If no subscriber takes them, the extension costs nothing but that question, which is asked once for a request.
+
+There are no values of a client or a resolver in them, as those can be personal data. These settings are off by default:
+
+```rust
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+# struct Query;
+# #[Object]
+# impl Query { async fn version(&self) -> &str { "1.0" } }
+use graphql_turbo::extensions::Tracing;
+
+let tracing = Tracing::config()
+    // The document with its arguments and variables, as `source` of `parse`.
+    .with_document(true)
+    // The text of an error, as `error` of its event.
+    .with_error_messages(true)
+    // Spans for scalars and enums as well.
+    .with_trace_scalars(true);
+let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+    .extension(tracing)
+    .finish()
+    .unwrap();
+```

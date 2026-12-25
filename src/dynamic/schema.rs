@@ -573,7 +573,11 @@ impl Schema {
 
     fn create_extensions(&self, session_data: SharedData) -> Extensions {
         Extensions::new(
-            self.0.extensions.iter().map(|f| f.create()),
+            self.0
+                .extensions
+                .iter()
+                .filter(|factory| factory.is_enabled())
+                .map(|factory| factory.create()),
             self.0.env.clone(),
             session_data,
         )
@@ -697,7 +701,8 @@ impl Schema {
     fn execute_boxed(&self, mut request: DynamicRequest) -> BoxFuture<'_, Response> {
         let format = request.inner.response_format;
         Box::pin(async move {
-            let response = if self.0.extensions.is_empty() {
+            let hooks = self.0.extensions.iter().any(|factory| factory.is_enabled());
+            let response = if !hooks {
                 OwnRules {
                     future: self.answer(None, &mut request),
                 }
@@ -733,7 +738,7 @@ impl Schema {
             let prepared = prepare_request(
                 match extensions {
                     Some(extensions) => extensions.clone(),
-                    None => self.create_extensions(Default::default()),
+                    None => Extensions::new([], self.0.env.clone(), Default::default()),
                 },
                 &mut request.inner,
                 &self.0.env.registry,

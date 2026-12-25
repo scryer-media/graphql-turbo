@@ -83,7 +83,7 @@ use futures_util::{
 };
 use rustc_hash::FxBuildHasher;
 #[cfg(feature = "tracing")]
-use tracing::{Instrument, info_span, instrument};
+use tracing::{Instrument, Span, info_span, instrument};
 
 use crate::{
     hash::{self, HashState},
@@ -95,6 +95,15 @@ use crate::{
 // answers are kept without their types, and everything that decides what happens
 // when works on those. What needs a type is only: hashing, comparing and keeping
 // a key, calling `Loader::load`, and taking values out of the answer.
+
+/// A task in the span that starts it, if there is one.
+#[cfg(feature = "tracing")]
+fn traced(task: BoxFuture<'static, ()>, span: Span) -> BoxFuture<'static, ()> {
+    if span.is_disabled() && Span::current().is_disabled() {
+        return task;
+    }
+    Box::pin(task.instrument(span).in_current_span())
+}
 
 /// The answer to one call of [`Loader::load`].
 type LoadResult<K, T> = Result<HashMap<K, <T as Loader<K>>::Value>, <T as Loader<K>>::Error>;
@@ -617,10 +626,7 @@ impl Schedule {
             };
             let task = slot.clone().load(batch, disable_cache);
             #[cfg(feature = "tracing")]
-            let task: BoxFuture<'static, ()> = Box::pin(
-                task.instrument(info_span!("immediate_load"))
-                    .in_current_span(),
-            );
+            let task = traced(task, info_span!("immediate_load"));
             self.spawn(task);
         } else if first_of_batch {
             let scheduled = Scheduled {
@@ -632,8 +638,7 @@ impl Schedule {
             let task: BoxFuture<'static, ()> =
                 Box::pin(scheduled.run(self.timer.clone(), self.delay));
             #[cfg(feature = "tracing")]
-            let task: BoxFuture<'static, ()> =
-                Box::pin(task.instrument(info_span!("start_fetch")).in_current_span());
+            let task = traced(task, info_span!("start_fetch"));
             self.spawn(task);
         }
     }
@@ -818,7 +823,7 @@ impl<T, C: CacheFactory> DataLoader<T, C> {
     }
 
     /// Use this `DataLoader` load a data.
-    #[cfg_attr(feature = "tracing", instrument(skip_all))]
+    #[cfg_attr(feature = "tracing", instrument(level = "debug", skip_all))]
     pub async fn load_one<K>(&self, key: K) -> Result<Option<T::Value>, LoadError<T::Error>>
     where
         K: Send + Sync + Hash + Eq + Clone + 'static,
@@ -833,7 +838,7 @@ impl<T, C: CacheFactory> DataLoader<T, C> {
     }
 
     /// Use this `DataLoader` to load some data.
-    #[cfg_attr(feature = "tracing", instrument(skip_all))]
+    #[cfg_attr(feature = "tracing", instrument(level = "debug", skip_all))]
     pub async fn load_many<K, I>(
         &self,
         keys: I,
@@ -856,7 +861,7 @@ impl<T, C: CacheFactory> DataLoader<T, C> {
     /// the keys, and `None` for those that are `None` or have no value.
     ///
     /// This is what a `#[graphql(batch)]` resolver returns.
-    #[cfg_attr(feature = "tracing", instrument(skip_all))]
+    #[cfg_attr(feature = "tracing", instrument(level = "debug", skip_all))]
     pub async fn load_each<K, I>(
         &self,
         keys: I,
@@ -924,7 +929,7 @@ impl<T, C: CacheFactory> DataLoader<T, C> {
     ///
     /// **NOTE: If the cache type is [NoCache], this function will not take
     /// effect. **
-    #[cfg_attr(feature = "tracing", instrument(skip_all))]
+    #[cfg_attr(feature = "tracing", instrument(level = "debug", skip_all))]
     pub async fn feed_many<K, I>(&self, values: I)
     where
         K: Send + Sync + Hash + Eq + Clone + 'static,
@@ -942,7 +947,7 @@ impl<T, C: CacheFactory> DataLoader<T, C> {
     ///
     /// **NOTE: If the cache type is [NoCache], this function will not take
     /// effect. **
-    #[cfg_attr(feature = "tracing", instrument(skip_all))]
+    #[cfg_attr(feature = "tracing", instrument(level = "debug", skip_all))]
     pub async fn feed_one<K>(&self, key: K, value: T::Value)
     where
         K: Send + Sync + Hash + Eq + Clone + 'static,
@@ -955,7 +960,7 @@ impl<T, C: CacheFactory> DataLoader<T, C> {
     ///
     /// **NOTE: if the cache type is [NoCache], this function will not take
     /// effect. **
-    #[cfg_attr(feature = "tracing", instrument(skip_all))]
+    #[cfg_attr(feature = "tracing", instrument(level = "debug", skip_all))]
     pub fn clear_one<K>(&self, key: &K)
     where
         K: Send + Sync + Hash + Eq + Clone + 'static,
@@ -968,7 +973,7 @@ impl<T, C: CacheFactory> DataLoader<T, C> {
     ///
     /// **NOTE: If the cache type is [NoCache], this function will not take
     /// effect. **
-    #[cfg_attr(feature = "tracing", instrument(skip_all))]
+    #[cfg_attr(feature = "tracing", instrument(level = "debug", skip_all))]
     pub fn clear<K>(&self)
     where
         K: Send + Sync + Hash + Eq + Clone + 'static,
