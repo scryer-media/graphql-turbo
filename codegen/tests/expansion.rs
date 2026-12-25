@@ -458,7 +458,7 @@ fn a_schema_alone_has_no_resolvers() {
         (MacroKind::Interface, node, "From <"),
         (MacroKind::Interface, node, "fn r#id"),
         (MacroKind::SimpleObject, getters, "fn title"),
-        (MacroKind::Enum, "pub enum Kind { A }", "__enum !"),
+        (MacroKind::Enum, "pub enum Kind { A }", "[value] Kind"),
         (
             MacroKind::NewType,
             "pub struct Name(String);",

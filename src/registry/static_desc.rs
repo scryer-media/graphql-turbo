@@ -16,8 +16,6 @@
 //! type's reference. Every other type keeps a function pointer to its own
 //! `create_type_info`.
 
-use std::mem::MaybeUninit;
-
 use crate::{
     InputType, OutputType,
     resolver_utils::{
@@ -39,18 +37,52 @@ use crate::hash::{IndexMap, IndexSet};
 /// Two types can refer to each other, so a table can point at a static that
 /// points back at it. The compiler refuses that for a constant that holds a
 /// plain reference, as it checks what a reference in a constant points at, and
-/// goes round in circles. It does not look into a `MaybeUninit`.
+/// goes round in circles. It does not follow the pointer in a [`Kept`].
 ///
 /// What is around the type is in the reference itself, so `Option<T>` and `Vec<T>` have
 /// no table of their own, for each of which the compiler would have something to do.
 #[doc(hidden)]
 #[derive(Clone, Copy)]
 pub struct TypeRef {
-    table: MaybeUninit<&'static TypeTable>,
+    table: Kept<TypeTable>,
     /// Two bits for each step, as in [`Wrapper`], and the one that is around all others
     /// first, from the lowest bit on.
     wrappers: u64,
 }
+
+/// A `&'static T` that the compiler does not look into.
+///
+/// It asks of the type of each constant and static whether something in it can change
+/// after all. For that it goes through all parts of the type, and does so again each time
+/// if one is a reference, since it does not keep the answer then. That was a fifth of what
+/// a small type of the derive macros took.
+pub(crate) struct Kept<T: 'static>(*const T);
+
+impl<T> Kept<T> {
+    pub(crate) const fn new(of: &'static T) -> Self {
+        Self(of)
+    }
+
+    #[inline]
+    pub(crate) const fn get(self) -> &'static T {
+        // SAFETY: it is only made of a reference that is there for good.
+        unsafe { &*self.0 }
+    }
+}
+
+impl<T> Clone for Kept<T> {
+    #[inline]
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T> Copy for Kept<T> {}
+
+// SAFETY: it is a shared reference.
+unsafe impl<T: Sync> Send for Kept<T> {}
+// SAFETY: as above.
+unsafe impl<T: Sync> Sync for Kept<T> {}
 
 /// What there is around a type.
 #[derive(Clone, Copy)]
@@ -71,9 +103,20 @@ impl TypeRef {
     #[inline]
     pub const fn new(table: &'static TypeTable) -> Self {
         Self {
-            table: MaybeUninit::new(table),
+            table: Kept::new(table),
             wrappers: 0,
         }
+    }
+
+    /// The type registers itself in code. A function, and not in the constant that has it
+    /// in one of its branches, which the compiler would make for the others as well.
+    pub(crate) const fn input_code<T: InputType + ?Sized>() -> Self {
+        Self::new(const { &TypeTable::code(T::create_type_info) })
+    }
+
+    /// The same for an output type.
+    pub(crate) const fn output_code<T: OutputType + ?Sized>() -> Self {
+        Self::new(const { &TypeTable::code(T::create_type_info) })
     }
 
     /// # Panics
@@ -191,8 +234,7 @@ impl TypeRef {
 
     #[inline]
     const fn table(self) -> &'static TypeTable {
-        // SAFETY: every `TypeRef` is from `new`, which puts a reference in.
-        unsafe { self.table.assume_init() }
+        self.table.get()
     }
 }
 

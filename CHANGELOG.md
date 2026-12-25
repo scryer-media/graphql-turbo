@@ -121,8 +121,8 @@ Changes made to that work since are listed in the sections below.
   An enum with `remote` has no conversions then, and the type is not named. Nor
   has a union, an interface or an enum its other `From` impls, an interface its
   methods, a simple object its getters or a `NewType` its `Into`. A crate of 100
-  enums, 100 input objects and 200 simple objects of 10 fields takes 3.7 billion
-  instructions of rustc 1.97.1 without `resolvers` and 10.1 billion with it.
+  enums, 100 input objects and 200 simple objects of 10 fields takes 3.9 billion
+  instructions of rustc 1.97.1 without `resolvers` and 7.3 billion with it.
   The module `http` only has `ResponseFormat` then, no documents are kept, and
   `asynk-strim`, `lru` and `mime` are not built.
 - `Object` and `ComplexObject` make the code that registers a type only when a
@@ -146,8 +146,7 @@ Changes made to that work since are listed in the sections below.
   concrete types of a generic object are described by tables too. The crate of 100
   enums, 100 input objects and 200 simple objects above took 20.0 billion
   instructions and 187,890 lines of LLVM IR in a debug build with rustc 1.97.1 on an
-  Apple M5, and takes 10.1 billion and 16,265. The requests of `cargo bench --bench
-  instructions` take between 5.4% fewer and 2.1% more instructions.
+  Apple M5, and takes 7.3 billion and 5,314.
 - What is known of a type is one static item, and most of the code around it comes
   from macros of the library in place of the derive macros. Where a field has a type
   that is no output or input type, the error names that type once and points at the
@@ -189,7 +188,9 @@ What a crate that implements the traits of the library itself has to change:
 - `OutputType` has no `resolve` any more, and is about the type only:
   `type_name`, `qualified_type_name` and `create_type_info`. What a value looks
   like is said by the new trait `resolver_utils::Output`, whose `view` returns a
-  `View`: a scalar, a list, an object, or another value.
+  `View`: a scalar, a list, an object, or another value. `view` has a default, for
+  the types that a table describes. An implementation that leaves it out does not
+  compile where it is used. There is no `dyn Output`.
 - `ContainerType` cannot be implemented by hand. Use the macros or a dynamic
   schema.
 - `type_name` and `create_type_info` of `InputType`, `OutputType` and

@@ -22,7 +22,7 @@ use std::{
 };
 
 use super::{
-    output::{Call, Output, Returned, Wait, Waiter},
+    output::{Call, Output, Returned, Viewed, Wait, Waiter},
     sent::Sent,
 };
 use crate::{Error, OutputType};
@@ -561,7 +561,7 @@ pub(super) fn keep<'a, T: Output + 'a>(value: T) -> Returned<'a> {
 ///
 /// As for [`own`].
 #[inline]
-unsafe fn kept<'a>(at: *mut (dyn Output + 'a)) -> Returned<'a> {
+unsafe fn kept<'a>(at: *mut (dyn Viewed + 'a)) -> Returned<'a> {
     Returned::owned(Pinned {
         // SAFETY: memory that was given is not at null.
         at: unsafe { NonNull::new_unchecked(at) },

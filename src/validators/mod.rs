@@ -8,6 +8,8 @@ use crate::{ErrorCode, InputType, InputValueError, Value, error::InputErrorParts
 pub mod borrowed;
 mod digits;
 mod length;
+#[doc(hidden)]
+pub mod limits;
 mod number;
 #[cfg(feature = "regex")]
 #[cfg_attr(docsrs, doc(cfg(feature = "regex")))]

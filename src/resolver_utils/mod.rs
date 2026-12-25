@@ -28,7 +28,7 @@ pub use container::ContainerType;
 pub(crate) use container::create_value_object;
 pub(crate) use container::resolve_entity;
 #[doc(hidden)]
-pub use container::{ObjectName, ObjectRef, ObjectTable, resolve_output};
+pub use container::{ObjectName, ObjectRef, ObjectTable};
 pub use r#enum::*;
 #[doc(hidden)]
 pub use field_return::*;
@@ -44,11 +44,12 @@ pub use layout::{
     Places19, Places20, Places21, Places22, Places23, Places24, Places25, Places26, Places27,
     Places28, Places29, Places30, Places31, Places32, PlacesThen,
 };
+pub(crate) use container::resolve_output;
 pub use layout::{
     ArgPlace, Args, Dropped, Fields, Given, HeldColumns, HeldField, HeldFields, HeldMore,
     HeldObject, HeldTable, NotDropped, Options, ReadColumns, ReadField, ReadFields, ReadTable,
     Reads, Refusal, Shows, args, from_read, held, held_fields, plain, plain_coded, read_fields,
-    read_object, refusal, rejected, show, write_object,
+    read_object, refusal, rejected, write_object,
 };
 #[doc(hidden)]
 pub use method::{
@@ -60,6 +61,7 @@ pub use method::{
 pub(crate) use object::find_entity_params;
 #[doc(hidden)]
 pub use object::{batch_objects, entity_param, has_keys};
+pub(crate) use output::Viewed;
 #[doc(hidden)]
 pub use output::{Call, Leaf, List, arg_or, now, object, try_now};
 pub use output::{Output, Returned, View};

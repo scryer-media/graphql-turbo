@@ -4,6 +4,7 @@ use crate::{
     InputType, InputValueResult, Name, Value,
     error::InputErrorParts,
     registry::{EnumDesc, EnumValueDef, EnumValues, TypeKind, TypeRef, TypeTable},
+    resolver_utils::layout::whole_name,
 };
 
 /// A GraphQL enum: two tables, which the library reads.
@@ -12,7 +13,7 @@ use crate::{
 /// schema says of the enum.
 pub trait EnumType: Sized + Eq + Send + Copy + 'static {
     #[doc(hidden)]
-    const TABLE: EnumTable<Self> = EnumTable::new("", "", "", Self::NAMES, Self::VALUES, &[]);
+    const TABLE: EnumTable<Self> = EnumTable::new([""; 3], Self::NAMES, Self::VALUES, &[]);
 
     /// The names of the variants.
     const NAMES: &'static [&'static str] = Self::TABLE.names;
@@ -22,6 +23,9 @@ pub trait EnumType: Sized + Eq + Send + Copy + 'static {
 
     /// The name of this variant.
     fn name(self) -> &'static str {
+        if const { Self::TABLE.whole } {
+            return whole_name(&self);
+        }
         let index = Self::VALUES.iter().position(|value| *value == self);
         enum_name(Self::NAMES, index.unwrap_or(usize::MAX))
     }
@@ -35,18 +39,18 @@ pub struct EnumTable<T: 'static> {
     pub(super) qualified: &'static str,
     description: &'static str,
     names: &'static [&'static str],
-    values: &'static [T],
+    pub(super) values: &'static [T],
     /// What the schema has for the values.
     described: EnumValues,
     more: &'static EnumDesc,
+    /// Whether a value has at most one byte, which has been written.
+    pub(super) whole: bool,
 }
 
 impl<T> EnumTable<T> {
     /// There may be fewer `texts`, the descriptions of the values, than there are values.
-    pub const fn new(
-        rust_typename: &'static str,
-        qualified: &'static str,
-        description: &'static str,
+    pub(super) const fn new(
+        [rust_typename, qualified, description]: [&'static str; 3],
         names: &'static [&'static str],
         values: &'static [T],
         texts: &'static [&'static str],
@@ -59,6 +63,7 @@ impl<T> EnumTable<T> {
             values,
             described: EnumValues::Named(names, texts),
             more: &EnumDesc::DEFAULT,
+            whole: false,
         }
     }
 
@@ -102,110 +107,76 @@ pub const fn enum_ref<T: EnumType>() -> TypeRef {
 
 /// What the derive macro writes for an enum that has a table: the tokens it would make
 /// itself, which costs several times as much as having them here. The calls in the end
-/// are for what most tables have not.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __schema_enum {
-    (
-        [$($numbered:ident)?] $ty:ident $name:literal $description:literal
-        [$($names:literal)*] [$($values:ident)*] [$($texts:literal)*] $($more:tt)*
-    ) => {
-        #[allow(clippy::all, clippy::pedantic)]
-        impl $crate::resolver_utils::EnumType for $ty {
-            const TABLE: $crate::resolver_utils::EnumTable<Self> =
-                $crate::resolver_utils::EnumTable::new(
-                    $crate::__rust_name!($ty), $name, $description,
-                    &[$($names),*], &[$(Self::$values),*], &[$($texts),*],
-                )$($more)*;
-        }
-        #[allow(clippy::all, clippy::pedantic)]
-        impl $crate::InputType for $ty {
-            type RawValueType = Self;
-
-            const TYPE_REF: $crate::registry::TypeRef = $crate::resolver_utils::enum_ref::<Self>();
-
-            #[inline]
-            fn to_value(&self) -> $crate::Result<$crate::Value> {
-                $crate::Result::Ok($crate::resolver_utils::enum_value(*self))
-            }
-        }
-        impl $crate::OutputType for $ty {
-            const TYPE_REF: $crate::registry::TypeRef = $crate::resolver_utils::enum_ref::<Self>();
-        }
-        impl $crate::resolver_utils::Output for $ty {}
-    };
-}
-
-/// The same for an enum that is read and written as well. `numbered` is for one whose
-/// variants do not count from 0, as the names do.
+/// are for what most tables have not. With `resolvers` it says `value`, for an enum that
+/// becomes a [`Value`].
+///
+/// It is for an enum whose variants have no fields, and does not compile for another type:
+///
+/// ```compile_fail,E0605
+/// #[derive(Clone, Copy, PartialEq, Eq)]
+/// struct Byte(std::mem::MaybeUninit<u8>);
+///
+/// impl Byte {
+///     const ONE: Self = Self(std::mem::MaybeUninit::uninit());
+/// }
+///
+/// graphql_turbo::__enum! { [] Byte "Byte!" "" ["ONE"] [ONE] [] }
+/// # fn main() {}
+/// ```
+///
+/// What is written in it is no way around `unsafe`:
+///
+/// ```compile_fail,E0133
+/// #[derive(Clone, Copy, PartialEq, Eq)]
+/// enum One {
+///     One,
+/// }
+///
+/// graphql_turbo::__enum! { [] One "One!" "" ["ONE"] [One] [] .with(std::mem::zeroed()) }
+/// # fn main() {}
+/// ```
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __enum {
     (
-        [$($numbered:ident)?] $ty:ident $name:literal $description:literal
+        $(#[$allow:meta])?
+        [$($value:ident)?] $ty:ident $name:literal $description:literal
         [$($names:literal)*] [$($values:ident)*] [$($texts:literal)*] $($more:tt)*
     ) => {
         #[allow(clippy::all, clippy::pedantic)]
+        $(#[$allow])?
         impl $crate::resolver_utils::EnumType for $ty {
-            const TABLE: $crate::resolver_utils::EnumTable<Self> =
-                $crate::resolver_utils::EnumTable::new(
-                    $crate::__rust_name!($ty), $name, $description,
-                    &[$($names),*], &[$(Self::$values),*], &[$($texts),*],
-                )$($more)*;
-
-            fn name(self) -> &'static ::core::primitive::str {
-                $crate::__enum_name!([$($numbered)?] self [$($names $values)*])
-            }
+            const TABLE: $crate::resolver_utils::EnumTable<Self> = {
+                let __gql_values: &'static [Self] = &[$(Self::$values),*];
+                // Of the types that are made here, only an enum without fields can be cast.
+                let _ = __gql_values[0] as ::core::primitive::isize;
+                // SAFETY: as it can be cast, all bytes of a value have been written if it has
+                // but one.
+                unsafe {
+                    $crate::resolver_utils::EnumTable::whole(
+                        [$crate::__rust_name!($ty), $name, $description],
+                        &[$($names),*], __gql_values, &[$($texts),*],
+                    )
+                }
+            }$($more)*;
         }
-        #[allow(clippy::all, clippy::pedantic)]
         impl $crate::InputType for $ty {
             type RawValueType = Self;
-
-            const TYPE_REF: $crate::registry::TypeRef = $crate::resolver_utils::enum_ref::<Self>();
 
             const READS: $crate::resolver_utils::Reads<Self> =
                 $crate::resolver_utils::Reads::named();
         }
-        impl $crate::OutputType for $ty {
-            const TYPE_REF: $crate::registry::TypeRef = $crate::resolver_utils::enum_ref::<Self>();
-        }
+        impl $crate::OutputType for $ty {}
         impl $crate::resolver_utils::Output for $ty {
-            #[inline]
-            fn view(&self) -> $crate::resolver_utils::View<'_> {
-                $crate::resolver_utils::View::enumeration(
-                    $crate::resolver_utils::EnumType::name(*self),
-                )
-            }
-
-            #[inline]
-            fn into_returned<'__gql>(self) -> $crate::resolver_utils::Returned<'__gql> {
-                $crate::resolver_utils::Returned::view($crate::resolver_utils::View::enumeration(
-                    $crate::resolver_utils::EnumType::name(self),
-                ))
-            }
+            const HELD: $crate::resolver_utils::Shows<Self> =
+                $crate::resolver_utils::Shows::named();
         }
-        impl ::core::convert::From<$ty> for $crate::Value {
+        $(impl ::core::convert::From<$ty> for $crate::Value {
             #[inline]
-            fn from(value: $ty) -> Self {
-                $crate::resolver_utils::enum_value(value)
+            fn from($value: $ty) -> Self {
+                $crate::resolver_utils::enum_value($value)
             }
-        }
-    };
-}
-
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __enum_name {
-    ([] $this:ident $names:tt) => {
-        $crate::resolver_utils::enum_name(
-            <Self as $crate::resolver_utils::EnumType>::NAMES,
-            $this as ::core::primitive::usize,
-        )
-    };
-    ([numbered] $this:ident [$($name:literal $value:ident)*]) => {
-        match $this {
-            $(Self::$value => $name,)*
-        }
+        })?
     };
 }
 

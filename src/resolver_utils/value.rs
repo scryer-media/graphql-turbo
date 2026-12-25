@@ -169,7 +169,7 @@ pub(super) fn write_inner(
         Kind::Slice(items) => return write_items(Items::Slice(*items), scope, field, out),
         Kind::Items(items) => return write_items(Items::Views(items), scope, field, out),
         Kind::Owned(output) => {
-            let inner = output.get().view();
+            let inner = output.get().viewed();
             let nullable = view.nullable || inner.nullable;
             return write_view(&View { nullable, ..inner }, scope, at, field, out);
         }

@@ -159,7 +159,7 @@ fn item_batches(
 ) -> Option<bool> {
     match &item.kind {
         Kind::Null | Kind::Error(_) => None,
-        Kind::Owned(output) => item_batches(&output.get().view(), scope, field),
+        Kind::Owned(output) => item_batches(&output.get().viewed(), scope, field),
         _ => Some(item.as_object().is_some_and(|object| {
             // Most types have no such resolver, and need no plan yet.
             has_batches(object) && selects_batch(object, scope, field)

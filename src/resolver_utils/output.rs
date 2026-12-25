@@ -11,7 +11,7 @@ use crate::{
     ServerError, ServerResult, Value,
     resolver_utils::{
         ContainerType, HeldObject, ObjectRef,
-        layout::Slice,
+        layout::{Shows, Slice},
         list::Items,
         not_finite,
         pinned::{Fresh, Pinned, Together, keep, pin},
@@ -21,14 +21,29 @@ use crate::{
 
 /// A value that can go into a response. The derive macros implement it.
 pub trait Output: Send + Sync {
-    /// What the value is.
-    #[cfg(feature = "resolvers")]
-    fn view(&self) -> View<'_>;
+    /// How the library gets to the view without code for this type.
+    #[doc(hidden)]
+    const HELD: Shows<Self> = Shows::UNKNOWN;
 
-    #[cfg(not(feature = "resolvers"))]
-    #[allow(missing_docs)]
+    /// What the value is.
+    ///
+    /// It has a default for the types of the derive macros. Another type does not compile
+    /// where it is used without it.
+    ///
+    #[cfg_attr(feature = "resolvers", doc = "```compile_fail,E0080")]
+    #[cfg_attr(not(feature = "resolvers"), doc = "```ignore")]
+    /// use graphql_turbo::Output;
+    ///
+    /// struct Number(i32);
+    ///
+    /// impl Output for Number {}
+    ///
+    /// # fn main() {
+    /// Number(1).view();
+    /// # }
+    /// ```
     fn view(&self) -> View<'_> {
-        View::null()
+        super::layout::held_view(self)
     }
 
     /// The value, to be kept until it is in the response.
@@ -37,6 +52,17 @@ pub trait Output: Send + Sync {
     where
         Self: Sized + 'a,
     {
+        // The name of an enum is all there is to it, and is there for good.
+        if const { Self::HELD.is_enum() } {
+            let view = View {
+                kind: match self.view().kind {
+                    Kind::Enum(name) => Kind::Enum(name),
+                    _ => Kind::Null,
+                },
+                nullable: false,
+            };
+            return Returned::view(view);
+        }
         keep(self)
     }
 
@@ -48,6 +74,18 @@ pub trait Output: Send + Sync {
         Self: Sized,
     {
         false
+    }
+}
+
+/// [`Output`] as it can be a trait object.
+pub(crate) trait Viewed: Send + Sync {
+    fn viewed(&self) -> View<'_>;
+}
+
+impl<T: Output> Viewed for T {
+    #[inline]
+    fn viewed(&self) -> View<'_> {
+        self.view()
     }
 }
 
@@ -86,7 +124,7 @@ pub(super) enum Kind<'a> {
     Slice(Slice<'a>),
     Items(Vec<View<'a>>),
     /// Something that was made for this view.
-    Owned(Pinned<dyn Output + 'a>),
+    Owned(Pinned<dyn Viewed + 'a>),
     /// Another view, kept elsewhere.
     Borrowed(&'a View<'a>),
     Error(Box<Error>),
@@ -295,7 +333,7 @@ impl<'a> View<'a> {
         let Kind::Owned(output) = &self.kind else {
             return Self::borrowed(self);
         };
-        let inner = output.get().view();
+        let inner = output.get().viewed();
         Self {
             nullable: inner.nullable || self.nullable,
             ..inner
@@ -357,7 +395,7 @@ pub(super) const fn unsigned_fits(value: u64) -> bool {
 pub struct Returned<'a>(pub(super) View<'a>);
 
 impl<'a> Returned<'a> {
-    pub(super) const fn owned(output: Pinned<dyn Output + 'a>) -> Self {
+    pub(super) const fn owned(output: Pinned<dyn Viewed + 'a>) -> Self {
         Self(View::of(Kind::Owned(output)))
     }
 

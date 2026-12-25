@@ -15,7 +15,7 @@ use crate::{
     resolver_utils::{
         HeldColumns, HeldObject,
         list::{Begun, item_of, resolve_items},
-        output::{Call, Kind, Output, Returned, View},
+        output::{Call, Kind, Returned, View, Viewed},
         pinned::{Pinned, pin},
         rows::single_batch_value,
         value::resolve_view,
@@ -718,14 +718,13 @@ pub(crate) fn resolve_entity<'a>(
 
 /// Resolves a value with the selection set of its field. `ty` is its type in
 /// the schema.
-#[doc(hidden)]
-pub fn resolve_output<'a>(
-    value: &'a dyn Output,
+pub(crate) fn resolve_output<'a>(
+    value: &'a dyn Viewed,
     ctx: &'a ContextSelectionSet<'a>,
     field: &'a Positioned<Field>,
     ty: Option<&'a str>,
 ) -> Pin<Box<dyn Future<Output = ServerResult<Value>> + Send + 'a>> {
-    Box::pin(async move { resolve_view(&value.view(), ctx, field, ty).await })
+    Box::pin(async move { resolve_view(&value.viewed(), ctx, field, ty).await })
 }
 
 #[cfg(feature = "dynamic-schema")]

@@ -18,6 +18,7 @@ pub use check::SchemaError;
 pub use coordinate::{SchemaCoordinate, SchemaCoordinateError, SchemaElement};
 pub use export_sdl::SDLExportOptions;
 #[doc(hidden)]
+pub(crate) use static_desc::Kept;
 pub use static_desc::*;
 
 pub use crate::model::{__DirectiveLocation, location_traits};

@@ -146,6 +146,64 @@ pub struct Check {
 }
 
 impl Validators {
+    /// The method of a field's options that takes the limits there are, if there is
+    /// nothing else to check: no pattern, no code of the user and no items on their own.
+    pub fn limits(&self, crate_name: &syn::Path) -> Option<TokenStream> {
+        let this = &self.0;
+        if this.regex.is_some() || !this.custom.is_empty() || this.list {
+            return None;
+        }
+        let limit = |name: &str, value: TokenStream| {
+            let name = Ident::new(name, Span::call_site());
+            code!([crate_name, name, value] #crate_name::validators::limits::Limit::#name(#value),)
+        };
+        let number = |name, value: &Option<Number>| {
+            let bound = match value.as_ref()? {
+                Number::F64(value) => quote!(Float(#value)),
+                Number::Int(value) => quote!(Int(#value)),
+            };
+            let bound = quote!(#crate_name::validators::limits::Bound::#bound);
+            Some(limit(name, bound))
+        };
+        let size = |name, value: Option<usize>| Some(limit(name, value?.into_token_stream()));
+        let mut of_each = [
+            (
+                "text",
+                vec![
+                    size("MaxLength", this.max_length),
+                    size("MinLength", this.min_length),
+                    size("CharsMaxLength", this.chars_max_length),
+                    size("CharsMinLength", this.chars_min_length),
+                ],
+            ),
+            (
+                "number",
+                vec![
+                    number("MultipleOf", &this.multiple_of),
+                    number("Maximum", &this.maximum),
+                    number("Minimum", &this.minimum),
+                ],
+            ),
+            (
+                "items",
+                vec![
+                    size("MaxItems", this.max_items),
+                    size("MinItems", this.min_items),
+                ],
+            ),
+        ]
+        .into_iter()
+        .map(|(method, limits)| (method, limits.into_iter().flatten().collect::<Vec<_>>()))
+        .filter(|(_, limits)| !limits.is_empty());
+        // No type has two kinds of them.
+        let (Some((method, limits)), None) = (of_each.next(), of_each.next()) else {
+            return None;
+        };
+        let method = Ident::new(method, Span::call_site());
+        let limits: TokenStream = limits.into_iter().collect();
+        Some(quote!(.#method(&[#limits])))
+    }
+
     /// The code that checks `value`. `on_check` gets each check and makes a
     /// statement of it.
     pub fn create_validators(

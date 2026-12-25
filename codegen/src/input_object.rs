@@ -140,10 +140,13 @@ fn expand(
             .process_with
             .as_ref()
             .map(|fn_path| quote!(if __given { #fn_path(&mut *__gql_value); }));
-        let validators = field
-            .validator
-            .clone()
-            .filter(|_| mode == Mode::Full)
+        let validator = field.validator.as_ref().filter(|_| mode == Mode::Full);
+        let limits = validator
+            .filter(|_| field.process_with.is_none())
+            .and_then(|validator| validator.limits(&crate_name));
+        let validators = validator
+            .filter(|_| limits.is_none())
+            .cloned()
             .unwrap_or_default()
             .create_validators(&crate_name, quote!(__gql_value), field.secret, &|check| {
                 let Check { result, complete } = check;
@@ -182,6 +185,7 @@ fn expand(
                 quote!(.check(|#params| { #body }))
             }
         });
+        let check = limits.or(check);
         let secret = field.secret.then(|| quote!(.secret()));
 
         if tabled && field.flatten {

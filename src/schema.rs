@@ -38,7 +38,8 @@ use crate::{
         MetaTypeName, Registry, SDLExportOptions, SchemaCoordinate, SchemaCoordinateError,
         SchemaElement, SchemaError,
     },
-    resolver_utils::{Output, Root, resolve_object},
+    resolver_utils::Viewed,
+    resolver_utils::{Root, resolve_object},
     schema_only::{self, SCHEMA_ONLY},
     subscription::RootSubscription,
     validation::{Input, Limits, ValidationMode, check_rules, is_valid_input_value},
@@ -73,8 +74,8 @@ pub(crate) type ErrorMapper = Box<dyn Fn(ServerError) -> ServerError + Send + Sy
 /// What a [`SchemaBuilder`] holds. It does not name the types of the roots, so
 /// neither does what is done with it.
 struct Parts {
-    query: Box<dyn Output>,
-    mutation: Box<dyn Output>,
+    query: Box<dyn Viewed>,
+    mutation: Box<dyn Viewed>,
     subscription: Box<dyn RootSubscription>,
     registry: Registry,
     data: Data,
@@ -524,8 +525,8 @@ impl<Query, Mutation, Subscription> SchemaBuilder<Query, Mutation, Subscription>
 
 impl Parts {
     fn new(
-        query: Box<dyn Output>,
-        mutation: Box<dyn Output>,
+        query: Box<dyn Viewed>,
+        mutation: Box<dyn Viewed>,
         subscription: Box<dyn RootSubscription>,
         registry: Registry,
     ) -> Box<Self> {
@@ -590,8 +591,8 @@ impl Deref for SchemaEnv {
 /// What a [`Schema`] holds. Like [`Parts`], it does not name the types of the
 /// roots: requests run in this crate, whatever the schema.
 pub(crate) struct SchemaInner {
-    query: Box<dyn Output>,
-    mutation: Box<dyn Output>,
+    query: Box<dyn Viewed>,
+    mutation: Box<dyn Viewed>,
     subscription: Box<dyn RootSubscription>,
     checks: Checks,
     error_mapper: Option<ErrorMapper>,
@@ -1393,10 +1394,10 @@ pub(crate) fn prepare_request<'a>(
 /// Resolves one of the root objects, whose fields are those of the operation.
 async fn resolve_root(
     ctx: &ContextSelectionSet<'_>,
-    root: &dyn Output,
+    root: &dyn Viewed,
     which: Root,
 ) -> ServerResult<Value> {
-    let view = root.view();
+    let view = root.viewed();
     match view.as_object() {
         Some(object) => resolve_object(ctx, object, Some(which)).await,
         None => Err(ServerError::coded(

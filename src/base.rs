@@ -96,9 +96,7 @@ pub trait InputType: Send + Sync + Sized {
     #[doc(hidden)]
     const TYPE_REF: registry::TypeRef = match Self::READS.type_ref() {
         Some(table) => table,
-        None => registry::TypeRef::new(
-            const { &registry::TypeTable::code(<Self as InputType>::create_type_info) },
-        ),
+        None => registry::TypeRef::input_code::<Self>(),
     };
 
     /// How the library reads a value of this type without code for it.
@@ -203,14 +201,12 @@ pub trait OutputType: Output {
     #[doc(hidden)]
     const TYPE_REF: registry::TypeRef = match Self::SHOWS.type_ref() {
         Some(table) => table,
-        None => registry::TypeRef::new(
-            const { &registry::TypeTable::code(<Self as OutputType>::create_type_info) },
-        ),
+        None => registry::TypeRef::output_code::<Self>(),
     };
 
     /// How the library gets to the view of a value without code for this type.
     #[doc(hidden)]
-    const SHOWS: Shows<Self> = Shows::UNKNOWN;
+    const SHOWS: Shows<Self> = Self::HELD;
 }
 
 impl<T: Output + ?Sized> Output for &T {

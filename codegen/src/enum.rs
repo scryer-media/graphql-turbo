@@ -8,7 +8,7 @@ use crate::{
     args::{self, RenameRuleExt, RenameTarget, TypeDirectiveLocation},
     code::code,
     entry::has_visible,
-    static_desc,
+    static_desc, table,
     utils::{
         GeneratorResult, gen_directive_calls, get_crate_path, get_rustdoc, texts, type_name_of,
         visible_fn,
@@ -207,7 +207,7 @@ fn expand(
     // What the type and the names say is one constant, which the library writes with
     // all else that such an enum needs.
     if tabled {
-        let table = enum_table(
+        let described = enum_table(
             &crate_name,
             enum_args,
             &type_name,
@@ -215,18 +215,14 @@ fn expand(
             &descriptions,
             all_plain,
         );
-        let Some(table) = table else {
+        let Some(described) = described else {
             return Ok(None);
         };
-        let numbered = e.iter().any(|variant| variant.numbered);
-        let numbered = numbered.then(|| quote!(numbered));
-        let make = match mode {
-            Mode::SchemaOnly => quote!(__schema_enum!),
-            Mode::Full => quote!(__enum!),
-        };
+        let value = (mode == Mode::Full).then(|| quote!(value));
+        let allow = table::allow_unsafe(enum_args.internal);
         return Ok(Some(
-            code! {[crate_name, make, numbered, table, remote_conversion, display]
-                #crate_name::#make { [#numbered] #table }
+            code! {[crate_name, allow, value, described, remote_conversion, display]
+                #crate_name::__enum! { #allow [#value] #described }
                 #remote_conversion
                 #display
             },
