@@ -43,6 +43,8 @@ pub struct Plan {
     pub size: AtomicUsize,
     /// How many fields need more than writing what the object holds.
     pub slots: usize,
+    /// How many fields are [plain](PlannedField::is_plain).
+    pub plain: usize,
     /// Whether one of the fields is a [`Source::Batch`].
     pub batches: bool,
     /// Whether an object inside one of these had to wait. Turns true for good
@@ -67,6 +69,17 @@ pub struct PlannedField {
     /// Set when the field has a guard: whether the field is `null` when it
     /// refuses, rather than an error.
     pub guard: Option<bool>,
+}
+
+impl PlannedField {
+    /// Whether all there is to do is to call a resolver: there is no guard to
+    /// ask, and no directive to run.
+    #[must_use]
+    pub fn is_plain(&self) -> bool {
+        matches!(self.source, Source::Call(_))
+            && self.guard.is_none()
+            && self.field.node.directives.is_empty()
+    }
 }
 
 /// How to get the value of a field. The numbers are slots in the table of the
@@ -166,6 +179,7 @@ mod tests {
             immediate: AtomicBool::new(true),
             size: AtomicUsize::new(0),
             slots: 0,
+            plain: 0,
             batches: false,
             nested_waits: AtomicBool::new(false),
         })

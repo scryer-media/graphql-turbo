@@ -27,7 +27,7 @@ use crate::{
         types::{OperationType, Selection, SelectionSet},
     },
     registry::{Registry, SDLExportOptions},
-    resolver_utils::{Output, ResolveObject, Root},
+    resolver_utils::{Output, Root, resolve_object},
     subscription::{RootSubscription, collect_subscription_streams},
     validation::{ValidationMode, check_rules},
 };
@@ -1155,7 +1155,7 @@ async fn resolve_root(
 ) -> ServerResult<Value> {
     let view = root.view();
     match view.as_object() {
-        Some(object) => ResolveObject::root(ctx, object, which).await,
+        Some(object) => resolve_object(ctx, object, Some(which)).await,
         None => Err(ServerError::new("A root is not an object.", None)),
     }
 }

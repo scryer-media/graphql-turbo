@@ -88,6 +88,7 @@ impl<'a> WriteScope<'a> {
                 .iter()
                 .filter(|field| !matches!(field.source, Source::Typename | Source::Now(_)))
                 .count(),
+            plain: fields.iter().filter(|field| field.is_plain()).count(),
             nested_waits: AtomicBool::new(false),
             fields,
         })

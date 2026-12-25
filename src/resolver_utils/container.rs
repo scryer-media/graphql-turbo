@@ -453,6 +453,16 @@ async fn finish(
     .await
 }
 
+/// Resolves what the resolver of a plain field returned.
+pub(super) fn finish_field<'a>(returned: Returned<'a>, ctx: &'a Context<'a>) -> BoxFieldResult<'a> {
+    Box::pin(async move {
+        match finish(returned, ctx, None).await {
+            Ok(value) => Ok(Some(value)),
+            Err(err) => Err(ctx.complete_error_path(err)),
+        }
+    })
+}
+
 /// Resolves the field an object has by the name in `ctx`, when the plan does not
 /// say where it is.
 fn run_named<'a>(

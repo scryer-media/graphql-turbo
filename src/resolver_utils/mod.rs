@@ -23,7 +23,7 @@ pub use container::{ObjectName, ObjectTable, resolve_output};
 pub use r#enum::*;
 #[doc(hidden)]
 pub use field_return::*;
-pub(crate) use fields::{ResolveObject, Root};
+pub(crate) use fields::{Root, resolve_object};
 #[doc(hidden)]
 pub use input::{
     InputFields, InputValues, input_field, input_fields, input_flatten, input_values, put_field,

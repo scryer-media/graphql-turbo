@@ -166,20 +166,20 @@ const MAX_RESERVED: usize = 1 << 16;
 ///
 /// Objects with a `#[graphql(batch)]` resolver that the query selects are
 /// resolved together instead.
-pub(super) fn resolve_items<'a>(
+pub(super) async fn resolve_items<'a>(
     items: Items<'a>,
     ctx: &'a ContextSelectionSet<'a>,
     field: &'a Positioned<Field>,
     ty: Option<&'a str>,
-) -> BoxValue<'a> {
+) -> ServerResult<Value> {
     let hooks = ctx.query_env.extensions.has_resolve_hooks();
     let scope = WriteScope::new(ctx);
     if !hooks && may_batch(items, scope, field) {
-        return resolve_list_rows(ctx, field, items);
+        return resolve_list_rows(ctx, field, items).await;
     }
     let mut started = false;
     let mut texts = ItemTexts::default();
-    Box::pin(poll_fn(move |cx| {
+    poll_fn(move |cx| {
         if started {
             return texts.poll(cx.waker(), false);
         }
@@ -206,20 +206,32 @@ pub(super) fn resolve_items<'a>(
                 }
             }
             let ctx = ctx.with_index(index);
-            let future: BoxValue<'a> = if hooks {
-                Box::pin(resolve_item_with_hooks(
-                    item,
-                    ctx,
-                    field,
-                    ty.unwrap_or_default(),
-                ))
-            } else {
-                Box::pin(resolve_item(item, ctx, field, None))
-            };
+            let future = box_item(item, ctx, field, ty, hooks);
             texts.start(future, len - index, cx.waker())?;
         }
         texts.poll(cx.waker(), true)
-    }))
+    })
+    .await
+}
+
+/// The future of an item. Items may have lists in them, and so on.
+fn box_item<'a>(
+    item: View<'a>,
+    ctx: ContextSelectionSet<'a>,
+    field: &'a Positioned<Field>,
+    ty: Option<&'a str>,
+    hooks: bool,
+) -> BoxValue<'a> {
+    if hooks {
+        Box::pin(resolve_item_with_hooks(
+            item,
+            ctx,
+            field,
+            ty.unwrap_or_default(),
+        ))
+    } else {
+        Box::pin(resolve_item(item, ctx, field, None))
+    }
 }
 
 async fn resolve_item<'a>(

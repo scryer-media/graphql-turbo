@@ -298,7 +298,8 @@ impl<'a> Returned<'a> {
     }
 }
 
-type BoxReturned<'a> = Pin<Box<dyn Future<Output = Result<Returned<'a>, Error>> + Send + 'a>>;
+pub(super) type BoxReturned<'a> =
+    Pin<Box<dyn Future<Output = Result<Returned<'a>, Error>> + Send + 'a>>;
 
 /// What became of calling a resolver. The code the macros generate makes these.
 #[doc(hidden)]
@@ -361,15 +362,34 @@ impl<'a> Call<'a> {
         }
     }
 
+    /// What there is to wait for.
+    pub(super) fn start(self, ctx: &Context<'_>) -> ServerResult<Started<'a>> {
+        match self.0 {
+            Called::Now(result) => Ok(Started::Returned(result)),
+            Called::Later(future) => Ok(Started::Waits(future)),
+            Called::Failed(err) => Err(ctx.complete_error_path(*err)),
+        }
+    }
+
     /// Waits for the resolver.
     pub(super) async fn wait(self, ctx: &Context<'_>) -> ServerResult<Returned<'a>> {
-        let result = match self.0 {
-            Called::Now(result) => result,
-            Called::Later(future) => future.await,
-            Called::Failed(err) => return Err(ctx.complete_error_path(*err)),
+        let result = match self.start(ctx)? {
+            Started::Returned(result) => result,
+            Started::Waits(future) => future.await,
         };
-        result.map_err(|err| ctx.set_error_path(err.into_server_error(ctx.item.pos)))
+        result.map_err(|err| resolver_error(ctx, err))
     }
+}
+
+/// A resolver that was called.
+pub(super) enum Started<'a> {
+    Returned(Result<Returned<'a>, Error>),
+    Waits(BoxReturned<'a>),
+}
+
+#[cold]
+pub(super) fn resolver_error(ctx: &Context<'_>, err: Error) -> ServerError {
+    ctx.set_error_path(err.into_server_error(ctx.item.pos))
 }
 
 // These are not functions of `Call`: when one is called through a type, the

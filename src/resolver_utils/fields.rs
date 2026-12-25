@@ -1,32 +1,24 @@
-use std::{future::Future, pin::Pin, sync::atomic::Ordering, task::Poll};
+use std::{
+    future::poll_fn,
+    sync::atomic::Ordering,
+    task::{Poll, ready},
+};
 
 use crate::{
-    ContextBase, ContextSelectionSet, JsonWriter, Positioned, QueryPathNode, QueryPathSegment,
-    ServerResult, Value,
+    Context, ContextBase, ContextSelectionSet, JsonWriter, Positioned, QueryPathNode,
+    QueryPathSegment, ServerResult, Value,
     parser::types::{
         Field,
         plan::{Plan, PlannedField, Source},
     },
     resolver_utils::{
         WriteScope,
-        container::{BoxFieldResult, ContainerType, Way, part_of, resolve_field},
+        container::{BoxFieldResult, ContainerType, Way, finish_field, part_of, resolve_field},
+        output::{BoxReturned, Started, resolver_error},
         turns::Turns,
         value::write_view,
     },
 };
-
-/// Resolves an object: its fields, and their text.
-///
-/// Resolvers run first, and the text is only written once all of their values
-/// are there. Until then an object that waits is no more than their futures,
-/// and what it writes is still at hand when it is copied to where it belongs.
-pub(crate) struct ResolveObject<'a> {
-    ctx: &'a ContextSelectionSet<'a>,
-    object: &'a dyn ContainerType,
-    fields: Fields<'a>,
-    query_root: bool,
-    set: Option<Set<'a>>,
-}
 
 /// Which object of an operation is resolved.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -37,66 +29,51 @@ pub(crate) enum Root {
     Mutation,
 }
 
-impl<'a> ResolveObject<'a> {
-    pub(crate) fn new(ctx: &'a ContextSelectionSet<'a>, object: &'a dyn ContainerType) -> Self {
-        Self {
-            ctx,
-            object,
-            fields: Fields::new(!object.table().serial),
-            query_root: false,
-            set: None,
-        }
+/// Resolves an object: its fields, and their text. `root` is for the object an
+/// operation starts with.
+///
+/// Resolvers run first, and the text is only written once all of their values
+/// are there. Until then an object that waits is no more than their futures,
+/// and what it writes is still at hand when it is copied to where it belongs.
+pub(crate) async fn resolve_object<'a>(
+    ctx: &'a ContextSelectionSet<'a>,
+    object: &'a dyn ContainerType,
+    root: Option<Root>,
+) -> ServerResult<Value> {
+    let query_root = root == Some(Root::Query);
+    let parallel = match root {
+        Some(root) => root == Root::Query,
+        None => !object.table().serial,
+    };
+    let scope = WriteScope::new(ctx);
+    let plan = scope.plan(&ctx.item.node, object)?;
+    let hooks = ctx.query_env.extensions.has_resolve_hooks();
+    let set = Set {
+        way: Way {
+            type_name: &plan.type_name,
+            hooks,
+            query_root,
+        },
+        each: hooks || !parallel || (query_root && crate::types::introspection_only(ctx)),
+        scope,
+        plan,
+        ctx,
+        object,
+    };
+    // The resolvers of plain fields borrow these.
+    let mut contexts = Vec::new();
+    if !set.each && !query_root {
+        contexts.reserve_exact(plan.plain);
+        contexts.extend(
+            plan.fields
+                .iter()
+                .filter(|planned| planned.is_plain())
+                .map(|planned| set.context(planned)),
+        );
     }
-
-    pub(crate) fn root(
-        ctx: &'a ContextSelectionSet<'a>,
-        object: &'a dyn ContainerType,
-        root: Root,
-    ) -> Self {
-        Self {
-            ctx,
-            object,
-            fields: Fields::new(root == Root::Query),
-            query_root: root == Root::Query,
-            set: None,
-        }
-    }
-
-    fn set(&self) -> ServerResult<Set<'a>> {
-        let scope = WriteScope::new(self.ctx);
-        let plan = scope.plan(&self.ctx.item.node, self.object)?;
-        let hooks = self.ctx.query_env.extensions.has_resolve_hooks();
-        Ok(Set {
-            way: Way {
-                type_name: &plan.type_name,
-                hooks,
-                query_root: self.query_root,
-            },
-            each: hooks
-                || !self.fields.parallel
-                || (self.query_root && crate::types::introspection_only(self.ctx)),
-            scope,
-            plan,
-            ctx: self.ctx,
-            object: self.object,
-        })
-    }
-}
-
-impl Future for ResolveObject<'_> {
-    type Output = ServerResult<Value>;
-
-    fn poll(self: Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> Poll<Self::Output> {
-        let this = self.get_mut();
-        let set = match &this.set {
-            Some(set) => set,
-            None => {
-                let set = this.set()?;
-                this.set.insert(set)
-            }
-        };
-        this.fields.poll(cx, set)
-    }
+    let mut fields = Fields::new(parallel);
+    fields.start(&set, &contexts);
+    poll_fn(|cx| fields.poll(cx, &set)).await
 }
 
 /// A field that turned out to have to wait after the text around it was
@@ -106,12 +83,65 @@ struct LateField<'a> {
     value: BoxFieldResult<'a>,
 }
 
+/// How far the resolver of a field is.
+enum Resolver<'a> {
+    /// It is called once it is polled. There is no guard, and nothing else that
+    /// comes before it.
+    Plain(&'a dyn ContainerType, u16, &'a Context<'a>),
+    /// It was called, and has not returned.
+    Called(BoxReturned<'a>, &'a Context<'a>),
+    /// All there is to do for the field.
+    Whole(BoxFieldResult<'a>),
+}
+
+impl<'a> Resolver<'a> {
+    fn poll(
+        &mut self,
+        cx: &mut std::task::Context<'_>,
+        scope: WriteScope<'_>,
+    ) -> Poll<ServerResult<Value>> {
+        let (result, ctx) = match self {
+            Self::Plain(object, slot, ctx) => {
+                let ctx = *ctx;
+                match object.call(*slot, ctx).start(ctx)? {
+                    Started::Returned(result) => (result, ctx),
+                    Started::Waits(mut future) => match future.as_mut().poll(cx) {
+                        Poll::Ready(result) => (result, ctx),
+                        Poll::Pending => {
+                            *self = Self::Called(future, ctx);
+                            return Poll::Pending;
+                        }
+                    },
+                }
+            }
+            Self::Called(future, ctx) => (ready!(future.as_mut().poll(cx)), *ctx),
+            Self::Whole(future) => {
+                return future.as_mut().poll(cx).map_ok(Option::unwrap_or_default);
+            }
+        };
+        let returned = result.map_err(|err| resolver_error(ctx, err))?;
+        let returned = match returned.into_value() {
+            Ok(value) => return Poll::Ready(Ok(value)),
+            Err(returned) => returned,
+        };
+        // A list of scalars, most likely.
+        if ctx.item.node.selection_set.node.items.is_empty() {
+            let mut out = JsonWriter::default();
+            if write_view(&returned.as_view(), scope, ctx.item, &mut out) {
+                return Poll::Ready(Ok(out.finish()));
+            }
+        }
+        *self = Self::Whole(finish_field(returned, ctx));
+        self.poll(cx, scope)
+    }
+}
+
 /// A field that needs more than writing what the object holds.
 enum Slot<'a> {
     /// Its resolver has not been polled yet.
-    New(BoxFieldResult<'a>),
+    New(Resolver<'a>),
     /// Its resolver waits for something.
-    Waiting(BoxFieldResult<'a>),
+    Waiting(Resolver<'a>),
     /// Its value is there.
     Done(Value),
     /// The object holds it, and it is written with the rest unless something in
@@ -122,7 +152,7 @@ enum Slot<'a> {
 /// How far an object is.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Step {
-    /// Make the futures of the fields with a resolver.
+    /// Poll the resolvers for the first time.
     Start,
     /// Wait for them.
     Wait,
@@ -171,17 +201,16 @@ impl<'a> Fields<'a> {
         set: &Set<'a>,
     ) -> Poll<ServerResult<Value>> {
         if self.step == Step::Start {
-            self.start(set);
             self.step = Step::Wait;
-            self.poll_new(cx)?;
+            self.poll_new(cx, set.scope)?;
         } else if self.step == Step::Wait {
-            self.poll_woken(cx)?;
+            self.poll_woken(cx, set.scope)?;
         }
         if self.step == Step::Wait {
             if self.unresolved > 0 && self.held > 0 {
                 self.next = 0;
                 self.start_held(set);
-                self.poll_new(cx)?;
+                self.poll_new(cx, set.scope)?;
             }
             if self.unresolved > 0 {
                 return Poll::Pending;
@@ -210,21 +239,25 @@ impl<'a> Fields<'a> {
     }
 
     /// Polls the resolvers that were just made.
-    fn poll_new(&mut self, cx: &mut std::task::Context<'_>) -> ServerResult<()> {
+    fn poll_new(
+        &mut self,
+        cx: &mut std::task::Context<'_>,
+        scope: WriteScope<'_>,
+    ) -> ServerResult<()> {
         if !self.parallel {
-            return self.poll_in_order(cx);
+            return self.poll_in_order(cx, scope);
         }
         for (at, slot) in self.slots.iter_mut().enumerate() {
-            if let Slot::New(future) = slot {
+            if let Slot::New(resolver) = slot {
                 let mut cx = std::task::Context::from_waker(self.turns.waker(at, cx.waker()));
-                match future.as_mut().poll(&mut cx)? {
+                match resolver.poll(&mut cx, scope)? {
                     Poll::Ready(value) => {
                         self.unresolved -= 1;
-                        *slot = Slot::Done(value.unwrap_or_default());
+                        *slot = Slot::Done(value);
                     }
                     Poll::Pending => {
-                        if let Slot::New(future) = std::mem::replace(slot, Slot::Held) {
-                            *slot = Slot::Waiting(future);
+                        if let Slot::New(resolver) = std::mem::replace(slot, Slot::Held) {
+                            *slot = Slot::Waiting(resolver);
                         }
                     }
                 }
@@ -234,31 +267,39 @@ impl<'a> Fields<'a> {
     }
 
     /// Polls the resolvers that wait and may go on.
-    fn poll_woken(&mut self, cx: &mut std::task::Context<'_>) -> ServerResult<()> {
+    fn poll_woken(
+        &mut self,
+        cx: &mut std::task::Context<'_>,
+        scope: WriteScope<'_>,
+    ) -> ServerResult<()> {
         if !self.parallel {
-            return self.poll_in_order(cx);
+            return self.poll_in_order(cx, scope);
         }
         let (slots, unresolved) = (&mut self.slots, &mut self.unresolved);
         self.turns.begin(cx.waker());
         self.turns.each(0, slots.len(), cx.waker(), |at, cx| {
-            if let Slot::Waiting(future) = &mut slots[at]
-                && let Poll::Ready(value) = future.as_mut().poll(cx)?
+            if let Slot::Waiting(resolver) = &mut slots[at]
+                && let Poll::Ready(value) = resolver.poll(cx, scope)?
             {
                 *unresolved -= 1;
-                slots[at] = Slot::Done(value.unwrap_or_default());
+                slots[at] = Slot::Done(value);
             }
             Ok(())
         })
     }
 
     /// Polls the resolvers up to the first one that waits.
-    fn poll_in_order(&mut self, cx: &mut std::task::Context<'_>) -> ServerResult<()> {
+    fn poll_in_order(
+        &mut self,
+        cx: &mut std::task::Context<'_>,
+        scope: WriteScope<'_>,
+    ) -> ServerResult<()> {
         for slot in &mut self.slots {
-            if let Slot::New(future) | Slot::Waiting(future) = slot {
-                match future.as_mut().poll(cx)? {
+            if let Slot::New(resolver) | Slot::Waiting(resolver) = slot {
+                match resolver.poll(cx, scope)? {
                     Poll::Ready(value) => {
                         self.unresolved -= 1;
-                        *slot = Slot::Done(value.unwrap_or_default());
+                        *slot = Slot::Done(value);
                     }
                     Poll::Pending => break,
                 }
@@ -267,7 +308,10 @@ impl<'a> Fields<'a> {
         Ok(())
     }
 
-    fn start(&mut self, set: &Set<'a>) {
+    /// Makes the slots. `contexts` are those of the plain fields, in order, or
+    /// none of them are there: then these fields are resolved like the others.
+    fn start(&mut self, set: &Set<'a>, contexts: &'a [Context<'a>]) {
+        let mut contexts = contexts.iter();
         self.slots.reserve_exact(if set.each {
             set.plan.fields.len()
         } else {
@@ -286,9 +330,17 @@ impl<'a> Fields<'a> {
                         Slot::Held
                     }
                 }
+                Source::Call(slot)
+                    if planned.is_plain()
+                        && let Some(ctx) = contexts.next()
+                        && let Some(part) = part_of(set.object, planned) =>
+                {
+                    self.unresolved += 1;
+                    Slot::New(Resolver::Plain(part, slot, ctx))
+                }
                 _ => {
                     self.unresolved += 1;
-                    Slot::New(Self::resolve(set, planned))
+                    Slot::New(Resolver::Whole(set.resolve(planned)))
                 }
             };
             self.slots.push(slot);
@@ -316,7 +368,7 @@ impl<'a> Fields<'a> {
             Slot::Done(out.finish())
         } else {
             self.unresolved += 1;
-            Slot::New(Self::resolve(set, planned))
+            Slot::New(Resolver::Whole(set.resolve(planned)))
         }
     }
 
@@ -355,7 +407,7 @@ impl<'a> Fields<'a> {
                         }
                         self.late.push(LateField {
                             hole: out.hole(),
-                            value: Self::resolve(set, planned),
+                            value: set.resolve(planned),
                         });
                     }
                 }
@@ -373,23 +425,6 @@ impl<'a> Fields<'a> {
             _ => true,
         }
     }
-
-    /// The future of a field's resolver.
-    fn resolve(set: &Set<'a>, planned: &'a PlannedField) -> BoxFieldResult<'a> {
-        let field = &planned.field;
-        let ctx = ContextBase {
-            path_node: Some(QueryPathNode {
-                parent: set.ctx.path_node.as_ref(),
-                segment: QueryPathSegment::Name(&field.node.response_key().node),
-            }),
-            is_for_introspection: set.ctx.is_for_introspection,
-            item: field,
-            schema_env: set.ctx.schema_env,
-            query_env: set.ctx.query_env,
-            execute_data: set.ctx.execute_data,
-        };
-        resolve_field(set.object, planned, set.way, ctx)
-    }
 }
 
 /// An object and the fields that are asked of it.
@@ -405,6 +440,26 @@ struct Set<'a> {
 }
 
 impl<'a> Set<'a> {
+    fn context(&self, planned: &'a PlannedField) -> Context<'a> {
+        let field = &planned.field;
+        ContextBase {
+            path_node: Some(QueryPathNode {
+                parent: self.ctx.path_node.as_ref(),
+                segment: QueryPathSegment::Name(&field.node.response_key().node),
+            }),
+            is_for_introspection: self.ctx.is_for_introspection,
+            item: field,
+            schema_env: self.ctx.schema_env,
+            query_env: self.ctx.query_env,
+            execute_data: self.ctx.execute_data,
+        }
+    }
+
+    /// The future that does all there is to do for a field.
+    fn resolve(&self, planned: &'a PlannedField) -> BoxFieldResult<'a> {
+        resolve_field(self.object, planned, self.way, self.context(planned))
+    }
+
     fn write_held(&self, planned: &PlannedField, slot: u16, out: &mut JsonWriter) -> bool {
         write_held(self.object, planned, slot, self.scope, out)
     }
