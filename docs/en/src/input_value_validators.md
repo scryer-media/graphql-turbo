@@ -55,19 +55,7 @@ impl Query {
 
 ## What a client gets
 
-The error of a validator has a code, and the facts it is about in its extensions:
-
-| Validator | `code` | Extensions |
-| --- | --- | --- |
-| `maximum` | `VALUE_TOO_LARGE` | `limit`, `actual` |
-| `minimum` | `VALUE_TOO_SMALL` | `limit`, `actual` |
-| `multiple_of` | `VALUE_NOT_MULTIPLE` | `limit`, `actual` |
-| `max_length`, `chars_max_length` | `VALUE_TOO_LONG` | `limit`, `actual`, `unit` |
-| `min_length`, `chars_min_length` | `VALUE_TOO_SHORT` | `limit`, `actual`, `unit` |
-| `max_items` | `TOO_MANY_ITEMS` | `limit`, `actual` |
-| `min_items` | `TOO_FEW_ITEMS` | `limit`, `actual` |
-| `regex` | `VALUE_PATTERN_MISMATCH` | `pattern` |
-| `custom` | `BAD_USER_INPUT` | those you set |
+The error of a validator has a code, and the facts it is about in its extensions. The [reference of scalars and error codes](scalars.md#a-value-that-is-refused) has all of them. That of a `custom` validator is `BAD_USER_INPUT`, unless you set another.
 
 The `unit` is `BYTES` or `CHARACTERS`.
 

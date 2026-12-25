@@ -124,7 +124,8 @@ The integrations refuse the requests that any web page can make a browser send t
 - Fully supports async/await
 - Type safety
 - Rustfmt friendly (Procedural Macro)
-- Custom scalars
+- Scalars for dates, durations, UUIDs, bytes, 64-bit and exact numbers, and custom ones
+- Validators of arguments and input fields
 - Minimal overhead
 - Easy integration ([axum](https://crates.io/crates/axum), [actix-web](https://crates.io/crates/actix-web))
 - Upload files (Multipart request), with the `multipart` feature
@@ -154,7 +155,7 @@ Both serve subscriptions over WebSockets with their `ws` feature, which is off b
 
 ## Crate features
 
-This crate offers the following features. Only `serde_json` is activated by default. The integration crates have features of their own: `serde_json` and `sonic-rs`, which activate those of this crate, and `ws`.
+This crate offers the following features. Only `resolvers` and `serde_json` are activated by default. The integration crates have features of their own: `serde_json` and `sonic-rs`, which activate those of this crate, and `ws`.
 
 | feature                        | enables                                                                                                                                                                                       |
 | :----------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -186,6 +187,10 @@ This crate offers the following features. Only `serde_json` is activated by defa
 | **`tempfile`**                 | Keep the uploaded files of a request in a temporary file instead of in memory. Activates `multipart`.                                                                                         |
 | **`uuid`**                     | Integrate with the [`uuid` crate](https://crates.io/crates/uuid).                                                                                                                             |
 | **`url`**                      | Integrate with the [`url` crate](https://crates.io/crates/url).                                                                                                                               |
+
+### Scalars and validators
+
+[Scalars and error codes](docs/en/src/scalars.md) lists the scalars with their formats, limits and features, and the codes of the errors that validators make.
 
 ### JSON
 

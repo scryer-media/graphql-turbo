@@ -55,19 +55,7 @@ impl Query {
 
 ## 客户端得到什么
 
-校验器的错误带有错误码，并在扩展中给出相关的数据：
-
-| 校验器 | `code` | 扩展 |
-| --- | --- | --- |
-| `maximum` | `VALUE_TOO_LARGE` | `limit`、`actual` |
-| `minimum` | `VALUE_TOO_SMALL` | `limit`、`actual` |
-| `multiple_of` | `VALUE_NOT_MULTIPLE` | `limit`、`actual` |
-| `max_length`、`chars_max_length` | `VALUE_TOO_LONG` | `limit`、`actual`、`unit` |
-| `min_length`、`chars_min_length` | `VALUE_TOO_SHORT` | `limit`、`actual`、`unit` |
-| `max_items` | `TOO_MANY_ITEMS` | `limit`、`actual` |
-| `min_items` | `TOO_FEW_ITEMS` | `limit`、`actual` |
-| `regex` | `VALUE_PATTERN_MISMATCH` | `pattern` |
-| `custom` | `BAD_USER_INPUT` | 你设置的内容 |
+校验器的错误带有错误码，并在扩展中给出相关的数据。[标量和错误码的参考](scalars.md#被拒绝的值)列出了全部。`custom` 校验器的错误码是 `BAD_USER_INPUT`，除非你设置了别的。
 
 `unit` 是 `BYTES` 或 `CHARACTERS`。
 
