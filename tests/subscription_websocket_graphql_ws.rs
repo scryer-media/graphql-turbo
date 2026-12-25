@@ -1408,3 +1408,49 @@ impl AnyQuery {
         10
     }
 }
+
+/// A client that says nothing more is noticed also if there was no answer to the
+/// last thing it said.
+#[tokio::test(start_paused = true)]
+async fn a_client_that_went_silent_is_closed() {
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn value(&self) -> i32 {
+            1
+        }
+    }
+
+    struct Subscription;
+
+    #[Subscription]
+    impl Subscription {
+        async fn never(&self) -> impl Stream<Item = i32> {
+            futures_util::stream::pending()
+        }
+    }
+
+    for last in [
+        r#"{"type":"subscribe","id":"1","payload":{"query":"subscription { never }"}}"#,
+        r#"{"type":"complete","id":"1"}"#,
+        r#"{"type":"pong"}"#,
+    ] {
+        let schema = Schema::new(Query, EmptyMutation, Subscription).unwrap();
+        let (tx, rx) = mpsc::unbounded();
+        let mut socket = http::WebSocket::new(schema, rx, WebSocketProtocols::GraphQLWS)
+            .keepalive_timeout(TokioTimer::default(), Duration::from_secs(3));
+        tx.unbounded_send(r#"{"type":"connection_init"}"#.to_string())
+            .unwrap();
+        assert!(matches!(socket.next().await, Some(WsMessage::Text(_))));
+        let start = tokio::time::Instant::now();
+        tx.unbounded_send(last.to_string()).unwrap();
+        let end = tokio::time::timeout(Duration::from_secs(60), socket.next()).await;
+        assert_eq!(end, Ok(Some(WsMessage::Close(3008, "timeout".into()))));
+        assert!(
+            start.elapsed() < Duration::from_secs(4),
+            "{last}: {:?}",
+            start.elapsed()
+        );
+    }
+}
