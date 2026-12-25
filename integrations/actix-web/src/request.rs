@@ -182,12 +182,7 @@ fn body_error(err: PayloadError) -> io::Error {
         PayloadError::Incomplete(None) => io::Error::from(ErrorKind::UnexpectedEof),
         PayloadError::Overflow => io::Error::other(ParseRequestError::BodyTooLarge),
         PayloadError::UnknownLength => io::Error::other("a payload length is unknown"),
-        #[cfg(feature = "http2")]
-        PayloadError::Http2Payload(e) if e.is_io() => {
-            e.into_io().unwrap_or_else(|| ErrorKind::Other.into())
-        }
-        #[cfg(feature = "http2")]
-        PayloadError::Http2Payload(e) => io::Error::other(e),
+        // Among them what HTTP/2 says, which an application turns on in actix-web.
         _ => io::Error::other(err),
     }
 }

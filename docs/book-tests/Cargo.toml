@@ -36,7 +36,13 @@ graphql-turbo-actix-web = { path = "../../integrations/actix-web", features = ["
 
 # Crates referenced directly in book examples
 axum = { version = "0.8.1" }
-actix-web = { version = "4.5.1" }
+# Without its defaults for cookies and HTTP/2, which no example uses.
+actix-web = { version = "4.5.1", default-features = false, features = [
+    "macros",
+    "compress-brotli",
+    "compress-gzip",
+    "compress-zstd",
+] }
 tokio = { version = "1.37.0", features = ["rt", "time", "macros", "rt-multi-thread"] }
 tokio-stream = "0.1.15"
 futures-util = "0.3.30"

@@ -22,8 +22,7 @@ futures-util = { version = "0.3.30", default-features = false }
 tokio = { version = "1", features = ["sync"] }
 
 [features]
-http2 = ["actix-web/http2"]
-default = ["http2", "serde_json"]
+default = ["serde_json"]
 serde_json = ["graphql-turbo/serde_json"]
 sonic-rs = ["graphql-turbo/sonic-rs"]
 # Subscriptions over WebSockets.

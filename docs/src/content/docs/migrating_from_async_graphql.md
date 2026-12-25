@@ -3087,6 +3087,7 @@ Some documents are read differently. A keyword has to be a whole name, `queryA {
 | --- | --- |
 | The integrations for poem, rocket, warp and tide | axum or actix-web, or the functions of `graphql_turbo::http` in an integration of your own |
 | WebAssembly as a target | |
+| The feature `http2` of the actix-web integration, a default | The feature `http2` of `actix-web` itself, in your own manifest |
 | The extension `ApolloPersistedQueries` with `CacheStorage` and `LruCacheStorage` | [`SchemaBuilder::persisted_queries`](persisted_queries.md) |
 | The feature `boxed-trait` | Nothing. The hooks of extensions are always boxed |
 | The option `SDLExportOptions::include_specified_by` | Nothing. `@specifiedBy` is always written |

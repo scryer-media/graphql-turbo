@@ -71,5 +71,5 @@ graphql-turbo-axum = { version = "8.0.0", default-features = false, features = [
 | Crate | 特性 |
 | --- | --- |
 | `graphql-turbo-axum` | `serde_json`（默认）、`sonic-rs`、`ws` |
-| `graphql-turbo-actix-web` | `http2` 和 `serde_json`（默认）、`sonic-rs`、`ws` |
+| `graphql-turbo-actix-web` | `serde_json`（默认）、`sonic-rs`、`ws` |
 | `graphql-turbo-extras` | `email-address` 和 `serde_json`（默认）、`sonic-rs`、`opentelemetry` |

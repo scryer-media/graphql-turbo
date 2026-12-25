@@ -1766,6 +1766,10 @@ Documents that are read differently:
 - Subscriptions over WebSockets need the new `ws` feature of the axum and
   actix-web integrations, which is off by default. The multipart subscriptions
   over HTTP do not.
+- The actix-web integration has no feature `http2`, which was a default. An
+  application that serves HTTP/2 turns on `http2` of `actix-web` itself. The
+  integration no longer brings in `h2` 0.3, which has an advisory without a fix
+  (RUSTSEC-2026-0258).
 - The actix-web integration uses a channel of `tokio`, which `actix-web` needs
   anyway, in place of `async-channel`.
 - A multipart request whose `Content-Type` is not ASCII is answered with status 415

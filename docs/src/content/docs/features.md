@@ -71,5 +71,5 @@ The tables use `foldhash`. `hash-rapidhash` takes `rapidhash` for them, and `has
 | Crate | Features |
 | --- | --- |
 | `graphql-turbo-axum` | `serde_json` (default), `sonic-rs`, `ws` |
-| `graphql-turbo-actix-web` | `http2` and `serde_json` (default), `sonic-rs`, `ws` |
+| `graphql-turbo-actix-web` | `serde_json` (default), `sonic-rs`, `ws` |
 | `graphql-turbo-extras` | `email-address` and `serde_json` (default), `sonic-rs`, `opentelemetry` |

@@ -3086,6 +3086,7 @@ if let DocumentOperations::Multiple(operations) = &mut document.operations {
 | 已移除 | 替代 |
 | --- | --- |
 | poem、rocket、warp 和 tide 的集成 | axum 或 actix-web，或者用 `graphql_turbo::http` 的函数自己编写集成 |
+| actix-web 集成的 `http2` 特性（原为默认） | 在自己的清单中启用 `actix-web` 本身的 `http2` 特性 |
 | WebAssembly 目标 | |
 | 扩展 `ApolloPersistedQueries` 及 `CacheStorage`、`LruCacheStorage` | [`SchemaBuilder::persisted_queries`](persisted_queries.md) |
 | 特性 `boxed-trait` | 不需要。扩展的钩子总是装箱的 |
