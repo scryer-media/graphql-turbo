@@ -1,4 +1,5 @@
-//! `Int` is a signed integer of 32 bits, whatever the Rust type is.
+//! `Int` is a signed integer of 32 bits, whatever the Rust type is, unless the
+//! schema says that it is what the type is.
 
 use graphql_turbo::*;
 
@@ -368,6 +369,131 @@ async fn in_fast_mode() {
     assert_eq!(response.data, value!({ "long": 1_i64 << 40 }));
 }
 
+/// All of these are refused with 32 bits, in the tests above.
+#[tokio::test]
+async fn with_64_bits() {
+    const LIST: &str = "{ list(n: [[1], [2, 2147483648]]) }";
+    const OBJECT: &str = "{ object(of: { n: -2147483649, list: [18446744073709551615] }) }";
+    const SIGNED: &str = "query($v: Int!) { i64(n: $v) isize(n: $v) }";
+    const UNSIGNED: &str = "query($v: Int!) { u64(n: $v) }";
+
+    for validation_mode in [ValidationMode::Strict, ValidationMode::Fast] {
+        let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+            .validation_mode(validation_mode)
+            .int_width(IntWidth::Bits64)
+            .finish()
+            .unwrap();
+        for (request, expected) in [
+            (
+                "{ i64(n: 9223372036854775807) u64(n: 18446744073709551615) u32(n: 4294967295) isize(n: -9223372036854775808) }".into(),
+                value!({
+                    "i64": "9223372036854775807",
+                    "u64": "18446744073709551615",
+                    "u32": "4294967295",
+                    "isize": "-9223372036854775808",
+                }),
+            ),
+            (LIST.into(), value!({ "list": "[[1], [2, 2147483648]]" })),
+            (
+                OBJECT.into(),
+                value!({ "object": "Some(-2147483649) Some([18446744073709551615]) None" }),
+            ),
+            (
+                with(SIGNED, value!(i64::MIN)),
+                value!({ "i64": "-9223372036854775808", "isize": "-9223372036854775808" }),
+            ),
+            (
+                with(UNSIGNED, value!(u64::MAX)),
+                value!({ "u64": "18446744073709551615" }),
+            ),
+            (
+                with(
+                    "query($v: Numbers!) { object(of: $v) }",
+                    value!({ "n": 2147483648_i64, "list": [1, 2147483648_i64], "long": i64::MIN }),
+                ),
+                value!({
+                    "object": "Some(2147483648) Some([1, 2147483648]) Some(-9223372036854775808)",
+                }),
+            ),
+            (
+                "query($v: Int! = 2147483648) { i64(n: $v) }".into(),
+                value!({ "i64": "2147483648" }),
+            ),
+        ] {
+            let request: Request = request;
+            let response = schema.execute(request).await;
+            assert_eq!(response.errors, []);
+            assert_eq!(response.data, expected);
+        }
+        // What the Rust type does not hold, and what is no whole number.
+        for request in [
+            Request::new("{ i64(n: 9223372036854775808) }"),
+            Request::new("{ u64(n: -1) }"),
+            Request::new("{ i32(n: 2147483648) }"),
+            Request::new("{ u32(n: 4294967296) }"),
+            Request::new("{ list(n: [[9223372036854775808]]) }"),
+            Request::new("{ i64(n: 1.0) }"),
+            Request::new("{ i64(n: 1e3) }"),
+            Request::new("{ i64(n: 99999999999999999999) }"),
+            Request::new("{ i64(n: \"1\") }"),
+            with(SIGNED, value!(1.0)),
+            with(UNSIGNED, value!(-1)),
+        ] {
+            let query = request.query.clone();
+            let response = schema.execute(request).await;
+            assert_eq!(response.data, Value::Null, "{query}");
+            assert!(!response.errors.is_empty(), "{query}");
+            for err in &response.errors {
+                assert_eq!(err.code, Some(ErrorCode::BadUserInput), "{query}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_width_is_in_no_schema_document() {
+    struct Edge;
+
+    #[Object]
+    impl Edge {
+        async fn n(&self, #[graphql(default = 2147483648)] n: i64) -> i64 {
+            n
+        }
+    }
+
+    let build = |int_width| {
+        Schema::build(Query, EmptyMutation, EmptySubscription)
+            .int_width(int_width)
+            .finish()
+            .unwrap()
+    };
+    let schemas = [IntWidth::Bits32, IntWidth::Bits64].map(build);
+    assert_eq!(schemas[0].sdl(), schemas[1].sdl());
+    let query = "{ __type(name: \"Int\") { name kind description specifiedByURL } }";
+    let response = schemas[1].execute(query).await.into_result().unwrap();
+    assert_eq!(
+        response.data,
+        schemas[0].execute(query).await.into_result().unwrap().data
+    );
+
+    // A default of the schema may be as wide.
+    let schema = Schema::build(Edge, EmptyMutation, EmptySubscription);
+    assert_eq!(
+        schema.int_width(IntWidth::Bits32).finish().err(),
+        Some(SchemaError::InvalidDefault {
+            at: "Edge.n(n:)".into(),
+            value: "2147483648".into(),
+        })
+    );
+    let schema = Schema::build(Edge, EmptyMutation, EmptySubscription);
+    let schema = schema.int_width(IntWidth::Bits64).finish().unwrap();
+    let response = schema.execute("{ n }").await.into_result().unwrap();
+    assert_eq!(response.data, value!({ "n": 2147483648_i64 }));
+    // A schema with 32 bits that is asked on the same thread still has these.
+    let response = schemas[0].execute("{ i64(n: 2147483648) }").await;
+    assert_eq!(response.errors.len(), 1);
+}
+
 #[tokio::test]
 async fn other_scalars() {
     let query = "{ long(n: 9223372036854775807) object(of: { long: -9223372036854775808 }) float(n: 3000000000) }";
@@ -404,6 +530,43 @@ async fn dynamic_schemas() {
             .register(by)
             .register(Object::new("Query").field(field))
     };
+    let queries = [
+        Request::new("{ n(n: [-2147483649, 2147483648]) }"),
+        Request::new("{ n(n: -2147483649, by: { n: 18446744073709551615 }) }"),
+        with(
+            "query($v: By) { n(by: $v) }",
+            value!({ "n": 2147483648_i64 }),
+        ),
+        with("query($v: Int) { n(n: [$v]) }", value!(i64::MIN)),
+        Request::new("query($v: Int = 2147483648) { n(n: [$v]) }"),
+    ];
+    let shown = [
+        "[-2147483649, 2147483648]",
+        "[-2147483649] {n: 18446744073709551615}",
+        "{n: 2147483648}",
+        "[-9223372036854775808]",
+        "[2147483648]",
+    ];
+    for mode in [ValidationMode::Strict, ValidationMode::Fast] {
+        let narrow = build(1).validation_mode(mode).finish().unwrap();
+        let wide = build(1).validation_mode(mode).int_width(IntWidth::Bits64);
+        let wide = wide.finish().unwrap();
+        for (request, shown) in queries.iter().zip(shown) {
+            let request = || Request::new(&request.query).variables(request.variables.clone());
+            let response = narrow.execute(request()).await;
+            assert!(!response.errors.is_empty(), "{shown}");
+            assert_eq!(response.errors[0].code, Some(ErrorCode::BadUserInput));
+            let response = wide.execute(request()).await;
+            assert_eq!(response.errors, []);
+            assert_eq!(response.data, value!({ "n": shown }));
+        }
+    }
+    let schema = build(2147483648).int_width(IntWidth::Bits64);
+    let response = schema.finish().unwrap().execute("{ n(by: {}) }").await;
+    assert_eq!(
+        response.into_result().unwrap().data,
+        value!({ "n": "{n: 2147483648}" })
+    );
     let schema = build(-2147483648).finish().unwrap();
     let response = schema.execute("{ n(n: [2147483647], by: {}) }").await;
     assert_eq!(

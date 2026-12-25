@@ -15,7 +15,7 @@ use futures_util::{
 use crate::persisted_queries::{LoadError, PersistedQueries, PersistedQueryManifest};
 use crate::{
     BatchRequest, BatchResponse, CacheControl, ContextBase, ContextSelectionSet, EmptyMutation,
-    EmptySubscription, ErrorCode, Executor, InputType, ObjectType, OutputType, QueryEnv,
+    EmptySubscription, ErrorCode, Executor, InputType, IntWidth, ObjectType, OutputType, QueryEnv,
     QueryPathSegment, Request, Response, ServerError, ServerResult, SubscriptionType, Value,
     Variables,
     context::{Data, QueryEnvInner, QueryPathNode, SharedData},
@@ -140,6 +140,31 @@ impl<Query, Mutation, Subscription> SchemaBuilder<Query, Mutation, Subscription>
     #[must_use]
     pub fn default_max_age(mut self, seconds: u32) -> Self {
         self.parts.registry.default_max_age = Some(seconds);
+        self
+    }
+
+    /// Set how many bits an `Int` has, default is [`IntWidth::Bits32`].
+    ///
+    /// Every integer type of Rust is published as `Int`. The specification gives
+    /// that 32 bits: a literal, a variable or a default outside -2147483648 to
+    /// 2147483647 is refused, and such a number in a response is an error at its
+    /// field.
+    ///
+    /// With [`IntWidth::Bits64`], an `Int` is any number that the Rust type
+    /// behind it holds, both ways: up to 9223372036854775807 for an `i64`, and
+    /// 18446744073709551615 for a `u64`.
+    ///
+    /// Clients cannot see that. Introspection and the SDL are the same, and the
+    /// type still has the name `Int`, so typed clients that are generated from
+    /// them store it in 32 bits, and may fail or cut off a larger number.
+    /// JavaScript loses precision above 9007199254740991 (2^53 - 1). Use it where
+    /// all the clients are your own and expect such numbers. For others, a scalar
+    /// with a name of its own says what it is:
+    /// `#[derive(NewType)] #[graphql(name = "Long")] struct Long(i64);`. Those
+    /// always have all the bits of their type, whatever this is set to.
+    #[must_use]
+    pub fn int_width(mut self, int_width: IntWidth) -> Self {
+        self.parts.registry.int_width = int_width;
         self
     }
 
@@ -765,6 +790,7 @@ fn create_registry(
     let mut registry = Registry {
         description: None,
         default_max_age: None,
+        int_width: IntWidth::default(),
         uses_cache_control: false,
         types: Default::default(),
         directives: Default::default(),

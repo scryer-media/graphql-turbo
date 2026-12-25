@@ -1,8 +1,8 @@
 use std::{future::Future, pin::Pin};
 
 use crate::{
-    ContextSelectionSet, ErrorCode, JsonWriter, Name, Positioned, QueryPathNode, ServerError,
-    ServerResult, Value,
+    ContextSelectionSet, ErrorCode, IntWidth, JsonWriter, Name, Positioned, QueryPathNode,
+    ServerError, ServerResult, Value,
     parser::types::Field,
     resolver_utils::{
         WriteScope,
@@ -42,7 +42,7 @@ pub(super) async fn resolve_view<'a>(
         Kind::Leaf(leaf) => leaf
             .value()
             .map_err(|err| ctx.set_error_path(err.into_server_error(field.pos))),
-        kind if let Some(err) = out_of_range(kind) => {
+        kind if let Some(err) = out_of_range(kind, ctx.schema_env.registry.int_width) => {
             let code = ErrorCode::InternalServerError;
             Err(ctx.set_error_path(ServerError::coded(code, err, Some(field.pos))))
         }
@@ -57,9 +57,12 @@ pub(super) async fn resolve_view<'a>(
     }
 }
 
+pub(crate) const INT_TOO_WIDE: &str = "Int cannot represent a value that does not fit in 32 bits.";
+
 /// What is wrong with a number that its scalar cannot represent.
-fn out_of_range(kind: &Kind<'_>) -> Option<String> {
+fn out_of_range(kind: &Kind<'_>, int_width: IntWidth) -> Option<String> {
     match kind {
+        Kind::WideInt(_) | Kind::WideUInt(_) if int_width == IntWidth::Bits64 => return None,
         Kind::WideInt(value) if !signed_fits(*value) => {}
         Kind::WideUInt(value) if !unsigned_fits(*value) => {}
         Kind::Float(value) if !value.is_finite() => {
@@ -67,7 +70,7 @@ fn out_of_range(kind: &Kind<'_>) -> Option<String> {
         }
         _ => return None,
     }
-    Some("Int cannot represent a value that does not fit in 32 bits.".to_owned())
+    Some(INT_TOO_WIDE.to_owned())
 }
 
 /// The value of something that has nothing in it. Others are not asked for.
@@ -135,6 +138,18 @@ pub(super) fn write_view(
             return write_view(&View { nullable, ..inner }, scope, at, field, out);
         }
         Kind::Borrowed(view) => return write_view(view, scope, at, field, out),
+        kind => return write_long(kind, scope, out),
+    }
+    Wrote::Done
+}
+
+/// Writes an `Int` of more than 32 bits, if the schema has these. There is no
+/// text for other values that come to this.
+#[inline(never)]
+fn write_long(kind: &Kind<'_>, scope: &WriteScope<'_>, out: &mut JsonWriter) -> Wrote {
+    match kind {
+        Kind::WideInt(value) if scope.has_long_ints() => out.int(*value),
+        Kind::WideUInt(value) if scope.has_long_ints() => out.uint(*value),
         _ => return Wrote::Waits,
     }
     Wrote::Done

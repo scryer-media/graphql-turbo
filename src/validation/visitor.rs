@@ -267,7 +267,7 @@ impl<'a> VisitorContext<'a> {
         field: &Field,
         name: &str,
     ) -> Argument {
-        Argument::find(field.get_argument(name), &|name, pos| {
+        let variable = |name: &str, pos| {
             let def = variable_definitions
                 .iter()
                 .find(|def| def.node.name.node == name)
@@ -283,7 +283,8 @@ impl<'a> VisitorContext<'a> {
                 .and_then(|variables| variables.get(&def.node.name.node))
                 .or_else(|| def.node.default_value.as_ref().map(|value| &value.node))
                 .cloned())
-        })
+        };
+        Argument::find(field.get_argument(name), &variable, self.registry.int_width)
     }
 }
 

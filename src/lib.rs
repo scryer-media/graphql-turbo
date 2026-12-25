@@ -182,6 +182,7 @@ mod error;
 mod error_code;
 mod executor;
 mod guard;
+mod int_width;
 mod look_ahead;
 mod model;
 mod request;
@@ -240,6 +241,7 @@ pub use graphql_turbo_value::{
 pub use guard::{Guard, GuardExt};
 #[doc(hidden)]
 pub use indexmap;
+pub use int_width::IntWidth;
 pub use look_ahead::Lookahead;
 #[doc(no_inline)]
 pub use parser::{Pos, Positioned};

@@ -13,6 +13,7 @@ use crate::{
     extensions::ResolveInfo,
     hash::{HashSet, IndexMap},
     parser::types::Selection,
+    resolver_utils::INT_TOO_WIDE,
     resolver_utils::create_value_object,
     types::check_introspection,
 };
@@ -550,6 +551,18 @@ async fn resolve_value(
     value: &FieldValue<'_>,
 ) -> ServerResult<Option<Value>> {
     match (field_type, &value.0) {
+        (Type::Scalar(scalar), FieldValueInner::Value(Value::Number(number)))
+            if scalar.name == TypeRef::INT
+                && !number.is_f64()
+                && !schema.0.env.registry.int_width.fits(number) =>
+        {
+            Err(ctx.set_error_path(ServerError::coded(
+                ErrorCode::InternalServerError,
+                INT_TOO_WIDE,
+                Some(ctx.item.pos),
+            )))
+        }
+
         (Type::Scalar(scalar), FieldValueInner::Value(value)) if scalar.validate(value) => {
             Ok(Some(match value {
                 // An ID is always text in a response.

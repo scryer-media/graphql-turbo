@@ -227,10 +227,7 @@ pub fn is_valid_input_value(
                 // Whichever Rust type is behind it.
                 MetaType::Scalar { .. } if type_name == "Int" => {
                     let number = value.number();
-                    if number
-                        .and_then(Number::as_i64)
-                        .is_some_and(|number| i32::try_from(number).is_ok())
-                    {
+                    if number.is_some_and(|number| registry.int_width.fits(number)) {
                         None
                     } else if number.is_some_and(|number| !number.is_f64()) {
                         Some(valid_error(
@@ -249,8 +246,10 @@ pub fn is_valid_input_value(
                     is_valid: Some(is_valid_fn),
                     ..
                 } => {
+                    // It may be made of integers.
+                    let is_valid = |value: &_| registry.int_width.accepts(|| is_valid_fn(value));
                     let is_valid = match value {
-                        Input::Const(value) | Input::Variable(value) => is_valid_fn(value),
+                        Input::Const(value) | Input::Variable(value) => is_valid(value),
                         Input::Literal(value) => {
                             // A scalar may be an object with variables in it.
                             let value = value.clone().into_const_with(|name| {
@@ -259,7 +258,7 @@ pub fn is_valid_input_value(
                                     .cloned()
                                     .ok_or(())
                             });
-                            is_valid_fn(&value.ok()?)
+                            is_valid(&value.ok()?)
                         }
                     };
                     if is_valid { None } else { expected(type_name) }

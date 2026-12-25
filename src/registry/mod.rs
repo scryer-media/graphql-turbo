@@ -20,8 +20,8 @@ pub use static_desc::*;
 
 pub use crate::model::{__DirectiveLocation, location_traits};
 use crate::{
-    Any, Context, ID, InputType, OutputType, Positioned, ServerResult, SubscriptionType, Value,
-    VisitorContext,
+    Any, Context, ID, InputType, IntWidth, OutputType, Positioned, ServerResult, SubscriptionType,
+    Value, VisitorContext,
     hash::{HashMap, HashSet, IndexMap, IndexSet},
     model::__Schema,
     parser::types::{BaseType as ParsedBaseType, Field, Type as ParsedType, VariableDefinition},
@@ -1233,6 +1233,8 @@ pub struct Registry {
     pub description: Option<Text>,
     /// The seconds that fields may be cached which need a max age and have none.
     pub default_max_age: Option<u32>,
+    /// How many bits an `Int` has.
+    pub int_width: IntWidth,
     /// Whether anything in the schema says how long it may be cached.
     pub(crate) uses_cache_control: bool,
     pub types: BTreeMap<Text, MetaType>,

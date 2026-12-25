@@ -1,4 +1,7 @@
-use std::borrow::Cow;
+use std::{
+    borrow::Cow,
+    fmt::{self, Display, Formatter},
+};
 
 use super::{Directive, directive::to_meta_directive_invocation};
 use crate::hash::IndexMap;
@@ -89,26 +92,46 @@ pub(crate) fn coerce_arguments(
     }
     match add_defaults(schema, definitions, &mut args) {
         Ok(()) => Ok(ObjectAccessor(Cow::Owned(args))),
-        Err(OneOfError(name)) => Err(ctx.set_error_path(ServerError::coded(
+        Err(refused) => Err(ctx.set_error_path(ServerError::coded(
             ErrorCode::BadUserInput,
-            format!(
-                "Oneof input object \"{name}\" needs exactly one field, and that must not be null"
-            ),
+            refused.to_string(),
             Some(ctx.item.pos),
         ))),
     }
 }
 
-/// An input object with this name does not have the one field it needs. Validation
-/// refuses that, but it does not know the values of variables.
-struct OneOfError<'a>(&'a str);
+/// What is wrong with a value that validation did not look at: it does not know the
+/// values of variables, and does not check any in the fast mode.
+enum Refused<'a> {
+    /// The input object with this name does not have the one field it needs.
+    OneOf(&'a str),
+    /// A number is not within the 32 bits of an `Int`.
+    IntRange,
+}
+
+impl Display for Refused<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::OneOf(name) => write!(
+                f,
+                "Oneof input object \"{name}\" needs exactly one field, and that must not be null"
+            ),
+            Self::IntRange => write!(
+                f,
+                "Only integers from {} to {} are accepted.",
+                i32::MIN,
+                i32::MAX
+            ),
+        }
+    }
+}
 
 /// This ends: no default of a schema leads to itself.
 fn add_defaults<'a>(
     schema: &'a Schema,
     definitions: &'a IndexMap<Text, InputValue>,
     values: &mut IndexMap<Name, Value>,
-) -> Result<(), OneOfError<'a>> {
+) -> Result<(), Refused<'a>> {
     for (name, definition) in definitions {
         if let Some(value) = values.get_mut(name.as_ref()) {
             complete_value(schema, &definition.ty, value)?;
@@ -125,7 +148,7 @@ fn complete_value<'a>(
     schema: &'a Schema,
     ty: &'a TypeRef,
     value: &mut Value,
-) -> Result<(), OneOfError<'a>> {
+) -> Result<(), Refused<'a>> {
     match (ty, value) {
         (TypeRef::NonNull(ty), value) => complete_value(schema, ty, value)?,
         (_, Value::Null) => {}
@@ -142,10 +165,15 @@ fn complete_value<'a>(
         (TypeRef::Named(name), value @ Value::Number(_)) if name == TypeRef::ID => {
             *value = Value::String(value.to_string());
         }
+        (TypeRef::Named(name), Value::Number(number)) if name == TypeRef::INT => {
+            if !number.is_f64() && !schema.0.env.registry.int_width.fits(number) {
+                return Err(Refused::IntRange);
+            }
+        }
         (TypeRef::Named(name), Value::Object(values)) => {
             if let Some(Type::InputObject(object)) = schema.0.types.get(name.as_ref()) {
                 if object.oneof && (values.len() != 1 || values[0] == Value::Null) {
-                    return Err(OneOfError(&object.name));
+                    return Err(Refused::OneOf(&object.name));
                 }
                 add_defaults(schema, &object.fields, values)?;
             }

@@ -516,6 +516,14 @@ What a crate that uses the library has to change:
   need a scalar of their own. A `NewType` with a name of its own accepts and
   returns all numbers of the type in it, through the new
   `ScalarType::parse_long` and `is_valid_long`.
+- `SchemaBuilder::int_width`, for static and dynamic schemas, sets how many bits
+  an `Int` has: `IntWidth::Bits32`, the default, or `IntWidth::Bits64`. The latter
+  accepts and returns all numbers of the Rust type behind an `Int`, up to
+  9223372036854775807 for an `i64` and 18446744073709551615 for a `u64`.
+  Introspection and the SDL do not show it, so clients that are generated from
+  these still take 32 bits, and JavaScript loses precision above 2^53. An `Int` of
+  a dynamic schema that does not fit is an error at its field too. It was
+  returned.
 - Validation refuses what `parse` of an integer type would: a `NonZero` type
   takes no 0 there, an unsigned one no negative number, and `NonZeroU64` takes
   numbers beyond an `i64` where it is not an `Int`. A `NewType` is validated as the

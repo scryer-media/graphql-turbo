@@ -34,6 +34,11 @@ impl<'a> WriteScope<'a> {
         }
     }
 
+    /// Whether any whole number is an `Int`.
+    pub(super) fn has_long_ints(&self) -> bool {
+        self.schema_env.registry.int_width == crate::IntWidth::Bits64
+    }
+
     pub(super) fn add_error(&self, err: ServerError) {
         self.query_env.errors().lock().unwrap().push(err);
     }

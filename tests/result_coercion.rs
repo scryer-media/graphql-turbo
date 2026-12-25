@@ -221,9 +221,19 @@ impl Numbers {
     }
 }
 
+async fn numbers_in(int_width: IntWidth, query: &str) -> Json {
+    let schema = Schema::build(Numbers, EmptyMutation, EmptySubscription)
+        .int_width(int_width)
+        .finish()
+        .unwrap();
+    serde_json::to_value(schema.execute(query).await).unwrap()
+}
+
 async fn numbers(query: &str) -> Json {
     let schema = Schema::new(Numbers, EmptyMutation, EmptySubscription).unwrap();
-    serde_json::to_value(schema.execute(query).await).unwrap()
+    let response = serde_json::to_value(schema.execute(query).await).unwrap();
+    assert_eq!(numbers_in(IntWidth::Bits32, query).await, response);
+    response
 }
 
 fn too_wide(column: usize, path: Json) -> Json {
@@ -305,6 +315,136 @@ async fn a_scalar_of_another_name_has_64_bits() {
             "masks": [u64::MAX],
         } })
     );
+}
+
+#[tokio::test]
+async fn an_int_has_the_bits_of_its_type_where_that_is_set() {
+    let fields = ["signed", "unsigned", "word", "size", "offset"];
+    let max = i64::from(u32::MAX);
+    for name in ["wide", "nonZero"] {
+        for value in [MIN, MIN - 1, MAX, MAX + 1, max, max + 1, i64::MIN, i64::MAX] {
+            for field in fields {
+                let there = match field {
+                    "signed" | "offset" => true,
+                    "word" => (0..=max).contains(&value),
+                    _ => value > 0,
+                };
+                let query = format!("{{ {name}(value: {value}) {{ {field} }} }}");
+                assert_eq!(
+                    numbers_in(IntWidth::Bits64, &query).await,
+                    json!({ "data": { name: { field: there.then_some(value) } } }),
+                    "{query}"
+                );
+            }
+        }
+    }
+    assert_eq!(
+        numbers_in(
+            IntWidth::Bits64,
+            "{ narrow largest count waits list needed row { needed items maybe } own tick ticks masks }"
+        )
+        .await,
+        json!({ "data": {
+            "narrow": [MIN, MAX],
+            "largest": u64::MAX,
+            "count": 2147483648_u64,
+            "waits": MIN - 1,
+            "list": [MAX, MAX + 1, null, MIN],
+            "needed": MAX + 1,
+            "row": { "needed": MAX + 1, "items": [1, MIN - 1], "maybe": [1, 2147483648_u64] },
+            "own": [i64::MIN, MAX, i64::MAX],
+            "tick": u64::MAX,
+            "ticks": [u64::MAX],
+            "masks": [u64::MAX],
+        } })
+    );
+}
+
+#[tokio::test]
+async fn an_int_in_a_subscription() {
+    struct Subscription;
+
+    #[Subscription]
+    impl Subscription {
+        async fn ints(&self) -> impl futures_util::Stream<Item = Option<i64>> {
+            futures_util::stream::iter([Some(MAX), Some(MAX + 1)])
+        }
+    }
+
+    for (int_width, second) in [
+        (
+            IntWidth::Bits32,
+            json!({ "data": { "ints": null }, "errors": [too_wide(16, json!(["ints"]))] }),
+        ),
+        (IntWidth::Bits64, json!({ "data": { "ints": MAX + 1 } })),
+    ] {
+        let schema = Schema::build(Query, EmptyMutation, Subscription)
+            .int_width(int_width)
+            .finish()
+            .unwrap();
+        let answers: Vec<_> = schema
+            .execute_stream("subscription { ints }")
+            .map(|response| serde_json::to_value(response).unwrap())
+            .collect()
+            .await;
+        assert_eq!(answers, [json!({ "data": { "ints": MAX } }), second]);
+    }
+}
+
+#[cfg(feature = "dynamic-schema")]
+#[tokio::test]
+async fn an_int_of_a_dynamic_schema() {
+    use graphql_turbo::dynamic::{Field, FieldFuture, FieldValue, Object, Schema, TypeRef};
+
+    let build = |int_width: Option<IntWidth>| {
+        let one = Field::new("one", TypeRef::named(TypeRef::INT), |_| {
+            FieldFuture::from_value(Some(Value::from(MIN - 1)))
+        });
+        let needed = Field::new("needed", TypeRef::named_nn(TypeRef::INT), |_| {
+            FieldFuture::from_value(Some(Value::from(u64::MAX)))
+        });
+        let list = Field::new("list", TypeRef::named_list(TypeRef::INT), |_| {
+            let items = [MIN, MAX, MAX + 1].map(FieldValue::value);
+            FieldFuture::Value(Some(FieldValue::list(items)))
+        });
+        let query = Object::new("Query").field(one).field(needed).field(list);
+        let schema = Schema::build("Query", None, None).register(query);
+        match int_width {
+            Some(int_width) => schema.int_width(int_width),
+            None => schema,
+        }
+        .finish()
+        .unwrap()
+    };
+    for (query, narrow, wide) in [
+        (
+            "{ one }",
+            json!({ "data": { "one": null }, "errors": [too_wide(3, json!(["one"]))] }),
+            json!({ "data": { "one": MIN - 1 } }),
+        ),
+        (
+            "{ needed }",
+            json!({ "data": null, "errors": [too_wide(3, json!(["needed"]))] }),
+            json!({ "data": { "needed": u64::MAX } }),
+        ),
+        (
+            "{ list }",
+            json!({
+                "data": { "list": [MIN, MAX, null] },
+                "errors": [too_wide(3, json!(["list", 2]))],
+            }),
+            json!({ "data": { "list": [MIN, MAX, MAX + 1] } }),
+        ),
+    ] {
+        for (int_width, expected) in [
+            (None, &narrow),
+            (Some(IntWidth::Bits32), &narrow),
+            (Some(IntWidth::Bits64), &wide),
+        ] {
+            let response = build(int_width).execute(query).await;
+            assert_eq!(&serde_json::to_value(response).unwrap(), expected);
+        }
+    }
 }
 
 async fn answer(query: &str) -> Json {

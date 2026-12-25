@@ -61,8 +61,11 @@ impl Query {
 }
 
 /// The answer with the value in the query, and with it as a variable.
-async fn both(field: &str, ty: &str, value: i128) -> [Response; 2] {
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+async fn both(int_width: IntWidth, field: &str, ty: &str, value: i128) -> [Response; 2] {
+    let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+        .int_width(int_width)
+        .finish()
+        .unwrap();
     let literal = format!("{{ {field}(value: {value}) }}");
     let variable = Request::new(format!("query($value: {ty}!) {{ {field}(value: $value) }}"))
         .variables(json::from_str(&format!("{{\"value\": {value}}}")).unwrap());
@@ -82,9 +85,11 @@ async fn a_scalar_of_another_name_takes_64_bits() {
         ("size", "Size", u64::MAX.into()),
         ("tick", "Tick", more),
     ] {
-        for response in both(field, ty, value).await {
-            assert_eq!(response.errors, [], "{field}");
-            assert_eq!(response.data, value!({ field: value.to_string() }));
+        for int_width in [IntWidth::Bits32, IntWidth::Bits64] {
+            for response in both(int_width, field, ty, value).await {
+                assert_eq!(response.errors, [], "{field}");
+                assert_eq!(response.data, value!({ field: value.to_string() }));
+            }
         }
     }
     for (field, ty, value) in [
@@ -92,8 +97,10 @@ async fn a_scalar_of_another_name_takes_64_bits() {
         ("size", "Size", 0),
         ("size", "Size", -1),
     ] {
-        for response in both(field, ty, value).await {
-            assert_eq!(response.errors.len(), 1, "{field}: {value}");
+        for int_width in [IntWidth::Bits32, IntWidth::Bits64] {
+            for response in both(int_width, field, ty, value).await {
+                assert_eq!(response.errors.len(), 1, "{field}: {value}");
+            }
         }
     }
 }
@@ -102,15 +109,91 @@ async fn a_scalar_of_another_name_takes_64_bits() {
 async fn an_int_takes_32_bits() {
     for (field, min) in [("int", MIN), ("count", 0)] {
         for value in [min, MAX] {
-            for response in both(field, "Int", value).await {
+            for response in both(IntWidth::Bits32, field, "Int", value).await {
                 assert_eq!(response.errors, [], "{field}");
                 assert_eq!(response.data, value!({ field: value.to_string() }));
             }
         }
         for value in [min - 1, MAX + 1, 1 << 40] {
-            for response in both(field, "Int", value).await {
+            for response in both(IntWidth::Bits32, field, "Int", value).await {
                 assert_eq!(response.errors.len(), 1, "{field}: {value}");
             }
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_int_takes_all_of_its_type_where_that_is_set() {
+    let (least, most) = (i128::from(i64::MIN), i128::from(i64::MAX));
+    for (field, takes, refuses) in [
+        (
+            "int",
+            [least, MIN - 1, MAX + 1, most],
+            [least - 1, most + 1],
+        ),
+        (
+            "count",
+            [0, MAX + 1, most + 1, u64::MAX.into()],
+            [-1, least],
+        ),
+    ] {
+        for value in takes {
+            for response in both(IntWidth::Bits64, field, "Int", value).await {
+                assert_eq!(response.errors, [], "{field}");
+                assert_eq!(response.data, value!({ field: value.to_string() }));
+            }
+        }
+        for value in refuses {
+            for response in both(IntWidth::Bits64, field, "Int", value).await {
+                assert_eq!(response.errors.len(), 1, "{field}: {value}");
+                assert_eq!(response.errors[0].code, Some(ErrorCode::BadUserInput));
+            }
+        }
+    }
+}
+
+/// The key of an entity is not an argument, but it has the same type.
+#[tokio::test]
+async fn a_key_of_an_entity() {
+    #[derive(SimpleObject)]
+    struct Item {
+        id: String,
+    }
+
+    struct Query;
+
+    #[Object]
+    impl Query {
+        #[graphql(entity)]
+        async fn item(&self, id: i64) -> Item {
+            Item { id: id.to_string() }
+        }
+    }
+
+    let query = |id: i128| {
+        format!(
+            "{{ _entities(representations: [{{ __typename: \"Item\", id: {id} }}]) {{ ... on Item {{ id }} }} }}"
+        )
+    };
+    for (int_width, id, taken) in [
+        (IntWidth::Bits32, MAX, true),
+        (IntWidth::Bits32, MAX + 1, false),
+        (IntWidth::Bits64, MAX + 1, true),
+        (IntWidth::Bits64, i64::MAX.into(), true),
+        (IntWidth::Bits64, i128::from(i64::MAX) + 1, false),
+    ] {
+        let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+            .int_width(int_width)
+            .finish()
+            .unwrap();
+        let response = schema.execute(query(id)).await;
+        if taken {
+            assert_eq!(response.errors, []);
+            let expected = value!({ "_entities": [{ "id": id.to_string() }] });
+            assert_eq!(response.data, expected);
+        } else {
+            assert_eq!(response.errors.len(), 1, "{id}");
+            assert_eq!(response.errors[0].code, Some(ErrorCode::BadUserInput));
         }
     }
 }

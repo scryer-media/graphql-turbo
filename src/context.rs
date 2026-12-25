@@ -16,8 +16,8 @@ use serde::{
 };
 
 use crate::{
-    Error, ErrorCode, InputType, InputValueError, Lookahead, Name, OneofObjectType, PathSegment,
-    Pos, Positioned, Result, ServerError, ServerResult, UploadValue, Value,
+    Error, ErrorCode, InputType, InputValueError, IntWidth, Lookahead, Name, OneofObjectType,
+    PathSegment, Pos, Positioned, Result, ServerError, ServerResult, UploadValue, Value,
     document_cache::Prepared,
     error::input_server_error,
     extensions::Extensions,
@@ -649,10 +649,21 @@ pub(crate) struct Argument {
     is_absent: bool,
     /// Why there is no value.
     err: Option<ServerError>,
+    int_width: IntWidth,
+    /// The width that was the one of this thread before the value was parsed.
+    before: Option<IntWidth>,
+}
+
+impl Drop for Argument {
+    fn drop(&mut self) {
+        if let Some(before) = self.before {
+            before.enter();
+        }
+    }
 }
 
 impl Argument {
-    fn new(pos: Pos, value: ServerResult<Option<Value>>) -> Self {
+    pub(crate) fn new(pos: Pos, value: ServerResult<Option<Value>>, int_width: IntWidth) -> Self {
         let (value, err) = match value {
             Ok(value) => (value, None),
             Err(err) => (None, Some(err)),
@@ -662,20 +673,31 @@ impl Argument {
             value,
             is_absent: false,
             err,
+            int_width,
+            before: None,
         }
+    }
+
+    /// The value to parse. An `Int` has the width of the schema until this is
+    /// dropped.
+    fn take(&mut self) -> Option<Value> {
+        self.before = Some(self.int_width.enter());
+        self.value.take()
     }
 
     /// The value that a query gives for an argument, if it names the argument.
     pub(crate) fn find(
         value: Option<&Positioned<InputValue>>,
         variable: &FindVariable<'_>,
+        int_width: IntWidth,
     ) -> Self {
         let mut argument = match value {
             Some(value) => Self::new(
                 value.pos,
                 resolve_input_value(value.node.clone(), value.pos, variable),
+                int_width,
             ),
-            None => Self::new(Pos::default(), Ok(None)),
+            None => Self::new(Pos::default(), Ok(None), int_width),
         };
         argument.is_absent = argument.value.is_none() && argument.err.is_none();
         argument
@@ -693,7 +715,7 @@ impl Argument {
         if let Some(err) = self.err.take() {
             return Err(err);
         }
-        match T::parse(self.value.take()) {
+        match T::parse(self.take()) {
             Ok(value) => Ok((self.pos, value)),
             Err(err) => Err(input_server_error(err.parts, self.pos)),
         }
@@ -701,12 +723,12 @@ impl Argument {
 }
 
 impl QueryEnv {
-    fn argument(&self, arguments: &Arguments, name: &str) -> Argument {
+    fn argument(&self, arguments: &Arguments, name: &str, int_width: IntWidth) -> Argument {
         let value = arguments
             .iter()
             .find(|(it, _)| it.node.as_str() == name)
             .map(|(_, value)| value);
-        Argument::find(value, &|name, pos| self.var_value(name, pos))
+        Argument::find(value, &|name, pos| self.var_value(name, pos), int_width)
     }
 
     /// All arguments as one object.
@@ -797,16 +819,22 @@ fn resolve_input_value(
 }
 
 impl<'a> ContextBase<'a, &'a Positioned<Field>> {
+    fn argument(&self, name: &str) -> Argument {
+        let int_width = self.schema_env.registry.int_width;
+        self.query_env
+            .argument(&self.item.node.arguments, name, int_width)
+    }
+
     /// An argument of the field.
     pub(crate) fn arg<T: InputType>(&self, name: &str) -> ServerResult<T> {
-        let argument = self.query_env.argument(&self.item.node.arguments, name);
+        let argument = self.argument(name);
         argument.parse(None).map(|(_, value)| value)
     }
 
     /// An argument that has a default. `None` if the query
     /// leaves it out, or the variable it is given.
     pub(crate) fn arg_or<T: InputType>(&self, name: &str) -> ServerResult<Option<T>> {
-        let argument = self.query_env.argument(&self.item.node.arguments, name);
+        let argument = self.argument(name);
         if argument.is_absent {
             return Ok(None);
         }
@@ -827,9 +855,7 @@ impl<'a> ContextBase<'a, &'a Positioned<Field>> {
         name: &str,
         default: Option<fn() -> T>,
     ) -> ServerResult<(Pos, T)> {
-        self.query_env
-            .argument(&self.item.node.arguments, name)
-            .parse(default)
+        self.argument(name).parse(default)
     }
 
     #[doc(hidden)]
@@ -837,7 +863,7 @@ impl<'a> ContextBase<'a, &'a Positioned<Field>> {
         let object = self
             .query_env
             .arguments_as_object(&self.item.node.arguments);
-        Argument::new(self.item.pos, object).parse(None)
+        Argument::new(self.item.pos, object, self.schema_env.registry.int_width).parse(None)
     }
 
     /// Creates a uniform interface to inspect the forthcoming selections.
@@ -931,15 +957,19 @@ impl<'a> ContextBase<'a, &'a Positioned<Field>> {
 }
 
 impl<'a> ContextBase<'a, &'a Positioned<Directive>> {
+    fn argument(&self, name: &str) -> Argument {
+        let int_width = self.schema_env.registry.int_width;
+        self.query_env
+            .argument(&self.item.node.arguments, name, int_width)
+    }
+
     #[doc(hidden)]
     pub fn param_value<T: InputType>(
         &self,
         name: &str,
         default: Option<fn() -> T>,
     ) -> ServerResult<(Pos, T)> {
-        self.query_env
-            .argument(&self.item.node.arguments, name)
-            .parse(default)
+        self.argument(name).parse(default)
     }
 }
 

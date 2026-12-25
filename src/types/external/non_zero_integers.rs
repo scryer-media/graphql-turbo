@@ -3,7 +3,7 @@ use std::num::{
     NonZeroU64, NonZeroUsize,
 };
 
-use super::integers::{Bounds, int_bounds, is_whole, parse_whole};
+use super::integers::{As, Bounds, is_whole, parse_whole};
 use crate::{
     InputValueResult, JsonWriter, Scalar, ScalarType, Value,
     resolver_utils::{Returned, View},
@@ -16,25 +16,25 @@ macro_rules! non_zero_integers {
         #[Scalar(internal, name = "Int")]
         impl ScalarType for $ty {
             fn parse(value: Value) -> InputValueResult<Self> {
-                const INT: Bounds = int_bounds(($min as i128, $of::MAX as i128));
-                parse_whole(value, INT, false, |number| {
+                const ALL: Bounds = ($min as i128, $of::MAX as i128);
+                parse_whole(value, As::Int, ALL, false, |number| {
                     $of::try_from(number).ok().and_then(Self::new)
                 })
             }
 
             fn parse_long(value: Value) -> InputValueResult<Self> {
                 const ALL: Bounds = ($min as i128, $of::MAX as i128);
-                parse_whole(value, ALL, false, |number| {
+                parse_whole(value, As::Long, ALL, false, |number| {
                     $of::try_from(number).ok().and_then(Self::new)
                 })
             }
 
             fn is_valid(value: &Value) -> bool {
-                is_whole(value, int_bounds(($min as i128, $of::MAX as i128)), false)
+                is_whole(value, As::Int, ($min as i128, $of::MAX as i128), false)
             }
 
             fn is_valid_long(value: &Value) -> bool {
-                is_whole(value, ($min as i128, $of::MAX as i128), false)
+                is_whole(value, As::Long, ($min as i128, $of::MAX as i128), false)
             }
 
             fn to_value(&self) -> Value {

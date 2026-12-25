@@ -1,6 +1,6 @@
 use crate::hash::IndexMap;
 use crate::{
-    Context, ErrorCode, InputType, Name, ServerError, ServerResult, Value,
+    Context, ErrorCode, InputType, Name, ServerError, ServerResult, Value, context::Argument,
     resolver_utils::ContainerType,
 };
 
@@ -39,7 +39,9 @@ pub fn entity_param<T: InputType>(
     name: &str,
     ctx: &Context<'_>,
 ) -> ServerResult<T> {
-    T::parse(params.get(name).cloned()).map_err(|err| err.into_server_error(ctx.item.pos))
+    let value = Ok(params.get(name).cloned());
+    let argument = Argument::new(ctx.item.pos, value, ctx.schema_env.registry.int_width);
+    argument.parse(None).map(|(_, value)| value)
 }
 
 /// The objects a resolver for many of them is called with, with their type: all
