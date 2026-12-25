@@ -22,6 +22,12 @@ It is a maintained fork of [async-graphql](https://github.com/async-graphql/asyn
 
 Everything that has changed so far is in the [changelog](CHANGELOG.md). The fork includes the compile-time and runtime work of the [yaaytravel fork](https://github.com/yaaytravel/async-graphql), with thanks to its authors.
 
+## Goals
+
+- **GraphQL compliant.** Schemas and results follow the [GraphQL specification](https://spec.graphql.org/). Where the library and the specification differ, the library is wrong.
+- **Ultra fast codegen and compile times.** The macros generate little code, so a crate that defines a schema builds quickly, also on a small CI machine.
+- **Fast at run time, with minimal memory overhead.** A request is answered with as little work and as little memory as it needs.
+
 ## Coming from async-graphql
 
 The [migration guide](docs/src/content/docs/migrating_from_async_graphql.md) goes through what to change to move an application over.
