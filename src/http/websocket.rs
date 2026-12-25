@@ -184,6 +184,9 @@ struct Connection {
     operations: Operations,
     max_operations: usize,
     max_operations_size: usize,
+    /// How many messages there were since the operations were asked. An answer to one of
+    /// them ends a turn of the connection, but not this count.
+    taken: usize,
     max_json_values: usize,
     protocol: Protocols,
     keepalive_timer: Option<Timer>,
@@ -379,6 +382,7 @@ impl Connection {
             operations: Operations::new(),
             max_operations: DEFAULT_MAX_OPERATIONS,
             max_operations_size: DEFAULT_MAX_OPERATIONS_SIZE,
+            taken: 0,
             max_json_values: MAX_JSON_VALUES,
             protocol,
             keepalive_timer: None,
@@ -398,7 +402,6 @@ impl Connection {
             return Poll::Ready(Some(ServerMessage::KeepAlive.into()));
         }
 
-        let mut left = MESSAGES_AT_ONCE;
         loop {
             if let Some(init_fut) = &mut self.init_fut
                 && let Poll::Ready(res) = init_fut.poll_unpin(cx)
@@ -425,11 +428,11 @@ impl Connection {
                 break;
             }
 
-            if left == 0 {
+            if self.taken == MESSAGES_AT_ONCE {
                 cx.waker().wake_by_ref();
                 break;
             }
-            left -= 1;
+            self.taken += 1;
 
             match messages(cx) {
                 Poll::Pending => break,
@@ -481,6 +484,7 @@ impl Connection {
             }));
         }
 
+        self.taken = 0;
         self.operations.poll(cx).map(|(id, response)| {
             let message = match response {
                 Some(response) if response.is_request_error() => {
