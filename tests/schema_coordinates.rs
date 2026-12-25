@@ -1,5 +1,8 @@
 //! Schema coordinates, section 2.14 of the specification.
 
+// Only the resolvers read the fields.
+#![cfg_attr(not(feature = "resolvers"), allow(dead_code))]
+
 use graphql_turbo::{
     registry::{SchemaCoordinate, SchemaCoordinateError, SchemaElement},
     *,
