@@ -35,6 +35,9 @@ cargo xtask ci <check>...
           workspace of its own, and that a build without `resolvers` leaves its
           SDL as it is, and that the lock file of the comparison with
           async-graphql is up to date
+  docs    runs the examples of the book, and builds its site, which fails for a
+          link to what is not there. The site needs Node.js, and is left out
+          without it
 
 The core crates are graphql-turbo and its derive, codegen, parser and value
 crates. The integrations are those for axum and actix-web.";
@@ -124,6 +127,7 @@ pub fn ci(args: impl Iterator<Item = String>) -> ExitCode {
             "msrv" => msrv(),
             "miri" => miri(),
             "bench" => compile_bench::check() & versus_lock(),
+            "docs" => docs(),
             other => {
                 eprintln!("ci: unknown check '{other}'\n\n{USAGE}");
                 return ExitCode::from(2);
@@ -398,6 +402,27 @@ fn versus_lock() -> bool {
             "benches/versus/Cargo.toml",
         ]],
     )
+}
+
+fn docs() -> bool {
+    let examples = cargo(&[&["test", "--locked", "--doc", "-p", "book-tests"]]);
+    let node = Command::new("node").arg("--version").output();
+    if !node.is_ok_and(|node| node.status.success()) {
+        println!("ci: there is no `node` here, so the site in docs/ is NOT built");
+        return examples;
+    }
+    let npm = |args: &[&str]| {
+        println!("ci: npm {} (in docs/)", args.join(" "));
+        Command::new("npm")
+            .current_dir("docs")
+            .env("ASTRO_TELEMETRY_DISABLED", "1")
+            .args(args)
+            .status()
+            .is_ok_and(|status| status.success())
+    };
+    // No package that this needs has to run anything when it is installed.
+    examples
+        & (npm(&["ci", "--ignore-scripts", "--no-audit", "--no-fund"]) && npm(&["run", "build"]))
 }
 
 /// Whether the manifests of the core crate and the value crate declare each feature
