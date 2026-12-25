@@ -1322,8 +1322,8 @@ What a crate that uses the library has to change:
 - What is in a public signature has a name in the crate with the signature.
   `parser::Value` is a value with variables, which `Field::get_argument` and
   `Directive::get_argument` of the parser return, and `parser::ConstValue`, also
-  `ConstValue`, is `Value`. New are `And` and `Or` of `GuardExt`, `BoxStream`,
-  `ParseNumberError`, `http::{Bytes, HeaderMap, HeaderName, HeaderValue,
+  `ConstValue`, is `Value`. New are `guard::And` and `guard::Or`, which `GuardExt`
+  returns, `BoxStream`, `ParseNumberError`, `http::{Bytes, HeaderMap, HeaderName, HeaderValue,
   HttpResponse, StatusCode}` and `runtime::{FutureObj, Spawn, SpawnError}`. The
   integrations export the crates that they are for: `graphql_turbo_axum::axum` and
   `graphql_turbo_actix_web::actix_web`.

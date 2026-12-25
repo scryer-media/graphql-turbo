@@ -310,7 +310,6 @@ mod error_code;
 mod error_order;
 #[cfg(feature = "resolvers")]
 mod executor;
-mod guard;
 mod int_width;
 #[cfg(feature = "resolvers")]
 mod introspection;
@@ -352,6 +351,7 @@ pub mod dataloader;
 pub mod dynamic;
 #[cfg(feature = "resolvers")]
 pub mod extensions;
+pub mod guard;
 #[cfg(feature = "resolvers")]
 pub mod http;
 #[cfg(feature = "resolvers")]
@@ -408,7 +408,8 @@ pub use graphql_turbo_value::{
 };
 #[cfg(any(feature = "serde_json", feature = "sonic-rs"))]
 pub use graphql_turbo_value::{Rendered, json};
-pub use guard::{And, Guard, GuardExt, Or};
+#[doc(no_inline)]
+pub use guard::{Guard, GuardExt};
 #[doc(hidden)]
 pub use indexmap;
 pub use int_width::IntWidth;
