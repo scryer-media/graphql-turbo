@@ -3,9 +3,10 @@ use std::{borrow::Cow, collections::BTreeMap, fmt::Display, str::FromStr};
 use graphql_turbo_value::from_value;
 use serde::{Serialize, de::DeserializeOwned};
 
+use super::{AnyObject, json_object};
 use crate::{
     InputType, InputValueError, InputValueResult, Output, OutputType, Value,
-    registry::{MetaType, MetaTypeId, Registry},
+    registry::{MetaTypeId, Registry},
     resolver_utils::View,
 };
 
@@ -22,17 +23,7 @@ where
     }
 
     fn create_type_info(registry: &mut Registry) -> crate::registry::Text {
-        registry.create_input_type::<Self, _>(MetaTypeId::Scalar, |_| MetaType::Scalar {
-            name: <Self as InputType>::type_name(),
-            description: Some("A scalar that can represent any JSON Object value.".into()),
-            check: super::check(),
-            visible: None,
-            inaccessible: false,
-            tags: Default::default(),
-            specified_by_url: None,
-            directive_invocations: Default::default(),
-            requires_scopes: Default::default(),
-        })
+        registry.create_input_type::<AnyObject, _>(MetaTypeId::Scalar, |_| json_object())
     }
 
     fn parse(value: Option<Value>) -> InputValueResult<Self> {
@@ -73,17 +64,7 @@ where
     }
 
     fn create_type_info(registry: &mut Registry) -> crate::registry::Text {
-        registry.create_output_type::<Self, _>(MetaTypeId::Scalar, |_| MetaType::Scalar {
-            name: <Self as OutputType>::type_name(),
-            description: Some("A scalar that can represent any JSON Object value.".into()),
-            check: super::check(),
-            visible: None,
-            inaccessible: false,
-            tags: Default::default(),
-            specified_by_url: None,
-            directive_invocations: Default::default(),
-            requires_scopes: Default::default(),
-        })
+        registry.create_output_type::<AnyObject, _>(MetaTypeId::Scalar, |_| json_object())
     }
 }
 

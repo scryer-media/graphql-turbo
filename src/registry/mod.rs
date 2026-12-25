@@ -474,6 +474,7 @@ impl MetaTypeId {
                 specified_by_url: None,
                 directive_invocations: vec![],
                 requires_scopes: vec![],
+                rust_typename: Some(rust_typename),
             },
             MetaTypeId::Object => MetaType::Object {
                 name: Text::Borrowed(""),
@@ -543,6 +544,13 @@ impl MetaTypeId {
     }
 }
 
+/// The name of a Rust type without its parameters.
+fn generic_name(rust_typename: &str) -> &str {
+    rust_typename
+        .split_once('<')
+        .map_or(rust_typename, |(name, _)| name)
+}
+
 /// Says why a value is not one of a scalar.
 pub type ScalarCheckFn = Arc<dyn Fn(&Value) -> InputValueResult<()> + Send + Sync>;
 
@@ -591,6 +599,8 @@ pub enum MetaType {
         /// to the authenticated supergraph users with the appropriate
         /// JWT scopes when using Apollo Federation.
         requires_scopes: Vec<Text>,
+        /// The Rust type, or one of them if several are this scalar.
+        rust_typename: Option<&'static str>,
     },
     /// Object
     ///
@@ -1247,7 +1257,7 @@ impl MetaType {
 
     pub fn rust_typename(&self) -> Option<&'static str> {
         match self {
-            MetaType::Scalar { .. } => None,
+            MetaType::Scalar { rust_typename, .. } => *rust_typename,
             MetaType::Object { rust_typename, .. } => *rust_typename,
             MetaType::Interface { rust_typename, .. } => *rust_typename,
             MetaType::Union { rust_typename, .. } => *rust_typename,
@@ -1520,8 +1530,13 @@ impl Registry {
                         return;
                     }
 
-                    let is_other = rust_typename != prev_typename
-                        && !self.ignore_name_conflicts.contains(&name);
+                    let is_other = match type_id {
+                        // A generic scalar is one for all of its parameters.
+                        MetaTypeId::Scalar => {
+                            generic_name(rust_typename) != generic_name(prev_typename)
+                        }
+                        _ => rust_typename != prev_typename,
+                    } && !self.ignore_name_conflicts.contains(&name);
                     if is_other || ty.type_id() != type_id {
                         self.error
                             .get_or_insert_with(|| SchemaError::DuplicateType {

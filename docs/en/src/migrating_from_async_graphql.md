@@ -930,6 +930,7 @@ See [Cache control](cache_control.md).
 These are errors of `finish`:
 
 - Two Rust types with one name in the schema (`DuplicateType`), such as two modules with a `User`, or a generic type without a name for each use. It was a panic, or the last one was used in a dynamic schema.
+- A scalar of your own with the name of another one in the schema, such as a `Long`, `DateTime`, `Duration`, `UUID`, `Bytes` or `JSON` beside the one of the library. The first of them was used for both. Use the one of the library, or give yours another name with `#[Scalar(name = "..")]`, which clients see. If yours is the same as the one of the library in all that clients can tell, `Schema::build_with_ignore_name_conflicts` takes the names that may be there twice. The type that the schema comes to first gives the description and the check for both.
 - A default that is not of its type, or that does not fit into an `Int`. `#[graphql(default)]` on a `Json<Value>` is one: it is `null`, which `JSON!` does not allow. Use `Option<Json<Value>>`.
 - A required argument or input field that is deprecated.
 - A deprecated field if the field of its interface is not deprecated.

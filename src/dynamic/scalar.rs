@@ -181,6 +181,7 @@ impl Scalar {
                 specified_by_url: self.specified_by_url.clone(),
                 directive_invocations: to_meta_directive_invocation(self.directives.clone()),
                 requires_scopes: self.requires_scopes.clone(),
+                rust_typename: None,
             },
         );
         Ok(())

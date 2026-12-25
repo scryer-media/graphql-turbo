@@ -930,6 +930,7 @@ axum 的 `DefaultBodyLimit` 对处理函数和提取器不起作用。如果你�
 以下是 `finish` 的错误：
 
 - 模式中有两个同名的 Rust 类型（`DuplicateType`），例如两个模块各有一个 `User`，或泛型类型没有为每种用法命名。以前会 panic，在动态模式中则以最后一个为准。
+- 你自己的标量与模式中的另一个标量同名，例如在库的 `Long`、`DateTime`、`Duration`、`UUID`、`Bytes` 或 `JSON` 之外又有一个。以前两者都使用先出现的那个。请使用库的标量，或用 `#[Scalar(name = "..")]` 给你的标量换一个名称，客户端会看到这个名称。如果你的标量在客户端看来与库的完全一样，可以把允许重复的名称传给 `Schema::build_with_ignore_name_conflicts`，描述和检查由模式中先出现的类型提供。
 - 默认值不属于其类型，或超出 `Int` 的范围。`Json<Value>` 上的 `#[graphql(default)]` 就是一例：它是 `null`，而 `JSON!` 不允许。请使用 `Option<Json<Value>>`。
 - 已弃用的必填参数或输入字段。
 - 已弃用的字段，而其接口的字段没有弃用。

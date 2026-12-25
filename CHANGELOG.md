@@ -889,6 +889,12 @@ follows the specification now:
   one name are the error `DuplicateType`, which names them both, and two
   directives of one name the error `Duplicate`: both were panics. `Schema` does not
   implement `Default` any longer, as that cannot return an error.
+- Two scalars of one name are `DuplicateType` as well, and so are a scalar and
+  another type. The first of them was used for both, with its description and its
+  check. This is for a `Long` or a `DateTime` of your own in a schema that also has
+  the one of the library. The types that the library has for one scalar, `i32` and
+  `u64` for example, and one generic type with several parameters, are no conflict.
+  `registry::MetaType::Scalar` has a `rust_typename`.
 - The types of a dynamic schema do not panic on a field, or an interface to
   implement, that is added twice. `finish` returns `Duplicate` or
   `DuplicateInterface`. It does so for an argument and an enum value that is added

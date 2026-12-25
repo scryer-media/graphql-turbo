@@ -281,6 +281,7 @@ macro_rules! scalar_internal {
                         specified_by_url: $specified_by_url,
                         directive_invocations: ::std::vec::Vec::new(),
                         requires_scopes: ::std::vec::Vec::new(),
+                        rust_typename: ::std::option::Option::Some(::std::any::type_name::<$ty>()),
                     }
                 })
             }
@@ -331,6 +332,7 @@ macro_rules! scalar_internal_output {
                         specified_by_url: $specified_by_url,
                         directive_invocations: ::std::vec::Vec::new(),
                         requires_scopes: ::std::vec::Vec::new(),
+                        rust_typename: ::std::option::Option::Some(::std::any::type_name::<$ty>()),
                     }
                 })
             }

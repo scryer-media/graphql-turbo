@@ -1,6 +1,6 @@
 //! What the scalars that several Rust types stand for have in common.
 
-use std::{borrow::Cow, fmt::Display};
+use std::{any::type_name, borrow::Cow, fmt::Display};
 
 use crate::{
     InputType, InputValueError, InputValueResult, OutputType, ScalarType, Value,
@@ -29,6 +29,7 @@ pub(crate) fn meta_type<N: NativeScalar>() -> MetaType {
         specified_by_url: N::SPECIFIED_BY_URL.map(Cow::Borrowed),
         directive_invocations: Vec::new(),
         requires_scopes: Vec::new(),
+        rust_typename: Some(type_name::<N>()),
     }
 }
 

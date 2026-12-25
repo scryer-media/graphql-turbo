@@ -1267,6 +1267,7 @@ schema {
                     specified_by_url: url,
                     directive_invocations: directives,
                     requires_scopes: vec![],
+                    rust_typename: None,
                 };
                 (scalar, vec![])
             }

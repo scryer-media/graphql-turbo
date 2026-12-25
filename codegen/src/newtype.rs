@@ -71,6 +71,7 @@ pub fn generate(newtype_args: &args::NewType) -> GeneratorResult<TokenStream> {
                 specified_by_url: #specified_by_url,
                 directive_invocations: ::std::vec::Vec::new(),
                 requires_scopes: ::std::vec::Vec::new(),
+                rust_typename: ::std::option::Option::Some(::std::any::type_name::<#ident>()),
             })
         }
     } else {

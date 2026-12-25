@@ -280,6 +280,7 @@ impl InputType for Upload {
             ),
             directive_invocations: Default::default(),
             requires_scopes: Default::default(),
+            rust_typename: Some(std::any::type_name::<Self>()),
         })
     }
 

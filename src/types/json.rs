@@ -1,4 +1,5 @@
 use std::{
+    any::type_name,
     borrow::Cow,
     ops::{Deref, DerefMut},
 };
@@ -27,6 +28,7 @@ fn json_type() -> MetaType {
         specified_by_url: None,
         directive_invocations: Vec::new(),
         requires_scopes: Vec::new(),
+        rust_typename: Some(type_name::<Json<Value>>()),
     }
 }
 
@@ -121,7 +123,7 @@ impl InputType for serde_json::Value {
     }
 
     fn create_type_info(registry: &mut Registry) -> Text {
-        registry.create_input_type::<serde_json::Value, _>(MetaTypeId::Scalar, |_| json_type())
+        registry.create_input_type::<Json<Value>, _>(MetaTypeId::Scalar, |_| json_type())
     }
 
     fn parse(value: Option<Value>) -> InputValueResult<Self> {
@@ -144,7 +146,7 @@ impl OutputType for serde_json::Value {
     }
 
     fn create_type_info(registry: &mut Registry) -> Text {
-        registry.create_output_type::<serde_json::Value, _>(MetaTypeId::Scalar, |_| json_type())
+        registry.create_output_type::<Json<Value>, _>(MetaTypeId::Scalar, |_| json_type())
     }
 }
 
