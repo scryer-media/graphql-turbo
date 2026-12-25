@@ -73,12 +73,12 @@ async fn errors_of_the_library_have_a_code() {
         ),
         (
             Request::new("query($n: Int!) { value(n: $n) }")
-                .variables(Variables::from_json(json!({"n": null}))),
+                .variables(Variables::from_value(value!({"n": null}))),
             "BAD_USER_INPUT",
         ),
         (
             Request::new("query($n: Int) { value(n: $n) }")
-                .variables(Variables::from_json(json!({"n": "a"}))),
+                .variables(Variables::from_value(value!({"n": "a"}))),
             "BAD_USER_INPUT",
         ),
         (
@@ -223,25 +223,25 @@ async fn messages_have_only_the_start_of_a_name() {
     let schema = build().finish().unwrap();
     let long = "n".repeat(100_000);
     for (query, variables) in [
-        (format!("{{ {long} }}"), json!({})),
-        (format!("{{ value({long}: 1) }}"), json!({})),
-        (format!("{{ value(n: {long}) }}"), json!({})),
-        (format!("{{ value(n: ${long}) }}"), json!({})),
-        (format!("{{ value @{long} }}"), json!({})),
-        (format!("{{ ...{long} }}"), json!({})),
-        (format!("{{ ... on {long} {{ value }} }}"), json!({})),
-        (format!("query(${long}: Int) {{ value }}"), json!({})),
-        (format!("query($n: {long}) {{ value(n: $n) }}"), json!({})),
+        (format!("{{ {long} }}"), value!({})),
+        (format!("{{ value({long}: 1) }}"), value!({})),
+        (format!("{{ value(n: {long}) }}"), value!({})),
+        (format!("{{ value(n: ${long}) }}"), value!({})),
+        (format!("{{ value @{long} }}"), value!({})),
+        (format!("{{ ...{long} }}"), value!({})),
+        (format!("{{ ... on {long} {{ value }} }}"), value!({})),
+        (format!("query(${long}: Int) {{ value }}"), value!({})),
+        (format!("query($n: {long}) {{ value(n: $n) }}"), value!({})),
         (
             format!("query(${long}: Int) {{ value(n: ${long}) }}"),
-            json!({ (long.clone()): "a" }),
+            value!({ (long.clone()): "a" }),
         ),
         (
             "query($n: Int) { value(n: $n) }".to_string(),
-            json!({ "n": long }),
+            value!({ "n": long }),
         ),
     ] {
-        let request = Request::new(query.clone()).variables(Variables::from_json(variables));
+        let request = Request::new(query.clone()).variables(Variables::from_value(variables));
         let response = schema.execute(request).await;
         assert!(!response.errors.is_empty(), "{:.40}", query);
         for err in &response.errors {

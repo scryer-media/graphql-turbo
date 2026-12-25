@@ -19,7 +19,9 @@ cargo xtask ci <check>...
           with sonic-rs in place of their default features
   test    their tests, for which cargo-nextest has to be installed, with each
           JSON library and with both, and with each hasher, and their
-          documentation examples
+          documentation examples; and those of the root crate with few
+          features: with its default ones, for which its benchmarks are checked
+          too, and its unit tests with sonic-rs alone
   msrv    checks the core crates and the integrations with the oldest Rust
           version that Cargo.toml allows, for which that has to be installed
   bench   checks the crate that `cargo xtask compile-bench` builds, which is a
@@ -195,12 +197,27 @@ fn test() -> bool {
             &sonic,
             "--no-fail-fast",
         ],
-    ]) & cargo(&[
-        &["test", "--doc", "--locked"],
-        CRATES,
-        features,
-        &["--no-fail-fast"],
-    ])
+    ]) & few_features()
+        & cargo(&[
+            &["test", "--doc", "--locked"],
+            CRATES,
+            features,
+            &["--no-fail-fast"],
+        ])
+}
+
+/// The runs above turn nearly every feature on, so a test that needs one and
+/// does not say so passes there.
+fn few_features() -> bool {
+    const ROOT: &[&str] = &["--locked", "-p", "graphql-turbo"];
+    cargo(&[&["nextest", "run"], ROOT, &["--no-fail-fast"]])
+        & cargo(&[&["check"], ROOT, &["--benches"]])
+        & cargo(&[
+            &["nextest", "run", "--lib"],
+            ROOT,
+            &["--no-default-features", "--features", "sonic-rs"],
+            &["--no-fail-fast"],
+        ])
 }
 
 fn msrv() -> bool {
