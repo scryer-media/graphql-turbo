@@ -96,13 +96,84 @@
 //! ```
 //!
 //! The text is the same as without the feature. The macros give each resolver an empty
-//! body, and leave out guards, validators and complexities, so what only these use is
-//! never compiled either. The compiler warns that it is not used, which
-//! `#![cfg_attr(feature = "…", allow(unused))]` with a feature of your own that
-//! activates this one prevents.
+//! body, and leave out guards, validators and complexities.
+//!
+//! The crates that only resolvers use need not be built either. Make them optional,
+//! behind a default feature of your crate that the export does without:
+//!
+//! ```toml
+//! [features]
+//! default = ["resolvers"]
+//! resolvers = ["dep:app"]
+//! schema-only = ["graphql-turbo/schema-only"]
+//!
+//! [dependencies]
+//! app = { path = "../app", optional = true }
+//! ```
+//!
+//! ```ignore
+//! // Resolvers without their bodies warn of all that these used.
+//! #![cfg_attr(feature = "schema-only", allow(unused))]
+//!
+//! #[cfg(feature = "resolvers")]
+//! use app::{App, Settings};
+//! // The schema does not depend on what is in a `Json`.
+//! #[cfg(not(feature = "resolvers"))]
+//! type Settings = ();
+//!
+//! #[derive(SimpleObject)]
+//! struct Row {
+//!     raw: Json<Settings>,
+//!     #[graphql(skip)]
+//!     #[cfg(feature = "resolvers")]
+//!     source: Settings,
+//! }
+//!
+//! #[cfg(feature = "resolvers")]
+//! impl From<Settings> for Row { /* … */ }
+//!
+//! #[Object]
+//! impl Query {
+//!     // Needs no `cfg`, since `App` is only in the body.
+//!     async fn rows(&self, ctx: &Context<'_>) -> Result<Vec<Row>> {
+//!         Ok(ctx.data::<App>()?.rows().await?.into_iter().map(Row::from).collect())
+//!     }
+//! }
+//! ```
+//!
+//! ```shell
+//! cargo run --bin export-schema --no-default-features --features schema-only > schema.graphql
+//! ```
+//!
+//! What a signature, a field or the default of an argument names has to be there in
+//! both. A crate that uses another with resolvers passes both features on to it.
 //!
 //! A schema that was built like this answers introspection and refuses everything else
 //! with [`ErrorCode::SchemaOnly`]. Never activate the feature for a server.
+//!
+//! ### Shorter builds
+//!
+//! rustc compiles the body of an `async fn` in an `impl` block again in each crate
+//! that awaits it, with everything the body uses. When resolvers call the async methods
+//! of another crate, this can be most of what their crate compiles. A method that
+//! returns the future of a public function, or a boxed one, is compiled once:
+//!
+//! ```
+//! # fn main() {}
+//! # pub struct App;
+//! impl App {
+//!     pub fn count(&self) -> impl Future<Output = u32> + Send + '_ {
+//!         methods::count(self)
+//!     }
+//! }
+//!
+//! mod methods {
+//!     pub async fn count(app: &super::App) -> u32 {
+//!         // What the method does.
+//! #       1
+//!     }
+//! }
+//! ```
 //!
 //! ## Integrations
 //!
