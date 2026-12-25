@@ -143,15 +143,16 @@ async fn introspection_does_not_go_around_in_the_schema() {
     assert_eq!(schema.execute(query).await.errors, []);
 }
 
-/// Whether the response has `errors` errors and one that there are more.
+/// Whether the response has no data, but that there are too many errors and a few
+/// of them.
 #[track_caller]
-fn assert_cut(response: &Response, errors: usize, limit: usize) {
-    assert_eq!(response.errors.len(), errors + 1);
-    let (last, others) = response.errors.split_last().unwrap();
-    assert!(others.iter().all(|err| err.message == "no"));
-    assert_eq!(last.code, Some(ErrorCode::TooManyExecutionErrors));
-    let extensions = serde_json::to_value(last).unwrap()["extensions"].clone();
+fn assert_cut(response: &Response, limit: usize) {
+    assert_eq!(response.data, Value::Null);
+    let (first, others) = response.errors.split_first().unwrap();
+    assert_eq!(first.code, Some(ErrorCode::TooManyExecutionErrors));
+    let extensions = serde_json::to_value(first).unwrap()["extensions"].clone();
     assert_eq!(extensions["limit"], limit);
+    assert!(others.len() <= 10 && others.iter().all(|err| err.message == "no"));
 }
 
 #[tokio::test]
@@ -163,17 +164,17 @@ async fn a_response_has_so_many_errors_only() {
     assert!(response.errors.iter().all(|err| err.message == "no"));
 
     let schema = build().limit_execution_errors(199).finish().unwrap();
-    let less = schema.execute(query).await;
-    assert_cut(&less, 199, 199);
-    assert_eq!(less.data, response.data);
+    let response = schema.execute(query).await;
+    assert_cut(&response, 199);
+    assert!(response.is_request_error());
 
     // There are 100 items.
-    let aliases = (0..101)
+    let aliases = (0..1001)
         .map(|n| format!("a{n}: broken "))
         .collect::<String>();
     let schema = build().finish().unwrap();
     let response = schema.execute(format!("{{ items {{ {aliases} }} }}")).await;
-    assert_cut(&response, 10_000, 10_000);
+    assert_cut(&response, 100_000);
 }
 
 #[tokio::test]
@@ -188,8 +189,9 @@ async fn the_requests_of_a_batch_have_so_many_errors_only() {
         panic!("one response");
     };
     let errors = responses.iter().map(|response| response.errors.len());
-    assert_eq!(errors.collect::<Vec<_>>(), [100, 100, 51, 1]);
-    assert_cut(&responses[2], 50, 250);
+    assert_eq!(errors.collect::<Vec<_>>(), [100, 100, 11, 1]);
+    assert_cut(&responses[2], 250);
+    assert_cut(&responses[3], 250);
 }
 
 #[tokio::test]
@@ -201,7 +203,9 @@ async fn each_event_has_errors_of_its_own() {
         assert_eq!(event.errors.len(), 10);
         assert!(event.errors.iter().all(|err| err.message == "no"));
     }
-    assert_cut(&events.next().await.unwrap(), 10, 10);
+    let event = events.next().await.unwrap();
+    assert_cut(&event, 10);
+    assert!(!event.is_request_error());
 }
 
 fn numbers(count: usize) -> Variables {

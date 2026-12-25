@@ -4,7 +4,7 @@ use std::{
     any::{Any, TypeId},
     fmt::{self, Debug, Display, Formatter},
     ops::Deref,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
 };
 
 use graphql_turbo_parser::types::ConstDirective;
@@ -25,7 +25,8 @@ use crate::{
     int_width::InputRules,
     parser::types::{Directive, Field, FragmentDefinition, Selection, SelectionSet},
     schema::{IntrospectionMode, SchemaEnv},
-    spent::{Answer, Spent, Values},
+    spent::{Answer, Batch, Spent, Values},
+    validation::Limits,
 };
 
 /// Data related functions of the context.
@@ -281,15 +282,14 @@ pub struct QueryEnvInner {
     pub prepared: Prepared,
     pub uploads: Vec<Arc<UploadValue>>,
     /// Most requests set none, so there is only a pointer until one does.
-    pub http_headers: Mutex<Option<Box<http::HeaderMap>>>,
+    pub http_headers: OnceLock<Box<Mutex<http::HeaderMap>>>,
     pub introspection_mode: IntrospectionMode,
-    /// How many errors of fields there may be.
-    pub(crate) max_errors: usize,
-    /// See [`Values`].
-    pub(crate) max_values: usize,
+    /// Whether there are so many fields that the length of the response is looked
+    /// at after each, and not only after each item of a list.
+    pub(crate) has_many_fields: bool,
     pub(crate) answer: Answer,
     /// What the other requests of the same batch use up as well.
-    pub(crate) batch: Option<Arc<Spent>>,
+    pub(crate) batch: Option<Arc<Batch>>,
 }
 
 #[doc(hidden)]
@@ -307,8 +307,10 @@ impl Deref for QueryEnv {
 impl QueryEnvInner {
     /// The headers that the resolvers set, which are the ones of the response.
     pub(crate) fn take_http_headers(&self) -> http::HeaderMap {
-        let headers = self.http_headers.lock().unwrap().take();
-        headers.map_or_else(Default::default, |headers| *headers)
+        let headers = self.http_headers.get();
+        headers.map_or_else(Default::default, |headers| {
+            std::mem::take(&mut *headers.lock().unwrap())
+        })
     }
 }
 
@@ -330,23 +332,26 @@ impl QueryEnv {
     }
 
     /// Where it is counted what is used up.
-    fn spent(&self) -> &Spent {
+    pub(crate) fn spent(&self) -> &Spent {
         match (&self.1, &self.0.batch) {
             (Some(answer), _) => &answer.spent,
-            (None, Some(batch)) => batch,
+            (None, Some(batch)) => &batch.spent,
             (None, None) => &self.0.answer.spent,
         }
     }
 
-    pub(crate) fn add_error(&self, error: ServerError) {
-        let limit = self.0.max_errors;
-        self.answer().add_error(self.spent(), limit, error);
+    pub(crate) fn add_error(&self, schema_env: &SchemaEnv, error: ServerError) {
+        let limits = &schema_env.limits;
+        self.answer().add_error(self.spent(), limits, error);
     }
 
-    /// Moves the errors of the fields to the response.
-    pub(crate) fn finish(&self, response: &mut Response) {
-        let limit = self.0.max_errors;
-        self.answer().finish(response, limit, &self.0.prepared);
+    /// Moves the errors of the fields to the response, or refuses it if there is
+    /// more than the schema allows.
+    pub(crate) fn finish(&self, schema_env: &SchemaEnv, response: &mut Response) {
+        let (limits, operation) = (&schema_env.limits, &self.0.prepared);
+        let (spent, is_event) = (self.spent(), self.1.is_some());
+        self.answer()
+            .finish(response, spent, limits, operation, is_event);
     }
 
     #[doc(hidden)]
@@ -454,7 +459,15 @@ impl<'a, T> ContextBase<'a, T> {
     /// When implementing `OutputType`, if an error occurs, call this function
     /// to report this error and return `Value::Null`.
     pub fn add_error(&self, error: ServerError) {
-        self.query_env.add_error(error);
+        self.query_env.add_error(self.schema_env, error);
+    }
+
+    /// Reports an error of a field that is null because of it. If that was one too
+    /// many, the whole operation ends.
+    #[cold]
+    pub(crate) fn add_error_for_null(&self, error: ServerError) -> ServerResult<()> {
+        self.add_error(error);
+        self.query_env.spent().check(&self.schema_env.limits)
     }
 
     /// Gets the global data defined in the `Context` or `Schema`.
@@ -531,10 +544,8 @@ impl<'a, T> ContextBase<'a, T> {
     pub fn http_header_contains(&self, key: impl http::header::AsHeaderName) -> bool {
         self.query_env
             .http_headers
-            .lock()
-            .unwrap()
-            .as_ref()
-            .is_some_and(|headers| headers.contains_key(key))
+            .get()
+            .is_some_and(|headers| headers.lock().unwrap().contains_key(key))
     }
 
     /// Sets a HTTP header to response.
@@ -586,9 +597,9 @@ impl<'a, T> ContextBase<'a, T> {
         if let Ok(value) = value.try_into() {
             self.query_env
                 .http_headers
+                .get_or_init(Default::default)
                 .lock()
                 .unwrap()
-                .get_or_insert_default()
                 .insert(name, value)
         } else {
             None
@@ -638,9 +649,9 @@ impl<'a, T> ContextBase<'a, T> {
         if let Ok(value) = value.try_into() {
             self.query_env
                 .http_headers
+                .get_or_init(Default::default)
                 .lock()
                 .unwrap()
-                .get_or_insert_default()
                 .append(name, value)
         } else {
             false
@@ -651,7 +662,8 @@ impl<'a, T> ContextBase<'a, T> {
         &self,
         value: &Positioned<InputValue>,
     ) -> ServerResult<Option<Value>> {
-        self.query_env.resolve_input_value(value)
+        self.query_env
+            .resolve_input_value(&self.schema_env.limits, value)
     }
 
     #[doc(hidden)]
@@ -781,30 +793,41 @@ impl Argument {
     }
 }
 
+/// `limits` are those of the schema.
 impl QueryEnv {
-    fn argument(&self, arguments: &Arguments, name: &str, rules: InputRules) -> Argument {
+    fn argument(
+        &self,
+        limits: &Limits,
+        arguments: &Arguments,
+        name: &str,
+        rules: InputRules,
+    ) -> Argument {
         let value = arguments
             .iter()
             .find(|(it, _)| it.node.as_str() == name)
             .map(|(_, value)| value);
-        let variable = |name: &str, pos| self.var_value(name, pos);
-        Argument::find(value, &variable, self.values(), rules)
+        let variable = |name: &str, pos| self.var_value(limits, name, pos);
+        Argument::find(value, &variable, self.values(limits), rules)
     }
 
     /// All arguments as one object.
-    fn arguments_as_object(&self, arguments: &Arguments) -> ServerResult<Option<Value>> {
+    fn arguments_as_object(
+        &self,
+        limits: &Limits,
+        arguments: &Arguments,
+    ) -> ServerResult<Option<Value>> {
         let mut object = IndexMap::default();
         for (name, value) in arguments {
             // Skip omitted variable-backed arguments so input objects can observe
             // `Undefined`.
-            if let Some(value) = self.resolve_input_value(value)? {
+            if let Some(value) = self.resolve_input_value(limits, value)? {
                 object.insert(name.node.clone(), value);
             }
         }
         Ok(Some(Value::Object(object)))
     }
 
-    fn var_value(&self, name: &str, pos: Pos) -> ServerResult<Option<Value>> {
+    fn var_value(&self, limits: &Limits, name: &str, pos: Pos) -> ServerResult<Option<Value>> {
         let def = self.prepared.variable(name).ok_or_else(|| {
             ServerError::coded(
                 ErrorCode::BadUserInput,
@@ -820,17 +843,23 @@ impl QueryEnv {
             .get(&def.node.name.node)
             .or_else(|| def.node.default_value.as_ref().map(|value| &value.node));
         if let Some(value) = value {
-            self.values().read(value, pos)?;
+            self.values(limits).read(value, pos)?;
         }
         Ok(value.cloned())
     }
 
-    fn values(&self) -> Values<'_> {
-        Values::new(self.spent(), self.0.max_values)
+    fn values(&self, limits: &Limits) -> Values<'_> {
+        Values::new(self.spent(), limits.input_values)
     }
 
-    fn resolve_input_value(&self, value: &Positioned<InputValue>) -> ServerResult<Option<Value>> {
-        read_input_value(value, self.values(), &|name, pos| self.var_value(name, pos))
+    fn resolve_input_value(
+        &self,
+        limits: &Limits,
+        value: &Positioned<InputValue>,
+    ) -> ServerResult<Option<Value>> {
+        read_input_value(value, self.values(limits), &|name, pos| {
+            self.var_value(limits, name, pos)
+        })
     }
 }
 
@@ -885,8 +914,12 @@ fn resolve_input_value(
 impl<'a> ContextBase<'a, &'a Positioned<Field>> {
     pub(crate) fn argument(&self, name: &str) -> Argument {
         let rules = self.schema_env.registry.input;
-        self.query_env
-            .argument(&self.item.node.arguments, name, rules)
+        self.query_env.argument(
+            &self.schema_env.limits,
+            &self.item.node.arguments,
+            name,
+            rules,
+        )
     }
 
     /// What is wrong with the value of an argument.
@@ -910,7 +943,7 @@ impl<'a> ContextBase<'a, &'a Positioned<Field>> {
     pub fn oneof_param_value<T: OneofObjectType>(&self) -> ServerResult<(Pos, T)> {
         let object = self
             .query_env
-            .arguments_as_object(&self.item.node.arguments);
+            .arguments_as_object(&self.schema_env.limits, &self.item.node.arguments);
         Argument::new(self.item.pos, object, self.schema_env.registry.input).parse(None)
     }
 
@@ -1007,8 +1040,12 @@ impl<'a> ContextBase<'a, &'a Positioned<Field>> {
 impl<'a> ContextBase<'a, &'a Positioned<Directive>> {
     fn argument(&self, name: &str) -> Argument {
         let rules = self.schema_env.registry.input;
-        self.query_env
-            .argument(&self.item.node.arguments, name, rules)
+        self.query_env.argument(
+            &self.schema_env.limits,
+            &self.item.node.arguments,
+            name,
+            rules,
+        )
     }
 
     #[doc(hidden)]

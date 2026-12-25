@@ -136,9 +136,11 @@ error_codes! {
     /// `limit_introspection_depth` allows. The extensions have the `limit`.
     IntrospectionTooDeep = "INTROSPECTION_TOO_DEEP",
     /// More fields of a response have an error than `limit_execution_errors` allows.
-    /// This is the last error, and the others are left out. The extensions have the
-    /// `limit`.
+    /// A few of the errors come after this one. The extensions have the `limit`.
     TooManyExecutionErrors = "TOO_MANY_EXECUTION_ERRORS",
+    /// A response is longer than `limit_response_bytes` allows. The extensions have
+    /// the `limit`.
+    ResponseTooLarge = "RESPONSE_TOO_LARGE",
     /// The arguments of a request take more values than `limit_input_values`
     /// allows. The extensions have the `limit`.
     TooManyInputValues = "TOO_MANY_INPUT_VALUES",
@@ -270,6 +272,7 @@ impl ErrorCode {
             | Self::TooManySelections
             | Self::IntrospectionTooDeep
             | Self::TooManyExecutionErrors
+            | Self::ResponseTooLarge
             | Self::TooManyInputValues
             | Self::TooManyOperations
             | Self::AliasLimitExceeded

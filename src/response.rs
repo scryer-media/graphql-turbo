@@ -136,6 +136,12 @@ impl Response {
         }
     }
 
+    /// Refuses a request that was executed, for the first of the errors.
+    pub(crate) fn refuse_executed(&mut self) {
+        self.data = Value::Null;
+        self.outcome = Outcome::Refused(refusal_code(&self.errors));
+    }
+
     /// The response to a request that is refused with a status of its own.
     pub(crate) fn refused_with(status: http::StatusCode, error: ServerError) -> Self {
         let mut response = Self::from_request_errors(vec![error]);

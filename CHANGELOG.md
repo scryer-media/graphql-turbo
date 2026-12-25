@@ -1058,11 +1058,18 @@ follows the specification now:
   500 times that with each level. A deeper query is refused with the code
   `ErrorCode::IntrospectionTooDeep`, and `limit_introspection_depth` changes the
   number.
-- A response has at most 10,000 errors of fields, and so have the requests of a
+- A response is at most 256 MiB long, and so are those of a batch together. A
+  short query can ask for one long text a lot of times. The operation ends when its
+  response gets longer: no other field is resolved, and the response has the code
+  `ErrorCode::ResponseTooLarge` and no `data`. What a mutation did until then is
+  done. An event of a subscription counts for itself, and has null if it is too
+  long. `limit_response_bytes` of the schema builders changes the length.
+- A response has at most 100,000 errors of fields, and so have the requests of a
   batch together. There was one for each failed field in each item of a list, so
   10 KB of aliases for a field that fails were answered with 92 MB for 1,000 items.
-  The last error has the code `ErrorCode::TooManyExecutionErrors` if others are
-  left out, and `limit_execution_errors` changes the number.
+  The operation ends with one more in the same way, the response has a few of the
+  errors and the code `ErrorCode::TooManyExecutionErrors`, and
+  `limit_execution_errors` changes the number.
 - The fields of a request read at most 2,000,000 input values more than it has
   itself, and so do the requests of a batch together. A variable is copied wherever
   it is used: 65 KB with one list in 4,000 places took 4.7 GB. A field that needs

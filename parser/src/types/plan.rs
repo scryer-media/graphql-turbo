@@ -36,10 +36,12 @@ pub struct Plan {
     pub table: usize,
     /// What to write, in order.
     pub fields: Vec<PlannedField>,
-    /// Whether every field may be written without waiting, and without calling a
-    /// resolver. Turns false for good when one could not be, since the next
-    /// object is likely the same.
-    pub immediate: AtomicBool,
+    /// [`IMMEDIATE`] or [`IMMEDIATE_CHECKED`] if every field may be written without
+    /// waiting, and without calling a resolver. Turns to [`NOT_IMMEDIATE`] for good
+    /// when one could not be, since the next object is likely the same.
+    pub immediate: AtomicU8,
+    /// Whether the length of the response is looked at after each field.
+    pub is_checked: bool,
     /// How many bytes to make room for: about what the last objects took.
     pub size: AtomicUsize,
     /// The same for the futures of its resolvers, if more than one had to wait.
@@ -62,6 +64,11 @@ pub struct Plan {
     /// the one before.
     pub waits: AtomicBool,
 }
+
+pub const NOT_IMMEDIATE: u8 = 0;
+pub const IMMEDIATE: u8 = 1;
+/// The same for a plan that [is checked](Plan::is_checked).
+pub const IMMEDIATE_CHECKED: u8 = 2;
 
 const SETTLED: u8 = 1;
 const WAITS: u8 = 2;
@@ -276,7 +283,8 @@ mod tests {
             type_name: type_name.into(),
             table,
             fields: Vec::new(),
-            immediate: AtomicBool::new(true),
+            immediate: AtomicU8::new(IMMEDIATE),
+            is_checked: false,
             size: AtomicUsize::new(0),
             futures: AtomicUsize::new(0),
             slots: 0,

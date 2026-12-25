@@ -14,7 +14,7 @@ use crate::{
     http::ResponseFormat,
     parser::{parse_query, types::ExecutableDocument},
     schema::IntrospectionMode,
-    spent::Spent,
+    spent::Batch,
 };
 
 /// GraphQL request.
@@ -72,7 +72,7 @@ pub struct Request {
 
     /// What the requests of its batch use up together.
     #[serde(skip)]
-    pub(crate) batch: Option<Arc<Spent>>,
+    pub(crate) batch: Option<Arc<Batch>>,
 
     /// How long the query was, once it is taken for the cache.
     #[serde(skip)]
@@ -291,7 +291,7 @@ pub enum BatchRequest {
 /// Has the requests of a batch use up the limits of a schema together, as they come
 /// in one body.
 pub(crate) fn share_limits(requests: Vec<Request>) -> impl Iterator<Item = Request> {
-    let batch = Arc::<Spent>::default();
+    let batch = Arc::<Batch>::default();
     requests.into_iter().map(move |request| Request {
         batch: Some(batch.clone()),
         ..request

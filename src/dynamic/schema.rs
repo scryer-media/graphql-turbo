@@ -197,16 +197,34 @@ impl SchemaBuilder {
         self
     }
 
-    /// Set how many errors of fields a response has at most. (default: 10,000)
+    /// Set how many errors of fields a response has at most. (default: 100,000)
     ///
-    /// A field that fails in each item of a list has an error for each. The fields
-    /// of those that are left out are null as well, and the last error of the
-    /// response has the code
-    /// [`ErrorCode::TooManyExecutionErrors`](crate::ErrorCode::TooManyExecutionErrors)
-    /// then. The requests of a batch count together.
+    /// A field that fails in each item of a list has an error for each. The
+    /// operation ends with the next one, and is answered with the code
+    /// [`ErrorCode::TooManyExecutionErrors`](crate::ErrorCode::TooManyExecutionErrors),
+    /// a few of the errors, and without `data`. What a mutation did until then is
+    /// done. The requests of a batch count together, and each event of a
+    /// subscription for itself: that one has null then, and the next ones come.
     #[must_use]
     pub fn limit_execution_errors(mut self, max_errors: usize) -> Self {
         self.checks.limits.execution_errors = max_errors;
+        self
+    }
+
+    /// Set how many bytes a response may have. (default: 256 MiB)
+    ///
+    /// A short query can ask for one long text again and again, or for a list in
+    /// each item of a list. The operation ends when the response gets longer than
+    /// this, and it is answered with the code
+    /// [`ErrorCode::ResponseTooLarge`](crate::ErrorCode::ResponseTooLarge) and
+    /// without `data`. What a mutation did until then is done. The errors count as
+    /// well, the extensions of the response do not, and in a dynamic schema the
+    /// length is an estimate that is a little less. The requests of a batch count
+    /// together, and each event of a subscription for itself: one that is too long
+    /// has null and the error, and the next ones come.
+    #[must_use]
+    pub fn limit_response_bytes(mut self, max_bytes: usize) -> Self {
+        self.checks.limits.response_bytes = max_bytes;
         self
     }
 
@@ -499,6 +517,7 @@ impl SchemaBuilder {
                 registry,
                 data: self.data,
                 custom_directives,
+                limits: self.checks.limits,
             })),
             extensions: self.extensions,
             types: self.types,
@@ -659,7 +678,7 @@ impl Schema {
         }
         .http_headers(env.take_http_headers());
 
-        env.finish(&mut resp);
+        env.finish(&self.0.env, &mut resp);
         resp
     }
 

@@ -127,7 +127,7 @@ fn resolve_rows<'a>(views: Vec<View<'a>>, place: Place<'a>) -> BoxColumn<'a> {
             first: &rows.first,
             place: &place,
         };
-        let column = resolve_each(&each, rows.first.len(), 0).await;
+        let column = resolve_each(&each, &place.scope(), rows.first.len(), 0).await;
         column.with_picks(rows.picks, rows.nullable, &place)
     })
 }
@@ -201,6 +201,14 @@ struct Column {
 }
 
 impl Column {
+    fn nulls(rows: usize) -> Self {
+        Self {
+            cells: vec![Cell::Null],
+            picks: vec![0; rows],
+            ..Self::default()
+        }
+    }
+
     /// Says which value each row has, and makes errors `null` if they may be.
     fn with_picks(mut self, picks: Vec<u32>, nullable: bool, place: &Place<'_>) -> Self {
         if nullable {
@@ -209,6 +217,9 @@ impl Column {
                     && let Cell::Error(err) = std::mem::replace(cell, Cell::Null)
                 {
                     place.base.add_error(*err);
+                    if place.scope().is_over() {
+                        break;
+                    }
                 }
             }
         }
@@ -217,13 +228,13 @@ impl Column {
     }
 
     /// Writes the value of a row. An error is the caller's to report.
-    fn write(&self, row: usize, out: &mut JsonWriter) -> ServerResult<()> {
-        let Some(cell) = self.cells.get(self.picks[row] as usize) else {
+    fn write(&mut self, row: usize, out: &mut JsonWriter) -> ServerResult<()> {
+        let Some(cell) = self.cells.get_mut(self.picks[row] as usize) else {
             out.null();
             return Ok(());
         };
         match cell {
-            Cell::Text(from, to) => out.copy(&self.out, *from, *to),
+            Cell::Text(from, to) => out.copy(&mut self.out, *from, *to),
             Cell::Value(value) => out.copy_value(value),
             Cell::Null => out.null(),
             Cell::Error(err) => return Err((**err).clone()),
@@ -232,7 +243,7 @@ impl Column {
     }
 
     /// The column as a list, one item for each row.
-    fn into_list(self) -> ServerResult<Value> {
+    fn into_list(mut self, scope: &WriteScope<'_>) -> ServerResult<Value> {
         // Every text has a comma before it. So if each row has the next one,
         // the list is there already but for its brackets.
         let mut end = 0;
@@ -249,7 +260,7 @@ impl Column {
         if whole && end > 0 {
             let mut out = self.out;
             out.make_list();
-            return Ok(out.finish());
+            return scope.finish(out);
         }
         let mut out = JsonWriter::with_capacity(self.out.len() + 2);
         out.raw("[");
@@ -258,9 +269,10 @@ impl Column {
                 out.raw(",");
             }
             self.write(row, &mut out)?;
+            scope.check(&mut out).map_err(|err| *err)?;
         }
         out.raw("]");
-        Ok(out.finish())
+        scope.finish(out)
     }
 }
 
@@ -282,7 +294,18 @@ pub(super) fn resolve_list_rows<'a>(
             paths: &paths,
         };
         let views = (0..items.len()).map(|index| items.at(index)).collect();
-        resolve_rows(views, place).await.into_list()
+        let scope = place.scope();
+        let mut rows = resolve_rows(views, place);
+        // Columns do not end with an error, so nothing in them goes on once the
+        // response is refused, and what waits is not waited for.
+        let column = poll_fn(|cx| {
+            let column = rows.as_mut().poll(cx);
+            if scope.is_over() {
+                scope.check_over().map_err(|err| *err)?;
+            }
+            column.map(ServerResult::Ok)
+        });
+        column.await?.into_list(&scope)
     })
 }
 
@@ -313,6 +336,9 @@ async fn resolve_batch<'a>(
     let Some(first) = objects.first() else {
         return Ok(Column::default());
     };
+    if WriteScope::new(&ctx).is_over() {
+        return Ok(Column::nulls(paths.len()));
+    }
     if planned.guard {
         first
             .guard(slot, &ctx)
@@ -344,12 +370,11 @@ fn all_failed(ctx: &Context<'_>, err: &ServerError, paths: &[QueryPathNode<'_>])
             ..ctx.clone()
         };
         ctx.add_error(ctx.complete_error_path(err.clone()));
+        if WriteScope::new(&ctx).is_over() {
+            break;
+        }
     }
-    Column {
-        cells: vec![Cell::Null],
-        picks: vec![0; paths.len()],
-        ..Column::default()
-    }
+    Column::nulls(paths.len())
 }
 
 /// An error all of the objects have. Each one reports it at its own path.
@@ -427,7 +452,12 @@ impl<'a> Each<'a> for EachValue<'a> {
 
 /// Resolves values one by one, side by side. `size` is about how long the text
 /// of one is.
-async fn resolve_each<'r>(each: &dyn Each<'r>, len: usize, size: usize) -> Column {
+async fn resolve_each<'r>(
+    each: &dyn Each<'r>,
+    scope: &WriteScope<'_>,
+    len: usize,
+    size: usize,
+) -> Column {
     let mut out = JsonWriter::with_capacity(room_for(size, len));
     let mut cells = Vec::with_capacity(len);
     let mut waiting: Vec<(usize, BoxValue<'r>)> = Vec::new();
@@ -446,7 +476,13 @@ async fn resolve_each<'r>(each: &dyn Each<'r>, len: usize, size: usize) -> Colum
         if !matches!(cell, Cell::Text(..)) {
             out.rollback(before);
         }
+        let failed = matches!(cell, Cell::Error(_));
         cells.push(cell);
+        if scope.check(&mut out).is_err() || (failed && scope.is_over()) {
+            cells.resize_with(len, || Cell::Null);
+            waiting.clear();
+            break;
+        }
     }
     let mut column = Column {
         out,
@@ -455,10 +491,13 @@ async fn resolve_each<'r>(each: &dyn Each<'r>, len: usize, size: usize) -> Colum
     };
     if !waiting.is_empty() {
         let mut waiting = Waiting::new(waiting);
-        poll_fn(|cx| waiting.poll(cx, &mut column.cells)).await;
+        poll_fn(|cx| waiting.poll(cx, &mut column.cells, scope)).await;
     }
     column
 }
+
+/// The response is refused already.
+struct Over;
 
 /// Futures of the values of a column.
 struct Waiting<'r> {
@@ -478,34 +517,41 @@ impl<'r> Waiting<'r> {
         }
     }
 
-    fn poll(&mut self, cx: &mut TaskContext<'_>, cells: &mut [Cell]) -> Poll<()> {
+    fn poll(
+        &mut self,
+        cx: &mut TaskContext<'_>,
+        cells: &mut [Cell],
+        scope: &WriteScope<'_>,
+    ) -> Poll<()> {
         let len = self.futures.len();
         let (futures, left) = (&mut self.futures, &mut self.left);
         let mut poll = |at: usize, cx: &mut TaskContext<'_>| {
             if let Some((cell, future)) = &mut futures[at]
                 && let Poll::Ready(value) = future.as_mut().poll(cx)
             {
-                cells[*cell] = match value {
-                    Ok(value) => Cell::Value(value),
-                    Err(err) => Cell::Error(Box::new(err)),
-                };
+                let cell = *cell;
                 futures[at] = None;
                 *left -= 1;
+                cells[cell] = match value {
+                    Ok(value) => Cell::Value(value),
+                    Err(_) if scope.is_over() => return Err(Over),
+                    Err(err) => Cell::Error(Box::new(err)),
+                };
             }
+            Ok(())
         };
         if self.started {
             self.turns.begin(cx.waker());
-            let _ = self.turns.each(0, len, cx.waker(), |at, cx| {
-                poll(at, cx);
-                Ok::<_, std::convert::Infallible>(())
-            });
+            if let Err(Over) = self.turns.each(0, len, cx.waker(), poll) {
+                return Poll::Ready(());
+            }
         } else {
             self.started = true;
             for at in 0..len {
-                poll(
-                    at,
-                    &mut TaskContext::from_waker(self.turns.waker(at, cx.waker())),
-                );
+                let mut cx = TaskContext::from_waker(self.turns.waker(at, cx.waker()));
+                if let Err(Over) = poll(at, &mut cx) {
+                    return Poll::Ready(());
+                }
             }
         }
         if self.left == 0 {
@@ -608,7 +654,7 @@ async fn resolve_objects<'a>(
             (planned, paths)
         })
         .collect();
-    let columns = resolve_columns(objects, way, &place.base, &others).await;
+    let mut columns = resolve_columns(objects, way, &place.base, &others).await;
 
     let size = plan.size.load(std::sync::atomic::Ordering::Relaxed);
     let mut out = JsonWriter::with_capacity(room_for(size + 1, first.len()));
@@ -620,7 +666,7 @@ async fn resolve_objects<'a>(
         let from = out.mark();
         let mut wait = |planned, hole| late.push(LateField { at, planned, hole });
         cells.push(
-            match write_object(objects, at, plan, &scope, &columns, &mut out, &mut wait) {
+            match write_object(objects, at, plan, &scope, &mut columns, &mut out, &mut wait) {
                 Ok(()) => Cell::Text(from, out.mark()),
                 Err(err) => {
                     out.rollback(before);
@@ -631,6 +677,9 @@ async fn resolve_objects<'a>(
                 }
             },
         );
+        if scope.check(&mut out).is_err() {
+            return Column::nulls(picks.len());
+        }
     }
     note_size(plan, out.len() / first.len() + 1);
     if !late.is_empty() {
@@ -743,7 +792,8 @@ async fn resolve_columns<'r>(
             paths,
         };
         Box::pin(async move {
-            let mut column = resolve_each(&each, paths.len(), 0).await;
+            let scope = WriteScope::new(&each.base);
+            let mut column = resolve_each(&each, &scope, paths.len(), 0).await;
             column.picks = (0..paths.len() as u32).collect();
             Ok(column)
         })
@@ -757,11 +807,11 @@ fn write_object<'r>(
     at: usize,
     plan: &'r Plan,
     scope: &WriteScope<'_>,
-    columns: &[ServerResult<Column>],
+    columns: &mut [ServerResult<Column>],
     out: &mut JsonWriter,
     wait: &mut dyn FnMut(&'r PlannedField, usize),
 ) -> Result<(), Box<(&'r PlannedField, ServerError)>> {
-    let mut columns = columns.iter();
+    let mut columns = columns.iter_mut();
     for (number, planned) in plan.fields.iter().enumerate() {
         begin_field(planned, number, out);
         match planned.source {

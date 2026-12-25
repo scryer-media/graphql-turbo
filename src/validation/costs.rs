@@ -28,7 +28,10 @@ const MAX_INTROSPECTION_DEPTH: usize = 2;
 
 /// How many errors of fields a response has at most, unless the schema says
 /// otherwise. There can be one for each field in each item of a list.
-const MAX_EXECUTION_ERRORS: usize = 10_000;
+const MAX_EXECUTION_ERRORS: usize = 100_000;
+
+/// How long a response is at most, unless the schema says otherwise.
+const MAX_RESPONSE_BYTES: usize = 256 * 1024 * 1024;
 
 /// How many input values a request reads at most without its own, unless the schema
 /// says otherwise. One takes up to about 80 bytes while a field runs.
@@ -44,6 +47,7 @@ pub(crate) struct Limits {
     pub(crate) introspection_depth: usize,
     pub(crate) execution_errors: usize,
     pub(crate) input_values: usize,
+    pub(crate) response_bytes: usize,
     pub(crate) directives: Option<usize>,
     pub(crate) aliases: Option<usize>,
     pub(crate) complexity: Option<usize>,
@@ -60,6 +64,7 @@ impl Default for Limits {
             introspection_depth: MAX_INTROSPECTION_DEPTH,
             execution_errors: MAX_EXECUTION_ERRORS,
             input_values: MAX_INPUT_VALUES,
+            response_bytes: MAX_RESPONSE_BYTES,
             directives: None,
             aliases: None,
             complexity: None,
@@ -628,6 +633,7 @@ mod tests {
         introspection_depth: usize::MAX,
         execution_errors: usize::MAX,
         input_values: usize::MAX,
+        response_bytes: usize::MAX,
         directives: None,
         aliases: None,
         complexity: None,
