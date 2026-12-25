@@ -163,7 +163,8 @@ impl ChronoMade {
     }
 
     async fn day(&self) -> chrono::NaiveDate {
-        chrono::NaiveDate::MIN
+        // The first year there is a text for.
+        chrono::NaiveDate::from_ymd_opt(0, 1, 1).unwrap()
     }
 
     async fn time(&self) -> chrono::NaiveTime {
@@ -302,7 +303,7 @@ fn dates_of_chrono_are_not_made_into_strings() {
         .unwrap();
     let made = value!([{
         "at": "1970-01-01T00:00:00.999999999+00:00",
-        "day": chrono::NaiveDate::MIN.to_string(),
+        "day": "0000-01-01",
     }]);
     assert_eq!(response.data, value!({ "made": made }));
 }
