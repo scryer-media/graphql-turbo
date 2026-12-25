@@ -9,7 +9,7 @@ use std::borrow::Cow;
 
 use graphql_turbo_value::Value as InputValue;
 
-use crate::{Context, ErrorCode, ServerError, Value, parser::types::Field, resolver_utils::arg};
+use crate::{Context, ErrorCode, ServerError, Value, parser::types::Field, resolver_utils::args};
 
 /// What a query gives for an argument.
 enum Given<'a> {
@@ -55,7 +55,7 @@ fn given<'a>(ctx: &Context<'a>, name: &str) -> Given<'a> {
 #[cold]
 #[inline(never)]
 fn refused(ctx: &Context<'_>, name: &str) -> Box<ServerError> {
-    arg::<String>(ctx, name).err().unwrap_or_else(|| {
+    args::<(String,)>(ctx, &[name]).err().unwrap_or_else(|| {
         let message = "The argument is not what it was";
         let pos = Some(ctx.item.pos);
         Box::new(ServerError::coded(

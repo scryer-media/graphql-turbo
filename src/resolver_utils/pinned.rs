@@ -21,7 +21,10 @@ use std::{
     task::{Context, Poll},
 };
 
-use super::output::{Call, Output, Returned, Wait};
+use super::{
+    output::{Call, Output, Returned, Wait, Waiter},
+    sent::Sent,
+};
 use crate::{Error, OutputType};
 
 /// The most bytes that a thread keeps for the next futures.
@@ -516,15 +519,15 @@ where
 
 /// The resolver returned a future.
 #[doc(hidden)]
-pub fn later<'a, T, F>(future: F) -> Call<'a>
+pub fn later<'a, T, F>(_: Sent<F>, future: F) -> Call<'a>
 where
     T: OutputType + 'a,
-    F: Future<Output = T> + Send + 'a,
+    F: Future<Output = T> + 'a,
 {
     let future = ManuallyDrop::new(future);
     let from = &raw const future;
     // SAFETY: `future` is not used after this, and there is a value of its type
-    // where it was moved to.
+    // where it was moved to. There is a `Sent` of that type, so it is `Send`.
     Call::waits_sure(unsafe {
         own(moved(from as *const u8, const { Layout::new::<F>() }) as *mut F)
     })
@@ -532,11 +535,11 @@ where
 
 /// The resolver returned a future that may fail.
 #[doc(hidden)]
-pub fn try_later<'a, T, E, F>(future: F) -> Call<'a>
+pub fn try_later<'a, T, E, F>(_: Sent<F>, future: F) -> Call<'a>
 where
     T: OutputType + 'a,
     E: Into<Error>,
-    F: Future<Output = Result<T, E>> + Send + 'a,
+    F: Future<Output = Result<T, E>> + 'a,
 {
     let future = ManuallyDrop::new(future);
     let from = &raw const future;
@@ -573,7 +576,7 @@ unsafe fn kept<'a>(at: *mut (dyn Output + 'a)) -> Returned<'a> {
 /// There is a value with this layout at `from`, which is not used there after
 /// this.
 #[inline]
-unsafe fn moved(from: *const u8, layout: Layout) -> *mut u8 {
+pub(super) unsafe fn moved(from: *const u8, layout: Layout) -> *mut u8 {
     let at = take(layout).as_ptr();
     // SAFETY: both are for a value with this layout, and one is new.
     unsafe { at.copy_from_nonoverlapping(from, layout.size()) };
@@ -582,9 +585,13 @@ unsafe fn moved(from: *const u8, layout: Layout) -> *mut u8 {
 
 /// # Safety
 ///
-/// `at` is from [`take`] for the layout of what is there, and nobody else has it.
+/// `at` is from [`take`] for the layout of what is there, and nobody else has it. It is
+/// `Send`.
 #[inline]
-unsafe fn own<'a, Kind>(at: *mut (dyn Wait<'a, Kind> + 'a)) -> Fresh<dyn Wait<'a, Kind> + 'a> {
+pub(super) unsafe fn own<'a, Kind>(at: *mut (dyn Wait<'a, Kind> + 'a)) -> Fresh<Waiter<'a, Kind>> {
+    // SAFETY: the types only differ in that one says that it is `Send`, which it is.
+    let at =
+        unsafe { std::mem::transmute::<*mut (dyn Wait<'a, Kind> + 'a), *mut Waiter<'a, Kind>>(at) };
     Fresh(Pinned {
         // SAFETY: memory that was given is not at null.
         at: unsafe { NonNull::new_unchecked(at) },

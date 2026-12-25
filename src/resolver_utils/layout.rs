@@ -11,12 +11,13 @@ use std::{
     alloc::{self, Layout},
     borrow::Cow,
     marker::PhantomData,
-    mem::{ManuallyDrop, MaybeUninit},
+    mem::{ManuallyDrop, MaybeUninit, offset_of},
     sync::Arc,
 };
 
 use crate::{
-    InputType, InputValueError, InputValueResult, Name, Output, OutputType, PathSegment, Value,
+    Context, InputType, InputValueError, InputValueResult, Name, Output, OutputType, PathSegment,
+    ServerError, Value,
     error::InputErrorParts,
     hash::IndexMap,
     registry::{
@@ -2452,6 +2453,105 @@ pub(crate) fn read<T: InputType>(value: &mut Option<Value>) -> Result<T, Box<Inp
         None => Ok(unsafe { room.assume_init() }),
         Some(error) => Err(error),
     }
+}
+
+/// The types of the arguments of a field, as a tuple of them.
+///
+/// # Safety
+///
+/// `OF` has what is known of each type, and where it is in the tuple.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(message = "the types of these arguments are not all input types")]
+pub unsafe trait Args: Sized {
+    const OF: &'static [ArgPlace];
+}
+
+/// Where an argument is in the tuple of all of them.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct ArgPlace(Ops, usize);
+
+macro_rules! args {
+    ($($name:ident $index:tt)*) => {
+        args!(@ [] $($name $index)*);
+    };
+    (@ [$($done:tt)*]) => {};
+    (@ [$($done:ident $at:tt)*] $name:ident $index:tt $($rest:tt)*) => {
+        // SAFETY: these are the types, and the compiler says where each one is.
+        unsafe impl<$($done: InputType,)* $name: InputType> Args for ($($done,)* $name,) {
+            const OF: &'static [ArgPlace] = &[
+                $(ArgPlace(Known::<$done>::OPS, offset_of!(Self, $at)),)*
+                ArgPlace(Known::<$name>::OPS, offset_of!(Self, $index)),
+            ];
+        }
+        args!(@ [$($done $at)* $name $index] $($rest)*);
+    };
+}
+args!(A 0 B 1 C 2 D 3 E 4 F 5 G 6 H 7 I 8 J 9 K 10 L 11);
+
+/// Arguments of a field, up to the first one that is wrong.
+#[doc(hidden)]
+pub fn args<T: Args>(ctx: &Context<'_>, names: &[&str]) -> Result<T, Box<ServerError>> {
+    let mut all = MaybeUninit::<T>::uninit();
+    // SAFETY: `T::OF` is right about `T`, and there is room for one.
+    match unsafe { read_args(ctx, names, T::OF, all.as_mut_ptr().cast()) } {
+        // SAFETY: there was no error, so all of them are there.
+        None => Ok(unsafe { all.assume_init() }),
+        Some(err) => Err(err),
+    }
+}
+
+/// Reads the arguments into `to`. Without an error all of them are there, and with one
+/// none is.
+///
+/// # Safety
+///
+/// There is room at `to` for a tuple that `of` is right about.
+pub(super) unsafe fn read_args(
+    ctx: &Context<'_>,
+    names: &[&str],
+    of: &'static [ArgPlace],
+    to: *mut u8,
+) -> Option<Box<ServerError>> {
+    /// Those that are read already.
+    struct Read {
+        of: &'static [ArgPlace],
+        at: *mut u8,
+    }
+
+    impl Drop for Read {
+        fn drop(&mut self) {
+            each_dropped(self.of.len(), &|index| {
+                if let Some(ArgPlace(ops, offset)) = self.of.get(index) {
+                    // SAFETY: only those that are there are put in here, and they are
+                    // forgotten when all of them are.
+                    unsafe { ops.get().drop_at(self.at.add(*offset)) };
+                }
+            });
+        }
+    }
+
+    let mut read = Read { of: &[], at: to };
+    for (index, ArgPlace(ops, offset)) in of.iter().enumerate() {
+        let mut argument = ctx.argument(names.get(index).copied().unwrap_or_default());
+        let mut err = argument.failed();
+        if err.is_none() {
+            let mut value = argument.take();
+            // SAFETY: `of` is right, so there is room for it.
+            let error = unsafe { read_one(ops.get(), to.add(*offset), &mut value) };
+            err = error.map(|error| argument.refused(error));
+        }
+        if err.is_some() {
+            // Before the error is returned: it would stay in memory if one of them panics
+            // after that.
+            drop(argument);
+            drop(read);
+            return err;
+        }
+        read.of = &of[..=index];
+    }
+    std::mem::forget(read);
+    None
 }
 
 /// The value of one whose type has a [`Reads`].

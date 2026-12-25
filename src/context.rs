@@ -640,7 +640,7 @@ impl<'a, T> ContextBase<'a, T> {
 type Arguments = [(Positioned<Name>, Positioned<InputValue>)];
 
 /// An argument that is not parsed yet. Generated code asks for arguments of a lot
-/// of types, and only [`arg`](crate::resolver_utils::arg) is compiled for each. It is long if it
+/// of types, and only [`arg_or`](crate::resolver_utils::arg_or) is compiled for each. It is long if it
 /// moves something out of `self`, as the compiler then notes what is left to drop.
 pub(crate) struct Argument {
     pos: Pos,

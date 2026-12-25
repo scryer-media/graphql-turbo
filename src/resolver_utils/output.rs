@@ -430,9 +430,12 @@ type Outcome<'a> = Result<Returned<'a>, Error>;
 ///
 /// Every resolver's future is one, so that no other future has to be made
 /// around it, with its own code. `Kind` tells the blanket implementations apart.
-pub(super) trait Wait<'a, Kind>: Send {
+pub(super) trait Wait<'a, Kind> {
     fn poll_returned(self: Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> Poll<Outcome<'a>>;
 }
+
+/// Such a future. Who makes one knows that it is `Send`.
+pub(super) type Waiter<'a, Kind> = dyn Wait<'a, Kind> + Send + 'a;
 
 /// It gives a value.
 pub(super) enum Sure {}
@@ -442,7 +445,7 @@ pub(super) enum Fallible {}
 impl<'a, T, F> Wait<'a, Sure> for F
 where
     T: OutputType + 'a,
-    F: Future<Output = T> + Send,
+    F: Future<Output = T>,
 {
     fn poll_returned(self: Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> Poll<Outcome<'a>> {
         polled(self.poll(cx))
@@ -453,7 +456,7 @@ impl<'a, T, E, F> Wait<'a, Fallible> for F
 where
     T: OutputType + 'a,
     E: Into<Error>,
-    F: Future<Output = Result<T, E>> + Send,
+    F: Future<Output = Result<T, E>>,
 {
     fn poll_returned(self: Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> Poll<Outcome<'a>> {
         try_polled(self.poll(cx))
@@ -464,15 +467,15 @@ where
 pub(super) struct Waiting<'a>(Waits<'a>);
 
 enum Waits<'a> {
-    Sure(Pinned<dyn Wait<'a, Sure> + 'a>),
-    Fallible(Pinned<dyn Wait<'a, Fallible> + 'a>),
+    Sure(Pinned<Waiter<'a, Sure>>),
+    Fallible(Pinned<Waiter<'a, Fallible>>),
     Guard(Pinned<dyn Future<Output = crate::Result<()>> + Send + 'a>),
 }
 
 /// The same before it is polled.
 enum Unpolled<'a> {
-    Sure(Fresh<dyn Wait<'a, Sure> + 'a>),
-    Fallible(Fresh<dyn Wait<'a, Fallible> + 'a>),
+    Sure(Fresh<Waiter<'a, Sure>>),
+    Fallible(Fresh<Waiter<'a, Fallible>>),
     Guard(Pinned<dyn Future<Output = crate::Result<()>> + Send + 'a>),
 }
 
@@ -534,12 +537,12 @@ impl<'a> Call<'a> {
     }
 
     #[inline]
-    pub(super) fn waits_sure(future: Fresh<dyn Wait<'a, Sure> + 'a>) -> Self {
+    pub(super) fn waits_sure(future: Fresh<Waiter<'a, Sure>>) -> Self {
         Self(Called::Later(Unpolled::Sure(future)))
     }
 
     #[inline]
-    pub(super) fn waits_fallible(future: Fresh<dyn Wait<'a, Fallible> + 'a>) -> Self {
+    pub(super) fn waits_fallible(future: Fresh<Waiter<'a, Fallible>>) -> Self {
         Self(Called::Later(Unpolled::Fallible(future)))
     }
 
@@ -549,7 +552,7 @@ impl<'a> Call<'a> {
         Self::stop(Box::new(err))
     }
 
-    /// The same for what [`arg`] and [`arg_or`] give.
+    /// The same for what [`args`](super::args) and [`arg_or`] give.
     #[must_use]
     pub const fn stop(err: Box<ServerError>) -> Self {
         Self(Called::Failed(err))
@@ -658,19 +661,6 @@ pub fn try_now<'a, T: OutputType + 'a, E: Into<Error>>(result: Result<T, E>) -> 
 #[doc(hidden)]
 pub fn object<'a>(value: &'a dyn ContainerType) -> View<'a> {
     View::object(value)
-}
-
-/// An argument of a field.
-#[doc(hidden)]
-pub fn arg<T: InputType>(ctx: &Context<'_>, name: &str) -> Result<T, Box<ServerError>> {
-    let mut argument = ctx.argument(name);
-    if let Some(err) = argument.failed() {
-        return Err(err);
-    }
-    match T::parse(argument.take()) {
-        Ok(value) => Ok(value),
-        Err(err) => Err(argument.refused(err.parts)),
-    }
 }
 
 /// An argument that has a default. `None` if the query leaves it out.

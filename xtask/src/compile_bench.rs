@@ -5,6 +5,7 @@ mod ir;
 mod json;
 mod profile;
 mod schema;
+mod shapes;
 
 use std::{
     env,
@@ -44,6 +45,12 @@ cargo xtask compile-bench ir-report [--server | --schema-only] [--top <n>]
     there are. The first 40 are printed of the consumer, of this library and of
     all other crates. The build stays in target/compile-ir, so the next report
     builds only what changed.
+
+cargo xtask compile-bench shapes [<part of a name>]
+    Prints what one more field of an `#[Object]` takes to compile, for resolvers
+    of many shapes: sync and async, with and without arguments, by what they
+    return, and with a large application in the future. In instructions, which
+    `perf` counts on Linux.
 
 cargo xtask compile-bench generate
     Writes the sources of benches/compile-schema.
@@ -217,6 +224,8 @@ pub fn compile_bench(args: impl Iterator<Item = String>) -> ExitCode {
                 return ExitCode::from(2);
             }
         },
+        ["shapes"] => shapes::report(None),
+        ["shapes", only] if !only.starts_with('-') => shapes::report(Some(only)),
         ["compare", before, after] => compare(before, after),
         _ => match options(&args) {
             Some(options) => bench(&options),
@@ -637,14 +646,27 @@ fn profile(consumer: Consumer, manifest: &Path, scratch: &Path) -> Step<Profile>
 
 /// Set where Cargo runs this program in place of rustc.
 const WRAPPER: &str = "XTASK_WRAPS_RUSTC";
+/// The file that the instructions of that rustc are written to, if they are counted.
+const COUNTS: &str = "XTASK_COUNTS_RUSTC";
 
 /// Runs the rustc that Cargo names, with the unstable options of a nightly one.
 /// `None` when Cargo did not start this program for that.
 pub fn rustc_wrapper() -> Option<ExitCode> {
     env::var_os(WRAPPER)?;
-    let mut args = env::args_os().skip(1);
-    let mut rustc = Command::new(args.next()?);
-    let status = rustc.args(args).env("RUSTC_BOOTSTRAP", "1").status();
+    let args = env::args_os().skip(1);
+    let mut command: Vec<_> = Vec::new();
+    // Cargo also asks rustc for its version, and names no crate then.
+    if let Some(file) = env::var_os(COUNTS)
+        && env::args_os().any(|arg| arg == "--crate-name")
+    {
+        command = shapes::counter(Path::new(&file));
+    }
+    command.extend(args);
+    let mut rustc = Command::new(command.first()?);
+    let status = rustc
+        .args(&command[1..])
+        .env("RUSTC_BOOTSTRAP", "1")
+        .status();
     Some(match status {
         Ok(status) if status.success() => ExitCode::SUCCESS,
         Ok(_) => ExitCode::FAILURE,

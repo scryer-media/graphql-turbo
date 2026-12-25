@@ -1,5 +1,5 @@
 use proc_macro2::{Span, TokenStream};
-use quote::quote;
+use quote::{ToTokens, quote};
 use syn::{Error, Ident, ImplItem, ItemImpl, Type, TypeImplTrait, TypeParamBound, ext::IdentExt};
 
 use crate::{
@@ -11,7 +11,7 @@ use crate::{
     output_type::OutputType,
     resolver::{Arguments, output_type, register_args},
     schema_only, static_desc,
-    table::{check, read_args},
+    table::{Sent, check, read_args, sent_pair_alone},
     utils::{
         GeneratorResult, description, extract_input_args, gen_complexity, gen_directive_calls,
         get_cfg_attrs, get_crate_path, get_rustdoc, get_type_path_and_name, parse_graphql_attrs,
@@ -51,6 +51,7 @@ pub fn generate(
 
     let mut subscribes = Vec::new();
     let mut schema_fields = Vec::new();
+    let mut sent = Sent::default();
     // The table's fields, `None` once something needs code.
     let self_type = item_impl.self_ty.as_ref().clone();
     let mut entries = (generics.params.is_empty()
@@ -177,13 +178,22 @@ pub fn generate(
             }
 
             let params = arguments.params;
-            let read_args = read_args(&crate_name, "Subscribed", params.iter());
+            let read_args = read_args(
+                &crate_name,
+                &Ident::new("Subscribed", Span::call_site()),
+                &params,
+            );
             let use_params = params.iter().map(|arg| &arg.ident.ident);
             let call = quote!(self.#ident(ctx, #(#use_params),*));
             let fallible = matches!(ty, OutputType::Result(_));
             // It is where the method is, so that errors about what it returns are
             // too.
             let constructor = |name| Ident::new(name, Span::call_site().located_at(ident.span()));
+            let its = if cfg_attrs.is_empty() {
+                sent.stream(&ident).into_token_stream()
+            } else {
+                sent_pair_alone(&crate_name)
+            };
             let subscribe = match field.guard.as_ref().or(subscription_args.guard.as_ref()) {
                 Some(guard) => {
                     let check = check(&crate_name, guard);
@@ -193,8 +203,8 @@ pub fn generate(
                     } else {
                         quote!(#crate_name::Result::Ok(#call.await))
                     };
-                    code! {[crate_name, constructor, check, result]
-                        #crate_name::resolver_utils::#constructor(async move {
+                    code! {[crate_name, constructor, check, result, its]
+                        #crate_name::resolver_utils::#constructor(#its, async move {
                             #check
                             let result: #crate_name::Result<_> = #result;
                             result
@@ -207,7 +217,7 @@ pub fn generate(
                     } else {
                         "subscribe"
                     });
-                    quote!(#crate_name::resolver_utils::#constructor(#call))
+                    quote!(#crate_name::resolver_utils::#constructor(#its, #call))
                 }
             };
             subscribes.push(code! {[field_name, read_args, subscribe; cfg_attrs]
@@ -234,12 +244,16 @@ pub fn generate(
     let field_count = schema_fields.len();
 
     let subscribe = match mode {
-        Mode::Full => code! {[crate_name; subscribes]
-            match ctx.item.node.name.node.as_str() {
-                #(#subscribes)*
-                _ => #crate_name::resolver_utils::Subscribed::none(),
+        Mode::Full => {
+            let sent = sent.prove(&crate_name);
+            code! {[crate_name, sent; subscribes]
+                #sent
+                match ctx.item.node.name.node.as_str() {
+                    #(#subscribes)*
+                    _ => #crate_name::resolver_utils::Subscribed::none(),
+                }
             }
-        },
+        }
         Mode::SchemaOnly => quote!(#crate_name::resolver_utils::Subscribed::none()),
     };
 

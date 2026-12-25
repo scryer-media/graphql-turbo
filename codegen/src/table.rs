@@ -6,7 +6,7 @@
 //! the library, which reads the table.
 
 use proc_macro2::{Literal, Span, TokenStream};
-use quote::{ToTokens, format_ident, quote};
+use quote::{ToTokens, format_ident, quote, quote_spanned};
 use syn::{Attribute, Expr, Ident, ImplItemFn, Meta, PatIdent, Type, ext::IdentExt};
 
 use crate::{
@@ -18,6 +18,7 @@ use crate::{
 };
 
 /// An argument of a resolver.
+#[derive(Clone)]
 pub struct Arg<'a> {
     pub ident: &'a PatIdent,
     pub ty: &'a Type,
@@ -28,15 +29,24 @@ pub struct Arg<'a> {
     pub secret: bool,
 }
 
+/// How many arguments the functions of the library take that call a method.
+const MOST_BY_NAME: usize = 8;
+
+/// How many arguments the library reads at once.
+const MOST_ARGS: usize = 12;
+
 impl Arg<'_> {
+    /// Whether the library can read it together with others.
+    fn is_plain(&self) -> bool {
+        self.default.is_none() && !self.secret && Text::of(self.ty).is_none()
+    }
+
+    fn has_code(&self) -> bool {
+        self.process_with.is_some() || self.validator.is_some()
+    }
+
     /// The value of an argument, or a return from the function around it.
-    /// `turbofish` is its type, where nothing else says it.
-    fn value(
-        &self,
-        crate_name: &syn::Path,
-        outcome: &Ident,
-        turbofish: &TokenStream,
-    ) -> TokenStream {
+    fn value(&self, crate_name: &syn::Path, outcome: &Ident) -> TokenStream {
         let Self {
             name,
             default,
@@ -78,8 +88,16 @@ impl Arg<'_> {
         };
         let (function, value) = match (Text::of(self.ty), default) {
             (Some(text), _) => borrowed(text),
-            (None, Some(_)) => (quote!(arg_or #turbofish), quote!(value)),
-            (None, None) => (quote!(arg #turbofish), quote!(value)),
+            (None, Some(_)) => (quote!(arg_or), quote!(value)),
+            (None, None) => {
+                let ty = self.ty;
+                return code! {[crate_name, ty, name, fail]
+                    match #crate_name::resolver_utils::args::<(#ty,)>(ctx, &[#name]) {
+                        ::std::result::Result::Ok((value,)) => value,
+                        #fail
+                    }
+                };
+            }
         };
         match default {
             Some(default) => code! {[crate_name, function, name, value, default, fail]
@@ -98,9 +116,15 @@ impl Arg<'_> {
         }
     }
 
+    /// The variable that it is read into.
+    fn variable(&self) -> std::borrow::Cow<'_, Ident> {
+        while_checked(&self.ident.ident, self.ty, self.has_code()).0
+    }
+
     /// Reads the argument into a variable of its name, or returns from a
-    /// function that gives an `outcome`: a `Call`, or a `Subscribed`.
-    fn read(&self, crate_name: &syn::Path, outcome: &Ident) -> TokenStream {
+    /// function that gives an `outcome`: a `Call`, or a `Subscribed`. If `is_read`
+    /// it is in its variable already.
+    fn read(&self, crate_name: &syn::Path, outcome: &Ident, is_read: bool) -> TokenStream {
         let Self {
             ident,
             ty,
@@ -110,10 +134,14 @@ impl Arg<'_> {
             secret,
             ..
         } = self;
-        let has_code = process_with.is_some() || validator.is_some();
-        let (ident, named) = while_checked(&ident.ident, ty, has_code);
-        let read = self.value(crate_name, outcome, &TokenStream::new());
+        let (ident, named) = while_checked(&ident.ident, ty, self.has_code());
         let mutable = process_with.is_some().then(|| quote!(mut));
+        let read = if is_read {
+            mutable.map(|mutable| quote!(let #mutable #ident = #ident;))
+        } else {
+            let value = self.value(crate_name, outcome);
+            Some(quote!(let #mutable #ident: #ty = #value;))
+        };
         let process = process_with
             .as_ref()
             .map(|process| quote!(#process(&mut #ident);));
@@ -134,8 +162,8 @@ impl Arg<'_> {
             }
             None => TokenStream::new(),
         };
-        code! {[mutable, ident, ty, read, process, validators, named]
-            let #mutable #ident: #ty = #read;
+        code! {[read, process, validators, named]
+            #read
             #process
             #validators
             #named
@@ -176,7 +204,8 @@ impl Method<'_> {
     ) -> TokenStream {
         let Some(guard) = guard else {
             let constructor = self.constructor();
-            return quote!(#crate_name::resolver_utils::#constructor(#call));
+            let sent = self.sent(crate_name);
+            return code!([crate_name, constructor, sent, call] #crate_name::resolver_utils::#constructor(#sent #call));
         };
         let check = check(crate_name, guard);
         let wait = self.is_async.then(|| quote!(.await));
@@ -185,8 +214,9 @@ impl Method<'_> {
         } else {
             quote!(#crate_name::Result::Ok(#call #wait))
         };
-        code! {[crate_name, check, result]
-            #crate_name::resolver_utils::try_later(async move {
+        let sent = sent_alone(crate_name);
+        code! {[crate_name, check, result, sent]
+            #crate_name::resolver_utils::try_later(#sent, async move {
                 #check
                 let result: #crate_name::Result<_> = #result;
                 result
@@ -194,8 +224,168 @@ impl Method<'_> {
         }
     }
 
+    fn idents(&self) -> Vec<&Ident> {
+        self.args.iter().map(|arg| &arg.ident.ident).collect()
+    }
+
+    /// The call of the function of the library that does all there is to do, if the
+    /// arguments are such that it can.
+    fn by_name(&self, crate_name: &syn::Path, sent: Option<&TokenStream>) -> Option<TokenStream> {
+        if self.args.len() > MOST_BY_NAME
+            || !self
+                .args
+                .iter()
+                .all(|arg| arg.is_plain() && !arg.has_code())
+        {
+            return None;
+        }
+        let (ident, constructor) = (self.ident, self.constructor());
+        let function = Ident::new(
+            &format!("{constructor}_{}", self.args.len()),
+            constructor.span(),
+        );
+        let names: Vec<_> = self.args.iter().map(|arg| &arg.name).collect();
+        Some(code!([crate_name, function, sent, ident; names]
+            #crate_name::resolver_utils::#function(#sent Self::#ident, self, ctx, &[#(#names),*])))
+    }
+
+    /// What reads the arguments and makes a `Call` of the call of the method with them.
+    fn call(&self, crate_name: &syn::Path, sent: Option<TokenStream>) -> TokenStream {
+        let (ident, constructor) = (self.ident, self.constructor());
+        let outcome = Ident::new("Call", Span::call_site());
+        if let [arg] = self.args.as_slice()
+            && !arg.has_code()
+        {
+            // A variable for it would be code to drop it, for a call that it is moved
+            // into at once.
+            let value = arg.value(crate_name, &outcome);
+            return code!([crate_name, constructor, sent, ident, value]
+                #crate_name::resolver_utils::#constructor(#sent self.#ident(ctx, #value)));
+        }
+        let args = self.idents();
+        let call = code!([crate_name, constructor, sent, ident; args]
+            #crate_name::resolver_utils::#constructor(#sent self.#ident(ctx, #(#args),*)));
+        if self.args.is_empty() {
+            return call;
+        }
+        if self.args.len() <= MOST_ARGS
+            && self
+                .args
+                .iter()
+                .all(|arg| arg.is_plain() && !arg.has_code())
+        {
+            // Variables after a `let` would be code to drop them, for a call that they
+            // are moved into at once.
+            let read = args_at_once(crate_name, &self.args);
+            let args = self.idents();
+            return code! {[read, call, crate_name; args]
+                match #read {
+                    ::std::result::Result::Ok((#(#args,)*)) => #call,
+                    ::std::result::Result::Err(err) => #crate_name::resolver_utils::Call::stop(err),
+                }
+            };
+        }
+        let read = read_args(crate_name, &outcome, &self.args);
+        code!([read, call] { #read #call })
+    }
+
+    /// The proof that its future is `Send`, for one that is not proven with others.
+    fn sent(&self, crate_name: &syn::Path) -> Option<TokenStream> {
+        self.is_async.then(|| {
+            let sent = sent_alone(crate_name);
+            quote!(#sent,)
+        })
+    }
+
     fn shim(&self) -> Ident {
         format_ident!("__gql_{}", self.ident.unraw())
+    }
+}
+
+/// The proof for one future. Its type is that of what is next to it.
+fn sent_alone(crate_name: &syn::Path) -> TokenStream {
+    quote!(#crate_name::resolver_utils::sent(::std::marker::PhantomData))
+}
+
+/// The same for a future and the stream that it gives.
+pub fn sent_pair_alone(crate_name: &syn::Path) -> TokenStream {
+    quote!(#crate_name::resolver_utils::sent((::std::marker::PhantomData, ::std::marker::PhantomData)))
+}
+
+/// One proof that all futures of an `impl` are `Send`.
+#[derive(Default)]
+pub struct Sent {
+    /// The variables of what has to be `Send`.
+    types: Vec<Ident>,
+    /// For each use, the variables of its `Sent`s, and of their types.
+    uses: Vec<[TokenStream; 2]>,
+}
+
+impl Sent {
+    /// How many the largest tuple is for that a proof takes.
+    const MOST: usize = 16;
+
+    /// The `Sent` of the future of a method, which is for one use of it in the same
+    /// function. Errors about it are where the method is.
+    fn future(&mut self, method: &Ident) -> Ident {
+        let future = self.of(method);
+        self.add(future.into_token_stream())
+    }
+
+    /// The same for a method whose future gives a stream: one for each of the two.
+    pub fn stream(&mut self, method: &Ident) -> Ident {
+        let (future, stream) = (self.of(method), self.of(method));
+        self.add(quote!((#future, #stream)))
+    }
+
+    fn of(&mut self, method: &Ident) -> Ident {
+        let at = Span::call_site().located_at(method.span());
+        let name = format_ident!("__gql_t{}", self.types.len(), span = at);
+        self.types.push(name.clone());
+        name
+    }
+
+    fn add(&mut self, types: TokenStream) -> Ident {
+        let name = format_ident!("__gql_sent{}", self.uses.len());
+        self.uses.push([name.to_token_stream(), types]);
+        name
+    }
+
+    /// The proof. Its variables are what the calls take, and that is what says which
+    /// types these are.
+    ///
+    /// It is one for a tuple of all types. An error about that would not say which
+    /// of the methods it is, so each is asked for before that where its method is.
+    /// That code is never reached. So it only takes part in finding the types, where
+    /// what is known already costs nothing, and not in the checks after that.
+    pub fn prove(&self, crate_name: &syn::Path) -> Option<TokenStream> {
+        // Tuples of tuples, if there are many.
+        let mut level = self.uses.clone();
+        while level.len() > 1 {
+            level = level
+                .chunks(Self::MOST)
+                .map(|chunk| {
+                    let names = chunk.iter().map(|it| &it[0]);
+                    let types = chunk.iter().map(|it| &it[1]);
+                    [quote!((#(#names,)*)), quote!((#(#types,)*))]
+                })
+                .collect();
+        }
+        let [names, of] = level.pop()?;
+        let types = &self.types;
+        // An error about the only method there is comes from the proof itself.
+        let (at, is_one) = match self.uses.as_slice() {
+            [_] => (types.first()?.span(), true),
+            _ => (Span::call_site(), false),
+        };
+        let of = quote_spanned!(at=> #of);
+        let ask = Ident::new("__gql_send", Span::call_site());
+        let asks = types
+            .iter()
+            .map(|it| (!is_one).then(|| quote_spanned!(it.span()=> __gql_send(#it))))
+            .collect::<Vec<_>>();
+        Some(code!([crate_name, ask, names, of; types, asks]
+            #crate_name::__prove_send! { #ask #(#types #asks,)*; #names = #of }))
     }
 }
 
@@ -225,6 +415,8 @@ pub struct Table {
     calls: Vec<Slot>,
     /// How many of `calls` do not wait. They come first.
     now: usize,
+    /// The methods whose futures one proof is for.
+    sent: Sent,
     batches: Vec<Slot>,
     parts: Vec<TokenStream>,
     flattened: Vec<(Vec<Attribute>, TokenStream)>,
@@ -243,6 +435,7 @@ impl Table {
             entries: Vec::new(),
             calls: Vec::new(),
             now: 0,
+            sent: Sent::default(),
             batches: Vec::new(),
             parts: Vec::new(),
             flattened: Vec::new(),
@@ -379,38 +572,33 @@ impl Table {
     pub fn call(&mut self, name: String, method: Method<'_>, guard: Option<&Expr>) {
         let crate_name = &self.crate_name;
         let guard = self.guard(guard, &method.args);
-        let (ident, constructor) = (method.ident, method.constructor());
-        let body = if method.args.is_empty() {
-            code!([crate_name, constructor, ident] #crate_name::resolver_utils::#constructor(self.#ident(ctx)))
+        let ident = method.ident;
+        let body = if method.is_async {
+            // What the type of its future is has to be known where the proof is, so
+            // this is in the same function. The closure has the future to itself: a
+            // function with those of all fields would take much of the stack.
+            let sent = if method.cfg.is_empty() {
+                self.sent.future(ident).into_token_stream()
+            } else {
+                sent_alone(crate_name)
+            };
+            let sent = quote!(#sent,);
+            method.by_name(crate_name, Some(&sent)).unwrap_or_else(|| {
+                let call = method.call(crate_name, Some(sent));
+                code!([call] (|| #call)())
+            })
+        } else if method.args.is_empty() {
+            method.call(crate_name, None)
+        } else if let Some(call) = method.by_name(crate_name, None) {
+            call
         } else {
             let shim = method.shim();
             let cfg = &method.cfg;
-            let (read, args) = match method.args.as_slice() {
-                // A variable for it would be code to drop it, for a call that
-                // it is moved into at once.
-                [
-                    arg @ Arg {
-                        ty,
-                        process_with: None,
-                        validator: None,
-                        ..
-                    },
-                ] => {
-                    let call = Ident::new("Call", Span::call_site());
-                    let value = arg.value(crate_name, &call, &quote!(::<#ty>));
-                    (TokenStream::new(), value)
-                }
-                args => {
-                    let read = read_args(crate_name, "Call", args.iter());
-                    let args = args.iter().map(|arg| &arg.ident.ident);
-                    (read, quote!(#(#args),*))
-                }
-            };
-            self.shims.push(code! {[shim, crate_name, read, constructor, ident, args; cfg]
+            let call = method.call(crate_name, None);
+            self.shims.push(code! {[shim, crate_name, call; cfg]
                 #(#cfg)*
                 fn #shim<'__gql>(&'__gql self, ctx: &'__gql #crate_name::Context<'__gql>) -> #crate_name::resolver_utils::Call<'__gql> {
-                    #read
-                    #crate_name::resolver_utils::#constructor(self.#ident(ctx, #args))
+                    #call
                 }
             });
             quote!(self.#shim(ctx))
@@ -432,10 +620,15 @@ impl Table {
         let crate_name = &self.crate_name;
         let guard = self.guard(guard, &method.args);
         let (ident, constructor, shim) = (method.ident, method.constructor(), method.shim());
-        let read = read_args(crate_name, "Call", method.args.iter());
-        let args: Vec<_> = method.args.iter().map(|arg| &arg.ident.ident).collect();
-        self.shims
-            .push(code! {[shim, crate_name, read, constructor, ident; args]
+        let sent = method.sent(crate_name);
+        let read = read_args(
+            crate_name,
+            &Ident::new("Call", Span::call_site()),
+            &method.args,
+        );
+        let args = method.idents();
+        self.shims.push(
+            code! {[shim, crate_name, read, constructor, ident, sent; args]
                 fn #shim<'__gql>(
                     &'__gql self,
                     objects: &'__gql [#crate_name::resolver_utils::ObjectRef<'__gql>],
@@ -443,11 +636,12 @@ impl Table {
                 ) -> #crate_name::resolver_utils::Call<'__gql> {
                     #read
                     let objects = #crate_name::resolver_utils::batch_objects(self, objects);
-                    #crate_name::resolver_utils::#constructor(async move {
+                    #crate_name::resolver_utils::#constructor(#sent async move {
                         Self::#ident(&objects, ctx, #(#args),*).await
                     })
                 }
-            });
+            },
+        );
         self.batches.push(Slot {
             cfg: method.cfg,
             name,
@@ -468,10 +662,11 @@ impl Table {
     pub fn guarded_part(&mut self, value: TokenStream, guard: &Expr) {
         let check = check(&self.crate_name, guard);
         let crate_name = &self.crate_name;
+        let sent = sent_alone(crate_name);
         self.flattened.push((
             Vec::new(),
-            code! {[crate_name, check, value]
-                #crate_name::resolver_utils::try_later(async move {
+            code! {[crate_name, check, value, sent]
+                #crate_name::resolver_utils::try_later(#sent, async move {
                     #check
                     ::std::result::Result::Ok::<_, #crate_name::Error>(#value)
                 })
@@ -494,6 +689,7 @@ impl Table {
         let args: Vec<_> = args
             .iter()
             .filter(|arg| mentions(tokens.clone(), &arg.ident.ident))
+            .cloned()
             .collect();
         let guard = quote!({
             use #crate_name::GuardExt as _;
@@ -504,7 +700,7 @@ impl Table {
                 code!([crate_name, guard] #crate_name::resolver_utils::Call::guard(#guard, ctx)),
             );
         }
-        let read = read_args(crate_name, "Call", args.into_iter());
+        let read = read_args(crate_name, &Ident::new("Call", Span::call_site()), &args);
         Some(code!([read, crate_name, guard] {
             #read
             #crate_name::resolver_utils::Call::check(async move {
@@ -606,10 +802,12 @@ impl Table {
         } else {
             quote!(#crate_name::resolver_utils::Call::none())
         };
+        let sent = self.sent.prove(crate_name);
         methods.extend(
             choose(arms(self.held.len(), &self.calls), other, complex).map(|body| {
-                code! {[context, call, body]
+                code! {[context, call, sent, body]
                     fn call<'__gql>(&'__gql self, slot: ::std::primitive::u16, #context) -> #call {
+                        #sent
                         #body
                     }
                 }
@@ -854,13 +1052,51 @@ fn name_of(name: &str, cfg: &[Attribute]) -> TokenStream {
     }
 }
 
-pub fn read_args<'a, 'b: 'a>(
-    crate_name: &syn::Path,
-    outcome: &str,
-    args: impl Iterator<Item = &'a Arg<'b>>,
-) -> TokenStream {
-    let outcome = Ident::new(outcome, Span::call_site());
-    args.map(|arg| arg.read(crate_name, &outcome)).collect()
+/// The call of the library that reads these arguments, all of them plain ones.
+fn args_at_once(crate_name: &syn::Path, args: &[Arg<'_>]) -> TokenStream {
+    let types = args.iter().map(|arg| arg.ty).collect::<Vec<_>>();
+    let names = args.iter().map(|arg| &arg.name).collect::<Vec<_>>();
+    code!([crate_name; types, names] #crate_name::resolver_utils::args::<(#(#types,)*)>(ctx, &[#(#names),*]))
+}
+
+/// Reads arguments into variables of their names, or returns an `outcome` from the
+/// function around it: a `Call`, or a `Subscribed`.
+pub fn read_args(crate_name: &syn::Path, outcome: &Ident, args: &[Arg<'_>]) -> TokenStream {
+    let mut read = TokenStream::new();
+    let mut rest = args;
+    while let Some(first) = rest.first() {
+        // Those that can be read at once, up to one that has code of the user, which
+        // comes before the next argument is looked at.
+        let plain = rest
+            .iter()
+            .take(MOST_ARGS)
+            .take_while(|arg| arg.is_plain())
+            .count();
+        let count = rest
+            .iter()
+            .take(plain)
+            .position(Arg::has_code)
+            .map_or(plain, |last| last + 1);
+        if count < 2 {
+            read.extend(first.read(crate_name, outcome, false));
+            rest = rest.get(1..).unwrap_or_default();
+            continue;
+        }
+        let (now, later) = rest.split_at(count);
+        let values = args_at_once(crate_name, now);
+        let names = now.iter().map(Arg::variable).collect::<Vec<_>>();
+        read.extend(code! {[values, crate_name, outcome; names]
+            let (#(#names,)*) = match #values {
+                ::std::result::Result::Ok(values) => values,
+                ::std::result::Result::Err(err) => return #crate_name::resolver_utils::#outcome::stop(err),
+            };
+        });
+        for arg in now {
+            read.extend(arg.read(crate_name, outcome, true));
+        }
+        rest = later;
+    }
+    read
 }
 
 /// The `ObjectName` of a type.

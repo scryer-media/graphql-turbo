@@ -5,7 +5,7 @@ use futures_util::stream::{Stream, StreamExt};
 use crate::{
     Context, Error, OutputType, Response, ServerError, registry,
     registry::Registry,
-    resolver_utils::{Output, Returned},
+    resolver_utils::{Assured, Output, Returned, Sent},
 };
 
 #[cfg(feature = "resolvers")]
@@ -111,29 +111,34 @@ where
 
 /// The resolver returns a stream.
 #[doc(hidden)]
-pub fn subscribe<'a, F>(future: F) -> Subscribed<'a>
+pub fn subscribe<'a, S, F>((future_is, stream_is): (Sent<F>, Sent<S>), future: F) -> Subscribed<'a>
 where
-    F: Future + Send + 'a,
-    F::Output: Stream + Send + 'a,
-    <F::Output as Stream>::Item: OutputType + 'a,
+    S: Stream + 'a,
+    S::Item: OutputType + 'a,
+    F: Future<Output = S> + 'a,
 {
-    Subscribed(Start::Later(Box::pin(
-        async move { Ok(messages(future.await)) },
-    )))
+    let future = Assured::new(future, future_is);
+    Subscribed(Start::Later(Box::pin(async move {
+        Ok(messages(Assured::new(future.await, stream_is)))
+    })))
 }
 
 /// The resolver returns a stream or an error.
 #[doc(hidden)]
-pub fn try_subscribe<'a, S, E, F>(future: F) -> Subscribed<'a>
+pub fn try_subscribe<'a, S, E, F>(
+    (future_is, stream_is): (Sent<F>, Sent<S>),
+    future: F,
+) -> Subscribed<'a>
 where
-    S: Stream + Send + 'a,
+    S: Stream + 'a,
     S::Item: OutputType + 'a,
     E: Into<Error>,
-    F: Future<Output = Result<S, E>> + Send + 'a,
+    F: Future<Output = Result<S, E>> + 'a,
 {
+    let future = Assured::new(future, future_is);
     Subscribed(Start::Later(Box::pin(async move {
         match future.await {
-            Ok(stream) => Ok(messages(stream)),
+            Ok(stream) => Ok(messages(Assured::new(stream, stream_is))),
             Err(err) => Err(err.into()),
         }
     })))
