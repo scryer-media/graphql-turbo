@@ -3473,7 +3473,7 @@ macro_rules! __read_object {
         [$($places:ident $($field:ident)*);+] [$([$($slot:tt)+]($($options:tt)+))*]
         [$($more_places:ident $($skipped:ident)*);+] $($more:expr)?
     ) => {
-        #[allow(clippy::all, clippy::pedantic, non_snake_case, unused_mut)]
+        #[allow(clippy::all, clippy::pedantic)]
         $(#[$allow])?
         impl $crate::InputType for $ty {
             type RawValueType = Self;

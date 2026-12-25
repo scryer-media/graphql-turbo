@@ -268,8 +268,8 @@ fn expand(
             // future, called the same way as an `async fn`.
             if object_args.getters && mode == Mode::Full {
                 getters.push(code! {[vis, ident, crate_name, ty, block]
+                 #[doc = "The value of the field."]
                  #[inline]
-                 #[allow(missing_docs)]
                  #vis fn #ident(&self, ctx: &#crate_name::Context<'_>) -> ::std::future::Ready<#crate_name::Result<#ty>> {
                      ::std::future::ready(::std::result::Result::Ok(#block))
                  }
@@ -476,7 +476,6 @@ fn expand(
                     #crate_name::registry::ObjectBuilder::new(
                         #gql_typename,
                         {
-                            #[allow(unused_mut)]
                             let mut fields = #map;
                             #concat_complex_fields
                             fields

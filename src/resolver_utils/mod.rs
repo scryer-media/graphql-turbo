@@ -71,7 +71,10 @@ pub use scalar::*;
 #[doc(hidden)]
 pub(crate) use sent::Assured;
 #[doc(hidden)]
-pub use sent::{AllSend, Sent, is_send, sent};
+pub use sent::{
+    Sent, sent, sent_1, sent_2, sent_3, sent_4, sent_5, sent_6, sent_7, sent_8, sent_9, sent_10,
+    sent_11, sent_12, sent_13, sent_14, sent_15, sent_16,
+};
 #[doc(hidden)]
 pub use text::{BorrowedText, text, text_opt, text_opt_or, text_or};
 #[cfg(feature = "dynamic-schema")]

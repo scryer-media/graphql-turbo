@@ -270,7 +270,6 @@ fn expand(
                     #crate_name::registry::EnumBuilder::new(
                         #gql_typename,
                         {
-                            #[allow(unused_mut)]
                             let mut enum_items = #crate_name::registry::enum_values(&[ #(#schema_enum_items),* ]);
                             #(#schema_enum_directives)*
                             enum_items

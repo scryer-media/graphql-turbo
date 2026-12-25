@@ -26,71 +26,58 @@ use futures_util::stream::Stream;
 /// supertype, as one with another lifetime need not be `Send` too.
 pub struct Sent<T>(PhantomData<fn(T) -> T>);
 
-/// The types to prove it of: a `PhantomData` of one, or a tuple of such ones.
-///
-/// # Safety
-///
-/// It may only be implemented when all of the types are `Send`. `Sent` has no size
-/// and is a [`Sent`] of each of these types, and of no other one.
-pub unsafe trait AllSend {
-    /// A tuple of the same form, with a [`Sent`] for each.
-    type Sent;
-}
-
-// SAFETY: `T` is `Send`.
-unsafe impl<T: Send> AllSend for PhantomData<T> {
-    type Sent = Sent<T>;
-}
-
-macro_rules! all_send {
-    ($($name:ident)*) => {
-        all_send!(@ $($name)*);
-    };
-    (@) => {};
-    (@ $first:ident $($name:ident)*) => {
-        // SAFETY: it holds for each of these, so it does for all.
-        unsafe impl<$first: AllSend, $($name: AllSend),*> AllSend for ($first, $($name,)*) {
-            type Sent = ($first::Sent, $($name::Sent,)*);
-        }
-        all_send!(@ $($name)*);
-    };
-}
-all_send!(T0 T1 T2 T3 T4 T5 T6 T7 T8 T9 T10 T11 T12 T13 T14 T15);
-
-/// Proves that all of these types are `Send`.
+/// Proves that `T` is `Send`.
 #[must_use]
-pub fn sent<T: AllSend>(_: T) -> T::Sent {
-    const { assert!(size_of::<T::Sent>() == 0) };
-    // SAFETY: there is a `T: AllSend`, so all of the types are `Send`, and that is
-    // all that has to be so for a `Sent` of them. It has no size, so there are no
-    // bytes that could be wrong.
-    unsafe { std::mem::MaybeUninit::uninit().assume_init() }
+pub const fn sent<T: Send>(_: PhantomData<T>) -> Sent<T> {
+    Sent(PhantomData)
 }
 
-/// Only says that `T` has to be `Send`, for an error that is where this is called.
-pub const fn is_send<T: Send>(_: PhantomData<T>) {}
+// It is one bound, on a tuple of them. A tuple is `Send` only if each part of it is, and
+// nobody can say otherwise for a tuple. With a bound for each type the compiler goes
+// through what they all hold again for every one. What it costs is that an error is about
+// the first type that is not `Send`: it says which method that is of, and what it holds.
+macro_rules! all_sent {
+    ($($function:ident($($name:ident)*))*) => {$(
+        /// Proves that all of these types are `Send`.
+        #[allow(clippy::too_many_arguments)]
+        #[must_use]
+        pub const fn $function<$($name),*>($(_: PhantomData<$name>),*) -> ($(Sent<$name>,)*)
+        where
+            ($($name,)*): Send,
+        {
+            ($(Sent::<$name>(PhantomData),)*)
+        }
+    )*};
+}
+all_sent! {
+    sent_1(T0)
+    sent_2(T0 T1)
+    sent_3(T0 T1 T2)
+    sent_4(T0 T1 T2 T3)
+    sent_5(T0 T1 T2 T3 T4)
+    sent_6(T0 T1 T2 T3 T4 T5)
+    sent_7(T0 T1 T2 T3 T4 T5 T6)
+    sent_8(T0 T1 T2 T3 T4 T5 T6 T7)
+    sent_9(T0 T1 T2 T3 T4 T5 T6 T7 T8)
+    sent_10(T0 T1 T2 T3 T4 T5 T6 T7 T8 T9)
+    sent_11(T0 T1 T2 T3 T4 T5 T6 T7 T8 T9 T10)
+    sent_12(T0 T1 T2 T3 T4 T5 T6 T7 T8 T9 T10 T11)
+    sent_13(T0 T1 T2 T3 T4 T5 T6 T7 T8 T9 T10 T11 T12)
+    sent_14(T0 T1 T2 T3 T4 T5 T6 T7 T8 T9 T10 T11 T12 T13)
+    sent_15(T0 T1 T2 T3 T4 T5 T6 T7 T8 T9 T10 T11 T12 T13 T14)
+    sent_16(T0 T1 T2 T3 T4 T5 T6 T7 T8 T9 T10 T11 T12 T13 T14 T15)
+}
 
-/// One proof for all of the types, and a [`Sent`] for each from it.
-///
-/// An error about a tuple does not say which of the types it is, so each is asked for
-/// before that. That code is never reached: it only takes part in finding the types,
-/// where what is known already costs nothing, and not in the checks after that. The
-/// calls that ask are given with the types, as an error is where all of a call is. There
-/// are none if the types are those of one method, where the proof itself is then.
+/// A [`Sent`] for each of the variables, of the same name, from as few proofs as there can
+/// be. What a proof is called with has the same variables a second time, with the place in
+/// the source where an error about them is.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __prove_send {
-    ($is_send:ident $($type:ident $($ask:expr)?,)*; $names:tt = $types:expr) => {
+    ($($sent:ident $types:tt $($type:ident)*;)*) => {$(
         $(let $type = ::std::marker::PhantomData;)*
-        #[allow(unreachable_code)]
-        loop {
-            break;
-            #[allow(unused_imports)]
-            use $crate::resolver_utils::is_send as $is_send;
-            $($($ask;)?)*
-        }
-        let $names = $crate::resolver_utils::sent($types);
-    };
+        let ($($type,)*) = $crate::resolver_utils::$sent $types;
+    )*};
 }
 
 /// A future or a stream that is `Send`, where the compiler does not see that.
@@ -302,8 +289,8 @@ impl<S: Stream> Stream for Assured<S> {
 ///
 /// ```compile_fail,E0277
 /// use std::{marker::PhantomData, rc::Rc};
-/// use graphql_turbo::resolver_utils::{Sent, sent};
-/// let _: (Sent<i32>, Sent<Rc<i32>>) = sent((PhantomData, PhantomData));
+/// use graphql_turbo::resolver_utils::{Sent, sent_2};
+/// let _: (Sent<i32>, Sent<Rc<i32>>) = sent_2(PhantomData, PhantomData);
 /// ```
 ///
 /// ```compile_fail,E0423
@@ -409,10 +396,8 @@ mod tests {
 
     #[test]
     fn many_at_once() {
-        type One = PhantomData<i32>;
-        type Pair = (One, PhantomData<String>);
-        let ((a, b), (c,)): ((Sent<i32>, Sent<String>), (Sent<i32>,)) =
-            sent((Pair::default(), (One::default(),)));
+        let (a, b): (Sent<i32>, Sent<String>) = sent_2(PhantomData, PhantomData);
+        let (c,): (Sent<i32>,) = sent_1(PhantomData);
         let _ = (a, b, c);
         assert_eq!(size_of::<(Sent<i32>, (Sent<String>, Sent<[u8; 100]>))>(), 0);
     }

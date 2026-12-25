@@ -10,8 +10,8 @@ use crate::{
     item::Docs,
     resolver::arg_name,
     utils::{
-        GeneratorResult, Text, description, gen_deprecation, get_crate_path, parse_graphql_attrs,
-        remove_graphql_attrs, visible_fn, while_checked,
+        GeneratorResult, Text, description, doc_or, gen_deprecation, get_crate_path, odd_name,
+        parse_graphql_attrs, quiet, remove_graphql_attrs, visible_fn, while_checked,
     },
     validators::Check,
 };
@@ -110,8 +110,10 @@ pub fn generate(
             .process_with
             .as_ref()
             .map(|process| quote!(#process(&mut #read);));
+        let odd = odd_name(&read);
         get_params.push(
-            code! {[mutable, read, arg_ty, name, default, hide, process, validators, named]
+            code! {[odd, mutable, read, arg_ty, name, default, hide, process, validators, named]
+                #odd
                 let (__pos, #mutable #read) =
                     ctx.param_value::<#arg_ty>(#name, #default)#hide?;
                 #process
@@ -151,8 +153,11 @@ pub fn generate(
             ::std::result::Result::Err(#crate_name::resolver_utils::schema_only_error())
         },
     };
-    let expanded = code! {[vis, ident, crate_name, directive_name, desc, repeatable, deprecation, visible, create; locations, schema_args]
-        #[allow(non_camel_case_types)]
+    let docs = doc_or(&item_fn.attrs, "A directive.");
+    let mut ident = ident.clone();
+    ident.set_span(quiet(&ident));
+    let expanded = code! {[docs, vis, ident, crate_name, directive_name, desc, repeatable, deprecation, visible, create; locations, schema_args]
+        #docs
         #vis struct #ident;
 
         impl #crate_name::CustomDirectiveFactory for #ident {
@@ -166,7 +171,6 @@ pub fn generate(
                     description: #desc,
                     locations: vec![#(#locations),*],
                     args: {
-                        #[allow(unused_mut)]
                         let mut args = #crate_name::hash::map();
                         #(#schema_args)*
                         args
@@ -179,7 +183,6 @@ pub fn generate(
                 registry.add_directive(meta);
             }
 
-            #[allow(unused_variables)]
             fn create(
                 &self,
                 ctx: &#crate_name::ContextDirective<'_>,

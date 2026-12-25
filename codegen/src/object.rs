@@ -14,8 +14,8 @@ use crate::{
     table::{Method, ObjectImpl, Table, object_name},
     utils::{
         GeneratorResult, Text, extract_input_args, gen_directive_calls, get_cfg_attrs,
-        get_crate_path, get_rustdoc, get_type_path_and_name, is_trait_object, parse_graphql_attrs,
-        remove_graphql_attrs, some_text, type_name_of, while_checked,
+        get_crate_path, get_rustdoc, get_type_path_and_name, is_trait_object, odd_name,
+        parse_graphql_attrs, remove_graphql_attrs, some_text, type_name_of, while_checked,
     },
     validators::Check,
 };
@@ -155,7 +155,9 @@ pub fn generate(
                             },
                         );
                     }
-                    getters.push(code! {[mutable, ident, ty, crate_name, name, mutable_err, hide, process, validators, named]
+                    let odd = odd_name(&ident);
+                    getters.push(code! {[odd, mutable, ident, ty, crate_name, name, mutable_err, hide, process, validators, named]
+                        #odd
                         let #mutable #ident: #ty = match #crate_name::resolver_utils::entity_param(params, #name, ctx) {
                             ::std::result::Result::Ok(value) => value,
                             ::std::result::Result::Err(#mutable_err err) => {
@@ -341,7 +343,6 @@ pub fn generate(
         .generate(&table);
         code! {[shims, impls, impl_generics, crate_name, self_ty, where_clause, type_info]
             #[doc(hidden)]
-            #[allow(non_upper_case_globals, unused_attributes, unused_qualifications)]
             const _: () = {
                 #shims
 
@@ -358,7 +359,6 @@ pub fn generate(
 
         codes.push(code! {[shims, impl_generics, self_ty, where_clause, crate_name, field_count, object_builder; schema_fields, create_entity_types, add_keys]
             #[doc(hidden)]
-            #[allow(non_upper_case_globals, unused_attributes, unused_qualifications)]
             const _: () = {
                 #shims
 

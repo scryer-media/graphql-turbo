@@ -97,7 +97,7 @@ pub fn generate(
     let expanded = code! {[shims, generics, crate_name, self_ty, where_clause, field_list, table_entries, slots]
         #shims
 
-        #[allow(clippy::all, clippy::pedantic, unused_variables, unused_braces, unused_parens)]
+        #[allow(clippy::all, clippy::pedantic)]
         impl #generics #crate_name::ComplexObject for #self_ty #where_clause {
             #field_list
 

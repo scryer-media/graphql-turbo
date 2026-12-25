@@ -281,7 +281,7 @@ fn expand(interface_args: &args::Interface, mode: Mode) -> GeneratorResult<Token
         let returned = quote!(#crate_name::Result<#ty>);
         if mode == Mode::Full {
             methods.push(code! {[method_name, returned; decl_params, calls]
-                #[allow(missing_docs)]
+                #[doc = "The value of the field of the object that this is."]
                 #[inline]
                 pub async fn #method_name<'ctx>(&self, #(#decl_params),*) -> #returned {
                     match self {

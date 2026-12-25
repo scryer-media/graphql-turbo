@@ -1,5 +1,5 @@
 use proc_macro2::{Span, TokenStream};
-use quote::{ToTokens, quote};
+use quote::quote;
 use syn::{Error, Ident, ImplItem, ItemImpl, Type, TypeImplTrait, TypeParamBound, ext::IdentExt};
 
 use crate::{
@@ -15,7 +15,7 @@ use crate::{
     utils::{
         GeneratorResult, description, extract_input_args, gen_complexity, gen_directive_calls,
         get_cfg_attrs, get_crate_path, get_rustdoc, get_type_path_and_name, parse_graphql_attrs,
-        remove_graphql_attrs, some_text, type_name_of, visible_fn,
+        quiet, remove_graphql_attrs, some_text, type_name_of, visible_fn,
     },
 };
 
@@ -188,9 +188,9 @@ pub fn generate(
             let fallible = matches!(ty, OutputType::Result(_));
             // It is where the method is, so that errors about what it returns are
             // too.
-            let constructor = |name| Ident::new(name, Span::call_site().located_at(ident.span()));
+            let constructor = |name| Ident::new(name, quiet(&ident));
             let its = if cfg_attrs.is_empty() {
-                sent.stream(&ident).into_token_stream()
+                sent.stream(&ident)
             } else {
                 sent_pair_alone(&crate_name)
             };
@@ -271,7 +271,6 @@ pub fn generate(
     });
     let type_info = static_desc::type_info(&gql_typename, table, || {
         code! {[crate_name, gql_typename, desc, field_count, extends, visible; schema_fields, directives]
-                #[allow(bare_trait_objects)]
                 fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
                     registry.create_subscription_type::<Self, _>(|registry| #crate_name::registry::MetaType::Object {
                         name: #gql_typename,
@@ -301,11 +300,9 @@ pub fn generate(
     });
     let expanded = code! {[generics, crate_name, self_ty, where_clause, type_info, subscribe]
         #[allow(clippy::all, clippy::pedantic)]
-        #[allow(unused_braces, unused_variables)]
         impl #generics #crate_name::SubscriptionType for #self_ty #where_clause {
             #type_info
 
-            #[allow(non_snake_case, unused_mut)]
             fn subscribe<'__gql>(
                 &'__gql self,
                 ctx: &'__gql #crate_name::Context<'__gql>,

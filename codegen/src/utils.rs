@@ -1,6 +1,6 @@
 use std::{borrow::Cow, fmt};
 
-use proc_macro2::{Group, Literal, TokenStream, TokenTree};
+use proc_macro2::{Group, Literal, Span, TokenStream, TokenTree};
 use quote::{ToTokens, quote};
 use syn::{
     Attribute, Error, Expr, FnArg, GenericArgument, Ident, ImplItemFn, Lifetime, Lit, LitStr, Pat,
@@ -68,6 +68,41 @@ pub fn get_crate_path(crate_path: &Option<syn::Path>, internal: bool) -> syn::Pa
         path.clone()
     } else {
         parse_quote! { ::graphql_turbo }
+    }
+}
+
+/// Where the name is, for one that the macros write. Lints about names, and about what is
+/// not used, leave out what is not written by the user.
+pub fn quiet(name: &Ident) -> Span {
+    Span::call_site().located_at(name.span())
+}
+
+/// The same for a method that is no longer what the user wrote.
+pub fn quiet_method(method: &mut ImplItemFn) {
+    let at = quiet(&method.sig.ident);
+    method.sig.ident.set_span(at);
+    // The lints about what is not used look at this one.
+    method.sig.fn_token.span = Span::call_site().located_at(method.sig.fn_token.span);
+}
+
+/// Lets a variable of the macros have the name that the user gave to an argument, which the
+/// user may have allowed where that is. Nothing for any other name: a crate may forbid the
+/// lint, and has no such names then.
+pub fn odd_name(name: &Ident) -> Option<TokenStream> {
+    let text = name.unraw().to_string();
+    let text = text.trim_matches('_');
+    (text.contains("__") || text.contains(char::is_uppercase))
+        .then(|| quote!(#[allow(non_snake_case)]))
+}
+
+/// What a public type or method has to say about itself, if the user says nothing.
+pub fn doc_or(attrs: &[Attribute], other: &str) -> TokenStream {
+    let docs = attrs.iter().filter(|attr| attr.path().is_ident("doc"));
+    let docs = quote!(#(#docs)*);
+    if docs.is_empty() {
+        quote!(#[doc = #other])
+    } else {
+        docs
     }
 }
 
@@ -503,7 +538,9 @@ pub fn gen_complexity(
         let name = arg.name.clone().unwrap_or_else(|| {
             rename_args.rename(ident.unraw().to_string(), RenameTarget::Argument)
         });
-        read_args.push(code! {[ident, ty, name, default]
+        let odd = odd_name(ident);
+        read_args.push(code! {[odd, ident, ty, name, default]
+            #odd
             let #ident: #ty = __ctx.param_value(__variables_definition, __field, #name, #default)?;
         });
     }
@@ -708,6 +745,7 @@ pub fn while_checked<'a>(
         return (std::borrow::Cow::Borrowed(ident), None);
     }
     let read = Ident::new("__gql_value", proc_macro2::Span::call_site());
-    let named = quote!(let #ident: #ty = #read;);
+    let odd = odd_name(ident);
+    let named = quote!(#odd let #ident: #ty = #read;);
     (std::borrow::Cow::Owned(read), Some(named))
 }

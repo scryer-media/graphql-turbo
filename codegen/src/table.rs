@@ -6,14 +6,14 @@
 //! the library, which reads the table.
 
 use proc_macro2::{Literal, Span, TokenStream};
-use quote::{ToTokens, format_ident, quote, quote_spanned};
+use quote::{ToTokens, format_ident, quote};
 use syn::{Attribute, Expr, Ident, ImplItemFn, Meta, PatIdent, Type, ext::IdentExt};
 
 use crate::{
     Mode,
     code::code,
     static_desc,
-    utils::{Text, mentions, while_checked},
+    utils::{Text, mentions, odd_name, quiet, quiet_method, while_checked},
     validators::{Check, Validators},
 };
 
@@ -136,11 +136,12 @@ impl Arg<'_> {
         } = self;
         let (ident, named) = while_checked(&ident.ident, ty, self.has_code());
         let mutable = process_with.is_some().then(|| quote!(mut));
+        let odd = odd_name(&ident);
         let read = if is_read {
-            mutable.map(|mutable| quote!(let #mutable #ident = #ident;))
+            mutable.map(|mutable| quote!(#odd let #mutable #ident = #ident;))
         } else {
             let value = self.value(crate_name, outcome);
-            Some(quote!(let #mutable #ident: #ty = #value;))
+            Some(quote!(#odd let #mutable #ident: #ty = #value;))
         };
         let process = process_with
             .as_ref()
@@ -191,7 +192,7 @@ impl Method<'_> {
             (false, true) => "try_now",
             (false, false) => "now",
         };
-        Ident::new(name, Span::call_site().located_at(self.ident.span()))
+        Ident::new(name, quiet(&self.ident))
     }
 
     /// Makes a `Call` of a call of the method, which only happens if the guard
@@ -298,7 +299,7 @@ impl Method<'_> {
     }
 
     fn shim(&self) -> Ident {
-        format_ident!("__gql_{}", self.ident.unraw())
+        format_ident!("__gql_{}", self.ident.unraw(), span = quiet(&self.ident))
     }
 }
 
@@ -309,83 +310,59 @@ fn sent_alone(crate_name: &syn::Path) -> TokenStream {
 
 /// The same for a future and the stream that it gives.
 pub fn sent_pair_alone(crate_name: &syn::Path) -> TokenStream {
-    quote!(#crate_name::resolver_utils::sent((::std::marker::PhantomData, ::std::marker::PhantomData)))
+    let sent = sent_alone(crate_name);
+    quote!((#sent, #sent))
 }
 
 /// One proof that all futures of an `impl` are `Send`.
 #[derive(Default)]
 pub struct Sent {
-    /// The variables of what has to be `Send`.
+    /// A variable for each type. What the calls take says which types these are.
     types: Vec<Ident>,
-    /// For each use, the variables of its `Sent`s, and of their types.
-    uses: Vec<[TokenStream; 2]>,
+    methods: usize,
 }
 
 impl Sent {
-    /// How many the largest tuple is for that a proof takes.
+    /// How many types a proof takes.
     const MOST: usize = 16;
 
     /// The `Sent` of the future of a method, which is for one use of it in the same
-    /// function. Errors about it are where the method is.
+    /// function.
     fn future(&mut self, method: &Ident) -> Ident {
-        let future = self.of(method);
-        self.add(future.into_token_stream())
+        self.methods += 1;
+        self.of(method)
     }
 
     /// The same for a method whose future gives a stream: one for each of the two.
-    pub fn stream(&mut self, method: &Ident) -> Ident {
+    pub fn stream(&mut self, method: &Ident) -> TokenStream {
+        self.methods += 1;
         let (future, stream) = (self.of(method), self.of(method));
-        self.add(quote!((#future, #stream)))
+        quote!((#future, #stream))
     }
 
     fn of(&mut self, method: &Ident) -> Ident {
-        let at = Span::call_site().located_at(method.span());
-        let name = format_ident!("__gql_t{}", self.types.len(), span = at);
+        let name = format_ident!("__gql_sent{}", self.types.len(), span = quiet(method));
         self.types.push(name.clone());
         name
     }
 
-    fn add(&mut self, types: TokenStream) -> Ident {
-        let name = format_ident!("__gql_sent{}", self.uses.len());
-        self.uses.push([name.to_token_stream(), types]);
-        name
-    }
-
-    /// The proof. Its variables are what the calls take, and that is what says which
-    /// types these are.
-    ///
-    /// It is one for a tuple of all types. An error about that would not say which
-    /// of the methods it is, so each is asked for before that where its method is.
-    /// That code is never reached. So it only takes part in finding the types, where
-    /// what is known already costs nothing, and not in the checks after that.
+    /// The proof. An error is where the method is if it is for one method. For more of
+    /// them it would be at the first one, whichever it is about, so it is at the macro.
     pub fn prove(&self, crate_name: &syn::Path) -> Option<TokenStream> {
-        // Tuples of tuples, if there are many.
-        let mut level = self.uses.clone();
-        while level.len() > 1 {
-            level = level
-                .chunks(Self::MOST)
-                .map(|chunk| {
-                    let names = chunk.iter().map(|it| &it[0]);
-                    let types = chunk.iter().map(|it| &it[1]);
-                    [quote!((#(#names,)*)), quote!((#(#types,)*))]
-                })
-                .collect();
+        if self.types.is_empty() {
+            return None;
         }
-        let [names, of] = level.pop()?;
-        let types = &self.types;
-        // An error about the only method there is comes from the proof itself.
-        let (at, is_one) = match self.uses.as_slice() {
-            [_] => (types.first()?.span(), true),
-            _ => (Span::call_site(), false),
-        };
-        let of = quote_spanned!(at=> #of);
-        let ask = Ident::new("__gql_send", Span::call_site());
-        let asks = types
-            .iter()
-            .map(|it| (!is_one).then(|| quote_spanned!(it.span()=> __gql_send(#it))))
-            .collect::<Vec<_>>();
-        Some(code!([crate_name, ask, names, of; types, asks]
-            #crate_name::__prove_send! { #ask #(#types #asks,)*; #names = #of }))
+        let proofs = self.types.chunks(Self::MOST).map(|types| {
+            let sent = format_ident!("sent_{}", types.len());
+            let of = types.iter().cloned().map(|mut it| {
+                if self.methods > 1 {
+                    it.set_span(Span::call_site());
+                }
+                it
+            });
+            quote!(#sent (#(#of),*) #(#types)*;)
+        });
+        Some(quote!(#crate_name::__prove_send! { #(#proofs)* }))
     }
 }
 
@@ -915,7 +892,9 @@ impl Table {
     }
 
     /// Keeps the method the user wrote, whose code is in another one now.
-    pub fn keep(&mut self, method: ImplItemFn) {
+    pub fn keep(&mut self, mut method: ImplItemFn) {
+        // Nothing may call it.
+        quiet_method(&mut method);
         self.outer.push(method);
     }
 
@@ -928,7 +907,7 @@ impl Table {
         let shims = (!shims.is_empty()).then(|| {
             code! {[header, where_clause; shims]
                 #[doc(hidden)]
-                #[allow(clippy::all, clippy::pedantic, non_snake_case, unused_mut)]
+                #[allow(clippy::all, clippy::pedantic)]
                 #header #where_clause {
                     #(#shims)*
                 }
@@ -936,7 +915,7 @@ impl Table {
         });
         let outer = (!outer.is_empty()).then(|| {
             code! {[header, where_clause; outer]
-                #[allow(dead_code, clippy::all, clippy::pedantic)]
+                #[allow(clippy::all, clippy::pedantic)]
                 #header #where_clause {
                     #(#outer)*
                 }
@@ -1085,7 +1064,9 @@ pub fn read_args(crate_name: &syn::Path, outcome: &Ident, args: &[Arg<'_>]) -> T
         let (now, later) = rest.split_at(count);
         let values = args_at_once(crate_name, now);
         let names = now.iter().map(Arg::variable).collect::<Vec<_>>();
-        read.extend(code! {[values, crate_name, outcome; names]
+        let odd = names.iter().find_map(|name| odd_name(name));
+        read.extend(code! {[odd, values, crate_name, outcome; names]
+            #odd
             let (#(#names,)*) = match #values {
                 ::std::result::Result::Ok(values) => values,
                 ::std::result::Result::Err(err) => return #crate_name::resolver_utils::#outcome::stop(err),
@@ -1190,7 +1171,7 @@ impl ObjectImpl<'_> {
             quote!(#crate_name::resolver_utils::object)
         };
         code! {[generics, crate_name, ty, where_clause, entries, slots, methods, view]
-            #[allow(clippy::all, clippy::pedantic, unused_variables, unused_braces, unused_parens)]
+            #[allow(clippy::all, clippy::pedantic)]
             impl #generics #crate_name::resolver_utils::ContainerType for #ty #where_clause {
                 fn table(&self) -> &'static #crate_name::resolver_utils::ObjectTable {
                     const { #entries }
