@@ -593,6 +593,28 @@ fn chrono_agrees() {
     }
 }
 
+/// `chrono` has offsets with seconds, which the scalar has no text for. Those of
+/// most places before they had a time zone are such.
+#[cfg(feature = "chrono")]
+#[test]
+fn an_offset_with_seconds_does_not_change_the_instant() {
+    use chrono::{DateTime as Chrono, FixedOffset, Utc};
+
+    for offset in [1, 29, 30, 1172, 86_370, 86_399] {
+        for offset in [offset, -offset] {
+            let instant = Chrono::<Utc>::from_timestamp(-1_000_000_000, 5_000).unwrap();
+            let value = instant.with_timezone(&FixedOffset::east_opt(offset).unwrap());
+            let mut out = JsonWriter::default();
+            ScalarType::write_json(&value, &mut out);
+            let written = ScalarType::to_value(&value);
+            assert_eq!(out.finish(), written);
+            let read = <DateTime as ScalarType>::parse(written.clone()).ok();
+            let expected = DateTime::try_from(instant).ok();
+            assert_eq!(read, expected, "{written} for an offset of {offset} s");
+        }
+    }
+}
+
 #[cfg(feature = "time")]
 #[test]
 fn time_agrees() {

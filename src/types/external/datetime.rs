@@ -16,7 +16,7 @@ impl ScalarType for chrono::DateTime<FixedOffset> {
     }
 
     fn to_value(&self) -> Value {
-        Value::String(self.to_rfc3339())
+        Value::String(whole_minutes(self).to_rfc3339())
     }
 
     fn write_json(&self, out: &mut JsonWriter) {
@@ -34,7 +34,7 @@ impl ScalarType for chrono::DateTime<Local> {
     }
 
     fn to_value(&self) -> Value {
-        Value::String(self.to_rfc3339())
+        Value::String(whole_minutes(self).to_rfc3339())
     }
 
     fn write_json(&self, out: &mut JsonWriter) {
@@ -52,7 +52,7 @@ impl ScalarType for chrono::DateTime<Utc> {
     }
 
     fn to_value(&self) -> Value {
-        Value::String(self.to_rfc3339())
+        Value::String(whole_minutes(self).to_rfc3339())
     }
 
     fn write_json(&self, out: &mut JsonWriter) {
@@ -103,14 +103,27 @@ impl TryFrom<crate::DateTime> for chrono::DateTime<Utc> {
     }
 }
 
-/// The same text as `to_rfc3339`.
+/// The same instant with an offset that the scalar has a text for. That of most
+/// places had seconds before there were time zones, and `chrono` writes such a one
+/// to the nearest minute, which makes another instant of the same local time.
+fn whole_minutes<Tz: TimeZone>(value: &chrono::DateTime<Tz>) -> chrono::DateTime<FixedOffset> {
+    let value = value.fixed_offset();
+    let seconds = value.offset().local_minus_utc();
+    match FixedOffset::east_opt(seconds / 60 * 60) {
+        Some(offset) if seconds % 60 != 0 => value.with_timezone(&offset),
+        _ => value,
+    }
+}
+
+/// The same text as `to_rfc3339` of [`whole_minutes`].
 fn write_date_time<Tz: TimeZone>(value: &chrono::DateTime<Tz>, out: &mut JsonWriter) {
+    let value = whole_minutes(value);
     let mut text = ShortText::new();
     let local = value.naive_local();
     text.date(local.date());
     text.push(b'T');
     text.time(local.time());
-    text.offset(value.offset().fix());
+    text.offset(*value.offset());
     match text.as_str() {
         Some(text) => out.raw(text),
         None => out.string(&value.to_rfc3339()),
@@ -152,11 +165,12 @@ mod tests {
     }
 
     #[test]
-    fn an_offset_with_seconds_is_written_to_the_minute() {
+    fn an_offset_with_seconds_is_written_without_them() {
         for (seconds, expected) in [
-            (30, "2024-01-01T00:00:30+00:01"),
-            (-29, "2023-12-31T23:59:31-00:00"),
-            (-3570, "2023-12-31T23:00:30-01:00"),
+            (30, "2024-01-01T00:00:00+00:00"),
+            (-29, "2024-01-01T00:00:00+00:00"),
+            (-3570, "2023-12-31T23:01:00-00:59"),
+            (86_399, "2024-01-01T23:59:00+23:59"),
         ] {
             let offset = FixedOffset::east_opt(seconds).unwrap();
             let value: chrono::DateTime<Utc> = "2024-01-01T00:00:00Z".parse().unwrap();
