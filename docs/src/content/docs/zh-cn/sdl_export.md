@@ -71,7 +71,7 @@ resolvers = [
 ]
 
 [dependencies]
-graphql-turbo = { version = "8.0.0", default-features = false }
+graphql-turbo = { version = "1.0.0", default-features = false }
 app = { path = "../app", optional = true }
 ```
 

@@ -24,7 +24,7 @@ license = "MIT OR Apache-2.0"
 name = "graphql-turbo"
 readme = "README.md"
 repository = "https://github.com/scryer-media/graphql-turbo"
-version = "8.0.0"
+version = "1.0.0"
 
 [features]
 apollo_tracing = ["dep:chrono"]
@@ -199,11 +199,11 @@ members = [
 ]
 
 [workspace.dependencies]
-graphql-turbo = { path = ".", version = "8.0.0", default-features = false }
-graphql-turbo-codegen = { path = "codegen", version = "8.0.0" }
-graphql-turbo-derive = { path = "derive", version = "8.0.0", default-features = false }
-graphql-turbo-parser = { path = "parser", version = "8.0.0" }
-graphql-turbo-value = { path = "value", version = "8.0.0", default-features = false }
+graphql-turbo = { path = ".", version = "1.0.0", default-features = false }
+graphql-turbo-codegen = { path = "codegen", version = "1.0.0" }
+graphql-turbo-derive = { path = "derive", version = "1.0.0", default-features = false }
+graphql-turbo-parser = { path = "parser", version = "1.0.0" }
+graphql-turbo-value = { path = "value", version = "1.0.0", default-features = false }
 
 
 serde = { version = "1.0.197", default-features = false, features = ["std", "derive"] }

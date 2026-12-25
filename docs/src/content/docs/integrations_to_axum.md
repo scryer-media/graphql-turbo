@@ -142,7 +142,7 @@ Subscriptions over WebSockets need the `ws` feature:
 
 ```toml
 [dependencies]
-graphql-turbo-axum = { version = "8.0.0", features = ["ws"] }
+graphql-turbo-axum = { version = "1.0.0", features = ["ws"] }
 ```
 
 ```rust

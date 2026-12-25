@@ -487,7 +487,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-turbo"
-version = "8.0.0"
+version = "1.0.0"
 dependencies = [
  "base64-simd",
  "bytes",
@@ -510,7 +510,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-turbo-axum"
-version = "8.0.0"
+version = "1.0.0"
 dependencies = [
  "axum",
  "bytes",
@@ -523,7 +523,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-turbo-codegen"
-version = "8.0.0"
+version = "1.0.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -532,7 +532,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-turbo-derive"
-version = "8.0.0"
+version = "1.0.0"
 dependencies = [
  "graphql-turbo-codegen",
  "proc-macro2",
@@ -541,7 +541,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-turbo-parser"
-version = "8.0.0"
+version = "1.0.0"
 dependencies = [
  "graphql-turbo-value",
  "indexmap",
@@ -550,7 +550,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-turbo-value"
-version = "8.0.0"
+version = "1.0.0"
 dependencies = [
  "bytes",
  "foldhash",

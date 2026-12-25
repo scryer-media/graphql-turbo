@@ -83,7 +83,7 @@ default = ["resolvers"]
 resolvers = ["graphql-turbo/resolvers", "graphql-turbo/serde_json"]
 
 [dependencies]
-graphql-turbo = { version = "8.0.0", default-features = false }
+graphql-turbo = { version = "1.0.0", default-features = false }
 ```
 
 ```shell

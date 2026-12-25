@@ -6,7 +6,7 @@ title: Cargo 特性
 
 ```toml
 [dependencies]
-graphql-turbo = { version = "8.0.0", features = ["dataloader", "tokio", "graphiql", "uuid"] }
+graphql-turbo = { version = "1.0.0", features = ["dataloader", "tokio", "graphiql", "uuid"] }
 ```
 
 ## 请求
@@ -59,8 +59,8 @@ graphql-turbo = { version = "8.0.0", features = ["dataloader", "tokio", "graphiq
 
 ```toml
 [dependencies]
-graphql-turbo = { version = "8.0.0", default-features = false, features = ["resolvers", "sonic-rs"] }
-graphql-turbo-axum = { version = "8.0.0", default-features = false, features = ["sonic-rs"] }
+graphql-turbo = { version = "1.0.0", default-features = false, features = ["resolvers", "sonic-rs"] }
+graphql-turbo-axum = { version = "1.0.0", default-features = false, features = ["sonic-rs"] }
 ```
 
 ## 哈希表

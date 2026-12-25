@@ -26,7 +26,7 @@ The fork also takes in fixes that are waiting to be merged into async-graphql, a
 
 ## Coming from async-graphql
 
-The [migration guide](docs/src/content/docs/migrating_from_async_graphql.md) goes through what to change to move an application over, and the [changelog](CHANGELOG.md) has everything that differs.
+The [migration guide](docs/src/content/docs/migrating_from_async_graphql.md) goes through what to change to move an application over, and the [changelog](CHANGELOG.md) has everything that differs. graphql-turbo numbers its own versions from 1.0.0; they do not continue those of async-graphql.
 
 The fork supports axum and actix-web. It does not carry the poem, rocket and warp integrations.
 
@@ -36,8 +36,8 @@ graphql-turbo needs Rust 1.97.0 or later. The two examples below use these depen
 
 ```toml
 [dependencies]
-graphql-turbo = { version = "8.0.0", features = ["graphiql"] }
-graphql-turbo-axum = "8.0.0"
+graphql-turbo = { version = "1.0.0", features = ["graphiql"] }
+graphql-turbo-axum = "1.0.0"
 axum = "0.8"
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread"] }
 ```
@@ -221,8 +221,8 @@ A build with `resolvers` needs at least one of `serde_json` and `sonic-rs`. When
 
 ```toml
 [dependencies]
-graphql-turbo = { version = "8.0.0", default-features = false, features = ["resolvers", "sonic-rs", "graphiql", "tempfile"] }
-graphql-turbo-axum = { version = "8.0.0", default-features = false, features = ["sonic-rs", "ws"] }
+graphql-turbo = { version = "1.0.0", default-features = false, features = ["resolvers", "sonic-rs", "graphiql", "tempfile"] }
+graphql-turbo-axum = { version = "1.0.0", default-features = false, features = ["sonic-rs", "ws"] }
 axum = "0.8"
 ```
 

@@ -2,7 +2,7 @@
 title: 从 async-graphql 迁移
 ---
 
-本章适用于使用 axum 或 actix-web 的应用，从 async-graphql 7.x 或 8.0.0 候选版本迁移到 graphql-turbo 8.0.0。大多数解析函数的签名可以保留。迁移时既要检查 Rust 构建，也要验证客户端看到的行为。
+本章适用于使用 axum 或 actix-web 的应用，从 async-graphql 7.x 或 8.0.0 候选版本迁移到 graphql-turbo 1.0.0。graphql-turbo 的版本号从 1.0.0 重新开始，不延续 async-graphql 的版本号。大多数解析函数的签名可以保留。迁移时既要检查 Rust 构建，也要验证客户端看到的行为。
 
 1. 更新[依赖](#开始之前)，选择 [Cargo 特性](#cargo-特性)。
 2. 根据编译器提示查阅[编译错误表](#编译错误)，通过链接查看模式构建、标量、错误、校验器和解析函数的变化。
@@ -29,8 +29,8 @@ title: 从 async-graphql 迁移
 
 ```toml
 [dependencies]
-async-graphql = { package = "graphql-turbo", version = "8.0.0", features = ["dynamic-schema", "graphiql", "tempfile"] }
-async-graphql-axum = { package = "graphql-turbo-axum", version = "8.0.0", features = ["ws"] }
+async-graphql = { package = "graphql-turbo", version = "1.0.0", features = ["dynamic-schema", "graphiql", "tempfile"] }
+async-graphql-axum = { package = "graphql-turbo-axum", version = "1.0.0", features = ["ws"] }
 axum = "0.8"
 ```
 
@@ -72,8 +72,8 @@ axum = "0.8"
 
 ```toml
 [dependencies]
-graphql-turbo = { version = "8.0.0", default-features = false, features = ["resolvers", "sonic-rs", "tempfile"] }
-graphql-turbo-axum = { version = "8.0.0", default-features = false, features = ["sonic-rs", "ws"] }
+graphql-turbo = { version = "1.0.0", default-features = false, features = ["resolvers", "sonic-rs", "tempfile"] }
+graphql-turbo-axum = { version = "1.0.0", default-features = false, features = ["sonic-rs", "ws"] }
 ```
 
 `graphql-turbo-extras` 和两个集成也有这两个 JSON 特性。
@@ -90,8 +90,8 @@ async-graphql-axum = "7"
 
 ```toml
 [dependencies]
-graphql-turbo = { version = "8.0.0", features = ["dynamic-schema", "graphiql", "tempfile", "big-numbers", "persisted-queries"] }
-graphql-turbo-axum = { version = "8.0.0", features = ["ws"] }
+graphql-turbo = { version = "1.0.0", features = ["dynamic-schema", "graphiql", "tempfile", "big-numbers", "persisted-queries"] }
+graphql-turbo-axum = { version = "1.0.0", features = ["ws"] }
 ```
 
 ### 其他 crate 的特性
@@ -111,7 +111,7 @@ graphql-turbo-axum = { version = "8.0.0", features = ["ws"] }
 
 ```toml
 [dependencies]
-graphql-turbo-parser = { version = "8.0.0", features = ["serde"] }
+graphql-turbo-parser = { version = "1.0.0", features = ["serde"] }
 bytes = { version = "1", features = ["serde"] }
 futures-util = { version = "0.3", features = ["sink", "async-await-macro"] }
 ```
@@ -1616,7 +1616,7 @@ impl OutputType for Celsius {
 | --- | --- |
 | `OutputType::resolve` | `Output::view` |
 | `create_type_info` 返回 `String` | 返回 `registry::Text` |
-| `impl ContainerType` | 使用宏或[动态模式](https://docs.rs/graphql-turbo/8.0.0/graphql_turbo/dynamic/index.html)。它不能手工实现 |
+| `impl ContainerType` | 使用宏或[动态模式](https://docs.rs/graphql-turbo/1.0.0/graphql_turbo/dynamic/index.html)。它不能手工实现 |
 | `resolver_utils::resolve_container`、`resolve_container_serial`、`resolve_list`、`resolve_simple_field_value` | 已移除。返回 `View` |
 | `SubscriptionType::create_field_stream` | `subscribe` |
 | `InputType::to_value` 返回 `Value` | 返回 `Result<Value>`。`ScalarType::to_value` 不变 |

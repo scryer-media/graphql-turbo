@@ -115,7 +115,7 @@ Subscriptions over WebSockets need the `ws` feature:
 
 ```toml
 [dependencies]
-graphql-turbo-actix-web = { version = "8.0.0", features = ["ws"] }
+graphql-turbo-actix-web = { version = "1.0.0", features = ["ws"] }
 ```
 
 `GraphQLSubscription` is a handler for all connections. `request_data`, which `GraphQL` has as well, puts data that comes from the HTTP request into each of them, or into each request of a batch, where a resolver finds it with `Context::data`:

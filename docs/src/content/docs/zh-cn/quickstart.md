@@ -11,8 +11,8 @@ title: 快速开始
 ```toml
 [dependencies]
 axum = "0.8"
-graphql-turbo = { version = "8.0.0", features = ["graphiql"] }
-graphql-turbo-axum = "8.0.0"
+graphql-turbo = { version = "1.0.0", features = ["graphiql"] }
+graphql-turbo-axum = "1.0.0"
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread"] }
 ```
 

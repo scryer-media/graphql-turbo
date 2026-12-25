@@ -115,7 +115,7 @@ let app = App::new()
 
 ```toml
 [dependencies]
-graphql-turbo-actix-web = { version = "8.0.0", features = ["ws"] }
+graphql-turbo-actix-web = { version = "1.0.0", features = ["ws"] }
 ```
 
 `GraphQLSubscription` 是处理所有连接的处理函数。`request_data`（`GraphQL` 也有）把来自 HTTP 请求的数据放进每个连接，或者批量请求中的每个请求，Resolver 用 `Context::data` 取得它：

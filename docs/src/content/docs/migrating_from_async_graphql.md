@@ -2,7 +2,7 @@
 title: Migrating from async-graphql
 ---
 
-Use this guide to move an axum or actix-web application from async-graphql 7.x or an 8.0.0 release candidate to graphql-turbo 8.0.0. Most resolver signatures stay the same. Check both the Rust build and the behavior clients observe.
+Use this guide to move an axum or actix-web application from async-graphql 7.x or an 8.0.0 release candidate to graphql-turbo 1.0.0. graphql-turbo numbers its own versions from 1.0.0; they do not continue those of async-graphql. Most resolver signatures stay the same. Check both the Rust build and the behavior clients observe.
 
 1. Update [dependencies](#before-you-start) and select [Cargo features](#cargo-features).
 2. Match compiler diagnostics to the [compile errors table](#compile-errors). Follow the links for changes to schema construction, scalars, errors, validators and resolvers.
@@ -29,8 +29,8 @@ You do not have to rename the imports. Cargo can keep the old name for the new p
 
 ```toml
 [dependencies]
-async-graphql = { package = "graphql-turbo", version = "8.0.0", features = ["dynamic-schema", "graphiql", "tempfile"] }
-async-graphql-axum = { package = "graphql-turbo-axum", version = "8.0.0", features = ["ws"] }
+async-graphql = { package = "graphql-turbo", version = "1.0.0", features = ["dynamic-schema", "graphiql", "tempfile"] }
+async-graphql-axum = { package = "graphql-turbo-axum", version = "1.0.0", features = ["ws"] }
 axum = "0.8"
 ```
 
@@ -72,8 +72,8 @@ With `resolvers`, one of `serde_json` and `sonic-rs` has to be on, so name both 
 
 ```toml
 [dependencies]
-graphql-turbo = { version = "8.0.0", default-features = false, features = ["resolvers", "sonic-rs", "tempfile"] }
-graphql-turbo-axum = { version = "8.0.0", default-features = false, features = ["sonic-rs", "ws"] }
+graphql-turbo = { version = "1.0.0", default-features = false, features = ["resolvers", "sonic-rs", "tempfile"] }
+graphql-turbo-axum = { version = "1.0.0", default-features = false, features = ["sonic-rs", "ws"] }
 ```
 
 `graphql-turbo-extras` and both integrations have the same two features for JSON.
@@ -90,8 +90,8 @@ Now:
 
 ```toml
 [dependencies]
-graphql-turbo = { version = "8.0.0", features = ["dynamic-schema", "graphiql", "tempfile", "big-numbers", "persisted-queries"] }
-graphql-turbo-axum = { version = "8.0.0", features = ["ws"] }
+graphql-turbo = { version = "1.0.0", features = ["dynamic-schema", "graphiql", "tempfile", "big-numbers", "persisted-queries"] }
+graphql-turbo-axum = { version = "1.0.0", features = ["ws"] }
 ```
 
 ### Features of other crates
@@ -111,7 +111,7 @@ Some features of other crates were on because async-graphql needed them. A crate
 
 ```toml
 [dependencies]
-graphql-turbo-parser = { version = "8.0.0", features = ["serde"] }
+graphql-turbo-parser = { version = "1.0.0", features = ["serde"] }
 bytes = { version = "1", features = ["serde"] }
 futures-util = { version = "0.3", features = ["sink", "async-await-macro"] }
 ```
@@ -1616,7 +1616,7 @@ impl OutputType for Celsius {
 | --- | --- |
 | `OutputType::resolve` | `Output::view` |
 | `create_type_info` returns a `String` | It returns a `registry::Text` |
-| `impl ContainerType` | Use the macros or a [dynamic schema](https://docs.rs/graphql-turbo/8.0.0/graphql_turbo/dynamic/index.html). It cannot be implemented by hand |
+| `impl ContainerType` | Use the macros or a [dynamic schema](https://docs.rs/graphql-turbo/1.0.0/graphql_turbo/dynamic/index.html). It cannot be implemented by hand |
 | `resolver_utils::resolve_container`, `resolve_container_serial`, `resolve_list`, `resolve_simple_field_value` | Gone. Return a `View` |
 | `SubscriptionType::create_field_stream` | `subscribe` |
 | `InputType::to_value` returns a `Value` | It returns a `Result<Value>`. `ScalarType::to_value` is as before |

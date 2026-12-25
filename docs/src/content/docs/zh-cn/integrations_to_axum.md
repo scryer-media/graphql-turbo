@@ -142,7 +142,7 @@ axum 的 `DefaultBodyLimit` 不适用于这个处理函数或它的提取器。�
 
 ```toml
 [dependencies]
-graphql-turbo-axum = { version = "8.0.0", features = ["ws"] }
+graphql-turbo-axum = { version = "1.0.0", features = ["ws"] }
 ```
 
 ```rust
