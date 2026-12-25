@@ -2,117 +2,100 @@
 //!
 //! Every string of a response goes through here, and most have nothing to
 //! escape. A string is copied a vector at a time while it is looked at, so the
-//! common case costs little more than the copy, and an escape costs only its
-//! own place.
+//! common case costs little more than the copy. Where a vector has an escape, the
+//! bytes from there on are written through a table, without a branch for each.
 //!
 //! The text is what `serde_json` writes.
-
-#[cfg(any(
-    all(
-        target_arch = "aarch64",
-        target_feature = "neon",
-        target_endian = "little"
-    ),
-    all(target_arch = "x86_64", target_feature = "sse2"),
-))]
-use std::mem::MaybeUninit;
 
 #[cfg(all(
     target_arch = "aarch64",
     target_feature = "neon",
     target_endian = "little"
 ))]
-use neon::write as write_baseline;
-#[cfg(not(any(
-    all(
-        target_arch = "aarch64",
-        target_feature = "neon",
-        target_endian = "little"
-    ),
-    all(target_arch = "x86_64", target_feature = "sse2"),
-)))]
-use scalar::write as write_baseline;
+use neon as baseline;
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-use sse2::write as write_baseline;
+use sse2 as baseline;
 
 /// Writes a string, with quotes and escapes.
 #[inline]
 pub(crate) fn write_string(out: &mut Vec<u8>, value: &str) {
-    // The answers of the detection are kept by the standard library.
-    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+    #[cfg(any(
+        all(
+            target_arch = "aarch64",
+            target_feature = "neon",
+            target_endian = "little"
+        ),
+        all(target_arch = "x86_64", target_feature = "sse2"),
+    ))]
     {
-        if avx512::is_available() {
-            // SAFETY: the processor has AVX-512BW, which is all that the
-            // function asks.
-            unsafe { avx512::write(out, value) };
+        if value.len() < baseline::WIDTH {
+            write_short(out, value.as_bytes());
             return;
         }
-        // A shorter string does not fill one vector.
-        if value.len() >= avx2::WIDTH && std::arch::is_x86_feature_detected!("avx2") {
-            // SAFETY: the processor has AVX2, which is all that the function
-            // asks.
-            unsafe { avx2::write(out, value) };
+        if value.len() <= 2 * baseline::WIDTH {
+            baseline::write_two(out, value.as_bytes());
             return;
         }
+        // The answers of the detection are kept by the standard library.
+        #[cfg(target_arch = "x86_64")]
+        {
+            if avx512::is_available() {
+                // SAFETY: the processor has AVX-512BW, which is all that the
+                // function asks.
+                unsafe { avx512::write(out, value.as_bytes()) };
+                return;
+            }
+            // A shorter string does not fill one vector.
+            if value.len() >= avx2::WIDTH && std::arch::is_x86_feature_detected!("avx2") {
+                // SAFETY: the processor has AVX2, which is all that the function
+                // asks.
+                unsafe { avx2::write(out, value.as_bytes()) };
+                return;
+            }
+        }
+        baseline::write(out, value.as_bytes());
     }
-    write_baseline(out, value);
+    #[cfg(not(any(
+        all(
+            target_arch = "aarch64",
+            target_feature = "neon",
+            target_endian = "little"
+        ),
+        all(target_arch = "x86_64", target_feature = "sse2"),
+    )))]
+    scalar::write(out, value);
 }
 
-/// What stands after the backslash for each byte: zero if the byte stands as it
-/// is, and `u` if its number has to be written.
-const ESCAPES: [u8; 256] = {
-    let mut escapes = [0; 256];
-    let mut byte = 0;
-    while byte < 0x20 {
-        escapes[byte] = b'u';
-        byte += 1;
-    }
-    escapes[0x08] = b'b';
-    escapes[0x09] = b't';
-    escapes[0x0a] = b'n';
-    escapes[0x0c] = b'f';
-    escapes[0x0d] = b'r';
-    escapes[b'"' as usize] = b'"';
-    escapes[b'\\' as usize] = b'\\';
-    escapes
-};
-
-/// Writes a string, given how to copy the start of one that needs no escape.
-///
-/// `copy_clean` appends the bytes before the first one that needs an escape, or
-/// all of them, and returns how many those are.
-///
-/// Room is made for the string as it is. Only an escape can make the text
-/// longer than that, and then it grows as any `Vec` does.
-#[inline(always)]
-fn write_with(out: &mut Vec<u8>, value: &str, copy_clean: impl Fn(&mut Vec<u8>, &[u8]) -> usize) {
+/// What stands for each byte, up to six bytes from the lowest one of the number
+/// on. The highest one is how many they are.
+static WRITTEN: [u64; 256] = {
     const HEX: &[u8; 16] = b"0123456789abcdef";
 
-    let mut rest = value.as_bytes();
-    out.reserve(rest.len() + 2);
-    out.push(b'"');
-    while !rest.is_empty() {
-        let clean = copy_clean(out, rest);
-        rest = rest.get(clean..).unwrap_or_default();
-        // Bytes to escape often stand together.
-        while let [byte, after @ ..] = rest {
-            match ESCAPES[usize::from(*byte)] {
-                0 => break,
-                b'u' => out.extend_from_slice(&[
-                    b'\\',
-                    b'u',
-                    b'0',
-                    b'0',
-                    HEX[usize::from(byte >> 4)],
-                    HEX[usize::from(byte & 0xf)],
-                ]),
-                escape => out.extend_from_slice(&[b'\\', escape]),
-            }
-            rest = after;
-        }
+    let mut written = [0; 256];
+    let mut byte = 0;
+    while byte < 256 {
+        let short = match byte as u8 {
+            0x08 => b'b',
+            0x09 => b't',
+            0x0a => b'n',
+            0x0c => b'f',
+            0x0d => b'r',
+            b'"' => b'"',
+            b'\\' => b'\\',
+            _ => 0,
+        };
+        written[byte] = u64::from_le_bytes(if short != 0 {
+            [b'\\', short, 0, 0, 0, 0, 0, 2]
+        } else if byte < 0x20 {
+            let (high, low) = (HEX[byte >> 4], HEX[byte & 0xf]);
+            [b'\\', b'u', b'0', b'0', high, low, 0, 6]
+        } else {
+            [byte as u8, 0, 0, 0, 0, 0, 0, 1]
+        });
+        byte += 1;
     }
-    out.push(b'"');
-}
+    written
+};
 
 /// One byte at a time. What the others are held against, and what targets
 /// without one of them use.
@@ -129,21 +112,117 @@ fn write_with(out: &mut Vec<u8>, value: &str, copy_clean: impl Fn(&mut Vec<u8>, 
 ))]
 mod scalar {
     pub(super) fn write(out: &mut Vec<u8>, value: &str) {
-        super::write_with(out, value, |out, bytes| {
-            let clean = bytes
-                .iter()
-                .position(|byte| super::ESCAPES[usize::from(*byte)] != 0)
-                .unwrap_or(bytes.len());
-            out.extend_from_slice(&bytes[..clean]);
-            clean
-        });
+        out.reserve(value.len() + 2);
+        out.push(b'"');
+        let mut rest = value.as_bytes();
+        while let Some(clean) = rest
+            .iter()
+            .position(|byte| super::WRITTEN[usize::from(*byte)] >> 56 != 1)
+        {
+            let (before, after) = rest.split_at(clean);
+            out.extend_from_slice(before);
+            let written = super::WRITTEN[usize::from(after[0])].to_le_bytes();
+            out.extend_from_slice(&written[..usize::from(written[7])]);
+            rest = &after[1..];
+        }
+        out.extend_from_slice(rest);
+        out.push(b'"');
     }
 }
 
-/// How many bytes come before the first one that needs an escape, among fewer
-/// than sixteen.
+/// How many bytes are written through the table at a time where vectors do not
+/// pay: where many bytes need an escape, and near the end.
 #[cfg(any(
-    test,
+    all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    ),
+    all(target_arch = "x86_64", target_feature = "sse2"),
+))]
+const DENSE: usize = 16;
+
+/// With how many escapes in a vector the bytes between them are still written as
+/// vectors.
+#[cfg(any(
+    all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    ),
+    all(target_arch = "x86_64", target_feature = "sse2"),
+))]
+const FEW: u32 = 7;
+
+/// How much room there is beside that for the bytes left before an escape is
+/// written: what `DENSE` of them can be longer by, the two bytes that are written
+/// after the last one and do not count, and the quote.
+#[cfg(any(
+    all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    ),
+    all(target_arch = "x86_64", target_feature = "sse2"),
+))]
+const SPARE: usize = 5 * DENSE + 3;
+
+/// Writes bytes through the table, and returns where the next one goes.
+///
+/// # Safety
+///
+/// `len` bytes must be readable at `from`, and `6 * len + 2` writable at `to`.
+#[cfg(any(
+    all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    ),
+    all(target_arch = "x86_64", target_feature = "sse2"),
+))]
+#[inline(always)]
+unsafe fn write_each(from: *const u8, len: usize, mut to: *mut u8) -> *mut u8 {
+    for at in 0..len {
+        // SAFETY: `at` is less than `len`, and what came before took up to six
+        // bytes each, which leaves eight.
+        unsafe {
+            let written = WRITTEN[usize::from(*from.add(at))];
+            to.cast::<[u8; 8]>().write(written.to_le_bytes());
+            to = to.add((written >> 56) as usize);
+        }
+    }
+    to
+}
+
+/// Makes room for `more` bytes at `to`, and returns where that is then.
+///
+/// # Safety
+///
+/// `to` must be in the room of `out`, which must be written up to there.
+#[cfg(any(
+    all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    ),
+    all(target_arch = "x86_64", target_feature = "sse2"),
+))]
+#[cold]
+#[inline(never)]
+unsafe fn grow(out: &mut Vec<u8>, to: *mut u8, more: usize) -> *mut u8 {
+    // SAFETY: the caller answers for `to`.
+    unsafe {
+        out.set_len(to.offset_from_unsigned(out.as_ptr()));
+        out.reserve(more);
+        out.as_mut_ptr().add(out.len())
+    }
+}
+
+/// Writes a string of less than sixteen bytes.
+///
+/// It is read as two numbers that may overlap, since a length that is not known
+/// is what makes a short copy slow.
+#[cfg(any(
     all(
         target_arch = "aarch64",
         target_feature = "neon",
@@ -152,12 +231,12 @@ mod scalar {
     all(target_arch = "x86_64", target_feature = "sse2"),
 ))]
 #[inline]
-fn short_clean(bytes: &[u8]) -> usize {
+fn write_short(out: &mut Vec<u8>, bytes: &[u8]) {
     const ONES: u64 = 0x0101_0101_0101_0101;
 
-    /// The place of the first of eight bytes that needs an escape, or eight.
+    /// Whether one of eight bytes needs an escape.
     #[inline(always)]
-    fn first(word: u64) -> usize {
+    fn has_escape(word: u64) -> bool {
         let quote = word ^ (ONES * b'"' as u64);
         let backslash = word ^ (ONES * b'\\' as u64);
         // Sets the high bit of each byte below 0x20, or equal to one of the
@@ -165,38 +244,57 @@ fn short_clean(bytes: &[u8]) -> usize {
         let found = (word.wrapping_sub(ONES * 0x20) & !word)
             | (quote.wrapping_sub(ONES) & !quote)
             | (backslash.wrapping_sub(ONES) & !backslash);
-        (found & (ONES * 0x80)).trailing_zeros() as usize / 8
+        found & (ONES * 0x80) != 0
     }
 
     let len = bytes.len();
-    // The second part may overlap the first, which was clean by then.
-    if let (Some(start), Some(end)) = (bytes.first_chunk::<8>(), bytes.last_chunk::<8>()) {
-        match first(u64::from_le_bytes(*start)) {
-            8 => len - 8 + first(u64::from_le_bytes(*end)),
-            at => at,
-        }
-    } else if let (Some(start), Some(end)) = (bytes.first_chunk::<4>(), bytes.last_chunk::<4>()) {
-        let start = u64::from(u32::from_le_bytes(*start));
-        let end = u64::from(u32::from_le_bytes(*end));
-        match first(start | (end << 32)) {
-            at @ 0..4 => at,
-            // In the second four, which end where the bytes do.
-            at => len - 4 + (at - 4),
-        }
-    } else {
-        bytes
-            .iter()
-            .position(|byte| ESCAPES[usize::from(*byte)] != 0)
-            .unwrap_or(len)
+    assert!(len < 16);
+    // For all of them escaped. The quotes come to two, and two bytes are written
+    // after the last one that do not count.
+    out.reserve(6 * len + 4);
+    // SAFETY: the bytes written go up to `len` after the first quote, or if they
+    // are written each on its own up to `6 * len + 2`, and there is room for
+    // these and a quote on both sides. All of them are written, as the two
+    // numbers cover `len` bytes, or three single ones do.
+    unsafe {
+        let start = out.as_mut_ptr().add(out.len());
+        start.write(b'"');
+        let to = start.add(1);
+        let has_escape =
+            if let (Some(first), Some(last)) = (bytes.first_chunk(), bytes.last_chunk()) {
+                to.cast::<[u8; 8]>().write(*first);
+                to.add(len - 8).cast::<[u8; 8]>().write(*last);
+                has_escape(u64::from_le_bytes(*first)) | has_escape(u64::from_le_bytes(*last))
+            } else if let (Some(first), Some(last)) = (bytes.first_chunk(), bytes.last_chunk()) {
+                to.cast::<[u8; 4]>().write(*first);
+                to.add(len - 4).cast::<[u8; 4]>().write(*last);
+                let (first, last) = (u32::from_le_bytes(*first), u32::from_le_bytes(*last));
+                has_escape(u64::from(first) | u64::from(last) << 32)
+            } else if let (Some(&first), Some(&middle), Some(&last)) =
+                (bytes.first(), bytes.get(len / 2), bytes.last())
+            {
+                to.write(first);
+                to.add(len / 2).write(middle);
+                to.add(len - 1).write(last);
+                // The other bytes are clean ones.
+                has_escape(u64::from_le_bytes([
+                    first, middle, last, b'a', b'a', b'a', b'a', b'a',
+                ]))
+            } else {
+                false
+            };
+        let to = if has_escape {
+            write_each(bytes.as_ptr(), len, to)
+        } else {
+            to.add(len)
+        };
+        to.write(b'"');
+        out.set_len(to.add(1).offset_from_unsigned(out.as_ptr()));
     }
 }
 
-/// Defines `copy_clean` for a vector, from:
-///
-/// - `$width`, the bytes in a vector,
-/// - `$copy`, which copies one from a pointer to another and returns the place
-///   of its first byte that needs an escape, or `$width`,
-/// - `$shorter`, which does the same as `copy_clean` for less than a vector.
+/// Defines `write_two`, for a string of one or two vectors, from the same as
+/// `write_long`, which it is used with.
 #[cfg(any(
     all(
         target_arch = "aarch64",
@@ -205,50 +303,48 @@ fn short_clean(bytes: &[u8]) -> usize {
     ),
     all(target_arch = "x86_64", target_feature = "sse2"),
 ))]
-macro_rules! copy_clean {
-    ($(#[$attr:meta])* $width:ident, $copy:path, $shorter:path) => {
-        $(#[$attr])*
+macro_rules! write_two {
+    ($width:expr, $load:path, $store:path, $found:path, $or:path, $mask:path) => {
+        /// The two may overlap. Which strings of this length have an escape is
+        /// the only thing to foresee.
         #[inline]
-        pub(super) fn copy_clean(out: &mut Vec<u8>, bytes: &[u8]) -> usize {
+        pub(super) fn write_two(out: &mut Vec<u8>, bytes: &[u8]) {
             let len = bytes.len();
-            let Some(last) = len.checked_sub($width) else {
-                return $shorter(out, bytes);
-            };
-            // One more for the quote that closes the string.
-            out.reserve(len + 1);
-            let written = out.len();
-            let mut at = 0;
-            // SAFETY: `at` is at most `last`, so the vector read at `at` ends
-            // within `bytes`, and the one written there ends within the `len`
-            // bytes of room that were just made after `written`. The two do not
-            // overlap, as `out` is borrowed for writing. When the loop ends,
-            // the first `clean` bytes of that room have been written.
-            unsafe {
+            assert!(len >= $width && len <= 2 * $width);
+            out.reserve(len + 2);
+            // SAFETY: `len` is at least a vector, so both are read within
+            // `bytes`, and written within the `len` bytes after the first quote,
+            // all of which they cover. There is room for these and both quotes.
+            let mask = unsafe {
                 let from = bytes.as_ptr();
-                let to = out.as_mut_ptr().add(written);
-                let clean = loop {
-                    let clean = $copy(from.add(at), to.add(at));
-                    if clean < $width {
-                        break at + clean;
-                    }
-                    at += $width;
-                    if at > last {
-                        if at == len {
-                            break len;
-                        }
-                        // The last vector may overlap the one before it, which
-                        // was clean.
-                        at = last;
-                    }
-                };
-                out.set_len(written + clean);
-                clean
+                let to = out.as_mut_ptr().add(out.len());
+                let first = $load(from);
+                let last = $load(from.add(len - $width));
+                to.write(b'"');
+                $store(to.add(1), first);
+                $store(to.add(1 + len - $width), last);
+                to.add(1 + len).write(b'"');
+                $mask($or($found(first), $found(last)))
+            };
+            if mask == 0 {
+                // SAFETY: this many bytes were just written.
+                unsafe { out.set_len(out.len() + len + 2) };
+            } else {
+                write(out, bytes);
             }
         }
     };
 }
 
-/// `copy_clean` for less than sixteen bytes.
+/// Defines `write`, for a string of at least one vector, from:
+///
+/// - `$width`, the bytes in a vector,
+/// - `$bits`, how many bits a mask has for each byte, of which only the lowest
+///   is ever set,
+/// - `$load` and `$store`, which read a vector and write one,
+/// - `$found`, which gives a vector with all bits set in each byte that needs an
+///   escape, `$or`, which joins two of these, and `$mask`, which makes a mask
+///   of one.
 #[cfg(any(
     all(
         target_arch = "aarch64",
@@ -257,33 +353,109 @@ macro_rules! copy_clean {
     ),
     all(target_arch = "x86_64", target_feature = "sse2"),
 ))]
-#[inline]
-fn copy_short(out: &mut Vec<u8>, bytes: &[u8]) -> usize {
-    let clean = short_clean(bytes);
-    let len = bytes.len();
-    // One more for the quote that closes the string.
-    out.reserve(len + 1);
-    let Some(room) = out.spare_capacity_mut().get_mut(..len) else {
-        return 0;
-    };
-    // All of it is copied, also what is not clean: a length that is not known is
-    // what makes a short copy slow. The second part may overlap the first.
-    if let (Some(start), Some(end)) = (bytes.first_chunk::<8>(), bytes.last_chunk::<8>()) {
-        room[..8].copy_from_slice(&start.map(MaybeUninit::new));
-        room[len - 8..].copy_from_slice(&end.map(MaybeUninit::new));
-    } else if let (Some(start), Some(end)) = (bytes.first_chunk::<4>(), bytes.last_chunk::<4>()) {
-        room[..4].copy_from_slice(&start.map(MaybeUninit::new));
-        room[len - 4..].copy_from_slice(&end.map(MaybeUninit::new));
-    } else {
-        for (room, byte) in room.iter_mut().zip(bytes) {
-            room.write(*byte);
+macro_rules! write_long {
+    ({ $($attr:tt)* } $width:expr, $bits:expr, $load:path, $store:path,
+     $found:path, $or:path, $mask:path) => {
+        $($attr)*
+        pub(super) fn write(out: &mut Vec<u8>, bytes: &[u8]) {
+            use super::{DENSE, FEW, SPARE, WRITTEN, grow, write_each};
+
+            let len = bytes.len();
+            assert!(len >= $width);
+            out.reserve(len + SPARE + 1);
+            // SAFETY: `at` is at most `len`. Before each vector there is room at
+            // `to` for the `len - at` bytes left and the quote, and before any
+            // escape is written, for `SPARE` more than the bytes left, which
+            // covers the up to `DENSE` or `FEW` escapes that follow. A whole
+            // vector is read where `$width` bytes or more are left, or as the
+            // last one of `bytes`.
+            unsafe {
+                let from = bytes.as_ptr();
+                let mut end = out.as_mut_ptr().add(out.capacity());
+                let mut to = out.as_mut_ptr().add(out.len());
+                to.write(b'"');
+                to = to.add(1);
+                let mut at = 0;
+                // Where to look at four vectors at a time again.
+                let mut wide = 0;
+                while at < len {
+                    let left = len - at;
+                    if at >= wide && left >= 4 * $width {
+                        let first = $load(from.add(at));
+                        let second = $load(from.add(at + $width));
+                        let third = $load(from.add(at + 2 * $width));
+                        let fourth = $load(from.add(at + 3 * $width));
+                        $store(to, first);
+                        $store(to.add($width), second);
+                        $store(to.add(2 * $width), third);
+                        $store(to.add(3 * $width), fourth);
+                        let found = $or(
+                            $or($found(first), $found(second)),
+                            $or($found(third), $found(fourth)),
+                        );
+                        if $mask(found) == 0 {
+                            at += 4 * $width;
+                            to = to.add(4 * $width);
+                            continue;
+                        }
+                        wide = at + 4 * $width;
+                    }
+                    let mut mask;
+                    if left >= $width {
+                        let vector = $load(from.add(at));
+                        $store(to, vector);
+                        mask = $mask($found(vector));
+                        if mask == 0 {
+                            at += $width;
+                            to = to.add($width);
+                            continue;
+                        }
+                    } else {
+                        // The last vector begins before the bytes left. If it has
+                        // no escape, then neither do the ones before them, which
+                        // were written as they are.
+                        let again = $width - left;
+                        let vector = $load(from.add(at - again));
+                        mask = $mask($found(vector));
+                        if mask == 0 {
+                            $store(to.sub(again), vector);
+                            to = to.add(left);
+                            break;
+                        }
+                    }
+                    if end.offset_from_unsigned(to) < left + SPARE {
+                        to = grow(out, to, left + SPARE);
+                        end = out.as_mut_ptr().add(out.capacity());
+                        if left >= $width {
+                            $store(to, $load(from.add(at)));
+                        }
+                    }
+                    if left < 2 * $width || mask.count_ones() > FEW {
+                        let dense = DENSE.min(left);
+                        to = write_each(from.add(at), dense, to);
+                        at += dense;
+                        continue;
+                    }
+                    // The bytes after each escape are written again, behind it.
+                    let mut done = 0;
+                    while mask != 0 {
+                        let next = mask.trailing_zeros() as usize / $bits;
+                        mask &= mask - 1;
+                        to = to.add(next - done);
+                        let written = WRITTEN[usize::from(*from.add(at + next))];
+                        to.cast::<[u8; 8]>().write(written.to_le_bytes());
+                        to = to.add((written >> 56) as usize);
+                        done = next + 1;
+                        $store(to, $load(from.add(at + done)));
+                    }
+                    at += $width;
+                    to = to.add($width - done);
+                }
+                to.write(b'"');
+                out.set_len(to.add(1).offset_from_unsigned(out.as_ptr()));
+            }
         }
-    }
-    // SAFETY: the `len` bytes after the end of `out` have just been written, all
-    // of them in each of the three cases as `len` is less than sixteen, and
-    // `clean` is at most `len`.
-    unsafe { out.set_len(out.len() + clean) };
-    clean
+    };
 }
 
 #[cfg(all(
@@ -293,38 +465,37 @@ fn copy_short(out: &mut Vec<u8>, bytes: &[u8]) -> usize {
 ))]
 mod neon {
     use core::arch::aarch64::{
-        vceqq_u8, vcltq_u8, vdupq_n_u8, vget_lane_u64, vld1q_u8, vorrq_u8, vreinterpret_u64_u8,
-        vreinterpretq_u16_u8, vshrn_n_u16, vst1q_u8,
+        uint8x16_t, vceqq_u8, vcltq_u8, vdupq_n_u8, vget_lane_u64, vld1q_u8, vorrq_u8,
+        vreinterpret_u64_u8, vreinterpretq_u16_u8, vshrn_n_u16, vst1q_u8,
     };
 
-    const WIDTH: usize = 16;
+    pub(super) const WIDTH: usize = 16;
 
-    pub(super) fn write(out: &mut Vec<u8>, value: &str) {
-        super::write_with(out, value, copy_clean);
-    }
+    write_long!({} WIDTH, 4, vld1q_u8, vst1q_u8, found, vorrq_u8, mask);
 
-    copy_clean!(WIDTH, copy, super::copy_short);
+    write_two!(WIDTH, vld1q_u8, vst1q_u8, found, vorrq_u8, mask);
 
-    /// # Safety
-    ///
-    /// Sixteen bytes must be readable at `from` and writable at `to`.
     #[inline(always)]
-    unsafe fn copy(from: *const u8, to: *mut u8) -> usize {
-        // SAFETY: the caller answers for the pointers, neither of which has to
-        // be aligned. This module is only built where NEON is always there.
+    fn found(bytes: uint8x16_t) -> uint8x16_t {
+        // SAFETY: this module is only built where NEON is always there.
         unsafe {
-            let bytes = vld1q_u8(from);
-            vst1q_u8(to, bytes);
-            let found = vorrq_u8(
+            vorrq_u8(
                 vcltq_u8(bytes, vdupq_n_u8(0x20)),
                 vorrq_u8(
                     vceqq_u8(bytes, vdupq_n_u8(b'"')),
                     vceqq_u8(bytes, vdupq_n_u8(b'\\')),
                 ),
-            );
-            // Four bits for each byte, in order.
+            )
+        }
+    }
+
+    /// Four bits for each byte, in order.
+    #[inline(always)]
+    fn mask(found: uint8x16_t) -> u64 {
+        // SAFETY: as for `found`.
+        unsafe {
             let found = vshrn_n_u16::<4>(vreinterpretq_u16_u8(found));
-            vget_lane_u64::<0>(vreinterpret_u64_u8(found)).trailing_zeros() as usize / 4
+            vget_lane_u64::<0>(vreinterpret_u64_u8(found)) & 0x1111_1111_1111_1111
         }
     }
 }
@@ -332,84 +503,106 @@ mod neon {
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 mod sse2 {
     use core::arch::x86_64::{
-        _mm_cmpeq_epi8, _mm_loadu_si128, _mm_min_epu8, _mm_movemask_epi8, _mm_or_si128,
+        __m128i, _mm_cmpeq_epi8, _mm_loadu_si128, _mm_min_epu8, _mm_movemask_epi8, _mm_or_si128,
         _mm_set1_epi8, _mm_storeu_si128,
     };
 
-    const WIDTH: usize = 16;
+    pub(super) const WIDTH: usize = 16;
 
-    pub(super) fn write(out: &mut Vec<u8>, value: &str) {
-        super::write_with(out, value, copy_clean);
-    }
+    write_long!({} WIDTH, 1, load, store, found, _mm_or_si128, mask);
 
-    copy_clean!(WIDTH, copy, super::copy_short);
+    write_two!(WIDTH, load, store, found, _mm_or_si128, mask);
 
     /// # Safety
     ///
-    /// Sixteen bytes must be readable at `from` and writable at `to`.
+    /// Sixteen bytes must be readable at `from`.
     #[inline(always)]
-    unsafe fn copy(from: *const u8, to: *mut u8) -> usize {
-        // SAFETY: the caller answers for the pointers, neither of which has to
-        // be aligned. This module is only built where SSE2 is always there.
+    unsafe fn load(from: *const u8) -> __m128i {
+        // SAFETY: the caller answers for the pointer, which does not have to be
+        // aligned. This module is only built where SSE2 is always there.
+        unsafe { _mm_loadu_si128(from.cast()) }
+    }
+
+    /// # Safety
+    ///
+    /// Sixteen bytes must be writable at `to`.
+    #[inline(always)]
+    unsafe fn store(to: *mut u8, bytes: __m128i) {
+        // SAFETY: as for `load`.
+        unsafe { _mm_storeu_si128(to.cast(), bytes) };
+    }
+
+    #[inline(always)]
+    fn found(bytes: __m128i) -> __m128i {
+        // SAFETY: as for `load`.
         unsafe {
-            let bytes = _mm_loadu_si128(from.cast());
-            _mm_storeu_si128(to.cast(), bytes);
-            let found = _mm_or_si128(
+            _mm_or_si128(
                 _mm_cmpeq_epi8(_mm_min_epu8(bytes, _mm_set1_epi8(0x1f)), bytes),
                 _mm_or_si128(
                     _mm_cmpeq_epi8(bytes, _mm_set1_epi8(b'"' as i8)),
                     _mm_cmpeq_epi8(bytes, _mm_set1_epi8(b'\\' as i8)),
                 ),
-            );
-            // One bit for each byte, and one after them to stop at.
-            (_mm_movemask_epi8(found) | 1 << WIDTH).trailing_zeros() as usize
+            )
         }
+    }
+
+    /// One bit for each byte.
+    #[inline(always)]
+    fn mask(found: __m128i) -> u64 {
+        // SAFETY: as for `load`.
+        u64::from(unsafe { _mm_movemask_epi8(found) }.cast_unsigned())
     }
 }
 
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 mod avx2 {
     use core::arch::x86_64::{
-        _mm256_cmpeq_epi8, _mm256_loadu_si256, _mm256_min_epu8, _mm256_movemask_epi8,
+        __m256i, _mm256_cmpeq_epi8, _mm256_loadu_si256, _mm256_min_epu8, _mm256_movemask_epi8,
         _mm256_or_si256, _mm256_set1_epi8, _mm256_storeu_si256,
     };
 
     pub(super) const WIDTH: usize = 32;
 
-    #[target_feature(enable = "avx2")]
-    pub(super) fn write(out: &mut Vec<u8>, value: &str) {
-        super::write_with(out, value, |out, bytes| copy_clean(out, bytes));
-    }
-
-    copy_clean!(
-        #[target_feature(enable = "avx2")]
-        WIDTH,
-        copy,
-        super::sse2::copy_clean
-    );
+    write_long!({ #[target_feature(enable = "avx2")] } WIDTH, 1, load, store, found, _mm256_or_si256, mask);
 
     /// # Safety
     ///
-    /// Thirty-two bytes must be readable at `from` and writable at `to`.
+    /// Thirty-two bytes must be readable at `from`.
     #[inline]
     #[target_feature(enable = "avx2")]
-    unsafe fn copy(from: *const u8, to: *mut u8) -> usize {
-        // SAFETY: the caller answers for the pointers, neither of which has to
-        // be aligned.
-        let bytes = unsafe {
-            let bytes = _mm256_loadu_si256(from.cast());
-            _mm256_storeu_si256(to.cast(), bytes);
-            bytes
-        };
-        let found = _mm256_or_si256(
+    unsafe fn load(from: *const u8) -> __m256i {
+        // SAFETY: the caller answers for the pointer, which does not have to be
+        // aligned.
+        unsafe { _mm256_loadu_si256(from.cast()) }
+    }
+
+    /// # Safety
+    ///
+    /// Thirty-two bytes must be writable at `to`.
+    #[inline]
+    #[target_feature(enable = "avx2")]
+    unsafe fn store(to: *mut u8, bytes: __m256i) {
+        // SAFETY: as for `load`.
+        unsafe { _mm256_storeu_si256(to.cast(), bytes) };
+    }
+
+    #[inline]
+    #[target_feature(enable = "avx2")]
+    fn found(bytes: __m256i) -> __m256i {
+        _mm256_or_si256(
             _mm256_cmpeq_epi8(_mm256_min_epu8(bytes, _mm256_set1_epi8(0x1f)), bytes),
             _mm256_or_si256(
                 _mm256_cmpeq_epi8(bytes, _mm256_set1_epi8(b'"' as i8)),
                 _mm256_cmpeq_epi8(bytes, _mm256_set1_epi8(b'\\' as i8)),
             ),
-        );
-        // One bit for each byte. There are 32 zeros if none is set.
-        _mm256_movemask_epi8(found).trailing_zeros() as usize
+        )
+    }
+
+    /// One bit for each byte.
+    #[inline]
+    #[target_feature(enable = "avx2")]
+    fn mask(found: __m256i) -> u64 {
+        u64::from(_mm256_movemask_epi8(found).cast_unsigned())
     }
 }
 
@@ -419,6 +612,8 @@ mod avx512 {
         __m512i, _mm512_cmpeq_epu8_mask, _mm512_cmplt_epu8_mask, _mm512_loadu_epi8,
         _mm512_mask_storeu_epi8, _mm512_maskz_loadu_epi8, _mm512_set1_epi8, _mm512_storeu_epi8,
     };
+
+    use super::{DENSE, FEW, SPARE, WRITTEN, grow, write_each};
 
     const WIDTH: usize = 64;
 
@@ -437,68 +632,103 @@ mod avx512 {
             && std::arch::is_x86_feature_detected!("avx512vbmi2")
     }
 
-    #[target_feature(enable = "avx512bw")]
-    pub(super) fn write(out: &mut Vec<u8>, value: &str) {
-        super::write_with(out, value, |out, bytes| copy_clean(out, bytes));
-    }
-
     /// The last bytes, of any number, are read and written with a mask, so there
     /// is no other way for what does not fill a vector.
-    #[inline]
     #[target_feature(enable = "avx512bw")]
-    fn copy_clean(out: &mut Vec<u8>, bytes: &[u8]) -> usize {
+    pub(super) fn write(out: &mut Vec<u8>, bytes: &[u8]) {
         let len = bytes.len();
-        // One more for the quote that closes the string.
-        out.reserve(len + 1);
-        let written = out.len();
-        let mut at = 0;
-        // SAFETY: a whole vector is copied where `at` is 64 less than `len` or
-        // more, and otherwise only the bytes with a bit in `wanted`, which has
-        // one for each of the bytes from `at` to `len`. So the bytes read are in
-        // `bytes`, and the ones written in the `len` bytes of room that were
-        // just made after `written`. The two do not overlap, as `out` is
-        // borrowed for writing. `at` only grows past bytes that were written,
-        // so in the end the first `at` bytes of that room have been.
+        out.reserve(len + SPARE + 1);
+        // SAFETY: `at` is at most `len`. Before each vector there is room at `to`
+        // for the `len - at` bytes left and the quote, and before any escape is
+        // written, for `SPARE` more than the bytes left, which covers the up to
+        // `DENSE` or `FEW` escapes that follow. `copy` is told how many bytes are
+        // left where it reads.
         unsafe {
             let from = bytes.as_ptr();
-            let to = out.as_mut_ptr().add(written);
-            loop {
-                if len - at < WIDTH {
-                    if at < len {
-                        let wanted = u64::MAX >> (WIDTH - (len - at));
-                        let vector = _mm512_maskz_loadu_epi8(wanted, from.add(at).cast());
-                        _mm512_mask_storeu_epi8(to.add(at).cast(), wanted, vector);
-                        at += clean(vector).min(len - at);
-                    }
-                    break;
-                }
-                let vector = _mm512_loadu_epi8(from.add(at).cast());
-                _mm512_storeu_epi8(to.add(at).cast(), vector);
-                let clean = clean(vector);
-                if clean < WIDTH {
+            let mut end = out.as_mut_ptr().add(out.capacity());
+            let mut to = out.as_mut_ptr().add(out.len());
+            to.write(b'"');
+            to = to.add(1);
+            let mut at = 0;
+            while at < len {
+                let left = len - at;
+                let mut mask = copy(from.add(at), to, left);
+                if mask == 0 {
+                    // Some bytes are copied twice for the later writes to be to
+                    // one cache line each.
+                    let clean = match to.align_offset(WIDTH) {
+                        first @ 1..WIDTH if at == 0 && len >= LONG => first,
+                        _ => WIDTH.min(left),
+                    };
                     at += clean;
-                    break;
+                    to = to.add(clean);
+                    continue;
                 }
-                // Some bytes are copied twice for the later writes to be to one
-                // cache line each.
-                at = match to.align_offset(WIDTH) {
-                    first @ 1..WIDTH if at == 0 && len >= LONG => first,
-                    _ => at + WIDTH,
-                };
+                if end.offset_from_unsigned(to) < left + SPARE {
+                    to = grow(out, to, left + SPARE);
+                    end = out.as_mut_ptr().add(out.capacity());
+                    copy(from.add(at), to, left);
+                }
+                if mask.count_ones() > FEW {
+                    let dense = DENSE.min(left);
+                    to = write_each(from.add(at), dense, to);
+                    at += dense;
+                    continue;
+                }
+                // The bytes after each escape are written again, behind it.
+                let mut done = 0;
+                while mask != 0 {
+                    let next = mask.trailing_zeros() as usize;
+                    mask &= mask - 1;
+                    to = to.add(next - done);
+                    let written = WRITTEN[usize::from(*from.add(at + next))];
+                    to.cast::<[u8; 8]>().write(written.to_le_bytes());
+                    to = to.add((written >> 56) as usize);
+                    done = next + 1;
+                    copy(from.add(at + done), to, left - done);
+                }
+                let vector = WIDTH.min(left);
+                at += vector;
+                to = to.add(vector - done);
             }
-            out.set_len(written + at);
+            to.write(b'"');
+            out.set_len(to.add(1).offset_from_unsigned(out.as_ptr()));
         }
-        at
     }
 
-    /// The place of the first byte that needs an escape, or 64.
+    /// Copies up to 64 of the `left` bytes, and returns which of them need an
+    /// escape, one bit for each.
+    ///
+    /// # Safety
+    ///
+    /// The `left` bytes must be readable at `from` and writable at `to`.
     #[inline]
     #[target_feature(enable = "avx512bw")]
-    fn clean(bytes: __m512i) -> usize {
-        let found = _mm512_cmplt_epu8_mask(bytes, _mm512_set1_epi8(0x20))
+    unsafe fn copy(from: *const u8, to: *mut u8, left: usize) -> u64 {
+        // SAFETY: a whole vector is copied where there are 64 bytes or more, and
+        // otherwise only the bytes with a bit in `wanted`, which has one for
+        // each of those left.
+        unsafe {
+            if left >= WIDTH {
+                let vector = _mm512_loadu_epi8(from.cast());
+                _mm512_storeu_epi8(to.cast(), vector);
+                mask(vector)
+            } else {
+                let wanted = (1 << left) - 1;
+                let vector = _mm512_maskz_loadu_epi8(wanted, from.cast());
+                _mm512_mask_storeu_epi8(to.cast(), wanted, vector);
+                mask(vector) & wanted
+            }
+        }
+    }
+
+    /// One bit for each byte that needs an escape.
+    #[inline]
+    #[target_feature(enable = "avx512bw")]
+    fn mask(bytes: __m512i) -> u64 {
+        _mm512_cmplt_epu8_mask(bytes, _mm512_set1_epi8(0x20))
             | _mm512_cmpeq_epu8_mask(bytes, _mm512_set1_epi8(b'"' as i8))
-            | _mm512_cmpeq_epu8_mask(bytes, _mm512_set1_epi8(b'\\' as i8));
-        found.trailing_zeros() as usize
+            | _mm512_cmpeq_epu8_mask(bytes, _mm512_set1_epi8(b'\\' as i8))
     }
 }
 
@@ -514,25 +744,43 @@ mod tests {
     fn kernels() -> Vec<Kernel> {
         #[allow(unused_mut)]
         let mut kernels: Vec<Kernel> = vec![("scalar", scalar::write), ("chosen", write_string)];
-        #[cfg(all(
-            target_arch = "aarch64",
-            target_feature = "neon",
-            target_endian = "little"
+        #[cfg(any(
+            all(
+                target_arch = "aarch64",
+                target_feature = "neon",
+                target_endian = "little"
+            ),
+            all(target_arch = "x86_64", target_feature = "sse2"),
         ))]
-        kernels.push(("neon", neon::write));
+        kernels.push(("baseline", |out, value| {
+            if value.len() < baseline::WIDTH {
+                write_short(out, value.as_bytes());
+            } else if value.len() <= 2 * baseline::WIDTH {
+                baseline::write_two(out, value.as_bytes());
+            } else {
+                baseline::write(out, value.as_bytes());
+            }
+        }));
         #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
         {
-            kernels.push(("sse2", sse2::write));
             if std::arch::is_x86_feature_detected!("avx2") {
-                // SAFETY: the processor has AVX2.
-                kernels.push(("avx2", |out, value| unsafe { avx2::write(out, value) }));
+                kernels.push(("avx2", |out, value| {
+                    if value.len() < avx2::WIDTH {
+                        write_string(out, value);
+                    } else {
+                        // SAFETY: the processor has AVX2.
+                        unsafe { avx2::write(out, value.as_bytes()) };
+                    }
+                }));
             } else {
                 eprintln!("no AVX2 here, so its kernel is not tested");
             }
             // Also where it is not used because of the clock.
             if std::arch::is_x86_feature_detected!("avx512bw") {
                 // SAFETY: the processor has AVX-512BW.
-                kernels.push(("avx512", |out, value| unsafe { avx512::write(out, value) }));
+                kernels.push(("avx512", |out, value| unsafe {
+                    avx512::write(out, value.as_bytes())
+                }));
             } else {
                 eprintln!("no AVX-512BW here, so its kernel is not tested");
             }
@@ -633,24 +881,44 @@ mod tests {
     }
 
     #[test]
-    fn short_clean_finds_the_first() {
-        for len in 0..16 {
+    fn short_strings() {
+        let kernels = kernels();
+        for len in 0..40 {
             for first in 0..=len {
                 for second in first..=len {
-                    // 0x80 and 0xa2 are a space and a quote but for the high
-                    // bit, and 0x21 is next to a quote.
-                    for fill in [b'a', 0x80, 0xa2, 0xff, 0x20, 0x21, 0x5d] {
-                        for escaped in [0, 0x1f, b'"', b'\\'] {
-                            let mut bytes = vec![fill; len];
-                            for at in [first, second] {
-                                if let Some(byte) = bytes.get_mut(at) {
-                                    *byte = escaped;
-                                }
-                            }
-                            assert_eq!(short_clean(&bytes), first, "{bytes:?}");
+                    // `!` is next to a quote, and the others have bytes that are
+                    // an escape but for the high bit.
+                    for fill in ["a", " ", "!", "]", "\u{89}", "\u{a2}", "\u{dc}"] {
+                        for escaped in ["\0", "\u{1f}", "\"", "\\"] {
+                            let value: String = (0..len)
+                                .map(|at| {
+                                    if at == first || at == second {
+                                        escaped
+                                    } else {
+                                        fill
+                                    }
+                                })
+                                .collect();
+                            check(&kernels, &value);
                         }
                     }
                 }
+            }
+        }
+    }
+
+    /// As many bytes as the escapes take fit in the room made before each of
+    /// them, wherever the capacity ends.
+    #[test]
+    fn room_is_enough_at_every_capacity() {
+        let kernels = kernels();
+        let value = format!("{}\"{}", "\u{1}".repeat(70), "a\u{2}".repeat(70));
+        let expected = serde_json::to_vec(&value).unwrap();
+        for capacity in 0..=expected.len() {
+            for (name, write) in &kernels {
+                let mut out = Vec::with_capacity(capacity);
+                write(&mut out, &value);
+                assert_eq!(out, expected, "{name}");
             }
         }
     }
@@ -663,12 +931,12 @@ mod tests {
         for (name, write) in kernels() {
             let mut out = Vec::new();
             write(&mut out, &clean);
-            assert!(out.capacity() < clean.len() + 64, "{name}");
+            assert!(out.capacity() < clean.len() + 128, "{name}");
 
             // An escape makes it grow, but not by a guess at the worst.
             let mut out = Vec::new();
             write(&mut out, &escaped);
-            assert!(out.capacity() < 2 * escaped.len() + 64, "{name}");
+            assert!(out.capacity() < 2 * escaped.len() + 128, "{name}");
         }
     }
 
@@ -722,6 +990,8 @@ mod tests {
             ("1 to 48 clean", mixed),
             ("256, 1% escapes", vec![every(100)]),
             ("256, 10% escapes", vec![every(10)]),
+            ("256, 33% escapes", vec![every(3)]),
+            ("256, half escapes", vec![every(2)]),
             ("256, all escapes", vec![every(1)]),
         ];
         for (case, values) in &cases {
