@@ -23,8 +23,8 @@ cargo xtask compile-bench [--server | --schema-only] [--runs <n>] [--keep] [--js
     the debug profile, and prints what that cost.
     --server       also builds an HTTP and WebSocket server for the schema. The
                    numbers cannot be compared with those of a run without it
-    --schema-only  builds only what writes the schema to a file, with the feature
-                   of this name
+    --schema-only  builds only what writes the schema to a file, without the
+                   feature `resolvers`
     --runs <n>     builds n times and prints the best of each measure
     --keep         leaves the build in target/compile-bench
     --json <file>  also writes the measures to a file, for `compare`
@@ -163,7 +163,7 @@ impl Consumer {
         match self {
             Self::Schema => &[],
             Self::Server => &["--features", "server"],
-            Self::SchemaOnly => &["--features", "graphql-turbo/schema-only"],
+            Self::SchemaOnly => &["--no-default-features"],
         }
     }
 
@@ -306,7 +306,7 @@ pub fn check() -> bool {
         if full == sdl(Consumer::SchemaOnly, &root, &manifest)? {
             Ok(())
         } else {
-            Err("the feature `schema-only` changes the SDL of the consumer".into())
+            Err("a build without `resolvers` changes the SDL of the consumer".into())
         }
     });
     if let Err(problem) = &result {

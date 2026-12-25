@@ -24,7 +24,7 @@ cargo xtask ci <check>...
   msrv    checks the core crates and the integrations with the oldest Rust
           version that Cargo.toml allows, for which that has to be installed
   bench   checks the crate that `cargo xtask compile-bench` builds, which is a
-          workspace of its own, and that the feature `schema-only` leaves its
+          workspace of its own, and that a build without `resolvers` leaves its
           SDL as it is
 
 The core crates are graphql-turbo and its derive, codegen, parser and value
@@ -152,7 +152,8 @@ fn clippy() -> bool {
 fn build() -> bool {
     cargo(&[&["build", "--locked"], CRATES])
         & cargo(&[&["build", "--locked"], CRATES, &["--all-features"]])
-        // One at a time: the integration turns on a feature of the root crate.
+        // One at a time: the integration turns on features of the root crate, which is
+        // built without `resolvers` here.
         & cargo(&[&[
             "build",
             "--locked",
@@ -179,15 +180,10 @@ fn build() -> bool {
 
 fn test() -> bool {
     let manifest = manifest();
-    // It leaves out what most tests are about.
-    const SCHEMA_ONLY: &[&str] = &["schema-only"];
-    let features = tested_features(&manifest, &[HASH_FEATURES, SCHEMA_ONLY].concat());
+    let features = tested_features(&manifest, HASH_FEATURES);
     let features: &[&str] = &["--features", &features];
-    let serde_json = tested_features(
-        &manifest,
-        &[SONIC_FEATURES, SCHEMA_ONLY, &["hash-siphash"]].concat(),
-    );
-    let sonic = tested_features(&manifest, &[SERDE_JSON_FEATURES, SCHEMA_ONLY].concat());
+    let serde_json = tested_features(&manifest, &[SONIC_FEATURES, &["hash-siphash"]].concat());
+    let sonic = tested_features(&manifest, SERDE_JSON_FEATURES);
     cargo(&[
         &["nextest", "run", "--locked"],
         TESTED,
@@ -208,7 +204,9 @@ fn test() -> bool {
         ],
     ]) & cargo(&[
         &["nextest", "run", "--locked", "-p", "graphql-turbo"],
-        &["--features", "schema-only,tokio", "--test", "schema_only"],
+        // Without `resolvers`.
+        &["--no-default-features", "--features", "serde_json,tokio"],
+        &["--test", "schema_only"],
     ]) & cargo(&[
         &["test", "--doc", "--locked"],
         CRATES,

@@ -12,7 +12,7 @@ repository = "https://github.com/scryer-media/graphql-turbo"
 version = "8.0.0"
 
 [dependencies]
-graphql-turbo = { workspace = true, features = ["tokio"] }
+graphql-turbo = { workspace = true, features = ["resolvers", "tokio"] }
 
 actix-http = "3.6.0"
 actix-web = { version = "4.5.1", default-features = false }

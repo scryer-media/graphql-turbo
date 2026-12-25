@@ -86,11 +86,22 @@ compiles the methods. With a second crate that awaits them, such as one for test
 
 ## A program that exports the schema
 
-A program that only writes the [SDL](sdl_export.md) to a file needs no resolvers. The feature `schema-only` leaves them out:
+A program that only writes the [SDL](sdl_export.md) to a file needs no resolvers. A build without the default feature
+`resolvers` leaves them out, and the text is the same. Pass the feature on from the crate of the schema:
 
-```shell
-cargo run --bin export-schema --features graphql-turbo/schema-only > schema.graphql
+```toml
+[features]
+default = ["resolvers"]
+resolvers = ["graphql-turbo/resolvers"]
+
+[dependencies]
+graphql-turbo = { version = "8.0.0", default-features = false, features = ["serde_json"] }
 ```
 
-The text is the same as without the feature. The crates that only resolvers use can be left out too, when they are optional
+```shell
+cargo run --bin export-schema --no-default-features > schema.graphql
+```
+
+The integrations with axum and actix-web turn `resolvers` on, and so does every other crate of the build that names it for
+all of them. A server therefore always has its resolvers, and the export has to do without the integration. The crates that only resolvers use can be left out too, when they are optional
 dependencies of the schema. The documentation of the crate has an example, under "Writing the schema to a file".

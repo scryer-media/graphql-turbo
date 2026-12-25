@@ -9,6 +9,8 @@ edition = "2024"
 publish = false
 
 [features]
+default = ["resolvers"]
+resolvers = ["graphql-turbo/resolvers"]
 # What `--server` adds: the schema behind an HTTP and WebSocket server.
 server = ["dep:axum", "dep:graphql-turbo-axum"]
 

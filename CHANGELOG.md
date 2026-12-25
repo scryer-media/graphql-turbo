@@ -101,13 +101,16 @@ Changes made to that work since are listed in the sections below.
 - The future of a resolver that waits is boxed as it is, without another around it,
   and an argument that cannot be read gives a boxed error. Each such resolver
   compiles to less.
-- The feature `schema-only` is for a program that writes the SDL to a file. With it
-  the macros generate no resolvers, guards, validators or complexities, and give
+- The new feature `resolvers` is on by default. A build without it is for a program
+  that writes the SDL to a file: the macros generate no resolvers, guards,
+  validators or complexities, and give
   the methods of the program empty bodies. The SDL and introspection are the same.
   The LLVM IR of the crate of `benches/compile-schema` goes from 284,299 to 22,026
   lines, and the instructions that rustc 1.97.1 takes for it from 24.9 to 7.7
   billion on an Apple M5. Everything but introspection is refused with the new
   `ErrorCode::SchemaOnly` (`SCHEMA_ONLY`, status 501), so it is not for a server.
+  The integrations turn the feature on. A crate that uses `graphql-turbo` with
+  `default-features = false` and without them has to name it.
   An enum with `remote` has no conversions then, and the type is not named.
 - Enums are read from tables, and the code for the fields of an input object is
   shorter. A crate of 100 enums and 100 input objects of 8 fields compiles to

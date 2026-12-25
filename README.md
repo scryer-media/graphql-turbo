@@ -174,7 +174,7 @@ This crate offers the following features. Only `serde_json` is activated by defa
 | **`persisted-queries`**        | Accept the hash of a query in place of its text, with [persisted queries](https://docs.rs/graphql-turbo/latest/graphql_turbo/persisted_queries/index.html).                                   |
 | **`raw_value`**                | Write a `RawValue` of [`serde_json`](https://crates.io/crates/serde_json) as it is. Activates `serde_json`.                                                                                   |
 | **`regex`**                    | Support the `regex` validator, with the [`regex` crate](https://crates.io/crates/regex).                                                                                                      |
-| **`schema-only`**              | Build only what describes the schema, for a program that writes `Schema::sdl` to a file. Everything but introspection is refused, so not for a server.                                        |
+| **`resolvers`**                | Compile the resolvers, and all else that executes a request. Activated by default. Without it, a program can only write `Schema::sdl` to a file.                                              |
 | **`secrecy`**                  | Integrate with the [`secrecy` crate](https://crates.io/crates/secrecy).                                                                                                                       |
 | **`serde_json`**               | Read and write JSON with [`serde_json`](https://crates.io/crates/serde_json), and convert from and to its types. Activated by default.                                                        |
 | **`sonic-rs`**                 | Read and write JSON with [`sonic-rs`](https://crates.io/crates/sonic-rs), also when `serde_json` is activated.                                                                                |
@@ -192,7 +192,7 @@ One of `serde_json` and `sonic-rs` has to be activated. To use sonic-rs and buil
 
 ```toml
 [dependencies]
-graphql-turbo = { version = "8.0.0", default-features = false, features = ["sonic-rs", "graphiql", "tempfile"] }
+graphql-turbo = { version = "8.0.0", default-features = false, features = ["resolvers", "sonic-rs", "graphiql", "tempfile"] }
 graphql-turbo-axum = { version = "8.0.0", default-features = false, features = ["sonic-rs", "ws"] }
 axum = "0.8"
 ```

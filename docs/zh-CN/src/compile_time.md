@@ -81,11 +81,23 @@ resolver 本身不需要这样做。本库通过函数指针表调用它们，�
 
 ## 导出 Schema 的程序
 
-只把 SDL 写入文件的程序不需要 resolver，`schema-only` 特性会省略它们：
+只把 SDL 写入文件的程序不需要 resolver。不启用默认特性 `resolvers` 的构建会省略它们，输出的文本相同。
+在 Schema 所在的 crate 中传递该特性：
 
-```shell
-cargo run --bin export-schema --features graphql-turbo/schema-only > schema.graphql
+```toml
+[features]
+default = ["resolvers"]
+resolvers = ["graphql-turbo/resolvers"]
+
+[dependencies]
+graphql-turbo = { version = "8.0.0", default-features = false, features = ["serde_json"] }
 ```
 
-输出的文本与不使用该特性时相同。只有 resolver 使用的 crate 如果是 Schema 的可选依赖，也可以省略。
+```shell
+cargo run --bin export-schema --no-default-features > schema.graphql
+```
+
+axum 和 actix-web 的集成会启用 `resolvers`；构建中只要有一个 crate 启用它，所有 crate 都会启用。
+因此服务器始终包含 resolver，而导出程序不能依赖这些集成。
+只有 resolver 使用的 crate 如果是 Schema 的可选依赖，也可以省略。
 crate 文档的 "Writing the schema to a file" 一节有示例。

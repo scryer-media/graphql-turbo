@@ -1,4 +1,4 @@
-//! A build with the feature `schema-only` writes the same schema as one without it.
+//! A build without the feature `resolvers` writes the same schema as one with it.
 //!
 //! The files `schemas/schema_only*.graphql` are what both have to write.
 #![allow(unused)]
@@ -6,9 +6,9 @@
 use futures_util::stream::{self, Stream};
 use graphql_turbo::*;
 
-/// What only the bodies of resolvers use. It is not there with the feature, so that a
+/// What only the bodies of resolvers use. It is not there without the feature, so that a
 /// body which gets to the compiler is an error.
-#[cfg(not(feature = "schema-only"))]
+#[cfg(feature = "resolvers")]
 mod service {
     pub fn count() -> i32 {
         3
@@ -191,7 +191,7 @@ enum Found {
 
 struct Allowed;
 
-#[cfg(not(feature = "schema-only"))]
+#[cfg(feature = "resolvers")]
 impl Guard for Allowed {
     async fn check(&self, _ctx: &Context<'_>) -> Result<()> {
         if service::allowed() {
@@ -369,7 +369,7 @@ const EXECUTES: [&str; 7] = [
     "mutation { __typename }",
 ];
 
-#[cfg(not(feature = "schema-only"))]
+#[cfg(feature = "resolvers")]
 #[tokio::test]
 async fn queries_are_executed() {
     for query in EXECUTES {
@@ -378,7 +378,7 @@ async fn queries_are_executed() {
     }
 }
 
-#[cfg(feature = "schema-only")]
+#[cfg(not(feature = "resolvers"))]
 #[tokio::test]
 async fn everything_else_is_refused() {
     use futures_util::StreamExt;

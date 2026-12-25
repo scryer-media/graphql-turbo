@@ -19,7 +19,7 @@ chrono = ["dep:chrono"]
 chrono-duration = ["dep:chrono", "dep:iso8601"]
 dataloader = []
 decimal = ["dep:rust_decimal"]
-default = ["serde_json"]
+default = ["resolvers", "serde_json"]
 log = ["dep:log"]
 jiff = ["dep:jiff"]
 # Accept multipart requests, which carry uploaded files.
@@ -41,9 +41,9 @@ hash-rapidhash = ["graphql-turbo-value/hash-rapidhash"]
 hash-siphash = ["graphql-turbo-value/hash-siphash"]
 # Run queries by their hash, or only those of a list.
 persisted-queries = ["dep:sha2"]
-# Only build the schema, for a program that writes it to a file. Resolvers are not
-# compiled, and a query that asks for anything but the schema is refused.
-schema-only = ["graphql-turbo-derive/schema-only"]
+# Compile the resolvers and all else that executes a request. A build without it is
+# for a program that writes the schema to a file.
+resolvers = ["graphql-turbo-derive/resolvers"]
 raw_value = ["serde_json", "graphql-turbo-value/raw_value"]
 # JSON is read and written with one of these two, and with sonic-rs if both are
 # enabled. The first one also brings the conversions from and to its types.
@@ -155,7 +155,7 @@ members = [
 [workspace.dependencies]
 graphql-turbo = { path = ".", version = "8.0.0", default-features = false }
 graphql-turbo-codegen = { path = "codegen", version = "8.0.0" }
-graphql-turbo-derive = { path = "derive", version = "8.0.0" }
+graphql-turbo-derive = { path = "derive", version = "8.0.0", default-features = false }
 graphql-turbo-parser = { path = "parser", version = "8.0.0" }
 graphql-turbo-value = { path = "value", version = "8.0.0", default-features = false }
 
