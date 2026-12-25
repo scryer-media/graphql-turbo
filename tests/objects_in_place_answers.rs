@@ -195,13 +195,50 @@ object!(Failing {
     }
 });
 
-/// The first request goes through the fields as they are in the query. Later ones
-/// first run those that return at once.
 #[tokio::test]
-#[ignore = "the order of the errors changes with the second request for a query"]
-async fn errors_of_a_field_after_an_object_that_waits() {
+async fn errors_are_in_the_order_of_the_query() {
     let schema = schema(Failing);
-    assert_all_same(&answers(&schema, "{ below { a: now fatalLater } now }").await);
+    for (query, expected) in [
+        (
+            "{ below { a: now fatalLater } now }",
+            &["below.a", "below.fatalLater", "now"][..],
+        ),
+        ("{ later ready now }", &["later", "ready", "now"]),
+        (
+            "{ many { later now } now }",
+            &[
+                "many.0.later",
+                "many.0.now",
+                "many.2.later",
+                "many.2.now",
+                "now",
+            ],
+        ),
+        (
+            "{ below { ...Two later } now } fragment Two on Failing { ... { now later } ready }",
+            &["below.now", "below.later", "below.ready", "now"],
+        ),
+        (
+            "{ below { below { later } } now below { below { now } ready } }",
+            &["below.below.later", "below.below.now", "below.ready", "now"],
+        ),
+    ] {
+        for _ in 0..3 {
+            let response = schema.execute(query).await;
+            let paths: Vec<_> = response
+                .errors
+                .iter()
+                .map(|error| {
+                    let path = error.path().iter().map(|segment| match segment {
+                        PathSegment::Field(name) => name.clone(),
+                        PathSegment::Index(index) => index.to_string(),
+                    });
+                    path.collect::<Vec<_>>().join(".")
+                })
+                .collect();
+            assert_eq!(paths, expected, "{query}");
+        }
+    }
 }
 
 #[tokio::test]
@@ -209,6 +246,9 @@ async fn errors_are_in_the_same_order_each_time() {
     let mut wrong = Vec::new();
     for query in [
         "{ a: now b: now }",
+        "{ below { a: now fatalLater } now }",
+        "{ below { fatalLater a: now } now }",
+        "{ below { fatalLater later } ready now }",
         "{ below { a: ready b: now } }",
         "{ below { a: later b: now } }",
         "{ a: ready b: now c: below { d: ready e: now } }",

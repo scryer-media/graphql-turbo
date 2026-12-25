@@ -7,6 +7,7 @@ use crate::hash::{HashSet, IndexMap};
 use crate::{
     Context, ContextSelectionSet, Data, Error, ErrorCode, Name, OutputType, Positioned,
     QueryPathNode, QueryPathSegment, Response, ServerError, ServerResult, Value,
+    error_order::sort_errors,
     extensions::ResolveInfo,
     parser::types::{Field, Selection, SelectionSet},
     registry,
@@ -321,6 +322,7 @@ async fn respond(ctx: &Context<'_>, parent_type: &str, message: Returned<'_>) ->
             Err(err) => Response::from_errors(vec![err]),
         };
         response.errors.append(&mut env.errors().lock().unwrap());
+        sort_errors(&mut response.errors, &env.prepared);
         response
     };
     query_env

@@ -801,6 +801,9 @@ What a crate that uses the library has to change:
 - The GraphiQL page writes its values as the script reads them: an endpoint with
   an `&` in it works, and so does a page with both headers and WebSocket
   connection parameters.
+- The errors of a response are in the order of their fields in the query, and
+  those in a list in the order of its items. It was the order in which the fields
+  were done, which could be another one the second time a cached document ran.
 - `minimum`, `maximum` and `multiple_of` compare a number as it is. It was
   converted to the type of the limit first, so `maximum = 1` let 1.9 and
   `maximum = 10` let 18446744073709551615 pass, and `multiple_of = 2` let 4.5 pass.

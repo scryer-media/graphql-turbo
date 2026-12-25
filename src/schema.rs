@@ -24,6 +24,7 @@ use crate::{
         DocumentCache, DocumentCacheOptions, Passed, Prepared, PreparedOperation,
         selected_operation,
     },
+    error_order::sort_errors,
     extensions::{ExtensionFactory, Extensions},
     hash::{HashMap, HashSet},
     http::ResponseFormat,
@@ -902,6 +903,7 @@ impl SchemaInner {
 
         resp.errors
             .extend(std::mem::take(&mut *env.errors.lock().unwrap()));
+        sort_errors(&mut resp.errors, &env.prepared);
         resp
     }
 

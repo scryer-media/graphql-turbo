@@ -12,6 +12,7 @@ use crate::{
         input_value::coerce_arguments,
         resolve::{collect_fields, resolve},
     },
+    error_order::sort_errors,
     extensions::ResolveInfo,
     hash::{HashSet, IndexMap},
     registry::Text,
@@ -336,6 +337,7 @@ impl Subscription {
                                     response.errors.extend(std::mem::take(
                                         &mut *event_env.errors().lock().unwrap(),
                                     ));
+                                    sort_errors(&mut response.errors, &event_env.prepared);
                                     response
                                 }
                             };
