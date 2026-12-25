@@ -3,8 +3,9 @@ use quote::quote;
 use syn::{ImplItem, ItemImpl, Type};
 
 use crate::{
-    args,
+    Mode, args,
     resolver::{Resolvers, add_derived, refuse_unknown},
+    schema_only,
     table::Table,
     utils::{
         GeneratorResult, get_crate_path, get_type_path_and_name, parse_graphql_attrs,
@@ -15,6 +16,7 @@ use crate::{
 pub fn generate(
     object_args: &args::ComplexObject,
     item_impl: &mut ItemImpl,
+    mode: Mode,
 ) -> GeneratorResult<TokenStream> {
     let crate_name = get_crate_path(&object_args.crate_path, object_args.internal);
     let (self_ty, _) = get_type_path_and_name(item_impl.self_ty.as_ref())?;
@@ -29,18 +31,22 @@ pub fn generate(
     let entries = (generics.params.is_empty() && self_type.is_some()).then(Vec::new);
     let mut resolvers = Resolvers {
         crate_name: &crate_name,
+        mode,
         self_type: self_type.as_ref(),
         rename_fields: object_args.rename_fields,
         rename_args: object_args.rename_args,
         guard: object_args.guard.as_ref(),
         complex: Some(&generics),
-        table: Table::new(&crate_name),
+        table: Table::new(&crate_name, mode),
         register: Vec::new(),
         entries,
     };
 
     add_derived(&crate_name, self_ty, &mut item_impl.items)?;
 
+    if mode == Mode::SchemaOnly {
+        schema_only::allow_unused(&mut item_impl.attrs);
+    }
     for item in &mut item_impl.items {
         if let ImplItem::Fn(method) = item {
             let field: args::ObjectField = parse_graphql_attrs(&method.attrs)?.unwrap_or_default();
@@ -49,6 +55,9 @@ pub fn generate(
                 resolvers.flatten(method, &field)?;
             } else if !field.skip {
                 resolvers.field(method, &field)?;
+            }
+            if mode == Mode::SchemaOnly && !field.skip {
+                schema_only::empty(&crate_name, method);
             }
             remove_graphql_attrs(&mut method.attrs);
         }
@@ -78,8 +87,13 @@ pub fn generate(
         },
     };
 
-    let table_entries = table.table(None, false, None);
-    let slots = table.methods(false);
+    let (table_entries, slots) = match mode {
+        Mode::Full => (table.table(None, false, None), table.methods(false)),
+        Mode::SchemaOnly => (
+            quote!(&#crate_name::resolver_utils::ObjectTable::EMPTY),
+            TokenStream::new(),
+        ),
+    };
     let shims = table.shims(quote!(impl #generics #self_ty), quote!(#where_clause));
     let expanded = quote! {
         #shims

@@ -5,13 +5,19 @@ extern crate proc_macro;
 
 mod crate_name;
 
-use graphql_turbo_codegen::MacroKind;
+use graphql_turbo_codegen::{MacroKind, Mode};
 use proc_macro::TokenStream;
 use proc_macro2::{Ident, Span};
 use syn::{PathSegment, punctuated::Punctuated};
 
+const MODE: Mode = if cfg!(feature = "schema-only") {
+    Mode::SchemaOnly
+} else {
+    Mode::Full
+};
+
 fn expand(kind: MacroKind, args: TokenStream, item: TokenStream) -> TokenStream {
-    graphql_turbo_codegen::expand(kind, args.into(), item.into(), crate_path)
+    graphql_turbo_codegen::expand(kind, MODE, args.into(), item.into(), crate_path)
         .unwrap_or_else(|errors| errors)
         .into()
 }

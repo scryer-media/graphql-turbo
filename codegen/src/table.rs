@@ -9,7 +9,7 @@ use proc_macro2::{Literal, Span, TokenStream};
 use quote::{ToTokens, format_ident, quote};
 use syn::{Attribute, Expr, Ident, ImplItemFn, Meta, PatIdent, Type, ext::IdentExt};
 
-use crate::{utils::mentions, validators::Validators};
+use crate::{Mode, utils::mentions, validators::Validators};
 
 /// An argument of a resolver.
 pub struct Arg<'a> {
@@ -142,6 +142,7 @@ struct Slot {
 /// The fields of an object.
 pub struct Table {
     crate_name: syn::Path,
+    mode: Mode,
     held: Vec<Slot>,
     calls: Vec<Slot>,
     /// How many of `calls` do not wait. They come first.
@@ -156,9 +157,10 @@ pub struct Table {
 }
 
 impl Table {
-    pub fn new(crate_name: &syn::Path) -> Self {
+    pub fn new(crate_name: &syn::Path, mode: Mode) -> Self {
         Self {
             crate_name: crate_name.clone(),
+            mode,
             held: Vec::new(),
             calls: Vec::new(),
             now: 0,
@@ -538,6 +540,9 @@ impl Table {
 
     /// The methods the slots call, in an `impl` with this header.
     pub fn shims(&self, header: TokenStream, where_clause: TokenStream) -> TokenStream {
+        if self.mode == Mode::SchemaOnly {
+            return TokenStream::new();
+        }
         let (shims, outer) = (&self.shims, &self.outer);
         let shims = (!shims.is_empty()).then(|| {
             quote! {
@@ -659,6 +664,18 @@ impl ObjectImpl<'_> {
             is_dyn,
             methods,
         } = self;
+        if table.mode == Mode::SchemaOnly {
+            return quote! {
+                #[allow(clippy::all, clippy::pedantic)]
+                impl #generics #crate_name::resolver_utils::Output for #ty #where_clause {
+                    fn view(&self) -> #crate_name::resolver_utils::View<'_> {
+                        #crate_name::resolver_utils::View::null()
+                    }
+                }
+
+                impl #generics #crate_name::ObjectType for #ty #where_clause {}
+            };
+        }
         let more = complex.then(|| quote!(<Self as #crate_name::ComplexObject>::TABLE));
         let entries = table.table(Some(name.clone()), *serial, more);
         let slots = table.methods(*complex);

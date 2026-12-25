@@ -101,6 +101,13 @@ Changes made to that work since are listed in the sections below.
 - The future of a resolver that waits is boxed as it is, without another around it,
   and an argument that cannot be read gives a boxed error. Each such resolver
   compiles to less.
+- The feature `schema-only` is for a program that writes the SDL to a file. With it
+  the macros generate no resolvers, guards, validators or complexities, and give
+  the methods of the program empty bodies. The SDL and introspection are the same.
+  The LLVM IR of the crate of `benches/compile-schema` goes from 284,299 to 22,026
+  lines, and the instructions that rustc 1.97.1 takes for it from 24.9 to 7.7
+  billion on an Apple M5. Everything but introspection is refused with the new
+  `ErrorCode::SchemaOnly` (`SCHEMA_ONLY`, status 501), so it is not for a server.
 - The macros are built with `proc-macro2`, `quote` and `syn` 3 alone. `darling`,
   `heck`, `proc-macro-crate`, `strum` and `thiserror`, with everything they need,
   are gone.

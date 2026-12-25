@@ -3,10 +3,12 @@ use quote::quote;
 use syn::{Error, Ident, ImplItem, ItemImpl, Type, TypeImplTrait, TypeParamBound, ext::IdentExt};
 
 use crate::{
+    Mode,
     args::{self, RenameRuleExt, RenameTarget, SubscriptionField, TypeDirectiveLocation},
     entry::{Field, FieldCode},
     output_type::OutputType,
     resolver::{Arguments, output_type},
+    schema_only,
     table::{check, read_args},
     utils::{
         GeneratorResult, description, extract_input_args, gen_complexity, gen_directive_calls,
@@ -18,6 +20,7 @@ use crate::{
 pub fn generate(
     subscription_args: &args::Subscription,
     item_impl: &mut ItemImpl,
+    mode: Mode,
 ) -> GeneratorResult<TokenStream> {
     let crate_name = get_crate_path(&subscription_args.crate_path, subscription_args.internal);
     let (self_ty, self_name) = get_type_path_and_name(item_impl.self_ty.as_ref())?;
@@ -47,6 +50,9 @@ pub fn generate(
     let mut subscribes = Vec::new();
     let mut schema_fields = Vec::new();
 
+    if mode == Mode::SchemaOnly {
+        schema_only::allow_unused(&mut item_impl.attrs);
+    }
     for item in &mut item_impl.items {
         if let ImplItem::Fn(method) = item {
             let field: SubscriptionField = parse_graphql_attrs(&method.attrs)?.unwrap_or_default();
@@ -109,7 +115,8 @@ pub fn generate(
                     description: get_rustdoc(&method.attrs)?,
                     args: &arguments.register,
                     complexity: gen_complexity(
-                        field.complexity.as_ref(),
+                        // What a field costs only matters to a query.
+                        field.complexity.as_ref().filter(|_| mode == Mode::Full),
                         &args,
                         subscription_args.rename_args,
                     )?,
@@ -122,6 +129,11 @@ pub fn generate(
                 },
             );
             schema_fields.push(quote!(#(#cfg_attrs)* #register));
+            if mode == Mode::SchemaOnly {
+                schema_only::empty(&crate_name, method);
+                remove_graphql_attrs(&mut method.attrs);
+                continue;
+            }
 
             let params = arguments.params;
             let read_args = read_args(&crate_name, "Subscribed", params.iter());
@@ -169,7 +181,7 @@ pub fn generate(
         }
     }
 
-    if subscribes.is_empty() {
+    if schema_fields.is_empty() {
         return Err(Error::new_spanned(
             self_ty,
             "A GraphQL Object type must define one or more fields.",
@@ -179,6 +191,16 @@ pub fn generate(
 
     let visible = visible_fn(&subscription_args.visible);
     let field_count = schema_fields.len();
+
+    let subscribe = match mode {
+        Mode::Full => quote! {
+            match ctx.item.node.name.node.as_str() {
+                #(#subscribes)*
+                _ => #crate_name::resolver_utils::Subscribed::none(),
+            }
+        },
+        Mode::SchemaOnly => quote!(#crate_name::resolver_utils::Subscribed::none()),
+    };
 
     let expanded = quote! {
         #[allow(clippy::all, clippy::pedantic)]
@@ -219,10 +241,7 @@ pub fn generate(
                 &'__gql self,
                 ctx: &'__gql #crate_name::Context<'__gql>,
             ) -> #crate_name::resolver_utils::Subscribed<'__gql> {
-                match ctx.item.node.name.node.as_str() {
-                    #(#subscribes)*
-                    _ => #crate_name::resolver_utils::Subscribed::none(),
-                }
+                #subscribe
             }
         }
     };

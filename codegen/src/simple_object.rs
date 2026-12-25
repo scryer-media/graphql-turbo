@@ -6,6 +6,7 @@ use quote::quote;
 use syn::{Error, Ident, Path, Type, ext::IdentExt};
 
 use crate::{
+    Mode,
     args::{
         self, RenameRuleExt, RenameTarget, Resolvability, SimpleObjectField, TypeDirectiveLocation,
     },
@@ -31,7 +32,7 @@ struct SimpleObjectFieldGenerator<'a> {
     derived: Option<DerivedFieldMetadata>,
 }
 
-pub fn generate(object_args: &args::SimpleObject) -> GeneratorResult<TokenStream> {
+pub fn generate(object_args: &args::SimpleObject, mode: Mode) -> GeneratorResult<TokenStream> {
     let crate_name = get_crate_path(&object_args.crate_path, object_args.internal);
     let ident = &object_args.ident;
     let (impl_generics, ty_generics, where_clause) = object_args.generics.split_for_impl();
@@ -57,7 +58,7 @@ pub fn generate(object_args: &args::SimpleObject) -> GeneratorResult<TokenStream
         }
     };
     let mut getters = Vec::new();
-    let mut table = Table::new(&crate_name);
+    let mut table = Table::new(&crate_name, mode);
     let mut schema_fields = Vec::new();
 
     let mut processed_fields: Vec<SimpleObjectFieldGenerator> = vec![];
@@ -155,7 +156,9 @@ pub fn generate(object_args: &args::SimpleObject) -> GeneratorResult<TokenStream
             override_from: field.override_from.as_deref(),
             requires_scopes: &field.requires_scopes,
         };
-        if field.flatten || !field.directives.is_empty() || field.complexity.is_some() {
+        // What a field costs only matters to a query.
+        let complexity = field.complexity.as_ref().filter(|_| mode == Mode::Full);
+        if field.flatten || !field.directives.is_empty() || complexity.is_some() {
             static_fields = None;
         }
         if let Some(fields) = &mut static_fields {
@@ -179,7 +182,7 @@ pub fn generate(object_args: &args::SimpleObject) -> GeneratorResult<TokenStream
                 ty,
                 FieldCode {
                     description: get_rustdoc(&field.attrs)?,
-                    complexity: gen_complexity(field.complexity.as_ref(), &[], None)?,
+                    complexity: gen_complexity(complexity, &[], None)?,
                     directives: &gen_directive_calls(
                         &crate_name,
                         &field.directives,

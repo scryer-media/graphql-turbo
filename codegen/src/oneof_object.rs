@@ -4,6 +4,7 @@ use quote::{ToTokens, quote};
 use syn::{Error, Type};
 
 use crate::{
+    Mode,
     args::{self, RenameRuleExt, RenameTarget, TypeDirectiveLocation},
     entry::{InputMap, InputObject, InputValue},
     static_desc,
@@ -13,7 +14,7 @@ use crate::{
     },
 };
 
-pub fn generate(object_args: &args::OneofObject) -> GeneratorResult<TokenStream> {
+pub fn generate(object_args: &args::OneofObject, mode: Mode) -> GeneratorResult<TokenStream> {
     let crate_name = get_crate_path(&object_args.crate_path, object_args.internal);
     let (impl_generics, ty_generics, where_clause) = object_args.generics.split_for_impl();
     let ident = &object_args.ident;
@@ -177,6 +178,18 @@ pub fn generate(object_args: &args::OneofObject) -> GeneratorResult<TokenStream>
     });
 
     let visible = visible_fn(&object_args.visible);
+    let parse_body = match mode {
+        Mode::Full => quote! {
+            let mut __fields = #crate_name::resolver_utils::input_fields(
+                value,
+                <Self as #crate_name::InputType>::type_name,
+                false,
+            );
+            #(#parse_item)*
+            __fields.fail()
+        },
+        Mode::SchemaOnly => quote!(#crate_name::resolver_utils::schema_only_input()),
+    };
     let create_type_info = match &static_desc {
         Some(_) => static_desc::create_type_info(&crate_name, quote!(InputType)),
         None => quote! {
@@ -213,13 +226,7 @@ pub fn generate(object_args: &args::OneofObject) -> GeneratorResult<TokenStream>
                 #create_type_info
 
                 fn parse(value: ::std::option::Option<#crate_name::Value>) -> #crate_name::InputValueResult<Self> {
-                    let mut __fields = #crate_name::resolver_utils::input_fields(
-                        value,
-                        <Self as #crate_name::InputType>::type_name,
-                        false,
-                    );
-                    #(#parse_item)*
-                    __fields.fail()
+                    #parse_body
                 }
 
                 fn to_value(&self) -> #crate_name::Result<#crate_name::Value> {
@@ -263,13 +270,7 @@ pub fn generate(object_args: &args::OneofObject) -> GeneratorResult<TokenStream>
                 }
 
                 fn __internal_parse(value: ::std::option::Option<#crate_name::Value>) -> #crate_name::InputValueResult<Self> where Self: #crate_name::InputType {
-                    let mut __fields = #crate_name::resolver_utils::input_fields(
-                        value,
-                        <Self as #crate_name::InputType>::type_name,
-                        false,
-                    );
-                    #(#parse_item)*
-                    __fields.fail()
+                    #parse_body
                 }
 
                 fn __internal_to_value(&self) -> #crate_name::Result<#crate_name::Value> where Self: #crate_name::InputType {
