@@ -818,3 +818,147 @@ fn variable_usages_are_allowed() {
         ),
     ]);
 }
+
+/// Section 4, for each kind of type: "must return null for any other kind", and
+/// what is not null for its own.
+#[test]
+fn introspection_of_each_kind() {
+    const QUERY: &str = "{ __schema { types { ...T } } }
+        fragment T on __Type {
+            kind name description specifiedByURL isOneOf ofType { name }
+            fields(includeDeprecated: true) { name args { name } }
+            interfaces { name kind } possibleTypes { name kind }
+            enumValues(includeDeprecated: true) { name }
+            inputFields(includeDeprecated: true) { name type { kind } }
+        }";
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let ask = |query: &str| {
+        let response = runtime.block_on(schema(PETS).execute(query));
+        assert_eq!(response.errors, [], "{query}");
+        serde_json::to_value(response.data).unwrap()
+    };
+    let answer = ask(QUERY);
+    let types = answer["__schema"]["types"].as_array().unwrap();
+    let mut kinds = Vec::new();
+    for of in types {
+        let kind = of["kind"].as_str().unwrap();
+        kinds.push(kind);
+        assert!(of["name"].is_string(), "{of}");
+        let own: &[&str] = match kind {
+            "SCALAR" => &[],
+            "OBJECT" => &["fields", "interfaces"],
+            "INTERFACE" => &["fields", "interfaces", "possibleTypes"],
+            "UNION" => &["possibleTypes"],
+            "ENUM" => &["enumValues"],
+            "INPUT_OBJECT" => &["inputFields", "isOneOf"],
+            _ => unreachable!("{of}"),
+        };
+        for name in [
+            "fields",
+            "interfaces",
+            "possibleTypes",
+            "enumValues",
+            "inputFields",
+            "isOneOf",
+            "ofType",
+            "specifiedByURL",
+        ] {
+            let may_be_there = name == "specifiedByURL" && kind == "SCALAR";
+            assert!(
+                of[name].is_null() != own.contains(&name) || may_be_there,
+                "{name}: {of}"
+            );
+        }
+        // "Any names starting with __ are reserved", and are not in the list.
+        for field in of["fields"].as_array().into_iter().flatten() {
+            assert!(!field["name"].as_str().unwrap().starts_with("__"), "{of}");
+            assert!(field["args"].is_array(), "{of}");
+        }
+        for possible in of["possibleTypes"].as_array().into_iter().flatten() {
+            assert_eq!(possible["kind"], "OBJECT", "{of}");
+        }
+    }
+    kinds.sort_unstable();
+    kinds.dedup();
+    assert_eq!(
+        kinds,
+        [
+            "ENUM",
+            "INPUT_OBJECT",
+            "INTERFACE",
+            "OBJECT",
+            "SCALAR",
+            "UNION"
+        ]
+    );
+    let named = |name: &str| types.iter().find(|of| of["name"] == name).unwrap();
+    assert_eq!(named("PetInput")["isOneOf"], true);
+    assert_eq!(named("CatInput")["isOneOf"], false);
+    // Interfaces that an interface implements, and all that a type implements.
+    assert_eq!(named("Resource")["interfaces"][0]["name"], "Node");
+    assert_eq!(named("File")["interfaces"].as_array().unwrap().len(), 2);
+    assert_eq!(named("Node")["possibleTypes"].as_array().unwrap().len(), 1);
+
+    // The types that wrap another, which have no name.
+    let answer = ask(r#"{ __type(name: "Mutation") { fields { args { type {
+            ...W ofType { ...W ofType { ...W ofType { ...W } } }
+        } } } } }
+        fragment W on __Type {
+            kind name description specifiedByURL isOneOf fields { name } interfaces { name }
+            possibleTypes { name } enumValues { name } inputFields { name }
+        }"#);
+    let mut of = &answer["__type"]["fields"][1]["args"][0]["type"];
+    for kind in ["NON_NULL", "LIST", "NON_NULL"] {
+        for (name, value) in of.as_object().unwrap() {
+            match &**name {
+                "kind" => assert_eq!(value, kind),
+                "ofType" => assert!(value.is_object(), "{of}"),
+                _ => assert!(value.is_null(), "{name}: {of}"),
+            }
+        }
+        of = &of["ofType"];
+    }
+    assert_eq!(of["name"], "PetInput");
+}
+
+/// The three fields that are there without being in a type.
+#[test]
+fn meta_fields() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    for (query, expected) in [
+        (
+            r#"{ __type(name: "Nothing") { name } }"#,
+            r#"{"__type":null}"#,
+        ),
+        (
+            r#"{ __typename __type(name: "Cat") { __typename kind } }"#,
+            r#"{"__typename":"Query","__type":{"__typename":"__Type","kind":"OBJECT"}}"#,
+        ),
+        ("mutation { __typename }", r#"{"__typename":"Mutation"}"#),
+        (
+            "{ __schema { __typename queryType { name } mutationType { name } \
+             subscriptionType { name } } }",
+            r#"{"__schema":{"__typename":"__Schema","queryType":{"name":"Query"},"mutationType":{"name":"Mutation"},"subscriptionType":{"name":"Subscription"}}}"#,
+        ),
+    ] {
+        let response = runtime.block_on(schema(PETS).execute(query));
+        assert_eq!(response.errors, [], "{query}");
+        assert_eq!(serde_json::to_string(&response.data).unwrap(), expected);
+    }
+    check(&[
+        (
+            "mutation { __schema { queryType { name } } }",
+            Some("__schema"),
+        ),
+        (
+            "{ dog { __schema { queryType { name } } } }",
+            Some("__schema"),
+        ),
+        ("subscription { __typename }", Some("__typename")),
+        (r#"{ __type { name } }"#, Some("name")),
+    ]);
+}

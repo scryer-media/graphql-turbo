@@ -13,7 +13,7 @@ use std::sync::{
 use futures_util::{Stream, StreamExt, stream};
 use graphql_turbo::{
     Context, Enum, Error, ErrorExtensions, InputObject, InputValueError, InputValueResult,
-    MaybeUndefined, Object, Request, Result, Scalar, ScalarType, Schema, SimpleObject,
+    MaybeUndefined, Object, OneofObject, Request, Result, Scalar, ScalarType, Schema, SimpleObject,
     Subscription, Value, Variables, dynamic, value,
 };
 use serde_json::{Value as Json, json};
@@ -53,6 +53,20 @@ struct By {
     n: MaybeUndefined<i32>,
     #[graphql(default = 5)]
     five: i32,
+}
+
+/// `ExampleInputObject` of section 3.10.
+#[derive(InputObject)]
+struct Example {
+    a: MaybeUndefined<String>,
+    b: i32,
+}
+
+/// `ExampleOneOfInputObject` of section 3.10.1.
+#[derive(OneofObject)]
+enum ExampleOneOf {
+    A(String),
+    B(i32),
 }
 
 /// The characters of the examples of section 7.
@@ -134,6 +148,17 @@ impl Query {
 
     async fn even(&self, n: Even) -> Option<String> {
         Some(n.0.to_string())
+    }
+
+    async fn example(&self, of: Example) -> Option<String> {
+        Some(format!("{} {}", text(of.a), of.b))
+    }
+
+    async fn one_of(&self, of: ExampleOneOf) -> Option<String> {
+        Some(match of {
+            ExampleOneOf::A(a) => format!("{a} absent"),
+            ExampleOneOf::B(b) => format!("absent {b}"),
+        })
     }
 }
 
@@ -228,7 +253,26 @@ fn dynamic_schema() -> dynamic::SchemaBuilder {
             Ok(Some(Value::from(format!("{} {}", of("n"), of("five")))))
         })
     });
+    let object = |name: &str, ty: &str| {
+        let field = Field::new(name, TypeRef::named(TypeRef::STRING), |ctx| {
+            FieldFuture::new(async move {
+                let of = ctx.args.try_get("of")?;
+                let of = of.object()?;
+                let text = |name| match of.get(name) {
+                    None => "absent".to_string(),
+                    Some(value) => match value.as_value() {
+                        Value::String(value) => value.clone(),
+                        value => value.to_string(),
+                    },
+                };
+                Ok(Some(Value::from(format!("{} {}", text("a"), text("b")))))
+            })
+        });
+        field.argument(InputValue::new("of", TypeRef::named_nn(ty)))
+    };
     let query = Object::new("Query")
+        .field(object("example", "Example"))
+        .field(object("oneOf", "ExampleOneOf"))
         .field(
             Field::new("hero", TypeRef::named("Character"), |_| {
                 FieldFuture::new(async { Ok(Some(character(2001))) })
@@ -289,6 +333,17 @@ fn dynamic_schema() -> dynamic::SchemaBuilder {
         )
         .register(dynamic::Enum::new("Episode").item("EMPIRE"))
         .register(input)
+        .register(
+            dynamic::InputObject::new("Example")
+                .field(InputValue::new("a", TypeRef::named(TypeRef::STRING)))
+                .field(InputValue::new("b", TypeRef::named_nn(TypeRef::INT))),
+        )
+        .register(
+            dynamic::InputObject::new("ExampleOneOf")
+                .oneof()
+                .field(InputValue::new("a", TypeRef::named(TypeRef::STRING)))
+                .field(InputValue::new("b", int())),
+        )
         .register(hero)
         .register(query)
         .register(Object::new("TheNumber").field(the_number))
@@ -521,6 +576,171 @@ fn arguments_have_their_default_only_if_they_are_absent() {
     ] {
         check_field_error(query, null.clone(), field);
     }
+}
+
+/// Checks that a value does not get to the resolver of `field`, whether that is
+/// found in the document or only with the variables.
+#[track_caller]
+fn check_no_value(query: &str, variables: Value, field: &str) {
+    for (kind, answers) in ["types", "dynamic"].iter().zip(run(query, &variables)) {
+        let context = format!("{kind}: {query} {variables}: {answers:?}");
+        assert_eq!(answers.len(), 1, "{context}");
+        let answer: Json = serde_json::from_str(&answers[0]).unwrap();
+        assert!(answer["data"][field].is_null(), "{context}");
+        assert!(answer["errors"][0]["message"].is_string(), "{context}");
+    }
+}
+
+/// The tables of section 3.10, "Input Coercion" of input objects: a literal, the
+/// type of `$v`, the variables, and what the object is then.
+#[test]
+fn input_objects_are_coerced_as_in_the_tables() {
+    let query = |field: &str, of: &str, ty: &str| match ty {
+        "" => format!("{{ {field}(of: {of}) }}"),
+        _ => format!("query($v: {ty}) {{ {field}(of: {of}) }}"),
+    };
+    for (field, of, ty, variables, expected) in [
+        (
+            "example",
+            r#"{ a: "abc", b: 123 }"#,
+            "",
+            value!({}),
+            "abc 123",
+        ),
+        ("example", "{ a: null, b: 123 }", "", value!({}), "null 123"),
+        ("example", "{ b: 123 }", "", value!({}), "absent 123"),
+        (
+            "example",
+            "{ a: $v, b: 123 }",
+            "String",
+            value!({ "v": null }),
+            "null 123",
+        ),
+        (
+            "example",
+            "{ a: $v, b: 123 }",
+            "String",
+            value!({}),
+            "absent 123",
+        ),
+        (
+            "example",
+            "{ b: $v }",
+            "Int!",
+            value!({ "v": 123 }),
+            "absent 123",
+        ),
+        (
+            "example",
+            "$v",
+            "Example!",
+            value!({ "v": { "b": 123 } }),
+            "absent 123",
+        ),
+        ("oneOf", r#"{ a: "abc" }"#, "", value!({}), "abc absent"),
+        ("oneOf", "{ b: 123 }", "", value!({}), "absent 123"),
+        (
+            "oneOf",
+            "{ a: $v }",
+            "String!",
+            value!({ "v": "abc" }),
+            "abc absent",
+        ),
+        (
+            "oneOf",
+            "{ b: $v }",
+            "Int!",
+            value!({ "v": 123 }),
+            "absent 123",
+        ),
+        (
+            "oneOf",
+            "$v",
+            "ExampleOneOf!",
+            value!({ "v": { "b": 123 } }),
+            "absent 123",
+        ),
+    ] {
+        let expected = format!(r#"{{"data":{{"{field}":"{expected}"}}}}"#);
+        check(&query(field, of, ty), variables, &expected);
+    }
+    for (field, of, ty, variables) in [
+        ("example", r#""abc123""#, "", value!({})),
+        ("example", "$v", "Example!", value!({ "v": "abc123" })),
+        ("example", r#"{ a: "abc", b: "123" }"#, "", value!({})),
+        ("example", r#"{ a: "abc" }"#, "", value!({})),
+        ("example", "{ b: $v }", "Int!", value!({})),
+        ("example", "{ b: $v }", "Int", value!({})),
+        ("example", "$v", "Example!", value!({ "v": { "a": "abc" } })),
+        ("example", r#"{ a: "abc", b: null }"#, "", value!({})),
+        ("example", "{ b: $v }", "Int!", value!({ "v": null })),
+        ("example", r#"{ b: 123, c: "xyz" }"#, "", value!({})),
+        (
+            "example",
+            "$v",
+            "Example!",
+            value!({ "v": { "b": 123, "c": "xyz" } }),
+        ),
+        ("oneOf", r#"{ a: "abc", b: 123 }"#, "", value!({})),
+        ("oneOf", "{ a: null, b: 123 }", "", value!({})),
+        ("oneOf", "{ a: null, b: null }", "", value!({})),
+        ("oneOf", "{ a: null }", "", value!({})),
+        (
+            "oneOf",
+            "{ a: $v, b: 123 }",
+            "String!",
+            value!({ "v": "abc" }),
+        ),
+        (
+            "oneOf",
+            "{ a: $v, b: 123 }",
+            "String",
+            value!({ "v": null }),
+        ),
+        ("oneOf", "{ a: $v, b: 123 }", "String", value!({})),
+        ("oneOf", "{ a: $v }", "String", value!({ "v": null })),
+        ("oneOf", "{ a: $v }", "String", value!({})),
+        ("oneOf", r#"{ a: "abc", b: null }"#, "", value!({})),
+        ("oneOf", r#"{ a: "abc", b: $v }"#, "Int", value!({})),
+        ("oneOf", "{}", "", value!({})),
+        ("oneOf", r#""abc123""#, "", value!({})),
+        ("oneOf", "{ b: \"123\" }", "", value!({})),
+        ("oneOf", r#"{ c: "xyz" }"#, "", value!({})),
+        (
+            "oneOf",
+            "$v",
+            "ExampleOneOf!",
+            value!({ "v": { "a": "abc", "b": 123 } }),
+        ),
+        (
+            "oneOf",
+            "$v",
+            "ExampleOneOf!",
+            value!({ "v": { "a": "abc", "b": null } }),
+        ),
+        (
+            "oneOf",
+            "$v",
+            "ExampleOneOf!",
+            value!({ "v": { "a": null } }),
+        ),
+        ("oneOf", "$v", "ExampleOneOf!", value!({ "v": {} })),
+        ("oneOf", "$v", "ExampleOneOf!", value!({ "v": "abc123" })),
+    ] {
+        check_no_value(&query(field, of, ty), variables, field);
+    }
+}
+
+/// A description in an executable document "must not affect the execution,
+/// validation, or response", nor does what is ignored between tokens.
+#[test]
+fn descriptions_and_ignored_tokens_change_nothing() {
+    check(
+        "\u{feff}\"\"\"What it is for\"\"\" query A(\"The number\" $n: Int = 1,,,) # and\r\
+         {,five(n:$n),...F} \"A part\" fragment F on Query{b:five}",
+        value!({}),
+        r#"{"data":{"five":"1","b":"5"}}"#,
+    );
 }
 
 /// `CollectFields()`: a selection is left out "if skipDirective's if argument is
