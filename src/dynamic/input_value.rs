@@ -136,22 +136,16 @@ impl InputValue {
 }
 
 /// The arguments of a field, with the defaults of what the request leaves out, a
-/// list for each single value that stands for one, and text for each ID.
-pub(crate) fn coerce_arguments(
-    schema: &Schema,
-    ctx: &Context<'_>,
-    definitions: &IndexMap<Text, InputValue>,
-) -> ServerResult<ObjectAccessor<'static>> {
-    let mut args = IndexMap::default();
-    for (name, value) in &ctx.item.node.arguments {
-        // Drop omitted variable-backed arguments instead of materializing them as
-        // `null`.
-        if let Some(value) = ctx.resolve_input_value(value)? {
-            args.insert(name.node.clone(), value);
-        }
-    }
+/// list for each single value that stands for one, and text for each ID. A value that
+/// is as it has to be stays where it is.
+pub(crate) fn coerce_arguments<'a>(
+    schema: &'a Schema,
+    ctx: &'a Context<'a>,
+    definitions: &'a IndexMap<Text, InputValue>,
+) -> ServerResult<ObjectAccessor<'a>> {
+    let mut args = given_arguments(ctx)?;
     for (name, definition) in definitions {
-        complete_argument(schema, name, definition, &mut args).map_err(|refused| {
+        complete_given(schema, name, definition, &mut args).map_err(|refused| {
             ctx.set_error_path(match refused {
                 Refused::Invalid(err) => ctx.arg_error(name, err),
                 refused => ServerError::coded(
@@ -162,7 +156,22 @@ pub(crate) fn coerce_arguments(
             })
         })?;
     }
-    Ok(ObjectAccessor(Cow::Owned(args)))
+    Ok(ObjectAccessor::arguments(args))
+}
+
+/// The arguments of a field, as the request has them.
+pub(crate) fn given_arguments<'a>(
+    ctx: &'a Context<'a>,
+) -> ServerResult<IndexMap<Name, Cow<'a, Value>>> {
+    let mut args = IndexMap::default();
+    for (name, value) in &ctx.item.node.arguments {
+        // Drop omitted variable-backed arguments instead of materializing them as
+        // `null`.
+        if let Some(value) = ctx.lend_input_value(value)? {
+            args.insert(name.node.clone(), value);
+        }
+    }
+    Ok(args)
 }
 
 /// What is wrong with a value that validation did not look at: it does not know the
@@ -223,36 +232,107 @@ fn add_defaults<'a>(
     values: &mut IndexMap<Name, Value>,
 ) -> Result<(), Refused<'a>> {
     for (name, definition) in definitions {
-        complete_argument(schema, name, definition, values)
+        complete_field(schema, name, definition, values)
             .map_err(|refused| refused.at(PathSegment::Field(name.to_string())))?;
     }
     Ok(())
 }
 
-fn complete_argument<'a>(
+fn complete_given<'a>(
     schema: &'a Schema,
     name: &str,
     definition: &'a InputValue,
-    values: &mut IndexMap<Name, Value>,
+    values: &mut IndexMap<Name, Cow<'a, Value>>,
 ) -> Result<(), Refused<'a>> {
-    let complete = |value: &mut Value| {
-        let completed = complete_value(schema, &definition.ty, value)
-            .and_then(|()| run_steps(schema, &definition.steps, value));
-        completed.map_err(|refused| match refused {
-            Refused::Invalid(err) if definition.secret => Refused::Invalid(err.hide_value()),
-            refused => refused,
-        })
+    let complete = |value: &mut Cow<'a, Value>| {
+        if is_complete(schema, definition, value) {
+            return Ok(());
+        }
+        complete(schema, definition, value.to_mut())
     };
     if let Some(value) = values.get_mut(name) {
         complete(value)?;
     } else if let Some(default) = &definition.default_value {
-        let mut value = default.clone();
+        let mut value = Cow::Borrowed(default);
         complete(&mut value)?;
         values.insert(Name::new(name), value);
     } else if !definition.ty.is_nullable() {
         return Err(Refused::Missing(definition));
     }
     Ok(())
+}
+
+fn complete_field<'a>(
+    schema: &'a Schema,
+    name: &str,
+    definition: &'a InputValue,
+    values: &mut IndexMap<Name, Value>,
+) -> Result<(), Refused<'a>> {
+    if let Some(value) = values.get_mut(name) {
+        complete(schema, definition, value)?;
+    } else if let Some(default) = &definition.default_value {
+        let mut value = default.clone();
+        complete(schema, definition, &mut value)?;
+        values.insert(Name::new(name), value);
+    } else if !definition.ty.is_nullable() {
+        return Err(Refused::Missing(definition));
+    }
+    Ok(())
+}
+
+fn complete<'a>(
+    schema: &'a Schema,
+    definition: &'a InputValue,
+    value: &mut Value,
+) -> Result<(), Refused<'a>> {
+    complete_value(schema, &definition.ty, value)
+        .and_then(|()| run_steps(schema, &definition.steps, value))
+        .map_err(|refused| match refused {
+            Refused::Invalid(err) if definition.secret => Refused::Invalid(err.hide_value()),
+            refused => refused,
+        })
+}
+
+/// Whether [`complete`] would neither change the value nor refuse it. It may also say
+/// no for one where that is so.
+fn is_complete(schema: &Schema, definition: &InputValue, value: &Value) -> bool {
+    definition.steps.is_empty() && is_complete_value(schema, &definition.ty, value)
+}
+
+fn is_complete_value(schema: &Schema, ty: &TypeRef, value: &Value) -> bool {
+    match (ty, value) {
+        (TypeRef::NonNull(ty), value) => {
+            *value != Value::Null && is_complete_value(schema, ty, value)
+        }
+        (_, Value::Null) => true,
+        (TypeRef::List(ty), Value::List(items)) => {
+            items.iter().all(|item| is_complete_value(schema, ty, item))
+        }
+        (TypeRef::List(_), _) => false,
+        // A copy of one takes no memory.
+        (TypeRef::Named(name), Value::Number(number)) => {
+            let is_int = name == TypeRef::INT;
+            number.as_i64() != Some(0)
+                && name != TypeRef::ID
+                && (!is_int || number.is_f64() || schema.0.env.registry.int_width.fits(number))
+        }
+        (TypeRef::Named(name), Value::Object(values)) => match schema.0.types.get(name.as_ref()) {
+            Some(Type::InputObject(object)) => {
+                object.steps.is_empty()
+                    && !(object.oneof && (values.len() != 1 || values[0] == Value::Null))
+                    && object.fields.iter().all(|(name, definition)| {
+                        match values.get(name.as_ref() as &str) {
+                            Some(value) => is_complete(schema, definition, value),
+                            None => {
+                                definition.default_value.is_none() && definition.ty.is_nullable()
+                            }
+                        }
+                    })
+            }
+            _ => true,
+        },
+        _ => true,
+    }
 }
 
 /// The validators read the value with the limits of the schema.

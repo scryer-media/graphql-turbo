@@ -8,7 +8,8 @@ use crate::{
     ServerError, ServerResult, SimpleObject, Value,
     dynamic::{
         FieldFuture, FieldValue, Object, ObjectAccessor, ResolverContext, Schema, Type, TypeRef,
-        field::FieldValueInner, input_value::coerce_arguments,
+        field::FieldValueInner,
+        input_value::{coerce_arguments, given_arguments},
     },
     extensions::ResolveInfo,
     hash::{HashSet, IndexMap},
@@ -190,23 +191,7 @@ fn collect_entities_field<'a>(
             })?;
             let entity_type = TypeRef::named_list_nn("_Entity");
 
-            let arguments = ObjectAccessor(Cow::Owned(
-                field
-                    .node
-                    .arguments
-                    .iter()
-                    .map(|(name, value)| {
-                        // Drop omitted variable-backed arguments instead of materializing them as
-                        // `null`.
-                        ctx_field
-                            .resolve_input_value(value)
-                            .map(|value| value.map(|value| (name.node.clone(), value)))
-                    })
-                    .collect::<ServerResult<Vec<_>>>()?
-                    .into_iter()
-                    .flatten()
-                    .collect::<IndexMap<_, _>>(),
-            ));
+            let arguments = ObjectAccessor::arguments(given_arguments(&ctx_field)?);
 
             let field_future = (entity_resolver)(ResolverContext {
                 ctx: &ctx_field,

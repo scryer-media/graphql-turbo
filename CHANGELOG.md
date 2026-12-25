@@ -509,8 +509,13 @@ What a crate that implements the traits of the library itself has to change:
   named a variable used to get a copy of its whole value, and each flattened input
   object one of the object that it is in. A list or an object that is written in the
   query is read there too, with the variables in it: an input object of numbers and
-  variables allocates nothing. Only a scalar of your own that takes one, and the
-  schemas of `dynamic`, get a copy.
+  variables allocates nothing. Only a scalar of your own that takes one gets a copy.
+- A resolver of a schema of `dynamic` gets the value of a variable, or a default, where
+  it is, unless a missing field, a single value for a list, a number for an `ID`, a
+  validator or `process_with` makes another one of it. Ten fields that read a list of
+  100 strings take 38% of the instructions, and 100 allocations in place of 1,110.
+  `ObjectAccessor::to_index_map` takes the place of `as_index_map`, and copies the
+  arguments of a field into a map of their own: `get`, `iter` and `values` do not.
 - `ScalarType::parse_ref` parses a value that stays where it is. A scalar of your own
   does not have to have it: it copies the value for `parse` then, as before. The
   scalars of this library only look at the value. `check`, unless you write it, calls
