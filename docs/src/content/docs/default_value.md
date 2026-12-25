@@ -2,8 +2,13 @@
 title: Default value
 ---
 
-You can define default values for input value types.
-Below are some examples.
+An argument or a field of an input object can have a default, which stands in the schema and is used when a client leaves it out. There are three ways to write one, and they are the same for the fields of objects, interfaces and input objects:
+
+- `default` is the `Default` of the type.
+- `default = 10` is that value.
+- `default_with = "my_default()"` is what the expression returns.
+
+A `null` is not left out: for a type that is not an `Option` it is an error.
 
 ## Object field
 
@@ -19,13 +24,13 @@ fn my_default() -> i32 {
 
 #[Object]
 impl Query {
-    // The default value of the value parameter is 0, it will call i32::default()
+    // 0
     async fn test1(&self, #[graphql(default)] value: i32) -> i32 { todo!() }
 
-    // The default value of the value parameter is 10
+    // 10
     async fn test2(&self, #[graphql(default = 10)] value: i32) -> i32 { todo!() }
     
-    // The default value of the value parameter uses the return result of the my_default function, the value is 30.
+    // 30
     async fn test3(&self, #[graphql(default_with = "my_default()")] value: i32) -> i32 { todo!() }
 }
 ```

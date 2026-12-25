@@ -2,12 +2,9 @@
 title: InputObject
 ---
 
-You can use an `Object` as an argument, and GraphQL calls it an `InputObject`.
+An input object is an argument with fields of its own. It looks like a [SimpleObject](define_simple_object.md), but the one is only for input and the other only for output. A type can [be both](define_simple_object.md#used-for-both-input-and-output).
 
-The definition of `InputObject` is similar to [SimpleObject](define_simple_object.md), but
-`SimpleObject` can only be used as output and `InputObject` can only be used as input.
-
-You can add optional `#[graphql]` attributes to add descriptions or rename the field.
+A comment is the description of a field, and `#[graphql(name = "…")]` sets its name.
 
 ```rust
 # extern crate graphql_turbo;
@@ -26,8 +23,7 @@ struct Mutation;
 #[Object]
 impl Mutation {
     async fn users_at_location(&self, coordinate: Coordinate, radius: f64) -> Vec<User> {
-        // Writes coordination to database.
-        // ...
+        // Look them up in the database.
 #       todo!()
     }
 }
@@ -35,10 +31,7 @@ impl Mutation {
 
 ## Generic `InputObject`s
 
-If you want to reuse an `InputObject` for other types, you can define a generic InputObject
-and specify how its concrete types should be implemented.
-
-In the following example, two `InputObject` types are created:
+A generic input object needs a name for each type it is used with, as GraphQL has no generics. This one makes two types:
 
 ```rust
 # extern crate graphql_turbo;
@@ -56,11 +49,9 @@ pub struct SomeGenericInput<T: InputType> {
 }
 ```
 
-Note: Each generic parameter must implement `InputType`, as shown above.
+Each generic parameter has to be an `InputType`. The schema has:
 
-The schema generated is:
-
-```gql
+```graphql
 input SomeName {
   field1: SomeType
   field2: String!
@@ -72,7 +63,7 @@ input SomeOtherName {
 }
 ```
 
-In your resolver method or field of another input object, use as a normal generic type:
+In a resolver or in another input object, it is a normal generic type:
 
 ```rust
 # extern crate graphql_turbo;
@@ -95,9 +86,9 @@ pub struct YetAnotherInput {
 }
 ```
 
-You can pass multiple generic types to `params()`, separated by a comma.
+`params()` takes several types, with a comma between them.
 
-If you also want to implement `OutputType`, then you will need to explicitly declare the input and output type names of the concrete types like so:
+If it is an object as well, each concrete type needs a name for both:
 
 ```rust
 # extern crate graphql_turbo;
@@ -116,7 +107,7 @@ pub struct SomeGenericType<T: InputType + OutputType> {
 
 ## Redacting sensitive data
 
-If any part of your input is considered sensitive and you wish to redact it, you can mark it with `secret` directive. For example:
+Mark what must not be in a log with `secret`:
 
 ```rust
 # extern crate graphql_turbo;
@@ -129,11 +120,11 @@ pub struct CredentialsInput {
 }
 ```
 
-It is `<secret>` in a log and in an error. With the feature `secrecy`, a field of the type `SecretString` or `SecretBox` is redacted without the directive.
+It is `<secret>` in a log and in an error. With the feature `secrecy`, a field of the type `SecretString` or `SecretBox` is redacted without the mark.
 
 ## Flattening fields
 
-You can add `#[graphql(flatten)]` to a field to inline keys from the field type into it's parent. For example:
+`#[graphql(flatten)]` puts the fields of another input object in the place of a field:
 
 ```rust
 # extern crate graphql_turbo;

@@ -2,10 +2,7 @@
 title: Union
 ---
 
-The definition of a `Union` is similar to an `Interface`, **but with no fields allowed.**.
-The implementation is quite similar for `Async-graphql`; from `Async-graphql`'s perspective, `Union` is a subset of `Interface`.
-
-The following example modified the definition of `Interface` a little bit and removed fields.
+A union is one of several objects, which need not have a field in common. It is written like an [`Interface`](define_interface.md), without the list of fields:
 
 ```rust
 # extern crate graphql_turbo;
@@ -50,11 +47,7 @@ enum Shape {
 
 ## Flattening nested unions
 
-A restriction in GraphQL is the inability to create a union type out of
-other union types. All members must be `Object`. To support nested
-unions, we can "flatten" members that are unions, bringing their members up
-into the parent union. This is done by applying `#[graphql(flatten)]` on each
-member we want to flatten.
+The members of a union are objects, and not other unions. `#[graphql(flatten)]` on a member that is a union takes its members instead:
 
 ```rust
 # extern crate graphql_turbo;
@@ -62,7 +55,6 @@ member we want to flatten.
 pub enum TopLevelUnion {
     A(A),
 
-    // Will fail to compile unless we flatten the union member
     #[graphql(flatten)]
     B(B),
 }
@@ -92,7 +84,7 @@ pub struct D {
 }
 ```
 
-The above example transforms the top-level union into this equivalent:
+This is the same as:
 
 ```rust
 # extern crate graphql_turbo;

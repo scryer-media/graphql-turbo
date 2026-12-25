@@ -2,10 +2,7 @@
 title: OneofObject
 ---
 
-A `OneofObject` is a special type of `InputObject`, in which only one of its fields must be set and is not-null.
-It is especially useful when you want a user to be able to choose between several potential input types.
-
-This feature is still an [RFC](https://github.com/graphql/graphql-spec/pull/825) and therefore not yet officially part of the GraphQL spec, but `Async-graphql` already supports it!
+A `OneofObject` is an input object of which exactly one field is set, and not to `null`. It is for an argument that can be given in one of several ways. In the schema it has the directive `@oneOf` of the [specification](https://spec.graphql.org/September2025/#sec-OneOf-Input-Objects).
 
 ```rust
 # extern crate graphql_turbo;
@@ -39,4 +36,4 @@ impl Query {
 }
 ```
 
-As you can see, a `OneofObject` is represented by an `enum` in which each variant contains another `InputType`. This means that you can use [`InputObject`](define_input_object.md) as variant too.
+Each variant is a field, `email`, `registrationNumber` and `address` here, and has the value of that field. It can be an [`InputObject`](define_input_object.md) too. A client writes `searchUsers(by: [{ email: "a@example.com" }])`. An object with no field or with two is refused with the code `BAD_USER_INPUT`.

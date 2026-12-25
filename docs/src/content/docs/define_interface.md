@@ -2,20 +2,13 @@
 title: Interface
 ---
 
-`Interface` is used to abstract `Object`s with common fields.
-`Async-graphql` implements it as a wrapper.
-The wrapper will forward field resolution to the `Object` that implements this `Interface`.
-Therefore, the `Object`'s fields' type and arguments must match with the `Interface`'s.
+An interface is a set of fields that several objects have. In Rust it is an enum with a variant for each of these objects, and a list of the fields.
 
-`Async-graphql` implements auto conversion from `Object` to `Interface`, you only need to call `Into::into`.
+A field of the interface calls the method of the object with the same name, so its arguments and its type have to be the same as there. `From` is implemented for each object, so `into()` makes the interface of it.
 
-A `SimpleObject` that implements an interface needs `#[graphql(getters)]`, which generates the method per field that the interface calls.
+A `SimpleObject` has no methods for its fields. With `#[graphql(getters)]` it gets them.
 
-Interface field names are transformed to camelCase for the schema definition.
-If you need e.g. a snake_cased GraphQL field name, you can use both the `name` and `method` attributes.
-
-- When `name` and `method` exist together, `name` is the GraphQL field name and the `method` is the resolver function name.
-- When only `name` exists, `name.to_camel_case()` is the GraphQL field name and the `name` is the resolver function name.
+`name` is the name of the method, and the field has that name in camelCase. For another name of the field, give both: `name` is then the name in the schema as you write it, and `method` that of the method.
 
 ```rust
 # extern crate graphql_turbo;
@@ -75,9 +68,7 @@ enum Shape {
 
 ## Register the interface manually
 
-`Async-graphql` traverses and registers all directly or indirectly referenced types from `Schema` in the initialization phase.
-If an interface is not referenced, it will not exist in the registry, as in the following example , even if `MyObject` implements `MyInterface`,
-because `MyInterface` is not referenced in `Schema`, the `MyInterface` type will not exist in the registry.
+The schema has the types that can be reached from its query, mutation and subscription. Here nothing returns `MyInterface`, so it is not in the schema, though `MyObject` is one of its objects:
 
 ```rust
 # extern crate graphql_turbo;
@@ -108,7 +99,7 @@ impl Query {
 type MySchema = Schema<Query, EmptyMutation, EmptySubscription>;
 ```
 
-You need to manually register the `MyInterface` type when constructing the `Schema`:
+`register_output_type` adds it, and `MyObject` implements it in the schema then:
 
 ```rust
 # extern crate graphql_turbo;

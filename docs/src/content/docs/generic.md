@@ -2,13 +2,11 @@
 title: Generics
 ---
 
-It is possible to define reusable objects using generics; however
-each concrete instantiation of a generic object must be given a unique GraphQL type name.
-There are two ways of specifying these concrete names: concrete instantiation and the `TypeName` trait.
+GraphQL has no generics, so each type that a generic object is used with needs a name of its own. There are two ways to give it.
 
 ## Concrete Instantiation
 
-In the following example, two `SimpleObject` types are created:
+`concrete` names each type. This makes two:
 
 ```rust
 # extern crate graphql_turbo;
@@ -26,11 +24,9 @@ pub struct SomeGenericObject<T: OutputType> {
 }
 ```
 
-Note: Each generic parameter must implement `OutputType`, as shown above.
+Each generic parameter has to be an `OutputType`. The schema has:
 
-The schema generated is:
-
-```gql
+```graphql
 # SomeGenericObject<SomeType>
 type SomeName {
   field1: SomeType
@@ -44,7 +40,7 @@ type SomeOtherName {
 }
 ```
 
-In your resolver method or field of another object, use as a normal generic type:
+In a resolver or in another object, it is a normal generic type:
 
 ```rust
 # extern crate graphql_turbo;
@@ -67,11 +63,11 @@ pub struct YetAnotherObject {
 }
 ```
 
-You can pass multiple generic types to `params()`, separated by a comma.
+`params()` takes several types, with a comma between them.
 
 ## `TypeName` trait
 
-Some type names can be derived.
+With `name_type`, a function makes the name, so there is no list of types to keep:
 
 ```rust
 # extern crate graphql_turbo;
@@ -91,8 +87,9 @@ impl<T: OutputType> TypeName for Bag<T> {
 }
 ```
 
-Using `bool` and `String` the generated schema is:
-```gql
+With `bool` and `String` the schema has:
+
+```graphql
 # Bag<bool>
 type BooleanBag {
     content: [Boolean!]!

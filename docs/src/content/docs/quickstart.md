@@ -2,26 +2,23 @@
 title: Quickstart
 ---
 
-## Add dependency libraries
+This page builds a server with axum. The one for [actix-web](integrations_to_actix_web.md) differs only in the last step.
+
+## Dependencies
 
 ```toml
 [dependencies]
-graphql-turbo = "8.0.0"
-graphql-turbo-actix-web = "8.0.0" # If you need to integrate into actix-web
-graphql-turbo-axum = "8.0.0" # If you need to integrate into axum
+axum = "0.8"
+graphql-turbo = { version = "8.0.0", features = ["graphiql"] }
+graphql-turbo-axum = "8.0.0"
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread"] }
 ```
 
-JSON is read and written with `serde_json`. The feature `sonic-rs` of these crates uses [sonic-rs](https://crates.io/crates/sonic-rs) instead; turn their default features off to build without `serde_json`.
+JSON is read and written with `serde_json`, or with `sonic-rs` if you ask for that. [Cargo features](features.md) has the rest that can be turned on.
 
-Other features are off until you ask for them, among them `graphiql`, `dynamic-schema`, `dataloader`, `multipart` for file uploads, and `ws` of the integration crates for subscriptions over WebSockets.
+## Write a schema
 
-## Write a Schema
-
-The Schema of a GraphQL contains a required Query, an optional Mutation, and an optional Subscription. These object types are described using the structure of the Rust language. The field of the structure corresponds to the field of the GraphQL object.
-
-`Async-graphql` implements the mapping of common data types to GraphQL types, such as `i32`, `f64`, `Option<T>`, `Vec<T>`, etc. Also, you can [extend these base types](custom_scalars.md), which are called scalars in the GraphQL.
-
-Here is a simple example where we provide just one query that returns the sum of `a` and `b`.
+A schema has a query type, and may have a mutation type and a subscription type. A type is a Rust type with one of the macros. `i32`, `f64`, `bool`, `String`, `Option<T>` and `Vec<T>` are what you would expect in GraphQL, and [scalars](scalars.md) has more.
 
 ```rust
 # extern crate graphql_turbo;
@@ -38,9 +35,11 @@ impl Query {
 }
 ```
 
-## Execute the query
+The type has the name `Query`, and the comment is the description of the field. An argument that is not an `Option` is required.
 
-In our example, there is only a Query without a Mutation or Subscription, so we create the Schema with `EmptyMutation` and `EmptySubscription`, and then call `Schema::execute` to execute the Query.
+## Execute a query
+
+This schema has only a query type, so `EmptyMutation` and `EmptySubscription` are in the places of the others. `Schema::new` returns an error if the types do not make a valid schema.
 
 ```rust
 # extern crate graphql_turbo;
@@ -49,26 +48,54 @@ In our example, there is only a Query without a Mutation or Subscription, so we 
 # struct Query;
 # #[Object]
 # impl Query {
-#   async fn version(&self) -> &str { "1.0" }    
+#     async fn add(&self, a: i32, b: i32) -> i32 { a + b }
 # }
-# async fn other() {
+# #[tokio::main]
+# async fn main() {
 let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
-let res = schema.execute("{ add(a: 10, b: 20) }").await;
+let response = schema.execute("{ add(a: 10, b: 20) }").await;
+assert_eq!(response.to_json(), br#"{"data":{"add":30}}"#);
 # }
 ```
 
-## Output the query results as JSON
+## Serve it
 
-```rust,ignore
-let json = res.to_json(); // The bytes of the JSON text
+```rust,no_run
+# extern crate graphql_turbo;
+# extern crate graphql_turbo_axum;
+# extern crate axum;
+# extern crate tokio;
+use axum::{Router, response::Html, routing::get};
+use graphql_turbo::{http::GraphiQLSource, *};
+use graphql_turbo_axum::GraphQL;
+# struct Query;
+# #[Object]
+# impl Query {
+#     async fn add(&self, a: i32, b: i32) -> i32 { a + b }
+# }
+
+async fn graphiql() -> Html<String> {
+    Html(GraphiQLSource::build().finish())
+}
+
+#[tokio::main]
+async fn main() -> std::io::Result<()> {
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+    let app = Router::new().route("/", get(graphiql).post_service(GraphQL::new(schema)));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:8000").await?;
+    axum::serve(listener, app).await
+}
 ```
 
-## Web server integration
-All examples are in the [sub-repository](https://github.com/async-graphql/examples), located in the examples directory.
+Open `http://localhost:8000` for [GraphiQL](graphiql.md), or send a request:
 
 ```shell
-git submodule update # update the examples repo
-cd examples && cargo run --bin [name]
+curl localhost:8000 --json '{ "query": "{ add(a: 1, b: 2) }" }'
 ```
 
-For more information, see the [sub-repository](https://github.com/async-graphql/examples) README.md.
+## Next
+
+- [Objects](define_simple_object.md) and the other types
+- [Context](context.md), for the database connection and the user of a request
+- [Errors](error_handling.md)
+- [Limits](limits.md), before the server is on the internet

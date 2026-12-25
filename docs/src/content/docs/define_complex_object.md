@@ -2,15 +2,13 @@
 title: Object
 ---
 
-Different from `SimpleObject`, `Object` must have a resolver defined for each field in its `impl`.
+An `Object` has a method for each of its fields, which is called the resolver of the field. It gets the value from wherever it is, such as a database.
 
-**A resolver function has to be asynchronous. The first argument has to be `&self`, the second is an optional `Context` and it is followed by field arguments.**
+- It is `async`, or an ordinary `fn` if there is nothing to wait for.
+- The first parameter is `&self`. A `&Context` may come after it, and then the arguments of the field.
+- The return type is the type of the field. With a [`Result`](error_handling.md), the field can fail.
 
-The resolver is used to get the value of the field. For example, you can query a database and return the result. **The return type of the function is the type of the field.** You can also return a `graphql_turbo::Result` to return an error if it occurs. The error message will then be sent as query result.
-
-You may need access to global data in your query, for example a database connection pool.
-When creating your `Schema`, you can use `SchemaBuilder::data` to configure the global data, and `Context::data` to configure `Context` data.
-The following `value_from_db` function shows how to retrieve a database connection from `Context`.
+What all resolvers share, such as a pool of connections, is set with `SchemaBuilder::data`, and what belongs to one request with `Request::data`. The resolver finds both with `Context::data`, as `value_from_db` does here. [Context](context.md) has more about it.
 
 ```rust
 # extern crate graphql_turbo;
@@ -50,7 +48,7 @@ impl MyObject {
 
 A resolver runs once for each object. With `#[graphql(batch)]` it runs once for a whole list: it gets all the objects of the list the field is asked for on, and returns one value for each, in the same order.
 
-This is for fields that every item of a long list has to wait for. The resolver can load everything they need with one call, there is no future per item to make and wake, and the items are written one field at a time.
+This is for fields that every item of a long list has to wait for: the resolver can load everything they need with one call.
 
 ```rust
 # extern crate graphql_turbo;
