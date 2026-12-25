@@ -120,3 +120,12 @@ fn test_numbers() {
     );
     assert_eq!(to_value(&value).unwrap(), value);
 }
+
+#[test]
+fn text_of_a_string() {
+    // `\u` takes hexadecimal digits.
+    assert_eq!(
+        ConstValue::from("a\u{1f}\"\\\n").to_string(),
+        r#""a\u001f\"\\\n""#
+    );
+}

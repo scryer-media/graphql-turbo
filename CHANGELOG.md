@@ -203,6 +203,25 @@ follows the specification now:
 - `_service` and `_entities` of dynamic schemas answer if introspection is
   disabled.
 
+### Federation
+
+- `_entities` gives each representation its own answer. An entity that its
+  resolver does not find is null, and one that fails is null with an error that
+  has its index in the path. One failure left no data at all before. If no entity
+  resolver takes a representation, the error is `No entity resolver takes this
+  representation.` and not `Entity not found.`
+- The members of `_Entity` are objects only. An interface with an entity resolver
+  adds the objects that implement it, and not itself.
+- `_Service.sdl` is `String!`.
+- The SDL of a subgraph has a `schema` block if a root type has another name than
+  `Query`, `Mutation` or `Subscription`, or if the schema has a description, and it
+  always has `@specifiedBy`.
+- `implements` comes before the directives of an interface.
+- Quotes, backslashes and control characters are escaped in every string of the
+  SDL, and `"""` in descriptions.
+- The `@link`s of composed directives are sorted by their URL. Their order changed
+  from run to run before.
+
 ### Parser
 
 One hand-written parser reads all executable and type system documents in a

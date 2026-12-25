@@ -17,7 +17,7 @@ use crate::{
 #[derive(SimpleObject)]
 #[graphql(internal, name = "_Service")]
 struct Service {
-    sdl: Option<String>,
+    sdl: String,
 }
 
 /// A query or mutation object, without its type. A schema holds its roots as
@@ -161,6 +161,21 @@ pub(crate) fn check_introspection(ctx: &Context<'_>) -> ServerResult<()> {
     Ok(())
 }
 
+/// Finds the entity of a representation, or gives null and an error for it. The
+/// others are not affected.
+async fn find_entity(root: &dyn RootObject, ctx: Context<'_>, representation: &Value) -> Value {
+    let error = match root.find_entity(&ctx, representation).await {
+        Ok(Some(entity)) => return entity,
+        Ok(None) => {
+            let message = "No entity resolver takes this representation.";
+            ServerError::new(message, Some(ctx.item.pos))
+        }
+        Err(error) => error,
+    };
+    ctx.add_error(ctx.complete_error_path(error));
+    Value::Null
+}
+
 async fn resolve_field(root: &dyn RootObject, ctx: &Context<'_>) -> ServerResult<Option<Value>> {
     if ctx.item.node.name.node == "__schema" {
         check_introspection(ctx)?;
@@ -204,24 +219,19 @@ async fn resolve_field(root: &dyn RootObject, ctx: &Context<'_>) -> ServerResult
     if ctx.schema_env.registry.enable_federation || ctx.schema_env.registry.has_entities() {
         if ctx.item.node.name.node == "_entities" {
             let (_, representations) = ctx.param_value::<Vec<Any>>("representations", None)?;
-            let res =
-                futures_util::future::try_join_all(representations.iter().map(|item| async move {
-                    root.find_entity(ctx, &item.0)
-                        .await?
-                        .ok_or_else(|| ServerError::new("Entity not found.", Some(ctx.item.pos)))
-                }))
-                .await?;
+            let find = representations.iter().enumerate();
+            let find = find.map(|(idx, item)| find_entity(root, ctx.with_index(idx), &item.0));
+            let res = futures_util::future::join_all(find).await;
             return Ok(Some(Value::List(res)));
         } else if ctx.item.node.name.node == "_service" {
             let mut ctx_obj = ctx.with_selection_set(&ctx.item.node.selection_set);
             ctx_obj.is_for_introspection = true;
             return OutputType::resolve(
                 &Service {
-                    sdl: Some(
-                        ctx.schema_env
-                            .registry
-                            .export_sdl(SDLExportOptions::new().federation().compose_directive()),
-                    ),
+                    sdl: ctx
+                        .schema_env
+                        .registry
+                        .export_sdl(SDLExportOptions::new().federation().compose_directive()),
                 },
                 &ctx_obj,
                 ctx.item,

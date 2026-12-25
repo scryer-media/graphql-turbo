@@ -1613,30 +1613,49 @@ impl Registry {
         })
     }
 
+    /// The objects that a representation can name. Objects of an interface with
+    /// `@key` are among them, as its entity resolver returns one of those.
+    fn entities(&self) -> IndexSet<String> {
+        let mut entities = IndexSet::new();
+        for ty in self.types.values() {
+            match ty {
+                MetaType::Object {
+                    name,
+                    keys: Some(keys),
+                    resolvable: true,
+                    ..
+                } if !keys.is_empty() => {
+                    entities.insert(name.clone());
+                }
+                MetaType::Interface {
+                    keys: Some(keys),
+                    possible_types,
+                    ..
+                } if !keys.is_empty() => {
+                    let objects = possible_types.iter().filter(|name| {
+                        matches!(
+                            self.types.get(*name),
+                            Some(MetaType::Object {
+                                resolvable: true,
+                                ..
+                            })
+                        )
+                    });
+                    entities.extend(objects.cloned());
+                }
+                _ => {}
+            }
+        }
+        entities
+    }
+
     /// Each type annotated with @key should be added to the _Entity union.
     /// If no types are annotated with the key directive, then the _Entity union
     /// and Query._entities field should be removed from the schema.
     ///
     /// [Reference](https://www.apollographql.com/docs/federation/federation-spec/#resolve-requests-for-entities).
     fn create_entity_type_and_root_field(&mut self) {
-        let possible_types: IndexSet<String> = self
-            .types
-            .values()
-            .filter_map(|ty| match ty {
-                MetaType::Object {
-                    name,
-                    keys: Some(keys),
-                    resolvable: true,
-                    ..
-                } if !keys.is_empty() => Some(name.clone()),
-                MetaType::Interface {
-                    name,
-                    keys: Some(keys),
-                    ..
-                } if !keys.is_empty() => Some(name.clone()),
-                _ => None,
-            })
-            .collect();
+        let possible_types = self.entities();
 
         if let MetaType::Object { fields, .. } = self
             .types
@@ -1813,7 +1832,7 @@ impl Registry {
                             name: "sdl".to_string(),
                             description: None,
                             args: Default::default(),
-                            ty: "String".to_string(),
+                            ty: "String!".to_string(),
                             deprecation: Default::default(),
                             cache_control: Default::default(),
                             external: false,

@@ -204,18 +204,17 @@ impl SchemaBuilder {
             registry.enable_federation = true;
             registry.create_federation_types();
 
-            // create _Entity type
-            let entity = self
+            let entity = Union::new("_Entity");
+            let entity = match registry
                 .types
-                .values()
-                .filter(|ty| match ty {
-                    Type::Object(obj) => obj.is_entity(),
-                    Type::Interface(interface) => interface.is_entity(),
-                    _ => false,
-                })
-                .fold(Union::new("_Entity"), |entity, ty| {
-                    entity.possible_type(ty.name())
-                });
+                .get("_Entity")
+                .and_then(MetaType::possible_types)
+            {
+                Some(types) => types
+                    .iter()
+                    .fold(entity, |entity, name| entity.possible_type(name)),
+                None => entity,
+            };
             self.types
                 .insert("_Entity".to_string(), Type::Union(entity));
         }

@@ -1,4 +1,4 @@
-use std::{collections::HashMap, fmt::Write};
+use std::{collections::BTreeMap, fmt::Write};
 
 use crate::registry::{Deprecation, MetaField, MetaInputValue, MetaType, Registry};
 
@@ -202,7 +202,7 @@ impl Registry {
 
             if options.compose_directive {
                 writeln!(sdl).ok();
-                let mut compose_directives = HashMap::<&str, Vec<String>>::new();
+                let mut compose_directives = BTreeMap::<&str, Vec<String>>::new();
                 self.directives
                     .values()
                     .filter_map(|d| {
@@ -215,7 +215,7 @@ impl Registry {
                     });
                 for (url, directives) in compose_directives {
                     writeln!(sdl, "extend schema @link(").ok();
-                    writeln!(sdl, "{}url: \"{}\"", tab(&options), url).ok();
+                    writeln!(sdl, "{}url: \"{}\"", tab(&options), escape_string(url)).ok();
                     writeln!(sdl, "{}import: [{}]", tab(&options), directives.join(",")).ok();
                     writeln!(sdl, ")").ok();
                     for name in directives {
@@ -224,22 +224,62 @@ impl Registry {
                     writeln!(sdl).ok();
                 }
             }
-        } else {
-            if let Some(description) = &self.description {
-                write_description(&mut sdl, &options, 0, description);
-            }
-            writeln!(sdl, "schema {{").ok();
-            writeln!(sdl, "{}query: {}", tab(&options), self.query_type).ok();
-            if let Some(mutation_type) = self.mutation_type.as_deref() {
-                writeln!(sdl, "{}mutation: {}", tab(&options), mutation_type).ok();
-            }
-            if let Some(subscription_type) = self.subscription_type.as_deref() {
-                writeln!(sdl, "{}subscription: {}", tab(&options), subscription_type).ok();
-            }
-            writeln!(sdl, "}}").ok();
         }
+        self.export_schema(&mut sdl, &options);
 
         sdl
+    }
+
+    /// Writes the schema definition. A subgraph has one only if it says something
+    /// that its other definitions do not.
+    fn export_schema(&self, sdl: &mut String, options: &SDLExportOptions) {
+        let query = Some(self.query_type.as_str());
+        let mutation = self.mutation_type.as_deref();
+        let mut subscription = self.subscription_type.as_deref();
+        if options.federation && !self.federation_subscription {
+            subscription = None;
+        }
+        let mut roots = vec![
+            ("query", "Query", query),
+            ("mutation", "Mutation", mutation),
+            ("subscription", "Subscription", subscription),
+        ];
+        if options.federation {
+            roots.retain(|(_, _, name)| name.is_none_or(|name| !self.is_empty_query(name)));
+            let is_implied = self.description.is_none()
+                && roots
+                    .iter()
+                    .all(|(_, default, name)| name.is_none_or(|name| name == *default));
+            if is_implied || roots.iter().all(|(_, _, name)| name.is_none()) {
+                return;
+            }
+        }
+
+        if let Some(description) = &self.description {
+            write_description(sdl, options, 0, description);
+        }
+        writeln!(sdl, "schema {{").ok();
+        for (operation, _, name) in roots {
+            if let Some(name) = name {
+                writeln!(sdl, "{}{operation}: {name}", tab(options)).ok();
+            }
+        }
+        writeln!(sdl, "}}").ok();
+    }
+
+    /// Whether this is the query object, and has only the fields that every
+    /// subgraph has. It is not written then.
+    fn is_empty_query(&self, name: &str) -> bool {
+        name == self.query_type
+            && self
+                .types
+                .get(name)
+                .and_then(MetaType::fields)
+                .is_some_and(|fields| {
+                    fields.keys().all(|name| {
+                        name.starts_with("__") || matches!(&**name, "_service" | "_entities")
+                    })
+                })
     }
 
     fn export_fields<'a, I: Iterator<Item = &'a MetaField>>(
@@ -298,7 +338,7 @@ impl Registry {
                         }
 
                         for tag in &arg.tags {
-                            write!(sdl, " @tag(name: \"{}\")", tag.replace('"', "\\\"")).ok();
+                            write!(sdl, " @tag(name: \"{}\")", escape_string(tag)).ok();
                         }
                     }
 
@@ -326,10 +366,10 @@ impl Registry {
                     write!(sdl, " @external").ok();
                 }
                 if let Some(requires) = &field.requires {
-                    write!(sdl, " @requires(fields: \"{}\")", requires).ok();
+                    write!(sdl, " @requires(fields: \"{}\")", escape_string(requires)).ok();
                 }
                 if let Some(provides) = &field.provides {
-                    write!(sdl, " @provides(fields: \"{}\")", provides).ok();
+                    write!(sdl, " @provides(fields: \"{}\")", escape_string(provides)).ok();
                 }
                 if field.shareable {
                     write!(sdl, " @shareable").ok();
@@ -338,10 +378,10 @@ impl Registry {
                     write!(sdl, " @inaccessible").ok();
                 }
                 for tag in &field.tags {
-                    write!(sdl, " @tag(name: \"{}\")", tag.replace('"', "\\\"")).ok();
+                    write!(sdl, " @tag(name: \"{}\")", escape_string(tag)).ok();
                 }
                 if let Some(from) = &field.override_from {
-                    write!(sdl, " @override(from: \"{}\")", from).ok();
+                    write!(sdl, " @override(from: \"{}\")", escape_string(from)).ok();
                 }
 
                 if !&field.requires_scopes.is_empty() {
@@ -375,13 +415,13 @@ impl Registry {
                     }
                     write!(sdl, "scalar {}", name).ok();
 
-                    if options.include_specified_by
+                    if (options.include_specified_by || options.federation)
                         && let Some(specified_by_url) = specified_by_url
                     {
                         write!(
                             sdl,
                             " @specifiedBy(url: \"{}\")",
-                            specified_by_url.replace('"', "\\\"")
+                            escape_string(specified_by_url)
                         )
                         .ok();
                     }
@@ -391,7 +431,7 @@ impl Registry {
                             write!(sdl, " @inaccessible").ok();
                         }
                         for tag in tags {
-                            write!(sdl, " @tag(name: \"{}\")", tag.replace('"', "\\\"")).ok();
+                            write!(sdl, " @tag(name: \"{}\")", escape_string(tag)).ok();
                         }
                         if !requires_scopes.is_empty() {
                             write_requires_scopes(sdl, requires_scopes);
@@ -427,21 +467,8 @@ impl Registry {
                     return;
                 }
 
-                if name.as_str() == self.query_type && options.federation {
-                    let mut field_count = 0;
-                    for field in fields.values() {
-                        if field.name.starts_with("__")
-                            || (options.federation
-                                && matches!(&*field.name, "_service" | "_entities"))
-                        {
-                            continue;
-                        }
-                        field_count += 1;
-                    }
-                    if field_count == 0 {
-                        // is empty query root type
-                        return;
-                    }
+                if options.federation && self.is_empty_query(name) {
+                    return;
                 }
 
                 if let Some(description) = description {
@@ -462,7 +489,7 @@ impl Registry {
                 if options.federation {
                     if let Some(keys) = keys {
                         for key in keys {
-                            write!(sdl, " @key(fields: \"{}\"", key).ok();
+                            write!(sdl, " @key(fields: \"{}\"", escape_string(key)).ok();
                             if !resolvable {
                                 write!(sdl, ", resolvable: false").ok();
                             }
@@ -482,7 +509,7 @@ impl Registry {
                     }
 
                     for tag in tags {
-                        write!(sdl, " @tag(name: \"{}\")", tag.replace('"', "\\\"")).ok();
+                        write!(sdl, " @tag(name: \"{}\")", escape_string(tag)).ok();
                     }
 
                     if !requires_scopes.is_empty() {
@@ -514,11 +541,12 @@ impl Registry {
                     write!(sdl, "extend ").ok();
                 }
                 write!(sdl, "interface {}", name).ok();
+                self.write_implements(sdl, name);
 
                 if options.federation {
                     if let Some(keys) = keys {
                         for key in keys {
-                            write!(sdl, " @key(fields: \"{}\")", key).ok();
+                            write!(sdl, " @key(fields: \"{}\")", escape_string(key)).ok();
                         }
                     }
                     if *inaccessible {
@@ -526,7 +554,7 @@ impl Registry {
                     }
 
                     for tag in tags {
-                        write!(sdl, " @tag(name: \"{}\")", tag.replace('"', "\\\"")).ok();
+                        write!(sdl, " @tag(name: \"{}\")", escape_string(tag)).ok();
                     }
 
                     if !requires_scopes.is_empty() {
@@ -537,8 +565,6 @@ impl Registry {
                 for directive in directive_invocations {
                     write!(sdl, " {}", directive.sdl()).ok();
                 }
-
-                self.write_implements(sdl, name);
 
                 writeln!(sdl, " {{").ok();
                 Self::export_fields(sdl, fields.values(), options);
@@ -564,7 +590,7 @@ impl Registry {
                         write!(sdl, " @inaccessible").ok();
                     }
                     for tag in tags {
-                        write!(sdl, " @tag(name: \"{}\")", tag.replace('"', "\\\"")).ok();
+                        write!(sdl, " @tag(name: \"{}\")", escape_string(tag)).ok();
                     }
 
                     if !requires_scopes.is_empty() {
@@ -596,7 +622,7 @@ impl Registry {
                         }
 
                         for tag in &value.tags {
-                            write!(sdl, " @tag(name: \"{}\")", tag.replace('"', "\\\"")).ok();
+                            write!(sdl, " @tag(name: \"{}\")", escape_string(tag)).ok();
                         }
                     }
 
@@ -633,7 +659,7 @@ impl Registry {
                         write!(sdl, " @inaccessible").ok();
                     }
                     for tag in tags {
-                        write!(sdl, " @tag(name: \"{}\")", tag.replace('"', "\\\"")).ok();
+                        write!(sdl, " @tag(name: \"{}\")", escape_string(tag)).ok();
                     }
                 }
 
@@ -659,7 +685,7 @@ impl Registry {
                             write!(sdl, " @inaccessible").ok();
                         }
                         for tag in &field.tags {
-                            write!(sdl, " @tag(name: \"{}\")", tag.replace('"', "\\\"")).ok();
+                            write!(sdl, " @tag(name: \"{}\")", escape_string(tag)).ok();
                         }
                     }
                     for directive in &field.directive_invocations {
@@ -689,7 +715,7 @@ impl Registry {
                         write!(sdl, " @inaccessible").ok();
                     }
                     for tag in tags {
-                        write!(sdl, " @tag(name: \"{}\")", tag.replace('"', "\\\"")).ok();
+                        write!(sdl, " @tag(name: \"{}\")", escape_string(tag)).ok();
                     }
                 }
 
@@ -738,10 +764,12 @@ pub(super) fn write_description(
     let tabs = tab(options).repeat(level);
 
     if options.prefer_single_line_descriptions && !description.contains('\n') {
-        let description = description.replace('"', r#"\""#);
+        let description = escape_string(description);
         writeln!(sdl, "{tabs}\"{description}\"").ok();
     } else {
-        let description = description.replace('\n', &format!("\n{tabs}"));
+        let description = description
+            .replace("\"\"\"", "\\\"\"\"")
+            .replace('\n', &format!("\n{tabs}"));
         writeln!(sdl, "{tabs}\"\"\"\n{tabs}{description}\n{tabs}\"\"\"").ok();
     }
 }
@@ -778,7 +806,7 @@ fn write_requires_scopes(sdl: &mut String, requires_scopes: &[String]) {
             .map(|x| {
                 "[".to_string()
                     + &x.split_whitespace()
-                        .map(|y| "\"".to_string() + y + "\"")
+                        .map(|y| format!("\"{}\"", escape_string(y)))
                         .collect::<Vec<_>>()
                         .join(", ")
                     + "]"
@@ -794,6 +822,7 @@ fn escape_string(s: &str) -> String {
 
     for c in s.chars() {
         let ec = match c {
+            '"' => Some("\\\""),
             '\\' => Some("\\\\"),
             '\x08' => Some("\\b"),
             '\x0c' => Some("\\f"),
@@ -805,6 +834,9 @@ fn escape_string(s: &str) -> String {
         match ec {
             Some(ec) => {
                 res.write_str(ec).ok();
+            }
+            None if c.is_control() => {
+                write!(res, "\\u{:04x}", u32::from(c)).ok();
             }
             None => {
                 res.write_char(c).ok();
@@ -831,8 +863,8 @@ mod tests {
     #[test]
     fn test_escape_string() {
         assert_eq!(
-            escape_string("1\\\x08d\x0c3\n4\r5\t6"),
-            "1\\\\\\bd\\f3\\n4\\r5\\t6"
+            escape_string("1\\\x08d\x0c3\n4\r5\t6\"7\x1f"),
+            "1\\\\\\bd\\f3\\n4\\r5\\t6\\\"7\\u001f"
         );
     }
 
@@ -852,6 +884,7 @@ extend schema @link(
 
 "#;
         let mut registry = Registry::default();
+        registry.query_type = "Query".to_string();
         registry.add_directive(MetaDirective {
             name: "custom_type_directive".to_string(),
             description: None,
@@ -863,6 +896,30 @@ extend schema @link(
         });
         let dsl = registry.export_sdl(SDLExportOptions::new().federation().compose_directive());
         assert_eq!(dsl, expected)
+    }
+
+    #[test]
+    fn test_order_of_composed_directives() {
+        let mut registry = Registry::default();
+        registry.query_type = "Query".to_string();
+        for n in 0..20 {
+            registry.add_directive(MetaDirective {
+                name: format!("directive{n}"),
+                description: None,
+                locations: vec![__DirectiveLocation::OBJECT],
+                args: Default::default(),
+                is_repeatable: false,
+                visible: None,
+                composable: Some(format!("https://example.com/{:02}/v1.0", 19 - n)),
+            });
+        }
+        let sdl = registry.export_sdl(SDLExportOptions::new().federation().compose_directive());
+        let urls = sdl
+            .lines()
+            .filter(|line| line.contains("example.com"))
+            .collect::<Vec<_>>();
+        assert_eq!(urls.len(), 20);
+        assert!(urls.is_sorted(), "{urls:?}");
     }
 
     #[test]

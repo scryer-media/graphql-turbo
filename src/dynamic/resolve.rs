@@ -21,7 +21,7 @@ use crate::{
 #[derive(SimpleObject)]
 #[graphql(internal, name = "_Service")]
 struct Service {
-    sdl: Option<String>,
+    sdl: String,
 }
 
 type BoxFieldFuture<'a> = Pin<Box<dyn Future<Output = ServerResult<(Name, Value)>> + 'a + Send>>;
@@ -153,11 +153,10 @@ fn collect_service_field<'a>(
 
             let output_type = crate::OutputType::resolve(
                 &Service {
-                    sdl: Some(
-                        ctx.schema_env
-                            .registry
-                            .export_sdl(SDLExportOptions::new().federation().compose_directive()),
-                    ),
+                    sdl: ctx
+                        .schema_env
+                        .registry
+                        .export_sdl(SDLExportOptions::new().federation().compose_directive()),
                 },
                 &ctx_obj,
                 ctx_field.item,
