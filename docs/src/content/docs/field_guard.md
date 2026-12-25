@@ -2,7 +2,9 @@
 title: Field Guard
 ---
 
-You can define a `guard` for the fields of `Object`, `SimpleObject`, `ComplexObject` and `Subscription`, it will be executed before calling the resolver function, and an error will be returned if it fails.
+A guard decides whether a field is resolved. It runs before the resolver, and its error is that of the field. A field that may be null is `null` then, and the rest of the response is there.
+
+`guard` works on the fields of `Object`, `SimpleObject`, `ComplexObject` and `Subscription`, and on such a type as a whole, where it is for each of its fields.
 
 ```rust
 # extern crate graphql_turbo;
@@ -34,7 +36,7 @@ impl Guard for RoleGuard {
 }
 ```
 
-Use it with the `guard` attribute:
+`guard` takes an expression that makes the guard. `and` and `or` combine two of them; if both sides of an `or` refuse, the error is that of the second:
 
 ```rust
 # extern crate graphql_turbo;
@@ -55,9 +57,9 @@ struct Query {
 }
 ```
 
-## Use parameter value
+## With the arguments
 
-Sometimes guards need to use field parameters, you need to pass the parameter value when creating the guard like this:
+The expression can use the arguments of the field:
 
 ```rust
 # extern crate graphql_turbo;
@@ -93,3 +95,43 @@ impl Query {
     }
 }
 ```
+
+## A function as a guard
+
+A function that takes a `&Context` and returns a `Result<()>` is a guard as well:
+
+```rust
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+struct User;
+
+fn signed_in(ctx: &Context<'_>) -> Result<()> {
+    match ctx.data_opt::<User>() {
+        Some(_) => Ok(()),
+        None => Err("Sign in first.".into()),
+    }
+}
+
+struct Query;
+
+#[Object]
+impl Query {
+    #[graphql(guard = "signed_in")]
+    async fn secret(&self) -> Option<i32> {
+        Some(42)
+    }
+}
+
+# #[tokio::main]
+# async fn main() {
+let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+let response = schema.execute("{ secret }").await;
+assert_eq!(response.data, value!({ "secret": null }));
+assert_eq!(response.errors[0].message, "Sign in first.");
+
+let response = schema.execute(Request::new("{ secret }").data(User)).await;
+assert_eq!(response.data, value!({ "secret": 42 }));
+# }
+```
+
+A guard does not hide the field in the schema. [Visibility](visibility.md) does that.

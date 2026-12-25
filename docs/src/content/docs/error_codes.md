@@ -1,0 +1,120 @@
+---
+title: Error codes
+---
+
+An error that the library makes has a `code` in its `extensions`. It stays the same when the words of the `message` change, so let a client decide by the code.
+
+```rust
+# extern crate graphql_turbo;
+use graphql_turbo::*;
+
+struct Query;
+
+#[Object]
+impl Query {
+    async fn value(&self) -> i32 {
+        1
+    }
+}
+
+# #[tokio::main]
+# async fn main() {
+let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+let response = schema.execute("{ price }").await;
+assert_eq!(response.errors[0].code, Some(ErrorCode::ValidationFailed));
+assert_eq!(ErrorCode::ValidationFailed.as_str(), "GRAPHQL_VALIDATION_FAILED");
+assert_eq!(ErrorCode::from_wire("QUERY_TOO_DEEP"), Some(ErrorCode::QueryTooDeep));
+# }
+```
+
+`ErrorCode::ALL` has all of them. An error of a resolver has a code only if the resolver [sets one](error_extensions.md).
+
+The status is that of a request that is refused as a whole. A request that was executed has status 200, whatever errors its fields have. [HTTP requests](http_requests.md#status-and-content-type) has the rules, and the option that sends 200 for all.
+
+## Documents
+
+| Code | Status | Cause |
+| --- | --- | --- |
+| `GRAPHQL_PARSE_FAILED` | 400 | The query is not a GraphQL document. |
+| `GRAPHQL_VALIDATION_FAILED` | 422 | The query does not fit the schema. |
+| `OPERATION_RESOLUTION_FAILURE` | 422 | The document has no operation of the name that the request asks for, or has several and the request names none. |
+| `OPERATION_NOT_SUPPORTED` | 422 | The schema or the transport has no operations of this type. |
+| `INTROSPECTION_DISABLED` | 422 | The server does not answer questions about its schema. It is an error of the field `__schema` or `__type`, so the status is 200 in most cases. |
+
+## Values
+
+| Code | Status | Cause |
+| --- | --- | --- |
+| `BAD_USER_INPUT` | 422 | A value is not one of its type, or a `custom` validator refused it. |
+| `VALUE_TOO_LARGE`, `VALUE_TOO_SMALL`, `VALUE_NOT_MULTIPLE` | 422 | The validators `maximum`, `minimum` and `multiple_of`. |
+| `VALUE_TOO_LONG`, `VALUE_TOO_SHORT` | 422 | The validators of the length of a text. |
+| `TOO_MANY_ITEMS`, `TOO_FEW_ITEMS` | 422 | The validators `max_items` and `min_items`. |
+| `VALUE_PATTERN_MISMATCH` | 422 | The validator `regex`. |
+
+A validator runs with its field, so its error is that of a field, and the response has status 200 for it. [Scalars](scalars.md#a-value-that-is-refused) has the extensions of these errors.
+
+## Limits
+
+All have the `limit` in their extensions. [Limits](limits.md) has the settings.
+
+| Code | Status | Setting |
+| --- | --- | --- |
+| `QUERY_TOO_DEEP` | 422 | `limit_depth` |
+| `QUERY_TOO_COMPLEX` | 422 | `limit_complexity` |
+| `RECURSION_LIMIT_EXCEEDED` | 422 | `limit_recursive_depth` |
+| `ALIAS_LIMIT_EXCEEDED` | 422 | `limit_aliases` |
+| `DIRECTIVE_LIMIT_EXCEEDED` | 422 | `limit_directives` |
+| `TOO_MANY_NESTED_DIRECTIVES` | 422 | `limit_nested_directives` |
+| `TOO_MANY_SELECTIONS` | 422 | `limit_selections` |
+| `INTROSPECTION_TOO_DEEP` | 422 | `limit_introspection_depth` |
+| `TOO_MANY_VALIDATION_ERRORS` | 422 | `limit_validation_errors` |
+| `TOO_MANY_FIELD_COMPARISONS` | 422 | `limit_field_comparisons` |
+| `TOO_MANY_INPUT_VALUES` | 422 | `limit_input_values`, and `max_json_values` of the request |
+| `TOO_MANY_EXECUTION_ERRORS` | 422 | `limit_execution_errors` |
+| `RESPONSE_TOO_LARGE` | 422 | `limit_response_bytes` |
+| `BATCH_TOO_LARGE` | 422 | `max_batch_size` |
+| `TOO_MANY_OPERATIONS` | — | `max_operations` and `max_operations_size` of a WebSocket |
+
+## HTTP
+
+| Code | Status | Cause |
+| --- | --- | --- |
+| `BAD_REQUEST` | 422 | The body is no GraphQL request. |
+| `BATCH_NOT_SUPPORTED` | 422 | The server takes no list of requests here. |
+| `METHOD_NOT_ALLOWED` | 405 | The method is not one for this request. The header `Allow` has those that are. |
+| `UNSUPPORTED_MEDIA_TYPE` | 415 | The server does not read this content type. |
+| `UNSUPPORTED_CONTENT_ENCODING` | 415 | The body is compressed, and nothing in front of the handler decodes it. |
+| `INVALID_BODY_ENCODING` | 400 | The body is not encoded the way its headers say. |
+| `NOT_ACCEPTABLE` | 406 | The client accepts no content type that the server answers with. |
+| `PREFLIGHT_REQUIRED` | 400 | Any web page could have made a browser send the request. |
+| `PAYLOAD_TOO_LARGE` | 413 | The JSON or a file is too large. |
+
+## Uploads
+
+| Code | Status | Cause |
+| --- | --- | --- |
+| `UPLOAD_MALFORMED` | 400 | The multipart body, or the map of its files, is malformed. |
+| `UPLOAD_MISSING_FILE` | 400 | A file that the map names is not there. |
+| `UPLOAD_UNMAPPED_FILE` | 400 | The map does not name a file that is there. |
+| `UPLOAD_DUPLICATE_PART` | 400 | A part is there twice, or the map names it twice. |
+| `UPLOAD_LIMIT_EXCEEDED` | 400 | There are too many files, parts or headers. |
+| `UPLOAD_ENCODING_NOT_SUPPORTED` | 400 | The server does not decode the `Content-Transfer-Encoding` of a part. |
+| `UPLOAD_STORAGE_FAILED` | 500 | The server could not store the files. The client can send the request again. |
+
+## Persisted queries
+
+| Code | Status | Cause |
+| --- | --- | --- |
+| `PERSISTED_QUERY_NOT_FOUND` | 200 | The hash is unknown. The client sends the text with it. |
+| `PERSISTED_QUERY_NOT_SUPPORTED` | 200 | The server has no persisted queries, and there is no text. |
+| `PERSISTED_QUERY_HASH_MISMATCH` | 400 | The hash is not the one of the text. |
+| `PERSISTED_QUERY_INVALID` | 400 | What the request says about its persisted query is malformed. |
+| `PERSISTED_QUERY_NOT_IN_LIST` | 422 | The query is not in the list of the server. |
+
+## The server
+
+| Code | Status | Cause |
+| --- | --- | --- |
+| `INTERNAL_SERVER_ERROR` | 500 | The server is at fault, not the request. |
+| `DATA_NOT_LOADED` | 500 | A `DataLoader` ended without a result. |
+| `SCHEMA_ONLY` | 501 | The program was built [without the resolvers](sdl_export.md#a-build-without-the-resolvers). |

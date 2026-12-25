@@ -2,9 +2,9 @@
 title: Integrations
 ---
 
-`Async-graphql` supports several common Rust web servers.
+Two crates connect a schema with a web server:
 
-- Actix-web [graphql-turbo-actix-web](https://crates.io/crates/graphql-turbo-actix-web)
-- Axum [graphql-turbo-axum](https://crates.io/crates/graphql-turbo-axum)
+- [axum](integrations_to_axum.md), with [graphql-turbo-axum](https://crates.io/crates/graphql-turbo-axum)
+- [actix-web](integrations_to_actix_web.md), with [graphql-turbo-actix-web](https://crates.io/crates/graphql-turbo-actix-web)
 
-**Even if the server you are currently using is not in the above list, it is quite simple to implement similar functionality yourself.**
+Both take the same requests and answer them in the same way, which [HTTP requests](http_requests.md) and [WebSockets](websockets.md) describe. For another server, the module `http` of the library has [the parts](http_requests.md#a-server-of-your-own) that these two are made of.

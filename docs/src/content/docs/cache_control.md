@@ -2,19 +2,13 @@
 title: Cache control
 ---
 
-Production environments often rely on caching to improve performance.
+`cache_control` says how long the value of a field may be cached, and by whom. The response has the strictest of what its fields say, and the integrations send that as the header `Cache-Control`.
 
-A GraphQL query will call multiple resolver functions and each resolver can have a different cache definition. Some may cache for a few seconds, some may cache for a few hours, some may be the same for all users, and some may be different for each session.
+- `max_age` is a number of seconds. The smallest one of the response counts.
+- `private` is for a value that belongs to one user. One such field makes the whole response `private`. Without it, the value is `public`.
+- `no_cache` is for a value that a cache has to ask for again each time.
 
-`Async-graphql` provides a mechanism that allows you to define the cache time and scope for each resolver.
-
-You can define cache parameters on the object or on its fields. The following example shows two uses of cache control parameters.
-
-You can use `max_age` parameters to control the age of the cache (in seconds), and you can also use `public` and `private` to control the scope of the cache. When you do not specify it, the scope will default to `public`.
-
-when querying multiple resolvers, the results of all cache control parameters will be combined and the `max_age` minimum value will be taken. If the scope of any object or field is `private`, the result will be `private`.
-
-We can use `QueryResponse` to get a merged cache control result from a query result, and call `CacheControl::value` to get the corresponding HTTP header.
+It stands on an object, for all of its fields, or on a field. In a program, `Response::cache_control` has the result, and `CacheControl::value` the text of the header.
 
 ```rust
 # extern crate graphql_turbo;
@@ -38,22 +32,11 @@ impl Query {
 }
 ```
 
-The following are different queries corresponding to different cache control results:
-
-```graphql
-# max_age=30
-{ value1 }
-```
-
-```graphql
-# max_age=30, private
-{ value1 value2 }
-```
-
-```graphql
-# max_age=60
-{ value3 }
-```
+| Query | Header |
+| --- | --- |
+| `{ value1 }` | `max-age=30` |
+| `{ value1 value2 }` | `max-age=30, private` |
+| `{ value3 }` | `max-age=60` |
 
 ## Fields that need a max age
 
