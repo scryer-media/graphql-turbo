@@ -60,6 +60,8 @@ Changes made to that work since are listed in the sections below.
   the axum and actix-web integrations do is compiled once, in this library, where
   it does not depend on the types of the crate that uses them.
 - `Schema::execute` and `Schema::execute_batch` return a `BoxFuture`.
+- `DataLoader` keeps its batches, running loads and cache without their types, so
+  a further loader costs little more than its own `load`.
 
 ### Memory
 
@@ -143,6 +145,8 @@ What a crate that uses the library has to change:
   `NotLoaded`; it used to wait forever, along with every later load of the same
   key type. A load whose loader panicked ends with it as well, where it used to
   panic. `?` in a resolver works as before.
+- `Loader::load` gets each key once, in the order they were first asked for. The
+  order was random.
 - The document cache remembers a document only after the validation rules ran on
   it, and never under the text of another query. A document that an extension
   puts in the place of the parsed one is checked in full.
