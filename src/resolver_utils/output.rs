@@ -704,9 +704,16 @@ pub fn object<'a>(value: &'a dyn ContainerType) -> View<'a> {
 
 /// An argument that has a default. `None` if the query leaves it out.
 #[doc(hidden)]
+#[expect(
+    clippy::question_mark,
+    reason = "`?` is one more function for each type"
+)]
 pub fn arg_or<T: InputType>(ctx: &Context<'_>, name: &str) -> Result<Option<T>, Box<ServerError>> {
     let mut argument = Argument::default();
-    let mut value = ctx.argument(name, &mut argument)?;
+    let mut value = match ctx.argument(name, &mut argument) {
+        Ok(value) => value,
+        Err(err) => return Err(err),
+    };
     if argument.is_absent() {
         return Ok(None);
     }
