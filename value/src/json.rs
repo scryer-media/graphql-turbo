@@ -246,18 +246,26 @@ fn read_error(err: &engine::Error, json: &[u8]) -> Error {
 ///
 /// # Errors
 ///
-/// When the value has something in it that JSON has not.
+/// When the value has something in it that JSON has not, such as a float that is
+/// infinite or not a number.
 pub fn to_vec<T: Serialize + ?Sized>(value: &T) -> Result<Vec<u8>> {
+    check_finite(value)?;
     engine::to_vec(value).map_err(|_| Error::new(ErrorKind::Unwritable))
 }
 
-/// Appends the JSON of any value. A float that is not finite is an error, as in
-/// [`to_value`](crate::to_value). After an error there may be a part of the JSON.
-#[doc(hidden)]
-pub fn write_finite<T: Serialize + ?Sized>(out: &mut Vec<u8>, value: &T) -> Result<()> {
-    if !crate::finite::is_finite(value) {
-        return Err(Error::new(ErrorKind::Unwritable));
+/// The libraries write `null` for a float that JSON has no text for.
+fn check_finite<T: Serialize + ?Sized>(value: &T) -> Result<()> {
+    if crate::finite::is_finite(value) {
+        Ok(())
+    } else {
+        Err(Error::new(ErrorKind::Unwritable))
     }
+}
+
+/// Appends the JSON of any value. After an error there may be a part of it.
+#[doc(hidden)]
+pub fn append<T: Serialize + ?Sized>(out: &mut Vec<u8>, value: &T) -> Result<()> {
+    check_finite(value)?;
     engine::to_writer(out, value).map_err(|_| Error::new(ErrorKind::Unwritable))
 }
 
@@ -265,8 +273,10 @@ pub fn write_finite<T: Serialize + ?Sized>(out: &mut Vec<u8>, value: &T) -> Resu
 ///
 /// # Errors
 ///
-/// When the value has something in it that JSON has not.
+/// When the value has something in it that JSON has not, such as a float that is
+/// infinite or not a number.
 pub fn to_string<T: Serialize + ?Sized>(value: &T) -> Result<String> {
+    check_finite(value)?;
     engine::to_string(value).map_err(|_| Error::new(ErrorKind::Unwritable))
 }
 
@@ -544,7 +554,12 @@ mod tests {
     fn values_are_written() {
         assert_eq!(to_string(&Point { x: -1 }).unwrap(), "{\"x\":-1}");
         assert_eq!(to_vec(&Point { x: -1 }).unwrap(), b"{\"x\":-1}");
-        assert_eq!(to_string(&[f64::NAN, 1e300]).unwrap(), "[null,1e+300]");
+        assert_eq!(to_string(&[1.5, 1e300]).unwrap(), "[1.5,1e+300]");
+        for float in [f64::NAN, f64::INFINITY] {
+            let value = [Some(float), None];
+            assert_eq!(to_string(&value).unwrap_err().kind(), ErrorKind::Unwritable);
+            assert_eq!(to_vec(&value).unwrap_err().kind(), ErrorKind::Unwritable);
+        }
         assert_eq!(to_string(&HashMap::from([(1, 2)])).unwrap(), "{\"1\":2}");
         let err = to_string(&BTreeMap::from([(vec![1], 2)])).unwrap_err();
         assert_eq!(err.kind(), ErrorKind::Unwritable);

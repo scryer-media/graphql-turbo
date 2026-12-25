@@ -1,7 +1,7 @@
 use std::{
     char::ParseCharError,
     convert::Infallible,
-    fmt::Display,
+    fmt::{self, Display},
     num::{ParseFloatError, ParseIntError},
     ops::{Deref, DerefMut},
     str::ParseBoolError,
@@ -11,7 +11,10 @@ use serde::{Serialize, de::DeserializeOwned};
 
 use base64_simd::{AsOut, URL_SAFE_NO_PAD};
 
-use crate::{ID, JsonWriter, Result, json, resolver_utils::no_json};
+use crate::{
+    ID, JsonWriter, Result, json,
+    resolver_utils::{no_json, not_finite},
+};
 
 /// Cursor type
 ///
@@ -68,39 +71,68 @@ macro_rules! cursor_type_int_impl {
 
 cursor_type_int_impl! { isize i8 i16 i32 i64 i128 usize u8 u16 u32 u64 u128 }
 
-impl CursorType for f32 {
-    type Error = ParseFloatError;
+/// Why a cursor is not a float.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum FloatCursorError {
+    /// It is no number.
+    Parse(ParseFloatError),
+    /// It is infinite or `NaN`, or too large for the type.
+    NotFinite,
+}
 
-    fn decode_cursor(s: &str) -> std::result::Result<Self, Self::Error> {
-        s.parse()
-    }
-
-    fn encode_cursor(&self) -> Result<String> {
-        Ok(self.to_string())
-    }
-
-    fn write_cursor(&self, out: &mut JsonWriter) -> Result<()> {
-        out.display(self);
-        Ok(())
+impl Display for FloatCursorError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Parse(err) => err.fmt(f),
+            Self::NotFinite => f.write_str("not a finite number"),
+        }
     }
 }
 
-impl CursorType for f64 {
-    type Error = ParseFloatError;
-
-    fn decode_cursor(s: &str) -> std::result::Result<Self, Self::Error> {
-        s.parse()
-    }
-
-    fn encode_cursor(&self) -> Result<String> {
-        Ok(self.to_string())
-    }
-
-    fn write_cursor(&self, out: &mut JsonWriter) -> Result<()> {
-        out.display(self);
-        Ok(())
+impl std::error::Error for FloatCursorError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Parse(err) => Some(err),
+            Self::NotFinite => None,
+        }
     }
 }
+
+macro_rules! cursor_type_float_impl {
+    ($($t:ty)*) => {$(
+        /// A float that is infinite or not a number is no cursor: it has no place
+        /// in an order.
+        impl CursorType for $t {
+            type Error = FloatCursorError;
+
+            fn decode_cursor(s: &str) -> std::result::Result<Self, Self::Error> {
+                match s.parse::<$t>() {
+                    Ok(value) if value.is_finite() => Ok(value),
+                    Ok(_) => Err(FloatCursorError::NotFinite),
+                    Err(err) => Err(FloatCursorError::Parse(err)),
+                }
+            }
+
+            fn encode_cursor(&self) -> Result<String> {
+                if !self.is_finite() {
+                    return Err(not_finite("A cursor", f64::from(*self)));
+                }
+                Ok(self.to_string())
+            }
+
+            fn write_cursor(&self, out: &mut JsonWriter) -> Result<()> {
+                if !self.is_finite() {
+                    return Err(not_finite("A cursor", f64::from(*self)));
+                }
+                out.display(self);
+                Ok(())
+            }
+        }
+    )*}
+}
+
+cursor_type_float_impl! { f32 f64 }
 
 impl CursorType for char {
     type Error = ParseCharError;
@@ -272,7 +304,7 @@ where
 
     fn encode_cursor(&self) -> Result<String> {
         let mut json = Vec::new();
-        json::write_finite(&mut json, &self.0).map_err(|err| no_json("A cursor", err))?;
+        json::append(&mut json, &self.0).map_err(|err| no_json("A cursor", err))?;
         Ok(URL_SAFE_NO_PAD.encode_to_string(json))
     }
 
@@ -282,7 +314,7 @@ where
         let start = out.len();
         // The JSON is made where the text goes, as both libraries are quickest at
         // writing to a `Vec`, and then moves out of its way.
-        if let Err(err) = json::write_finite(out, &self.0) {
+        if let Err(err) = json::append(out, &self.0) {
             out.truncate(start - 1);
             return Err(no_json("A cursor", err));
         }
@@ -452,6 +484,29 @@ mod tests {
         out.raw("[");
         assert!(cursor.write_cursor(&mut out).is_err());
         assert_eq!(out.finish().to_string(), "[");
+    }
+
+    #[test]
+    fn a_plain_float_is_a_cursor_if_it_is_finite() {
+        assert_eq!(f64::decode_cursor("-1.5e3"), Ok(-1500.0));
+        assert!(matches!(
+            f64::decode_cursor("one"),
+            Err(FloatCursorError::Parse(_))
+        ));
+        for text in ["NaN", "nan", "inf", "-Infinity", "1e999"] {
+            let refused = Some(FloatCursorError::NotFinite);
+            assert_eq!(f64::decode_cursor(text).err(), refused, "{text}");
+            assert_eq!(f32::decode_cursor(text).err(), refused, "{text}");
+        }
+        for float in [f64::NAN, f64::INFINITY] {
+            let mut out = JsonWriter::default();
+            out.raw("[");
+            assert!(float.encode_cursor().is_err());
+            assert!(float.write_cursor(&mut out).is_err());
+            assert!((float as f32).encode_cursor().is_err());
+            assert!((float as f32).write_cursor(&mut out).is_err());
+            assert_eq!(out.finish().to_string(), "[");
+        }
     }
 
     #[test]

@@ -654,6 +654,11 @@ What a crate that uses the library has to change:
   an error at its field. It was an empty cursor. An `OpaqueCursor` with a float in
   it that is infinite or not a number is such an error too. It had `null` for the
   float, which failed when the cursor came back.
+- An `f32` or `f64` cursor that is `NaN` or infinite is refused both ways. The
+  `Error` of these cursors is `connection::FloatCursorError`, and was
+  `ParseFloatError`.
+- `json::to_string` and `json::to_vec` fail for a float that is infinite or not a
+  number, with `ErrorKind::Unwritable`, as `to_value` does. They wrote `null`.
 - `InputType::to_value` returns a `Result`. A default that has no value is
   `SchemaError::InvalidDefault`, and an argument of a directive that has none is
   `SchemaError::InvalidDirectiveArgument`; both were `null`. The `apply` of a
