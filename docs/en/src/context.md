@@ -164,3 +164,45 @@ impl Query {
     }
 }
 ```
+
+### Interfaces and unions
+
+A field that returns an interface or a union can have fragments for one type only. `look_ahead()` and `field()` answer for all types together: a field is selected if it is selected for any of them. Ask for one type with `on::<T>()`, or with `for_type("Name")`, which also works for a dynamic schema:
+
+```rust
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+# #[derive(SimpleObject)]
+# #[graphql(getters)]
+# struct Movie { title: String, credits: Vec<String> }
+# #[derive(SimpleObject)]
+# #[graphql(getters)]
+# struct Series { title: String, credits: Vec<String> }
+#[derive(Interface)]
+#[graphql(
+    field(name = "title", ty = "&String"),
+    field(name = "credits", ty = "&Vec<String>")
+)]
+enum Title {
+    Movie(Movie),
+    Series(Series),
+}
+
+struct Query;
+
+#[Object]
+impl Query {
+    async fn titles(&self, ctx: &Context<'_>) -> Vec<Title> {
+        // For a query like `titles { title ... on Movie { credits } }`
+        let selected = ctx.look_ahead();
+        let any = selected.field("credits").exists(); // true
+        let movies = selected.on::<Movie>().field("credits").exists(); // true
+        let series = selected.for_type("Series").field("credits").exists(); // false
+        # let _ = (any, movies, series);
+        # vec![]
+        // ...
+    }
+}
+```
+
+The type is that of the fields directly below. `SelectionField::for_type` does the same for `selection_set()`.

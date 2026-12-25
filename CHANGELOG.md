@@ -779,6 +779,10 @@ What a crate that uses the library has to change:
 
 ### Behaviour
 
+- Look-ahead can ask about one type. `Lookahead::for_type("Movie")`,
+  `Lookahead::on::<Movie>()` and `SelectionField::for_type` leave out the
+  selections in fragments on other types. Without a type a field that is selected
+  for one implementer of an interface is selected, as before.
 - The macros say what is wrong with an argument that is a reference to something
   other than text, such as `&[u8]`, and with a `&Context` that does not come right
   after `&self`. Both were errors in the generated code.

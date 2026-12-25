@@ -162,3 +162,45 @@ impl Query {
     }
 }
 ```
+
+### 接口和联合
+
+返回接口或联合的字段可以包含只针对某一个类型的片段。`look_ahead()` 和 `field()` 对所有类型一起回答：只要字段对其中任何一个类型被选择，就算被选择。用 `on::<T>()` 或 `for_type("Name")` 询问某一个类型，后者也适用于动态模式：
+
+```rust
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+# #[derive(SimpleObject)]
+# #[graphql(getters)]
+# struct Movie { title: String, credits: Vec<String> }
+# #[derive(SimpleObject)]
+# #[graphql(getters)]
+# struct Series { title: String, credits: Vec<String> }
+#[derive(Interface)]
+#[graphql(
+    field(name = "title", ty = "&String"),
+    field(name = "credits", ty = "&Vec<String>")
+)]
+enum Title {
+    Movie(Movie),
+    Series(Series),
+}
+
+struct Query;
+
+#[Object]
+impl Query {
+    async fn titles(&self, ctx: &Context<'_>) -> Vec<Title> {
+        // For a query like `titles { title ... on Movie { credits } }`
+        let selected = ctx.look_ahead();
+        let any = selected.field("credits").exists(); // true
+        let movies = selected.on::<Movie>().field("credits").exists(); // true
+        let series = selected.for_type("Series").field("credits").exists(); // false
+        # let _ = (any, movies, series);
+        # vec![]
+        // ...
+    }
+}
+```
+
+该类型只针对直接下一级的字段。`SelectionField::for_type` 对 `selection_set()` 起同样的作用。

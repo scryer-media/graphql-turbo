@@ -1,14 +1,26 @@
+use std::borrow::Cow;
+
 use crate::{
-    Context, Name, Positioned, SelectionField,
+    Context, Name, OutputType, Positioned, SelectionField,
+    context::selected_on,
     hash::IndexMap,
-    parser::types::{Field, FragmentDefinition, Selection, SelectionSet},
+    parser::types::{Field, FragmentDefinition, Selection},
 };
 
 /// A selection performed by a query.
+///
+/// A field that returns an interface or a union can have selections for one of
+/// its types only. Without a type a `Lookahead` answers for all of them: a field
+/// [exists](Self::exists) if it is selected for any type.
+/// [`for_type`](Self::for_type) and [`on`](Self::on) ask about one.
+///
+/// What `@skip` and `@include` leave out is not selected.
 pub struct Lookahead<'a> {
     fragments: &'a IndexMap<Name, Positioned<FragmentDefinition>>,
     fields: Vec<&'a Field>,
     context: &'a Context<'a>,
+    /// The type whose selections are asked for, or all of them.
+    on: Option<&'a str>,
 }
 
 impl<'a> Lookahead<'a> {
@@ -21,6 +33,7 @@ impl<'a> Lookahead<'a> {
             fragments,
             fields: vec![field],
             context,
+            on: None,
         }
     }
 
@@ -33,14 +46,88 @@ impl<'a> Lookahead<'a> {
     pub fn field(&self, name: &str) -> Self {
         let mut fields = Vec::new();
         for field in &self.fields {
-            filter(&mut fields, self.fragments, &field.selection_set.node, name)
+            self.filter(&mut fields, &field.selection_set.node.items, name)
         }
 
         Self {
             fragments: self.fragments,
             fields,
             context: self.context,
+            on: None,
         }
+    }
+
+    /// The same selection with only the fields that an object of a type has:
+    /// those outside of fragments, and those in fragments on the type, on an
+    /// interface it implements or on a union it is in. For an interface these
+    /// are the fields that all of its objects have.
+    ///
+    /// It is about the fields directly below. What these return is of another
+    /// type, and has all of its selections again.
+    ///
+    /// ```
+    /// use graphql_turbo::*;
+    ///
+    /// #[derive(SimpleObject)]
+    /// #[graphql(getters)]
+    /// struct Movie {
+    ///     title: String,
+    ///     minutes: i32,
+    /// }
+    ///
+    /// #[derive(SimpleObject)]
+    /// #[graphql(getters)]
+    /// struct Series {
+    ///     title: String,
+    ///     minutes: i32,
+    /// }
+    ///
+    /// #[derive(Interface)]
+    /// #[graphql(
+    ///     field(name = "title", ty = "&String"),
+    ///     field(name = "minutes", ty = "&i32")
+    /// )]
+    /// enum Media {
+    ///     Movie(Movie),
+    ///     Series(Series),
+    /// }
+    ///
+    /// struct Query;
+    ///
+    /// #[Object]
+    /// impl Query {
+    ///     async fn media(&self, ctx: &Context<'_>) -> Vec<Media> {
+    ///         let selected = ctx.look_ahead();
+    ///         // For any type.
+    ///         assert!(selected.field("minutes").exists());
+    ///         // For one.
+    ///         assert!(selected.on::<Movie>().field("minutes").exists());
+    ///         assert!(!selected.for_type("Series").field("minutes").exists());
+    ///         vec![]
+    ///     }
+    /// }
+    ///
+    /// # tokio::runtime::Runtime::new().unwrap().block_on(async move {
+    /// let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+    /// let query = "{ media { title ... on Movie { minutes } } }";
+    /// assert!(schema.execute(query).await.is_ok());
+    /// # });
+    /// ```
+    #[must_use]
+    pub fn for_type(&self, type_name: &str) -> Self {
+        Self {
+            fragments: self.fragments,
+            fields: self.fields.clone(),
+            context: self.context,
+            on: Some(self.context.schema_env.registry.known_name(type_name)),
+        }
+    }
+
+    /// [`for_type`](Self::for_type) with the name of a Rust type.
+    #[must_use]
+    pub fn on<T: OutputType>(&self) -> Self {
+        let name: Cow<'static, str> = T::type_name();
+        self.for_type(&name)
     }
 
     /// Returns true if field exists otherwise return false.
@@ -53,7 +140,8 @@ impl<'a> Lookahead<'a> {
     /// `Lookahead`.
     ///
     /// There will be multiple fields in situations where the same field is
-    /// queried twice.
+    /// queried twice. After [`for_type`](Self::for_type) their
+    /// [`selection_set`](SelectionField::selection_set) is for that type too.
     pub fn selection_fields(&self) -> Vec<SelectionField<'a>> {
         self.fields
             .iter()
@@ -61,8 +149,37 @@ impl<'a> Lookahead<'a> {
                 fragments: self.fragments,
                 field,
                 context: self.context,
+                on: self.on,
             })
             .collect()
+    }
+
+    fn filter(&self, fields: &mut Vec<&'a Field>, items: &'a [Positioned<Selection>], name: &str) {
+        for item in items {
+            let (condition, selection_set) = match &item.node {
+                Selection::Field(field) => {
+                    if field.node.name.node == name {
+                        fields.push(&field.node)
+                    }
+                    continue;
+                }
+                Selection::InlineFragment(fragment) => (
+                    fragment.node.type_condition.as_ref(),
+                    &fragment.node.selection_set,
+                ),
+                Selection::FragmentSpread(spread) => {
+                    match self.fragments.get(&spread.node.fragment_name.node) {
+                        Some(fragment) => (
+                            Some(&fragment.node.type_condition),
+                            &fragment.node.selection_set,
+                        ),
+                        None => continue,
+                    }
+                }
+            };
+            let selected = selected_on(self.context, self.on, condition, selection_set);
+            self.filter(fields, selected, name);
+        }
     }
 }
 
@@ -72,56 +189,29 @@ impl<'a> From<SelectionField<'a>> for Lookahead<'a> {
             fragments: selection_field.fragments,
             fields: vec![selection_field.field],
             context: selection_field.context,
+            on: selection_field.on,
         }
     }
 }
 
 /// Convert a slice of `SelectionField`s to a `Lookahead`.
 /// Assumes all `SelectionField`s are from the same query and thus have the same
-/// fragments.
+/// fragments. They are asked about [one type](Lookahead::for_type) if all of
+/// them are for that type.
 ///
 /// Fails if either no `SelectionField`s were provided.
 impl<'a> TryFrom<&[SelectionField<'a>]> for Lookahead<'a> {
     type Error = ();
 
     fn try_from(selection_fields: &[SelectionField<'a>]) -> Result<Self, Self::Error> {
-        if selection_fields.is_empty() {
-            Err(())
-        } else {
-            Ok(Lookahead {
-                fragments: selection_fields[0].fragments,
-                fields: selection_fields
-                    .iter()
-                    .map(|selection_field| selection_field.field)
-                    .collect(),
-                context: selection_fields[0].context,
-            })
-        }
-    }
-}
-
-fn filter<'a>(
-    fields: &mut Vec<&'a Field>,
-    fragments: &'a IndexMap<Name, Positioned<FragmentDefinition>>,
-    selection_set: &'a SelectionSet,
-    name: &str,
-) {
-    for item in &selection_set.items {
-        match &item.node {
-            Selection::Field(field) => {
-                if field.node.name.node == name {
-                    fields.push(&field.node)
-                }
-            }
-            Selection::InlineFragment(fragment) => {
-                filter(fields, fragments, &fragment.node.selection_set.node, name)
-            }
-            Selection::FragmentSpread(spread) => {
-                if let Some(fragment) = fragments.get(&spread.node.fragment_name.node) {
-                    filter(fields, fragments, &fragment.node.selection_set.node, name)
-                }
-            }
-        }
+        let first = selection_fields.first().ok_or(())?;
+        let same = selection_fields.iter().all(|field| field.on == first.on);
+        Ok(Lookahead {
+            fragments: first.fragments,
+            fields: selection_fields.iter().map(|field| field.field).collect(),
+            context: first.context,
+            on: first.on.filter(|_| same),
+        })
     }
 }
 

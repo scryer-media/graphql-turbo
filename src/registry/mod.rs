@@ -1953,6 +1953,29 @@ impl Registry {
         self.implements.entry(ty).or_default().insert(interface);
     }
 
+    /// The name of a type as the schema has it. Without such a type it is empty,
+    /// which is the name of none.
+    pub(crate) fn known_name(&self, type_name: &str) -> &str {
+        self.types
+            .get_key_value(type_name)
+            .map_or("", |(name, _)| name)
+    }
+
+    /// Whether a fragment on `condition` is about objects of the type
+    /// `type_name`: that is the type itself, an interface it implements, or a
+    /// union it is in.
+    pub(crate) fn covers(&self, condition: &str, type_name: &str) -> bool {
+        type_name == condition
+            || self
+                .implements
+                .get(type_name)
+                .is_some_and(|interfaces| interfaces.contains(condition))
+            || self
+                .types
+                .get(condition)
+                .is_some_and(|ty| ty.is_possible_type(type_name))
+    }
+
     pub fn add_keys(&mut self, ty: &str, keys: impl Into<Text>) {
         let all_keys = match self.types.get_mut(ty) {
             Some(MetaType::Object { keys: all_keys, .. }) => all_keys,

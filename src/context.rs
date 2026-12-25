@@ -23,7 +23,7 @@ use crate::{
     extensions::Extensions,
     hash::IndexMap,
     int_width::InputRules,
-    parser::types::{Directive, Field, FragmentDefinition, Selection, SelectionSet},
+    parser::types::{Directive, Field, FragmentDefinition, Selection, SelectionSet, TypeCondition},
     schema::{IntrospectionMode, SchemaEnv},
     spent::{Answer, Batch, Spent, Values},
     validation::Limits,
@@ -1033,6 +1033,7 @@ impl<'a> ContextBase<'a, &'a Positioned<Field>> {
             fragments: &self.query_env.prepared.fragments,
             field: &self.item.node,
             context: self,
+            on: None,
         }
     }
 }
@@ -1064,6 +1065,29 @@ pub struct SelectionField<'a> {
     pub(crate) fragments: &'a IndexMap<Name, Positioned<FragmentDefinition>>,
     pub(crate) field: &'a Field,
     pub(crate) context: &'a Context<'a>,
+    /// The type whose selections are asked for, or all of them.
+    pub(crate) on: Option<&'a str>,
+}
+
+/// The selections in a fragment on `condition`, if these are for objects of the
+/// type that is asked for.
+pub(crate) fn selected_on<'a>(
+    context: &Context<'_>,
+    on: Option<&str>,
+    condition: Option<&Positioned<TypeCondition>>,
+    selection_set: &'a Positioned<SelectionSet>,
+) -> &'a [Positioned<Selection>] {
+    match (on, condition) {
+        (Some(on), Some(condition))
+            if !context
+                .schema_env
+                .registry
+                .covers(&condition.node.on.node, on) =>
+        {
+            &[]
+        }
+        _ => &selection_set.node.items,
+    }
 }
 
 impl<'a> SelectionField<'a> {
@@ -1115,12 +1139,28 @@ impl<'a> SelectionField<'a> {
         Ok(arguments)
     }
 
+    /// The same field with only the subfields that an object of a type has.
+    /// [`Lookahead::for_type`] says which these are.
+    #[must_use]
+    pub fn for_type(&self, type_name: &str) -> Self {
+        Self {
+            fragments: self.fragments,
+            field: self.field,
+            context: self.context,
+            on: Some(self.context.schema_env.registry.known_name(type_name)),
+        }
+    }
+
     /// Get all subfields of the current selection set.
+    ///
+    /// The field may return an interface or a union. Then these are the
+    /// subfields of every type, unless [`for_type`](Self::for_type) named one.
     pub fn selection_set(&self) -> impl Iterator<Item = SelectionField<'a>> {
         SelectionFieldsIter {
             fragments: self.fragments,
             iter: vec![self.field.selection_set.node.items.iter()],
             context: self.context,
+            on: self.on,
         }
     }
 }
@@ -1149,6 +1189,7 @@ struct SelectionFieldsIter<'a> {
     fragments: &'a IndexMap<Name, Positioned<FragmentDefinition>>,
     iter: Vec<std::slice::Iter<'a, Positioned<Selection>>>,
     context: &'a Context<'a>,
+    on: Option<&'a str>,
 }
 
 impl<'a> Iterator for SelectionFieldsIter<'a> {
@@ -1166,19 +1207,30 @@ impl<'a> Iterator for SelectionFieldsIter<'a> {
                             fragments: self.fragments,
                             field: &field.node,
                             context: self.context,
+                            on: None,
                         });
                     }
                     Selection::FragmentSpread(fragment_spread) => {
                         if let Some(fragment) =
                             self.fragments.get(&fragment_spread.node.fragment_name.node)
                         {
-                            self.iter
-                                .push(fragment.node.selection_set.node.items.iter());
+                            let selected = selected_on(
+                                self.context,
+                                self.on,
+                                Some(&fragment.node.type_condition),
+                                &fragment.node.selection_set,
+                            );
+                            self.iter.push(selected.iter());
                         }
                     }
                     Selection::InlineFragment(inline_fragment) => {
-                        self.iter
-                            .push(inline_fragment.node.selection_set.node.items.iter());
+                        let selected = selected_on(
+                            self.context,
+                            self.on,
+                            inline_fragment.node.type_condition.as_ref(),
+                            &inline_fragment.node.selection_set,
+                        );
+                        self.iter.push(selected.iter());
                     }
                 },
                 None => {

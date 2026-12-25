@@ -318,16 +318,7 @@ impl<'a> WriteScope<'a> {
             return true;
         };
         let condition = condition.node.on.node.as_str();
-        let registry = &self.schema_env.registry;
-        type_name == condition
-            || registry
-                .implements
-                .get(type_name)
-                .is_some_and(|interfaces| interfaces.contains(condition))
-            || registry
-                .types
-                .get(condition)
-                .is_some_and(|ty| ty.is_possible_type(type_name))
+        self.schema_env.registry.covers(condition, type_name)
     }
 }
 
