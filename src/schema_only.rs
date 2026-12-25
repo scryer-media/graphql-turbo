@@ -1,5 +1,13 @@
 //! What is left of the execution of queries without the feature `resolvers`.
 
+use std::{
+    marker::PhantomData,
+    pin::Pin,
+    task::{Context, Poll},
+};
+
+use futures_util::stream::Stream;
+
 use crate::{
     ErrorCode, InputType, InputValueError, InputValueResult, QueryEnv, ServerError,
     hash::HashSet,
@@ -39,6 +47,25 @@ impl Output for SchemaRoot {
 #[track_caller]
 pub fn schema_only() -> ! {
     panic!("{MESSAGE}")
+}
+
+/// The stream that a resolver returns instead of its own. There is never anything in it.
+#[doc(hidden)]
+#[must_use]
+pub const fn pending<T>() -> Pending<T> {
+    Pending(PhantomData)
+}
+
+/// See [`pending`].
+#[doc(hidden)]
+pub struct Pending<T>(PhantomData<fn() -> T>);
+
+impl<T> Stream for Pending<T> {
+    type Item = T;
+
+    fn poll_next(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<T>> {
+        Poll::Pending
+    }
 }
 
 /// What reading an argument gives.

@@ -484,7 +484,7 @@ fn a_schema_alone_has_streams() {
     for (returns, instead) in [
         (
             "impl Stream<Item = i32>",
-            "ready (:: graphql_turbo :: futures_util :: stream :: pending ())",
+            "ready (:: graphql_turbo :: resolver_utils :: pending ())",
         ),
         (
             "Result<impl Stream<Item = i32> + use<>>",

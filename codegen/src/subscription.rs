@@ -137,7 +137,7 @@ pub fn generate(
                     static_desc::field(
                         &crate_name,
                         &entry,
-                        &code!([ty, crate_name] <#ty as #crate_name::futures_util::stream::Stream>::Item),
+                        &code!([ty, crate_name] <#ty as #crate_name::resolver_utils::Stream>::Item),
                         static_desc::doc_literal(&Docs::of(&method.attrs))
                             .ok()?
                             .as_deref(),
@@ -152,7 +152,7 @@ pub fn generate(
             }
             let register = entry.register(
                 &crate_name,
-                &code!([stream_ty, crate_name] <#stream_ty as #crate_name::futures_util::stream::Stream>::Item),
+                &code!([stream_ty, crate_name] <#stream_ty as #crate_name::resolver_utils::Stream>::Item),
                 FieldCode {
                     description: get_rustdoc(&Docs::of(&method.attrs))?,
                     args: &register_args(&crate_name, &args, subscription_args.rename_args)?,

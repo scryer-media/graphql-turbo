@@ -66,7 +66,7 @@ pub fn refuse(crate_name: &syn::Path) -> TokenStream {
 fn instead(crate_name: &syn::Path, ty: &Type) -> Option<TokenStream> {
     match ty {
         Type::ImplTrait(ty) => {
-            is_stream(&ty.bounds).then(|| quote!(#crate_name::futures_util::stream::pending()))
+            is_stream(&ty.bounds).then(|| quote!(#crate_name::resolver_utils::pending()))
         }
         Type::Paren(ty) => instead(crate_name, &ty.elem),
         Type::Group(ty) => instead(crate_name, &ty.elem),
@@ -82,7 +82,7 @@ fn instead(crate_name: &syn::Path, ty: &Type) -> Option<TokenStream> {
             match first {
                 Some(GenericArgument::Type(Type::ImplTrait(value))) => is_stream(&value.bounds)
                     .then(|| {
-                        quote!(::std::result::Result::Ok(#crate_name::futures_util::stream::pending()))
+                        quote!(::std::result::Result::Ok(#crate_name::resolver_utils::pending()))
                     }),
                 _ => Some(refuse(crate_name)),
             }

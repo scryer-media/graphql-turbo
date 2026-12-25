@@ -91,6 +91,8 @@ pub mod mem {
 #[doc(hidden)]
 pub use crate::error::InputErrorParts;
 #[doc(hidden)]
-pub use crate::schema_only::{schema_only, schema_only_error, schema_only_input};
+pub use crate::schema_only::{pending, schema_only, schema_only_error, schema_only_input};
 #[doc(hidden)]
 pub use crate::subscription::{Subscribed, subscribe, try_subscribe};
+#[doc(hidden)]
+pub use futures_util::stream::Stream;
