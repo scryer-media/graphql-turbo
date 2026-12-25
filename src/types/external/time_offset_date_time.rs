@@ -85,8 +85,8 @@ impl TryFrom<OffsetDateTime> for crate::DateTime {
     type Error = DateTimeError;
 
     fn try_from(value: OffsetDateTime) -> Result<Self, Self::Error> {
-        Self::from_unix(value.unix_timestamp(), value.nanosecond())?
-            .with_offset(value.offset().whole_seconds())
+        let offset = value.offset().whole_seconds();
+        Self::new(value.unix_timestamp(), value.nanosecond(), offset)
     }
 }
 
@@ -96,11 +96,11 @@ impl TryFrom<crate::DateTime> for OffsetDateTime {
     fn try_from(value: crate::DateTime) -> Result<Self, Self::Error> {
         let offset = UtcOffset::from_whole_seconds(value.offset_seconds())
             .map_err(|_| DateTimeError::Offset)?;
-        Self::from_unix_timestamp(value.unix_seconds())
-            .and_then(|time| time.replace_nanosecond(value.subsec_nanos()))
-            .ok()
-            .and_then(|time| time.checked_to_offset(offset))
-            .ok_or(DateTimeError::OutOfRange)
+        // In UTC it may be in a year that the type does not have.
+        Self::from_unix_timestamp(value.unix_seconds() + i64::from(value.offset_seconds()))
+            .and_then(|local| local.replace_nanosecond(value.subsec_nanos()))
+            .map(|local| local.replace_offset(offset))
+            .map_err(|_| DateTimeError::OutOfRange)
     }
 }
 

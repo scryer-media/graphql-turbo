@@ -98,9 +98,9 @@ impl ShortText {
         self.offset_seconds(offset.local_minus_utc());
     }
 
-    /// The offset from UTC, to the nearest minute.
+    /// The offset from UTC, of whole minutes.
     pub(crate) fn offset_seconds(&mut self, seconds: i32) {
-        let minutes = (seconds.unsigned_abs() + 30) / 60;
+        let minutes = seconds.unsigned_abs() / 60;
         let sign = if seconds < 0 { b'-' } else { b'+' };
         let ([a, b], [c, d]) = (digits(minutes / 60), digits(minutes % 60));
         self.put([sign, a, b, b':', c, d]);
