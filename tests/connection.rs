@@ -405,3 +405,109 @@ pub async fn test_connection_descriptions() {
         } })
     );
 }
+
+/// Only the edges have fields of their own, or nothing has, with nodes that hold
+/// something and with none at all.
+#[tokio::test]
+pub async fn test_connection_fields_in_place() {
+    #[derive(SimpleObject)]
+    struct Film {
+        title: String,
+        #[graphql(skip)]
+        _other: u8,
+    }
+
+    #[derive(SimpleObject)]
+    struct Weight {
+        weight: i32,
+    }
+
+    fn film(title: &str) -> Film {
+        Film {
+            title: title.into(),
+            _other: 1,
+        }
+    }
+
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn weighed(&self) -> Connection<String, String, EmptyFields, Weight> {
+            let mut page = Connection::new(true, false);
+            for (weight, title) in ["one", "two"].into_iter().enumerate() {
+                let weight = Weight {
+                    weight: weight as i32,
+                };
+                let cursor = format!("c-{title}");
+                page.edges
+                    .push(Edge::with_additional_fields(cursor, title.into(), weight));
+            }
+            page
+        }
+
+        async fn plain(&self, count: usize) -> Connection<OpaqueCursor<u8>, Option<Film>> {
+            let mut page = Connection::new(false, true);
+            page.edges.extend((0..count).map(|index| {
+                let node = (index != 1).then(|| film(&index.to_string()));
+                Edge::new(OpaqueCursor(index as u8), node)
+            }));
+            page
+        }
+    }
+
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+    let query = "{
+        weighed {
+            pageInfo { hasPreviousPage startCursor endCursor }
+            edges { weight cursor node }
+            nodes
+        }
+        plain(count: 3) {
+            __typename
+            pageInfo { hasNextPage startCursor endCursor }
+            edges { __typename cursor node { __typename title } }
+            nodes { title }
+        }
+        none: plain(count: 0) { pageInfo { startCursor endCursor } edges { cursor } nodes { title } }
+    }";
+    let cursor = |index: u8| OpaqueCursor(index).encode_cursor().unwrap();
+    assert_eq!(
+        schema.execute(query).await.into_result().unwrap().data,
+        value!({
+            "weighed": {
+                "pageInfo": {
+                    "hasPreviousPage": true, "startCursor": "c-one", "endCursor": "c-two",
+                },
+                "edges": [
+                    { "weight": 0, "cursor": "c-one", "node": "one" },
+                    { "weight": 1, "cursor": "c-two", "node": "two" },
+                ],
+                "nodes": ["one", "two"],
+            },
+            "plain": {
+                "__typename": "FilmConnection",
+                "pageInfo": {
+                    "hasNextPage": true, "startCursor": (cursor(0)), "endCursor": (cursor(2)),
+                },
+                "edges": [
+                    {
+                        "__typename": "FilmEdge", "cursor": (cursor(0)),
+                        "node": { "__typename": "Film", "title": "0" },
+                    },
+                    { "__typename": "FilmEdge", "cursor": (cursor(1)), "node": null },
+                    {
+                        "__typename": "FilmEdge", "cursor": (cursor(2)),
+                        "node": { "__typename": "Film", "title": "2" },
+                    },
+                ],
+                "nodes": [{ "title": "0" }, null, { "title": "2" }],
+            },
+            "none": {
+                "pageInfo": { "startCursor": null, "endCursor": null },
+                "edges": [],
+                "nodes": [],
+            },
+        })
+    );
+}

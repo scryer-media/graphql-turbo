@@ -1,6 +1,6 @@
 use crate::attrs::Data;
-use proc_macro2::{Literal, TokenStream};
-use quote::{ToTokens, quote};
+use proc_macro2::{Ident, Literal, Punct, Spacing, Span, TokenStream};
+use quote::{ToTokens, quote, quote_spanned};
 use syn::{Error, ext::IdentExt};
 
 use crate::{
@@ -11,10 +11,11 @@ use crate::{
     entry::{InputMap, InputObject, InputValue},
     item::Ty,
     static_desc::{self, FieldTable},
-    table::{allow_unsafe, fields_impl, places, slot, where_self},
+    table::{allow_unsafe, fields_impl, made_places, places, slot, where_self},
     utils::{
         GeneratorResult, Names, default_text, gen_directive_calls, generate_default,
-        get_crate_path, get_rustdoc, plain_default, some_text, texts, type_name_of, visible_fn,
+        get_crate_path, get_rustdoc, plain_default, quiet, some_text, texts, type_name_of,
+        visible_fn,
     },
     validators::Check,
 };
@@ -111,6 +112,14 @@ fn expand(
             skipped.push(ident);
             continue;
         }
+        if ty.is_reference() {
+            return Err(Error::new_spanned(
+                ty.parsed(),
+                "An input object owns what is in it: use `String` for text, `Vec` for a list, or \
+                 the type itself.",
+            )
+            .into());
+        }
         if !field.flatten {
             names.add(&name, ident)?;
         }
@@ -156,19 +165,24 @@ fn expand(
         let validator = field.validator.as_ref().filter(|_| mode == Mode::Full);
         let limits = validator
             .filter(|_| field.process_with.is_none())
-            .and_then(|validator| validator.limits(&crate_name));
+            .and_then(|validator| validator.limits(&crate_name, quiet(ident)));
         let validators = validator
             .filter(|_| limits.is_none())
             .cloned()
             .unwrap_or_default()
-            .create_validators(&crate_name, quote!(__gql_value), field.secret, &|check| {
-                let Check { result, complete } = check;
-                code! {[result, crate_name, complete]
-                    if let ::std::result::Result::Err(error) = #result {
-                        return #crate_name::resolver_utils::refusal(error #complete);
+            .create_validators(
+                (&crate_name, quiet(ident)),
+                quote!(__gql_value),
+                field.secret,
+                &|check| {
+                    let Check { result, complete } = check;
+                    code! {[result, crate_name, complete]
+                        if let ::std::result::Result::Err(error) = #result {
+                            return #crate_name::resolver_utils::refusal(error #complete);
+                        }
                     }
-                }
-            });
+                },
+            );
         let checked = (!validators.is_empty()).then(|| {
             quote! {
                 let __gql_value: &#ty = __gql_value;
@@ -221,7 +235,7 @@ fn expand(
             });
 
             read_options.push((read_fields.len(), quote!(.flattened() #check #secret)));
-            read_fields.push(ident);
+            read_fields.push((ident, ty.span()));
             read_names.push(String::new());
             descriptions.push(String::new());
             static_fields = None;
@@ -283,7 +297,7 @@ fn expand(
         if !options.is_empty() {
             read_options.push((read_fields.len(), options));
         }
-        read_fields.push(ident);
+        read_fields.push((ident, ty.span()));
         read_names.push(name.to_string());
         descriptions.push(described);
 
@@ -327,7 +341,8 @@ fn expand(
         let Some(desc) = static_desc::input_object_desc(&crate_name, names, &input, &fields) else {
             return Ok(None);
         };
-        let members = Some(quote!([ #(#value_fields)* ]));
+        let members = value_fields.chunks(static_desc::MOST_IN_TUPLE);
+        let members = Some(quote!([ #([ #(#members)* ])* ]));
         if let Some(object) = desc.by_library(&crate_name, "__input_object", ident, members) {
             return Ok(Some(object));
         }
@@ -350,17 +365,25 @@ fn expand(
         let all = read_fields.len();
         let count = Literal::usize_unsuffixed(all + skipped.len());
         let options = read_options.iter().map(|(index, options)| {
-            let slot = slot(*index, all);
-            quote!([#slot](#options))
+            // An error about these options is where the field is.
+            let at = read_fields.get(*index).map(|(field, _)| quiet(field));
+            let at = at.unwrap_or_else(Span::call_site);
+            let slot = slot(*index, all, at);
+            let mut and = Punct::new('&', Spacing::Alone);
+            and.set_span(at);
+            let given = Ident::new("Given", at);
+            let all = Ident::new("__gql_all", at);
+            quote_spanned!(at=> [#and #given #all.#slot](#options))
         });
+        let all = (!read_options.is_empty()).then(|| quote!(__gql_all));
         let descriptions = if descriptions.iter().all(String::is_empty) {
             String::new()
         } else {
             descriptions.join("\0")
         };
         let fields = places(read_fields.iter().copied());
-        let skipped = places(skipped.iter().copied());
-        quote!(#count [#(#read_names)*] #descriptions [#fields] [#(#options)*] [#skipped])
+        let skipped = made_places(&skipped);
+        quote!(#count [#(#read_names)*] #descriptions #fields [#all #(#options)*] #skipped)
     };
     let in_one = tabled
         && mode == Mode::Full
@@ -465,7 +488,7 @@ fn expand(
         let allow = allow_unsafe(object_args.internal);
         Some(
             code! {[crate_name, allow, ident, qualified, description, entries, more]
-                #crate_name::__read_object! { #allow #ident #qualified #description #entries #more }
+                #crate_name::__read_object! { #ident #allow #qualified #description #entries #more }
             },
         )
     });

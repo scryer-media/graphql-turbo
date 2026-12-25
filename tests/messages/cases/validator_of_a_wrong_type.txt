@@ -1,0 +1,4 @@
+first: i32, @ first
+
+the validators of lengths and `regex` check strings, and `i32` is not one
+implement `AsRef<str>` for it, or use `validator(custom = ...)`

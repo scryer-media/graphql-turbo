@@ -28,7 +28,7 @@ use super::{
     output::{Call, Output, Returned, Viewed, Wait, Waiter},
     sent::Sent,
 };
-use crate::{Error, OutputType};
+use crate::{OutputType, base::ResolverError};
 
 /// The most bytes that a thread keeps for the next futures.
 const KEPT: usize = 128 * 1024;
@@ -1086,7 +1086,7 @@ where
 pub fn try_later<'a, T, E, F>(_: Sent<F>, future: F) -> Call<'a>
 where
     T: OutputType + 'a,
-    E: Into<Error>,
+    E: ResolverError,
     F: Future<Output = Result<T, E>> + 'a,
 {
     let future = ManuallyDrop::new(future);

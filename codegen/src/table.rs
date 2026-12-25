@@ -5,9 +5,11 @@
 //! hands out what the object holds or calls the resolver. All of the rest is in
 //! the library, which reads the table.
 
-use proc_macro2::{Literal, Span, TokenStream};
-use quote::{ToTokens, format_ident, quote, quote_spanned};
-use syn::{Attribute, Expr, Ident, ImplItemFn, Meta, PatIdent, Type, ext::IdentExt};
+use proc_macro2::{Delimiter, Group, Literal, Punct, Spacing, Span, TokenStream, TokenTree};
+use quote::{ToTokens, TokenStreamExt, format_ident, quote, quote_spanned};
+use syn::{
+    Attribute, Expr, Ident, ImplItemFn, Meta, PatIdent, Type, ext::IdentExt, spanned::Spanned,
+};
 
 use crate::{
     Mode,
@@ -30,7 +32,7 @@ pub struct Arg<'a> {
 }
 
 /// How many arguments the functions of the library take that call a method.
-const MOST_BY_NAME: usize = 8;
+const MOST_BY_NAME: usize = 4;
 
 /// How many arguments the library reads at once.
 const MOST_ARGS: usize = 12;
@@ -157,14 +159,20 @@ impl Arg<'_> {
                     Some(_) => Validators::create_text_validators,
                     None => Validators::create_validators,
                 };
-                create(validators, crate_name, quote!(&#ident), *secret, &|check| {
-                    let Check { result, complete } = check;
-                    code! {[result, crate_name, outcome, name, complete]
-                        if let ::std::result::Result::Err(__err) = #result {
-                            return #crate_name::resolver_utils::#outcome::fail(__ctx.arg_error(#name, __err #complete));
+                create(
+                    validators,
+                    (crate_name, quiet(&self.ident.ident)),
+                    quote!(&#ident),
+                    *secret,
+                    &|check| {
+                        let Check { result, complete } = check;
+                        code! {[result, crate_name, outcome, name, complete]
+                            if let ::std::result::Result::Err(__err) = #result {
+                                return #crate_name::resolver_utils::#outcome::fail(__ctx.arg_error(#name, __err #complete));
+                            }
                         }
-                    }
-                })
+                    },
+                )
             }
             None => TokenStream::new(),
         };
@@ -180,6 +188,8 @@ impl Arg<'_> {
 /// A method that resolves a field.
 pub struct Method<'a> {
     pub ident: &'a Ident,
+    /// Where an error about what it takes or returns is.
+    pub at: Span,
     pub is_async: bool,
     /// Whether it returns a `Result`.
     pub fallible: bool,
@@ -258,13 +268,19 @@ impl Method<'_> {
             constructor.span(),
         );
         let names: Vec<_> = self.args.iter().map(|arg| &arg.name).collect();
-        Some(code!([crate_name, function, sent, ident; names]
-            #crate_name::resolver_utils::#function(#sent Self::#ident, self, __ctx, &[#(#names),*])))
+        // All of it comes from here for the compiler, or it is not where the method is.
+        let mut ident = ident.clone();
+        ident.set_span(self.at);
+        let method = quote_spanned!(self.at=> Self::#ident);
+        Some(code!([crate_name, function, sent, method; names]
+            #crate_name::resolver_utils::#function(#sent #method, self, __ctx, &[#(#names),*])))
     }
 
     /// What reads the arguments and makes a `Call` of the call of the method with them.
     fn call(&self, crate_name: &syn::Path, sent: Option<TokenStream>) -> TokenStream {
-        let (ident, constructor) = (self.ident, self.constructor());
+        let constructor = self.constructor();
+        let mut ident = self.ident.clone();
+        ident.set_span(self.at);
         let outcome = Ident::new("Call", Span::call_site());
         if let [arg] = self.args.as_slice()
             && !arg.has_code()
@@ -272,12 +288,14 @@ impl Method<'_> {
             // A variable for it would be code to drop it, for a call that it is moved
             // into at once.
             let value = arg.value(crate_name, &outcome);
-            return code!([crate_name, constructor, sent, ident, value]
-                #crate_name::resolver_utils::#constructor(#sent self.#ident(__ctx, #value)));
+            let call = quote_spanned!(self.at=> self.#ident(__ctx, #value));
+            return code!([crate_name, constructor, sent, call]
+                #crate_name::resolver_utils::#constructor(#sent #call));
         }
         let args = self.idents();
-        let call = code!([crate_name, constructor, sent, ident; args]
-            #crate_name::resolver_utils::#constructor(#sent self.#ident(__ctx, #(#args),*)));
+        let call = quote_spanned!(self.at=> self.#ident(__ctx, #(#args),*));
+        let constructor = located(crate_name, &constructor, self.at);
+        let call = code!([constructor, sent, call] #constructor(#sent #call));
         if self.args.is_empty() {
             return call;
         }
@@ -315,15 +333,26 @@ impl Method<'_> {
     }
 }
 
+/// A function of the library, whose whole name is at `at`. That is where some errors about
+/// what it is called with are.
+pub fn located(crate_name: &syn::Path, function: &Ident, at: Span) -> TokenStream {
+    let name = quote!(#crate_name::resolver_utils::#function);
+    let located = |mut token: TokenTree| {
+        token.set_span(at);
+        token
+    };
+    name.into_iter().map(located).collect()
+}
+
 /// The proof for one future. Its type is that of what is next to it.
 fn sent_alone(crate_name: &syn::Path) -> TokenStream {
     quote!(#crate_name::resolver_utils::sent(::std::marker::PhantomData))
 }
 
 /// The same for a future and the stream that it gives.
-pub fn sent_pair_alone(crate_name: &syn::Path) -> TokenStream {
+pub fn sent_pair_alone(crate_name: &syn::Path, at: Span) -> TokenStream {
     let sent = sent_alone(crate_name);
-    quote!((#sent, #sent))
+    quote_spanned!(at=> (#sent, #sent))
 }
 
 /// One proof that all futures of an `impl` are `Send`.
@@ -345,11 +374,12 @@ impl Sent {
         self.of(method)
     }
 
-    /// The same for a method whose future gives a stream: one for each of the two.
-    pub fn stream(&mut self, method: &Ident) -> TokenStream {
+    /// The same for a method whose future gives a stream: one for each of the two. An
+    /// error about what it returns is at `at`.
+    pub fn stream(&mut self, method: &Ident, at: Span) -> TokenStream {
         self.methods += 1;
         let (future, stream) = (self.of(method), self.of(method));
-        quote!((#future, #stream))
+        quote_spanned!(at=> (#future, #stream))
     }
 
     fn of(&mut self, method: &Ident) -> Ident {
@@ -388,6 +418,8 @@ struct Slot {
 /// A field that the struct of an object has.
 pub struct Held {
     pub field: Ident,
+    /// Where its type is.
+    pub at: Span,
     pub name: String,
     pub description: String,
     /// A `FieldExtra`, if it is not at its default.
@@ -502,12 +534,12 @@ impl Table {
         }
         let (name, description) = (&desc.qualified, &desc.description);
         let count = Literal::usize_unsuffixed(self.entries.len());
-        let places = places(self.entries.iter().map(|it| &it.field));
+        let places = places(self.entries.iter().map(|it| (&it.field, it.at)));
         let allow = allow_unsafe(internal);
         Some(
             code! {[crate_name, allow, ident, count, name, description, texts, places, more]
                 #crate_name::__held_object! {
-                    #allow #ident #count #name #description #texts [#places] #more
+                    #ident #allow #count #name #description #texts #places #more
                 }
             },
         )
@@ -521,14 +553,14 @@ impl Table {
         let crate_name = &self.crate_name;
         let (texts, more) = self.held_texts();
         let count = Literal::usize_unsuffixed(self.entries.len());
-        let places = places(self.entries.iter().map(|it| &it.field));
+        let places = places(self.entries.iter().map(|it| (&it.field, it.at)));
         Some(fields_impl(
             crate_name,
             internal,
             header,
             &quote!(HeldFields),
             &quote!(HeldColumns),
-            code!([crate_name, count, places, texts; more] #crate_name::__held_fields!(#count [#places] #texts [#(#more),*])),
+            code!([crate_name, count, places, texts; more] #crate_name::__held_fields!(#count #places #texts [#(#more),*])),
         ))
     }
 
@@ -683,10 +715,7 @@ impl Table {
             .filter(|arg| mentions(tokens.clone(), &arg.ident.ident))
             .cloned()
             .collect();
-        let guard = quote!({
-            use #crate_name::GuardExt as _;
-            #expr
-        });
+        let guard = in_block(crate_name, expr);
         if args.is_empty() {
             return Some(
                 code!([crate_name, guard] #crate_name::resolver_utils::Call::guard(#guard, __ctx)),
@@ -967,31 +996,73 @@ pub fn allow_unsafe(internal: bool) -> Option<TokenStream> {
 }
 
 /// How many fields the largest of the `Places` in the library is for.
-const MOST_PLACES: usize = 32;
+const MOST_PLACES: usize = 16;
+/// The same for fields that are not in the schema.
+const MOST_MADE: usize = 4;
 
-/// What the macros of the library take for the places of these fields.
-pub fn places<'a>(fields: impl Iterator<Item = &'a Ident>) -> TokenStream {
+/// What the macros of the library take for the places of these fields, each with where its
+/// type is: the name of what puts groups of them together if there are more, and then the
+/// name for a group of this size with each such group. A name is there once, for the macros
+/// import it.
+pub fn places<'a>(fields: impl Iterator<Item = (&'a Ident, Span)>) -> TokenStream {
     let fields: Vec<_> = fields.collect();
-    if fields.is_empty() {
-        return quote!(Places0);
+    // An error about a field is in the calls of these, and the compiler shows it at the
+    // field only if the names of the calls come from this macro as well.
+    let named = |count: usize| Ident::new(&format!("__Places{count}"), Span::call_site());
+    let group = |some: &[(&Ident, Span)]| {
+        let mut group = TokenStream::new();
+        for (field, at) in some {
+            let mut field = (*field).clone();
+            field.set_span(quiet(&field));
+            let mut and = Punct::new('&', Spacing::Alone);
+            and.set_span(Span::call_site().located_at(*at));
+            group.append(field);
+            group.append(and);
+        }
+        Group::new(Delimiter::Bracket, group)
+    };
+    if fields.len() <= MOST_PLACES {
+        let (places, fields) = (named(fields.len()), group(&fields));
+        return quote!([] [{ #places #fields }]);
     }
-    let groups = fields.chunks(MOST_PLACES).map(|fields| {
-        let places = Ident::new(&format!("Places{}", fields.len()), Span::call_site());
-        quote!(#places #(#fields)*)
-    });
-    quote!(#(#groups);*)
+    let all = fields.chunks_exact(MOST_PLACES);
+    let last = match all.remainder() {
+        [] => None,
+        rest => {
+            let (places, fields) = (named(rest.len()), group(rest));
+            Some(quote!({ #places #fields }))
+        }
+    };
+    let (places, all) = (named(MOST_PLACES), all.map(group));
+    quote!([__PlacesThen] [{ #places #(#all)* } #last])
 }
 
-/// Where the field with this index is in these, of so many.
-pub fn slot(index: usize, count: usize) -> TokenStream {
+/// The same for fields that are not in the schema.
+pub fn made_places(fields: &[&Ident]) -> TokenStream {
+    if fields.is_empty() {
+        return quote!([__Places0]);
+    }
+    let groups = fields.chunks(MOST_MADE).map(|fields| {
+        let places = Ident::new(&format!("__Places{}", fields.len()), Span::call_site());
+        quote!(#places #(#fields)*)
+    });
+    quote!([#(#groups);*])
+}
+
+/// Where the field with this index is in these, of so many. An error about it is at `at`.
+pub fn slot(index: usize, count: usize, at: Span) -> TokenStream {
     let (group, last) = (index / MOST_PLACES, (count - 1) / MOST_PLACES);
     let mut way = vec![1; group];
     if group < last {
         way.push(0);
     }
     way.push(index % MOST_PLACES);
-    let way = way.into_iter().map(Literal::usize_unsuffixed);
-    quote!(#(#way).*)
+    let way = way.into_iter().map(|index| {
+        let mut index = Literal::usize_unsuffixed(index);
+        index.set_span(at);
+        index
+    });
+    quote_spanned!(at=> #(#way).*)
 }
 
 /// An impl of a trait of the library that has the table of a struct's fields.
@@ -1102,14 +1173,23 @@ pub fn object_name(crate_name: &syn::Path, name_type: bool, name: &str) -> Token
     }
 }
 
+/// A guard, where its methods to combine it with others are known. It is where the user
+/// wrote it, so that an error that it is none is too.
+fn in_block(crate_name: &syn::Path, guard: &Expr) -> Group {
+    let at = guard.span();
+    let block = quote! {
+        use #crate_name::GuardExt as _;
+        #guard
+    };
+    let mut block = Group::new(Delimiter::Brace, block);
+    block.set_span(Span::call_site().located_at(at));
+    block
+}
+
 /// Asks a guard, in a future that returns a `Result`.
 pub fn check(crate_name: &syn::Path, guard: &Expr) -> TokenStream {
-    code! {[crate_name, guard]
-        #crate_name::Guard::check(&{
-            use #crate_name::GuardExt as _;
-            #guard
-        }, __ctx).await?;
-    }
+    let guard = in_block(crate_name, guard);
+    code!([crate_name, guard] #crate_name::Guard::check(&#guard, __ctx).await?;)
 }
 
 /// An object type to implement the traits for.

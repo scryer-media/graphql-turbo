@@ -106,6 +106,17 @@ impl Ty {
         }
     }
 
+    /// Where the last part of it is that has a name: it says most about the type.
+    pub fn span(&self) -> Span {
+        let named = |token: &&TokenTree| matches!(token, TokenTree::Ident(_));
+        let token = self.tokens.iter().rfind(named).or(self.tokens.last());
+        token.map_or_else(Span::call_site, TokenTree::span)
+    }
+
+    pub fn is_reference(&self) -> bool {
+        matches!(self.tokens.first(), Some(TokenTree::Punct(punct)) if punct.as_char() == '&')
+    }
+
     /// For what depends on how it is made up.
     pub fn parsed(&self) -> &Type {
         self.parsed.get_or_init(|| {

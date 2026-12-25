@@ -234,7 +234,6 @@ attributes! {
         /// Generates a getter per field, `fn field(&self, ctx) -> impl Future`,
         /// as an interface needs on the types implementing it.
         getters: bool,
-        fake: bool,
         complex: bool,
         name: Option<String>,
         name_type: bool,

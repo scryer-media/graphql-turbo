@@ -20,6 +20,7 @@ use std::{
     time::Instant,
 };
 
+use futures_util::StreamExt;
 use serde_json::{Value, json};
 
 mod http;
@@ -270,6 +271,29 @@ fn compare() {
             Some(measure(case.times, || drop(black_box(run_fork(&known))))),
         );
     }
+
+    // Each event is an execution of its own, and a response.
+    const EVENTS: &str = "subscription { held { a b c } }";
+    let (ours, theirs) = (
+        turbo::events().finish().unwrap(),
+        upstream::events().finish(),
+    );
+    let run_ours = || {
+        let events = ours.execute_stream(EVENTS).map(turbo::write);
+        runtime.block_on(events.collect::<Vec<_>>())
+    };
+    let run_theirs = || {
+        let events = theirs.execute_stream(EVENTS).map(upstream::write);
+        runtime.block_on(events.collect::<Vec<_>>())
+    };
+    assert_eq!(run_ours().len(), 100);
+    assert_eq!(run_ours(), run_theirs());
+    print(
+        "a subscription of 100 events",
+        measure(200, || drop(black_box(run_ours()))),
+        measure(200, || drop(black_box(run_theirs()))),
+        None,
+    );
 
     // What every tool asks for when it starts. The spaces make a text that is new.
     let (ours, theirs) = (turbo::wide(500), upstream::wide(500));

@@ -1,0 +1,3 @@
+name: &'a str, @ &'a str
+
+An input object owns what is in it: use `String` for text, `Vec` for a list, or the type itself.

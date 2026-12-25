@@ -1,8 +1,10 @@
 use std::{borrow::Cow, marker::PhantomData};
 
 use super::{EnableNodesField, NodesFieldSwitcherSealed};
+#[cfg(feature = "resolvers")]
+use crate::resolver_utils::layout::connection_view;
 use crate::{
-    Error, ObjectType, OutputType, TypeName, Value,
+    ObjectType, OutputType, TypeName,
     connection::{
         ConnectionNameType, DefaultConnectionName, DefaultEdgeName, EdgeNameType, PageInfo,
         edge::Edge,
@@ -11,7 +13,7 @@ use crate::{
         MetaTypeId, ObjectBuilder, Registry, TypeRef, TypeTable, add_field, list_name,
         non_null_name,
     },
-    resolver_utils::{ContainerType, Leaf, List, ObjectName, ObjectTable, Output, View},
+    resolver_utils::{ContainerType, ObjectName, ObjectTable, Output, View},
     types::connection::{CursorType, EmptyFields},
 };
 
@@ -103,6 +105,7 @@ where
     }
 }
 
+/// For a connection with additional fields.
 impl<Cursor, Node, ConnectionFields, EdgeFields, Name, EdgeName, NodesField> ContainerType
     for Connection<Cursor, Node, ConnectionFields, EdgeFields, Name, EdgeName, NodesField>
 where
@@ -129,15 +132,12 @@ where
         }
     }
 
+    #[cfg(feature = "resolvers")]
     fn held(&self, slot: u16) -> View<'_> {
         match slot {
-            0 => page_info(
-                [self.has_previous_page, self.has_next_page],
-                [self.edges.first().map(leaf), self.edges.last().map(leaf)],
-            ),
+            0 => self.page_info(),
             1 => self.edges.view(),
-            // The list this is of itself.
-            2 => View::list(self, self.edges.len()),
+            2 => View::items(self.edges.iter().map(|edge| edge.node.view())),
             _ => View::null(),
         }
     }
@@ -147,34 +147,9 @@ where
     }
 }
 
-/// An edge as its cursor.
-fn leaf<'a>(edge: &'a (impl Leaf + 'a)) -> &'a dyn Leaf {
-    edge
-}
-
-/// Not generic, so every connection shares it.
-fn page_info<'a>(
-    [has_previous_page, has_next_page]: [bool; 2],
-    [first, last]: [Option<&dyn Leaf>; 2],
-) -> View<'a> {
-    let cursor = |edge: Option<&dyn Leaf>| match edge.map(Leaf::value).transpose()? {
-        Some(Value::String(cursor)) => Ok::<_, Error>(Some(cursor)),
-        _ => Ok(None),
-    };
-    match cursor(first).and_then(|start| Ok((start, cursor(last)?))) {
-        Ok((start_cursor, end_cursor)) => View::made(PageInfo {
-            has_previous_page,
-            has_next_page,
-            start_cursor,
-            end_cursor,
-        }),
-        Err(err) => View::error(err),
-    }
-}
-
-/// The nodes.
-impl<Cursor, Node, ConnectionFields, EdgeFields, Name, EdgeName, NodesField> List
-    for Connection<Cursor, Node, ConnectionFields, EdgeFields, Name, EdgeName, NodesField>
+#[cfg(feature = "resolvers")]
+impl<Cursor, Node, NodesField, ConnectionFields, EdgeFields, Name, EdgeName>
+    Connection<Cursor, Node, ConnectionFields, EdgeFields, Name, EdgeName, NodesField>
 where
     Cursor: CursorType + Send + Sync,
     Node: OutputType,
@@ -184,11 +159,23 @@ where
     EdgeName: EdgeNameType,
     NodesField: NodesFieldSwitcherSealed,
 {
-    fn at(&self, index: usize) -> View<'_> {
-        match self.edges.get(index) {
-            Some(edge) => edge.node.view(),
-            None => View::null(),
-        }
+    pub(crate) fn page_info(&self) -> View<'_> {
+        let has = [self.has_previous_page, self.has_next_page];
+        page_info(has, &self.edges.view())
+    }
+}
+
+/// Not generic, so every connection shares it.
+#[cfg(feature = "resolvers")]
+fn page_info<'a>([has_previous_page, has_next_page]: [bool; 2], edges: &View<'_>) -> View<'a> {
+    match edges.ends_of_page() {
+        Ok([start_cursor, end_cursor]) => View::made(PageInfo {
+            has_previous_page,
+            has_next_page,
+            start_cursor,
+            end_cursor,
+        }),
+        Err(err) => View::error(err),
     }
 }
 
@@ -204,6 +191,10 @@ where
     NodesField: NodesFieldSwitcherSealed,
 {
     fn view(&self) -> View<'_> {
+        #[cfg(feature = "resolvers")]
+        if const { ConnectionFields::NO_FIELDS } {
+            return connection_view(self);
+        }
         View::object(self)
     }
 }

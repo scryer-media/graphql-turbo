@@ -4,6 +4,7 @@ categories = ["network-programming", "asynchronous"]
 description = "A GraphQL server library implemented in Rust"
 documentation = "https://docs.rs/graphql-turbo/"
 edition = "2024"
+exclude = ["docs/", "fuzz/", ".github/"]
 rust-version = "1.97.0"
 keywords = ["futures", "async", "graphql"]
 license = "MIT OR Apache-2.0"
@@ -176,6 +177,7 @@ members = [
   "extras",
   "docs/book-tests",
   "tests/consumer",
+  "tests/messages",
   "tests/names",
   "tests/names_integrations",
   "tests/merge_recursion_depth/member_types",

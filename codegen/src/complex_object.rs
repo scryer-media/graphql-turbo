@@ -46,7 +46,7 @@ pub fn generate(
 
     add_derived(&crate_name, &mut item_impl.items)?;
 
-    allow_signatures(&mut item_impl.attrs);
+    allow_signatures(&mut item_impl.attrs, mode);
     for item in &mut item_impl.items {
         if let ImplItem::Fn(method) = item {
             let field: args::ObjectField = parse_graphql_attrs(&method.attrs)?.unwrap_or_default();

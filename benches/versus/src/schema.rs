@@ -1,7 +1,10 @@
 // The schema and how to run it. `main.rs` includes this file once for each of
 // the libraries, which are called `library` and `library_axum` here.
 
-use library::*;
+use library::{
+    connection::{Connection, Edge},
+    *,
+};
 
 /// An object with fields only.
 #[derive(SimpleObject, Clone)]
@@ -473,6 +476,13 @@ impl Query {
         &self.big
     }
 
+    /// 50 edges.
+    async fn page(&self) -> Connection<i32, Held> {
+        let mut page = Connection::new(false, true);
+        page.edges.extend((0..50).map(|cursor| Edge::new(cursor, Held::new())));
+        page
+    }
+
     async fn loads(&self) -> Vec<Loads> {
         (0..100).map(Loads).collect()
     }
@@ -528,12 +538,31 @@ impl Mutation {
     }
 }
 
+pub struct Events(Held);
+
+#[Subscription]
+impl Events {
+    /// 100 events.
+    async fn held(&self) -> impl futures_util::Stream<Item = Held> + use<> {
+        futures_util::stream::iter(vec![self.0.clone(); 100])
+    }
+}
+
+/// A schema with events.
+pub fn events() -> SchemaBuilder<Query, EmptyMutation, Events> {
+    Schema::build(query(false), EmptyMutation, Events(Held::new()))
+}
+
 pub type Orders = Schema<Query, Mutation, EmptySubscription>;
 
 /// With rows to answer, or without any.
 pub fn builder(rows: bool) -> SchemaBuilder<Query, Mutation, EmptySubscription> {
+    Schema::build(query(rows), Mutation, EmptySubscription)
+}
+
+fn query(rows: bool) -> Query {
     let (rows, many) = if rows { (100, 8600) } else { (0, 0) };
-    let query = Query {
+    Query {
         store: Store((0..if many > 0 { 1100 } else { 0 }).map(StoredOrder::new).collect()),
         held: vec![Held::new(); rows],
         called: (0..rows).map(|_| Called(Held::new())).collect(),
@@ -542,8 +571,7 @@ pub fn builder(rows: bool) -> SchemaBuilder<Query, Mutation, EmptySubscription> 
         arguments: (0..rows).map(|_| Arguments).collect(),
         reads: (0..rows).map(|_| Reads).collect(),
         big: vec![Held::new(); many],
-    };
-    Schema::build(query, Mutation, EmptySubscription)
+    }
 }
 
 pub fn request(query: &str, variables: &serde_json::Value) -> Request {

@@ -68,7 +68,8 @@ fn expand(
             return Err(Error::new_spanned(
                 &variant.ident,
                 format!(
-                    "Invalid enum variant {}.\nGraphQL enums may only contain unit variants.",
+                    "`{}` has data, and a value of a GraphQL enum has none. For one of several types derive `Union`, \
+                     or `OneofObject` for an input.",
                     variant.ident
                 ),
             )

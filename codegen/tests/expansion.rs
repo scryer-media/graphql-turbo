@@ -470,12 +470,26 @@ fn a_schema_alone_has_no_resolvers() {
         assert!(!schema.contains(dropped), "{kind:?} {dropped}: {schema}");
     }
 
-    // The types of the library itself are not part of this.
+    // Neither do the types of the library itself, but its scalars write default values.
     let internal = "#[graphql(internal)] pub struct Known { pub a: i32 }";
-    assert_eq!(
-        text_in(Mode::SchemaOnly, MacroKind::SimpleObject, internal),
-        text(MacroKind::SimpleObject, internal)
-    );
+    let schema = text_in(Mode::SchemaOnly, MacroKind::SimpleObject, internal);
+    assert!(!schema.contains("__held_object !"), "{schema}");
+    let scalar =
+        "impl ScalarType for Text { fn to_value(&self) -> Value { self.0.clone().into() } }";
+    let texts = |args: &str| {
+        [Mode::Full, Mode::SchemaOnly].map(|mode| {
+            let args = args.parse().unwrap();
+            let item = scalar.parse().unwrap();
+            let path = || syn::parse_quote!(::graphql_turbo);
+            expand(MacroKind::Scalar, mode, args, item, path)
+                .unwrap()
+                .to_string()
+        })
+    };
+    let [full, schema] = texts("internal");
+    assert_eq!(schema, full);
+    let [full, schema] = texts("");
+    assert_ne!(schema, full);
 }
 
 /// A resolver whose type only its body knows still has one.

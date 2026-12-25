@@ -315,7 +315,9 @@ impl Display for SchemaError {
                 rust_types: Some([first, second]),
             } => write!(
                 f,
-                "Type \"{name}\" already exists: `{first}` and `{second}` have the same name"
+                "Type \"{name}\" already exists: `{first}` and `{second}` have the same name. Give one of \
+                 them another with `#[graphql(name = \"...\")]`, or a generic one with \
+                 `#[graphql(concrete(..))]`"
             ),
             Self::Duplicate { at } => write!(f, "\"{at}\" already exists"),
             Self::DuplicateInterface { at, interface } => {

@@ -355,7 +355,7 @@ pub mod registry;
 
 #[doc(hidden)]
 pub use base::{
-    ComplexObject, Description, InputObjectType, InputType, InterfaceType, ObjectType,
+    ComplexObject, Description, HasComplex, InputObjectType, InputType, InterfaceType, ObjectType,
     OneofObjectType, OutputType, TypeName, UnionType,
 };
 #[doc(hidden)]

@@ -1,0 +1,4 @@
+async fn count(&self) -> i32 { @ count
+
+`count`
+`Send`

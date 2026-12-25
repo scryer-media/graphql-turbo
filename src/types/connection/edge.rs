@@ -1,10 +1,12 @@
 use std::{borrow::Cow, marker::PhantomData};
 
+#[cfg(feature = "resolvers")]
+use crate::resolver_utils::layout::{cursor_view, edge_view};
 use crate::{
-    JsonWriter, ObjectType, OutputType, Result, TypeName, Value,
+    ObjectType, OutputType, TypeName,
     connection::{DefaultEdgeName, EmptyFields},
     registry::{MetaTypeId, ObjectBuilder, Registry, TypeRef, TypeTable, add_field, non_null_name},
-    resolver_utils::{ContainerType, Leaf, ObjectName, ObjectTable, Output, View},
+    resolver_utils::{ContainerType, ObjectName, ObjectTable, Output, View},
     types::connection::{CursorType, EdgeNameType},
 };
 
@@ -24,6 +26,7 @@ where
     pub(crate) additional_fields: EdgeFields,
 }
 
+/// For an edge with additional fields.
 impl<Cursor, Node, EdgeFields, Name> ContainerType for Edge<Cursor, Node, EdgeFields, Name>
 where
     Cursor: CursorType + Send + Sync,
@@ -42,33 +45,17 @@ where
         }
     }
 
+    #[cfg(feature = "resolvers")]
     fn held(&self, slot: u16) -> View<'_> {
         match slot {
             0 => self.node.view(),
-            1 => View::scalar(self),
+            1 => cursor_view(&self.cursor),
             _ => View::null(),
         }
     }
 
     fn part(&self, _number: u16) -> View<'_> {
         self.additional_fields.view()
-    }
-}
-
-/// The cursor.
-impl<Cursor, Node, EdgeFields, Name> Leaf for Edge<Cursor, Node, EdgeFields, Name>
-where
-    Cursor: CursorType + Send + Sync,
-    Node: OutputType,
-    EdgeFields: ObjectType,
-    Name: EdgeNameType,
-{
-    fn write(&self, out: &mut JsonWriter) -> bool {
-        self.cursor.write_cursor(out).is_ok()
-    }
-
-    fn value(&self) -> Result<Value> {
-        self.cursor.encode_cursor().map(Value::String)
     }
 }
 
@@ -80,6 +67,10 @@ where
     Name: EdgeNameType,
 {
     fn view(&self) -> View<'_> {
+        #[cfg(feature = "resolvers")]
+        if const { EdgeFields::NO_FIELDS } {
+            return edge_view(self);
+        }
         View::object(self)
     }
 }

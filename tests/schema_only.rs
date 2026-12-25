@@ -449,3 +449,33 @@ async fn queries_are_executed() {
         assert!(response.is_ok(), "{query}: {:?}", response.errors);
     }
 }
+
+/// More fields than there are in one tuple of the library.
+#[test]
+fn a_large_input_object_is_written() {
+    #[derive(InputObject, Default)]
+    #[rustfmt::skip]
+    struct Large {
+        a: i32, b: i32, c: i32, d: i32, e: i32, f: i32, g: i32, h: i32, i: i32, j: i32, k: i32,
+        l: i32, m: i32, n: i32, o: i32, p: i32, q: String, r: i32, s: i32, t: i32, u: i32, v: i32,
+        w: i32, x: i32, y: i32, z: i32, a1: i32, b1: i32, c1: i32, d1: i32, e1: i32, f1: i32,
+        g1: Option<bool>,
+    }
+    let large = Large {
+        p: 1,
+        q: "2".to_owned(),
+        f1: 3,
+        g1: Some(true),
+        ..Default::default()
+    };
+    let Value::Object(fields) = large.to_value().unwrap() else {
+        panic!("not an object");
+    };
+    assert_eq!(fields.len(), 33);
+    let given: Vec<_> = fields
+        .iter()
+        .filter(|(_, value)| **value != Value::from(0))
+        .map(|(name, value)| format!("{name}: {value}"))
+        .collect();
+    assert_eq!(given, ["p: 1", "q: \"2\"", "f1: 3", "g1: true"]);
+}

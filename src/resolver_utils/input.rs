@@ -9,8 +9,9 @@ use std::borrow::Cow;
 use super::Supplied;
 use crate::{
     InputType, InputValueError, Name, PathSegment, Value, error::InputErrorParts, hash::IndexMap,
-    registry::TypeRef,
 };
+#[cfg(not(feature = "resolvers"))]
+pub use tuples::{InputFieldValues, table_value};
 
 /// An input object that is being read. It keeps the first error, after which
 /// no more fields are read.
@@ -123,43 +124,6 @@ fn object_value(
     Ok(Value::Object(values))
 }
 
-/// The same with all fields in one tuple, of which the compiler makes nothing unless
-/// this is called, and the names from the table of the type.
-#[doc(hidden)]
-#[inline]
-pub fn table_value(ty: TypeRef, fields: impl InputFieldValues) -> crate::Result<Value> {
-    fields.with(&mut |fields| object_value(&mut ty.field_names(), fields))
-}
-
-/// References to the fields that [`table_value`] reads.
-#[doc(hidden)]
-pub trait InputFieldValues {
-    fn with(
-        self,
-        read: &mut dyn FnMut(&[&dyn InputFieldValue]) -> crate::Result<Value>,
-    ) -> crate::Result<Value>;
-}
-
-macro_rules! field_values {
-    ($($first:ident $($rest:ident)*)?) => {$(
-        impl<$first: InputType, $($rest: InputType),*> InputFieldValues for (&$first, $(&$rest,)*) {
-            #[allow(non_snake_case)]
-            fn with(
-                self,
-                read: &mut dyn FnMut(&[&dyn InputFieldValue]) -> crate::Result<Value>,
-            ) -> crate::Result<Value> {
-                let ($first, $($rest,)*) = self;
-                read(&[$first, $($rest),*])
-            }
-        }
-
-        field_values!($($rest)*);
-    )?};
-}
-
-// The macros know how many there are at most.
-field_values!(A B C D E F G H I J K L M N O P Q R S T U V W X Y Z A1 B1 C1 D1 E1 F1);
-
 /// A field that [`input_object_value`] reads.
 #[doc(hidden)]
 pub trait InputFieldValue {
@@ -169,5 +133,61 @@ pub trait InputFieldValue {
 impl<T: InputType> InputFieldValue for T {
     fn field_value(&self) -> crate::Result<Value> {
         self.to_value()
+    }
+}
+
+#[cfg(not(feature = "resolvers"))]
+mod tuples {
+    use super::{InputFieldValue, object_value};
+    use crate::{
+        InputType, Value,
+        registry::{Both, TypeRef},
+    };
+
+    /// The same as `input_object_value` with all fields in one value, of which the compiler
+    /// makes nothing unless this is called, and the names from the table of the type.
+    #[doc(hidden)]
+    #[inline]
+    pub fn table_value(ty: TypeRef, fields: impl InputFieldValues) -> crate::Result<Value> {
+        fields.with(&mut |fields| object_value(&mut ty.field_names(), fields))
+    }
+
+    /// References to the fields that [`table_value`] reads.
+    #[doc(hidden)]
+    pub trait InputFieldValues {
+        fn with(
+            self,
+            read: &mut dyn FnMut(&[&dyn InputFieldValue]) -> crate::Result<Value>,
+        ) -> crate::Result<Value>;
+    }
+
+    macro_rules! field_values {
+        ($($first:ident $($rest:ident)*)?) => {$(
+            impl<$first: InputType, $($rest: InputType),*> InputFieldValues for (&$first, $(&$rest,)*) {
+                #[allow(non_snake_case)]
+                fn with(
+                    self,
+                    read: &mut dyn FnMut(&[&dyn InputFieldValue]) -> crate::Result<Value>,
+                ) -> crate::Result<Value> {
+                    let ($first, $($rest,)*) = self;
+                    read(&[$first, $($rest),*])
+                }
+            }
+
+            field_values!($($rest)*);
+        )?};
+    }
+
+    // The macros know how many there are at most.
+    field_values!(A B C D E F G H I J K L M N O P);
+
+    impl<A: InputFieldValues, B: InputFieldValues + Copy> InputFieldValues for Both<A, B> {
+        fn with(
+            self,
+            read: &mut dyn FnMut(&[&dyn InputFieldValue]) -> crate::Result<Value>,
+        ) -> crate::Result<Value> {
+            let Self(first, then) = self;
+            first.with(&mut |first| then.with(&mut |then| read(&[first, then].concat())))
+        }
     }
 }
