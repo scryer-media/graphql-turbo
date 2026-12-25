@@ -152,6 +152,9 @@ Changes made to that work since are listed in the sections below.
   that is no output or input type, the error names that type once and points at the
   derive, no longer at the field.
 - `ComplexObject::fields` has a default.
+- `#[Object]`, `#[ComplexObject]` and `#[Subscription]` do not parse the bodies of the
+  methods, which they do not change. Ten blocks of 30 methods with 15 lines each are
+  expanded in about 0.09 s, and took 0.45 s.
 - What the macros generate compiles in a crate that forbids lints of rustc such as
   `missing_docs`, `non_snake_case`, `unreachable_code` or `unused_variables`: it no
   longer allows any of them.

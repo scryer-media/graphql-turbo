@@ -333,3 +333,29 @@ async fn test_optional_output_with_try() {
         })
     );
 }
+
+/// The macro does not read the body of a method, so what is only allowed at the start of
+/// one has to stay there.
+#[tokio::test]
+async fn attributes_in_the_body_of_a_method() {
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn later(&self) -> i32 {
+            #![allow(unused_variables)]
+            let unused = 1;
+            std::future::ready(2).await
+        }
+
+        fn at_once(&self) -> i32 {
+            #![allow(unused_variables)]
+            let unused = 1;
+            3
+        }
+    }
+
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+    let data = schema.execute("{ later atOnce }").await.into_result();
+    assert_eq!(data.unwrap().data, value!({ "later": 2, "atOnce": 3 }));
+}

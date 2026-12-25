@@ -10,6 +10,7 @@
 mod args;
 mod assertion;
 mod attrs;
+mod bodies;
 mod case;
 mod code;
 mod complex_object;
@@ -41,7 +42,7 @@ mod wait;
 
 use proc_macro2::TokenStream;
 use quote::quote;
-use syn::{ItemFn, ItemImpl};
+use syn::ItemFn;
 
 use crate::{
     attrs::{FromItem, FromMeta, NestedMeta},
@@ -120,14 +121,14 @@ pub fn expand(
     }
     macro_rules! attribute_impl {
         ($args:ident, $module:ident $(, $mode:ident)?) => {{
-            let mut item = parse::<ItemImpl>(item)?;
+            let mut item = bodies::parse_impl(item).map_err(|err| err.to_compile_error())?;
             let generated = attribute!($args, $module, item $(, $mode)?);
             Ok(quote!(#item #generated))
         }};
     }
     macro_rules! attribute_fn {
         ($args:ident, $module:ident $(, $mode:ident)?) => {{
-            let mut item = parse::<ItemFn>(item)?;
+            let mut item: ItemFn = syn::parse2(item).map_err(|err| err.to_compile_error())?;
             Ok(attribute!($args, $module, item $(, $mode)?))
         }};
     }
@@ -154,8 +155,4 @@ pub fn expand(
 
 const fn mode_of(mode: Mode, internal: bool) -> Mode {
     if internal { Mode::Full } else { mode }
-}
-
-fn parse<T: syn::parse::Parse>(tokens: TokenStream) -> Result<T, TokenStream> {
-    syn::parse2(tokens).map_err(|err| err.to_compile_error())
 }
