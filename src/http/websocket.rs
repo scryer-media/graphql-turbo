@@ -16,14 +16,11 @@ use futures_util::{
 };
 use graphql_turbo_value::json;
 use pin_project_lite::pin_project;
-use serde_core::{
-    Deserialize, Deserializer,
-    de::{Error as _, IgnoredAny, MapAccess, Visitor},
-};
+use serde_core::de::{Error as _, IgnoredAny, MapAccess, Visitor};
 
 use crate::{
-    Data, Error, Executor, Request, Response, Result, ServerError, Value, from_value,
-    hash::HashMap, members::OneOf, runtime::Timer as RtTimer,
+    Data, Error, Executor, Request, Response, Result, ServerError, Value, hash::HashMap,
+    members::OneOf, runtime::Timer as RtTimer,
 };
 
 /// How long a server should wait for the message that initialises a connection.
@@ -682,93 +679,88 @@ pub enum ClientMessage {
     },
 }
 
-/// The payload of a message, which is read by its type if that comes first.
-enum Payload {
-    Request(Request),
-    Value(Value),
+/// Reads a message, whose type says what its payload is.
+struct Message {
+    /// The type, if the message was read before and the payload came first.
+    ty: Option<&'static str>,
 }
 
-impl<'de> Deserialize<'de> for ClientMessage {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct Message;
+enum Read {
+    Message(ClientMessage),
+    /// It has this type, which came after the payload. So the payload was left out, and
+    /// takes no memory until it is read as what it is.
+    Again(&'static str),
+}
 
-        impl<'de> Visitor<'de> for Message {
-            type Value = ClientMessage;
+impl<'de> Visitor<'de> for Message {
+    type Value = Read;
 
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("a message")
-            }
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a message")
+    }
 
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<ClientMessage, A::Error> {
-                let (mut ty, mut id, mut payload) = (None, None, None);
-                while let Some(name) = map.next_key_seed(OneOf(&["type", "id", "payload"]))? {
-                    match name {
-                        Some("type") if ty.is_some() => {
-                            return Err(A::Error::duplicate_field("type"));
-                        }
-                        Some("type") => {
-                            let Some(known) = map.next_value_seed(OneOf(MESSAGES))? else {
-                                return Err(A::Error::custom("a message of an unknown type"));
-                            };
-                            ty = Some(known);
-                        }
-                        // It may be one of a message that has none.
-                        Some("id") if id.is_none() => id = Some(map.next_value::<Value>()?),
-                        Some("payload") if payload.is_none() => {
-                            payload = Some(match ty {
-                                Some("start" | "subscribe") => Payload::Request(map.next_value()?),
-                                // Nothing reads it.
-                                Some("pong") => {
-                                    map.next_value::<IgnoredAny>()?;
-                                    Payload::Value(Value::Null)
-                                }
-                                _ => Payload::Value(map.next_value()?),
-                            });
-                        }
-                        Some(name) => return Err(A::Error::duplicate_field(name)),
-                        None => {
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Read, A::Error> {
+        let mut ty = self.ty;
+        let (mut has_type, mut has_payload, mut skipped) = (false, false, false);
+        let (mut id, mut request, mut value) = (None, None, None);
+        while let Some(name) = map.next_key_seed(OneOf(&["type", "id", "payload"]))? {
+            match name {
+                Some("type") if !has_type => {
+                    let Some(known) = map.next_value_seed(OneOf(MESSAGES))? else {
+                        return Err(A::Error::custom("a message of an unknown type"));
+                    };
+                    has_type = true;
+                    ty = Some(known);
+                }
+                // It may be one of a message that has none.
+                Some("id") if id.is_none() => id = Some(map.next_value::<Value>()?),
+                Some("payload") if !has_payload => {
+                    has_payload = true;
+                    match ty {
+                        Some("start" | "subscribe") => request = Some(map.next_value()?),
+                        Some("connection_init" | "ping") => value = map.next_value()?,
+                        // Nothing reads that of another one.
+                        _ => {
+                            skipped = ty.is_none();
                             map.next_value::<IgnoredAny>()?;
                         }
                     }
                 }
-
-                let id = || match id {
-                    Some(Value::String(id)) => Ok(id),
-                    Some(_) => Err(A::Error::custom("the id is no string")),
-                    None => Err(A::Error::missing_field("id")),
-                };
-                let Some(ty) = ty else {
-                    return Err(A::Error::missing_field("type"));
-                };
-                let (request, value) = match payload {
-                    Some(Payload::Request(request)) => (Some(request), None),
-                    Some(Payload::Value(value)) if matches!(ty, "start" | "subscribe") => {
-                        (Some(from_value(value).map_err(A::Error::custom)?), None)
-                    }
-                    Some(Payload::Value(Value::Null)) | None => (None, None),
-                    Some(Payload::Value(value)) => (None, Some(value)),
-                };
-                let request = || request.ok_or_else(|| A::Error::missing_field("payload"));
-                Ok(match ty {
-                    "connection_init" => ClientMessage::ConnectionInit { payload: value },
-                    "start" => ClientMessage::Start {
-                        id: id()?,
-                        payload: request()?,
-                    },
-                    "subscribe" => ClientMessage::Subscribe {
-                        id: id()?,
-                        payload: request()?,
-                    },
-                    "stop" => ClientMessage::Stop { id: id()? },
-                    "complete" => ClientMessage::Complete { id: id()? },
-                    "connection_terminate" => ClientMessage::ConnectionTerminate,
-                    "ping" => ClientMessage::Ping { payload: value },
-                    _ => ClientMessage::Pong { payload: None },
-                })
+                Some(name) => return Err(A::Error::duplicate_field(name)),
+                None => {
+                    map.next_value::<IgnoredAny>()?;
+                }
             }
         }
 
-        deserializer.deserialize_map(Message)
+        let Some(ty) = ty else {
+            return Err(A::Error::missing_field("type"));
+        };
+        if skipped && matches!(ty, "start" | "subscribe" | "connection_init" | "ping") {
+            return Ok(Read::Again(ty));
+        }
+        let id = || match id {
+            Some(Value::String(id)) => Ok(id),
+            Some(_) => Err(A::Error::custom("the id is no string")),
+            None => Err(A::Error::missing_field("id")),
+        };
+        let request = || request.ok_or_else(|| A::Error::missing_field("payload"));
+        Ok(Read::Message(match ty {
+            "connection_init" => ClientMessage::ConnectionInit { payload: value },
+            "start" => ClientMessage::Start {
+                id: id()?,
+                payload: request()?,
+            },
+            "subscribe" => ClientMessage::Subscribe {
+                id: id()?,
+                payload: request()?,
+            },
+            "stop" => ClientMessage::Stop { id: id()? },
+            "complete" => ClientMessage::Complete { id: id()? },
+            "connection_terminate" => ClientMessage::ConnectionTerminate,
+            "ping" => ClientMessage::Ping { payload: value },
+            _ => ClientMessage::Pong { payload: None },
+        }))
     }
 }
 
@@ -794,7 +786,13 @@ impl ClientMessage {
     }
 
     fn parse(message: &[u8]) -> json::Result<Self> {
-        json::from_slice(message)
+        let mut ty = None;
+        loop {
+            match json::from_slice_with(message, Message { ty })? {
+                Read::Message(message) => return Ok(message),
+                Read::Again(known) => ty = Some(known),
+            }
+        }
     }
 }
 

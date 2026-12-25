@@ -689,6 +689,11 @@ And with both protocols:
 - A reason to close is cut off where it does not fit into the frame.
 - The payload of a WebSocket message `pong` is not kept, as nothing reads it:
   `ClientMessage::Pong` that was read has `None`.
+- `ClientMessage` no longer implements `Deserialize`: read it with
+  `ClientMessage::from_bytes`. A payload that comes before the type of its message is
+  read as one that comes after it, so one with a member twice is refused either way.
+  The `id` has to be a valid value, without a lone surrogate or `1e999`, also in a
+  message that has no use for it.
 - `ClientMessage` has the variants `Subscribe` and `Complete`; they were read as
   `Start` and `Stop`.
 

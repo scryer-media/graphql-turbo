@@ -211,8 +211,16 @@ pub fn from_str<'a, T: Deserialize<'a>>(json: &'a str) -> Result<T> {
     engine::from_str(json).map_err(|err| read_error(&err, json.as_bytes()))
 }
 
-/// Reads a JSON object or list with a visitor, for a value that is read with
-/// limits which are only known at run time.
+/// [`from_str_with`] for bytes.
+pub fn from_slice_with<'a, V: Visitor<'a>>(json: &'a [u8], visitor: V) -> Result<V::Value> {
+    from_str_with(
+        std::str::from_utf8(json).map_err(|_| Error::refused(json, 0, 0))?,
+        visitor,
+    )
+}
+
+/// Reads a JSON object or list with a visitor, for a value that is read by what is
+/// only known at run time.
 ///
 /// An error of the visitor loses its message, as every error does.
 pub fn from_str_with<'a, V: Visitor<'a>>(json: &'a str, visitor: V) -> Result<V::Value> {
