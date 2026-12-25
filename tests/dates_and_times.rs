@@ -1,5 +1,7 @@
 //! The scalars `Date` and `LocalTime`: the parts of an RFC 3339 date and time.
 
+#![cfg(feature = "resolvers")]
+
 use graphql_turbo::{DateError as D, LocalTimeError as T, *};
 
 fn date(text: &str) -> Date {

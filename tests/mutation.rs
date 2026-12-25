@@ -1,3 +1,5 @@
+#![cfg(feature = "resolvers")]
+
 use std::{sync::Arc, time::Duration};
 
 use graphql_turbo::*;

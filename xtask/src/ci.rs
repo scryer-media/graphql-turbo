@@ -16,7 +16,8 @@ cargo xtask ci <check>...
   clippy  lints of the core crates, the integrations and this task
   build   the core crates and the integrations, with their default features and
           with all of them, and the root crate and the actix-web integration
-          with sonic-rs in place of their default features
+          with sonic-rs in place of their default features, and the value,
+          parser and derive crates by themselves
   test    their tests, for which cargo-nextest has to be installed, with each
           JSON library and with both, and with each hasher, and their
           documentation examples; and those of the root crate with few
@@ -27,7 +28,8 @@ cargo xtask ci <check>...
   miri    runs the tests of the unsafe code in Miri, for which the toolchain
           nightly has to be installed with miri and rust-src
   bench   checks the crate that `cargo xtask compile-bench` builds, which is a
-          workspace of its own
+          workspace of its own, and that a build without `resolvers` leaves its
+          SDL as it is
 
 The core crates are graphql-turbo and its derive, codegen, parser and value
 crates. The integrations are those for axum and actix-web.";
@@ -155,7 +157,8 @@ fn clippy() -> bool {
 fn build() -> bool {
     cargo(&[&["build", "--locked"], CRATES])
         & cargo(&[&["build", "--locked"], CRATES, &["--all-features"]])
-        // One at a time: the integration turns on a feature of the root crate.
+        // One at a time: the integration turns on features of the root crate, which is
+        // built without `resolvers` here.
         & cargo(&[&[
             "build",
             "--locked",
@@ -174,19 +177,18 @@ fn build() -> bool {
             "--features",
             "sonic-rs",
         ]])
+        // Alone, since the other crates activate features of these.
+        & cargo(&[&["build", "--locked", "-p", "graphql-turbo-value", "--no-default-features"]])
+        & cargo(&[&["build", "--locked", "-p", "graphql-turbo-parser", "--no-default-features"]])
+        & cargo(&[&["build", "--locked", "-p", "graphql-turbo-derive"]])
 }
 
 fn test() -> bool {
     let manifest = manifest();
-    // It leaves out what most tests are about.
-    const SCHEMA_ONLY: &[&str] = &["schema-only"];
-    let features = tested_features(&manifest, &[HASH_FEATURES, SCHEMA_ONLY].concat());
+    let features = tested_features(&manifest, HASH_FEATURES);
     let features: &[&str] = &["--features", &features];
-    let serde_json = tested_features(
-        &manifest,
-        &[SONIC_FEATURES, SCHEMA_ONLY, &["hash-siphash"]].concat(),
-    );
-    let sonic = tested_features(&manifest, &[SERDE_JSON_FEATURES, SCHEMA_ONLY].concat());
+    let serde_json = tested_features(&manifest, &[SONIC_FEATURES, &["hash-siphash"]].concat());
+    let sonic = tested_features(&manifest, SERDE_JSON_FEATURES);
     cargo(&[
         &["nextest", "run", "--locked"],
         TESTED,
@@ -208,7 +210,9 @@ fn test() -> bool {
     ]) & few_features()
         & cargo(&[
             &["nextest", "run", "--locked", "-p", "graphql-turbo"],
-            &["--features", "schema-only,tokio", "--test", "schema_only"],
+            // Without `resolvers`.
+            &["--no-default-features", "--features", "serde_json,tokio"],
+            &["--tests", "--no-fail-fast"],
         ])
         & cargo(&[
             &["test", "--doc", "--locked"],
@@ -227,7 +231,7 @@ fn few_features() -> bool {
         & cargo(&[
             &["nextest", "run", "--lib"],
             ROOT,
-            &["--no-default-features", "--features", "sonic-rs"],
+            &["--no-default-features", "--features", "resolvers,sonic-rs"],
             &["--no-fail-fast"],
         ])
 }

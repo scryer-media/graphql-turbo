@@ -1,3 +1,5 @@
+#![cfg(feature = "resolvers")]
+
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -392,10 +394,10 @@ async fn a_condition_that_is_null_is_an_error() {
                  query B($on: Boolean = true) { name @skip(if: $on) } \
                  fragment F on Query { again: name @skip(if: $on) }";
     let request = |name: &str, variables: &str| {
-        let variables = serde_json::from_str(variables).unwrap();
+        let variables: Variables = serde_json::from_str(variables).unwrap();
         Request::new(query)
             .operation_name(name)
-            .variables(Variables::from_json(variables))
+            .variables(variables)
     };
     // The second time the document is known.
     for _ in 0..2 {

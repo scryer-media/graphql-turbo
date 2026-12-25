@@ -1,13 +1,18 @@
 use std::ops::{Deref, DerefMut};
 
-use serde::{Deserialize, Deserializer, Serialize};
+use serde_core::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::hash::HashMap;
 
 /// Extensions of a query.
-#[derive(Debug, Clone, Default, Serialize, Eq, PartialEq)]
-#[serde(transparent)]
+#[derive(Debug, Clone, Default, Eq, PartialEq)]
 pub struct Extensions(pub HashMap<String, crate::ConstValue>);
+
+impl Serialize for Extensions {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.serialize(serializer)
+    }
+}
 
 impl<'de> Deserialize<'de> for Extensions {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {

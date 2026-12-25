@@ -8,7 +8,7 @@ use std::{
     ops::Range,
 };
 
-use serde::{
+use serde_core::{
     Deserializer, Serialize, Serializer,
     de::{DeserializeSeed, Error as _, MapAccess, SeqAccess, Visitor},
     ser::{Error as _, SerializeMap, SerializeSeq},
@@ -986,6 +986,8 @@ impl<'de, S: Serializer> Visitor<'de> for Transcoder<S> {
 
 #[cfg(test)]
 mod tests {
+    use serde::Serialize;
+
     use super::*;
 
     fn written(write: impl FnOnce(&mut JsonWriter)) -> String {

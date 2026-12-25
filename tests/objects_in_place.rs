@@ -2,6 +2,8 @@
 //! nothing in them has to wait. The answer is the same, and each resolver runs
 //! once.
 
+#![cfg(feature = "resolvers")]
+
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
@@ -756,4 +758,282 @@ fn hand_written_types_are_not_trusted() {
     assert!(sure("LeafConnection", "nodes") && sure("LeafEdge", "node"));
     assert!(sure("Pages", "unsaids") && sure("Unsaids", "edges"));
     assert!(!sure("Unsaids", "nodes") && !sure("UnsaidEdge", "node"));
+}
+
+/// Types that register themselves in code, for a reason each.
+mod in_code {
+    use super::*;
+
+    #[derive(SimpleObject)]
+    #[graphql(concrete(name = "LeafPair", params(Leaf)))]
+    #[graphql(concrete(name = "UnsaidPair", params(Unsaid)))]
+    struct Pair<T: OutputType> {
+        first: T,
+        second: Vec<T>,
+    }
+
+    /// Its name comes from the type in it.
+    #[derive(SimpleObject)]
+    #[graphql(name_type)]
+    struct Boxed<T: OutputType> {
+        value: T,
+    }
+
+    impl<T: OutputType> TypeName for Boxed<T> {
+        fn type_name() -> std::borrow::Cow<'static, str> {
+            format!("Boxed{}", <T as OutputType>::type_name()).into()
+        }
+    }
+
+    struct Resolved<T>(T, Calls);
+
+    #[Object(concrete(name = "ResolvedLeaf", params(Leaf)))]
+    impl<T: OutputType + Clone> Resolved<T> {
+        async fn value(&self) -> T {
+            call(&self.1);
+            self.0.clone()
+        }
+    }
+
+    #[derive(Union)]
+    enum Flat {
+        #[graphql(flatten)]
+        Either(Either),
+        Pair(Pair<Leaf>),
+    }
+
+    #[derive(Union)]
+    #[graphql(concrete(name = "LeafOr", params(Leaf)))]
+    enum Or<T: OutputType + ObjectType> {
+        One(T),
+        Slow(Slow),
+    }
+
+    #[derive(Union)]
+    enum FlatUnsaid {
+        #[graphql(flatten)]
+        OneOf(OneOf),
+        Slow(Slow),
+    }
+
+    struct Label(Calls);
+
+    #[Object]
+    impl Label {
+        async fn label(&self) -> &str {
+            call(&self.0);
+            "a label"
+        }
+    }
+
+    #[derive(MergedObject)]
+    struct Merged(Leaf, Label);
+
+    #[derive(SimpleObject)]
+    #[graphql(complex)]
+    struct Shapes {
+        id: i32,
+        #[graphql(skip)]
+        calls: Calls,
+    }
+
+    impl Shapes {
+        fn leaf(&self) -> Leaf {
+            call(&self.calls);
+            Leaf(self.id, self.calls.clone())
+        }
+    }
+
+    #[ComplexObject]
+    impl Shapes {
+        /// The error, which is `null` in what is written, has the path of its row.
+        async fn note(&self) -> Result<Option<i32>> {
+            call(&self.calls);
+            Err("no note".into())
+        }
+
+        // This one is why the fields are not in a table.
+        #[graphql(complexity = 1)]
+        async fn plain(&self) -> Leaf {
+            self.leaf()
+        }
+
+        async fn pair(&self) -> Pair<Leaf> {
+            Pair {
+                first: self.leaf(),
+                second: vec![Leaf(self.id, self.calls.clone())],
+            }
+        }
+
+        async fn boxed(&self) -> Boxed<Leaf> {
+            Boxed { value: self.leaf() }
+        }
+
+        async fn resolved(&self) -> Resolved<Leaf> {
+            Resolved(self.leaf(), self.calls.clone())
+        }
+
+        async fn flat(&self) -> Flat {
+            call(&self.calls);
+            match self.id {
+                1 => Flat::Either(Leaf(1, self.calls.clone()).into()),
+                2 => Flat::Pair(Pair {
+                    first: Leaf(2, self.calls.clone()),
+                    second: Vec::new(),
+                }),
+                id => Flat::Either(Slow(id, self.calls.clone()).into()),
+            }
+        }
+
+        async fn or(&self) -> Or<Leaf> {
+            match self.leaf() {
+                Leaf(3, calls) => Or::Slow(Slow(3, calls)),
+                leaf => Or::One(leaf),
+            }
+        }
+
+        async fn merged(&self) -> Merged {
+            Merged(self.leaf(), Label(self.calls.clone()))
+        }
+
+        async fn unsaid_pair(&self) -> Pair<Unsaid> {
+            Pair {
+                first: Unsaid::Leaf(self.leaf()),
+                second: Vec::new(),
+            }
+        }
+
+        async fn flat_unsaid(&self) -> FlatUnsaid {
+            FlatUnsaid::OneOf(OneOf::Leaf(Unsaid::Leaf(self.leaf())))
+        }
+    }
+
+    struct Query(Calls);
+
+    #[Object]
+    impl Query {
+        async fn all(&self) -> Vec<Shapes> {
+            (1..=3)
+                .map(|id| Shapes {
+                    id,
+                    calls: self.0.clone(),
+                })
+                .collect()
+        }
+    }
+
+    /// `item` for each of the three, and how many resolvers run for them together.
+    async fn check(selections: &str, item: impl Fn(i32) -> String, runs: usize) {
+        let calls = Calls::default();
+        let schema = Schema::build(Query(calls.clone()), EmptyMutation, EmptySubscription)
+            .document_cache(DocumentCacheOptions::default())
+            .finish()
+            .unwrap();
+        for _ in 0..3 {
+            calls.store(0, Ordering::Relaxed);
+            let query = format!("{{ all {{ note {selections} }} }}");
+            let response = schema.execute(query).await;
+            let paths: Vec<_> = response
+                .errors
+                .iter()
+                .map(|err| json::to_string(err.path()).unwrap())
+                .collect();
+            assert_eq!(paths, [0, 1, 2].map(|at| format!(r#"["all",{at},"note"]"#)));
+            let items = [1, 2, 3].map(|id| format!(r#"{{"note":null,{}}}"#, item(id)));
+            assert_eq!(
+                json::to_string(&response.data).unwrap(),
+                format!(r#"{{"all":[{}]}}"#, items.join(","))
+            );
+            assert_eq!(calls.load(Ordering::Relaxed), 3 + runs, "{selections}");
+        }
+    }
+
+    #[tokio::test]
+    async fn each_resolver_runs_once() {
+        check(
+            "plain { id }",
+            |id| format!(r#""plain":{{"id":{id}}}"#),
+            3 * 2,
+        )
+        .await;
+        check(
+            "pair { first { id } second { id } }",
+            |id| format!(r#""pair":{{"first":{{"id":{id}}},"second":[{{"id":{id}}}]}}"#),
+            3 * 3,
+        )
+        .await;
+        check(
+            "boxed { value { id } }",
+            |id| format!(r#""boxed":{{"value":{{"id":{id}}}}}"#),
+            3 * 2,
+        )
+        .await;
+        check(
+            "resolved { value { id } }",
+            |id| format!(r#""resolved":{{"value":{{"id":{id}}}}}"#),
+            3 * 3,
+        )
+        .await;
+        check(
+            "or { ... on Leaf { id } ... on Slow { id } }",
+            |id| format!(r#""or":{{"id":{id}}}"#),
+            3 * 2,
+        )
+        .await;
+        check(
+            "merged { label id }",
+            |id| format!(r#""merged":{{"label":"a label","id":{id}}}"#),
+            3 * 3,
+        )
+        .await;
+        check(
+            "unsaidPair { first { id } }",
+            |id| format!(r#""unsaidPair":{{"first":{{"id":{id}}}}}"#),
+            3 * 2,
+        )
+        .await;
+        check(
+            "flatUnsaid { ... on Leaf { id } }",
+            |id| format!(r#""flatUnsaid":{{"id":{id}}}"#),
+            3 * 2,
+        )
+        .await;
+        check(
+            "flat { __typename ... on Leaf { id } ... on LeafPair { first { id } } ... on Slow { id } }",
+            |id| match id {
+                1 => r#""flat":{"__typename":"Leaf","id":1}"#.to_owned(),
+                2 => r#""flat":{"__typename":"LeafPair","first":{"id":2}}"#.to_owned(),
+                _ => r#""flat":{"__typename":"Slow","id":3}"#.to_owned(),
+            },
+            3 * 2,
+        )
+        .await;
+    }
+
+    #[test]
+    fn what_is_sure() {
+        let mut registry = registry::Registry::default();
+        <Query as OutputType>::create_type_info(&mut registry);
+        let sure = |ty: &str, field: &str| {
+            let ty = &registry.types[ty];
+            ty.field_by_name(field).unwrap().sure
+        };
+        assert!(sure("Query", "all"));
+        for field in [
+            "plain",
+            "pair",
+            "boxed",
+            "resolved",
+            "flat",
+            "or",
+            "merged",
+            "unsaidPair",
+        ] {
+            assert!(sure("Shapes", field), "{field}");
+        }
+        assert!(!sure("Shapes", "flatUnsaid"));
+        assert!(sure("LeafPair", "first") && sure("LeafPair", "second"));
+        assert!(!sure("UnsaidPair", "first") && !sure("UnsaidPair", "second"));
+        assert!(sure("ResolvedLeaf", "value"));
+    }
 }

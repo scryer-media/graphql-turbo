@@ -9,6 +9,8 @@ edition = "2024"
 publish = false
 
 [features]
+default = ["resolvers"]
+resolvers = ["graphql-turbo/resolvers"]
 # What `--server` adds: the schema behind an HTTP and WebSocket server.
 server = ["dep:axum", "dep:graphql-turbo-axum"]
 
@@ -29,6 +31,10 @@ chrono = { version = "0.4.37", default-features = false, features = [
   "clock",
   "std",
 ] }
+
+# For the example alone, which the benchmark does not build.
+[dev-dependencies]
+tokio = { version = "1", default-features = false, features = ["rt"] }
 
 # The parts all start with the same imports.
 [lints.rust]

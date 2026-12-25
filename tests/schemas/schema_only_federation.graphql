@@ -78,6 +78,11 @@ enum Kind {
 	BW @deprecated(reason: "nobody asks")
 }
 
+input Limit @oneOf {
+	first: Int
+	last: Int
+}
+
 """
 A time of day without a date or an offset from UTC, in the format of RFC 3339, such as `12:30:00`.
 """
@@ -107,6 +112,16 @@ interface Node {
 	key: Int!
 }
 
+enum Order {
+	UP
+	DOWN
+}
+
+"""
+Where it was filmed.
+"""
+scalar Place @specifiedBy(url: "https://example.com/place")
+
 type Query {
 	"""
 	How many there are.
@@ -114,6 +129,7 @@ type Query {
 	count(of: Kind): Int!
 	film(by: FilmBy!): Film
 	list(filter: FilmFilter): FilmList!
+	sorted(sort: Sort! = {order: DOWN, near: "here", after: 1, then: null}, limit: Limit! = {last: 5}, order: Order! = UP): [Place!]!
 	stars: Int!
 	sameFilm(by: FilmBy!): Film
 	scalars(of: ScalarsInput!): Scalars!
@@ -153,6 +169,16 @@ type Series implements Node {
 	id: Int!
 	of: Kind!
 	key: Int!
+}
+
+"""
+How films are sorted.
+"""
+input Sort {
+	order: Order!
+	near: Place! = "somewhere"
+	after: FilmId! = 3
+	then: Sort
 }
 
 """

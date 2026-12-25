@@ -195,10 +195,10 @@ impl Field<'_> {
         add_with(
             "field",
             quote! {
-                #crate_name::registry::#function(
+                registry.#function(
                     &mut fields,
                     #name,
-                    <#ty as #crate_name::OutputType>::create_type_info(registry),
+                    <#ty as #crate_name::OutputType>::TYPE_REF,
                 )
             },
             code.args,

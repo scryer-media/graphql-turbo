@@ -12,7 +12,7 @@ keywords = ["futures", "async", "graphql"]
 categories = ["network-programming", "asynchronous"]
 
 [dependencies]
-serde.workspace = true
+serde_core.workspace = true
 bytes.workspace = true
 indexmap.workspace = true
 # What indexmap hashes with as well.
@@ -29,6 +29,8 @@ serde_json = { workspace = true, features = [
 sonic-rs = { version = "0.5.12", optional = true }
 
 [dev-dependencies]
+bytes = { workspace = true, features = ["serde"] }
+serde.workspace = true
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 
 [features]

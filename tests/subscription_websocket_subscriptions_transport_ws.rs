@@ -1,3 +1,5 @@
+#![cfg(feature = "resolvers")]
+
 use futures_channel::mpsc;
 use futures_util::{
     SinkExt,

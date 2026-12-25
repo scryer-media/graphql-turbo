@@ -2,25 +2,18 @@ use std::borrow::Cow;
 
 use crate::{InputType, InputValueError, InputValueResult, Name, Value, error::InputErrorParts};
 
-/// A variant of an enum.
-pub struct EnumItem<T> {
-    /// The name of the variant.
-    pub name: &'static str,
-    /// The value of the variant.
-    pub value: T,
-}
+/// A GraphQL enum: two tables, which the library reads.
+pub trait EnumType: Sized + Eq + Send + Copy + 'static {
+    /// The names of the variants.
+    const NAMES: &'static [&'static str];
 
-/// A GraphQL enum.
-pub trait EnumType: Sized + Eq + Send + Copy + Sized + 'static {
-    /// Get a list of possible variants of the enum and their values.
-    fn items() -> &'static [EnumItem<Self>];
+    /// The variants, in the order of [`NAMES`](Self::NAMES).
+    const VALUES: &'static [Self];
 
     /// The name of this variant.
     fn name(self) -> &'static str {
-        Self::items()
-            .iter()
-            .find(|item| item.value == self)
-            .map_or("", |item| item.name)
+        let index = Self::VALUES.iter().position(|value| *value == self);
+        enum_name(Self::NAMES, index.unwrap_or(usize::MAX))
     }
 }
 
@@ -28,19 +21,19 @@ pub trait EnumType: Sized + Eq + Send + Copy + Sized + 'static {
 ///
 /// This can be used to implement `InputType::parse`.
 pub fn parse_enum<T: EnumType + InputType>(value: Value) -> InputValueResult<T> {
-    let items = T::items();
-    match find_name(value, items.len(), &|index| items[index].name, T::type_name) {
-        Ok(index) => Ok(items[index].value),
+    match find_name(value, T::NAMES, T::VALUES.len(), T::type_name) {
+        // It is less than the number of values.
+        Ok(index) => Ok(T::VALUES[index]),
         Err(error) => Err(InputValueError::from_parts(error)),
     }
 }
 
-/// The index of the name in `value`, of the `len` names that `name_at` gives.
-/// Not generic, so every enum shares it.
+/// The index of the name in `value`, of the first `len` of `names`. Not generic, so
+/// every enum shares it.
 fn find_name(
     value: Value,
+    names: &[&str],
     len: usize,
-    name_at: &dyn Fn(usize) -> &'static str,
     type_name: fn() -> Cow<'static, str>,
 ) -> Result<usize, Box<InputErrorParts>> {
     let name = match &value {
@@ -48,8 +41,10 @@ fn find_name(
         Value::String(name) => name.as_str(),
         _ => return Err(InputErrorParts::expected_type(type_name, value)),
     };
-    (0..len)
-        .find(|index| name_at(*index) == name)
+    names
+        .iter()
+        .take(len)
+        .position(|other| *other == name)
         .ok_or_else(|| {
             InputErrorParts::custom(
                 type_name,
@@ -59,6 +54,13 @@ fn find_name(
                 ),
             )
         })
+}
+
+/// The name at `index`, which every enum shares.
+#[doc(hidden)]
+#[must_use]
+pub fn enum_name(names: &[&'static str], index: usize) -> &'static str {
+    names.get(index).copied().unwrap_or_default()
 }
 
 /// The value for an enum variant's name. Not generic, so every enum shares it.

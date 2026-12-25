@@ -66,6 +66,8 @@ mod en {
     mod custom_directive {}
     #[doc = include_str!("../../en/src/apollo_federation.md")]
     mod apollo_federation {}
+    #[doc = include_str!("../../en/src/compile_time.md")]
+    mod compile_time {}
     #[doc = include_str!("../../en/src/apollo_tracing.md")]
     mod apollo_tracing {}
     #[doc = include_str!("../../en/src/extensions.md")]
@@ -140,6 +142,8 @@ mod zh_cn {
     mod custom_directive {}
     #[doc = include_str!("../../zh-CN/src/apollo_federation.md")]
     mod apollo_federation {}
+    #[doc = include_str!("../../zh-CN/src/compile_time.md")]
+    mod compile_time {}
     #[doc = include_str!("../../zh-CN/src/apollo_tracing.md")]
     mod apollo_tracing {}
     #[doc = include_str!("../../zh-CN/src/extensions.md")]

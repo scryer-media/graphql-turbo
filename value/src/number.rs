@@ -5,8 +5,8 @@ use std::{
 };
 
 #[cfg(feature = "serde_json")]
-use serde::de::Error as _;
-use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Visitor};
+use serde_core::de::Error as _;
+use serde_core::{Deserialize, Deserializer, Serialize, Serializer, de::Visitor};
 
 use crate::SerializerError;
 
@@ -116,7 +116,7 @@ impl Number {
         Self::from_f64(value)
     }
 
-    pub(crate) fn visit<'de, V: Visitor<'de>, E: serde::de::Error>(
+    pub(crate) fn visit<'de, V: Visitor<'de>, E: serde_core::de::Error>(
         self,
         visitor: V,
     ) -> Result<V::Value, E> {
@@ -321,12 +321,12 @@ impl<'de> Deserialize<'de> for Number {
                 Ok(value.into())
             }
 
-            fn visit_f64<E: serde::de::Error>(self, value: f64) -> Result<Number, E> {
+            fn visit_f64<E: serde_core::de::Error>(self, value: f64) -> Result<Number, E> {
                 Number::visited_f64(value).ok_or_else(|| E::custom(ParseNumberError::OutOfRange))
             }
 
             #[cfg(feature = "serde_json")]
-            fn visit_map<A: serde::de::MapAccess<'de>>(
+            fn visit_map<A: serde_core::de::MapAccess<'de>>(
                 self,
                 mut fields: A,
             ) -> Result<Number, A::Error> {
@@ -334,7 +334,10 @@ impl<'de> Deserialize<'de> for Number {
                     Some((name, text)) if name == crate::serde_json_compat::NUMBER_TOKEN => {
                         crate::serde_json_compat::number(&text).map_err(A::Error::custom)
                     }
-                    _ => Err(A::Error::invalid_type(serde::de::Unexpected::Map, &self)),
+                    _ => Err(A::Error::invalid_type(
+                        serde_core::de::Unexpected::Map,
+                        &self,
+                    )),
                 }
             }
         }

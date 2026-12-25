@@ -1,3 +1,5 @@
+#![cfg(feature = "resolvers")]
+
 use futures_util::stream::{Stream, StreamExt, TryStreamExt};
 use graphql_turbo::*;
 

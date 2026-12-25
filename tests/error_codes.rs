@@ -1,3 +1,5 @@
+#![cfg(feature = "resolvers")]
+
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},

@@ -1,6 +1,8 @@
 //! How often the library allocates while it builds a schema and while it
 //! answers a request. On its own, since it counts every allocation of a thread.
 
+#![cfg(feature = "resolvers")]
+
 use std::{
     alloc::{GlobalAlloc, Layout, System},
     cell::Cell,

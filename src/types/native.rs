@@ -103,6 +103,7 @@ macro_rules! native_scalar {
                 $crate::types::native::create_input::<$native>(registry)
             }
 
+            #[cfg(feature = "resolvers")]
             fn parse(value: Option<$crate::Value>) -> $crate::InputValueResult<Self> {
                 <$ty as $crate::ScalarType>::parse(value.unwrap_or_default())
             }
@@ -111,6 +112,7 @@ macro_rules! native_scalar {
                 $crate::ScalarType::try_to_value(self, None)
             }
 
+            #[cfg(feature = "resolvers")]
             fn as_raw_value(&self) -> Option<&Self::RawValueType> {
                 Some(self)
             }
@@ -135,10 +137,12 @@ macro_rules! native_scalar {
         }
 
         impl $crate::Output for $ty {
+            #[cfg(feature = "resolvers")]
             fn view(&self) -> $crate::resolver_utils::View<'_> {
                 $crate::ScalarType::scalar_view(self)
             }
 
+            #[cfg(feature = "resolvers")]
             fn into_returned<'a>(self) -> $crate::resolver_utils::Returned<'a>
             where
                 Self: 'a,

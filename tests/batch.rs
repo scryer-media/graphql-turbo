@@ -2,7 +2,7 @@
 //! once. Most tests run a query against such a schema and against the same one
 //! with plain resolvers: nobody who asks can tell them apart.
 
-#![cfg(feature = "dataloader")]
+#![cfg(all(feature = "resolvers", feature = "dataloader"))]
 
 use std::{
     collections::HashMap,

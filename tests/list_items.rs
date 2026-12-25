@@ -1,6 +1,8 @@
 //! The items of a list are written as far as they are there, and the rest waits.
 //! No resolver runs twice for it.
 
+#![cfg(feature = "resolvers")]
+
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},

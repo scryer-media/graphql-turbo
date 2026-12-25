@@ -1,5 +1,7 @@
 //! The ways to get a response as JSON all give the same text.
 
+#![cfg(feature = "resolvers")]
+
 use std::io;
 
 use graphql_turbo::*;

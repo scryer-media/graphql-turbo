@@ -59,6 +59,31 @@ macro_rules! resolvers {
 resolvers!(Called {});
 resolvers!(Later { ready(()).await; });
 
+#[derive(Enum, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    New,
+    Open,
+    Waiting,
+    Done,
+}
+
+/// A row that a client sends.
+#[derive(InputObject)]
+struct Sent {
+    a: i32,
+    #[graphql(validator(max_length = 100))]
+    b: String,
+    c: bool,
+    d: f64,
+    e: Option<i32>,
+    #[graphql(default)]
+    f: String,
+    g: Vec<i64>,
+    h: Option<String>,
+    kind: Kind,
+    other: Option<Kind>,
+}
+
 /// Rows with one field.
 #[derive(SimpleObject, Clone)]
 struct Row {
@@ -74,6 +99,76 @@ struct Nesting(Held);
 impl Nesting {
     async fn child(&self) -> &Held {
         &self.0
+    }
+}
+
+/// Resolvers that return an object whose type registers itself in code, for a
+/// reason each.
+#[derive(SimpleObject)]
+#[graphql(complex)]
+struct Shapes {
+    id: i32,
+    #[graphql(skip)]
+    held: Held,
+}
+
+#[derive(SimpleObject)]
+#[graphql(concrete(name = "HeldGeneric", params(Held)))]
+struct Generic<T: OutputType> {
+    value: T,
+}
+
+#[derive(MergedObject)]
+struct Merged(Held, Text);
+
+#[derive(SimpleObject)]
+struct Text {
+    text: String,
+}
+
+#[derive(Union)]
+enum Inner {
+    Held(Held),
+    Text(Text),
+}
+
+#[derive(Union)]
+enum Flattened {
+    #[graphql(flatten)]
+    Inner(Inner),
+    Row(Row),
+}
+
+// The complexity is why the fields are not in a table.
+#[ComplexObject]
+impl Shapes {
+    #[graphql(complexity = 1)]
+    async fn plain(&self) -> Held {
+        self.held.clone()
+    }
+
+    async fn generic(&self) -> Generic<Held> {
+        Generic {
+            value: self.held.clone(),
+        }
+    }
+
+    async fn merged(&self) -> Merged {
+        let text = self.held.b.clone();
+        Merged(self.held.clone(), Text { text })
+    }
+
+    async fn flattened(&self) -> Flattened {
+        let text = &self.held.b;
+        match self.id % 3 {
+            0 => Flattened::Inner(Inner::Held(self.held.clone())),
+            1 => Flattened::Inner(Inner::Text(Text { text: text.clone() })),
+            _ => Flattened::Row(Row {
+                text: text.clone(),
+                texts: Vec::new(),
+                numbers: Vec::new(),
+            }),
+        }
     }
 }
 
@@ -116,6 +211,7 @@ struct Lists {
     rows: Vec<Row>,
     held: Vec<Held>,
     nested: Vec<Nesting>,
+    shapes: Vec<Shapes>,
     arguments: Vec<Arguments>,
     numbers: Vec<i32>,
     strings: Vec<String>,
@@ -137,6 +233,10 @@ impl Lists {
         &self.nested
     }
 
+    async fn shapes(&self) -> &Vec<Shapes> {
+        &self.shapes
+    }
+
     async fn arguments(&self) -> &Vec<Arguments> {
         &self.arguments
     }
@@ -155,6 +255,10 @@ impl Lists {
 
     async fn later(&self) -> &Vec<Later> {
         &self.later
+    }
+
+    async fn sent(&self, rows: Vec<Sent>) -> usize {
+        black_box(rows).len()
     }
 }
 
@@ -230,6 +334,12 @@ fn main() {
         ],
         held: vec![row.clone(); 100],
         nested: (0..100).map(|_| Nesting(row.clone())).collect(),
+        shapes: (0..100)
+            .map(|id| Shapes {
+                id,
+                held: row.clone(),
+            })
+            .collect(),
         arguments: (0..100).map(|_| Arguments).collect(),
         numbers: (0..1000).collect(),
         strings: vec![row.b.clone(); 1000],
@@ -246,6 +356,24 @@ fn main() {
         ("called", format!("{{ called {{ {FIELDS} }} }}")),
         ("later", format!("{{ later {{ {FIELDS} }} }}")),
         ("nested", format!("{{ nested {{ child {{ {FIELDS} }} }} }}")),
+        (
+            "in-code",
+            format!("{{ shapes {{ plain {{ {FIELDS} }} }} }}"),
+        ),
+        (
+            "generic",
+            format!("{{ shapes {{ generic {{ value {{ {FIELDS} }} }} }} }}"),
+        ),
+        (
+            "merged",
+            format!("{{ shapes {{ merged {{ {FIELDS} }} }} }}"),
+        ),
+        (
+            "flattened",
+            format!(
+                "{{ shapes {{ flattened {{ ... on Held {{ {FIELDS} }} ... on Text {{ text }} }} }} }}"
+            ),
+        ),
         ("no-argument", "{ arguments { none } }".to_owned()),
         ("int", "{ arguments { int(value: 7) } }".to_owned()),
         ("bool", "{ arguments { boolean(value: true) } }".to_owned()),
@@ -265,6 +393,25 @@ fn main() {
             assert!(response.is_ok());
         });
     }
+
+    let sent: Vec<Value> = (0..100)
+        .map(|_| {
+            value!({
+                "a": 1, "b": "hello world", "c": true, "d": 1.5, "e": 7, "g": [1, 2, 3],
+                "h": "text", "kind": "DONE", "other": "OPEN",
+            })
+        })
+        .collect();
+    let mut variables = Variables::default();
+    variables.insert(Name::new("rows"), Value::List(sent));
+    measure("sent", 1000, || {
+        let request = Request::new("query($rows: [Sent!]!) { sent(rows: $rows) }");
+        let response = schema
+            .execute(request.variables(variables.clone()))
+            .now_or_never()
+            .unwrap();
+        assert!(response.is_ok(), "{:?}", response.errors);
+    });
 
     // An argument has to know the rules of a schema that has other ones.
     let schema = Schema::build(Asked, EmptyMutation, EmptySubscription)

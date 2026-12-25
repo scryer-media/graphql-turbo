@@ -16,7 +16,18 @@ use crate::{
 };
 
 pub fn generate(object_args: &args::InputObject, mode: Mode) -> GeneratorResult<TokenStream> {
+    static_desc::table_or_code(|tabled| expand(object_args, mode, tabled))
+}
+
+/// With `tabled` the type describes itself in a table, and it is `None` if it
+/// cannot. Without, it does so in code.
+fn expand(
+    object_args: &args::InputObject,
+    mode: Mode,
+    tabled: bool,
+) -> GeneratorResult<Option<TokenStream>> {
     let crate_name = get_crate_path(&object_args.crate_path, object_args.internal);
+    let lazily = static_desc::lazily(mode);
     let (impl_generics, ty_generics, where_clause) = object_args.generics.split_for_impl();
     let ident = &object_args.ident;
     let tags = texts(&object_args.tags);
@@ -50,17 +61,22 @@ pub fn generate(object_args: &args::InputObject, mode: Mode) -> GeneratorResult<
     let desc = get_rustdoc(&object_args.attrs)?.map(|docs| some_text(Some(&docs)));
 
     let mut get_fields = Vec::new();
-    let mut put_fields = Vec::new();
+    let mut value_names = Vec::new();
+    let mut value_fields = Vec::new();
     let mut fields = Vec::new();
     let mut schema_fields = Vec::new();
     let mut flatten_fields = Vec::new();
     // The static table's fields, `None` once one cannot be static.
     let self_type: syn::Type = syn::parse_quote!(#ident);
-    let mut static_fields: Option<Vec<TokenStream>> = (object_args.generics.params.is_empty()
+    let mut static_fields: Option<Vec<TokenStream>> = (tabled
+        && object_args.generics.params.is_empty()
         && object_args.concretes.is_empty()
         && !object_args.name_type
         && object_args.directives.is_empty())
     .then(Vec::new);
+    if tabled && static_fields.is_none() {
+        return Ok(None);
+    }
 
     // A flattened field reads the whole object, so the others leave their
     // values in it.
@@ -68,9 +84,7 @@ pub fn generate(object_args: &args::InputObject, mode: Mode) -> GeneratorResult<
         .fields
         .iter()
         .any(|field| field.flatten && !(field.skip || field.skip_input));
-    let fail = quote! {
-        return __fields.fail()
-    };
+    let fail = quote!(return ::std::option::Option::None);
     let mut reads = false;
 
     for field in &s.fields {
@@ -99,13 +113,14 @@ pub fn generate(object_args: &args::InputObject, mode: Mode) -> GeneratorResult<
         let validators = field
             .validator
             .clone()
+            .filter(|_| mode == Mode::Full)
             .unwrap_or_default()
-            .create_validators(&crate_name, quote!(&#ident), &|check| {
-                refuse(&crate_name, check)
-            });
+            .create_validators(&crate_name, quote!(&#ident), &refuse);
 
+        if tabled && field.flatten {
+            return Ok(None);
+        }
         if field.flatten {
-            static_fields = None;
             flatten_fields.push((ident, ty));
 
             let params = &object_args.generics.params;
@@ -127,20 +142,18 @@ pub fn generate(object_args: &args::InputObject, mode: Mode) -> GeneratorResult<
 
             get_fields.push(quote! {
                 let ::std::option::Option::Some(#mutable #ident) #annotation =
-                    #crate_name::resolver_utils::input_flatten(&mut __fields) else { #fail };
+                    #crate_name::resolver_utils::input_flatten(__fields) else { #fail };
                 #process_with
                 #validators
             });
 
             fields.push(quote!(#ident));
 
-            put_fields.push(quote! {
-                #crate_name::resolver_utils::put_flatten(&mut __values, &self.#ident);
-            });
+            value_names.push(quote!(::std::option::Option::None));
+            value_fields.push(ident);
             continue;
         }
 
-        let desc = get_rustdoc(&field.attrs)?;
         let value = InputValue {
             name: &name,
             default: generate_default(&field.default, &field.default_with, ty)?,
@@ -151,8 +164,8 @@ pub fn generate(object_args: &args::InputObject, mode: Mode) -> GeneratorResult<
             secret: field.secret,
             pattern: crate::validators::pattern(&field.validator),
         };
-        if !field.directives.is_empty() {
-            static_fields = None;
+        if tabled && !field.directives.is_empty() {
+            return Ok(None);
         }
         if let Some(fields) = &mut static_fields {
             let entry = static_desc::doc_literal(&field.attrs)
@@ -163,26 +176,29 @@ pub fn generate(object_args: &args::InputObject, mode: Mode) -> GeneratorResult<
                 });
             match entry {
                 Some(entry) => fields.push(entry),
-                None => static_fields = None,
+                None => return Ok(None),
             }
         }
-        schema_fields.push(value.register(
-            &crate_name,
-            InputMap::Object,
-            ty,
-            desc.as_ref().map(|desc| desc as &dyn ToTokens),
-            &gen_directive_calls(
+        if !tabled {
+            let desc = get_rustdoc(&field.attrs)?;
+            schema_fields.push(value.register(
                 &crate_name,
-                &field.directives,
-                TypeDirectiveLocation::InputFieldDefinition,
-            ),
-        ));
+                InputMap::Object,
+                ty,
+                desc.as_ref().map(|desc| desc as &dyn ToTokens),
+                &gen_directive_calls(
+                    &crate_name,
+                    &field.directives,
+                    TypeDirectiveLocation::InputFieldDefinition,
+                ),
+            ));
+        }
 
         if let Some(default) = &value.default {
             get_fields.push(quote! {
                 let #ident: #ty = if __fields.given(#name) {
                     let ::std::option::Option::Some(#mutable #ident) =
-                        #crate_name::resolver_utils::input_field(&mut __fields, #name) else { #fail };
+                        #crate_name::resolver_utils::input_field(__fields, #name) else { #fail };
                     #process_with
                     #ident
                 } else {
@@ -193,15 +209,14 @@ pub fn generate(object_args: &args::InputObject, mode: Mode) -> GeneratorResult<
         } else {
             get_fields.push(quote! {
                 let ::std::option::Option::Some(#mutable #ident) #annotation =
-                    #crate_name::resolver_utils::input_field(&mut __fields, #name) else { #fail };
+                    #crate_name::resolver_utils::input_field(__fields, #name) else { #fail };
                 #process_with
                 #validators
             });
         }
 
-        put_fields.push(quote! {
-            #crate_name::resolver_utils::put_field(&mut __values, #name, &self.#ident);
-        });
+        value_names.push(quote!(::std::option::Option::Some(#name)));
+        value_fields.push(ident);
 
         fields.push(quote!(#ident));
     }
@@ -222,30 +237,37 @@ pub fn generate(object_args: &args::InputObject, mode: Mode) -> GeneratorResult<
         .map(|expr| {
             quote! {
                 if let ::std::result::Result::Err(error) = #crate_name::CustomValidator::check(&#expr, &obj) {
-                    return ::std::result::Result::Err(error);
+                    __fields.reject(error);
+                    #fail;
                 }
             }
         });
     let check = (!reads).then(|| quote!(if __fields.failed() { #fail; }));
-    let parse_body = match mode {
-        Mode::SchemaOnly => quote!(#crate_name::resolver_utils::schema_only_input()),
-        Mode::Full => quote! {
-            let mut __fields = #crate_name::resolver_utils::input_fields(
-                value,
-                <Self as #crate_name::InputType>::type_name,
-                #keep_values,
-            );
+    let parse_body = quote! {
+        #crate_name::resolver_utils::input_object(value, #keep_values, |__fields| {
             #check
             #(#get_fields)*
             let obj = Self { #(#fields),* };
             #obj_validator
-            ::std::result::Result::Ok(obj)
-        },
+            ::std::option::Option::Some(obj)
+        })
+    };
+    let read = |body: TokenStream| {
+        (mode == Mode::Full).then(|| quote! {
+            fn parse(value: ::std::option::Option<#crate_name::Value>) -> #crate_name::InputValueResult<Self> {
+                #body
+            }
+
+            fn as_raw_value(&self) -> ::std::option::Option<&Self::RawValueType> {
+                ::std::option::Option::Some(self)
+            }
+        })
     };
     let to_value_body = quote! {
-        let mut __values = #crate_name::resolver_utils::input_values();
-        #(#put_fields)*
-        __values.finish()
+        #crate_name::resolver_utils::input_object_value(
+            &[ #(#value_names),* ],
+            &[ #(&self.#value_fields),* ],
+        )
     };
 
     let mut input_object_builder = Vec::new();
@@ -281,50 +303,49 @@ pub fn generate(object_args: &args::InputObject, mode: Mode) -> GeneratorResult<
             &fields,
         )
     });
-    let create_type_info = match &static_desc {
-        Some(_) => static_desc::create_type_info(&crate_name, quote!(InputType)),
-        None => quote! {
-            fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
-                registry.create_input_type::<Self, _>(#crate_name::registry::MetaTypeId::InputObject, |registry| {
-                    #crate_name::registry::InputObjectBuilder::new(
-                        #gql_typename,
-                        {
-                            let mut fields = #crate_name::hash::map();
-                            #(#schema_fields)*
-                            fields
-                        },
-                    )
-                    #(#input_object_builder)*
-                    .build()
-                })
+    if tabled && static_desc.is_none() {
+        return Ok(None);
+    }
+    let type_info = static_desc::type_info(
+        &crate_name,
+        mode,
+        quote!(InputType),
+        &gql_typename,
+        static_desc,
+        || {
+            quote! {
+                fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
+                    registry.create_input_type::<Self, _>(#crate_name::registry::MetaTypeId::InputObject, |registry| {
+                        #crate_name::registry::InputObjectBuilder::new(
+                            #gql_typename,
+                            {
+                                let mut fields = #crate_name::hash::map();
+                                #(#schema_fields)*
+                                fields
+                            },
+                        )
+                        #(#input_object_builder)*
+                        .build()
+                    })
+                }
             }
         },
-    };
+    );
 
     let expanded = if object_args.concretes.is_empty() {
+        let read = read(parse_body);
         quote! {
             #[allow(clippy::all, clippy::pedantic, non_snake_case, unused_mut)]
             impl #impl_generics #crate_name::InputType for #ident #ty_generics #where_clause {
                 type RawValueType = Self;
 
-                fn type_name() -> ::std::borrow::Cow<'static, ::std::primitive::str> {
-                    #gql_typename
-                }
+                #type_info
 
-                #static_desc
+                #read
 
-                #create_type_info
-
-                fn parse(value: ::std::option::Option<#crate_name::Value>) -> #crate_name::InputValueResult<Self> {
-                    #parse_body
-                }
-
+                #lazily
                 fn to_value(&self) -> #crate_name::Result<#crate_name::Value> {
                     #to_value_body
-                }
-
-                fn as_raw_value(&self) -> ::std::option::Option<&Self::RawValueType> {
-                    ::std::option::Option::Some(self)
                 }
             }
 
@@ -332,6 +353,12 @@ pub fn generate(object_args: &args::InputObject, mode: Mode) -> GeneratorResult<
         }
     } else {
         let mut code = Vec::new();
+        let internal_parse = (mode == Mode::Full).then(|| quote! {
+            fn __internal_parse(value: ::std::option::Option<#crate_name::Value>) -> #crate_name::InputValueResult<Self> where Self: #crate_name::InputType {
+                #parse_body
+            }
+        });
+        let read = read(quote!(Self::__internal_parse(value)));
 
         code.push(quote! {
             #[allow(clippy::all, clippy::pedantic, non_snake_case, unused_mut)]
@@ -351,9 +378,7 @@ pub fn generate(object_args: &args::InputObject, mode: Mode) -> GeneratorResult<
                     })
                 }
 
-                fn __internal_parse(value: ::std::option::Option<#crate_name::Value>) -> #crate_name::InputValueResult<Self> where Self: #crate_name::InputType {
-                    #parse_body
-                }
+                #internal_parse
 
                 fn __internal_to_value(&self) -> #crate_name::Result<#crate_name::Value> where Self: #crate_name::InputType {
                     #to_value_body
@@ -386,16 +411,11 @@ pub fn generate(object_args: &args::InputObject, mode: Mode) -> GeneratorResult<
                         Self::__internal_create_type_info_input_object(registry, #gql_typename)
                     }
 
-                    fn parse(value: ::std::option::Option<#crate_name::Value>) -> #crate_name::InputValueResult<Self> {
-                        Self::__internal_parse(value)
-                    }
+                    #read
 
+                    #lazily
                     fn to_value(&self) -> #crate_name::Result<#crate_name::Value> {
                         self.__internal_to_value()
-                    }
-
-                    fn as_raw_value(&self) -> ::std::option::Option<&Self::RawValueType> {
-                        ::std::option::Option::Some(self)
                     }
                 }
 
@@ -406,5 +426,5 @@ pub fn generate(object_args: &args::InputObject, mode: Mode) -> GeneratorResult<
         quote!(#(#code)*)
     };
 
-    Ok(expanded)
+    Ok(Some(expanded))
 }

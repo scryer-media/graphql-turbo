@@ -1,3 +1,4 @@
+#![cfg(feature = "resolvers")]
 //! What holds for every value of the library's scalars, over generated ones.
 
 use std::{

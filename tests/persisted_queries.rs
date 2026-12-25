@@ -1,4 +1,4 @@
-#![cfg(feature = "persisted-queries")]
+#![cfg(all(feature = "resolvers", feature = "persisted-queries"))]
 
 use std::{
     cell::{Cell, RefCell},

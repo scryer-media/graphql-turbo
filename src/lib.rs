@@ -75,7 +75,7 @@
 //! | **`persisted-queries`**        | Accept the hash of a query in place of its text, with [persisted queries](persisted_queries/index.html).                                                                                      |
 //! | **`raw_value`**                | Write a `RawValue` of [`serde_json`](https://crates.io/crates/serde_json) as it is. For other JSON text there is [Rendered::from_json].                                                       |
 //! | **`regex`**                    | Support the `regex` validator, with the [`regex` crate](https://crates.io/crates/regex).                                                                                                      |
-//! | **`schema-only`**              | Build only what describes the schema, for a program that writes [`Schema::sdl`] to a file. See [below](#writing-the-schema-to-a-file).                                                        |
+//! | **`resolvers`**                | Compile the resolvers, and all else that executes a request. Activated by default. A build without it only [writes the schema to a file](#writing-the-schema-to-a-file).                      |
 //! | **`secrecy`**                  | Integrate with the [`secrecy` crate](https://crates.io/crates/secrecy).                                                                                                                       |
 //! | **`serde_json`**               | Read and write JSON with [`serde_json`](https://crates.io/crates/serde_json), and convert from and to its types. Activated by default.                                                        |
 //! | **`sonic-rs`**                 | Read and write JSON with [`sonic-rs`](https://crates.io/crates/sonic-rs), also when `serde_json` is activated.                                                                                |
@@ -88,32 +88,39 @@
 //!
 //! ### Writing the schema to a file
 //!
-//! A program that writes [`Schema::sdl`] to a file needs no resolvers, and with the
-//! feature `schema-only` they are not compiled:
+//! A program that writes [`Schema::sdl`] to a file needs no resolvers. They are not
+//! compiled in a build without the default feature `resolvers`. The text is the same.
+//! The macros give each resolver an empty body, and leave out guards, validators and
+//! complexities. Nor do they name what else only resolvers need: the type of `remote`
+//! of an enum, and the functions of `process_with` and of `with` of a derived field.
+//! What is in the schema stays, such as `default_with` and the types of fields,
+//! arguments and variants.
 //!
-//! ```shell
-//! cargo run --bin export-schema --features graphql-turbo/schema-only > schema.graphql
-//! ```
+//! For a type they write what is in the schema and nothing else. There are no `From`
+//! impls for the variants of a union or an interface and for the `remote` type of an
+//! enum, no methods of an interface, no getters, and a `NewType` does not turn into
+//! what it holds. Code outside of the resolvers that uses them needs a
+//! `#[cfg(feature = "resolvers")]` too. The same goes for what reads requests and
+//! serves them: without the feature, [`http`] has nothing but its `ResponseFormat`.
 //!
-//! The text is the same as without the feature. The macros give each resolver an empty
-//! body, and leave out guards, validators and complexities.
-//!
-//! The crates that only resolvers use need not be built either. Make them optional,
-//! behind a default feature of your crate that the export does without:
+//! Give your crate a feature of the same name, which the export does without. The
+//! crates that only resolvers use can be optional, and are not built then either. A
+//! feature of this crate that only a server needs, such as `tempfile`, goes with
+//! `resolvers` as well:
 //!
 //! ```toml
 //! [features]
 //! default = ["resolvers"]
-//! resolvers = ["dep:app"]
-//! schema-only = ["graphql-turbo/schema-only"]
+//! resolvers = ["graphql-turbo/resolvers", "graphql-turbo/tempfile", "dep:app"]
 //!
 //! [dependencies]
+//! graphql-turbo = { version = "8.0.0", default-features = false, features = ["serde_json"] }
 //! app = { path = "../app", optional = true }
 //! ```
 //!
 //! ```ignore
 //! // Resolvers without their bodies warn of all that these used.
-//! #![cfg_attr(feature = "schema-only", allow(unused))]
+//! #![cfg_attr(not(feature = "resolvers"), allow(unused))]
 //!
 //! #[cfg(feature = "resolvers")]
 //! use app::{App, Settings};
@@ -142,14 +149,17 @@
 //! ```
 //!
 //! ```shell
-//! cargo run --bin export-schema --no-default-features --features schema-only > schema.graphql
+//! cargo run --bin export-schema --no-default-features > schema.graphql
 //! ```
 //!
 //! What a signature, a field or the default of an argument names has to be there in
-//! both. A crate that uses another with resolvers passes both features on to it.
+//! both. A crate that uses another with resolvers passes the feature on to it. If any
+//! crate of the build activates `resolvers` of this one, all of them have resolvers.
+//! The integrations with axum and actix-web do, so keep these out of the export.
 //!
 //! A schema that was built like this answers introspection and refuses everything else
-//! with [`ErrorCode::SchemaOnly`]. Never activate the feature for a server.
+//! with [`ErrorCode::SchemaOnly`]. A server that uses this crate without its default
+//! features and without an integration has to activate `resolvers` itself.
 //!
 //! ### Shorter builds
 //!
@@ -219,6 +229,9 @@
 //!
 //! Now a HTML report is available at `benchmark/target/criterion/report`.
 
+// Without `resolvers` nothing calls much of what executes a request. What is worth
+// it is left out, and the rest stays as it is.
+#![cfg_attr(not(feature = "resolvers"), allow(dead_code))]
 #![deny(clippy::all)]
 // #![deny(clippy::pedantic)]
 #![deny(clippy::inefficient_to_string)]

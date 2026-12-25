@@ -1,5 +1,7 @@
 //! The scalar `Duration`: ISO 8601 text for a length of time.
 
+#![cfg(feature = "resolvers")]
+
 use std::time::Duration as Std;
 
 use graphql_turbo::{DurationError as E, *};

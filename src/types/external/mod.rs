@@ -51,7 +51,7 @@ fn text_view<E: Into<crate::Error>>(
     }
 }
 
-#[cfg(all(test, feature = "time"))]
+#[cfg(all(test, feature = "time", feature = "resolvers"))]
 mod time_tests {
     use time::{Date, OffsetDateTime, PrimitiveDateTime, UtcOffset, macros::date};
 
