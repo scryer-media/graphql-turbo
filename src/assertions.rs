@@ -3,7 +3,7 @@
 //! The generated code names one of these functions with a type and never calls
 //! it, so that a wrong type is an error that says what is wrong.
 
-use crate::{InputObjectType, InterfaceType, ObjectType, UnionType};
+use crate::{InputObjectType, InputType, InterfaceType, ObjectType, UnionType};
 
 /// ```
 /// use graphql_turbo::{SimpleObject, assertions::object};
@@ -30,6 +30,39 @@ pub fn union_<T: UnionType + ?Sized>() {}
 /// const _: fn() = graphql_turbo::assertions::input_object::<String>;
 /// ```
 pub fn input_object<T: InputObjectType>() {}
+
+/// For what a field of an output object has for input only.
+///
+/// ```
+/// use graphql_turbo::{InputObject, SimpleObject};
+///
+/// #[derive(SimpleObject, InputObject)]
+/// #[graphql(input_name = "UserInput")]
+/// struct User {
+///     #[graphql(validator(max_length = 50))]
+///     name: String,
+/// }
+/// ```
+///
+/// ```compile_fail,E0277
+/// use graphql_turbo::SimpleObject;
+///
+/// #[derive(SimpleObject)]
+/// struct User {
+///     #[graphql(validator(max_length = 50))]
+///     name: String,
+/// }
+/// ```
+pub fn also_input<T: AlsoInput>() {}
+
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is no input type, so nothing reads the attribute of its field",
+    label = "`validator`, `default`, `default_with`, `process_with` and `secret` are for input",
+    note = "remove the attribute, or derive `InputObject` as well"
+)]
+pub trait AlsoInput {}
+
+impl<T: InputType> AlsoInput for T {}
 
 /// The kind is inferred, and only can be if the type is an object or an
 /// interface.

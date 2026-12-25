@@ -75,7 +75,7 @@ impl Query {
 
 ## 校验器中的错误
 
-什么都不拒绝或拒绝一切的校验器是宏的编译错误：`min_length = 5, max_length = 3`、`multiple_of = 0`，或没有成员校验器的 `list`。用在无法校验的类型上也是编译错误。要在自己的标量上使用 `minimum`、`maximum` 和 `multiple_of`，请实现 `validators::Number`；长度校验器和 `regex` 则需要实现 `AsRef<str>`。
+什么都不拒绝或拒绝一切的校验器是宏的编译错误：`min_length = 5, max_length = 3`、`multiple_of = 0`，或没有成员校验器的 `list`。用在无法校验的类型上，或用在不同时是 `InputObject` 的 `SimpleObject` 的字段上，也是编译错误。要在自己的标量上使用 `minimum`、`maximum` 和 `multiple_of`，请实现 `validators::Number`；长度校验器和 `regex` 则需要实现 `AsRef<str>`。
 
 不是正则表达式的模式会在构建 schema 时成为 `SchemaError::InvalidPattern`，其中指出参数以及模式中出错的位置。
 

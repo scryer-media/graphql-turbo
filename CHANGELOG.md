@@ -431,6 +431,8 @@ What a crate that implements the traits of the library itself has to change:
 - `SecretString` and `SecretBox` are secret without the `secret` attribute, also in
   what the extensions `Logger` and `Tracing` write of a document. The validators of
   strings check a `SecretString`.
+- `validator`, `default`, `default_with`, `process_with` or `secret` on a field of a
+  `SimpleObject` that is no input type is an error. Nothing read them there.
 - The validators `minimum`, `maximum` and `multiple_of` check a `BigInt` and a
   `BigDecimal`, with nothing rounded. A limit with a fraction is the decimal number
   that is written. `validators::Num` has a lifetime and the variant `Digits` for

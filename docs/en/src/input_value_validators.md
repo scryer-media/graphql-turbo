@@ -75,7 +75,7 @@ The value of an argument or input field that is marked `secret` is not in the er
 
 ## Mistakes in a validator
 
-A validator that can refuse nothing, or everything, is an error of the macro: `min_length = 5, max_length = 3`, `multiple_of = 0`, or `list` with no validator for the items. So is one for a type it cannot check. For `minimum`, `maximum` and `multiple_of` on a scalar of your own, implement `validators::Number`; for the lengths and `regex`, implement `AsRef<str>`.
+A validator that can refuse nothing, or everything, is an error of the macro: `min_length = 5, max_length = 3`, `multiple_of = 0`, or `list` with no validator for the items. So is one for a type it cannot check, or on a field of a `SimpleObject` that is not an `InputObject` as well. For `minimum`, `maximum` and `multiple_of` on a scalar of your own, implement `validators::Number`; for the lengths and `regex`, implement `AsRef<str>`.
 
 A pattern that is not a regular expression is a `SchemaError::InvalidPattern` when the schema is built. It names the argument and the place in the pattern.
 

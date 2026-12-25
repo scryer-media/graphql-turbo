@@ -1810,3 +1810,46 @@ mod secret_types {
         }
     }
 }
+
+/// What is for the input is on the fields of a type that is an output as well.
+#[tokio::test]
+async fn of_a_type_that_is_input_and_output() {
+    #[derive(SimpleObject, InputObject)]
+    #[graphql(input_name = "PairInput")]
+    struct Pair {
+        #[graphql(validator(maximum = 5), default = 1)]
+        a: i32,
+    }
+
+    #[derive(SimpleObject, InputObject)]
+    #[graphql(concrete(name = "IntPage", input_name = "IntPageInput", params(i32)))]
+    struct Page<T>
+    where
+        T: InputType + OutputType,
+    {
+        #[graphql(validator(max_items = 1))]
+        items: Vec<T>,
+    }
+
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn pair(&self, pair: Pair) -> Pair {
+            pair
+        }
+
+        async fn page(&self, page: Page<i32>) -> Page<i32> {
+            page
+        }
+    }
+
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+    let query = "{ pair(pair: {}) { a } page(page: { items: [2] }) { items } }";
+    assert_eq!(
+        schema.execute(query).await.into_result().unwrap().data,
+        value!({ "pair": { "a": 1 }, "page": { "items": [2] } })
+    );
+    let query = "{ page(page: { items: [2, 3] }) { items } }";
+    assert_eq!(schema.execute(query).await.errors.len(), 1);
+}

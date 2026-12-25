@@ -209,6 +209,18 @@ attributes! {
     }
 }
 
+impl SimpleObjectField {
+    /// Whether it has something that only the derive macro of an input object
+    /// reads.
+    pub fn is_for_input(&self) -> bool {
+        self.validator.is_some()
+            || self.default.is_some()
+            || self.default_with.is_some()
+            || self.process_with.is_some()
+            || self.secret
+    }
+}
+
 attributes! {
     pub struct SimpleObject from input: syn::DeriveInput {
         ident: Ident = input.ident.clone(),

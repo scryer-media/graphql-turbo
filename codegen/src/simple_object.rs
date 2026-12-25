@@ -10,6 +10,7 @@ use crate::{
     args::{
         self, RenameRuleExt, RenameTarget, Resolvability, SimpleObjectField, TypeDirectiveLocation,
     },
+    assertion::assert_also_input,
     entry::{Field, FieldCode, Object},
     resolver::register_flattened,
     static_desc,
@@ -303,6 +304,13 @@ pub fn generate(object_args: &args::SimpleObject, mode: Mode) -> GeneratorResult
         tags: &object_args.tags,
         requires_scopes: &object_args.requires_scopes,
     };
+    // A derive macro does not see the other derives of its type, so the compiler
+    // has to say it if nothing reads what is only for input.
+    let for_input = s
+        .fields
+        .iter()
+        .find(|field| field.is_for_input() && !(field.skip || field.skip_input))
+        .and_then(|field| field.ident.as_ref());
     let field_count = schema_fields.len();
     let desc = get_rustdoc(&object_args.attrs)?.map(|docs| some_text(Some(&docs)));
     let object_builder = object.build(&crate_name, desc, &object_directives);
@@ -389,8 +397,19 @@ pub fn generate(object_args: &args::SimpleObject, mode: Mode) -> GeneratorResult
                 }
             }
         });
+        let assertion = for_input.map(|field| {
+            let ident = Ident::new(&ident.to_string(), field.span());
+            assert_also_input(
+                &crate_name,
+                &quote!(#impl_generics),
+                &quote!(#ident #ty_generics),
+                &quote!(#where_clause),
+            )
+        });
         quote! {
             #getters
+
+            #assertion
 
             #impls
 
@@ -459,6 +478,15 @@ pub fn generate(object_args: &args::SimpleObject, mode: Mode) -> GeneratorResult
             } else {
                 None
             };
+
+            if for_input.is_some() {
+                code.push(assert_also_input(
+                    &crate_name,
+                    &quote!(#def_bounds),
+                    &concrete_type,
+                    &TokenStream::new(),
+                ));
+            }
 
             let as_any = as_any(def_bounds.is_some());
             let impls = ObjectImpl {
