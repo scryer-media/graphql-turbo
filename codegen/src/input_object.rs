@@ -393,7 +393,7 @@ pub fn generate(object_args: &args::InputObject) -> GeneratorResult<TokenStream>
                     #crate_name::registry::InputObjectBuilder::new(
                         #gql_typename_string,
                         {
-                            let mut fields = <#crate_name::hash::IndexMap<_, _> as ::std::default::Default>::default();
+                            let mut fields = #crate_name::hash::map();
                             #(#schema_fields)*
                             fields
                         },
@@ -433,7 +433,7 @@ pub fn generate(object_args: &args::InputObject) -> GeneratorResult<TokenStream>
                 }
 
                 fn to_value(&self) -> #crate_name::Value {
-                    let mut map = <#crate_name::hash::IndexMap<_, _> as ::std::default::Default>::default();
+                    let mut map = #crate_name::hash::map();
                     #(#put_fields)*
                     #crate_name::Value::Object(map)
                 }
@@ -460,7 +460,7 @@ pub fn generate(object_args: &args::InputObject) -> GeneratorResult<TokenStream>
                         #crate_name::registry::InputObjectBuilder::new(
                             ::std::string::ToString::to_string(name),
                             {
-                                let mut fields = <#crate_name::hash::IndexMap<_, _> as ::std::default::Default>::default();
+                                let mut fields = #crate_name::hash::map();
                                 #(#schema_fields)*
                                 fields
                             },
@@ -484,7 +484,7 @@ pub fn generate(object_args: &args::InputObject) -> GeneratorResult<TokenStream>
                 }
 
                 fn __internal_to_value(&self) -> #crate_name::Value where Self: #crate_name::InputType {
-                    let mut map = <#crate_name::hash::IndexMap<_, _> as ::std::default::Default>::default();
+                    let mut map = #crate_name::hash::map();
                     #(#put_fields)*
                     #crate_name::Value::Object(map)
                 }

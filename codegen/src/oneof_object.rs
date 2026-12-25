@@ -267,7 +267,7 @@ pub fn generate(object_args: &args::OneofObject) -> GeneratorResult<TokenStream>
                         name: #gql_typename_string,
                         description: #desc,
                         input_fields: {
-                            let mut fields = <#crate_name::hash::IndexMap<_, _> as ::std::default::Default>::default();
+                            let mut fields = #crate_name::hash::map();
                             #(#schema_fields)*
                             fields
                         },
@@ -304,7 +304,7 @@ pub fn generate(object_args: &args::OneofObject) -> GeneratorResult<TokenStream>
                 }
 
                 fn to_value(&self) -> #crate_name::Value {
-                    let mut map = <#crate_name::hash::IndexMap<_, _> as ::std::default::Default>::default();
+                    let mut map = #crate_name::hash::map();
                     match self {
                         #(#put_fields)*
                     }
@@ -334,7 +334,7 @@ pub fn generate(object_args: &args::OneofObject) -> GeneratorResult<TokenStream>
                         name: ::std::borrow::ToOwned::to_owned(name),
                         description: #desc,
                         input_fields: {
-                            let mut fields = <#crate_name::hash::IndexMap<_, _> as ::std::default::Default>::default();
+                            let mut fields = #crate_name::hash::map();
                             #(#schema_fields)*
                             fields
                         },
@@ -357,7 +357,7 @@ pub fn generate(object_args: &args::OneofObject) -> GeneratorResult<TokenStream>
                 }
 
                 fn __internal_to_value(&self) -> #crate_name::Value where Self: #crate_name::InputType {
-                    let mut map = <#crate_name::hash::IndexMap<_, _> as ::std::default::Default>::default();
+                    let mut map = #crate_name::hash::map();
                     match self {
                         #(#put_fields)*
                     }

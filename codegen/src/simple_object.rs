@@ -785,7 +785,7 @@ pub fn generate(object_args: &args::SimpleObject) -> GeneratorResult<TokenStream
                     #crate_name::registry::ObjectBuilder::new(
                         #gql_typename_string,
                         {
-                            let mut fields = #crate_name::hash::IndexMap::with_capacity_and_hasher(#field_count, ::std::default::Default::default());
+                            let mut fields = #crate_name::hash::map_for(#field_count);
                             #(#schema_fields)*
                             #concat_complex_fields
                             fields
@@ -872,7 +872,7 @@ pub fn generate(object_args: &args::SimpleObject) -> GeneratorResult<TokenStream
                         #crate_name::registry::ObjectBuilder::new(
                             ::std::string::ToString::to_string(name),
                             {
-                                let mut fields = #crate_name::hash::IndexMap::with_capacity_and_hasher(#field_count, ::std::default::Default::default());
+                                let mut fields = #crate_name::hash::map_for(#field_count);
                                 #(#schema_fields)*
                                 ::std::iter::Extend::extend(&mut fields, complex_fields.clone());
                                 fields
@@ -924,7 +924,7 @@ pub fn generate(object_args: &args::SimpleObject) -> GeneratorResult<TokenStream
                     }
 
                     fn create_type_info(registry: &mut #crate_name::registry::Registry) -> ::std::string::String {
-                        let mut fields = #crate_name::hash::IndexMap::with_capacity_and_hasher(#field_count, ::std::default::Default::default());
+                        let mut fields = #crate_name::hash::map_for(#field_count);
                         #concat_complex_fields
                         Self::__internal_create_type_info_simple_object(registry, #gql_typename, fields)
                     }

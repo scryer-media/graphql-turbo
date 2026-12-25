@@ -173,7 +173,7 @@ pub fn generate(
                     locations: vec![#(#locations),*],
                     args: {
                         #[allow(unused_mut)]
-                        let mut args = <#crate_name::hash::IndexMap<_, _> as ::std::default::Default>::default();
+                        let mut args = #crate_name::hash::map();
                         #(#schema_args)*
                         args
                     },
@@ -192,7 +192,7 @@ pub fn generate(
             #[allow(missing_docs)]
             pub fn apply(#(#input_args),*) -> #crate_name::registry::MetaDirectiveInvocation {
                 let directive = ::std::borrow::Cow::into_owned(#directive_name);
-                let mut args = <#crate_name::hash::IndexMap<_, _> as ::std::default::Default>::default();
+                let mut args = #crate_name::hash::map();
                 #(#directive_input_args)*;
                 #crate_name::registry::MetaDirectiveInvocation {
                     name: directive,

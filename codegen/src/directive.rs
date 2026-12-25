@@ -173,7 +173,7 @@ pub fn generate(
                     locations: vec![#(#locations),*],
                     args: {
                         #[allow(unused_mut)]
-                        let mut args = <#crate_name::hash::IndexMap<_, _> as ::std::default::Default>::default();
+                        let mut args = #crate_name::hash::map();
                         #(#schema_args)*
                         args
                     },

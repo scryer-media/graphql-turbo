@@ -34,6 +34,27 @@ pub type HashMap<K, V> = std::collections::HashMap<K, V, HashState>;
 /// A set without an order.
 pub type HashSet<T> = std::collections::HashSet<T, HashState>;
 
+// What the macros write for a new table, which is less to compile than its type
+// with the hasher.
+
+#[doc(hidden)]
+#[must_use]
+pub fn map<K, V>() -> IndexMap<K, V> {
+    IndexMap::default()
+}
+
+#[doc(hidden)]
+#[must_use]
+pub fn map_for<K, V>(len: usize) -> IndexMap<K, V> {
+    IndexMap::with_capacity_and_hasher(len, HashState::default())
+}
+
+#[doc(hidden)]
+#[must_use]
+pub fn set<T>() -> IndexSet<T> {
+    IndexSet::default()
+}
+
 /// Makes the hashers of the library's hash tables.
 #[derive(Clone, Default)]
 pub struct HashState(RandomState);
