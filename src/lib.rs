@@ -2,9 +2,7 @@
 //!
 //! <div align="center">
 //! <!-- CI -->
-//! <img src="https://github.com/async-graphql/async-graphql/workflows/CI/badge.svg" />
-//! <!-- codecov -->
-//! <img src="https://codecov.io/gh/graphql-turbo/graphql-turbo/branch/master/graph/badge.svg" />
+//! <img src="https://github.com/scryer-media/graphql-turbo/actions/workflows/ci.yml/badge.svg" />
 //! <!-- Crates version -->
 //! <a href="https://crates.io/crates/graphql-turbo">
 //! <img src="https://img.shields.io/crates/v/graphql-turbo.svg?style=flat-square"
@@ -30,7 +28,7 @@
 //! * [Book](https://github.com/scryer-media/graphql-turbo/blob/main/docs/src/content/docs/index.md)
 //! * [中文文档](https://github.com/scryer-media/graphql-turbo/blob/main/docs/src/content/docs/zh-cn/index.md)
 //! * [Docs](https://docs.rs/graphql-turbo)
-//! * [GitHub repository](https://github.com/async-graphql/async-graphql)
+//! * [GitHub repository](https://github.com/scryer-media/graphql-turbo)
 //! * [Cargo package](https://crates.io/crates/graphql-turbo)
 //! * Minimum supported Rust version: 1.97
 //!
@@ -218,32 +216,11 @@
 //!
 //! * [GraphQL](https://graphql.org)
 //! * [GraphQL Multipart Request](https://github.com/jaydenseric/graphql-multipart-request-spec)
-//! * [GraphQL Cursor Connections Specification](https://facebook.github.io/relay/graphql/connections.htm)
-//! * [GraphQL over WebSocket Protocol](https://github.com/apollographql/subscriptions-transport-ws/blob/master/PROTOCOL.md)
+//! * [GraphQL Cursor Connections Specification](https://relay.dev/graphql/connections.htm)
+//! * [GraphQL over WebSocket Protocol](https://github.com/enisdenjo/graphql-ws/blob/master/PROTOCOL.md), and
+//!   [the older one](https://github.com/apollographql/subscriptions-transport-ws/blob/master/PROTOCOL.md)
 //! * [Apollo Tracing](https://github.com/apollographql/apollo-tracing)
 //! * [Apollo Federation](https://www.apollographql.com/docs/apollo-server/federation/introduction)
-//!
-//! ## Examples
-//!
-//! All examples are in the [sub-repository](https://github.com/async-graphql/examples), located in the examples directory.
-//!
-//! **Run an example:**
-//!
-//! ```shell
-//! git submodule update # update the examples repo
-//! cd examples && cargo run --bin [name]
-//! ```
-//!
-//! ## Benchmarks
-//!
-//! Ensure that there is no CPU-heavy process in background!
-//!
-//! ```shell script
-//! cd benchmark
-//! cargo bench
-//! ```
-//!
-//! Now a HTML report is available at `benchmark/target/criterion/report`.
 
 // Without `resolvers` nothing calls much of what executes a request. What is worth
 // it is left out, and the rest stays as it is.
