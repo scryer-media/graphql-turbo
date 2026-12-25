@@ -1,5 +1,5 @@
 use crate::attrs::Data;
-use proc_macro2::TokenStream;
+use proc_macro2::{Literal, TokenStream};
 use quote::{ToTokens, quote};
 use syn::{Error, ext::IdentExt};
 
@@ -8,11 +8,11 @@ use crate::{
     args::{self, RenameRuleExt, RenameTarget, TypeDirectiveLocation},
     assertion::{TypeKind, assert_kind},
     entry::{InputMap, InputObject, InputValue},
-    static_desc,
-    table::{fields_impl, one_table, where_self},
+    static_desc::{self, FieldTable},
+    table::{allow_unsafe, fields_impl, places, slot, where_self},
     utils::{
         GeneratorResult, default_text, gen_directive_calls, generate_default, get_crate_path,
-        get_rustdoc, some_text, texts, type_name_of, visible_fn,
+        get_rustdoc, plain_default, some_text, texts, type_name_of, visible_fn,
     },
     validators::Check,
 };
@@ -64,6 +64,9 @@ fn expand(
 
     // The table with all that is known of the fields.
     let mut read_fields = Vec::new();
+    let mut read_names = Vec::new();
+    let mut descriptions = Vec::new();
+    let mut read_options = Vec::new();
     let mut skipped = Vec::new();
     let mut value_names = Vec::new();
     let mut value_fields = Vec::new();
@@ -82,6 +85,9 @@ fn expand(
         return Ok(None);
     }
 
+    // All that is needed then is the table and the names of the fields.
+    let only_table = tabled && mode == Mode::SchemaOnly;
+
     for field in &s.fields {
         let ident = field.ident.as_ref().unwrap();
         let ty = &field.ty;
@@ -92,6 +98,37 @@ fn expand(
         });
         if field.skip || field.skip_input {
             skipped.push(ident);
+            continue;
+        }
+
+        let input_value = |ty: &syn::Type| -> GeneratorResult<_> {
+            Ok(InputValue {
+                name: &name,
+                default: generate_default(&field.default, &field.default_with, ty)?,
+                default_text: default_text(&field.default, ty),
+                deprecation: &field.deprecation,
+                visible: &field.visible,
+                inaccessible: field.inaccessible,
+                tags: &field.tags,
+                secret: field.secret,
+                pattern: crate::validators::pattern(&field.validator),
+            })
+        };
+        if only_table {
+            let value = input_value(ty)?;
+            let entry = (!field.flatten && field.directives.is_empty())
+                .then(|| {
+                    let description = static_desc::doc_literal(&field.attrs).ok()?;
+                    let ty = static_desc::static_type(ty, Some(&self_type))?;
+                    static_desc::input_value(&crate_name, &value, &ty, description.as_deref())
+                })
+                .flatten();
+            let (Some(entry), Some(fields)) = (entry, &mut static_fields) else {
+                return Ok(None);
+            };
+            fields.push(entry);
+            value_names.push(name.to_string());
+            value_fields.push(ident);
             continue;
         }
 
@@ -166,7 +203,10 @@ fn expand(
                 }
             });
 
-            read_fields.push(quote!(#ident "" "" [(.flattened() #check #secret)]));
+            read_options.push((read_fields.len(), quote!(.flattened() #check #secret)));
+            read_fields.push(ident);
+            read_names.push(String::new());
+            descriptions.push(String::new());
             static_fields = None;
 
             value_names.push(String::new());
@@ -174,17 +214,7 @@ fn expand(
             continue;
         }
 
-        let value = InputValue {
-            name: &name,
-            default: generate_default(&field.default, &field.default_with, ty)?,
-            default_text: default_text(&field.default, ty),
-            deprecation: &field.deprecation,
-            visible: &field.visible,
-            inaccessible: field.inaccessible,
-            tags: &field.tags,
-            secret: field.secret,
-            pattern: crate::validators::pattern(&field.validator),
-        };
+        let value = input_value(ty)?;
         // The type, the description and the rest.
         let parts = (|| {
             let description = static_desc::doc_literal(&field.attrs).ok()?;
@@ -218,7 +248,10 @@ fn expand(
         let extra = extra.map(|extra| quote!(.extra(const { &#extra })));
         let default = value.default.as_ref().map(|default| {
             let text = default_text.unwrap_or_else(|| static_desc::opt_str(None));
-            if named && !static_desc::mentions_self(default) {
+            if let Some(value) = plain_default(&field.default, ty) {
+                let text = value.to_string();
+                quote!(.is(#text, &#value))
+            } else if named && !static_desc::mentions_self(default) {
                 quote!(.or(#text, {
                     fn __gql_default() -> #ty { #default }
                     __gql_default
@@ -228,8 +261,12 @@ fn expand(
             }
         });
         let options = quote!(#default #check #secret #extra);
-        let options = (!options.is_empty()).then(|| quote!((#options)));
-        read_fields.push(quote!(#ident #name #described [#options]));
+        if !options.is_empty() {
+            read_options.push((read_fields.len(), options));
+        }
+        read_fields.push(ident);
+        read_names.push(name.to_string());
+        descriptions.push(described);
 
         if !tabled {
             let desc = get_rustdoc(&field.attrs)?;
@@ -250,12 +287,31 @@ fn expand(
         value_fields.push(ident);
     }
 
-    if read_fields.is_empty() && skipped.is_empty() {
+    if value_fields.is_empty() && skipped.is_empty() {
         return Err(Error::new_spanned(
             ident,
             "A GraphQL Input Object type must define one or more input fields.",
         )
         .into());
+    }
+
+    let input = InputObject {
+        attrs: &object_args.attrs,
+        visible: &object_args.visible,
+        inaccessible: object_args.inaccessible,
+        tags: &object_args.tags,
+        oneof: false,
+    };
+    if only_table && let Some(fields) = &static_fields {
+        let fields = static_desc::described_inputs(&crate_name, fields);
+        let names = [&*ident.to_string(), &type_name];
+        let Some(desc) = static_desc::input_object_desc(&crate_name, names, &input, &fields) else {
+            return Ok(None);
+        };
+        let members = Some(quote!([ #(#value_fields)* ]));
+        if let Some(object) = desc.from_library(&crate_name, "__input_object", ident, members) {
+            return Ok(Some(object));
+        }
     }
 
     let visible = visible_fn(&object_args.visible);
@@ -272,8 +328,20 @@ fn expand(
         None => read_object,
     };
     let entries = {
-        let skipped = (!skipped.is_empty()).then(|| quote!(; #(#skipped),*));
-        quote!(#(#read_fields),* #skipped)
+        let all = read_fields.len();
+        let count = Literal::usize_unsuffixed(all + skipped.len());
+        let options = read_options.iter().map(|(index, options)| {
+            let slot = slot(*index, all);
+            quote!([#slot](#options))
+        });
+        let descriptions = if descriptions.iter().all(String::is_empty) {
+            String::new()
+        } else {
+            descriptions.join("\0")
+        };
+        let fields = places(read_fields.iter().copied());
+        let skipped = places(skipped.iter().copied());
+        quote!(#count [#(#read_names)*] #descriptions [#fields] [#(#options)*] [#skipped])
     };
     let in_one = tabled
         && mode == Mode::Full
@@ -282,7 +350,7 @@ fn expand(
         && object_args.concretes.is_empty()
         && object_args.generics.params.is_empty()
         && !static_desc::mentions_self(&entries);
-    let read = (mode == Mode::Full && !in_one).then(|| {
+    let read = (mode == Mode::Full).then(|| {
         quote! {
             #[inline]
             fn parse(mut value: ::std::option::Option<#crate_name::Value>) -> #crate_name::InputValueResult<Self> {
@@ -311,7 +379,7 @@ fn expand(
             )
         },
     };
-    let table = (mode == Mode::Full && !in_one).then(|| {
+    let table = (mode == Mode::Full).then(|| {
         let bound = (!object_args.concretes.is_empty()).then(|| quote!(#crate_name::InputType));
         fields_impl(
             &crate_name,
@@ -322,7 +390,7 @@ fn expand(
                 where_self(where_clause, bound),
             ],
             &quote!(ReadFields),
-            &quote!(ReadField),
+            &quote!(ReadColumns),
             quote!(#crate_name::__read_fields!(#entries)),
         )
     });
@@ -330,11 +398,11 @@ fn expand(
     let fields = static_fields.map(|fields| {
         if mode == Mode::Full && !empty_description {
             let ty = if tabled { quote!(#ident) } else { quote!(Self) };
-            quote! {
+            FieldTable::Other(quote! {
                 #crate_name::registry::InputFields::Read(
                     <#ty as #crate_name::resolver_utils::ReadFields>::FIELDS.entries()
                 )
-            }
+            })
         } else {
             static_desc::described_inputs(&crate_name, &fields)
         }
@@ -366,30 +434,24 @@ fn expand(
         input_object_builder.push(quote!(.directive_invocations(::std::vec![ #(#directives),* ])));
     }
 
-    let input = InputObject {
-        attrs: &object_args.attrs,
-        visible: &object_args.visible,
-        inaccessible: object_args.inaccessible,
-        tags: &object_args.tags,
-        oneof: false,
-    };
     let static_desc = fields.as_ref().filter(|_| tabled).and_then(|fields| {
         let names = [&*ident.to_string(), &type_name];
         if !in_one {
             return static_desc::input_object(&crate_name, names, &input, fields);
         }
-        let desc =
-            static_desc::input_object_desc(&crate_name, names, &input, fields)?.literals()?;
-        Some(one_table(
-            &crate_name,
-            object_args.internal,
-            ["READS", "Reads", "ReadTable", "__read_fields"],
-            [ident, &desc, &entries],
-            read_fields.len() + skipped.len(),
-        ))
+        let desc = static_desc::input_object_desc(&crate_name, names, &input, fields)?;
+        let (qualified, description) = (&desc.qualified, &desc.description);
+        let more = desc.more_or(&crate_name, false);
+        let allow = allow_unsafe(object_args.internal);
+        Some(quote! {
+            #crate_name::__read_object! { #allow #ident #qualified #description #entries #more }
+        })
     });
     if tabled && static_desc.is_none() {
         return Ok(None);
+    }
+    if in_one {
+        return Ok(static_desc);
     }
     let type_info = static_desc::type_info(&gql_typename, static_desc, || {
         quote! {
@@ -406,14 +468,12 @@ fn expand(
         }
     });
 
-    let to_value = (!in_one).then(|| {
-        quote! {
-            #lazily
-            fn to_value(&self) -> #crate_name::Result<#crate_name::Value> {
-                #to_value_body
-            }
+    let to_value = quote! {
+        #lazily
+        fn to_value(&self) -> #crate_name::Result<#crate_name::Value> {
+            #to_value_body
         }
-    });
+    };
     let expanded = if object_args.concretes.is_empty() {
         quote! {
             #table
@@ -440,7 +500,7 @@ fn expand(
                 return None;
             }
             let names = [&*static_desc::rust_name(ty), name];
-            let fields = quote!(<#ty>::__INTERNAL_INPUT_FIELDS);
+            let fields = FieldTable::Other(quote!(<#ty>::__INTERNAL_INPUT_FIELDS));
             static_desc::input_object(&crate_name, names, &input, &fields)
         };
         let has_table = |concrete: &args::ConcreteType| {

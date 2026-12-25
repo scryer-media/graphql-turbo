@@ -459,11 +459,9 @@ fn derive(
         .map_or_else(Default::default, |it| it.self_token);
     // The base method returns a plain value or a `Result`, as written.
     let base = &base.sig.ident;
-    let value = quote! {{
-        use #crate_name::resolver_utils::{FieldReturnResult as _, FieldReturnValue as _};
-        let value = #self_ty::#base(&#receiver, #(#params),*).await;
-        (&value).field_return_kind().convert(value)?
-    }};
+    let value = quote! {
+        #crate_name::__returned!(#self_ty::#base(&#receiver, #(#params),*).await)?
+    };
     let value = match &derived.with {
         Some(with) => quote!(#with(#value)),
         None => quote!(#value.into()),

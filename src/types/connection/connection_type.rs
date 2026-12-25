@@ -7,7 +7,7 @@ use crate::{
         ConnectionNameType, DefaultConnectionName, DefaultEdgeName, EdgeNameType, PageInfo,
         edge::Edge,
     },
-    registry::{MetaTypeId, ObjectBuilder, Registry, TypeRef, TypeRefKind, add_field},
+    registry::{MetaTypeId, ObjectBuilder, Registry, TypeRef, TypeTable, add_field},
     resolver_utils::{ContainerType, Leaf, List, ObjectName, ObjectTable, Output, View},
     types::connection::{CursorType, EmptyFields},
 };
@@ -230,7 +230,7 @@ where
     NodesField: NodesFieldSwitcherSealed,
 {
     const TYPE_REF: TypeRef =
-        TypeRef::new(&TypeRefKind::Object(<Self as OutputType>::create_type_info));
+        TypeRef::new(const { &TypeTable::code_object(<Self as OutputType>::create_type_info) });
 
     fn type_name() -> Cow<'static, str> {
         <Self as TypeName>::type_name()

@@ -50,8 +50,7 @@ pub fn generate(
     let table = (object_args.generics.params.is_empty() && !object_args.name_type)
         .then(|| {
             let self_ty = syn::parse_quote!(#ident);
-            let of = quote!(SubscriptionType);
-            let fields = static_desc::merged(&crate_name, &self_ty, &types, &of)?;
+            let fields = static_desc::merged(&crate_name, &self_ty, &types, "SubscriptionType")?;
             static_desc::object(
                 &crate_name,
                 [&ident.to_string(), &type_name],

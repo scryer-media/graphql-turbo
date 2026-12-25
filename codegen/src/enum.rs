@@ -8,7 +8,6 @@ use crate::{
     args::{self, RenameRuleExt, RenameTarget, TypeDirectiveLocation},
     entry::has_visible,
     static_desc,
-    table::table_name,
     utils::{
         GeneratorResult, gen_directive_calls, get_crate_path, get_rustdoc, texts, type_name_of,
         visible_fn,
@@ -56,15 +55,12 @@ fn expand(
     let mut enum_names = Vec::new();
     let mut schema_enum_items = Vec::new();
     let mut schema_enum_directives = Vec::new();
-    // The static table's values, `None` once one cannot be static.
-    let mut static_values: Option<Vec<TokenStream>> =
-        (tabled && !enum_args.name_type && enum_args.directives.is_empty()).then(Vec::new);
-    if tabled && static_values.is_none() {
+    if tabled && (enum_args.name_type || !enum_args.directives.is_empty()) {
         return Ok(None);
     }
-
-    // The descriptions of the values, as long as these have nothing else.
-    let mut plain_values = Some(Vec::new());
+    // The descriptions of the values in the table, and whether these have nothing else.
+    let mut descriptions = Vec::new();
+    let mut all_plain = true;
     for variant in e {
         if !variant.fields.is_empty() {
             return Err(Error::new_spanned(
@@ -93,10 +89,23 @@ fn expand(
         enum_items.push(item_ident);
         enum_names.push(gql_item_name.clone());
 
-        let deprecation = static_desc::deprecation(&variant.deprecation);
         let tags = &variant.tags;
 
-        if !tabled {
+        if tabled {
+            let Ok(description) = static_desc::doc_literal(&variant.attrs) else {
+                return Ok(None);
+            };
+            if !variant.directives.is_empty() {
+                return Ok(None);
+            }
+            all_plain &= matches!(variant.deprecation, args::Deprecation::NoDeprecated)
+                && !has_visible(&variant.visible)
+                && !inaccessible
+                && tags.is_empty()
+                && description.as_deref() != Some("");
+            descriptions.push(description);
+        } else {
+            let deprecation = static_desc::deprecation(&variant.deprecation);
             let item_desc = get_rustdoc(&variant.attrs)?;
             let visible = visible_fn(&variant.visible);
             let description = match &item_desc {
@@ -113,47 +122,6 @@ fn expand(
                     tags: &[ #(#tags),* ],
                 }
             });
-        }
-        if let Some(values) = &mut static_values {
-            let value = (variant.directives.is_empty())
-                .then(|| {
-                    let description = static_desc::doc_literal(&variant.attrs).ok()?;
-                    if matches!(variant.deprecation, args::Deprecation::NoDeprecated)
-                        && !has_visible(&variant.visible)
-                        && !inaccessible
-                        && tags.is_empty()
-                        && description.as_deref() != Some("")
-                    {
-                        let entry = static_desc::plain_entry(
-                            quote!(#crate_name::registry::enum_value),
-                            &gql_item_name,
-                            description.as_deref(),
-                        );
-                        if let Some(plain) = &mut plain_values {
-                            plain.push(description.unwrap_or_default());
-                        }
-                        return Some(entry);
-                    }
-                    plain_values = None;
-                    let description = static_desc::opt_str(description.as_deref());
-                    let visible = static_desc::visible(&variant.visible)?;
-                    Some(static_desc::entry(
-                        quote!(#crate_name::registry::EnumValueDef),
-                        &[
-                            ("name", quote!(#gql_item_name)),
-                            ("description", description),
-                            ("deprecation", deprecation.clone()),
-                            ("visible", visible),
-                            ("inaccessible", quote!(#inaccessible)),
-                            ("tags", quote!(&[ #(#tags),* ])),
-                        ],
-                    ))
-                })
-                .flatten();
-            match value {
-                Some(value) => values.push(value),
-                None => return Ok(None),
-            }
         }
         if !variant.directives.is_empty() {
             schema_enum_directives.push(quote! {
@@ -223,6 +191,33 @@ fn expand(
         None
     };
 
+    // What the type and the names say is one constant, which the library writes with
+    // all else that such an enum needs.
+    if tabled {
+        let table = enum_table(
+            &crate_name,
+            enum_args,
+            &type_name,
+            &enum_names,
+            &descriptions,
+            all_plain,
+        );
+        let Some(table) = table else {
+            return Ok(None);
+        };
+        let numbered = e.iter().any(|variant| variant.numbered);
+        let numbered = numbered.then(|| quote!(numbered));
+        let make = match mode {
+            Mode::SchemaOnly => quote!(__schema_enum!),
+            Mode::Full => quote!(__enum!),
+        };
+        return Ok(Some(quote! {
+            #crate_name::#make { [#numbered] #table }
+            #remote_conversion
+            #display
+        }));
+    }
+
     let visible = visible_fn(&enum_args.visible);
     let has_visible = !matches!(enum_args.visible, None | Some(args::Visible::None));
     let has_tags = !enum_args.tags.is_empty();
@@ -251,82 +246,11 @@ fn expand(
     if has_requires_scopes {
         enum_builder_calls.push(quote!(.requires_scopes(::std::vec![ #(#requires_scopes),* ])));
     }
-    let static_desc = static_values.and_then(|values| {
-        let description = static_desc::doc_literal(&enum_args.attrs).ok()?;
-        let visible = static_desc::visible(&enum_args.visible)?;
-        let tags = static_desc::str_slice(&enum_args.tags);
-        let requires_scopes = static_desc::str_slice(&enum_args.requires_scopes);
-        let values = match plain_values {
-            // The names are there once, for this and for reading and writing one.
-            Some(mut texts) => {
-                if texts.iter().all(String::is_empty) {
-                    texts.clear();
-                }
-                quote! {
-                    #crate_name::registry::EnumValues::Named(
-                        <#ident as #crate_name::resolver_utils::EnumType>::NAMES,
-                        &[ #(#texts),* ],
-                    )
-                }
-            }
-            None => quote!(#crate_name::registry::EnumValues::Described(&[ #(#values),* ])),
-        };
-        let desc = static_desc::Desc::new(
-            &crate_name,
-            [&ident.to_string(), &type_name],
-            description.as_deref(),
-            "Enum",
-            Some(&values),
-            &[
-                ("visible", quote!(#visible)),
-                ("inaccessible", quote!(#inaccessible)),
-                ("tags", quote!(#tags)),
-                ("requires_scopes", quote!(#requires_scopes)),
-            ],
-        );
-        let args = desc.args().filter(|_| mode == Mode::Full);
-        let Some(args) = args else {
-            return Some((desc.type_ref(&crate_name), false));
-        };
-        let this = table_name();
-        let table = quote! {
-            #[doc(hidden)]
-            const READS: #crate_name::resolver_utils::Reads<Self> = {
-                static #this: #crate_name::resolver_utils::EnumTable<#ident> =
-                    #crate_name::resolver_utils::EnumTable::new(&#this, #args, #values);
-                #crate_name::resolver_utils::Reads::values(&#this)
-            };
-        };
-        Some((table, true))
-    });
-    let in_one = matches!(&static_desc, Some((_, true)));
-    let static_desc = static_desc.map(|(table, _)| table);
-    if tabled && static_desc.is_none() {
-        return Ok(None);
-    }
-    // Both traits say the same.
-    let output_info = match &static_desc {
-        Some(_) => TokenStream::new(),
-        _ => quote! {
-            #lazily
+    let type_info = quote! {
             fn type_name() -> ::std::borrow::Cow<'static, ::std::primitive::str> {
-                <Self as #crate_name::InputType>::type_name()
+                #gql_typename
             }
 
-            #lazily
-            fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
-                <Self as #crate_name::InputType>::create_type_info(registry)
-            }
-        },
-    };
-    let output_type_ref = static_desc.is_some().then(|| {
-        quote! {
-            #[doc(hidden)]
-            const TYPE_REF: #crate_name::registry::TypeRef = <Self as #crate_name::InputType>::TYPE_REF;
-        }
-    });
-    let type_info = static_desc::type_info(&gql_typename, static_desc, || {
-        quote! {
             fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
                 registry.create_input_type::<Self, _>(#crate_name::registry::MetaTypeId::Enum, |registry| {
                     #crate_name::registry::EnumBuilder::new(
@@ -342,8 +266,19 @@ fn expand(
                     .build()
                 })
             }
+    };
+    // Both traits say the same.
+    let output_info = quote! {
+        #lazily
+        fn type_name() -> ::std::borrow::Cow<'static, ::std::primitive::str> {
+            <Self as #crate_name::InputType>::type_name()
         }
-    });
+
+        #lazily
+        fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
+            <Self as #crate_name::InputType>::create_type_info(registry)
+        }
+    };
 
     // Without numbers of their own, the variants count from 0 like the names.
     let name = if e.iter().any(|variant| variant.numbered) {
@@ -359,31 +294,30 @@ fn expand(
         ))
     };
 
-    let to_value = (mode == Mode::SchemaOnly).then(|| {
-        quote! {
-            #lazily
-            fn to_value(&self) -> #crate_name::Result<#crate_name::Value> {
-                ::std::result::Result::Ok(#crate_name::resolver_utils::enum_value(*self))
-            }
-        }
-    });
     let (name, input, output, into_value) = match mode {
         // The name is only needed for a default, and is found in the tables.
-        Mode::SchemaOnly => Default::default(),
+        Mode::SchemaOnly => (
+            TokenStream::new(),
+            quote! {
+                #lazily
+                fn to_value(&self) -> #crate_name::Result<#crate_name::Value> {
+                    ::std::result::Result::Ok(#crate_name::resolver_utils::enum_value(*self))
+                }
+            },
+            TokenStream::new(),
+            TokenStream::new(),
+        ),
         Mode::Full => (
             quote! {
                 fn name(self) -> &'static ::std::primitive::str {
                     #name
                 }
             },
-            // The table for the schema is the one for reading as well.
-            (!in_one).then(|| {
-                quote! {
-                    #[doc(hidden)]
-                    const READS: #crate_name::resolver_utils::Reads<Self> =
-                        #crate_name::resolver_utils::Reads::enumeration();
-                }
-            }),
+            quote! {
+                #[doc(hidden)]
+                const READS: #crate_name::resolver_utils::Reads<Self> =
+                    #crate_name::resolver_utils::Reads::enumeration();
+            },
             quote! {
                 #lazily
                 fn view(&self) -> #crate_name::resolver_utils::View<'_> {
@@ -425,12 +359,9 @@ fn expand(
 
             #input
 
-            #to_value
         }
 
         impl #crate_name::OutputType for #ident {
-            #output_type_ref
-
             #output_info
         }
 
@@ -443,4 +374,68 @@ fn expand(
         #display
     };
     Ok(Some(expanded))
+}
+
+/// The call that makes an enum's table, or `None` if it needs code. `names` are those of
+/// the values.
+fn enum_table(
+    crate_name: &syn::Path,
+    enum_args: &args::Enum,
+    type_name: &str,
+    names: &[String],
+    descriptions: &[Option<String>],
+    all_plain: bool,
+) -> Option<TokenStream> {
+    let Data::Enum(variants) = &enum_args.data else {
+        return None;
+    };
+    let description = static_desc::doc_literal(&enum_args.attrs).ok()?;
+    let description = static_desc::type_description(description.as_deref());
+    let ident = &enum_args.ident;
+    let qualified = format!("{type_name}!");
+    let values = variants.iter().map(|variant| &variant.ident);
+    let texts = descriptions
+        .iter()
+        .map(Option::as_deref)
+        .map(Option::unwrap_or_default);
+    let texts = (descriptions.iter().any(Option::is_some)).then(|| quote!(#(#texts)*));
+    let table = quote! {
+        #ident #qualified #description [ #(#names)* ] [ #(#values)* ] [ #texts ]
+    };
+    let described = if all_plain {
+        None
+    } else {
+        let mut entries = Vec::new();
+        for ((variant, name), description) in variants.iter().zip(names).zip(descriptions) {
+            let (inaccessible, tags) = (variant.inaccessible, &variant.tags);
+            entries.push(static_desc::entry(
+                quote!(#crate_name::registry::EnumValueDef),
+                &[
+                    ("name", quote!(#name)),
+                    ("description", static_desc::opt_str(description.as_deref())),
+                    (
+                        "deprecation",
+                        static_desc::deprecation(&variant.deprecation),
+                    ),
+                    ("visible", static_desc::visible(&variant.visible)?),
+                    ("inaccessible", quote!(#inaccessible)),
+                    ("tags", quote!(&[ #(#tags),* ])),
+                ],
+            ));
+        }
+        Some(quote!(.described(&[ #(#entries),* ])))
+    };
+    let inaccessible = enum_args.inaccessible;
+    let parts = [
+        ("visible", static_desc::visible(&enum_args.visible)?),
+        ("inaccessible", quote!(#inaccessible)),
+        ("tags", static_desc::str_slice(&enum_args.tags)),
+        (
+            "requires_scopes",
+            static_desc::str_slice(&enum_args.requires_scopes),
+        ),
+    ];
+    let more = static_desc::unless_default(quote!(#crate_name::registry::EnumDesc), &parts)
+        .map(|more| quote!(.with(&#more)));
+    Some(quote!(#table #described #more))
 }

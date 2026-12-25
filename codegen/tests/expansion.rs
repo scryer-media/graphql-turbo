@@ -114,12 +114,12 @@ fn size(kind: MacroKind, item: &str) -> usize {
 fn expansions_stay_small() {
     let mut over = Vec::new();
     for (kind, item, limit) in [
-        (MacroKind::SimpleObject, &*simple_object(), 1_721),
+        (MacroKind::SimpleObject, &*simple_object(), 380),
         (MacroKind::Object, OBJECT, 12_597),
         (MacroKind::ComplexObject, COMPLEX_OBJECT, 3_277),
-        (MacroKind::InputObject, &*input_object(), 2_019),
-        (MacroKind::Enum, &*enumeration(), 2_978),
-        (MacroKind::Interface, INTERFACE, 5_789),
+        (MacroKind::InputObject, &*input_object(), 385),
+        (MacroKind::Enum, &*enumeration(), 190),
+        (MacroKind::Interface, INTERFACE, 5_511),
         (MacroKind::Union, UNION, 2_009),
         (MacroKind::MergedObject, MERGED_OBJECT, 1_777),
         (MacroKind::Subscription, SUBSCRIPTION, 2_112),
@@ -444,20 +444,21 @@ fn a_schema_alone_has_no_resolvers() {
 
     // A type only says what is in the schema.
     let input = "pub struct Filter { pub text: String }";
+    let checked = "#[graphql(concrete(name = \"Filter\", params(i32)))] pub struct Filter<T: InputType> { pub text: T }";
     let one = "pub enum By { Id(i32) }";
     let whole = "pub enum Any { A(A), B(B) }";
     let node = "#[graphql(field(name = \"id\", ty = \"i32\"))] pub enum Node { A(A) }";
     let getters = "#[graphql(getters)] pub struct Film { pub title: String }";
     for (kind, item, dropped) in [
-        (MacroKind::InputObject, input, "READS"),
-        (MacroKind::InputObject, input, "__read_fields !"),
+        (MacroKind::InputObject, input, "__read_object !"),
+        (MacroKind::InputObject, checked, "__read_fields !"),
         (MacroKind::OneofObject, one, "fn parse"),
         (MacroKind::Union, whole, "From <"),
         (MacroKind::Union, whole, "fn view"),
         (MacroKind::Interface, node, "From <"),
         (MacroKind::Interface, node, "fn r#id"),
         (MacroKind::SimpleObject, getters, "fn title"),
-        (MacroKind::Enum, "pub enum Kind { A }", "READS"),
+        (MacroKind::Enum, "pub enum Kind { A }", "__enum !"),
         (
             MacroKind::NewType,
             "pub struct Name(String);",

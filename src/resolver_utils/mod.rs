@@ -31,10 +31,20 @@ pub use field_return::*;
 pub(crate) use fields::{Root, resolve_object};
 #[doc(hidden)]
 pub use input::{InputFieldValue, InputFields, input_field, input_object, input_object_value};
+#[doc(hidden)]
+pub use input::{InputFieldValues, table_value};
+#[rustfmt::skip]
 pub use layout::{
-    EnumTable, Fields, HeldField, HeldFields, HeldObject, HeldTable, Options, ReadField,
-    ReadFields, ReadTable, Reads, Refusal, Shows, from_read, held, held_field, plain, plain_coded,
-    read_field, read_object, refusal, rejected, show, skipped_field, write_object,
+    Places0, Places1, Places2, Places3, Places4, Places5, Places6, Places7, Places8, Places9,
+    Places10, Places11, Places12, Places13, Places14, Places15, Places16, Places17, Places18,
+    Places19, Places20, Places21, Places22, Places23, Places24, Places25, Places26, Places27,
+    Places28, Places29, Places30, Places31, Places32, PlacesThen,
+};
+pub use layout::{
+    Dropped, Fields, Given, HeldColumns, HeldField, HeldFields, HeldMore, HeldObject, HeldTable,
+    NotDropped, Options, ReadColumns, ReadField, ReadFields, ReadTable, Reads, Refusal, Shows,
+    from_read, held, held_fields, plain, plain_coded, read_fields, read_object, refusal, rejected,
+    show, write_object,
 };
 pub(crate) use object::find_entity_params;
 #[doc(hidden)]

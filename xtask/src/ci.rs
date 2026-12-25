@@ -266,6 +266,17 @@ fn miri() -> bool {
     };
     const ROOT: &[&str] = &["-p", "graphql-turbo", "--lib", "--features", "multipart"];
     const VALUE: &[&str] = &["-p", "graphql-turbo-value", "--lib"];
+    // What the macros make of the tables, for types as a user has them.
+    const TABLES: &[&str] = &[
+        "-p",
+        "graphql-turbo",
+        "--test",
+        "drops_in_field_tables",
+        "--test",
+        "field_table_shapes",
+        "--test",
+        "wrappers_in_field_tables",
+    ];
     const TESTS: &[&str] = &[
         "resolver_utils::pinned::",
         "registry::static_desc::",
@@ -296,6 +307,7 @@ fn miri() -> bool {
     let once = "-Zmiri-strict-provenance";
     let many = "-Zmiri-strict-provenance -Zmiri-many-seeds=0..32";
     run_with("", once, ROOT, TESTS)
+        & run_with("", once, TABLES, &[])
         & run_with("", once, VALUE, &["escape::"])
         & run_with("-Ctarget-feature=+avx2", once, VALUE, &["escape::"])
         // Each seed is another order of the threads.

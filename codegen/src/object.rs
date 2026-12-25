@@ -329,7 +329,6 @@ pub fn generate(
             complex: false,
             is_dyn: is_trait_object(self_ty),
             tabled: false,
-            shown: false,
             methods: find_entity,
         }
         .generate(&table);
@@ -408,7 +407,6 @@ pub fn generate(
                 complex: false,
                 is_dyn: false,
                 tabled: false,
-                shown: false,
                 methods: find_entity.clone(),
             }
             .generate(&table);

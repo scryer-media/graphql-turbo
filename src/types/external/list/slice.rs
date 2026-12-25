@@ -6,8 +6,7 @@ use crate::{
 };
 
 impl<'a, T: OutputType + 'a> OutputType for &'a [T] {
-    const TYPE_REF: registry::TypeRef =
-        registry::TypeRef::new(&registry::TypeRefKind::List(T::TYPE_REF));
+    const TYPE_REF: registry::TypeRef = T::TYPE_REF.list();
 
     fn type_name() -> Cow<'static, str> {
         list_type_name(T::qualified_type_name)
@@ -25,8 +24,7 @@ impl<'a, T: OutputType + 'a> OutputType for &'a [T] {
 macro_rules! impl_output_slice_for_smart_ptr {
     ($ty:ty) => {
         impl<T: OutputType> OutputType for $ty {
-            const TYPE_REF: registry::TypeRef =
-                registry::TypeRef::new(&registry::TypeRefKind::List(T::TYPE_REF));
+            const TYPE_REF: registry::TypeRef = T::TYPE_REF.list();
 
             fn type_name() -> Cow<'static, str> {
                 list_type_name(T::qualified_type_name)
@@ -51,8 +49,7 @@ macro_rules! impl_input_slice_for_smart_ptr {
         impl<T: InputType> InputType for $ty {
             type RawValueType = Self;
 
-            const TYPE_REF: registry::TypeRef =
-                registry::TypeRef::new(&registry::TypeRefKind::List(T::TYPE_REF));
+            const TYPE_REF: registry::TypeRef = T::TYPE_REF.list();
 
             fn type_name() -> Cow<'static, str> {
                 list_type_name(T::qualified_type_name)

@@ -96,9 +96,9 @@ pub trait InputType: Send + Sync + Sized {
     #[doc(hidden)]
     const TYPE_REF: registry::TypeRef = match Self::READS.type_ref() {
         Some(table) => table,
-        None => registry::TypeRef::new(&registry::TypeRefKind::Code(
-            <Self as InputType>::create_type_info,
-        )),
+        None => registry::TypeRef::new(
+            const { &registry::TypeTable::code(<Self as InputType>::create_type_info) },
+        ),
     };
 
     /// How the library reads a value of this type without code for it.
@@ -203,9 +203,9 @@ pub trait OutputType: Output {
     #[doc(hidden)]
     const TYPE_REF: registry::TypeRef = match Self::SHOWS.type_ref() {
         Some(table) => table,
-        None => registry::TypeRef::new(&registry::TypeRefKind::Code(
-            <Self as OutputType>::create_type_info,
-        )),
+        None => registry::TypeRef::new(
+            const { &registry::TypeTable::code(<Self as OutputType>::create_type_info) },
+        ),
     };
 
     /// How the library gets to the view of a value without code for this type.
@@ -476,9 +476,13 @@ impl<T: OutputType + ?Sized> OutputType for Weak<T> {
 
 #[doc(hidden)]
 pub trait ComplexObject: Send + Sync {
+    /// The fields for the schema. An impl has this or `FIELD_LIST`: it does not compile
+    /// where it is used without both.
     fn fields(
         registry: &mut registry::Registry,
-    ) -> Vec<(crate::registry::Text, registry::MetaField)>;
+    ) -> Vec<(crate::registry::Text, registry::MetaField)> {
+        const { Self::FIELD_LIST.expect_static() }.build(registry)
+    }
 
     /// The fields for the `SimpleObject`'s static table: a table of their own
     /// when the derive could build one, otherwise `fields`.

@@ -73,7 +73,6 @@ pub fn generate(object_args: &args::MergedObject, mode: Mode) -> GeneratorResult
         complex: false,
         is_dyn: false,
         tabled: false,
-        shown: false,
         methods: TokenStream::new(),
     }
     .generate(&table);
@@ -84,7 +83,7 @@ pub fn generate(object_args: &args::MergedObject, mode: Mode) -> GeneratorResult
         && object_args.directives.is_empty())
     .then(|| {
         let self_ty = syn::parse_quote!(#ident);
-        let fields = static_desc::merged(&crate_name, &self_ty, &types, &quote!(OutputType))?;
+        let fields = static_desc::merged(&crate_name, &self_ty, &types, "OutputType")?;
         static_desc::object(
             &crate_name,
             [&ident.to_string(), &type_name],

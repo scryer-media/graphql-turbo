@@ -3,7 +3,7 @@ use std::{borrow::Cow, marker::PhantomData};
 use crate::{
     JsonWriter, ObjectType, OutputType, Result, TypeName, Value,
     connection::{DefaultEdgeName, EmptyFields},
-    registry::{MetaTypeId, ObjectBuilder, Registry, TypeRef, TypeRefKind, add_field},
+    registry::{MetaTypeId, ObjectBuilder, Registry, TypeRef, TypeTable, add_field},
     resolver_utils::{ContainerType, Leaf, ObjectName, ObjectTable, Output, View},
     types::connection::{CursorType, EdgeNameType},
 };
@@ -101,7 +101,7 @@ where
     Name: EdgeNameType,
 {
     const TYPE_REF: TypeRef =
-        TypeRef::new(&TypeRefKind::Object(<Self as OutputType>::create_type_info));
+        TypeRef::new(const { &TypeTable::code_object(<Self as OutputType>::create_type_info) });
 
     fn type_name() -> Cow<'static, str> {
         <Self as TypeName>::type_name()

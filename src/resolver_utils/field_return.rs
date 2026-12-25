@@ -47,3 +47,17 @@ impl ValueReturn {
         Ok(value)
     }
 }
+
+/// What a field method returned, as a `Result` with the error of the library. It is in
+/// one place, and not in what is made for each field.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __returned {
+    ($value:expr) => {{
+        // One of the two is of no use to a type.
+        #[allow(unused_imports)]
+        use $crate::resolver_utils::{FieldReturnResult as _, FieldReturnValue as _};
+        let value = $value;
+        (&value).field_return_kind().convert(value)
+    }};
+}

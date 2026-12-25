@@ -66,14 +66,10 @@ pub fn generate(
 
     let field_list = match &resolvers.entries {
         Some(fields) => {
-            let fields = static_desc::columns(&crate_name, fields);
+            let fields = static_desc::complex(&crate_name, fields);
             quote! {
             const FIELD_LIST: #crate_name::registry::FieldList =
                 #crate_name::registry::FieldList::Static(#fields);
-
-            fn fields(registry: &mut #crate_name::registry::Registry) -> ::std::vec::Vec<(#crate_name::registry::Text, #crate_name::registry::MetaField)> {
-                <Self as #crate_name::ComplexObject>::FIELD_LIST.build(registry)
-            }
             }
         }
         None => {

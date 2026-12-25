@@ -7,7 +7,10 @@
 use std::{borrow::Cow, mem::take};
 
 use crate::hash::IndexMap;
-use crate::{InputType, InputValueError, InputValueResult, Name, Value, error::InputErrorParts};
+use crate::{
+    InputType, InputValueError, InputValueResult, Name, Value, error::InputErrorParts,
+    registry::TypeRef,
+};
 
 /// An input object that is being read. It keeps the first error, after which
 /// no more fields are read.
@@ -105,8 +108,15 @@ pub fn input_object_value(
     names: &'static str,
     fields: &[&dyn InputFieldValue],
 ) -> crate::Result<Value> {
+    object_value(&mut names.split('\0'), fields)
+}
+
+fn object_value(
+    names: &mut dyn Iterator<Item = &'static str>,
+    fields: &[&dyn InputFieldValue],
+) -> crate::Result<Value> {
     let mut values = IndexMap::with_capacity_and_hasher(fields.len(), Default::default());
-    for (name, field) in names.split('\0').zip(fields) {
+    for (name, field) in names.zip(fields) {
         match (name, field.field_value()?) {
             ("", Value::Object(more)) => values.extend(more),
             ("", _) => {}
@@ -117,6 +127,43 @@ pub fn input_object_value(
     }
     Ok(Value::Object(values))
 }
+
+/// The same with all fields in one tuple, of which the compiler makes nothing unless
+/// this is called, and the names from the table of the type.
+#[doc(hidden)]
+#[inline]
+pub fn table_value(ty: TypeRef, fields: impl InputFieldValues) -> crate::Result<Value> {
+    fields.with(&mut |fields| object_value(&mut ty.field_names(), fields))
+}
+
+/// References to the fields that [`table_value`] reads.
+#[doc(hidden)]
+pub trait InputFieldValues {
+    fn with(
+        self,
+        read: &mut dyn FnMut(&[&dyn InputFieldValue]) -> crate::Result<Value>,
+    ) -> crate::Result<Value>;
+}
+
+macro_rules! field_values {
+    ($($first:ident $($rest:ident)*)?) => {$(
+        impl<$first: InputType, $($rest: InputType),*> InputFieldValues for (&$first, $(&$rest,)*) {
+            #[allow(non_snake_case)]
+            fn with(
+                self,
+                read: &mut dyn FnMut(&[&dyn InputFieldValue]) -> crate::Result<Value>,
+            ) -> crate::Result<Value> {
+                let ($first, $($rest,)*) = self;
+                read(&[$first, $($rest),*])
+            }
+        }
+
+        field_values!($($rest)*);
+    )?};
+}
+
+// The macros know how many there are at most.
+field_values!(A B C D E F G H I J K L M N O P Q R S T U V W X Y Z A1 B1 C1 D1 E1 F1);
 
 /// A field that [`input_object_value`] reads.
 #[doc(hidden)]

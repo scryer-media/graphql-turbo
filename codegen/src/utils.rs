@@ -354,6 +354,15 @@ pub fn generate_default(
     }
 }
 
+/// The default if it is a number or a `bool`, as it is in Rust and in the schema.
+pub fn plain_default(default: &Option<args::DefaultValue>, ty: &Type) -> Option<TokenStream> {
+    let text = default_text(default, ty)?;
+    if text.starts_with('"') {
+        return None;
+    }
+    text.parse().ok()
+}
+
 /// The default as the schema has it, if it is known without the library. It is
 /// for the types whose values the library writes as they are here.
 pub fn default_text(default: &Option<args::DefaultValue>, ty: &Type) -> Option<String> {

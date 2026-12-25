@@ -13,8 +13,8 @@ use crate::{
     assertion::assert_also_input,
     entry::{Field, FieldCode, Object},
     resolver::register_flattened,
-    static_desc,
-    table::{ObjectImpl, Table, held_entries, object_name, where_self},
+    static_desc::{self, FieldTable},
+    table::{Held, ObjectImpl, Table, held_entries, object_name, where_self},
     utils::{
         GeneratorResult, gen_complexity, gen_directive_calls, get_crate_path, get_rustdoc,
         some_text, type_name_of,
@@ -86,6 +86,9 @@ fn expand(
     {
         return Ok(None);
     }
+
+    // All that is needed then is the table.
+    let only_table = tabled && mode == Mode::SchemaOnly;
 
     // Before processing the fields, we generate the derived fields
     for field in &s.fields {
@@ -183,11 +186,12 @@ fn expand(
             } else {
                 quote!(#ty)
             };
-            Some((
-                ty,
-                description,
-                static_desc::field_extra(&crate_name, &entry)?,
-            ))
+            let extra = if only_table {
+                None
+            } else {
+                static_desc::field_extra(&crate_name, &entry)?
+            };
+            Some((ty, description, extra))
         })();
         let desc = parts
             .as_ref()
@@ -200,6 +204,9 @@ fn expand(
             (None, _) if tabled => return Ok(None),
             (None, _) => static_fields = None,
             (Some(_), None) => {}
+        }
+        if only_table {
+            continue;
         }
         let (described, extra) = match parts {
             Some((_, description, extra)) => (description, extra),
@@ -281,8 +288,13 @@ fn expand(
                 };
                 table.make(field_name, value, guard);
             } else {
-                let described = described.unwrap_or_default();
-                table.hold(quote!(#base_ident #field_name #described [#extra]), guard);
+                let held = Held {
+                    field: base_ident.clone(),
+                    name: field_name,
+                    description: described.unwrap_or_default(),
+                    extra,
+                };
+                table.hold(held, guard);
             }
         } else {
             let part = quote!(&self.#base_ident);
@@ -293,13 +305,27 @@ fn expand(
         }
     }
 
-    if !object_args.fake && table.is_empty() {
+    let has_table = static_fields
+        .as_ref()
+        .is_some_and(|fields| !fields.is_empty());
+    if !object_args.fake && table.is_empty() && !has_table {
         return Err(Error::new_spanned(
             ident,
             "A GraphQL Object type must define one or more fields.",
         )
         .into());
     }
+
+    let own_getters = |getters: &[TokenStream]| {
+        (!getters.is_empty()).then(|| {
+            quote! {
+                #[allow(clippy::all, clippy::pedantic)]
+                impl #impl_generics #ident #ty_generics #where_clause {
+                    #(#getters)*
+                }
+            }
+        })
+    };
 
     let keys = match &object_args.resolvability {
         Resolvability::Resolvable => None,
@@ -348,6 +374,37 @@ fn expand(
         .iter()
         .find(|field| field.is_for_input() && !(field.skip || field.skip_input))
         .and_then(|field| field.ident.as_ref());
+    let assertion = for_input.map(|field| {
+        let ident = Ident::new(&ident.to_string(), field.span());
+        assert_also_input(
+            &crate_name,
+            &quote!(#impl_generics),
+            &quote!(#ident #ty_generics),
+            &quote!(#where_clause),
+        )
+    });
+    let complex = object_args
+        .complex
+        .then(|| quote!(<#ident as #crate_name::ComplexObject>::FIELD_LIST));
+    if only_table && let Some(fields) = &static_fields {
+        let Ok(description) = static_desc::doc_literal(&object_args.attrs) else {
+            return Ok(None);
+        };
+        let desc = static_desc::object_desc(
+            &crate_name,
+            [&ident.to_string(), &type_name],
+            description.as_deref(),
+            &object,
+            &static_desc::described(&crate_name, fields),
+            complex.clone(),
+        );
+        let Some(desc) = desc else {
+            return Ok(None);
+        };
+        if let Some(object) = desc.from_library(&crate_name, "__object", ident, None) {
+            return Ok(Some(quote!(#object #assertion)));
+        }
+    }
     let field_count = schema_fields.len();
     let desc = get_rustdoc(&object_args.attrs)?.map(|docs| some_text(Some(&docs)));
     let object_builder = object.build(&crate_name, desc, &object_directives);
@@ -380,7 +437,7 @@ fn expand(
             } else {
                 held_entries(&crate_name, &quote!(Self))
             };
-            quote!(#crate_name::registry::ObjectFields::Held(#entries))
+            FieldTable::Other(quote!(#crate_name::registry::ObjectFields::Held(#entries)))
         } else {
             static_desc::described(&crate_name, &fields)
         }
@@ -393,47 +450,42 @@ fn expand(
             fields
         }),
     };
-    let static_desc = fields.as_ref().filter(|_| tabled).and_then(|fields| {
-        let description = static_desc::doc_literal(&object_args.attrs).ok()?;
-        let complex = object_args
-            .complex
-            .then(|| quote!(<#ident as #crate_name::ComplexObject>::FIELD_LIST));
-        static_desc::object(
-            &crate_name,
-            [&ident.to_string(), &type_name],
-            description.as_deref(),
-            &object,
-            fields,
-            complex,
-        )
-    });
-    if tabled && static_desc.is_none() {
-        return Ok(None);
-    }
     let one_table = tabled
         && table.is_plain()
         && !empty_description
         && !(object_args.complex || object_args.serial)
         && object_args.concretes.is_empty()
         && object_args.generics.params.is_empty();
-    let shows = if one_table {
-        static_desc::object_desc(
+    if one_table {
+        let description = static_desc::doc_literal(&object_args.attrs).unwrap_or_default();
+        let whole = static_desc::object_desc(
             &crate_name,
             [&ident.to_string(), &type_name],
-            static_desc::doc_literal(&object_args.attrs)
-                .unwrap_or_default()
-                .as_deref(),
+            description.as_deref(),
             &object,
-            &TokenStream::new(),
+            &FieldTable::Other(TokenStream::new()),
             None,
         )
-        .and_then(|desc| table.shows(object_args.internal, ident, &desc))
-    } else {
-        None
-    };
-    let shown = shows.is_some();
-    // The library finds the table for the schema in that one.
-    let static_desc = shows.or(static_desc);
+        .and_then(|desc| table.whole(object_args.internal, ident, &desc));
+        if let Some(object) = whole {
+            let getters = own_getters(&getters);
+            return Ok(Some(quote!(#getters #assertion #object)));
+        }
+    }
+    let static_desc = fields.as_ref().filter(|_| tabled).and_then(|fields| {
+        let description = static_desc::doc_literal(&object_args.attrs).ok()?;
+        static_desc::object(
+            &crate_name,
+            [&ident.to_string(), &type_name],
+            description.as_deref(),
+            &object,
+            fields,
+            complex.clone(),
+        )
+    });
+    if tabled && static_desc.is_none() {
+        return Ok(None);
+    }
     let type_ref = static_desc::object_ref(&crate_name);
     let type_info = static_desc::type_info(&gql_typename, static_desc, || {
         quote! {
@@ -457,20 +509,17 @@ fn expand(
         }
     });
 
-    let held_fields = (!shown).then(|| {
-        table.fields(
-            object_args.internal,
-            [
-                quote!(#impl_generics),
-                quote!(#ident #ty_generics),
-                where_self(
-                    where_clause,
-                    (!object_args.concretes.is_empty()).then(|| quote!(#crate_name::OutputType)),
-                ),
-            ],
-        )
-    });
-    let held_fields = held_fields.flatten();
+    let held_fields = table.fields(
+        object_args.internal,
+        [
+            quote!(#impl_generics),
+            quote!(#ident #ty_generics),
+            where_self(
+                where_clause,
+                (!object_args.concretes.is_empty()).then(|| quote!(#crate_name::OutputType)),
+            ),
+        ],
+    );
     let expanded = if object_args.concretes.is_empty() {
         let as_any = as_any(!object_args.generics.params.is_empty());
         let impls = ObjectImpl {
@@ -483,27 +532,10 @@ fn expand(
             complex: object_args.complex,
             is_dyn: false,
             tabled,
-            shown,
             methods: quote!(#as_any),
         }
         .generate(&table);
-        let getters = (!getters.is_empty()).then(|| {
-            quote! {
-                #[allow(clippy::all, clippy::pedantic)]
-                impl #impl_generics #ident #ty_generics #where_clause {
-                    #(#getters)*
-                }
-            }
-        });
-        let assertion = for_input.map(|field| {
-            let ident = Ident::new(&ident.to_string(), field.span());
-            assert_also_input(
-                &crate_name,
-                &quote!(#impl_generics),
-                &quote!(#ident #ty_generics),
-                &quote!(#where_clause),
-            )
-        });
+        let getters = own_getters(&getters);
         quote! {
             #getters
 
@@ -545,7 +577,7 @@ fn expand(
                 [&static_desc::rust_name(ty), name],
                 description.as_deref(),
                 &object,
-                &quote!(<#ty>::__INTERNAL_OBJECT_FIELDS),
+                &FieldTable::Other(quote!(<#ty>::__INTERNAL_OBJECT_FIELDS)),
                 complex,
             )
         };
@@ -633,7 +665,6 @@ fn expand(
                 complex: object_args.complex,
                 is_dyn: false,
                 tabled: desc.is_some(),
-                shown: false,
                 methods: quote!(#as_any),
             }
             .generate(&table);

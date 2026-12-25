@@ -202,11 +202,22 @@ struct Slot {
     guard: Option<TokenStream>,
 }
 
+/// A field that the struct of an object has.
+pub struct Held {
+    pub field: Ident,
+    pub name: String,
+    pub description: String,
+    /// A `FieldExtra`, if it is not at its default.
+    pub extra: Option<TokenStream>,
+}
+
 /// The fields of an object.
 pub struct Table {
     crate_name: syn::Path,
     mode: Mode,
     held: Vec<Slot>,
+    /// The fields of these.
+    entries: Vec<Held>,
     calls: Vec<Slot>,
     /// How many of `calls` do not wait. They come first.
     now: usize,
@@ -225,6 +236,7 @@ impl Table {
             crate_name: crate_name.clone(),
             mode,
             held: Vec::new(),
+            entries: Vec::new(),
             calls: Vec::new(),
             now: 0,
             batches: Vec::new(),
@@ -243,16 +255,16 @@ impl Table {
             && self.flattened.is_empty()
     }
 
-    /// Adds a field that the struct has: `entry` is what the macro of the library
-    /// makes a table of.
-    pub fn hold(&mut self, entry: TokenStream, guard: Option<&Expr>) {
+    /// Adds a field that the struct has.
+    pub fn hold(&mut self, entry: Held, guard: Option<&Expr>) {
         let guard = self.guard(guard, &[]);
         self.held.push(Slot {
             cfg: Vec::new(),
             name: String::new(),
-            body: entry,
+            body: TokenStream::new(),
             guard,
         });
+        self.entries.push(entry);
     }
 
     /// Whether all fields are such ones.
@@ -271,25 +283,45 @@ impl Table {
             && self.held.iter().all(|slot| slot.guard.is_none())
     }
 
-    /// What `OutputType` has for an object that is described with its fields, in one
-    /// table. `None` if that cannot be a static.
-    pub fn shows(
+    /// The names and the descriptions of the fields that it holds, and an entry for each
+    /// that has something else.
+    fn held_texts(&self) -> (String, Vec<TokenStream>) {
+        let texts: Vec<_> = self
+            .entries
+            .iter()
+            .map(|it| format!("{}\0{}", it.name, it.description))
+            .collect();
+        let more = self.entries.iter().enumerate().filter_map(|(index, it)| {
+            let (index, extra) = (Literal::usize_unsuffixed(index), it.extra.as_ref()?);
+            Some(quote!((#index, #extra)))
+        });
+        (texts.join("\0"), more.collect())
+    }
+
+    /// All there is to an object that only holds its fields and is described with these,
+    /// from a macro of the library. `None` if that cannot be a static.
+    pub fn whole(
         &self,
         internal: bool,
         ident: &Ident,
         desc: &static_desc::Desc,
     ) -> Option<TokenStream> {
-        let desc = desc.literals()?;
-        let entries = self.held.iter().map(|slot| &slot.body);
-        let entries = quote!(#(#entries),*);
-        (!static_desc::mentions_self(&entries)).then(|| {
-            one_table(
-                &self.crate_name,
-                internal,
-                ["SHOWS", "Shows", "HeldTable", "__held_fields"],
-                [ident, &desc, &entries],
-                self.held.len(),
-            )
+        let crate_name = &self.crate_name;
+        let (texts, more) = self.held_texts();
+        let desc_more = desc.more_or(crate_name, !more.is_empty());
+        let more = desc_more
+            .map(|desc| quote!(#crate_name::resolver_utils::HeldMore(&[ #(#more),* ], #desc)));
+        if more.as_ref().is_some_and(static_desc::mentions_self) {
+            return None;
+        }
+        let (name, description) = (&desc.qualified, &desc.description);
+        let count = Literal::usize_unsuffixed(self.entries.len());
+        let places = places(self.entries.iter().map(|it| &it.field));
+        let allow = allow_unsafe(internal);
+        Some(quote! {
+            #crate_name::__held_object! {
+                #allow #ident #count #name #description #texts [#places] #more
+            }
         })
     }
 
@@ -299,14 +331,16 @@ impl Table {
             return None;
         }
         let crate_name = &self.crate_name;
-        let entries = self.held.iter().map(|slot| &slot.body);
+        let (texts, more) = self.held_texts();
+        let count = Literal::usize_unsuffixed(self.entries.len());
+        let places = places(self.entries.iter().map(|it| &it.field));
         Some(fields_impl(
             crate_name,
             internal,
             header,
             &quote!(HeldFields),
-            &quote!(HeldField),
-            quote!(#crate_name::__held_fields!(#(#entries),*)),
+            &quote!(HeldColumns),
+            quote!(#crate_name::__held_fields!(#count [#places] #texts [#(#more),*])),
         ))
     }
 
@@ -723,55 +757,54 @@ fn arms(from: usize, slots: &[Slot]) -> Vec<TokenStream> {
         .collect()
 }
 
+/// Another crate is not asked about the `unsafe` in a macro of the library.
+pub fn allow_unsafe(internal: bool) -> Option<TokenStream> {
+    internal.then(|| quote!(#[allow(unsafe_code)]))
+}
+
+/// How many fields the largest of the `Places` in the library is for.
+const MOST_PLACES: usize = 32;
+
+/// What the macros of the library take for the places of these fields.
+pub fn places<'a>(fields: impl Iterator<Item = &'a Ident>) -> TokenStream {
+    let fields: Vec<_> = fields.collect();
+    if fields.is_empty() {
+        return quote!(Places0);
+    }
+    let groups = fields.chunks(MOST_PLACES).map(|fields| {
+        let places = Ident::new(&format!("Places{}", fields.len()), Span::call_site());
+        quote!(#places #(#fields)*)
+    });
+    quote!(#(#groups);*)
+}
+
+/// Where the field with this index is in these, of so many.
+pub fn slot(index: usize, count: usize) -> TokenStream {
+    let (group, last) = (index / MOST_PLACES, (count - 1) / MOST_PLACES);
+    let mut way = vec![1; group];
+    if group < last {
+        way.push(0);
+    }
+    way.push(index % MOST_PLACES);
+    let way = way.into_iter().map(Literal::usize_unsuffixed);
+    quote!(#(#way).*)
+}
+
 /// An impl of a trait of the library that has the table of a struct's fields.
 pub fn fields_impl(
     crate_name: &syn::Path,
     internal: bool,
     [generics, ty, where_clause]: [TokenStream; 3],
     name: &TokenStream,
-    entry: &TokenStream,
+    entries: &TokenStream,
     table: TokenStream,
 ) -> TokenStream {
-    // Another crate is not asked about the `unsafe` in a macro of the library.
-    let allow = internal.then(|| quote!(#[allow(unsafe_code)]));
+    let allow = allow_unsafe(internal);
     quote! {
         #allow
         impl #generics #crate_name::resolver_utils::#name for #ty #where_clause {
-            const FIELDS: #crate_name::resolver_utils::Fields<Self, #crate_name::resolver_utils::#entry> = #table;
+            const FIELDS: #crate_name::resolver_utils::Fields<Self, #crate_name::resolver_utils::#entries> = #table;
         }
-    }
-}
-
-/// How a table of fields that is for the schema as well is called where it is made.
-/// The user's code in there cannot mean it.
-pub fn table_name() -> Ident {
-    Ident::new("__GQL_TABLE", Span::call_site())
-}
-
-/// A constant with the one table of a type, whose fields and what the schema says of
-/// it are in the same static. The compiler checks and evaluates each constant and each
-/// function by itself, so this is less for it to do than several with a part each.
-pub fn one_table(
-    crate_name: &syn::Path,
-    internal: bool,
-    [constant, holder, table, make]: [&str; 4],
-    [ident, desc, entries]: [&dyn ToTokens; 3],
-    count: usize,
-) -> TokenStream {
-    let word = |word| Ident::new(word, Span::call_site());
-    let (constant, holder, table, make) = (word(constant), word(holder), word(table), word(make));
-    let this = table_name();
-    let count = Literal::usize_unsuffixed(count);
-    // Another crate is not asked about the `unsafe` in a macro of the library.
-    let allow = internal.then(|| quote!(#[allow(unsafe_code)]));
-    quote! {
-        #[doc(hidden)]
-        #allow
-        const #constant: #crate_name::resolver_utils::#holder<Self> = {
-            static #this: #crate_name::resolver_utils::#table<#ident, #count> =
-                #crate_name::#make!(@table #this #ident [#desc] #entries);
-            #crate_name::resolver_utils::#holder::object(&#this)
-        };
     }
 }
 
@@ -851,8 +884,6 @@ pub struct ObjectImpl<'a> {
     pub is_dyn: bool,
     /// Whether the type has a table in its `TYPE_REF`.
     pub tabled: bool,
-    /// Whether that has its fields in it.
-    pub shown: bool,
     /// More methods of `ContainerType`.
     pub methods: TokenStream,
 }
@@ -870,7 +901,6 @@ impl ObjectImpl<'_> {
             complex,
             is_dyn,
             tabled,
-            shown,
             methods,
         } = self;
         if table.mode == Mode::SchemaOnly {
@@ -884,9 +914,7 @@ impl ObjectImpl<'_> {
         // Most objects only hold their fields, and the library knows all of that.
         let plain = !(*serial || *complex || *is_dyn || !methods.is_empty()) && table.is_plain();
         if plain {
-            let view = if *shown {
-                quote!(#crate_name::resolver_utils::show(self))
-            } else if *tabled {
+            let view = if *tabled {
                 quote!(#crate_name::resolver_utils::View::plain(#crate_name::resolver_utils::plain(self)))
             } else {
                 quote!(#crate_name::resolver_utils::View::plain(#crate_name::resolver_utils::plain_coded(self)))

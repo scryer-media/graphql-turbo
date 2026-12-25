@@ -168,7 +168,7 @@ pub fn generate(union_args: &args::Union, mode: Mode) -> GeneratorResult<TokenSt
     let type_ref = |lazy_types: &[LazyType]| {
         let members: Vec<_> = lazy_types
             .iter()
-            .map(|LazyType { ty, .. }| static_desc::type_ref(&crate_name, &quote!(#ty), false))
+            .map(|LazyType { ty, .. }| quote!(#ty))
             .collect();
         static_desc::one_of_ref(&crate_name, &members)
     };

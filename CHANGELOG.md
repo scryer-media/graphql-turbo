@@ -121,8 +121,8 @@ Changes made to that work since are listed in the sections below.
   An enum with `remote` has no conversions then, and the type is not named. Nor
   has a union, an interface or an enum its other `From` impls, an interface its
   methods, a simple object its getters or a `NewType` its `Into`. A crate of 100
-  enums, 100 input objects and 200 simple objects of 10 fields takes 6.3 billion
-  instructions of rustc 1.97.1 without `resolvers` and 11.9 billion with it.
+  enums, 100 input objects and 200 simple objects of 10 fields takes 3.9 billion
+  instructions of rustc 1.97.1 without `resolvers` and 10.2 billion with it.
   The module `http` only has `ResponseFormat` then, no documents are kept, and
   `asynk-strim`, `lru` and `mime` are not built.
 - `Object` and `ComplexObject` make the code that registers a type only when a
@@ -146,8 +146,13 @@ Changes made to that work since are listed in the sections below.
   concrete types of a generic object are described by tables too. The crate of 100
   enums, 100 input objects and 200 simple objects above took 20.0 billion
   instructions and 187,890 lines of LLVM IR in a debug build with rustc 1.97.1 on an
-  Apple M5, and takes 11.9 billion and 31,695. The requests of `cargo bench --bench
+  Apple M5, and takes 10.2 billion and 16,265. The requests of `cargo bench --bench
   instructions` take between 5.4% fewer and 2.1% more instructions.
+- What is known of a type is one static item, and most of the code around it comes
+  from macros of the library in place of the derive macros. Where a field has a type
+  that is no output or input type, the error names that type once and points at the
+  derive, no longer at the field.
+- `ComplexObject::fields` has a default.
 - An input object can contain itself through `Box`, `Option<Box<_>>` or `Vec<_>`.
 - The code of `SimpleObject`, `InputObject`, `Enum` and `Object` does not depend on
   the names that are in scope, such as an `Option` of the crate's own, or on a

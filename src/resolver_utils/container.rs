@@ -13,7 +13,7 @@ use crate::{
         plan::{PlannedField, Source},
     },
     resolver_utils::{
-        HeldField, HeldObject,
+        HeldColumns, HeldObject,
         list::{Begun, item_of, resolve_items},
         output::{Call, Kind, Output, Returned, View},
         pinned::{Pinned, pin},
@@ -258,7 +258,7 @@ pub struct ObjectTable {
     pub held: &'static [&'static str],
     /// The same for an object that is a struct, in place of `held`. Only
     /// [`held`](super::held) knows where they are.
-    pub fields: &'static [HeldField],
+    pub fields: HeldColumns,
     /// The fields [`ContainerType::call`] knows.
     pub calls: &'static [&'static str],
     /// How many of these, from the first one, have a resolver that returns
@@ -302,7 +302,7 @@ impl ObjectTable {
         name: ObjectName::Static(""),
         serial: false,
         held: &[],
-        fields: &[],
+        fields: HeldColumns::NONE,
         calls: &[],
         now: 0,
         batches: &[],
@@ -343,7 +343,7 @@ impl ObjectTable {
 
     fn find(&self, name: &str) -> Option<(Found, usize)> {
         let slot = |names: &[&str]| names.iter().position(|it| *it == name);
-        let field = || self.fields.iter().position(|it| it.name == name);
+        let field = || self.fields.names().position(|it| it == name);
         if let Some(slot) = slot(self.held).or_else(field) {
             return Some((Found::Held, slot));
         }

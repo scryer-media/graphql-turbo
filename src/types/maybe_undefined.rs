@@ -201,8 +201,7 @@ impl<T> MaybeUndefined<T> {
 impl<T: InputType> InputType for MaybeUndefined<T> {
     type RawValueType = T::RawValueType;
 
-    const TYPE_REF: registry::TypeRef =
-        registry::TypeRef::new(&registry::TypeRefKind::Nullable(T::TYPE_REF));
+    const TYPE_REF: registry::TypeRef = T::TYPE_REF.nullable();
 
     fn type_name() -> Cow<'static, str> {
         T::type_name()

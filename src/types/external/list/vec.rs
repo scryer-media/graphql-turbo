@@ -11,8 +11,7 @@ impl<T: InputType> InputType for Vec<T> {
 
     type RawValueType = Self;
 
-    const TYPE_REF: registry::TypeRef =
-        registry::TypeRef::new(&registry::TypeRefKind::List(T::TYPE_REF));
+    const TYPE_REF: registry::TypeRef = T::TYPE_REF.list();
 
     fn type_name() -> Cow<'static, str> {
         list_type_name(T::qualified_type_name)
@@ -49,8 +48,7 @@ impl<T: InputType> InputType for Vec<T> {
 impl<T: OutputType> OutputType for Vec<T> {
     const SHOWS: Shows<Self> = Shows::vec();
 
-    const TYPE_REF: registry::TypeRef =
-        registry::TypeRef::new(&registry::TypeRefKind::List(T::TYPE_REF));
+    const TYPE_REF: registry::TypeRef = T::TYPE_REF.list();
 
     fn type_name() -> Cow<'static, str> {
         list_type_name(T::qualified_type_name)

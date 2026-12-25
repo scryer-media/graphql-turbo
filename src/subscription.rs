@@ -38,9 +38,9 @@ pub trait SubscriptionType: Send + Sync {
     /// Where the tables of the macros find this type: its own table, or
     /// `create_type_info`.
     #[doc(hidden)]
-    const TYPE_REF: registry::TypeRef = registry::TypeRef::new(&registry::TypeRefKind::Object(
-        <Self as SubscriptionType>::create_type_info,
-    ));
+    const TYPE_REF: registry::TypeRef = registry::TypeRef::new(
+        const { &registry::TypeTable::code_object(<Self as SubscriptionType>::create_type_info) },
+    );
 
     /// This function returns true of type `EmptySubscription` only.
     #[doc(hidden)]

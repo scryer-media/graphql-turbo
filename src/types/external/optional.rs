@@ -10,8 +10,7 @@ impl<T: InputType> InputType for Option<T> {
 
     type RawValueType = T::RawValueType;
 
-    const TYPE_REF: registry::TypeRef =
-        registry::TypeRef::new(&registry::TypeRefKind::Nullable(T::TYPE_REF));
+    const TYPE_REF: registry::TypeRef = T::TYPE_REF.nullable();
 
     fn type_name() -> Cow<'static, str> {
         T::type_name()
@@ -52,8 +51,7 @@ impl<T: InputType> InputType for Option<T> {
 impl<T: OutputType> OutputType for Option<T> {
     const SHOWS: Shows<Self> = Shows::option();
 
-    const TYPE_REF: registry::TypeRef =
-        registry::TypeRef::new(&registry::TypeRefKind::Nullable(T::TYPE_REF));
+    const TYPE_REF: registry::TypeRef = T::TYPE_REF.nullable();
 
     fn type_name() -> Cow<'static, str> {
         T::type_name()

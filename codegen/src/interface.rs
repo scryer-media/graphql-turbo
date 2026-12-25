@@ -90,7 +90,7 @@ pub fn generate(interface_args: &args::Interface, mode: Mode) -> GeneratorResult
 
     let mut registry_types = Vec::new();
     let mut possible_types = Vec::new();
-    let mut type_refs = Vec::new();
+    let mut members = Vec::new();
     let mut views = Vec::new();
 
     for variant in s {
@@ -150,7 +150,7 @@ pub fn generate(interface_args: &args::Interface, mode: Mode) -> GeneratorResult
                 registry.add_implements(<#p as #crate_name::OutputType>::type_name(), #gql_typename);
             });
 
-            type_refs.push(quote!(<#p as #crate_name::OutputType>::TYPE_REF));
+            members.push(quote!(#p));
 
             possible_types.push(quote! {
                 possible_types.insert(<#p as #crate_name::OutputType>::type_name());
@@ -248,9 +248,8 @@ pub fn generate(interface_args: &args::Interface, mode: Mode) -> GeneratorResult
         for enum_name in enum_names.iter().filter(|_| mode == Mode::Full) {
             calls.push(quote! {
                 #ident::#enum_name(obj) => {
-                    use #crate_name::resolver_utils::{FieldReturnResult as _, FieldReturnValue as _};
-                    let value = obj.#method_name(#(#use_params),*).await;
-                    (&value).field_return_kind().convert(value).map(::std::convert::Into::into)
+                    #crate_name::__returned!(obj.#method_name(#(#use_params),*).await)
+                        .map(::std::convert::Into::into)
                 }
             });
         }
@@ -326,7 +325,7 @@ pub fn generate(interface_args: &args::Interface, mode: Mode) -> GeneratorResult
             }
         }
     });
-    let type_ref = static_desc::one_of_ref(&crate_name, &type_refs);
+    let type_ref = static_desc::one_of_ref(&crate_name, &members);
     let expanded = quote! {
         #(#type_into_impls)*
 

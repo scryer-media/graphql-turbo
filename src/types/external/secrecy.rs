@@ -7,8 +7,7 @@ use crate::{InputType, InputValueResult, Value, registry};
 impl<T: InputType + Zeroize> InputType for SecretBox<T> {
     type RawValueType = T::RawValueType;
 
-    const TYPE_REF: registry::TypeRef =
-        registry::TypeRef::new(&registry::TypeRefKind::Secret(T::TYPE_REF));
+    const TYPE_REF: registry::TypeRef = T::TYPE_REF.secret();
 
     fn type_name() -> Cow<'static, str> {
         T::type_name()
@@ -41,9 +40,7 @@ impl InputType for SecretString {
     /// What a validator gets: not the text, which the validator has to ask for.
     type RawValueType = Self;
 
-    const TYPE_REF: registry::TypeRef = registry::TypeRef::new(&registry::TypeRefKind::Secret(
-        <String as InputType>::TYPE_REF,
-    ));
+    const TYPE_REF: registry::TypeRef = <String as InputType>::TYPE_REF.secret();
 
     fn type_name() -> Cow<'static, str> {
         String::type_name()
