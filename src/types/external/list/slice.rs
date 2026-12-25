@@ -93,7 +93,10 @@ impl<T: Output> List for &[T] {
     }
 
     fn at(&self, index: usize) -> View<'_> {
-        self.get(index).map_or(View::null(), Output::view)
+        match self.get(index) {
+            Some(item) => item.view(),
+            None => View::null(),
+        }
     }
 }
 
@@ -109,7 +112,10 @@ impl<T: Output> List for Box<[T]> {
     }
 
     fn at(&self, index: usize) -> View<'_> {
-        self.get(index).map_or(View::null(), Output::view)
+        match self.get(index) {
+            Some(item) => item.view(),
+            None => View::null(),
+        }
     }
 }
 
@@ -125,7 +131,10 @@ impl<T: Output> List for Arc<[T]> {
     }
 
     fn at(&self, index: usize) -> View<'_> {
-        self.get(index).map_or(View::null(), Output::view)
+        match self.get(index) {
+            Some(item) => item.view(),
+            None => View::null(),
+        }
     }
 }
 

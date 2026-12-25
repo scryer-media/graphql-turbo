@@ -58,12 +58,6 @@ pub trait InputType: Send + Sync + Sized {
     /// Convert to a `Value` for introspection.
     fn to_value(&self) -> Value;
 
-    /// Get the federation fields, only for InputObject.
-    #[doc(hidden)]
-    fn federation_fields() -> Option<String> {
-        None
-    }
-
     /// Returns a reference to the raw value.
     fn as_raw_value(&self) -> Option<&Self::RawValueType>;
 }

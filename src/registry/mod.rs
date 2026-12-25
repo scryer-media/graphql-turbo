@@ -392,24 +392,6 @@ pub fn enum_values(defs: &[EnumValueDef]) -> IndexMap<String, MetaEnumValue> {
         .collect()
 }
 
-/// An input object field's name and its type's `federation_fields` function.
-#[doc(hidden)]
-pub type InputFederationField<'a> = (&'a str, fn() -> Option<String>);
-
-/// An input object's federation field set, from each field's name and its
-/// type's own field set. Shared by every `InputObject` derive.
-#[doc(hidden)]
-pub fn input_federation_fields(fields: &[InputFederationField<'_>]) -> Option<String> {
-    let fields = fields
-        .iter()
-        .map(|(name, nested)| match nested() {
-            Some(nested) => format!("{} {}", name, nested),
-            None => name.to_string(),
-        })
-        .collect::<Vec<_>>();
-    Some(format!("{{ {} }}", fields.join(" ")))
-}
-
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub enum MetaTypeId {
     Scalar,
@@ -1565,6 +1547,51 @@ impl Registry {
             all_keys.push(keys.into());
         } else {
             *all_keys = Some(vec![keys.into()]);
+        }
+    }
+
+    /// Adds a key that an entity resolver takes: its arguments' names and
+    /// qualified type names. An input object names its fields too.
+    #[doc(hidden)]
+    pub fn add_entity_keys(&mut self, ty: &str, args: &[(&str, String)]) {
+        let mut keys = String::new();
+        for (name, arg_ty) in args {
+            self.write_key(&mut keys, name, arg_ty, &mut Vec::new());
+        }
+        self.add_keys(ty, keys);
+    }
+
+    /// `within` holds the input objects around the key, so that one that
+    /// contains itself ends.
+    fn write_key<'a>(
+        &'a self,
+        keys: &mut String,
+        name: &str,
+        ty: &'a str,
+        within: &mut Vec<&'a str>,
+    ) {
+        if !keys.is_empty() && !keys.ends_with("{ ") {
+            keys.push(' ');
+        }
+        keys.push_str(name);
+        // A list or a nullable object is not taken apart.
+        let Some(ty) = ty.strip_suffix('!') else {
+            return;
+        };
+        if let Some(MetaType::InputObject {
+            input_fields,
+            oneof: false,
+            ..
+        }) = self.types.get(ty)
+            && !within.contains(&ty)
+        {
+            within.push(ty);
+            keys.push_str(" { ");
+            for field in input_fields.values() {
+                self.write_key(keys, &field.name, &field.ty, within);
+            }
+            keys.push_str(" }");
+            within.pop();
         }
     }
 

@@ -240,11 +240,7 @@ pub fn generate(
 
                     if is_key {
                         get_federation_key.push(quote! {
-                            if let Some(fields) = <#ty as #crate_name::InputType>::federation_fields() {
-                                key_str.push(format!("{} {}", #name, fields));
-                            } else {
-                                key_str.push(#name.to_string());
-                            }
+                            (#name, <#ty as #crate_name::InputType>::create_type_info(registry))
                         });
 
                         key_pat.push(quote! {
@@ -268,11 +264,8 @@ pub fn generate(
                 }
 
                 add_keys.push(quote! {
-                    {
-                        let mut key_str = Vec::new();
-                        #(#get_federation_key)*
-                        registry.add_keys(&<#entity_type as #crate_name::OutputType>::type_name(), &key_str.join(" "));
-                    }
+                    let keys = [ #(#get_federation_key),* ];
+                    registry.add_entity_keys(&<#entity_type as #crate_name::OutputType>::type_name(), &keys);
                 });
                 create_entity_types.push(
                     quote! { <#entity_type as #crate_name::OutputType>::create_type_info(registry); },

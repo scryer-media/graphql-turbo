@@ -26,12 +26,6 @@ pub async fn test_nested_key() {
         v: i32,
     }
 
-    assert_eq!(MyInputB::federation_fields().as_deref(), Some("{ v }"));
-    assert_eq!(
-        MyInputA::federation_fields().as_deref(),
-        Some("{ a b c { v } }")
-    );
-
     struct Query;
 
     #[derive(SimpleObject)]
@@ -54,6 +48,11 @@ pub async fn test_nested_key() {
     }
 
     let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let sdl = schema.sdl_with_options(SDLExportOptions::new().federation());
+    assert!(
+        sdl.contains(r#"@key(fields: "input { a b c { v } }")"#),
+        "{sdl}"
+    );
     let query = r#"{
             _entities(representations: [{__typename: "MyObj", input: {a: 1, b: 2, c: { v: 3 }}}]) {
                 __typename
@@ -69,6 +68,52 @@ pub async fn test_nested_key() {
                 {"__typename": "MyObj", "a": 1, "b": 2, "c": 3},
             ]
         })
+    );
+}
+
+#[tokio::test]
+pub async fn test_key_of_boxed_and_flattened_inputs() {
+    #[derive(InputObject)]
+    struct Shared {
+        x: i32,
+        y: Option<Inner>,
+    }
+
+    #[derive(InputObject)]
+    struct Inner {
+        v: i32,
+    }
+
+    #[derive(InputObject)]
+    struct Key {
+        #[graphql(flatten)]
+        shared: Shared,
+        inner: Box<Inner>,
+        many: Vec<Inner>,
+    }
+
+    #[derive(SimpleObject)]
+    struct Found {
+        v: i32,
+    }
+
+    struct Query;
+
+    #[Object]
+    impl Query {
+        #[graphql(entity)]
+        async fn find(&self, id: i32, key: Key) -> Found {
+            Found {
+                v: id + key.shared.x + key.inner.v,
+            }
+        }
+    }
+
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let sdl = schema.sdl_with_options(SDLExportOptions::new().federation());
+    assert!(
+        sdl.contains(r#"@key(fields: "id key { x y inner { v } many }")"#),
+        "{sdl}"
     );
 }
 

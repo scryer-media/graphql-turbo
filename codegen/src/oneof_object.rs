@@ -7,7 +7,7 @@ use crate::{
     args::{self, RenameRuleExt, RenameTarget, TypeDirectiveLocation},
     static_desc,
     utils::{
-        GeneratorResult, gen_deprecation, gen_directive_calls, get_crate_path, get_rustdoc,
+        GeneratorResult, gen_deprecation, gen_directive_calls, get_crate_path, get_rustdoc, refuse,
         visible_fn,
     },
 };
@@ -207,15 +207,17 @@ pub fn generate(object_args: &args::OneofObject) -> GeneratorResult<TokenStream>
                 .validator
                 .clone()
                 .unwrap_or_default()
-                .create_validators(
-                    &crate_name,
-                    quote!(&value),
-                    |check| quote!(#check.map_err(#crate_name::InputValueError::propagate)?;),
-                )?;
+                .create_validators(&crate_name, quote!(&value), |check| {
+                    refuse(&crate_name, check)
+                })?;
 
             parse_item.push(quote! {
-                if obj.contains_key(#field_name) && obj.len() == 1 {
-                    let value = #crate_name::InputType::parse(obj.remove(#field_name)).map_err(#crate_name::InputValueError::propagate)?;
+                if __fields.only(#field_name) {
+                    let ::std::option::Option::Some(value): ::std::option::Option<#ty> =
+                        #crate_name::resolver_utils::input_field(&mut __fields, #field_name)
+                    else {
+                        return __fields.fail();
+                    };
                     #validators
                     return ::std::result::Result::Ok(Self::#enum_name(value));
                 }
@@ -223,7 +225,7 @@ pub fn generate(object_args: &args::OneofObject) -> GeneratorResult<TokenStream>
 
             put_fields.push(quote! {
                 Self::#enum_name(value) => {
-                    map.insert(#crate_name::Name::new(#field_name), #crate_name::InputType::to_value(value));
+                    #crate_name::resolver_utils::put_field(&mut __values, #field_name, value);
                 }
             });
         } else {
@@ -299,24 +301,21 @@ pub fn generate(object_args: &args::OneofObject) -> GeneratorResult<TokenStream>
                 #create_type_info
 
                 fn parse(value: ::std::option::Option<#crate_name::Value>) -> #crate_name::InputValueResult<Self> {
-                    if let ::std::option::Option::Some(#crate_name::Value::Object(mut obj)) = value {
-                        #(#parse_item)*
-                        ::std::result::Result::Err(#crate_name::InputValueError::expected_type(#crate_name::Value::Object(obj)))
-                    } else {
-                        ::std::result::Result::Err(#crate_name::InputValueError::expected_type(value.unwrap_or_default()))
-                    }
+                    let mut __fields = #crate_name::resolver_utils::input_fields(
+                        value,
+                        <Self as #crate_name::InputType>::type_name,
+                        false,
+                    );
+                    #(#parse_item)*
+                    __fields.fail()
                 }
 
                 fn to_value(&self) -> #crate_name::Value {
-                    let mut map = #crate_name::indexmap::IndexMap::new();
+                    let mut __values = #crate_name::resolver_utils::input_values();
                     match self {
                         #(#put_fields)*
                     }
-                    #crate_name::Value::Object(map)
-                }
-
-                fn federation_fields() -> ::std::option::Option<::std::string::String> {
-                    ::std::option::Option::None
+                    __values.finish()
                 }
 
                 fn as_raw_value(&self) -> ::std::option::Option<&Self::RawValueType> {
@@ -352,20 +351,21 @@ pub fn generate(object_args: &args::OneofObject) -> GeneratorResult<TokenStream>
                 }
 
                 fn __internal_parse(value: ::std::option::Option<#crate_name::Value>) -> #crate_name::InputValueResult<Self> where Self: #crate_name::InputType {
-                    if let ::std::option::Option::Some(#crate_name::Value::Object(mut obj)) = value {
-                        #(#parse_item)*
-                        ::std::result::Result::Err(#crate_name::InputValueError::expected_type(#crate_name::Value::Object(obj)))
-                    } else {
-                        ::std::result::Result::Err(#crate_name::InputValueError::expected_type(value.unwrap_or_default()))
-                    }
+                    let mut __fields = #crate_name::resolver_utils::input_fields(
+                        value,
+                        <Self as #crate_name::InputType>::type_name,
+                        false,
+                    );
+                    #(#parse_item)*
+                    __fields.fail()
                 }
 
                 fn __internal_to_value(&self) -> #crate_name::Value where Self: #crate_name::InputType {
-                    let mut map = #crate_name::indexmap::IndexMap::new();
+                    let mut __values = #crate_name::resolver_utils::input_values();
                     match self {
                         #(#put_fields)*
                     }
-                    #crate_name::Value::Object(map)
+                    __values.finish()
                 }
             }
         });
@@ -401,10 +401,6 @@ pub fn generate(object_args: &args::OneofObject) -> GeneratorResult<TokenStream>
 
                     fn to_value(&self) -> #crate_name::Value {
                         self.__internal_to_value()
-                    }
-
-                    fn federation_fields() -> ::std::option::Option<::std::string::String> {
-                        ::std::option::Option::None
                     }
 
                     fn as_raw_value(&self) -> ::std::option::Option<&Self::RawValueType> {

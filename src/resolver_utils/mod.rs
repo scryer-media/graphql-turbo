@@ -4,6 +4,7 @@ mod container;
 mod r#enum;
 mod field_return;
 mod fields;
+mod input;
 mod list;
 mod object;
 mod output;
@@ -23,6 +24,11 @@ pub use r#enum::*;
 #[doc(hidden)]
 pub use field_return::*;
 pub(crate) use fields::{ResolveObject, Root};
+#[doc(hidden)]
+pub use input::{
+    InputFields, InputValues, input_field, input_fields, input_flatten, input_values, put_field,
+    put_flatten,
+};
 pub(crate) use object::find_entity_params;
 #[doc(hidden)]
 pub use object::{batch_objects, entity_key, entity_requires};

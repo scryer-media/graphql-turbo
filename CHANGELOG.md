@@ -59,7 +59,8 @@ Changes made to that work since are listed in the sections below.
 - What the macros generate for an object is a table of its fields and, for each
   field, a few lines that hand out what the object holds or call the resolver.
   Guards, arguments, `null`, errors, lists and nested objects are left to the
-  library, which is compiled once. A crate with a large schema compiles about 40%
+  library, which is compiled once. Input objects and enums are read by the library
+  too, with a few lines for each field. A crate with a large schema compiles about 40%
   less LLVM IR than before.
 
 What a crate that implements the traits of the library itself has to change:
@@ -73,6 +74,9 @@ What a crate that implements the traits of the library itself has to change:
 - `resolver_utils::resolve_container`, `resolve_container_serial`,
   `resolve_list`, `resolve_simple_field_value`, `Fields` and
   `OutputType::introspection_type_name` are removed.
+- `InputType::federation_fields` is removed. The key of an entity is made from the
+  registered input objects.
+- `resolver_utils::EnumType` has a `name`, and `enum_name_of` is removed.
 
 ### Memory
 
@@ -171,6 +175,8 @@ What a crate that uses the library has to change:
 - The document cache remembers a document only after the validation rules ran on
   it, and never under the text of another query. A document that an extension
   puts in the place of the parsed one is checked in full.
+- The key of an entity that is found by an input object names the fields of a
+  flattened input object, and those of one in a `Box`.
 - An extension that wraps another one keeps getting its `resolve` calls.
 - The parser counts open brackets itself, on every target, and answers more than
   130 of them with `RecursionLimitExceeded`. List types count too.

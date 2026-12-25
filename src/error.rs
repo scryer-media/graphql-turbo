@@ -239,6 +239,22 @@ impl InputErrorParts {
             extensions: None,
         })
     }
+
+    pub(crate) fn expected_type(type_name: fn() -> Cow<'static, str>, actual: Value) -> Box<Self> {
+        expected_type(type_name, actual)
+    }
+
+    pub(crate) fn custom(type_name: fn() -> Cow<'static, str>, msg: &dyn Display) -> Box<Self> {
+        custom(type_name, msg)
+    }
+
+    pub(crate) fn propagated(
+        self: Box<Self>,
+        from: fn() -> Cow<'static, str>,
+        to: fn() -> Cow<'static, str>,
+    ) -> Box<Self> {
+        propagated(self, from, to)
+    }
 }
 
 /// Adds the type `to` to the message of an error of the type `from`. Not

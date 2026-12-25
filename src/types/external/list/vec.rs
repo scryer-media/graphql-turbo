@@ -62,7 +62,10 @@ impl<T: Output> List for Vec<T> {
     }
 
     fn at(&self, index: usize) -> View<'_> {
-        self.get(index).map_or(View::null(), Output::view)
+        match self.get(index) {
+            Some(item) => item.view(),
+            None => View::null(),
+        }
     }
 }
 

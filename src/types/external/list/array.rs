@@ -69,7 +69,10 @@ impl<T: Output, const N: usize> List for [T; N] {
     }
 
     fn at(&self, index: usize) -> View<'_> {
-        self.get(index).map_or(View::null(), Output::view)
+        match self.get(index) {
+            Some(item) => item.view(),
+            None => View::null(),
+        }
     }
 }
 

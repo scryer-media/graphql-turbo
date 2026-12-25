@@ -1,4 +1,6 @@
-use crate::{InputType, InputValueError, InputValueResult, Name, Value};
+use std::borrow::Cow;
+
+use crate::{InputType, InputValueError, InputValueResult, Name, Value, error::InputErrorParts};
 
 /// A variant of an enum.
 pub struct EnumItem<T> {
@@ -12,43 +14,51 @@ pub struct EnumItem<T> {
 pub trait EnumType: Sized + Eq + Send + Copy + Sized + 'static {
     /// Get a list of possible variants of the enum and their values.
     fn items() -> &'static [EnumItem<Self>];
+
+    /// The name of this variant.
+    fn name(self) -> &'static str {
+        Self::items()
+            .iter()
+            .find(|item| item.value == self)
+            .map_or("", |item| item.name)
+    }
 }
 
 /// Parse a value as an enum value.
 ///
 /// This can be used to implement `InputType::parse`.
 pub fn parse_enum<T: EnumType + InputType>(value: Value) -> InputValueResult<T> {
-    let value = match &value {
-        Value::Enum(s) => s,
-        Value::String(s) => s.as_str(),
-        _ => return Err(InputValueError::expected_type(value)),
-    };
-
-    T::items()
-        .iter()
-        .find(|item| item.name == value)
-        .map(|item| item.value)
-        .ok_or_else(|| {
-            InputValueError::custom(format_args!(
-                r#"Enumeration type does not contain value "{}"."#,
-                value,
-            ))
-        })
-}
-
-/// The variant name a value names, if it is an enum or string value. Not
-/// generic, so derived enums share it.
-#[doc(hidden)]
-pub fn enum_name_of(value: &Value) -> Option<&str> {
-    match value {
-        Value::Enum(name) => Some(name.as_str()),
-        Value::String(name) => Some(name.as_str()),
-        _ => None,
+    let items = T::items();
+    match find_name(value, items.len(), &|index| items[index].name, T::type_name) {
+        Ok(index) => Ok(items[index].value),
+        Err(error) => Err(InputValueError::from_parts(error)),
     }
 }
 
-/// The value for a derived enum's variant name. Not generic, so derived enums
-/// share it.
+/// The index of the name in `value`, of the `len` names that `name_at` gives.
+/// Not generic, so every enum shares it.
+fn find_name(
+    value: Value,
+    len: usize,
+    name_at: &dyn Fn(usize) -> &'static str,
+    type_name: fn() -> Cow<'static, str>,
+) -> Result<usize, Box<InputErrorParts>> {
+    let name = match &value {
+        Value::Enum(name) => name.as_str(),
+        Value::String(name) => name.as_str(),
+        _ => return Err(InputErrorParts::expected_type(type_name, value)),
+    };
+    (0..len)
+        .find(|index| name_at(*index) == name)
+        .ok_or_else(|| {
+            InputErrorParts::custom(
+                type_name,
+                &format_args!(r#"Enumeration type does not contain value "{}"."#, name),
+            )
+        })
+}
+
+/// The value for an enum variant's name. Not generic, so every enum shares it.
 #[doc(hidden)]
 pub fn enum_name_value(name: &'static str) -> Value {
     Value::Enum(Name::new(name))
@@ -56,9 +66,7 @@ pub fn enum_name_value(name: &'static str) -> Value {
 
 /// Convert the enum value into a GraphQL value.
 ///
-/// This can be used to implement `InputType::to_value` or
-/// `OutputType::resolve`.
+/// This can be used to implement `InputType::to_value`.
 pub fn enum_value<T: EnumType>(value: T) -> Value {
-    let item = T::items().iter().find(|item| item.value == value).unwrap();
-    Value::Enum(Name::new(item.name))
+    enum_name_value(value.name())
 }
