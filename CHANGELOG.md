@@ -113,6 +113,8 @@ Changes made to that work since are listed in the sections below.
 - What a query run keeps to run again is stored at its size, and all of it counts
   toward the limit of one document.
 - One huge object no longer makes the small ones after it reserve as much.
+- A request without data of its own or of its connection, and a schema without
+  extensions, take no memory for these.
 
 ### Requests
 

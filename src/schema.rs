@@ -10,7 +10,7 @@ use futures_util::{
     future::BoxFuture,
     stream::{self, BoxStream, FuturesOrdered, StreamExt},
 };
-use graphql_turbo_parser::types::ExecutableDocument;
+use graphql_turbo_parser::types::{BaseType, ExecutableDocument};
 
 #[cfg(feature = "persisted-queries")]
 use crate::persisted_queries::{LoadError, PersistedQueries, PersistedQueryManifest};
@@ -18,7 +18,7 @@ use crate::{
     BatchRequest, BatchResponse, CacheControl, ContextBase, EmptyMutation, EmptySubscription,
     ErrorCode, Executor, InputType, ObjectType, OutputType, QueryEnv, QueryPathSegment, Request,
     Response, ServerError, ServerResult, SubscriptionType, Value, Variables,
-    context::{Data, QueryEnvInner, QueryPathNode},
+    context::{Data, QueryEnvInner, QueryPathNode, SharedData},
     custom_directive::CustomDirectiveFactory,
     document_cache::{
         DocumentCache, DocumentCacheOptions, Prepared, PreparedOperation, variable_definitions,
@@ -753,7 +753,7 @@ fn create_registry(
 }
 
 impl SchemaInner {
-    fn create_extensions(&self, session_data: Arc<Data>) -> Extensions {
+    fn create_extensions(&self, session_data: SharedData) -> Extensions {
         Extensions::new(
             self.extensions.iter().map(|f| f.create()),
             self.env.clone(),
@@ -765,7 +765,7 @@ impl SchemaInner {
         &self,
         extensions: Extensions,
         request: Request,
-        session_data: Arc<Data>,
+        session_data: SharedData,
     ) -> Result<(QueryEnv, CacheControl), Refusal> {
         prepare_request(
             extensions,
@@ -875,6 +875,7 @@ impl SchemaInner {
     ) -> BoxStream<'static, Response> {
         let schema = self.clone();
         let format = request.response_format;
+        let session_data = SharedData::from(session_data);
         let extensions = self.create_extensions(session_data.clone());
 
         let stream = futures_util::stream::StreamExt::boxed({
@@ -1258,12 +1259,20 @@ fn check_variables(
                 Vec::new(),
             ),
             Some(value) => {
-                let ty = ty.to_string();
+                // The value is not null, so whether it may be makes no difference.
+                let list;
+                let ty = match &ty.base {
+                    BaseType::Named(name) => name.as_str(),
+                    base @ BaseType::List(_) => {
+                        list = base.to_string();
+                        list.as_str()
+                    }
+                };
                 // Without all rules of validation the type may not be there. Then
                 // no argument can take the variable.
                 if !registry
                     .types
-                    .contains_key(MetaTypeName::concrete_typename(&ty))
+                    .contains_key(MetaTypeName::concrete_typename(ty))
                 {
                     continue;
                 }
@@ -1271,7 +1280,7 @@ fn check_variables(
                     parent: None,
                     segment: QueryPathSegment::Name(name),
                 };
-                match is_valid_input_value(registry, &ty, value, root) {
+                match is_valid_input_value(registry, ty, value, root) {
                     Some(invalid) => (
                         format!("Invalid value for variable {invalid}"),
                         // Without the variable itself.
@@ -1292,7 +1301,7 @@ fn check_variables(
 pub(crate) async fn prepare_request(
     mut extensions: Extensions,
     request: Request,
-    session_data: Arc<Data>,
+    session_data: SharedData,
     registry: &Registry,
     checks: &Checks,
 ) -> Result<(QueryEnv, CacheControl), Refusal> {
@@ -1311,7 +1320,7 @@ pub(crate) async fn prepare_request(
         let err = ServerError::coded(ErrorCode::BadRequest, "The request has no query.", None);
         return Err(err.into());
     }
-    let query_data = Arc::new(std::mem::take(&mut request.data));
+    let query_data = SharedData::from(std::mem::take(&mut request.data));
     extensions.attach_query_data(query_data.clone());
 
     // A document that is there already says nothing about the query text.

@@ -7,7 +7,7 @@ use graphql_turbo_parser::types::OperationType;
 use crate::persisted_queries::{LoadError, PersistedQueries, PersistedQueryManifest};
 use crate::{
     Data, ErrorCode, Executor, IntrospectionMode, QueryEnv, Request, Response, SDLExportOptions,
-    SchemaEnv, ServerError, ServerResult, ValidationMode,
+    SchemaEnv, ServerError, ServerResult, SharedData, ValidationMode,
     document_cache::{DocumentCache, DocumentCacheOptions},
     dynamic::{
         DynamicRequest, FieldFuture, FieldValue, Object, ResolverContext, Scalar, SchemaError,
@@ -305,7 +305,7 @@ impl Schema {
         }
     }
 
-    fn create_extensions(&self, session_data: Arc<Data>) -> Extensions {
+    fn create_extensions(&self, session_data: SharedData) -> Extensions {
         Extensions::new(
             self.0.extensions.iter().map(|f| f.create()),
             self.0.env.clone(),
@@ -482,6 +482,7 @@ impl Schema {
         let schema = self.clone();
         let request = request.into();
         let format = request.inner.response_format;
+        let session_data = SharedData::from(session_data);
         let extensions = self.create_extensions(session_data.clone());
 
         let stream = {

@@ -9,7 +9,7 @@ use std::{
 
 use graphql_turbo_parser::types::ConstDirective;
 use graphql_turbo_value::{Value as InputValue, Variables};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxBuildHasher, FxHashMap};
 use serde::{
     Serialize,
     ser::{SerializeSeq, Serializer},
@@ -77,6 +77,33 @@ impl Data {
 impl Debug for Data {
     fn fmt(&self, f: &mut Formatter) -> fmt::Result {
         f.debug_tuple("Data").finish()
+    }
+}
+
+/// The data of a connection or a request, for all that runs for it. Most have
+/// none, which takes no memory.
+#[doc(hidden)]
+#[derive(Clone, Default)]
+pub struct SharedData(Option<Arc<Data>>);
+
+impl Deref for SharedData {
+    type Target = Data;
+
+    fn deref(&self) -> &Data {
+        static NONE: Data = Data(FxHashMap::with_hasher(FxBuildHasher));
+        self.0.as_deref().unwrap_or(&NONE)
+    }
+}
+
+impl From<Data> for SharedData {
+    fn from(data: Data) -> Self {
+        Self((!data.is_empty()).then(|| Arc::new(data)))
+    }
+}
+
+impl From<Arc<Data>> for SharedData {
+    fn from(data: Arc<Data>) -> Self {
+        Self((!data.is_empty()).then_some(data))
     }
 }
 
@@ -250,8 +277,8 @@ pub struct QueryEnvInner {
     pub variables: Variables,
     pub prepared: Prepared,
     pub uploads: Vec<Arc<UploadValue>>,
-    pub session_data: Arc<Data>,
-    pub query_data: Arc<Data>,
+    pub session_data: SharedData,
+    pub query_data: SharedData,
     pub http_headers: Mutex<http::HeaderMap>,
     pub introspection_mode: IntrospectionMode,
     pub errors: Mutex<Vec<ServerError>>,
@@ -426,8 +453,8 @@ impl<'a, T> ContextBase<'a, T> {
         self.execute_data
             .as_ref()
             .and_then(|execute_data| execute_data.get(&TypeId::of::<D>()))
-            .or_else(|| self.query_env.query_data.0.get(&TypeId::of::<D>()))
-            .or_else(|| self.query_env.session_data.0.get(&TypeId::of::<D>()))
+            .or_else(|| self.query_env.query_data.get(&TypeId::of::<D>()))
+            .or_else(|| self.query_env.session_data.get(&TypeId::of::<D>()))
             .or_else(|| self.schema_env.data.0.get(&TypeId::of::<D>()))
             .and_then(|d| d.downcast_ref::<D>())
     }

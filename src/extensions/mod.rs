@@ -33,7 +33,8 @@ pub use self::logger::Logger;
 pub use self::tracing::Tracing;
 use crate::{
     Data, DataContext, Error, ErrorCode, QueryPathNode, Request, Response, Result,
-    SDLExportOptions, SchemaEnv, ServerError, ServerResult, ValidationResult, Value, Variables,
+    SDLExportOptions, SchemaEnv, ServerError, ServerResult, SharedData, ValidationResult, Value,
+    Variables,
     parser::types::{ExecutableDocument, Field},
     persisted_queries::PersistedQueryEvent,
 };
@@ -616,8 +617,8 @@ pub struct Extensions {
     /// skip the per-field hooks, which would only pass each one straight through.
     pass_through_resolve: AtomicU64,
     schema_env: SchemaEnv,
-    session_data: Arc<Data>,
-    query_data: Option<Arc<Data>>,
+    session_data: SharedData,
+    query_data: Option<SharedData>,
 }
 
 impl Clone for Extensions {
@@ -638,7 +639,7 @@ impl Extensions {
     pub(crate) fn new(
         extensions: impl IntoIterator<Item = Arc<dyn Extension>>,
         schema_env: SchemaEnv,
-        session_data: Arc<Data>,
+        session_data: SharedData,
     ) -> Self {
         Extensions {
             extensions: extensions.into_iter().collect(),
@@ -650,7 +651,7 @@ impl Extensions {
     }
 
     #[inline]
-    pub(crate) fn attach_query_data(&mut self, data: Arc<Data>) {
+    pub(crate) fn attach_query_data(&mut self, data: SharedData) {
         self.query_data = Some(data);
     }
 
@@ -699,6 +700,10 @@ impl Extensions {
     }
 
     pub async fn prepare_request(&self, request: Request) -> ServerResult<Request> {
+        // Moving the request into a future takes memory for all of it.
+        if self.extensions.is_empty() {
+            return Ok(request);
+        }
         let next = NextPrepareRequest {
             chain: &self.extensions,
         };
@@ -738,6 +743,9 @@ impl Extensions {
         F: FnOnce(Option<Data>) -> T + Send + 'a,
         T: Future<Output = Response> + Send + 'a,
     {
+        if self.extensions.is_empty() {
+            return Box::pin(execute_fut_factory(None));
+        }
         self.execute_boxed(
             operation_name,
             Box::new(ExecuteFn(execute_fut_factory, PhantomData)),
