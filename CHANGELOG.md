@@ -203,6 +203,24 @@ follows the specification now:
 - `_service` and `_entities` of dynamic schemas answer if introspection is
   disabled.
 
+### Cache control
+
+- The rule for a response: the lowest max age wins, with `no_cache` below any
+  number of seconds. A field that has an object, an interface or a union needs a
+  max age, its own or that of the object, and so does a field of a root object that
+  has a scalar or an enum, its own or that of the root object. If one has none, the
+  default of the schema holds, or else the response is not to be stored. Other
+  scalars are cached as the object they are in. The response is private if anything
+  in it is.
+- That a field had no max age was ignored before, so one field with a max age made
+  a response with any others cacheable. Such a response has `no-store` now. So does
+  one where `private` is all that is said, which had the header `private`.
+- `SchemaBuilder::default_max_age` sets the seconds for fields that need a max age
+  and have none.
+- `CacheControl::NO_STORE` is the max age of what may not be stored, and
+  `CacheControl::NO_CACHE` a name for `-1`. A max age of 0 is one that is unset.
+- There is still no header if nothing in the schema says anything about caches.
+
 ### Federation
 
 - `_entities` gives each representation its own answer. An entity that its

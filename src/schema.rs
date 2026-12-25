@@ -101,6 +101,15 @@ impl<Query, Mutation, Subscription> SchemaBuilder<Query, Mutation, Subscription>
         self
     }
 
+    /// Sets how many seconds a field may be cached that has to say so and does
+    /// not: one of a root object, or one with an object, an interface or a union.
+    /// Without it the response is not to be cached. See [`CacheControl`].
+    #[must_use]
+    pub fn default_max_age(mut self, seconds: u32) -> Self {
+        self.parts.registry.default_max_age = Some(seconds);
+        self
+    }
+
     /// Disable introspection queries.
     #[must_use]
     pub fn disable_introspection(mut self) -> Self {
@@ -344,6 +353,7 @@ impl Parts {
         if self.registry.enable_federation || self.registry.has_entities() {
             self.registry.create_federation_types();
         }
+        self.registry.find_cache_control();
 
         Arc::new(SchemaInner {
             validation_mode: self.validation_mode,
@@ -607,6 +617,8 @@ fn create_registry(
     let name = |root: &RootType| root.name.to_string();
     let mut registry = Registry {
         description: None,
+        default_max_age: None,
+        uses_cache_control: false,
         types: Default::default(),
         directives: Default::default(),
         implements: Default::default(),

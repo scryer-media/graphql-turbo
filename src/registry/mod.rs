@@ -1270,6 +1270,10 @@ impl MetaDirective {
 pub struct Registry {
     /// The description of the schema.
     pub description: Option<String>,
+    /// The seconds that fields may be cached which need a max age and have none.
+    pub default_max_age: Option<u32>,
+    /// Whether anything in the schema says how long it may be cached.
+    pub(crate) uses_cache_control: bool,
     pub types: BTreeMap<String, MetaType>,
     pub directives: BTreeMap<String, MetaDirective>,
     pub implements: HashMap<String, IndexSet<String>>,
@@ -1597,6 +1601,39 @@ impl Registry {
             ParsedBaseType::Named(name) => self.types.get(name.as_str()),
             ParsedBaseType::List(ty) => self.concrete_type_by_parsed_type(ty),
         }
+    }
+
+    /// Finds out whether responses say how long they may be cached.
+    pub(crate) fn find_cache_control(&mut self) {
+        let none = CacheControl::default();
+        self.uses_cache_control = self.default_max_age.is_some()
+            || self.types.values().any(|ty| {
+                let of_type = match ty {
+                    MetaType::Object { cache_control, .. } => *cache_control,
+                    _ => none,
+                };
+                let mut fields = ty.fields().into_iter().flat_map(IndexMap::values);
+                of_type != none || fields.any(|field| field.cache_control != none)
+            });
+    }
+
+    /// What holds for a field that has to have a max age, and has none.
+    pub(crate) fn max_age_if_unset(&self) -> CacheControl {
+        let max_age = match self.default_max_age {
+            None | Some(0) => CacheControl::NO_STORE,
+            Some(seconds) => i32::try_from(seconds).unwrap_or(i32::MAX),
+        };
+        CacheControl {
+            public: true,
+            max_age,
+        }
+    }
+
+    /// Whether operations start at this object.
+    pub(crate) fn is_root(&self, name: &str) -> bool {
+        self.query_type == name
+            || self.mutation_type.as_deref() == Some(name)
+            || self.subscription_type.as_deref() == Some(name)
     }
 
     pub(crate) fn has_entities(&self) -> bool {

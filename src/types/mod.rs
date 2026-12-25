@@ -25,7 +25,9 @@ pub use json::Json;
 pub use made_late::{MadeLate, MakeOutput};
 pub use maybe_undefined::MaybeUndefined;
 pub use merged_object::{MergedObject, MergedObjectTail};
-pub(crate) use query_root::{MutationRoot, QueryRoot, RootObject, check_introspection};
+#[cfg(feature = "dynamic-schema")]
+pub(crate) use query_root::check_introspection;
+pub(crate) use query_root::{MutationRoot, QueryRoot, RootObject};
 #[cfg(feature = "string_number")]
 pub use string_number::StringNumber;
 pub use upload::{Upload, UploadValue};

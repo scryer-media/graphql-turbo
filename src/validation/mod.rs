@@ -77,9 +77,7 @@ pub(crate) fn check_rules(
                 } = *costs;
             } else {
                 let mut visitor = VisitorNil
-                    .with(visitors::CacheControlCalculate {
-                        cache_control: &mut cache_control,
-                    })
+                    .with(visitors::CacheControlCalculate::new(&mut cache_control))
                     .with(
                         visitors::ComplexityCalculate::new(&mut complexity)
                             .note_computed(&mut computed),
@@ -117,9 +115,7 @@ pub(crate) fn check_rules(
             visit(&mut visitor, &mut ctx, doc);
 
             let mut visitor = VisitorNil
-                .with(visitors::CacheControlCalculate {
-                    cache_control: &mut cache_control,
-                })
+                .with(visitors::CacheControlCalculate::new(&mut cache_control))
                 .with(visitors::ComplexityCalculate::new(&mut complexity))
                 .with(visitors::DepthCalculate::new(&mut depth));
             visit(&mut visitor, &mut ctx, doc);
@@ -130,9 +126,7 @@ pub(crate) fn check_rules(
                 .with(rules::NoFragmentCycles::default())
                 .with(rules::SingleRootField)
                 .with(rules::UploadFile)
-                .with(visitors::CacheControlCalculate {
-                    cache_control: &mut cache_control,
-                })
+                .with(visitors::CacheControlCalculate::new(&mut cache_control))
                 .with(visitors::ComplexityCalculate::new(&mut complexity))
                 .with(visitors::DepthCalculate::new(&mut depth));
             visit(&mut visitor, &mut ctx, doc);

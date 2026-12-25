@@ -166,6 +166,8 @@ impl SchemaBuilder {
     pub fn finish(mut self) -> Result<Schema, SchemaError> {
         let mut registry = Registry {
             description: self.description,
+            default_max_age: None,
+            uses_cache_control: false,
             types: Default::default(),
             directives: Default::default(),
             implements: Default::default(),
