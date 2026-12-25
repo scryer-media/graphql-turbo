@@ -5,7 +5,7 @@ use std::{
 
 use super::{Directive, directive::to_meta_directive_invocation};
 use crate::{
-    DateTime, ScalarType, Value,
+    Date, DateTime, LocalTime, ScalarType, Value,
     dynamic::{SchemaError, TypeRef},
     registry::{MetaType, Registry, ScalarValidatorFn, Text},
     types::NativeScalar,
@@ -15,6 +15,8 @@ use crate::{
 /// refers to them.
 pub(crate) const NATIVE: &[(&str, fn() -> Scalar)] = &[
     (TypeRef::DATE_TIME, Scalar::native::<DateTime>),
+    (TypeRef::DATE, Scalar::native::<Date>),
+    (TypeRef::LOCAL_TIME, Scalar::native::<LocalTime>),
     #[cfg(feature = "big-numbers")]
     (TypeRef::BIG_INT, Scalar::native::<crate::BigInt>),
     #[cfg(feature = "big-numbers")]

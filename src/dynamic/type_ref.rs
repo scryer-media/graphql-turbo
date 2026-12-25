@@ -47,6 +47,14 @@ impl TypeRef {
     /// input value of it needs no scalar to be registered.
     pub const DATE_TIME: &'static str = "DateTime";
 
+    /// The scalar of [`Date`](crate::Date), which needs none to be registered
+    /// either.
+    pub const DATE: &'static str = "Date";
+
+    /// The scalar of [`LocalTime`](crate::LocalTime), which needs none to be
+    /// registered either.
+    pub const LOCAL_TIME: &'static str = "LocalTime";
+
     /// The scalar of [`BigInt`](crate::BigInt), which needs none to be registered
     /// either.
     #[cfg(feature = "big-numbers")]

@@ -1,40 +1,41 @@
 #[cfg(feature = "chrono")]
 use chrono::{Datelike, FixedOffset, NaiveDate, NaiveTime, Timelike};
 
-/// The longest text there is, with its quotes:
-/// `"2024-01-01T00:00:00.000000000+00:00"`.
-const MAX: usize = 37;
+/// The longest text there is, with its quotes: that of the longest `Duration`,
+/// `"P213503982334601DT23H59M59.999999999S"`.
+const MAX: usize = 39;
 
-/// Writes dates as a JSON string. Responses have many, and `chrono` takes
-/// several times as long, since it can write them in any format.
-pub(crate) struct DateText {
+/// Writes dates and other short scalars as a JSON string. Responses have many of
+/// them, and `chrono` takes several times as long, since it can write them in any
+/// format.
+pub(crate) struct ShortText {
     text: [u8; MAX],
     len: usize,
     /// Whether all of it could be written.
     ok: bool,
 }
 
-impl DateText {
+impl ShortText {
     pub(crate) fn new() -> Self {
         let mut text = Self {
             text: [0; MAX],
             len: 0,
             ok: true,
         };
-        text.separator(b'"');
+        text.push(b'"');
         text
     }
 
     /// The text, unless it has a year of more than four digits or a leap
     /// second.
     pub(crate) fn as_str(&mut self) -> Option<&str> {
-        self.separator(b'"');
+        self.push(b'"');
         let text = self.text.get(..self.len).filter(|_| self.ok)?;
         std::str::from_utf8(text).ok()
     }
 
-    pub(crate) fn separator(&mut self, separator: u8) {
-        self.put([separator]);
+    pub(crate) fn push(&mut self, byte: u8) {
+        self.put([byte]);
     }
 
     /// The same without its quotes.
@@ -82,7 +83,7 @@ impl DateText {
             return;
         }
         let (millis, micros, nanos) = (nanos / 1_000_000, nanos / 1000 % 1000, nanos % 1000);
-        self.separator(b'.');
+        self.push(b'.');
         self.thousands(millis);
         if micros > 0 || nanos > 0 {
             self.thousands(micros);
@@ -111,7 +112,7 @@ impl DateText {
         self.put([a, b, c]);
     }
 
-    fn put<const N: usize>(&mut self, bytes: [u8; N]) {
+    pub(crate) fn put<const N: usize>(&mut self, bytes: [u8; N]) {
         let to = self
             .text
             .get_mut(self.len..)

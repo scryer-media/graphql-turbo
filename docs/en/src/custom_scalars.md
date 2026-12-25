@@ -64,7 +64,23 @@ An argument needs an offset, `Z` or one such as `+01:00`, and has at most nine d
 
 With the features `chrono`, `time` and `jiff`, `DateTime<Utc>`, `OffsetDateTime` and `Timestamp` are the same scalar, and a schema can have all of them. `TryFrom` converts between them and `DateTime`.
 
-In a dynamic schema, use `TypeRef::DATE_TIME`. It needs no scalar to be registered.
+`Date`, such as `"2024-02-29"`, and `LocalTime`, such as `"12:30:00.500"`, are the two parts on their own, without an offset. The `Date` of a `DateTime` is the one in UTC:
+
+```rust
+# extern crate graphql_turbo;
+use graphql_turbo::*;
+
+# fn main() -> Result<()> {
+let at = DateTime::parse("2023-12-24T23:00:00-05:00")?;
+assert_eq!(Date::try_from(at)?, Date::new(2023, 12, 25)?);
+assert_eq!(LocalTime::parse("09:30:00")?.hour(), 9);
+# Ok(())
+# }
+```
+
+`NaiveDate` of `chrono` and the `Date` of `time` and `jiff` are the scalar `Date`. `NaiveTime` of `chrono` and the `Time` of `jiff` are `LocalTime`.
+
+In a dynamic schema, use `TypeRef::DATE_TIME`, `TypeRef::DATE` and `TypeRef::LOCAL_TIME`. They need no scalar to be registered.
 
 ## Numbers of any size
 

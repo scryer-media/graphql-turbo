@@ -66,7 +66,23 @@ assert_eq!(response.data, value!({ "inUtc": "2024-02-29T11:30:00.500Z" }));
 
 启用特性`chrono`、`time`和`jiff`后，`DateTime<Utc>`、`OffsetDateTime`和`Timestamp`是同一个标量，可以在一个模式中同时使用，并通过`TryFrom`与`DateTime`互相转换。
 
-在动态模式中使用`TypeRef::DATE_TIME`，无需注册标量。
+`Date`（如`"2024-02-29"`）和`LocalTime`（如`"12:30:00.500"`）是单独的两部分，不带偏移量。由`DateTime`得到的`Date`是 UTC 日期：
+
+```rust
+# extern crate graphql_turbo;
+use graphql_turbo::*;
+
+# fn main() -> Result<()> {
+let at = DateTime::parse("2023-12-24T23:00:00-05:00")?;
+assert_eq!(Date::try_from(at)?, Date::new(2023, 12, 25)?);
+assert_eq!(LocalTime::parse("09:30:00")?.hour(), 9);
+# Ok(())
+# }
+```
+
+`chrono`的`NaiveDate`以及`time`和`jiff`的`Date`是标量`Date`。`chrono`的`NaiveTime`和`jiff`的`Time`是标量`LocalTime`。
+
+在动态模式中使用`TypeRef::DATE_TIME`、`TypeRef::DATE`和`TypeRef::LOCAL_TIME`，无需注册标量。
 
 ## 任意大小的数字
 

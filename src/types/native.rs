@@ -56,6 +56,22 @@ where
     }
 }
 
+/// Reads a scalar as `N` and makes the type of another crate of it.
+#[cfg(any(
+    feature = "chrono",
+    feature = "jiff",
+    feature = "time",
+    feature = "uuid"
+))]
+pub(crate) fn parse_as<N, T>(value: Value) -> InputValueResult<T>
+where
+    N: NativeScalar + std::str::FromStr,
+    T: InputType + TryFrom<N, Error: Into<N::Err>>,
+    N::Err: Display,
+{
+    parse_text::<N, T, N::Err>(value, |text| T::try_from(text.parse()?).map_err(Into::into))
+}
+
 /// The error for a value of the right kind that cannot be read.
 pub(crate) fn unreadable<N: NativeScalar, T: InputType>(
     why: &dyn Display,
@@ -191,6 +207,42 @@ macro_rules! native_text {
     };
 }
 pub(crate) use native_text;
+
+/// All of a scalar with a `parse`, and with a `text` that makes a `ShortText`.
+macro_rules! short_scalar {
+    ($ty:ident, $err:ident) => {
+        impl ::std::fmt::Display for $ty {
+            fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+                f.pad(self.text().bare().ok_or(::std::fmt::Error)?)
+            }
+        }
+
+        impl $crate::ScalarType for $ty {
+            fn parse(value: $crate::Value) -> $crate::InputValueResult<Self> {
+                $crate::types::native::parse_text::<Self, _, _>(value, Self::parse)
+            }
+
+            fn is_valid(value: &$crate::Value) -> bool {
+                matches!(value, $crate::Value::String(_))
+            }
+
+            fn to_value(&self) -> $crate::Value {
+                (*self).into()
+            }
+
+            fn write_json(&self, out: &mut $crate::JsonWriter) {
+                match self.text().as_str() {
+                    Some(text) => out.raw(text),
+                    None => out.display(self),
+                }
+            }
+        }
+
+        $crate::types::native::native_scalar!($ty as $ty);
+        $crate::types::native::native_text!($ty, $err);
+    };
+}
+pub(crate) use short_scalar;
 
 /// Declares why there is no value of a scalar: one variant for each cause, with
 /// the text of it.

@@ -1,15 +1,14 @@
 use std::{
     cmp::Ordering,
-    fmt::{self, Display},
     hash::{Hash, Hasher},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use super::{
-    external::DateText,
-    native::{NativeScalar, native_error, native_scalar, native_text, parse_text},
+    Date, DateError, LocalTimeError, date, local_time,
+    native::{NativeScalar, native_error, short_scalar},
+    short_text::ShortText,
 };
-use crate::{InputValueResult, JsonWriter, ScalarType, Value};
 
 const MINUTE: i64 = 60;
 const HOUR: i64 = 60 * MINUTE;
@@ -94,6 +93,34 @@ native_error! {
     }
 }
 
+impl From<DateError> for DateTimeError {
+    fn from(err: DateError) -> Self {
+        match err {
+            DateError::Format => Self::Format,
+            DateError::Month => Self::Month,
+            DateError::Day => Self::Day,
+            DateError::OutOfRange => Self::OutOfRange,
+        }
+    }
+}
+
+impl From<LocalTimeError> for DateTimeError {
+    fn from(err: LocalTimeError) -> Self {
+        match err {
+            LocalTimeError::Format => Self::Format,
+            LocalTimeError::Hour => Self::Hour,
+            LocalTimeError::Minute => Self::Minute,
+            LocalTimeError::Second => Self::Second,
+            LocalTimeError::LeapSecond => Self::LeapSecond,
+            LocalTimeError::EmptyFraction => Self::EmptyFraction,
+            LocalTimeError::LongFraction => Self::LongFraction,
+            LocalTimeError::Nanoseconds => Self::Nanoseconds,
+            // What is after the time is the offset.
+            LocalTimeError::Trailing => Self::Offset,
+        }
+    }
+}
+
 impl DateTime {
     /// An instant in seconds since 1970-01-01T00:00:00Z and the nanoseconds
     /// after it, with an offset of zero.
@@ -151,16 +178,19 @@ impl DateTime {
         };
         let (time, rest) = rest.split_first_chunk().ok_or(E::Format)?;
         // Both have to look right before either is said to be out of range.
-        let (date, time) = (read_date(date), read_time(time));
-        let (date, time) = (date.ok_or(E::Format)?, time.ok_or(E::Format)?);
-        let days = date.days()?;
-        let seconds = time.seconds()?;
-        let (nanos, rest) = read_fraction(rest)?;
+        let date = date::read(date).ok_or(E::Format)?;
+        let time = local_time::read(time).ok_or(E::Format)?;
+        let date = date.check()?;
+        let time = time.check()?;
+        let (nanos, rest) = local_time::read_fraction(rest)?;
         let offset = match *rest {
             [] => return Err(E::MissingOffset),
             [b'Z' | b'z'] => 0,
             [sign @ (b'+' | b'-'), h0, h1, b':', m0, m1] => {
-                match (two_digits(h0, h1), two_digits(m0, m1)) {
+                match (
+                    local_time::two_digits(h0, h1),
+                    local_time::two_digits(m0, m1),
+                ) {
                     (Some(hours @ 0..=23), Some(minutes @ 0..=59)) => {
                         let seconds = (hours * 60 + minutes) as i32 * 60;
                         if sign == b'-' { -seconds } else { seconds }
@@ -171,7 +201,7 @@ impl DateTime {
             _ => return Err(E::Offset),
         };
         Ok(Self {
-            seconds: days * DAY + i64::from(seconds) - i64::from(offset),
+            seconds: date.days() * DAY + i64::from(time.seconds()) - i64::from(offset),
             nanos,
             offset,
         })
@@ -196,151 +226,26 @@ impl DateTime {
         self.offset
     }
 
-    fn text(self) -> DateText {
+    /// The days since 1970-01-01 of its date in UTC.
+    pub(super) fn utc_days(self) -> i64 {
+        self.seconds.div_euclid(DAY)
+    }
+
+    fn text(self) -> ShortText {
         let local = self.seconds + i64::from(self.offset);
-        let (year, month, day) = civil_from_days(local.div_euclid(DAY));
+        let date = Date::from_days(local.div_euclid(DAY));
         // Below 86,400.
         let second = local.rem_euclid(DAY) as u32;
-        let mut text = DateText::new();
-        text.year_month_day(year, month, day);
-        text.separator(b'T');
+        let mut text = ShortText::new();
+        text.year_month_day(date.year(), date.month(), date.day());
+        text.push(b'T');
         text.hour_minute_second(second / 3600, second / 60 % 60, second % 60, self.nanos);
         if self.offset == 0 {
-            text.separator(b'Z');
+            text.push(b'Z');
         } else {
             text.offset_seconds(self.offset);
         }
         text
-    }
-}
-
-/// The numbers of a date that may not exist.
-pub(super) struct Civil {
-    pub(super) year: u32,
-    pub(super) month: u32,
-    pub(super) day: u32,
-}
-
-impl Civil {
-    /// The days since 1970-01-01, if there is such a date.
-    pub(super) fn days(&self) -> Result<i64, DateTimeError> {
-        let Self { year, month, day } = *self;
-        let last = match month {
-            2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
-            2 => 28,
-            4 | 6 | 9 | 11 => 30,
-            1..=12 => 31,
-            _ => return Err(DateTimeError::Month),
-        };
-        if !(1..=last).contains(&day) {
-            return Err(DateTimeError::Day);
-        }
-        Ok(days_from_civil(year.into(), month.into(), day.into()))
-    }
-}
-
-/// The numbers of a time that may not exist.
-pub(super) struct Clock {
-    hour: u32,
-    minute: u32,
-    second: u32,
-}
-
-impl Clock {
-    /// The seconds since midnight, if there is such a time.
-    pub(super) fn seconds(&self) -> Result<u32, DateTimeError> {
-        if self.hour > 23 {
-            return Err(DateTimeError::Hour);
-        }
-        if self.minute > 59 {
-            return Err(DateTimeError::Minute);
-        }
-        match self.second {
-            ..=59 => Ok((self.hour * 60 + self.minute) * 60 + self.second),
-            60 => Err(DateTimeError::LeapSecond),
-            _ => Err(DateTimeError::Second),
-        }
-    }
-}
-
-pub(super) fn two_digits(tens: u8, ones: u8) -> Option<u32> {
-    let (tens, ones) = (tens.wrapping_sub(b'0'), ones.wrapping_sub(b'0'));
-    (tens < 10 && ones < 10).then(|| u32::from(tens) * 10 + u32::from(ones))
-}
-
-pub(super) fn read_date(text: &[u8; 10]) -> Option<Civil> {
-    let [y0, y1, y2, y3, b'-', m0, m1, b'-', d0, d1] = *text else {
-        return None;
-    };
-    Some(Civil {
-        year: two_digits(y0, y1)? * 100 + two_digits(y2, y3)?,
-        month: two_digits(m0, m1)?,
-        day: two_digits(d0, d1)?,
-    })
-}
-
-pub(super) fn read_time(text: &[u8; 8]) -> Option<Clock> {
-    let [h0, h1, b':', m0, m1, b':', s0, s1] = *text else {
-        return None;
-    };
-    Some(Clock {
-        hour: two_digits(h0, h1)?,
-        minute: two_digits(m0, m1)?,
-        second: two_digits(s0, s1)?,
-    })
-}
-
-/// The nanoseconds of a fraction, if the text starts with one, and what is
-/// after it.
-pub(super) fn read_fraction(text: &[u8]) -> Result<(u32, &[u8]), DateTimeError> {
-    let Some((b'.', mut rest)) = text.split_first() else {
-        return Ok((0, text));
-    };
-    let mut nanos = 0;
-    let mut place = 1_000_000_000;
-    while let Some((digit @ b'0'..=b'9', after)) = rest.split_first() {
-        place /= 10;
-        if place == 0 {
-            return Err(DateTimeError::LongFraction);
-        }
-        nanos += u32::from(digit - b'0') * place;
-        rest = after;
-    }
-    if place == 1_000_000_000 {
-        return Err(DateTimeError::EmptyFraction);
-    }
-    Ok((nanos, rest))
-}
-
-/// The days since 1970-01-01, in years that start in March and are counted in
-/// eras of 400: <https://howardhinnant.github.io/date_algorithms.html>.
-fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
-    let year = if month <= 2 { year - 1 } else { year };
-    let era = year.div_euclid(400);
-    let year_of_era = year.rem_euclid(400);
-    let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
-    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
-    era * 146_097 + day_of_era - 719_468
-}
-
-/// The year, the month and the day, for days of the years 0000 to 9999.
-pub(super) fn civil_from_days(days: i64) -> (u32, u32, u32) {
-    let days = days + 719_468;
-    let era = days.div_euclid(146_097);
-    let day_of_era = days.rem_euclid(146_097);
-    let year_of_era =
-        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let month = (5 * day_of_year + 2) / 153;
-    let day = day_of_year - (153 * month + 2) / 5 + 1;
-    let month = if month < 10 { month + 3 } else { month - 9 };
-    let year = year_of_era + era * 400 + i64::from(month <= 2);
-    (year as u32, month as u32, day as u32)
-}
-
-impl Display for DateTime {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.pad(self.text().bare().ok_or(fmt::Error)?)
     }
 }
 
@@ -418,35 +323,4 @@ impl NativeScalar for DateTime {
         "a date and time with an offset from UTC, such as 2024-02-29T12:30:00Z";
 }
 
-native_scalar!(DateTime as DateTime);
-native_text!(DateTime, DateTimeError);
-
-/// Reads the scalar into the type of another crate.
-#[cfg(any(feature = "chrono", feature = "jiff", feature = "time"))]
-pub(super) fn parse_date_time<T>(value: Value) -> InputValueResult<T>
-where
-    T: crate::InputType + TryFrom<DateTime, Error = DateTimeError>,
-{
-    parse_text::<DateTime, _, _>(value, |text| DateTime::parse(text)?.try_into())
-}
-
-impl ScalarType for DateTime {
-    fn parse(value: Value) -> InputValueResult<Self> {
-        parse_text::<Self, _, _>(value, Self::parse)
-    }
-
-    fn is_valid(value: &Value) -> bool {
-        matches!(value, Value::String(_))
-    }
-
-    fn to_value(&self) -> Value {
-        (*self).into()
-    }
-
-    fn write_json(&self, out: &mut JsonWriter) {
-        match self.text().as_str() {
-            Some(text) => out.raw(text),
-            None => out.display(self),
-        }
-    }
-}
+short_scalar!(DateTime, DateTimeError);

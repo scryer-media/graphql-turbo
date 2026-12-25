@@ -5,15 +5,18 @@ pub mod connection;
 mod any;
 #[cfg(feature = "big-numbers")]
 mod big_numbers;
+mod date;
 mod date_time;
 mod empty_mutation;
 mod empty_subscription;
 mod id;
 mod json;
+mod local_time;
 mod made_late;
 mod maybe_undefined;
 pub(crate) mod native;
 mod query_root;
+mod short_text;
 #[cfg(feature = "string_number")]
 mod string_number;
 mod upload;
@@ -25,17 +28,21 @@ pub use any::Any;
 pub(crate) use big_numbers::BIG_NUMBER_DIGITS;
 #[cfg(feature = "big-numbers")]
 pub use big_numbers::{BigDecimal, BigDecimalError, BigInt, BigIntError};
+pub use date::{Date, DateError};
 pub use date_time::{DateTime, DateTimeError};
 pub use empty_mutation::EmptyMutation;
 pub use empty_subscription::EmptySubscription;
 pub use id::ID;
 pub use json::Json;
+pub use local_time::{LocalTime, LocalTimeError};
 pub use made_late::{MadeLate, MakeOutput};
 pub use maybe_undefined::MaybeUndefined;
 pub(crate) use native::NativeScalar;
 #[cfg(feature = "dynamic-schema")]
 pub(crate) use query_root::check_introspection;
 pub(crate) use query_root::{introspection_only, resolve_meta_field};
+#[cfg(feature = "chrono")]
+pub(crate) use short_text::ShortText;
 #[cfg(feature = "string_number")]
 pub use string_number::StringNumber;
 #[cfg(feature = "tempfile")]

@@ -610,7 +610,17 @@ The `DateTime` of `chrono`, `time` and `jiff` is one scalar, which the library h
 
 What is written has not changed. In the SDL, `@specifiedBy` and the description of the scalar are others.
 
-`use graphql_turbo::*` now has a `DateTime`. One that is imported by its name, as in `use chrono::DateTime`, takes its place. Two glob imports do not decide which is meant, and the compiler says so.
+A date and a time on their own have one name and one format each, too. For clients that name them in their variables, that is a change:
+
+| Rust type | Was | Is |
+| --- | --- | --- |
+| `chrono::NaiveDate` | `NaiveDate` | `Date` |
+| `chrono::NaiveTime` | `NaiveTime` | `LocalTime` |
+| `jiff::civil::Time` | `Time` | `LocalTime` |
+
+An argument of `Date` has a year of four digits, a month and a day of two. One of `LocalTime` has seconds, at most nine digits after the point, and no leap second.
+
+`use graphql_turbo::*` now has a `DateTime`, a `Date` and a `LocalTime`. One that is imported by its name, as in `use chrono::DateTime`, takes its place. Two glob imports do not decide which is meant, and the compiler says so.
 
 ### Variables are checked
 

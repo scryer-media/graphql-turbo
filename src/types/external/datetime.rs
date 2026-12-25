@@ -1,16 +1,18 @@
 use chrono::{FixedOffset, Local, Offset, TimeZone, Utc};
 
-use super::DateText;
 use crate::{
     DateTimeError, InputValueResult, JsonWriter, ScalarType, Value,
-    types::{date_time::parse_date_time, native::native_scalar},
+    types::{
+        ShortText,
+        native::{native_scalar, parse_as},
+    },
 };
 
 native_scalar!(chrono::DateTime<FixedOffset> as crate::DateTime);
 
 impl ScalarType for chrono::DateTime<FixedOffset> {
     fn parse(value: Value) -> InputValueResult<Self> {
-        parse_date_time(value)
+        parse_as::<crate::DateTime, _>(value)
     }
 
     fn to_value(&self) -> Value {
@@ -26,7 +28,7 @@ native_scalar!(chrono::DateTime<Local> as crate::DateTime);
 
 impl ScalarType for chrono::DateTime<Local> {
     fn parse(value: Value) -> InputValueResult<Self> {
-        parse_date_time(value)
+        parse_as::<crate::DateTime, _>(value)
     }
 
     fn to_value(&self) -> Value {
@@ -42,7 +44,7 @@ native_scalar!(chrono::DateTime<Utc> as crate::DateTime);
 
 impl ScalarType for chrono::DateTime<Utc> {
     fn parse(value: Value) -> InputValueResult<Self> {
-        parse_date_time(value)
+        parse_as::<crate::DateTime, _>(value)
     }
 
     fn to_value(&self) -> Value {
@@ -95,10 +97,10 @@ impl TryFrom<crate::DateTime> for chrono::DateTime<Utc> {
 
 /// The same text as `to_rfc3339`.
 fn write_date_time<Tz: TimeZone>(value: &chrono::DateTime<Tz>, out: &mut JsonWriter) {
-    let mut text = DateText::new();
+    let mut text = ShortText::new();
     let local = value.naive_local();
     text.date(local.date());
-    text.separator(b'T');
+    text.push(b'T');
     text.time(local.time());
     text.offset(value.offset().fix());
     match text.as_str() {

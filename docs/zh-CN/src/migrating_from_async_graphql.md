@@ -610,7 +610,17 @@ let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
 
 输出没有变化。SDL 中该标量的`@specifiedBy`和描述与以前不同。
 
-`use graphql_turbo::*`现在包含`DateTime`。按名称导入的类型（如`use chrono::DateTime`）优先于它。两个通配符导入无法决定使用哪一个，编译器会报错。
+单独的日期和时间也各有一个名称和一种格式。如果客户端在变量中写了它们的名称，则需要修改：
+
+| Rust 类型 | 以前 | 现在 |
+| --- | --- | --- |
+| `chrono::NaiveDate` | `NaiveDate` | `Date` |
+| `chrono::NaiveTime` | `NaiveTime` | `LocalTime` |
+| `jiff::civil::Time` | `Time` | `LocalTime` |
+
+`Date`参数由四位数的年份、两位数的月份和两位数的日组成。`LocalTime`参数必须包含秒，小数点后最多九位，不接受闰秒。
+
+`use graphql_turbo::*`现在包含`DateTime`、`Date`和`LocalTime`。按名称导入的类型（如`use chrono::DateTime`）优先于它。两个通配符导入无法决定使用哪一个，编译器会报错。
 
 ### 变量按类型检查
 

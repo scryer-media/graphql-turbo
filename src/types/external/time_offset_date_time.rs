@@ -4,7 +4,7 @@ use super::text_view;
 use crate::{
     DateTimeError, Error, InputValueResult, ScalarType, Value,
     resolver_utils::{Returned, View},
-    types::{date_time::parse_date_time, native::native_scalar},
+    types::native::{native_scalar, parse_as},
 };
 
 /// The RFC3339 text, for years that it has four digits for.
@@ -20,7 +20,7 @@ native_scalar!(OffsetDateTime as crate::DateTime);
 /// Always written with an offset of zero, as `2022-01-12T04:00:19.12345Z`.
 impl ScalarType for OffsetDateTime {
     fn parse(value: Value) -> InputValueResult<Self> {
-        parse_date_time(value)
+        parse_as::<crate::DateTime, _>(value)
     }
 
     fn to_value(&self) -> Value {

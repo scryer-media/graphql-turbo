@@ -556,6 +556,16 @@ What a crate that uses the library has to change:
 - A dynamic schema has the scalar if it refers to it as `TypeRef::DATE_TIME`,
   without registering it. One of that name that is registered is used in place of
   it.
+- `Date` and `LocalTime` are scalars of the library too: the date and the time of
+  RFC 3339, as <https://scalars.graphql.org/chillicream/date.html> and
+  <https://scalars.graphql.org/chillicream/local-time.html> have them. The `Date`
+  of a `DateTime` is the one in UTC. A dynamic schema has them as `TypeRef::DATE`
+  and `TypeRef::LOCAL_TIME`.
+- `chrono::NaiveDate`, which was the scalar `NaiveDate`, and the `Date` types of
+  `time` and `jiff` are the scalar `Date`. `chrono::NaiveTime`, which was
+  `NaiveTime`, and `jiff::civil::Time`, which was `Time`, are `LocalTime`. An
+  argument with a year of more than four digits, with a leap second or without two
+  digits for each part is refused.
 - `BigInt` and `BigDecimal`, with the feature `big-numbers`: exact numbers of any
   size, as text in a response. An argument is text, or an integer of 64 bits. Any
   other number is refused, as it is not exact any more. They have no arithmetic,

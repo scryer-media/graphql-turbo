@@ -5,23 +5,42 @@ use jiff::{
 };
 
 use crate::{
-    DateTimeError, InputValueError, InputValueResult, JsonWriter, Scalar, ScalarType, Value,
-    types::{date_time::parse_date_time, native::native_scalar},
+    DateError, DateTimeError, InputValueError, InputValueResult, JsonWriter, LocalTime,
+    LocalTimeError, Scalar, ScalarType, Value,
+    types::native::{native_scalar, parse_as},
 };
 
-/// The `printf`-style format string for serializing/deserializing [`Date`].
+/// The `printf`-style format string for serializing [`Date`].
 const DATE_FORMAT: &str = "%Y-%m-%d";
 
-/// The `printf`-style format string for serializing/deserializing [`Time`].
+/// The `printf`-style format string for serializing [`Time`].
 const TIME_FORMAT: &str = "%H:%M:%S%.f";
 
-#[Scalar(internal, name = "Date")]
+impl TryFrom<Date> for crate::Date {
+    type Error = DateError;
+
+    fn try_from(value: Date) -> Result<Self, Self::Error> {
+        let part = |part: i8| u32::from(part.unsigned_abs());
+        let year = u32::try_from(value.year()).map_err(|_| DateError::OutOfRange)?;
+        Self::new(year, part(value.month()), part(value.day()))
+    }
+}
+
+impl TryFrom<crate::Date> for Date {
+    type Error = DateError;
+
+    fn try_from(value: crate::Date) -> Result<Self, Self::Error> {
+        let part = |part| i8::try_from(part).map_err(|_| DateError::OutOfRange);
+        let year = i16::try_from(value.year()).map_err(|_| DateError::OutOfRange)?;
+        Self::new(year, part(value.month())?, part(value.day())?).map_err(|_| DateError::OutOfRange)
+    }
+}
+
+native_scalar!(Date as crate::Date);
+
 impl ScalarType for Date {
     fn parse(value: Value) -> InputValueResult<Self> {
-        match value {
-            Value::String(s) => Ok(Date::strptime(DATE_FORMAT, s)?),
-            _ => Err(InputValueError::expected_type(value)),
-        }
+        parse_as::<crate::Date, _>(value)
     }
 
     fn to_value(&self) -> Value {
@@ -33,13 +52,39 @@ impl ScalarType for Date {
     }
 }
 
-#[Scalar(internal, name = "Time")]
+impl TryFrom<Time> for LocalTime {
+    type Error = LocalTimeError;
+
+    fn try_from(value: Time) -> Result<Self, Self::Error> {
+        let part = |part: i8| u32::from(part.unsigned_abs());
+        Self::new(
+            part(value.hour()),
+            part(value.minute()),
+            part(value.second()),
+            value.subsec_nanosecond().unsigned_abs(),
+        )
+    }
+}
+
+impl TryFrom<LocalTime> for Time {
+    type Error = LocalTimeError;
+
+    fn try_from(value: LocalTime) -> Result<Self, Self::Error> {
+        let hour = i8::try_from(value.hour()).map_err(|_| LocalTimeError::Hour)?;
+        let minute = i8::try_from(value.minute()).map_err(|_| LocalTimeError::Minute)?;
+        let second = i8::try_from(value.second()).map_err(|_| LocalTimeError::Second)?;
+        i32::try_from(value.subsec_nanos())
+            .ok()
+            .and_then(|nanos| Self::new(hour, minute, second, nanos).ok())
+            .ok_or(LocalTimeError::Nanoseconds)
+    }
+}
+
+native_scalar!(Time as LocalTime);
+
 impl ScalarType for Time {
     fn parse(value: Value) -> InputValueResult<Self> {
-        match value {
-            Value::String(s) => Ok(Time::strptime(TIME_FORMAT, s)?),
-            _ => Err(InputValueError::expected_type(value)),
-        }
+        parse_as::<LocalTime, _>(value)
     }
 
     fn to_value(&self) -> Value {
@@ -96,7 +141,7 @@ native_scalar!(Timestamp as crate::DateTime);
 
 impl ScalarType for Timestamp {
     fn parse(value: Value) -> InputValueResult<Self> {
-        parse_date_time(value)
+        parse_as::<crate::DateTime, _>(value)
     }
 
     fn to_value(&self) -> Value {
