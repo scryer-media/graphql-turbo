@@ -35,5 +35,5 @@ pub use upload::UploadFile;
 pub use upload::{Upload, UploadError, UploadValue};
 #[cfg(all(test, feature = "tempfile"))]
 pub(crate) use upload_io::FILE_BUFFER;
-#[cfg(feature = "tempfile")]
+#[cfg(all(feature = "resolvers", feature = "tempfile"))]
 pub(crate) use upload_io::FileWriter;

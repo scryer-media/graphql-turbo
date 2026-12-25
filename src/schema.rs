@@ -15,9 +15,8 @@ use futures_util::{
 use crate::persisted_queries::{LoadError, PersistedQueries, PersistedQueryManifest};
 use crate::{
     BatchRequest, BatchResponse, CacheControl, ContextBase, ContextSelectionSet, EmptyMutation,
-    EmptySubscription, ErrorCode, Executor, InputType, IntWidth, ObjectType, OutputType, QueryEnv,
-    QueryPathSegment, Request, Response, ServerError, ServerResult, SubscriptionType, Value,
-    Variables,
+    ErrorCode, Executor, InputType, IntWidth, ObjectType, OutputType, QueryEnv, QueryPathSegment,
+    Request, Response, ServerError, ServerResult, SubscriptionType, Value, Variables,
     context::{Data, QueryEnvInner, QueryPathNode, SharedData},
     custom_directive::CustomDirectiveFactory,
     document_cache::{
@@ -35,9 +34,11 @@ use crate::{
     registry::{MetaTypeName, Registry, SDLExportOptions, SchemaError},
     resolver_utils::{Output, Root, resolve_object},
     schema_only::{self, SCHEMA_ONLY},
-    subscription::{RootSubscription, collect_subscription_streams},
+    subscription::RootSubscription,
     validation::{Input, Limits, ValidationMode, check_rules, is_valid_input_value},
 };
+#[cfg(feature = "resolvers")]
+use crate::{EmptySubscription, subscription::collect_subscription_streams};
 
 /// Introspection mode
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Default)]
@@ -955,73 +956,86 @@ impl SchemaInner {
 
     fn execute_stream(
         self: &Arc<Self>,
-        mut request: Request,
+        request: Request,
         session_data: Arc<Data>,
     ) -> BoxStream<'static, Response> {
-        let schema = self.clone();
         let format = request.response_format;
         let session_data = SharedData::from(session_data);
         let extensions = self.create_extensions(session_data);
 
-        let stream = futures_util::stream::StreamExt::boxed({
-            let extensions = extensions.clone();
-            asynk_strim::stream_fn(|mut yielder| async move {
-                let prepared = prepare_request(
-                    extensions,
-                    &mut request,
-                    &schema.env.registry,
-                    &schema.checks,
-                );
-                let (env, cache_control) = match prepared.await {
-                    Ok(prepared) => prepared,
-                    Err(refusal) => {
-                        yielder.yield_item(refusal.into_response()).await;
-                        return;
-                    }
-                };
-
-                if SCHEMA_ONLY || env.prepared.operation.node.ty != OperationType::Subscription {
-                    let (env, schema) = (&env, &schema);
-                    let f = move |execute_data: Option<Data>| async move {
-                        schema
-                            .execute_once(env, execute_data.as_ref())
-                            .await
-                            .cache_control(cache_control)
-                    };
-                    yielder
-                        .yield_item(
-                            env.extensions
-                                .execute(env.prepared.name.as_deref(), f)
-                                .await
-                                .cache_control(cache_control),
-                        )
-                        .await;
-                    return;
-                }
-
-                let ctx = env.create_context(
-                    &schema.env,
-                    None,
-                    &env.prepared.operation.node.selection_set,
-                    None,
-                );
-
-                let root = if schema.introspection_only(&env) {
-                    &EmptySubscription
-                } else {
-                    &*schema.subscription
-                };
-                let mut stream = stream::select_all(collect_subscription_streams(&ctx, root));
-                while let Some(resp) = stream.next().await {
-                    yielder.yield_item(resp).await;
-                }
-            })
-        });
+        let stream = self.clone().responses(extensions.clone(), request);
         let schema = self.clone();
         extensions
             .subscribe(stream)
             .map(move |response| complete(response, format, schema.error_mapper.as_ref()))
             .boxed()
+    }
+
+    /// The responses to a request, before the hooks around all of them.
+    #[cfg(feature = "resolvers")]
+    fn responses(
+        self: Arc<Self>,
+        extensions: Extensions,
+        mut request: Request,
+    ) -> BoxStream<'static, Response> {
+        asynk_strim::stream_fn(|mut yielder| async move {
+            let prepared =
+                prepare_request(extensions, &mut request, &self.env.registry, &self.checks);
+            let (env, cache_control) = match prepared.await {
+                Ok(prepared) => prepared,
+                Err(refusal) => {
+                    yielder.yield_item(refusal.into_response()).await;
+                    return;
+                }
+            };
+
+            if env.prepared.operation.node.ty != OperationType::Subscription {
+                let (env, schema) = (&env, &self);
+                let f = move |execute_data: Option<Data>| async move {
+                    schema
+                        .execute_once(env, execute_data.as_ref())
+                        .await
+                        .cache_control(cache_control)
+                };
+                yielder
+                    .yield_item(
+                        env.extensions
+                            .execute(env.prepared.name.as_deref(), f)
+                            .await
+                            .cache_control(cache_control),
+                    )
+                    .await;
+                return;
+            }
+
+            let ctx = env.create_context(
+                &self.env,
+                None,
+                &env.prepared.operation.node.selection_set,
+                None,
+            );
+
+            let root = if self.introspection_only(&env) {
+                &EmptySubscription
+            } else {
+                &*self.subscription
+            };
+            let mut stream = stream::select_all(collect_subscription_streams(&ctx, root));
+            while let Some(resp) = stream.next().await {
+                yielder.yield_item(resp).await;
+            }
+        })
+        .boxed()
+    }
+
+    /// The same where nothing is subscribed to.
+    #[cfg(not(feature = "resolvers"))]
+    fn responses(
+        self: Arc<Self>,
+        extensions: Extensions,
+        mut request: Request,
+    ) -> BoxStream<'static, Response> {
+        stream::once(async move { self.answer(Some(&extensions), &mut request).await }).boxed()
     }
 }
 

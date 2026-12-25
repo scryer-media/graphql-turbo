@@ -38,6 +38,7 @@ pub(crate) use plan::WriteScope;
 pub use scalar::*;
 #[cfg(feature = "dynamic-schema")]
 pub(crate) use value::INT_TOO_WIDE;
+#[cfg(feature = "resolvers")]
 pub(crate) use value::resolve_returned;
 
 #[doc(hidden)]

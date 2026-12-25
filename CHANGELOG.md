@@ -116,6 +116,8 @@ Changes made to that work since are listed in the sections below.
   methods, a simple object its getters or a `NewType` its `Into`. A crate of 100
   enums, 100 input objects and 200 simple objects of 10 fields takes 8.6 billion
   instructions of rustc 1.97.1 without `resolvers` and 21.1 billion with it.
+  The module `http` only has `ResponseFormat` then, no documents are kept, and
+  `asynk-strim`, `lru` and `mime` are not built.
 - Enums are read from tables, and the code for the fields of an input object is
   shorter. A crate of 100 enums and 100 input objects of 8 fields compiles to
   369,408 bytes instead of 467,340 in a debug build with rustc 1.97.1. Requests

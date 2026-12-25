@@ -100,15 +100,18 @@
 //! impls for the variants of a union or an interface and for the `remote` type of an
 //! enum, no methods of an interface, no getters, and a `NewType` does not turn into
 //! what it holds. Code outside of the resolvers that uses them needs a
-//! `#[cfg(feature = "resolvers")]` too.
+//! `#[cfg(feature = "resolvers")]` too. The same goes for what reads requests and
+//! serves them: without the feature, [`http`] has nothing but its `ResponseFormat`.
 //!
 //! Give your crate a feature of the same name, which the export does without. The
-//! crates that only resolvers use can be optional, and are not built then either:
+//! crates that only resolvers use can be optional, and are not built then either. A
+//! feature of this crate that only a server needs, such as `tempfile`, goes with
+//! `resolvers` as well:
 //!
 //! ```toml
 //! [features]
 //! default = ["resolvers"]
-//! resolvers = ["graphql-turbo/resolvers", "dep:app"]
+//! resolvers = ["graphql-turbo/resolvers", "graphql-turbo/tempfile", "dep:app"]
 //!
 //! [dependencies]
 //! graphql-turbo = { version = "8.0.0", default-features = false, features = ["serde_json"] }
@@ -226,6 +229,9 @@
 //!
 //! Now a HTML report is available at `benchmark/target/criterion/report`.
 
+// Without `resolvers` nothing calls much of what executes a request. What is worth
+// it is left out, and the rest stays as it is.
+#![cfg_attr(not(feature = "resolvers"), allow(dead_code))]
 #![deny(clippy::all)]
 // #![deny(clippy::pedantic)]
 #![deny(clippy::inefficient_to_string)]
