@@ -84,8 +84,53 @@ struct Sent {
     other: Option<Kind>,
 }
 
+/// Rows with one field.
+#[derive(SimpleObject, Clone)]
+struct Row {
+    text: String,
+    texts: Vec<String>,
+    numbers: Vec<i32>,
+}
+
+/// A resolver that returns an object.
+struct Nesting(Held);
+
+#[Object]
+impl Nesting {
+    async fn child(&self) -> &Held {
+        &self.0
+    }
+}
+
+/// Resolvers with an argument.
+struct Arguments;
+
+#[Object]
+impl Arguments {
+    async fn none(&self) -> i32 {
+        7
+    }
+
+    async fn int(&self, value: i32) -> i32 {
+        value
+    }
+
+    async fn boolean(&self, value: bool) -> bool {
+        value
+    }
+
+    async fn id(&self, value: ID) -> bool {
+        value.is_empty()
+    }
+}
+
 struct Lists {
+    rows: Vec<Row>,
     held: Vec<Held>,
+    nested: Vec<Nesting>,
+    arguments: Vec<Arguments>,
+    numbers: Vec<i32>,
+    strings: Vec<String>,
     called: Vec<Called>,
     later: Vec<Later>,
 }
@@ -94,6 +139,26 @@ struct Lists {
 impl Lists {
     async fn held(&self) -> &Vec<Held> {
         &self.held
+    }
+
+    async fn rows(&self) -> &Vec<Row> {
+        &self.rows
+    }
+
+    async fn nested(&self) -> &Vec<Nesting> {
+        &self.nested
+    }
+
+    async fn arguments(&self) -> &Vec<Arguments> {
+        &self.arguments
+    }
+
+    async fn numbers(&self) -> &Vec<i32> {
+        &self.numbers
+    }
+
+    async fn strings(&self) -> &Vec<String> {
+        &self.strings
     }
 
     async fn called(&self) -> &Vec<Called> {
@@ -171,7 +236,19 @@ fn main() {
         j: "last".to_owned(),
     };
     let lists = Lists {
+        rows: vec![
+            Row {
+                text: row.b.clone(),
+                texts: vec![row.b.clone(); 2],
+                numbers: vec![7, 1234],
+            };
+            100
+        ],
         held: vec![row.clone(); 100],
+        nested: (0..100).map(|_| Nesting(row.clone())).collect(),
+        arguments: (0..100).map(|_| Arguments).collect(),
+        numbers: (0..1000).collect(),
+        strings: vec![row.b.clone(); 1000],
         called: (0..100).map(|_| Called(row.clone())).collect(),
         later: (0..100).map(|_| Later(row.clone())).collect(),
     };
@@ -179,8 +256,25 @@ fn main() {
         .document_cache(cache())
         .finish()
         .unwrap();
-    for name in ["held", "called", "later"] {
-        let query = format!("{{ {name} {{ a b c d e f g h i j }} }}");
+    const FIELDS: &str = "a b c d e f g h i j";
+    let cases = [
+        ("held", format!("{{ held {{ {FIELDS} }} }}")),
+        ("called", format!("{{ called {{ {FIELDS} }} }}")),
+        ("later", format!("{{ later {{ {FIELDS} }} }}")),
+        ("nested", format!("{{ nested {{ child {{ {FIELDS} }} }} }}")),
+        ("no-argument", "{ arguments { none } }".to_owned()),
+        ("int", "{ arguments { int(value: 7) } }".to_owned()),
+        ("bool", "{ arguments { boolean(value: true) } }".to_owned()),
+        ("id", r#"{ arguments { id(value: "7") } }"#.to_owned()),
+        ("numbers", "{ numbers }".to_owned()),
+        ("strings", "{ strings }".to_owned()),
+        ("row", "{ rows { __typename } }".to_owned()),
+        ("row-text", "{ rows { __typename text } }".to_owned()),
+        ("row-texts", "{ rows { __typename texts } }".to_owned()),
+        ("row-numbers", "{ rows { __typename numbers } }".to_owned()),
+        ("nothing", "{ __typename }".to_owned()),
+    ];
+    for (name, query) in cases {
         measure(name, 1000, || {
             let response = schema.execute(&*query).now_or_never().unwrap();
             assert!(response.is_ok());

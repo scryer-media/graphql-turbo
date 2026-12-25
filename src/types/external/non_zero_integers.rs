@@ -3,9 +3,9 @@ use std::num::{
     NonZeroU64, NonZeroUsize,
 };
 
-use super::integers::{As, Bounds, is_whole, parse_whole};
+use super::integers::{As, Bounds, check_whole, parse_whole};
 use crate::{
-    InputValueResult, JsonWriter, Scalar, ScalarType, Value,
+    InputValueError, InputValueResult, JsonWriter, Scalar, ScalarType, Value,
     resolver_utils::{Returned, View},
 };
 
@@ -17,24 +17,24 @@ macro_rules! non_zero_integers {
         impl ScalarType for $ty {
             fn parse(value: Value) -> InputValueResult<Self> {
                 const ALL: Bounds = ($min as i128, $of::MAX as i128);
-                parse_whole(value, As::Int, ALL, false, |number| {
+                parse_whole(&value, As::Int, ALL, false, |number| {
                     $of::try_from(number).ok().and_then(Self::new)
                 })
             }
 
             fn parse_long(value: Value) -> InputValueResult<Self> {
                 const ALL: Bounds = ($min as i128, $of::MAX as i128);
-                parse_whole(value, As::Long, ALL, false, |number| {
+                parse_whole(&value, As::Long, ALL, false, |number| {
                     $of::try_from(number).ok().and_then(Self::new)
                 })
             }
 
-            fn is_valid(value: &Value) -> bool {
-                is_whole(value, As::Int, ($min as i128, $of::MAX as i128), false)
+            fn check(value: &Value) -> Result<(), InputValueError<Self>> {
+                check_whole(value, As::Int, ($min as i128, $of::MAX as i128), false)
             }
 
-            fn is_valid_long(value: &Value) -> bool {
-                is_whole(value, As::Long, ($min as i128, $of::MAX as i128), false)
+            fn check_long(value: &Value) -> Result<(), InputValueError<Self>> {
+                check_whole(value, As::Long, ($min as i128, $of::MAX as i128), false)
             }
 
             fn to_value(&self) -> Value {

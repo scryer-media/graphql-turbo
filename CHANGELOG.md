@@ -200,7 +200,8 @@ What a crate that implements the traits of the library itself has to change:
   request five times over, and room for each hook of an extension. The hooks before
   the execution have a boxed future each, which a schema without extensions does
   not make. The state that the resolvers share has 216 bytes in place of 272.
-- `dynamic::Schema::execute` boxes its future, like `Schema::execute`.
+- `dynamic::Schema::execute` returns a boxed future, like `Schema::execute`. It has
+  504 bytes: a root value is in a box of its own, for a request that has one.
 - An `ID` is made from strings, characters, integers and UUIDs. For another type
   that implements `Display`, write `ID(value.to_string())`.
 - The hash tables of the library hash with
@@ -229,13 +230,30 @@ What a crate that implements the traits of the library itself has to change:
   first item that has to wait. It was resolved on its own and then copied, when its
   items are objects with resolvers. The objects of `benches/static_schema.rs` take
   a fifth fewer instructions.
+- An object that a resolver returns is written into the object around it too, when
+  nothing in it can have to wait: its resolvers have no `.await` and no guard, and
+  the same holds for all types of objects in it. Such an object took a future of
+  its own. It takes a quarter of the instructions beside those of its fields. This
+  is for objects, unions and interfaces from the macros without type parameters,
+  lists and options of them, and connections. An object of a hand-written
+  `OutputType` has a future of its own, as nothing says what it returns.
+- `registry::MetaField` has a new hidden field, `sure`, which says whether that is
+  known of a field, and `registry::TypeRefKind` the variants `Library` and `OneOf`.
+- What a resolver returns after it waited is written in place.
 - `resolver_utils::View` takes 40 bytes in place of 72, and is what a resolver
   returns, also for a value that is kept in a box.
+- `View::value` and `Returned::value` are no longer `const fn`.
+- Strings of less than 16 bytes and numbers of up to three digits are written with
+  fewer instructions: a list of 1,000 numbers takes a tenth fewer.
 - `cargo bench --bench instructions` counts the instructions of a request on macOS,
   and `request_stages` those of each stage.
 
 ### Memory
 
+- The futures of resolvers no longer take an allocation each. A thread keeps the
+  memory of those that are gone for the next ones of about the same size, 4 KiB at
+  most, until it ends. A future that waits long holds nothing but its own memory. A
+  field whose resolver waits takes a third fewer instructions.
 - What a query run keeps to run again is stored at its size, and all of it counts
   toward the limit of one document.
 - One huge object no longer makes the small ones after it reserve as much.
@@ -248,6 +266,9 @@ What a crate that implements the traits of the library itself has to change:
   allocations; it was 9,005.
 - `qualified_type_name` of `&Option<T>`, `Box<Option<T>>` and other wrappers no
   longer calls the type non-null.
+- A `DateTime`, `Date`, `LocalTime`, `Uuid` or `Duration` that a resolver returns
+  is written without a `String` made for it, and so are the types of `std`, `uuid`
+  and `chrono` that are these scalars.
 - An edge of a connection takes no allocation of its own. A page of 100 edges takes
   28 in all; it was 1,189. The text of a cursor goes straight into the response,
   which `CursorType::write_cursor` does for a cursor type of your own.
@@ -340,6 +361,10 @@ What a crate that implements the traits of the library itself has to change:
   not name, with `UPLOAD_UNMAPPED_FILE`. The last `operations` and the last `map`
   used to win, and such files were dropped. The extensions have the name of the
   `part`, and so do those of `UPLOAD_MISSING_FILE`.
+- A multipart request whose `map` has a path that leads to no variable is refused
+  with status 400 and the code `UPLOAD_MALFORMED`, and is
+  `MultipartError::UnknownMapPath`. The file was dropped. `Request::set_upload`
+  returns whether there is a variable at the path.
 - `MultipartOptions::max_file_size` is for files only. The `operations` and the
   `map` were refused as well if they were larger.
 - `ParseRequestError::MissingFile` has the name of the part, in place of
@@ -586,6 +611,72 @@ What a crate that uses the library has to change:
   enables the others it needs, such as `http1`, `tokio` and `json`, itself.
 - `Rendered::deduplicate`, which wrote repeated objects only once, is removed.
 
+### Scalars
+
+- `DateTime` is a scalar of the library, with no feature and no other crate: an
+  instant and the offset from UTC that it is written with, in the format of
+  RFC 3339 both ways. It follows
+  <https://scalars.graphql.org/chillicream/date-time.html>, which is now the
+  `@specifiedBy` of the scalar, in place of the text of RFC 3339. `DateTimeError`
+  says why a text is none. It is converted from and to `SystemTime` and the types
+  of `chrono`, `time` and `jiff` with `TryFrom`.
+- The `DateTime` types of `chrono`, `time` and `jiff` are that scalar too: a schema
+  can have all of them, also `DateTime<Utc>` beside `DateTime<FixedOffset>`, with one
+  description for all. All read the same text. A space in place of the `T`, a
+  leap second, a time zone in brackets and a year of more than four digits, of
+  which each crate took some, are refused. The description in the schema is
+  another, and the same for all.
+- A dynamic schema has the scalar if it refers to it as `TypeRef::DATE_TIME`,
+  without registering it. One of that name that is registered is used in place of
+  it.
+- `Date` and `LocalTime` are scalars of the library too: the date and the time of
+  RFC 3339, as <https://scalars.graphql.org/chillicream/date.html> and
+  <https://scalars.graphql.org/chillicream/local-time.html> have them. The `Date`
+  of a `DateTime` is the one in UTC. A dynamic schema has them as `TypeRef::DATE`
+  and `TypeRef::LOCAL_TIME`.
+- `chrono::NaiveDate`, which was the scalar `NaiveDate`, and the `Date` types of
+  `time` and `jiff` are the scalar `Date`. `chrono::NaiveTime`, which was
+  `NaiveTime`, and `jiff::civil::Time`, which was `Time`, are `LocalTime`. An
+  argument with a year of more than four digits, with a leap second or without two
+  digits for each part is refused.
+- `Uuid` is the scalar `UUID`, with no feature, and the type of the `uuid` crate is
+  it too. An argument has 36 characters with hyphens, as
+  <https://scalars.graphql.org/chillicream/uuid.html> has it: one in braces, after
+  `urn:uuid:` or without hyphens is refused. That page is now its `@specifiedBy`,
+  in place of RFC 4122. A dynamic schema has it as `TypeRef::UUID`.
+- `Duration` is a scalar of the library: a length of time in days of 24 hours,
+  hours, minutes and seconds, as text of ISO 8601 such as `P1DT2H30M`.
+  `std::time::Duration` is the same scalar. Weeks on their own are read. Years,
+  months and a negative duration are refused, and there is one way to write each.
+  A dynamic schema has it as `TypeRef::DURATION`.
+- `chrono::Duration`, with the feature `chrono-duration`, is that scalar. Its text
+  has days, hours and minutes, and not all of it in seconds. A year or a month in
+  an argument, which was 365 or 30 days, is refused. A negative one in a response
+  is an error at its field: it was text that could not be read. The crate `iso8601`
+  is no dependency any more. `jiff::SignedDuration` is the scalar too.
+- `jiff::Span`, which has years and months, is the scalar `Span`, and was
+  `Duration`. Its `@specifiedBy` is
+  <https://scalars.graphql.org/chillicream/duration.html>, and an argument is ISO
+  8601 only: text such as `1 year 2 months` is refused.
+- `Long` is a scalar of the library: a whole number of 64 bits, a JSON number both
+  ways, as <https://scalars.graphql.org/chillicream/long.html> has it. It has all
+  its bits whatever `int_width` is set to. A dynamic schema has it as
+  `TypeRef::LONG`.
+- `Bytes` is a scalar of the library: base64 text of RFC 4648 with the standard
+  alphabet and padding. An argument may also be URL-safe or without padding.
+  `SchemaBuilder::limit_decoded_bytes` limits an argument, to 16 MiB by default,
+  before it is decoded. A dynamic schema has it as `TypeRef::BYTES`.
+- `bytes::Bytes` is that scalar. It was a list of numbers in a response, and an
+  argument of it could not be sent as JSON. `Value::Binary` is no value of it.
+- `Json` and `serde_json::Value` are one scalar, `JSON`, as they were. A dynamic
+  schema has it as `TypeRef::JSON`.
+- `BigInt` and `BigDecimal`, with the feature `big-numbers`: exact numbers of any
+  size, as text in a response. An argument is text, or an integer of 64 bits. Any
+  other number is refused, as it is not exact any more. They have no arithmetic,
+  and compare by their value. `SchemaBuilder::limit_big_number_digits` limits the
+  digits of an argument, 4,096 by default. A dynamic schema has them as
+  `TypeRef::BIG_INT` and `TypeRef::BIG_DECIMAL`.
+
 ### Behaviour
 
 - An error in a field that may be `null` makes that field `null`, and nothing
@@ -598,9 +689,20 @@ What a crate that uses the library has to change:
   specification has it, also inside a `Json`, a map or a type of `scalar!`. It was
   written as `null`, also where the type does not allow that. `to_value` and
   `value!` fail for one, and `JsonWriter::float` returns a `Result`.
+- `Value` and `Number` are made from an `f64` or an `f32` with `TryFrom`, which
+  fails for a float that is infinite or not a number. `From` is gone: it gave
+  `null` for one. `Value::from_f64` returns an `Option`, and `From<Number>` is new.
+  Such a float is also refused when a `Value` is read from a format that has them.
 - `CursorType::encode_cursor` and `write_cursor` return a `Result`, and a cursor
   that cannot be written, such as an `OpaqueCursor` of a value that has no JSON, is
-  an error at its field. It was an empty cursor.
+  an error at its field. It was an empty cursor. An `OpaqueCursor` with a float in
+  it that is infinite or not a number is such an error too. It had `null` for the
+  float, which failed when the cursor came back.
+- An `f32` or `f64` cursor that is `NaN` or infinite is refused both ways. The
+  `Error` of these cursors is `connection::FloatCursorError`, and was
+  `ParseFloatError`.
+- `json::to_string` and `json::to_vec` fail for a float that is infinite or not a
+  number, with `ErrorKind::Unwritable`, as `to_value` does. They wrote `null`.
 - `InputType::to_value` returns a `Result`. A default that has no value is
   `SchemaError::InvalidDefault`, and an argument of a directive that has none is
   `SchemaError::InvalidDirectiveArgument`; both were `null`. The `apply` of a
@@ -612,14 +714,13 @@ What a crate that uses the library has to change:
   no longer that of the type in it.
 - `Int` has 32 bits in a response, as the specification has it. An `i64`, `u64`,
   `u32`, `usize`, `isize` or `NonZero` of these that does not fit is an error at
-  its field. Give larger numbers a scalar of their own, and return that:
-  `#[derive(NewType)] #[graphql(name = "Long")] struct Long(i64);`
+  its field. Return the scalar `Long` for larger numbers.
 - `Int` has 32 bits in an argument too. Every integer type of Rust is published as
   `Int`, `u64` and `NonZeroU64` as well, so a field or an argument of these cannot
   carry more than 2147483647: ids, sizes in bytes and counters that may be larger
   need a scalar of their own. A `NewType` with a name of its own accepts and
   returns all numbers of the type in it, through the new
-  `ScalarType::parse_long` and `is_valid_long`.
+  `ScalarType::parse_long` and `check_long`.
 - `SchemaBuilder::int_width`, for static and dynamic schemas, sets how many bits
   an `Int` has: `IntWidth::Bits32`, the default, or `IntWidth::Bits64`. The latter
   accepts and returns all numbers of the Rust type behind an `Int`, up to
@@ -651,8 +752,9 @@ What a crate that uses the library has to change:
   where the type is a scalar of 64 bits. One that the type does not hold does not
   compile, or is `SchemaError::InvalidDefault` for an `Int`.
 - An item of a subscription that is an error makes the field `null` if it may be,
-  and the events after it are sent. An error of the resolver itself, or of its
-  arguments, refuses the subscription: there is one response, without `data`.
+  and is the last event: see "GraphQL specification". An error of the resolver
+  itself, or of its arguments, refuses the subscription: there is one response,
+  without `data`.
 - In `ValidationMode::Fast` a literal that does not fit into 32 bits is refused
   for an `Int` too, when the argument is read.
 - The concrete types of a generic union implement `UnionType`. They implemented
@@ -730,6 +832,16 @@ follows the specification now:
   the variable it is given. It was read as null before, or refused. This holds
   for complexity expressions, and for the arguments and input objects of dynamic
   schemas, whose subscriptions and input objects ignored their defaults.
+- A value that a scalar refuses, `"2024-02-30"` for a `Date`, is an error of the
+  request, for a variable and in the document: nothing is executed, there is no
+  `data`, and the error has the code `BAD_USER_INPUT` and says why. It was an
+  error of each field that used the value, after others had run. For this,
+  `ScalarType::check`, which returns the reason, takes the place of `is_valid`,
+  which returned a `bool` and was `true` unless it was written. It is `parse`
+  unless you write it. `dynamic::Scalar::validator` takes a function that returns
+  a `Result` with the reason. In `registry::MetaType::Scalar` the field is `check`,
+  a `ScalarCheckFn`. A default in the schema that `parse` refuses is an error of
+  `finish`.
 - A nullable variable may be used for a non-null argument or input field that has
   a default, and a `[T]!` for a `[T]`. A nullable variable whose default is null
   may not be used where null does not fit.
@@ -740,8 +852,7 @@ follows the specification now:
 - `Int` is a signed integer of 32 bits, whatever the Rust type of the argument is.
   A value outside -2147483648 to 2147483647 is refused in the document, in the
   variables and as a default in the schema, where an `i64` or a `u64` took it
-  before. For larger numbers, use a scalar of your own instead:
-  `#[derive(NewType)] #[graphql(name = "Long")] struct Long(i64);`. Clients then
+  before. For larger numbers, use the scalar `Long` instead. Clients then
   declare their variables as `Long`. Scalars with another name are not affected.
 - A variable in the field of a oneof input object has to be of a non-null type or
   have a default that is not null: `$id: Int!` and not `$id: Int` for
@@ -775,7 +886,17 @@ follows the specification now:
   combinations of selections. The error has the code
   `ErrorCode::TooManyFieldComparisons` and the `limit`.
 - The arguments of a document in the cache are only checked again if a variable is
-  null where that may not fit, or is part of the literal of a scalar.
+  part of the literal of a scalar.
+- Null for a nullable variable is an error of the field if it does not fit the
+  argument or input field that the variable is used for, which may be where one of
+  the two has a default. The whole request was refused.
+- Null is refused for an argument or input field that is a list of values which may
+  be null, such as `Vec<Option<i32>>`. It was a list with one null, where validation
+  let it through. For an array `[T; 1]`, a single value stands for a list of one, as
+  for the other lists.
+- A dynamic schema refuses null for an argument or input field that is not
+  nullable, and one that is left out, in `ValidationMode::Fast` too. The resolver
+  was called with it.
 - Suggestions for the arguments of directives are not made with
   `SchemaBuilder::disable_suggestions`. There are at most five for a name.
 - A subscription has exactly one field at its root, counted after fragments. Two
@@ -805,9 +926,14 @@ follows the specification now:
   deprecate it in the interface too. A field may return a member of the union, or a type that
   implements the interface, that the field of its interface returns, which was
   refused before.
-- An error in the stream of a subscription field of a dynamic schema is that of
-  one event, as in a schema of Rust types, and the events after it are sent. It
-  ended the subscription. A stream that cannot go on ends after its error.
+- An item of a subscription's stream that is an `Err` ends the subscription: the
+  response with the error is the last one. In a schema of Rust types the events
+  after it were sent. Return a union, or another type that has the failure as a
+  value, for a subscription that goes on. An error in a field of an event is still
+  that of one event. In a dynamic schema, the response has the `data` and the path
+  that it has in a schema of Rust types.
+- `Extension::execute` is called for a query or a mutation that a dynamic schema
+  runs over a WebSocket, as it is for a schema of types.
 - A field of a dynamic schema for which `FieldValue::NULL` is returned is null
   also if its type is an object or a list. It was an object whose fields were
   resolved, or an error. Return `FieldValue::owned_any(())` for an object without
@@ -825,6 +951,12 @@ follows the specification now:
   one name are the error `DuplicateType`, which names them both, and two
   directives of one name the error `Duplicate`: both were panics. `Schema` does not
   implement `Default` any longer, as that cannot return an error.
+- Two scalars of one name are `DuplicateType` as well, and so are a scalar and
+  another type. The first of them was used for both, with its description and its
+  check. This is for a `Long` or a `DateTime` of your own in a schema that also has
+  the one of the library. The types that the library has for one scalar, `i32` and
+  `u64` for example, and one generic type with several parameters, are no conflict.
+  `registry::MetaType::Scalar` has a `rust_typename`.
 - The types of a dynamic schema do not panic on a field, or an interface to
   implement, that is added twice. `finish` returns `Duplicate` or
   `DuplicateInterface`. It does so for an argument and an enum value that is added
@@ -997,6 +1129,8 @@ Documents that are read differently:
   `rust-toolchain.toml`. The oldest supported version is Rust 1.97.
 - CI is this repository's own and runs through `cargo xtask ci`. It covers the
   core crates and the axum and actix-web integrations.
+- `cargo xtask ci miri` runs the tests of the modules with `unsafe` code in Miri,
+  and is a check of CI.
 - Releases are made by `.github/workflows/release.yml`, which publishes to
   crates.io through trusted publishing.
 - `cargo xtask compile-bench` measures what a crate with a large schema costs to

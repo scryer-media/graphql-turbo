@@ -133,7 +133,8 @@ error_codes! {
     /// The request or a file in it is larger than the server allows. The
     /// extensions have the `limit`, in bytes, if it is one of this library.
     PayloadTooLarge = "PAYLOAD_TOO_LARGE",
-    /// The multipart body, or the map of its files, is malformed.
+    /// The multipart body, or the map of its files, is malformed. If the map has a
+    /// path that leads to no variable, the extensions have the name of the `part`.
     UploadMalformed = "UPLOAD_MALFORMED",
     /// The multipart body lacks a file that its map names. The extensions have the
     /// name of the `part`.

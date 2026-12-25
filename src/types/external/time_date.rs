@@ -2,26 +2,39 @@ use time::{Date, format_description::FormatItem, macros::format_description};
 
 use super::text_view;
 use crate::{
-    InputValueError, InputValueResult, Scalar, ScalarType, Value,
+    DateError, InputValueResult, ScalarType, Value,
     resolver_utils::{Returned, View},
+    types::native::{native_scalar, parse_as},
 };
 
 const DATE_FORMAT: &[FormatItem<'_>] = format_description!("[year]-[month]-[day]");
 
-/// ISO 8601 calendar date without timezone.
-/// Format: %Y-%m-%d
-///
-/// # Examples
-///
-/// * `1994-11-13`
-/// * `2000-02-24`
-#[Scalar(internal, name = "Date")]
+impl TryFrom<Date> for crate::Date {
+    type Error = DateError;
+
+    fn try_from(value: Date) -> Result<Self, Self::Error> {
+        let year = u32::try_from(value.year()).map_err(|_| DateError::OutOfRange)?;
+        Self::new(year, u8::from(value.month()).into(), value.day().into())
+    }
+}
+
+impl TryFrom<crate::Date> for Date {
+    type Error = DateError;
+
+    fn try_from(value: crate::Date) -> Result<Self, Self::Error> {
+        let part = |part| u8::try_from(part).map_err(|_| DateError::OutOfRange);
+        let year = i32::try_from(value.year()).map_err(|_| DateError::OutOfRange)?;
+        let month = part(value.month())?.try_into();
+        let month = month.map_err(|_| DateError::OutOfRange)?;
+        Self::from_calendar_date(year, month, part(value.day())?).map_err(|_| DateError::OutOfRange)
+    }
+}
+
+native_scalar!(Date as crate::Date);
+
 impl ScalarType for Date {
     fn parse(value: Value) -> InputValueResult<Self> {
-        match &value {
-            Value::String(s) => Ok(Self::parse(s, &DATE_FORMAT)?),
-            _ => Err(InputValueError::expected_type(value)),
-        }
+        parse_as::<crate::Date, _>(&value)
     }
 
     fn to_value(&self) -> Value {

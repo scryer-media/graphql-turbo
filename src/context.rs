@@ -16,12 +16,13 @@ use serde::{
 };
 
 use crate::{
-    Error, ErrorCode, InputType, InputValueError, IntWidth, Lookahead, Name, OneofObjectType,
-    PathSegment, Pos, Positioned, Result, ServerError, ServerResult, UploadValue, Value,
+    Error, ErrorCode, InputType, InputValueError, Lookahead, Name, OneofObjectType, PathSegment,
+    Pos, Positioned, Result, ServerError, ServerResult, UploadValue, Value,
     document_cache::Prepared,
     error::input_server_error,
     extensions::Extensions,
     hash::IndexMap,
+    int_width::InputRules,
     parser::types::{Directive, Field, FragmentDefinition, Selection, SelectionSet},
     schema::{IntrospectionMode, SchemaEnv},
 };
@@ -649,9 +650,9 @@ pub(crate) struct Argument {
     is_absent: bool,
     /// Why there is no value.
     err: Option<ServerError>,
-    int_width: IntWidth,
-    /// The width that was the one of this thread before the value was parsed.
-    before: Option<IntWidth>,
+    rules: InputRules,
+    /// The rules that were those of this thread before the value was parsed.
+    before: Option<InputRules>,
 }
 
 impl Drop for Argument {
@@ -663,7 +664,7 @@ impl Drop for Argument {
 }
 
 impl Argument {
-    pub(crate) fn new(pos: Pos, value: ServerResult<Option<Value>>, int_width: IntWidth) -> Self {
+    pub(crate) fn new(pos: Pos, value: ServerResult<Option<Value>>, rules: InputRules) -> Self {
         let (value, err) = match value {
             Ok(value) => (value, None),
             Err(err) => (None, Some(err)),
@@ -673,15 +674,15 @@ impl Argument {
             value,
             is_absent: false,
             err,
-            int_width,
+            rules,
             before: None,
         }
     }
 
-    /// The value to parse. An `Int` has the width of the schema until this is
-    /// dropped.
+    /// The value to parse. The rules of the schema are those of this thread until
+    /// this is dropped.
     fn take(&mut self) -> Option<Value> {
-        self.before = Some(self.int_width.enter());
+        self.before = Some(self.rules.enter());
         self.value.take()
     }
 
@@ -689,15 +690,15 @@ impl Argument {
     pub(crate) fn find(
         value: Option<&Positioned<InputValue>>,
         variable: &FindVariable<'_>,
-        int_width: IntWidth,
+        rules: InputRules,
     ) -> Self {
         let mut argument = match value {
             Some(value) => Self::new(
                 value.pos,
                 resolve_input_value(value.node.clone(), value.pos, variable),
-                int_width,
+                rules,
             ),
-            None => Self::new(Pos::default(), Ok(None), int_width),
+            None => Self::new(Pos::default(), Ok(None), rules),
         };
         argument.is_absent = argument.value.is_none() && argument.err.is_none();
         argument
@@ -723,12 +724,12 @@ impl Argument {
 }
 
 impl QueryEnv {
-    fn argument(&self, arguments: &Arguments, name: &str, int_width: IntWidth) -> Argument {
+    fn argument(&self, arguments: &Arguments, name: &str, rules: InputRules) -> Argument {
         let value = arguments
             .iter()
             .find(|(it, _)| it.node.as_str() == name)
             .map(|(_, value)| value);
-        Argument::find(value, &|name, pos| self.var_value(name, pos), int_width)
+        Argument::find(value, &|name, pos| self.var_value(name, pos), rules)
     }
 
     /// All arguments as one object.
@@ -820,9 +821,9 @@ fn resolve_input_value(
 
 impl<'a> ContextBase<'a, &'a Positioned<Field>> {
     fn argument(&self, name: &str) -> Argument {
-        let int_width = self.schema_env.registry.int_width;
+        let rules = self.schema_env.registry.input;
         self.query_env
-            .argument(&self.item.node.arguments, name, int_width)
+            .argument(&self.item.node.arguments, name, rules)
     }
 
     /// An argument of the field.
@@ -863,7 +864,7 @@ impl<'a> ContextBase<'a, &'a Positioned<Field>> {
         let object = self
             .query_env
             .arguments_as_object(&self.item.node.arguments);
-        Argument::new(self.item.pos, object, self.schema_env.registry.int_width).parse(None)
+        Argument::new(self.item.pos, object, self.schema_env.registry.input).parse(None)
     }
 
     /// Creates a uniform interface to inspect the forthcoming selections.
@@ -958,9 +959,9 @@ impl<'a> ContextBase<'a, &'a Positioned<Field>> {
 
 impl<'a> ContextBase<'a, &'a Positioned<Directive>> {
     fn argument(&self, name: &str) -> Argument {
-        let int_width = self.schema_env.registry.int_width;
+        let rules = self.schema_env.registry.input;
         self.query_env
-            .argument(&self.item.node.arguments, name, int_width)
+            .argument(&self.item.node.arguments, name, rules)
     }
 
     #[doc(hidden)]

@@ -16,7 +16,7 @@ version = "8.0.0"
 [features]
 apollo_tracing = ["dep:chrono"]
 chrono = ["dep:chrono"]
-chrono-duration = ["dep:chrono", "dep:iso8601"]
+chrono-duration = ["dep:chrono"]
 dataloader = ["dep:lru"]
 decimal = ["dep:rust_decimal"]
 default = ["resolvers", "serde_json"]
@@ -39,6 +39,8 @@ graphiql = []
 # SipHash of the standard library.
 hash-rapidhash = ["graphql-turbo-value/hash-rapidhash"]
 hash-siphash = ["graphql-turbo-value/hash-siphash"]
+# The scalars `BigInt` and `BigDecimal`.
+big-numbers = []
 # Run queries by their hash, or only those of a list.
 persisted-queries = ["dep:sha2"]
 # Compile the resolvers and all else that executes a request. A build without it is
@@ -94,7 +96,6 @@ chrono = { version = "0.4.37", optional = true, default-features = false, featur
   "std",
 ] }
 chrono-tz = { version = "0.10.0", optional = true }
-iso8601 = { version = "0.6.1", optional = true }
 jiff = { version = "0.2.18", optional = true }
 log = { version = "0.4.21", optional = true }
 num-traits = { version = "0.2.18", optional = true }

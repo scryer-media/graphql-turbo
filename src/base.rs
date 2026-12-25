@@ -205,6 +205,10 @@ impl<T: OutputType, E: Into<Error> + Send + Sync + Clone> Output for Result<T, E
             Err(err) => Returned::view(no_value(err.into(), T::qualified_type_name)),
         }
     }
+
+    fn is_error(&self) -> bool {
+        self.is_err()
+    }
 }
 
 impl<T: OutputType + ?Sized> OutputType for &T {

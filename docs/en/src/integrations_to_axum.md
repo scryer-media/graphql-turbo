@@ -69,7 +69,7 @@ Some clients take any status but 200 for a failure of the network, and do not sh
 
 This library neither compresses nor decompresses. A request with a `Content-Encoding` that nothing in front of the handler decoded is refused with status 415. The limits of `RequestOptions` count the bytes after decompression, and reading stops where one is passed, so a small body cannot become a large one in memory.
 
-With `tower-http`, a request passes a limit on what is sent, then the decompression, then the handler, and the response is compressed after that. In a `Router`, each layer is around those before it:
+With `tower-http` and its features `limit`, `decompression-gzip` and `compression-gzip`, or those of other encodings, a request passes a limit on what is sent, then the decompression, then the handler, and the response is compressed after that. In a `Router`, each layer is around those before it:
 
 ```rust,ignore
 use tower_http::{

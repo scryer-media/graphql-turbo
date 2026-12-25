@@ -162,6 +162,10 @@ impl ScalarType for Even {
         }
     }
 
+    fn check(_: &Value) -> Result<(), InputValueError<Self>> {
+        Ok(())
+    }
+
     fn to_value(&self) -> Value {
         Value::from(self.0)
     }
@@ -269,7 +273,7 @@ async fn an_argument_that_is_refused() {
     );
 }
 
-/// The type of the argument refuses the value, which validation does not see.
+/// The type of the argument refuses the value, which its check does not say.
 #[tokio::test]
 async fn an_argument_that_is_not_parsed() {
     for (name, rest) in [("even", ""), ("evenLate", ""), ("evenRows", " { id }")] {
@@ -397,15 +401,11 @@ async fn messages_of_a_subscription() {
                 "data": { "numbers": null },
                 "errors": [error("bad", 16, json!(["numbers"]))],
             }),
-            json!({ "data": { "numbers": 3 } }),
         ],
     );
     assert_eq!(
         run("subscription { strict }").await,
-        [
-            json!({ "data": null, "errors": [error("bad", 16, json!(["strict"]))] }),
-            json!({ "data": { "strict": 3 } }),
-        ],
+        [json!({ "data": null, "errors": [error("bad", 16, json!(["strict"]))] })],
     );
     // There is no stream, so there is one answer and no data.
     assert_eq!(

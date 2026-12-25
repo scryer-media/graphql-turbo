@@ -8,6 +8,8 @@ mod input;
 mod list;
 mod object;
 mod output;
+#[allow(unsafe_code)]
+mod pinned;
 mod plan;
 mod rows;
 mod scalar;

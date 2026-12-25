@@ -54,7 +54,8 @@ axum = "0.8"
 | GraphQL Playground 和 Altair 页面 | `http::GraphiQLSource`，需要特性 `graphiql` |
 | `GraphiQLSource::plugins` | |
 | 校验器 `email`、`url`、`ip`、`uuid` 和 `min_password_strength` | `graphql-turbo-extras` 的 `EmailAddress`、`url::Url`、`std::net::IpAddr`、`uuid::Uuid`，或 `custom` 校验器 |
-| 特性 `bigdecimal`、`bson`、`cbor`、`hashbrown` 和 `smol_str` | [自定义标量](custom_scalars.md) |
+| 特性 `bigdecimal` | 特性 `big-numbers` 的 [`BigDecimal`](custom_scalars.md#任意大小的数字)，该库可以读取它的文本。带小数点的参数必须是字符串，即 `"1.5"` |
+| 特性 `bson`、`cbor`、`hashbrown` 和 `smol_str` | [自定义标量](custom_scalars.md) |
 | 主包中的扩展 `OpenTelemetry` | `graphql-turbo-extras` 中的同名扩展，需要其特性 `opentelemetry` |
 | 特性 `custom-error-conversion` | trait `ErrorExtensions` |
 | 特性 `tokio-sync`、`tokio-timer` 和 `unblock` | 定时器使用 `tokio`；`tempfile` 使用 tokio 的线程 |
@@ -110,6 +111,7 @@ graphql-turbo-axum = { version = "8.0.0", default-features = false, features = [
 | ``the `?` operator can only be applied to values that implement `Try` `` | [直接调用解析函数](#直接调用解析函数)、[上传](#上传) |
 | ``method `encode_cursor` has an incompatible type for trait`` | [游标连接](#游标连接) |
 | ``method `to_value` has an incompatible type for trait`` | [手写的类型](#手写的类型) |
+| ``the trait bound `Value: From<f64>` is not satisfied`` | [可空字段中的错误](#可空字段中的错误) |
 | ``missing field `code` in initializer`` | [带错误码的错误](#带错误码的错误) |
 | ``attempted to take value of method `extensions` on type `ServerError` ``，或 `locations`、`path`、`source`，`Error` 也一样 | [带错误码的错误](#带错误码的错误) |
 | `.layer(..)` 处的 ``type annotations needed`` | [一次真实迁移中遇到的问题](#一次真实迁移中遇到的问题) |
@@ -671,15 +673,11 @@ Rust 的每种整数类型在模式中都是 `Int`，而 GraphQL 的 `Int` 是 3
 
 这涉及 `i64`、`u64`、`isize`、`usize`、`u32` 及其 `NonZero` 类型。请检查 ID、以字节计的大小、计数器和以毫秒计的时间，它们可能只在生产环境中才会超过 2,147,483,647。
 
-有两种办法。第一种是有自己名字的标量，它可以承载其 Rust 类型的所有数字：
+有两种办法。第一种是 64 位的标量 `Long`：
 
 ```rust
 # extern crate graphql_turbo;
 use graphql_turbo::*;
-
-#[derive(NewType)]
-#[graphql(name = "Long")]
-struct Long(i64);
 
 struct Query;
 
@@ -695,7 +693,9 @@ impl Query {
 let schema = Schema::build(Query, EmptyMutation, EmptySubscription).finish().unwrap();
 ```
 
-该字段在模式中的类型从 `Int` 变为 `Long`。客户端要把变量声明为 `$atLeast: Long!`，使用生成类型的客户端要把 `Long` 映射为 64 位的类型。
+该字段在模式中的类型从 `Int` 变为 `Long`。客户端要把变量声明为 `$atLeast: Long!`，使用生成类型的客户端要把 `Long` 映射为 64 位的类型。`u64` 请[定义自己的标量](custom_scalars.md#超过-32-位的整数)。
+
+如果已有自己的 `Long`，请删除它，或按名称导入它。
 
 第二种办法保持模式不变，为整个模式设置 `Int` 的宽度：
 
@@ -717,6 +717,36 @@ let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
 
 无论类型叫什么，JavaScript 只能精确表示不超过 9,007,199,254,740,991 的整数。
 
+### 日期只有一种格式
+
+`chrono`、`time`和`jiff`的`DateTime`是同一个标量，而且库本身[不依赖它们](custom_scalars.md#日期和时间)就提供这个标量。参数是 RFC 3339 格式的日期和时间，中间是`T`或`t`，并带有偏移量。以下写法以前被其中一些库接受，现在会被拒绝：
+
+- 用空格代替`T`：`2024-02-29 12:30:00Z`。
+- 闰秒：`2016-12-31T23:59:60Z`。
+- 方括号中的时区：`2024-02-29T12:30:00+01:00[Europe/Vienna]`。`jiff::Zoned`仍然接受。
+- 小数点后超过九位，以及不是四位数的年份。
+
+输出没有变化。SDL 中该标量的`@specifiedBy`和描述与以前不同。
+
+单独的日期和时间也各有一个名称和一种格式。如果客户端在变量中写了它们的名称，则需要修改：
+
+| Rust 类型 | 以前 | 现在 |
+| --- | --- | --- |
+| `chrono::NaiveDate` | `NaiveDate` | `Date` |
+| `chrono::NaiveTime` | `NaiveTime` | `LocalTime` |
+| `jiff::civil::Time` | `Time` | `LocalTime` |
+| `jiff::Span` | `Duration` | `Span` |
+
+`Date`参数由四位数的年份、两位数的月份和两位数的日组成。`LocalTime`参数必须包含秒，小数点后最多九位，不接受闰秒。
+
+`bytes::Bytes`是 base64 文本，不再是数字列表，现在也可以作为参数发送。
+
+`chrono::Duration`的文本包含天、小时和分钟：是`PT1H30M`而不是`PT5400S`。参数中的年和月会被拒绝，响应中的负值是其字段的错误。
+
+`jiff::Span`保留年和月，名称改为`Span`。参数是 ISO 8601 格式，例如`P1Y2M`，不再接受`1 year 2 months`这样的文本。如果没有年、月或负值，请返回`jiff::SignedDuration`，它是`Duration`。
+
+`use graphql_turbo::*`现在包含`DateTime`、`Date`、`LocalTime`、`Duration`、`Uuid`、`Long`和`Bytes`。按名称导入的类型（如`use chrono::DateTime`）优先于它。两个通配符导入无法决定使用哪一个，编译器会报错。
+
 ### 变量按类型检查
 
 请求的每个变量在执行之前都会按操作声明的类型检查，无论它是否被使用。声明的类型还必须适合使用该变量的位置。
@@ -727,10 +757,13 @@ let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
 | `query ($n: Int) { item(n: $n) { name } }`，而参数是 `item(n: Int!)` | 拒绝，除非参数有默认值。声明为 `$n: Int!` |
 | `query ($ids: [ID!]) { users(ids: $ids) { name } }`，而参数是 `users(ids: [ID!]!)` | 拒绝。声明为 `[ID!]!` |
 | `$n: Int!` 的值为 `{"n": "5"}` | 拒绝 |
+| `$on: Date!` 的值为 `{"on": "2024-02-30"}`，或任何标量拒绝的值 | 拒绝。以前是使用它的字段的错误 |
 | `$n: Int!` 没有值 | 拒绝，即使使用它的参数可以为空 |
 | `$n: Int` 没有值，而参数有默认值 | 参数取默认值。以前是 null，或被拒绝 |
 
 声明错误的错误码是 `GRAPHQL_VALIDATION_FAILED`，值错误的错误码是 `BAD_USER_INPUT`。变量值的错误在扩展中带有 `variable` 和指向错误部分的 `path`。
+
+写在文档中的值也这样检查。在你自己的标量中，`ScalarType::check` 取代了 `is_valid`。它在 `InputValueError` 中返回原因，不实现时调用 `parse`，所以大多数标量只需去掉 `is_valid`。`dynamic::Scalar::validator` 的函数同样返回带有原因的 `Result`。
 
 ### 更多文档会被拒绝
 
@@ -763,6 +796,8 @@ type Query { user: User, version: String! }
 如果 `user` 的解析函数失败，响应包含 `{"user": null, "version": "1.0"}` 和该错误。如果缺少某个字段时对象就没有意义，请返回 `Result<User>` 而不是 `Result<Option<User>>`。
 
 无穷大或非数字的浮点数，以及无法序列化的标量，是其字段的错误，在 `Json`、映射或 `scalar!` 的类型内部也是如此。以前它们会写成 `null`，即使字段的类型是 `Float!`。
+
+`Value` 不再能通过 `From` 从 `f64` 或 `f32` 转换，以前这类浮点数会变成 `null`。请使用 `Value::try_from(float)?`，或返回 `Option` 的 `Value::from_f64(float)`。传给 `FieldValue::value`、`InputValue::default_value`、`Error::with_extension` 或 `ErrorExtensionValues::set` 的浮点数也是如此。
 
 ### HTTP 状态码和内容类型
 
@@ -829,7 +864,7 @@ let options = RequestOptions::default()
 
 axum 的 `DefaultBodyLimit` 对处理函数和提取器不起作用。如果你以前提高了它，请把 `max_json_size` 设为相同的值。`max_num_files` 计算的是文件数；以前它限制的是整个请求的大小。文件的限制接受数字或 `None`。
 
-如果上传含有 `map` 没有列出的文件、两个同名的部分，或 `map` 两次列出同一个文件，也会被拒绝。以前这些部分会被丢弃，或以最后一个为准。
+如果上传含有 `map` 没有列出的文件、两个同名的部分，`map` 两次列出同一个文件，或 `map` 中有路径不指向任何变量，也会被拒绝。以前这些部分会被丢弃，或以最后一个为准。客户端必须发送文件对应的变量，通常为 `null`。`Request::set_upload` 返回是否存在这样的变量。
 
 ### 编码过的请求体
 
@@ -888,7 +923,7 @@ axum 的 `DefaultBodyLimit` 对处理函数和提取器不起作用。如果你�
 
 ### 订阅
 
-- 流中的错误元素是带有该错误的一个事件，其后的事件照常发送。如果错误应该结束订阅，请在它之后结束流。
+- 流中的 `Err` 元素会在带有该错误的响应之后结束订阅，这是规范的规定。以前其后的事件会继续发送。如果订阅应该在失败之后继续，请[把失败作为值返回](subscription.md#错误)，例如放在联合中。事件的某个字段出错不会结束订阅。
 - 解析函数失败或参数不被接受时，订阅会以一个响应拒绝。
 - 发送给 `Schema::execute` 的订阅会被拒绝。
 
@@ -901,6 +936,7 @@ axum 的 `DefaultBodyLimit` 对处理函数和提取器不起作用。如果你�
 以下是 `finish` 的错误：
 
 - 模式中有两个同名的 Rust 类型（`DuplicateType`），例如两个模块各有一个 `User`，或泛型类型没有为每种用法命名。以前会 panic，在动态模式中则以最后一个为准。
+- 你自己的标量与模式中的另一个标量同名，例如在库的 `Long`、`DateTime`、`Duration`、`UUID`、`Bytes` 或 `JSON` 之外又有一个。以前两者都使用先出现的那个。请使用库的标量，或用 `#[Scalar(name = "..")]` 给你的标量换一个名称，客户端会看到这个名称。如果你的标量在客户端看来与库的完全一样，可以把允许重复的名称传给 `Schema::build_with_ignore_name_conflicts`，描述和检查由模式中先出现的类型提供。
 - 默认值不属于其类型，或超出 `Int` 的范围。`Json<Value>` 上的 `#[graphql(default)]` 就是一例：它是 `null`，而 `JSON!` 不允许。请使用 `Option<Json<Value>>`。
 - 已弃用的必填参数或输入字段。
 - 已弃用的字段，而其接口的字段没有弃用。

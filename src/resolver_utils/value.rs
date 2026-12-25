@@ -1,4 +1,4 @@
-use std::{future::Future, pin::Pin};
+use std::future::Future;
 
 use crate::{
     ContextSelectionSet, ErrorCode, IntWidth, JsonWriter, Name, Positioned, QueryPathNode,
@@ -10,10 +10,11 @@ use crate::{
         fields::{resolve_object, write_object_now},
         list::{Items, resolve_items},
         output::{Kind, Returned, View, signed_fits, unsigned_fits},
+        pinned::Pinned,
     },
 };
 
-pub(super) type BoxValue<'a> = Pin<Box<dyn Future<Output = ServerResult<Value>> + Send + 'a>>;
+pub(super) type BoxValue<'a> = Pinned<dyn Future<Output = ServerResult<Value>> + Send + 'a>;
 
 /// Resolves a value with the selection set of its field. `ty` is the type it has
 /// in the schema, when extensions are to be told.
@@ -42,11 +43,18 @@ pub(super) async fn resolve_view<'a>(
         Kind::Leaf(leaf) => leaf
             .value()
             .map_err(|err| ctx.set_error_path(err.into_server_error(field.pos))),
+        Kind::Short(scalar) => scalar
+            .leaf()
+            .value()
+            .map_err(|err| ctx.set_error_path(err.into_server_error(field.pos))),
         kind if let Some(err) = out_of_range(kind, ctx.schema_env.registry.int_width) => {
             let code = ErrorCode::InternalServerError;
             Err(ctx.set_error_path(ServerError::coded(code, err, Some(field.pos))))
         }
-        kind => Ok(simple(kind)),
+        kind => simple(kind).map_err(|err| {
+            let code = ErrorCode::InternalServerError;
+            ctx.set_error_path(ServerError::coded(code, err, Some(field.pos)))
+        }),
     };
     match result {
         Err(err) if nullable => {
@@ -59,34 +67,33 @@ pub(super) async fn resolve_view<'a>(
 
 pub(crate) const INT_TOO_WIDE: &str = "Int cannot represent a value that does not fit in 32 bits.";
 
-/// What is wrong with a number that its scalar cannot represent.
+/// What is wrong with an integer that its scalar cannot represent.
 fn out_of_range(kind: &Kind<'_>, int_width: IntWidth) -> Option<String> {
     match kind {
         Kind::WideInt(_) | Kind::WideUInt(_) if int_width == IntWidth::Bits64 => return None,
         Kind::WideInt(value) if !signed_fits(*value) => {}
         Kind::WideUInt(value) if !unsigned_fits(*value) => {}
-        Kind::Float(value) if !value.is_finite() => {
-            return Some(format!("Float cannot represent the value {value}."));
-        }
         _ => return None,
     }
     Some(INT_TOO_WIDE.to_owned())
 }
 
-/// The value of something that has nothing in it. Others are not asked for.
-fn simple(kind: &Kind<'_>) -> Value {
-    match kind {
+/// The value of something that has nothing in it, or what is wrong with it.
+/// Others are not asked for.
+fn simple(kind: &Kind<'_>) -> Result<Value, String> {
+    Ok(match kind {
         Kind::Bool(value) => Value::Boolean(*value),
         Kind::Int(value) | Kind::WideInt(value) => Value::from(*value),
         Kind::UInt(value) | Kind::WideUInt(value) => Value::from(*value),
-        Kind::Float(value) => Value::from(*value),
+        Kind::Float(value) => Value::from_f64(*value)
+            .ok_or_else(|| format!("Float cannot represent the value {value}."))?,
         Kind::Str(value) => Value::from(*value),
         Kind::Enum(name) => Value::Enum(Name::new(name)),
         Kind::Text(value) => Value::from(value.as_str()),
         Kind::Number(value) => Value::Number(*value),
         Kind::Value(value) => Value::clone(value),
         _ => Value::Null,
-    }
+    })
 }
 
 /// Resolves what a resolver returned, as [`resolve_view`] does.
@@ -132,7 +139,7 @@ pub(super) fn write_view(
 
 /// The same for what [`write_leaf`] does not write.
 #[inline(never)]
-fn write_inner(
+pub(super) fn write_inner(
     view: &View<'_>,
     scope: &WriteScope<'_>,
     at: Option<&QueryPathNode<'_>>,
@@ -141,6 +148,7 @@ fn write_inner(
 ) -> Wrote {
     match &view.kind {
         Kind::Text(value) => out.string(value),
+        Kind::Short(scalar) if scalar.leaf().write(out) => {}
         Kind::Number(value) => out.value(&Value::Number(*value)),
         Kind::Value(value) => out.value(value),
         Kind::Object(object) => return write_in(*object, view.nullable, scope, at, field, out),
@@ -258,6 +266,10 @@ const SPARE: usize = 32;
 /// there is more than that already: then the text may double.
 const MAX_ROOM: usize = 1 << 20;
 
+/// A list that is no longer than this needs none of it: the text of an object has
+/// room for about what the last one took.
+pub(super) const FEW: usize = 4;
+
 impl Room {
     pub(super) const fn new(start: usize, len: usize) -> Self {
         Self {
@@ -311,8 +323,11 @@ fn write_items(
     out.raw("[");
     let len = items.len();
     let mut room = Room::new(out.len(), len);
+    let is_long = len > FEW;
     for index in 0..len {
-        room.make(out, index);
+        if is_long {
+            room.make(out, index);
+        }
         if index > 0 {
             out.raw(",");
         }

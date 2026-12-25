@@ -80,10 +80,12 @@ async fn a_cursor_is_the_same_everywhere() {
         let query = format!(
             "{{ page: {field}(size: 3) {{ edges {{ cursor }} pageInfo {{ endCursor }} }} }}"
         );
-        let data = schema.execute(&query).await.into_result().unwrap().data;
-        let data = data.into_json().unwrap();
-        assert_eq!(data["page"]["edges"][2]["cursor"], *last);
-        assert_eq!(data["page"]["pageInfo"]["endCursor"], *last);
+        let response = schema.execute(&query).await;
+        assert!(response.is_ok(), "{response:?}");
+        let json: serde_json::Value = serde_json::from_slice(&response.to_json()).unwrap();
+        let page = &json["data"]["page"];
+        assert_eq!(page["edges"][2]["cursor"], *last);
+        assert_eq!(page["pageInfo"]["endCursor"], *last);
     }
     assert_eq!(
         position(2).encode_cursor().unwrap(),

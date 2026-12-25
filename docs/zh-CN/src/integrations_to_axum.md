@@ -69,7 +69,7 @@ let app: Router = Router::new()
 
 本库既不压缩也不解压。如果请求带有 `Content-Encoding`，而处理程序之前没有任何一层将它解码，则以状态码 415 拒绝。`RequestOptions` 的限制按解压后的字节计算，超过限制时立即停止读取，因此很小的请求体不会在内存中变得很大。
 
-使用 `tower-http` 时，请求依次经过对传输大小的限制、解压和处理程序，之后再压缩响应。在 `Router` 中，每一层都包在它前面的各层之外：
+使用 `tower-http`（启用 `limit`、`decompression-gzip` 和 `compression-gzip`，或其他编码对应的特性）时，请求依次经过对传输大小的限制、解压和处理程序，之后再压缩响应。在 `Router` 中，每一层都包在它前面的各层之外：
 
 ```rust,ignore
 use tower_http::{

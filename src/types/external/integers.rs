@@ -5,11 +5,11 @@ use crate::{
 };
 
 /// The smallest and the largest number of a type.
-pub(super) type Bounds = (i128, i128);
+pub(crate) type Bounds = (i128, i128);
 
 /// Which numbers of a type are accepted.
 #[derive(Clone, Copy)]
-pub(super) enum As {
+pub(crate) enum As {
     /// Those that an `Int` can be too, which is up to the schema.
     Int,
     /// All of them.
@@ -32,16 +32,18 @@ fn whole(number: &Number) -> Option<i128> {
     signed.or_else(|| number.as_u64().map(i128::from))
 }
 
-/// Whether `parse` accepts the value.
-pub(super) fn is_whole(value: &Value, kind: As, bounds: Bounds, zero: bool) -> bool {
-    let (min, max) = kind.bounds(bounds);
-    matches!(value, Value::Number(number) if whole(number)
-        .is_some_and(|number| min <= number && number <= max && (zero || number != 0)))
-}
-
 enum Refused {
     Type,
     Message(String),
+}
+
+impl Refused {
+    fn of<T: InputType>(self, value: &Value) -> InputValueError<T> {
+        match self {
+            Self::Type => InputValueError::expected_type(value.clone()),
+            Self::Message(message) => InputValueError::custom(message),
+        }
+    }
 }
 
 /// Not generic, so it is compiled once for all of them.
@@ -60,18 +62,27 @@ fn read(value: &Value, (min, max): Bounds, zero: bool) -> Result<i128, Refused> 
 }
 
 /// The number, if it is within the bounds and `make` can make the type of it.
-pub(super) fn parse_whole<T: InputType>(
-    value: Value,
+pub(crate) fn parse_whole<T: InputType>(
+    value: &Value,
     kind: As,
     bounds: Bounds,
     zero: bool,
     make: fn(i128) -> Option<T>,
 ) -> InputValueResult<T> {
-    match read(&value, kind.bounds(bounds), zero) {
-        Ok(number) => make(number).ok_or_else(|| InputValueError::expected_type(value)),
-        Err(Refused::Type) => Err(InputValueError::expected_type(value)),
-        Err(Refused::Message(message)) => Err(InputValueError::custom(message)),
-    }
+    let number = read(value, kind.bounds(bounds), zero).map_err(|refused| refused.of(value))?;
+    make(number).ok_or_else(|| InputValueError::expected_type(value.clone()))
+}
+
+/// Whether `parse_whole` accepts the value.
+pub(crate) fn check_whole<T: InputType>(
+    value: &Value,
+    kind: As,
+    bounds: Bounds,
+    zero: bool,
+) -> Result<(), InputValueError<T>> {
+    read(value, kind.bounds(bounds), zero)
+        .map(drop)
+        .map_err(|refused| refused.of(value))
 }
 
 macro_rules! integers {
@@ -81,20 +92,20 @@ macro_rules! integers {
         impl ScalarType for $ty {
             fn parse(value: Value) -> InputValueResult<Self> {
                 const ALL: Bounds = ($ty::MIN as i128, $ty::MAX as i128);
-                parse_whole(value, As::Int, ALL, true, |number| Self::try_from(number).ok())
+                parse_whole(&value, As::Int, ALL, true, |number| Self::try_from(number).ok())
             }
 
             fn parse_long(value: Value) -> InputValueResult<Self> {
                 const ALL: Bounds = ($ty::MIN as i128, $ty::MAX as i128);
-                parse_whole(value, As::Long, ALL, true, |number| Self::try_from(number).ok())
+                parse_whole(&value, As::Long, ALL, true, |number| Self::try_from(number).ok())
             }
 
-            fn is_valid(value: &Value) -> bool {
-                is_whole(value, As::Int, ($ty::MIN as i128, $ty::MAX as i128), true)
+            fn check(value: &Value) -> Result<(), InputValueError<Self>> {
+                check_whole(value, As::Int, ($ty::MIN as i128, $ty::MAX as i128), true)
             }
 
-            fn is_valid_long(value: &Value) -> bool {
-                is_whole(value, As::Long, ($ty::MIN as i128, $ty::MAX as i128), true)
+            fn check_long(value: &Value) -> Result<(), InputValueError<Self>> {
+                check_whole(value, As::Long, ($ty::MIN as i128, $ty::MAX as i128), true)
             }
 
             fn to_value(&self) -> Value {

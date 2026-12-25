@@ -651,8 +651,11 @@ pub async fn test_null_for_a_variable_with_a_default() {
     let data = execute(value!({})).await.into_result().unwrap().data;
     assert_eq!(data, value!({ "value": 1 }));
     let response = execute(value!({ "n": null })).await;
-    assert!(response.is_request_error());
+    // An error of the field, and not of the request.
+    assert!(!response.is_request_error());
+    assert_eq!(response.errors.len(), 1);
     assert_eq!(response.errors[0].code, Some(ErrorCode::BadUserInput));
+    assert_eq!(response.errors[0].path().len(), 1);
 }
 
 /// The errors of the document go before those of the variables, and these before

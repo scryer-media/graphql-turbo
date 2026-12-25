@@ -6,7 +6,7 @@ use serde_core::{
     ser::SerializeMap,
 };
 
-use crate::{ConstValue, Name, Number, Value, hash::IndexMap};
+use crate::{ConstValue, Name, Number, SerializerError, Value, hash::IndexMap};
 
 impl Serialize for ConstValue {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -66,7 +66,9 @@ impl<'de> Deserialize<'de> for ConstValue {
             where
                 E: DeError,
             {
-                Ok(Number::read_f64(v).map_or(ConstValue::Null, ConstValue::Number))
+                Number::read_f64(v)
+                    .map(ConstValue::Number)
+                    .ok_or_else(|| E::custom(SerializerError::not_finite(v)))
             }
 
             #[inline]
@@ -231,7 +233,9 @@ impl<'de> Deserialize<'de> for Value {
             where
                 E: DeError,
             {
-                Ok(Number::read_f64(v).map_or(Value::Null, Value::Number))
+                Number::read_f64(v)
+                    .map(Value::Number)
+                    .ok_or_else(|| E::custom(SerializerError::not_finite(v)))
             }
 
             #[inline]
@@ -345,5 +349,35 @@ mod tests {
         let s = serde_json::to_string(&var).unwrap();
         assert_eq!(s, r#"{"$var":"abc"}"#);
         assert_eq!(var, serde_json::from_str(&s).unwrap());
+    }
+
+    #[test]
+    fn a_float_that_is_not_finite_has_no_value() {
+        use serde::de::{IntoDeserializer, value::F64Deserializer};
+
+        type Reader = F64Deserializer<serde::de::value::Error>;
+
+        for float in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let message = format!("The number {float} is not finite.");
+            assert_eq!(ConstValue::from_f64(float), None);
+            let errors = [
+                ConstValue::try_from(float).unwrap_err().to_string(),
+                ConstValue::try_from(float as f32).unwrap_err().to_string(),
+                Number::try_from(float).unwrap_err().to_string(),
+                crate::to_value(float).unwrap_err().to_string(),
+            ];
+            assert_eq!(errors, [message.as_str(); 4]);
+            // From a format that has such numbers.
+            let reader: Reader = float.into_deserializer();
+            let err = ConstValue::deserialize(reader).unwrap_err();
+            assert_eq!(err.to_string(), message);
+            let reader: Reader = float.into_deserializer();
+            assert_eq!(Value::deserialize(reader).unwrap_err().to_string(), message);
+        }
+        let number = Number::from_f64(1.5).unwrap();
+        assert_eq!(ConstValue::from(number), ConstValue::Number(number));
+        assert_eq!(ConstValue::try_from(1.5_f64).unwrap(), number.into());
+        assert_eq!(ConstValue::try_from(1.5_f32).unwrap(), number.into());
+        assert_eq!(ConstValue::from_f64(1.5), Some(number.into()));
     }
 }

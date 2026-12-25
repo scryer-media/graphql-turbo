@@ -40,7 +40,7 @@ pub enum ErrorKind {
     /// missing, or a string is where a number should be.
     Structure,
     /// The value cannot be written as JSON: for example a map has keys that are
-    /// neither strings nor numbers.
+    /// neither strings nor numbers, or a cursor has a float that is not finite.
     Unwritable,
 }
 
@@ -246,14 +246,26 @@ fn read_error(err: &engine::Error, json: &[u8]) -> Error {
 ///
 /// # Errors
 ///
-/// When the value has something in it that JSON has not.
+/// When the value has something in it that JSON has not, such as a float that is
+/// infinite or not a number.
 pub fn to_vec<T: Serialize + ?Sized>(value: &T) -> Result<Vec<u8>> {
+    check_finite(value)?;
     engine::to_vec(value).map_err(|_| Error::new(ErrorKind::Unwritable))
+}
+
+/// The libraries write `null` for a float that JSON has no text for.
+fn check_finite<T: Serialize + ?Sized>(value: &T) -> Result<()> {
+    if crate::finite::is_finite(value) {
+        Ok(())
+    } else {
+        Err(Error::new(ErrorKind::Unwritable))
+    }
 }
 
 /// Appends the JSON of any value. After an error there may be a part of it.
 #[doc(hidden)]
-pub fn write<T: Serialize + ?Sized>(out: &mut Vec<u8>, value: &T) -> Result<()> {
+pub fn append<T: Serialize + ?Sized>(out: &mut Vec<u8>, value: &T) -> Result<()> {
+    check_finite(value)?;
     engine::to_writer(out, value).map_err(|_| Error::new(ErrorKind::Unwritable))
 }
 
@@ -261,8 +273,10 @@ pub fn write<T: Serialize + ?Sized>(out: &mut Vec<u8>, value: &T) -> Result<()> 
 ///
 /// # Errors
 ///
-/// When the value has something in it that JSON has not.
+/// When the value has something in it that JSON has not, such as a float that is
+/// infinite or not a number.
 pub fn to_string<T: Serialize + ?Sized>(value: &T) -> Result<String> {
+    check_finite(value)?;
     engine::to_string(value).map_err(|_| Error::new(ErrorKind::Unwritable))
 }
 
@@ -402,7 +416,7 @@ mod tests {
             assert_eq!(number.to_string(), "0.0", "{json}");
         }
         // It can still be written.
-        assert_eq!(to_string(&ConstValue::from(-0.0)).unwrap(), "-0.0");
+        assert_eq!(to_string(&ConstValue::from_f64(-0.0)).unwrap(), "-0.0");
     }
 
     #[test]
@@ -542,7 +556,12 @@ mod tests {
     fn values_are_written() {
         assert_eq!(to_string(&Point { x: -1 }).unwrap(), "{\"x\":-1}");
         assert_eq!(to_vec(&Point { x: -1 }).unwrap(), b"{\"x\":-1}");
-        assert_eq!(to_string(&[f64::NAN, 1e300]).unwrap(), "[null,1e+300]");
+        assert_eq!(to_string(&[1.5, 1e300]).unwrap(), "[1.5,1e+300]");
+        for float in [f64::NAN, f64::INFINITY] {
+            let value = [Some(float), None];
+            assert_eq!(to_string(&value).unwrap_err().kind(), ErrorKind::Unwritable);
+            assert_eq!(to_vec(&value).unwrap_err().kind(), ErrorKind::Unwritable);
+        }
         assert_eq!(to_string(&HashMap::from([(1, 2)])).unwrap(), "{\"1\":2}");
         let err = to_string(&BTreeMap::from([(vec![1], 2)])).unwrap_err();
         assert_eq!(err.kind(), ErrorKind::Unwritable);
@@ -553,7 +572,7 @@ mod tests {
             [
                 ("max", ConstValue::from(u64::MAX)),
                 ("min", ConstValue::from(i64::MIN)),
-                ("float", ConstValue::from(1e16)),
+                ("float", ConstValue::from_f64(1e16).unwrap()),
                 ("bytes", ConstValue::Binary(vec![0, 7, 255].into())),
                 ("list", ConstValue::List(vec![ConstValue::Null])),
                 ("enum", ConstValue::Enum(Name::new("A"))),

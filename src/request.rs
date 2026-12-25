@@ -213,10 +213,13 @@ impl Request {
     ///
     /// `var_path` is a dot-separated path to the item that begins with
     /// `variables`, for example `variables.files.2.content` is equivalent
-    /// to the Rust code `request.variables["files"][2]["content"]`. If no
-    /// variable exists at the path this function won't do anything. Several
+    /// to the Rust code `request.variables["files"][2]["content"]`. Several
     /// variables can share an upload.
-    pub fn set_upload(&mut self, var_path: &str, upload: impl Into<Arc<UploadValue>>) {
+    ///
+    /// Returns whether there is a variable at the path. Without one, the upload is
+    /// not in the request.
+    #[must_use]
+    pub fn set_upload(&mut self, var_path: &str, upload: impl Into<Arc<UploadValue>>) -> bool {
         fn variable_path<'a>(variables: &'a mut Variables, path: &str) -> Option<&'a mut Value> {
             let mut parts = path.strip_prefix("variables.")?.split('.');
 
@@ -235,10 +238,11 @@ impl Request {
 
         let variable = match variable_path(&mut self.variables, var_path) {
             Some(variable) => variable,
-            None => return,
+            None => return false,
         };
         self.uploads.push(upload.into());
         *variable = Value::String(format!("#__graphql_file__:{}", self.uploads.len() - 1));
+        true
     }
 }
 

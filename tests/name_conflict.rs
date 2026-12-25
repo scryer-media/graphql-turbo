@@ -151,6 +151,146 @@ fn merged_object_root() {
     );
 }
 
+/// A scalar of the application that has the name of one of the library.
+#[test]
+fn scalar() {
+    struct Long(i64);
+
+    #[Scalar]
+    impl ScalarType for Long {
+        fn parse(value: Value) -> InputValueResult<Self> {
+            match &value {
+                Value::String(text) => Ok(Self(text.parse()?)),
+                _ => Err(InputValueError::expected_type(value)),
+            }
+        }
+
+        fn to_value(&self) -> Value {
+            Value::from(self.0.to_string())
+        }
+    }
+
+    #[derive(NewType)]
+    #[graphql(name = "Duration")]
+    struct Seconds(i32);
+
+    struct Theirs;
+
+    #[Object]
+    impl Theirs {
+        async fn long(&self, n: Long) -> Long {
+            n
+        }
+
+        async fn duration(&self, of: Seconds) -> Seconds {
+            of
+        }
+    }
+
+    struct Both;
+
+    #[Object]
+    impl Both {
+        async fn a(&self) -> graphql_turbo::Long {
+            1.into()
+        }
+
+        async fn b(&self, n: Long) -> i32 {
+            n.0 as i32
+        }
+    }
+
+    #[derive(SimpleObject)]
+    struct Durations {
+        a: Seconds,
+        b: std::time::Duration,
+    }
+
+    #[derive(SimpleObject)]
+    struct Object {
+        id: Id,
+    }
+
+    #[derive(SimpleObject)]
+    #[graphql(name = "ID")]
+    struct Id {
+        value: i32,
+    }
+
+    let build = |query| Schema::new(query, EmptyMutation, EmptySubscription);
+    assert!(build(Theirs).is_ok());
+    assert_duplicate(Schema::new(Both, EmptyMutation, EmptySubscription), "Long");
+    let durations = Durations {
+        a: Seconds(1),
+        b: std::time::Duration::from_secs(1),
+    };
+    assert_duplicate(
+        Schema::new(durations, EmptyMutation, EmptySubscription),
+        "Duration",
+    );
+    let object = Object {
+        id: Id { value: 1 },
+    };
+    assert_duplicate(Schema::new(object, EmptyMutation, EmptySubscription), "ID");
+    let ignored =
+        Schema::build_with_ignore_name_conflicts(Both, EmptyMutation, EmptySubscription, ["Long"]);
+    assert!(ignored.finish().is_ok());
+}
+
+/// What the library has several Rust types for, and a generic scalar.
+#[test]
+fn one_scalar_of_many_types() {
+    use std::{
+        collections::{BTreeMap, HashMap},
+        marker::PhantomData,
+        num::NonZeroU8,
+    };
+
+    struct Key<T>(i32, PhantomData<T>);
+
+    #[Scalar]
+    impl<T: Send + Sync> ScalarType for Key<T> {
+        fn parse(value: Value) -> InputValueResult<Self> {
+            <i32 as ScalarType>::parse(value)
+                .map(|n| Self(n, PhantomData))
+                .map_err(InputValueError::propagate)
+        }
+
+        fn to_value(&self) -> Value {
+            self.0.into()
+        }
+    }
+
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn numbers(&self, a: i32, b: u64, c: NonZeroU8, d: f32, e: f64) -> Vec<f64> {
+            vec![f64::from(a), b as f64, f64::from(c.get()), f64::from(d), e]
+        }
+
+        async fn maps(&self, a: HashMap<String, i32>) -> BTreeMap<String, i32> {
+            a.into_iter().collect()
+        }
+
+        async fn json(&self, a: Json<i32>) -> Json<Vec<i32>> {
+            Json(vec![a.0])
+        }
+
+        async fn keys(&self, a: Key<i32>) -> Key<String> {
+            Key(a.0, PhantomData)
+        }
+
+        async fn text(&self, a: String) -> &str {
+            let _ = a;
+            ""
+        }
+    }
+
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    assert!(schema.is_ok(), "{:?}", schema.err());
+}
+
 #[test]
 fn enum_type() {
     mod t {

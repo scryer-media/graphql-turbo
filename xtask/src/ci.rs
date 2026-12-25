@@ -20,9 +20,13 @@ cargo xtask ci <check>...
           parser and derive crates by themselves
   test    their tests, for which cargo-nextest has to be installed, with each
           JSON library and with both, and with each hasher, and their
-          documentation examples
+          documentation examples; and those of the root crate with few
+          features: with its default ones, for which its benchmarks are checked
+          too, and its unit tests with sonic-rs alone
   msrv    checks the core crates and the integrations with the oldest Rust
           version that Cargo.toml allows, for which that has to be installed
+  miri    runs the tests of the unsafe code in Miri, for which the toolchain
+          nightly has to be installed with miri and rust-src
   bench   checks the crate that `cargo xtask compile-bench` builds, which is a
           workspace of its own, and that a build without `resolvers` leaves its
           SDL as it is
@@ -110,6 +114,7 @@ pub fn ci(args: impl Iterator<Item = String>) -> ExitCode {
             "build" => build(),
             "test" => test(),
             "msrv" => msrv(),
+            "miri" => miri(),
             "bench" => compile_bench::check(),
             other => {
                 eprintln!("ci: unknown check '{other}'\n\n{USAGE}");
@@ -202,17 +207,33 @@ fn test() -> bool {
             &sonic,
             "--no-fail-fast",
         ],
-    ]) & cargo(&[
-        &["nextest", "run", "--locked", "-p", "graphql-turbo"],
-        // Without `resolvers`.
-        &["--no-default-features", "--features", "serde_json,tokio"],
-        &["--test", "schema_only"],
-    ]) & cargo(&[
-        &["test", "--doc", "--locked"],
-        CRATES,
-        features,
-        &["--no-fail-fast"],
-    ])
+    ]) & few_features()
+        & cargo(&[
+            &["nextest", "run", "--locked", "-p", "graphql-turbo"],
+            // Without `resolvers`.
+            &["--no-default-features", "--features", "serde_json,tokio"],
+            &["--test", "schema_only"],
+        ])
+        & cargo(&[
+            &["test", "--doc", "--locked"],
+            CRATES,
+            features,
+            &["--no-fail-fast"],
+        ])
+}
+
+/// The runs above turn nearly every feature on, so a test that needs one and
+/// does not say so passes there.
+fn few_features() -> bool {
+    const ROOT: &[&str] = &["--locked", "-p", "graphql-turbo"];
+    cargo(&[&["nextest", "run"], ROOT, &["--no-fail-fast"]])
+        & cargo(&[&["check"], ROOT, &["--benches"]])
+        & cargo(&[
+            &["nextest", "run", "--lib"],
+            ROOT,
+            &["--no-default-features", "--features", "resolvers,sonic-rs"],
+            &["--no-fail-fast"],
+        ])
 }
 
 fn msrv() -> bool {
@@ -231,6 +252,58 @@ fn msrv() -> bool {
         &mut command,
         &[&["check", "--locked"], CRATES, &["--all-features"]],
     )
+}
+
+/// The tests of the modules with unsafe code. They run as on x86-64 whatever
+/// this machine is, and those that have code for AVX2 with that as well.
+fn miri() -> bool {
+    // Some of the crates that the tests need are in C, so the target is one that
+    // the compiler of this machine knows.
+    const TARGET: &str = if cfg!(target_os = "macos") {
+        "x86_64-apple-darwin"
+    } else {
+        "x86_64-unknown-linux-gnu"
+    };
+    const ROOT: &[&str] = &["-p", "graphql-turbo", "--lib", "--features", "multipart"];
+    const VALUE: &[&str] = &["-p", "graphql-turbo-value", "--lib"];
+    const TESTS: &[&str] = &[
+        "resolver_utils::pinned::",
+        "registry::static_desc::",
+        "http::multipart_scan::",
+    ];
+
+    let run_with = |rust_flags: &str, miri_flags: &str, crate_: &[&str], tests: &[&str]| {
+        println!("ci: RUSTFLAGS='{rust_flags}' MIRIFLAGS='{miri_flags}'");
+        // As in `msrv`, this is rustup's cargo.
+        let mut command = Command::new("cargo");
+        command
+            .env("RUSTUP_TOOLCHAIN", "nightly")
+            .env("RUSTFLAGS", rust_flags)
+            .env("MIRIFLAGS", miri_flags)
+            // Another build than that of the tests.
+            .env("CARGO_TARGET_DIR", "target/miri");
+        run(
+            &mut command,
+            &[
+                &["miri", "test", "--locked", "--target", TARGET],
+                crate_,
+                &["--"],
+                tests,
+            ],
+        )
+    };
+    let once = "-Zmiri-strict-provenance";
+    let many = "-Zmiri-strict-provenance -Zmiri-many-seeds=0..32";
+    run_with("", once, ROOT, TESTS)
+        & run_with("", once, VALUE, &["escape::"])
+        & run_with("-Ctarget-feature=+avx2", once, VALUE, &["escape::"])
+        // Each seed is another order of the threads.
+        & run_with(
+            "",
+            many,
+            ROOT,
+            &["threads_drop_what", "the_thread_that_made", "a_thread_that_ends"],
+        )
 }
 
 fn manifest() -> String {

@@ -656,15 +656,19 @@ impl JsonWriter {
     #[must_use]
     pub fn split_off(&mut self, mark: Mark) -> Self {
         let parts = &mut *self.0.0;
-        let text = parts.text.split_off(mark.text.min(parts.text.len()));
-        let holes = parts.holes.drain(mark.holes.min(parts.holes.len())..);
-        let holes = holes
-            .map(|hole| Hole {
+        let text = &parts.text[mark.text.min(parts.text.len())..];
+        let mut new = Self::with_capacity(text.len());
+        new.0.0.text.extend_from_slice(text);
+        let holes = parts.holes.get(mark.holes..).unwrap_or_default();
+        if !holes.is_empty() {
+            let holes = parts.holes.drain(mark.holes..).map(|hole| Hole {
                 at: hole.at - mark.text,
                 value: hole.value,
-            })
-            .collect();
-        Self(Rendered(Box::new(Parts { text, holes })))
+            });
+            new.0.0.holes.extend(holes);
+        }
+        parts.text.truncate(mark.text);
+        new
     }
 
     /// Leaves a place for a value that is not there yet, and says which.
@@ -1050,7 +1054,7 @@ mod tests {
             }) else {
                 unreachable!()
             };
-            assert_eq!(rendered.to_value().unwrap(), ConstValue::from(number));
+            assert_eq!(rendered.to_value().ok(), ConstValue::from_f64(number));
             assert_eq!(
                 serde_json::to_string(&rendered).unwrap(),
                 serde_json::to_string(&number).unwrap()

@@ -1,13 +1,37 @@
 mod btreemap;
 mod hashmap;
 
+use std::{any::type_name, collections::BTreeMap, sync::Arc};
+
 use serde::Serialize;
 
 use crate::{
-    Name, Result, SerializerError, Value,
+    InputValueError, Name, Result, SerializerError, Value,
+    registry::MetaType,
     resolver_utils::{View, no_json},
     to_value,
 };
+
+/// The type that stands for all maps in the registry, as they are one scalar.
+type AnyObject = BTreeMap<String, Value>;
+
+fn json_object() -> MetaType {
+    MetaType::Scalar {
+        name: "JSONObject".into(),
+        description: Some("A scalar that can represent any JSON Object value.".into()),
+        check: Some(Arc::new(|value| match value {
+            Value::Object(_) => Ok(()),
+            _ => Err(InputValueError::refused(&"not an object")),
+        })),
+        visible: None,
+        inaccessible: false,
+        tags: Vec::new(),
+        specified_by_url: None,
+        directive_invocations: Vec::new(),
+        requires_scopes: Vec::new(),
+        rust_typename: Some(type_name::<AnyObject>()),
+    }
+}
 
 /// What a map is as a value. An error if one of its values has no JSON.
 fn value<'a, K: ToString + 'a, V: Serialize + 'a>(

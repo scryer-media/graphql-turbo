@@ -54,7 +54,8 @@ From 7.x, these are gone as well. The release candidates of 8.0.0 had already re
 | The pages of GraphQL Playground and Altair | `http::GraphiQLSource`, with the feature `graphiql` |
 | `GraphiQLSource::plugins` | |
 | The validators `email`, `url`, `ip`, `uuid` and `min_password_strength` | `EmailAddress` of `graphql-turbo-extras`, `url::Url`, `std::net::IpAddr`, `uuid::Uuid`, or a `custom` validator |
-| The features `bigdecimal`, `bson`, `cbor`, `hashbrown` and `smol_str` | A [custom scalar](custom_scalars.md) |
+| The feature `bigdecimal` | [`BigDecimal`](custom_scalars.md#numbers-of-any-size) of the feature `big-numbers`, whose text the crate reads. An argument with a point has to be text, `"1.5"` |
+| The features `bson`, `cbor`, `hashbrown` and `smol_str` | A [custom scalar](custom_scalars.md) |
 | The extension `OpenTelemetry` of the main crate | The one of `graphql-turbo-extras`, with its feature `opentelemetry` |
 | The feature `custom-error-conversion` | The trait `ErrorExtensions` |
 | The features `tokio-sync`, `tokio-timer` and `unblock` | `tokio` for the timer; `tempfile` uses the threads of tokio |
@@ -110,6 +111,7 @@ They are in the order in which a build shows them: first what Cargo and the impo
 | ``the `?` operator can only be applied to values that implement `Try` `` | [A resolver that is called directly](#a-resolver-that-is-called-directly), [Uploads](#uploads) |
 | ``method `encode_cursor` has an incompatible type for trait`` | [Connections](#connections) |
 | ``method `to_value` has an incompatible type for trait`` | [Types by hand](#types-by-hand) |
+| ``the trait bound `Value: From<f64>` is not satisfied`` | [Errors in nullable fields](#errors-in-nullable-fields) |
 | ``missing field `code` in initializer`` | [Errors with a code](#errors-with-a-code) |
 | ``attempted to take value of method `extensions` on type `ServerError` ``, or `locations`, `path`, `source`, and also on `Error` | [Errors with a code](#errors-with-a-code) |
 | ``type annotations needed`` at `.layer(..)` | [What a real port ran into](#what-a-real-port-ran-into) |
@@ -671,15 +673,11 @@ Every integer type of Rust is an `Int` in the schema, and an `Int` has 32 bits i
 
 This concerns `i64`, `u64`, `isize`, `usize`, `u32` and their `NonZero` types. Look for ids, sizes in bytes, counters and times in milliseconds, which may pass 2,147,483,647 only in production.
 
-There are two ways to go on. The first one is a scalar with a name of its own, which carries all numbers of its Rust type:
+There are two ways to go on. The first one is the scalar `Long`, which has 64 bits:
 
 ```rust
 # extern crate graphql_turbo;
 use graphql_turbo::*;
-
-#[derive(NewType)]
-#[graphql(name = "Long")]
-struct Long(i64);
 
 struct Query;
 
@@ -695,7 +693,9 @@ impl Query {
 let schema = Schema::build(Query, EmptyMutation, EmptySubscription).finish().unwrap();
 ```
 
-The type of the field changes from `Int` to `Long` in the schema. Clients declare their variables as `$atLeast: Long!`, and clients with generated types map `Long` to a type of 64 bits.
+The type of the field changes from `Int` to `Long` in the schema. Clients declare their variables as `$atLeast: Long!`, and clients with generated types map `Long` to a type of 64 bits. For a `u64`, define [a scalar of your own](custom_scalars.md#integers-that-need-more-than-32-bits).
+
+If you have a `Long` of your own, remove it, or import it by its name.
 
 The second one keeps the schema as it is, and sets the width of `Int` for all of it:
 
@@ -717,6 +717,36 @@ Clients cannot see the setting, as the type is still called `Int` in introspecti
 
 JavaScript holds integers exactly only up to 9,007,199,254,740,991, whatever the type is called.
 
+### Dates have one format
+
+The `DateTime` of `chrono`, `time` and `jiff` is one scalar, which the library has [without any of them](custom_scalars.md#dates-and-times). An argument is a date and time in the format of RFC 3339, with a `T` or a `t` in the middle and an offset. These were accepted by some of the crates and are refused now:
+
+- A space in place of the `T`: `2024-02-29 12:30:00Z`.
+- A leap second: `2016-12-31T23:59:60Z`.
+- A time zone in brackets: `2024-02-29T12:30:00+01:00[Europe/Vienna]`. `jiff::Zoned` still takes one.
+- More than nine digits after the point, and a year that has not four digits.
+
+What is written has not changed. In the SDL, `@specifiedBy` and the description of the scalar are others.
+
+A date and a time on their own have one name and one format each, too. For clients that name them in their variables, that is a change:
+
+| Rust type | Was | Is |
+| --- | --- | --- |
+| `chrono::NaiveDate` | `NaiveDate` | `Date` |
+| `chrono::NaiveTime` | `NaiveTime` | `LocalTime` |
+| `jiff::civil::Time` | `Time` | `LocalTime` |
+| `jiff::Span` | `Duration` | `Span` |
+
+An argument of `Date` has a year of four digits, a month and a day of two. One of `LocalTime` has seconds, at most nine digits after the point, and no leap second.
+
+A `bytes::Bytes` is base64 text, and no longer a list of numbers. An argument of it can be sent now.
+
+A `chrono::Duration` is written with days, hours and minutes: `PT1H30M` and not `PT5400S`. Years and months in an argument are refused, and a negative one in a response is an error at its field.
+
+A `jiff::Span` keeps its years and months, under the name `Span`. An argument is ISO 8601, such as `P1Y2M`, and no longer text such as `1 year 2 months`. If your spans have no years, months or negative values, return `jiff::SignedDuration`, which is a `Duration`.
+
+`use graphql_turbo::*` now has a `DateTime`, a `Date`, a `LocalTime`, a `Duration`, a `Uuid`, a `Long` and a `Bytes`. One that is imported by its name, as in `use chrono::DateTime`, takes its place. Two glob imports do not decide which is meant, and the compiler says so.
+
 ### Variables are checked
 
 Each variable of a request is checked against the type that the operation declares, before anything runs and whether or not the variable is used. The declared type also has to fit the place where the variable is used.
@@ -727,10 +757,13 @@ Each variable of a request is checked against the type that the operation declar
 | `query ($n: Int) { item(n: $n) { name } }` with `item(n: Int!)` | Refused, unless the argument has a default. Declare `$n: Int!` |
 | `query ($ids: [ID!]) { users(ids: $ids) { name } }` with `users(ids: [ID!]!)` | Refused. Declare `[ID!]!` |
 | `{"n": "5"}` for `$n: Int!` | Refused |
+| `{"on": "2024-02-30"}` for `$on: Date!`, or any value that a scalar refuses | Refused. It was an error of the field that uses it |
 | No value for `$n: Int!` | Refused, also if the argument that uses it may be null |
 | No value for `$n: Int`, and the argument has a default | The argument gets its default. It was null, or refused |
 
 The code is `GRAPHQL_VALIDATION_FAILED` for a wrong declaration and `BAD_USER_INPUT` for a wrong value. The extensions of an error in a value have the `variable` and the `path` to the wrong part of it.
+
+A value in the document is checked in the same way. In your own scalars, `ScalarType::check` takes the place of `is_valid`. It returns the reason in an `InputValueError`, and calls `parse` unless you write it, so most scalars need no change but to lose their `is_valid`. The function of `dynamic::Scalar::validator` returns a `Result` with the reason as well.
 
 ### More documents are refused
 
@@ -763,6 +796,8 @@ type Query { user: User, version: String! }
 If the resolver of `user` fails, the response has `{"user": null, "version": "1.0"}` and the error. Return `Result<User>` and not `Result<Option<User>>` for a field without which its object makes no sense.
 
 A float that is infinite or not a number, and a scalar that cannot be serialized, are errors at their field, also inside a `Json`, a map or a type of `scalar!`. They were written as `null`, also in a field of the type `Float!`.
+
+`Value` is no longer made from an `f64` or an `f32` with `From`, which gave `null` for such a float. Use `Value::try_from(float)?`, or `Value::from_f64(float)`, which returns an `Option`. This is also for a float given to `FieldValue::value`, `InputValue::default_value`, `Error::with_extension` or `ErrorExtensionValues::set`.
 
 ### HTTP statuses and content types
 
@@ -829,7 +864,7 @@ let options = RequestOptions::default()
 
 The `DefaultBodyLimit` of axum does not apply to the handler or the extractors. If you had raised it, set `max_json_size` to the same. `max_num_files` counts files; it was a limit on the size of the whole request. A number or `None` is accepted for the limits on files.
 
-An upload is also refused if it has a file that the `map` does not name, two parts of one name, or a `map` that names a file twice. These parts were dropped, or the last one won.
+An upload is also refused if it has a file that the `map` does not name, two parts of one name, a `map` that names a file twice, or a `map` with a path that leads to no variable. These parts were dropped, or the last one won. A client has to send the variable of a file, usually as `null`. `Request::set_upload` returns whether there is such a variable.
 
 ### Encoded bodies
 
@@ -888,7 +923,7 @@ See [Cache control](cache_control.md).
 
 ### Subscriptions
 
-- An item of a stream that is an error is one event with that error, and the events after it are sent. If the error should end the subscription, end the stream after it.
+- An item of a stream that is an `Err` ends the subscription after a response with the error, as the specification has it. The events after it were sent. For a failure after which the subscription goes on, [return it as a value](subscription.md#errors), in a union for example. An error in a field of an event does not end it.
 - A resolver that fails, or an argument that is not accepted, refuses the subscription with one response.
 - A subscription that is sent to `Schema::execute` is refused.
 
@@ -901,6 +936,7 @@ See [Cache control](cache_control.md).
 These are errors of `finish`:
 
 - Two Rust types with one name in the schema (`DuplicateType`), such as two modules with a `User`, or a generic type without a name for each use. It was a panic, or the last one was used in a dynamic schema.
+- A scalar of your own with the name of another one in the schema, such as a `Long`, `DateTime`, `Duration`, `UUID`, `Bytes` or `JSON` beside the one of the library. The first of them was used for both. Use the one of the library, or give yours another name with `#[Scalar(name = "..")]`, which clients see. If yours is the same as the one of the library in all that clients can tell, `Schema::build_with_ignore_name_conflicts` takes the names that may be there twice. The type that the schema comes to first gives the description and the check for both.
 - A default that is not of its type, or that does not fit into an `Int`. `#[graphql(default)]` on a `Json<Value>` is one: it is `null`, which `JSON!` does not allow. Use `Option<Json<Value>>`.
 - A required argument or input field that is deprecated.
 - A deprecated field if the field of its interface is not deprecated.

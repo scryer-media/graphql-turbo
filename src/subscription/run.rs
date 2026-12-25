@@ -66,8 +66,11 @@ pub(crate) fn collect_subscription_streams<'a>(
                 match root.subscribe(&ctx).messages(&ctx, &type_name).await {
                     Ok(mut messages) => {
                         while let Some(message) = messages.next().await {
-                            let response = respond(&ctx, &type_name, message).await;
+                            let response = respond(&ctx, &type_name, message.value).await;
                             yielder.yield_item(response).await;
+                            if message.is_last {
+                                break;
+                            }
                         }
                     }
                     // There is no stream, so this is the only response.
@@ -169,7 +172,7 @@ async fn respond(ctx: &Context<'_>, parent_type: &str, message: Returned<'_>) ->
                 .map(Some)
         });
         let result = match env.extensions.resolve(info, &mut resolve).await {
-            // The error is that of this event, and others may follow.
+            // The error is that of this event.
             Err(err) if !return_type.ends_with('!') => {
                 ctx.add_error(err);
                 Ok(None)

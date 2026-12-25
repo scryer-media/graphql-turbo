@@ -2,8 +2,9 @@ use time::{OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
 
 use super::text_view;
 use crate::{
-    Error, InputValueError, InputValueResult, Scalar, ScalarType, Value,
+    DateTimeError, Error, InputValueResult, ScalarType, Value,
     resolver_utils::{Returned, View},
+    types::native::{native_scalar, parse_as},
 };
 
 /// The RFC3339 text, for years that it has four digits for.
@@ -14,23 +15,12 @@ fn format(time: OffsetDateTime) -> Result<String, Error> {
         .map_err(Error::from)
 }
 
-/// A datetime with timezone offset.
-///
-/// The input is a string in RFC3339 format, e.g. "2022-01-12T04:00:19.12345Z"
-/// or "2022-01-12T04:00:19+03:00". The output is also a string in RFC3339
-/// format, but it is always normalized to the UTC (Z) offset, e.g.
-/// "2022-01-12T04:00:19.12345Z".
-#[Scalar(
-    internal,
-    name = "DateTime",
-    specified_by_url = "https://datatracker.ietf.org/doc/html/rfc3339"
-)]
+native_scalar!(OffsetDateTime as crate::DateTime);
+
+/// Always written with an offset of zero, as `2022-01-12T04:00:19.12345Z`.
 impl ScalarType for OffsetDateTime {
     fn parse(value: Value) -> InputValueResult<Self> {
-        match &value {
-            Value::String(s) => Ok(Self::parse(s, &Rfc3339)?),
-            _ => Err(InputValueError::expected_type(value)),
-        }
+        parse_as::<crate::DateTime, _>(&value)
     }
 
     fn to_value(&self) -> Value {
@@ -47,6 +37,29 @@ impl ScalarType for OffsetDateTime {
 
     fn into_scalar_returned<'a>(self, _name: Option<&str>) -> Returned<'a> {
         Returned::view(text_view(format(self)))
+    }
+}
+
+impl TryFrom<OffsetDateTime> for crate::DateTime {
+    type Error = DateTimeError;
+
+    fn try_from(value: OffsetDateTime) -> Result<Self, Self::Error> {
+        Self::from_unix(value.unix_timestamp(), value.nanosecond())?
+            .with_offset(value.offset().whole_seconds())
+    }
+}
+
+impl TryFrom<crate::DateTime> for OffsetDateTime {
+    type Error = DateTimeError;
+
+    fn try_from(value: crate::DateTime) -> Result<Self, Self::Error> {
+        let offset = UtcOffset::from_whole_seconds(value.offset_seconds())
+            .map_err(|_| DateTimeError::Offset)?;
+        Self::from_unix_timestamp(value.unix_seconds())
+            .and_then(|time| time.replace_nanosecond(value.subsec_nanos()))
+            .ok()
+            .and_then(|time| time.checked_to_offset(offset))
+            .ok_or(DateTimeError::OutOfRange)
     }
 }
 

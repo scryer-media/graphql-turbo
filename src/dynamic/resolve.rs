@@ -12,6 +12,7 @@ use crate::{
     },
     extensions::ResolveInfo,
     hash::{HashSet, IndexMap},
+    int_width::InputRules,
     parser::types::Selection,
     resolver_utils::INT_TOO_WIDE,
     resolver_utils::create_value_object,
@@ -563,7 +564,9 @@ async fn resolve_value(
             )))
         }
 
-        (Type::Scalar(scalar), FieldValueInner::Value(value)) if scalar.validate(value) => {
+        (Type::Scalar(scalar), FieldValueInner::Value(value))
+            if InputRules::UNLIMITED.apply(|| scalar.validate(value)) =>
+        {
             Ok(Some(match value {
                 // An ID is always text in a response.
                 Value::Number(number) if scalar.name == TypeRef::ID => {

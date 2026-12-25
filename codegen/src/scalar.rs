@@ -50,6 +50,12 @@ pub fn generate(
     };
 
     let self_ty = &item_impl.self_ty;
+    // The numbers of Rust are two scalars, of which one type stands for all.
+    let registered = match scalar_args.name.as_deref() {
+        Some("Int") if scalar_args.internal => quote!(::std::primitive::i32),
+        Some("Float") if scalar_args.internal => quote!(::std::primitive::f32),
+        _ => quote!(#self_ty),
+    };
     let generic = &item_impl.generics;
     let where_clause = &item_impl.generics.where_clause;
     let visible = visible_fn(&scalar_args.visible);
@@ -89,6 +95,7 @@ pub fn generate(
                             #specified_by_url,
                             ::std::vec![ #(#directives),* ],
                             ::std::vec![ #(#requires_scopes),* ],
+                            ::std::any::type_name::<#registered>(),
                         )
                     })
                 }
@@ -125,16 +132,17 @@ pub fn generate(
             #qualified
 
             fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
-                registry.create_input_type::<#self_ty, _>(#crate_name::registry::MetaTypeId::Scalar, |registry| #crate_name::registry::MetaType::Scalar {
+                registry.create_input_type::<#registered, _>(#crate_name::registry::MetaTypeId::Scalar, |registry| #crate_name::registry::MetaType::Scalar {
                     name: #gql_typename,
                     description: #desc,
-                    is_valid: ::std::option::Option::Some(::std::sync::Arc::new(|value| <#self_ty as #crate_name::ScalarType>::is_valid(value))),
+                    check: #crate_name::registry::scalar_check::<#self_ty>(),
                     visible: #visible,
                     inaccessible: #inaccessible,
                     tags: ::std::vec![ #(#tags),* ],
                     specified_by_url: #specified_by_url,
                     directive_invocations: ::std::vec![ #(#directives),* ],
                     requires_scopes: ::std::vec![ #(#requires_scopes),* ],
+                    rust_typename: ::std::option::Option::Some(::std::any::type_name::<#registered>()),
                 })
             }
 
@@ -160,16 +168,17 @@ pub fn generate(
             #qualified
 
             fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
-                registry.create_output_type::<#self_ty, _>(#crate_name::registry::MetaTypeId::Scalar, |registry| #crate_name::registry::MetaType::Scalar {
+                registry.create_output_type::<#registered, _>(#crate_name::registry::MetaTypeId::Scalar, |registry| #crate_name::registry::MetaType::Scalar {
                     name: #gql_typename,
                     description: #desc,
-                    is_valid: ::std::option::Option::Some(::std::sync::Arc::new(|value| <#self_ty as #crate_name::ScalarType>::is_valid(value))),
+                    check: #crate_name::registry::scalar_check::<#self_ty>(),
                     visible: #visible,
                     inaccessible: #inaccessible,
                     tags: ::std::vec![ #(#tags),* ],
                     specified_by_url: #specified_by_url,
                     directive_invocations: ::std::vec![ #(#directives),* ],
                     requires_scopes: ::std::vec![ #(#requires_scopes),* ],
+                    rust_typename: ::std::option::Option::Some(::std::any::type_name::<#registered>()),
                 })
             }
 

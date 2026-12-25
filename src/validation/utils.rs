@@ -3,7 +3,7 @@ use std::fmt::{self, Display, Formatter};
 use graphql_turbo_value::{ConstValue, Name, Number, Value, Variables};
 
 use crate::{
-    QueryPathSegment,
+    ErrorExtensionValues, QueryPathSegment,
     context::QueryPathNode,
     hash::{HashSet, IndexMap},
     registry::{MetaInputValue, MetaType, MetaTypeName, Registry, Text},
@@ -16,6 +16,8 @@ pub struct InvalidValue {
     /// name of what has the value.
     pub path: Vec<ConstValue>,
     message: String,
+    /// What a scalar has to say about it.
+    pub extensions: ErrorExtensionValues,
 }
 
 impl Display for InvalidValue {
@@ -35,6 +37,7 @@ fn valid_error(path_node: &QueryPathNode, msg: String) -> InvalidValue {
     InvalidValue {
         path,
         message: format!("\"{}\", {}", crate::echo::echo_path(path_node), msg),
+        extensions: ErrorExtensionValues::default(),
     }
 }
 
@@ -172,8 +175,12 @@ pub(crate) fn invalid_default(
 
 /// Says what is wrong with a value for a type, if anything is.
 ///
-/// Nothing is said about the place of a variable that `variables` does not have,
-/// nor about a type that the schema does not have.
+/// Nothing is said about the place of a variable. Its value is checked against the
+/// type of the variable, and that one fits the place. Only null may still not, which
+/// is an error of the field. `variables` is for those in the literal of a scalar,
+/// which have no type there.
+///
+/// Nothing is said about a type that the schema does not have either.
 pub fn is_valid_input_value(
     registry: &Registry,
     variables: Option<&Variables>,
@@ -181,10 +188,9 @@ pub fn is_valid_input_value(
     value: Input<'_>,
     path_node: QueryPathNode,
 ) -> Option<InvalidValue> {
-    let value = match value {
-        Input::Literal(Value::Variable(name)) => Input::Variable(variables?.get(name)?),
-        value => value,
-    };
+    if let Input::Literal(Value::Variable(_)) = value {
+        return None;
+    }
     let is_null = value.is_null();
     let expected = |type_name: &str| {
         Some(valid_error(
@@ -243,13 +249,12 @@ pub fn is_valid_input_value(
                     }
                 }
                 MetaType::Scalar {
-                    is_valid: Some(is_valid_fn),
-                    ..
+                    check: Some(check), ..
                 } => {
                     // It may be made of integers.
-                    let is_valid = |value: &_| registry.int_width.accepts(|| is_valid_fn(value));
-                    let is_valid = match value {
-                        Input::Const(value) | Input::Variable(value) => is_valid(value),
+                    let check = |value: &_| registry.input.apply(|| check(value));
+                    let checked = match value {
+                        Input::Const(value) | Input::Variable(value) => check(value),
                         Input::Literal(value) => {
                             // A scalar may be an object with variables in it.
                             let value = value.clone().into_const_with(|name| {
@@ -258,10 +263,19 @@ pub fn is_valid_input_value(
                                     .cloned()
                                     .ok_or(())
                             });
-                            is_valid(&value.ok()?)
+                            check(&value.ok()?)
                         }
                     };
-                    if is_valid { None } else { expected(type_name) }
+                    let (reason, extensions) = checked.err()?.parts.into_reason();
+                    let mut message = format!("expected type \"{type_name}\"");
+                    if let Some(reason) = reason {
+                        message.push_str(": ");
+                        message.push_str(&reason);
+                    }
+                    Some(InvalidValue {
+                        extensions,
+                        ..valid_error(&path_node, message)
+                    })
                 }
                 MetaType::Enum {
                     enum_values,

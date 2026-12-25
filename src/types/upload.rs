@@ -249,6 +249,15 @@ impl Deref for Upload {
     }
 }
 
+/// Which of the files that were sent the value stands for. A client can send any
+/// string in its place.
+fn index(value: &Value) -> Option<usize> {
+    match value {
+        Value::String(text) => text.strip_prefix("#__graphql_file__:")?.parse().ok(),
+        _ => None,
+    }
+}
+
 impl InputType for Upload {
     type RawValueType = Self;
 
@@ -260,7 +269,10 @@ impl InputType for Upload {
         registry.create_input_type::<Self, _>(MetaTypeId::Scalar, |_| registry::MetaType::Scalar {
             name: Self::type_name(),
             description: Some("A multipart file upload".into()),
-            is_valid: Some(Arc::new(|value| matches!(value, Value::String(_)))),
+            check: Some(Arc::new(|value| match index(value) {
+                Some(_) => Ok(()),
+                None => Err(InputValueError::refused(&"no file was sent for it")),
+            })),
             visible: None,
             inaccessible: false,
             tags: Default::default(),
@@ -269,20 +281,16 @@ impl InputType for Upload {
             ),
             directive_invocations: Default::default(),
             requires_scopes: Default::default(),
+            rust_typename: Some(std::any::type_name::<Self>()),
         })
     }
 
     fn parse(value: Option<Value>) -> InputValueResult<Self> {
-        const PREFIX: &str = "#__graphql_file__:";
         let value = value.unwrap_or_default();
-        if let Value::String(s) = &value
-            && let Some(index) = s.strip_prefix(PREFIX)
-            // A client can send any string.
-            && let Ok(index) = index.parse()
-        {
-            return Ok(Upload(index));
+        match index(&value) {
+            Some(index) => Ok(Upload(index)),
+            None => Err(InputValueError::expected_type(value)),
         }
-        Err(InputValueError::expected_type(value))
     }
 
     fn to_value(&self) -> crate::Result<Value> {
@@ -365,13 +373,13 @@ mod tests {
                 "#__graphql_file__:18446744073709551615",
                 "The request has no such file",
             ),
-            ("#__graphql_file__:x", "Expected input type"),
-            ("#__graphql_file__:-1", "Expected input type"),
+            ("#__graphql_file__:x", "no file was sent for it"),
+            ("#__graphql_file__:-1", "no file was sent for it"),
             (
                 "#__graphql_file__:18446744073709551616",
-                "Expected input type",
+                "no file was sent for it",
             ),
-            ("a.txt", "Expected input type"),
+            ("a.txt", "no file was sent for it"),
         ] {
             let query = format!(r#"{{ name(file: "{file}") }}"#);
             let errors = schema.execute(query).await.errors;

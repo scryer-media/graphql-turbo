@@ -15,6 +15,7 @@ use crate::{
     resolver_utils::{
         list::{Begun, item_of, resolve_items},
         output::{Call, Output, Returned, View},
+        pinned::{Pinned, pin},
         rows::single_batch_value,
         value::resolve_view,
     },
@@ -357,15 +358,19 @@ pub(super) struct Way<'a> {
     pub query_root: bool,
 }
 
+/// The same for what stays in here.
+pub(super) type FieldFuture<'a> =
+    Pinned<dyn Future<Output = ServerResult<Option<Value>>> + Send + 'a>;
+
 /// The future of a field.
 pub(super) fn resolve_field<'a>(
     object: &'a dyn ContainerType,
     planned: &'a PlannedField,
     way: Way<'a>,
     ctx: Context<'a>,
-) -> BoxFieldResult<'a> {
+) -> FieldFuture<'a> {
     if way.hooks || !planned.field.node.directives.is_empty() {
-        return Box::pin(async move {
+        return pin(async move {
             let ty = item_type(&ctx, way);
             let mut future = Box::pin(run_field(object, planned, way, &ctx, ty));
             resolve_field_with_hooks(&ctx, Cow::Borrowed(way.type_name), &mut future)
@@ -373,7 +378,7 @@ pub(super) fn resolve_field<'a>(
                 .or_else(|err| failed(&ctx, planned.nullable, err).map(Some))
         });
     }
-    Box::pin(async move {
+    pin(async move {
         run_field(object, planned, way, &ctx, None)
             .await
             .or_else(|err| failed(&ctx, planned.nullable, err).map(Some))
@@ -429,7 +434,7 @@ async fn run_field<'a>(
         (Source::Now(slot) | Source::Nested(slot) | Source::Held(slot), Some(part)) => {
             run_slot(part, Found::Held, slot, planned.guard, ctx, ty).await
         }
-        (Source::Quick(slot) | Source::Call(slot), Some(part)) => {
+        (Source::Quick(slot) | Source::Ready(slot) | Source::Call(slot), Some(part)) => {
             run_slot(part, Found::Call, slot, planned.guard, ctx, ty).await
         }
         (Source::Batch(slot) | Source::BatchOfOne(slot), Some(part)) => {
@@ -493,8 +498,8 @@ pub(super) fn finish_field<'a>(
     returned: Returned<'a>,
     ctx: &'a Context<'a>,
     nullable: bool,
-) -> BoxFieldResult<'a> {
-    Box::pin(async move {
+) -> FieldFuture<'a> {
+    pin(async move {
         finish(returned, ctx, None)
             .await
             .or_else(|err| failed(ctx, nullable, err))
@@ -508,8 +513,8 @@ pub(super) fn finish_list<'a>(
     begun: Begun,
     ctx: &'a Context<'a>,
     nullable: bool,
-) -> BoxFieldResult<'a> {
-    Box::pin(async move {
+) -> FieldFuture<'a> {
+    pin(async move {
         let view = returned.as_view();
         let Some(items) = view.as_items() else {
             return Ok(None);

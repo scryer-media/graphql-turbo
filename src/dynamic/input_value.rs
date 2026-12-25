@@ -107,6 +107,10 @@ enum Refused<'a> {
     OneOf(&'a str),
     /// A number is not within the 32 bits of an `Int`.
     IntRange,
+    /// There is null for a type that has none.
+    Null(&'a TypeRef),
+    /// There is no value for an argument or input field that needs one.
+    Missing(&'a InputValue),
 }
 
 impl Display for Refused<'_> {
@@ -121,6 +125,12 @@ impl Display for Refused<'_> {
                 "Only integers from {} to {} are accepted.",
                 i32::MIN,
                 i32::MAX
+            ),
+            Self::Null(ty) => write!(f, "A value of type \"{ty}\" must not be null."),
+            Self::Missing(definition) => write!(
+                f,
+                "\"{}\" of type \"{}\" is required but not provided.",
+                definition.name, definition.ty
             ),
         }
     }
@@ -139,6 +149,8 @@ fn add_defaults<'a>(
             let mut value = default.clone();
             complete_value(schema, &definition.ty, &mut value)?;
             values.insert(Name::new(name), value);
+        } else if !definition.ty.is_nullable() {
+            return Err(Refused::Missing(definition));
         }
     }
     Ok(())
@@ -150,6 +162,7 @@ fn complete_value<'a>(
     value: &mut Value,
 ) -> Result<(), Refused<'a>> {
     match (ty, value) {
+        (TypeRef::NonNull(_), Value::Null) => return Err(Refused::Null(ty)),
         (TypeRef::NonNull(ty), value) => complete_value(schema, ty, value)?,
         (_, Value::Null) => {}
         (TypeRef::List(ty), Value::List(items)) => {

@@ -275,12 +275,11 @@ async fn test_repeated_query_with_a_value_that_does_not_fit() {
 
     #[Scalar]
     impl ScalarType for Even {
-        fn parse(_: Value) -> InputValueResult<Self> {
+        fn parse(value: Value) -> InputValueResult<Self> {
+            if value == value!({ "n": 1 }) {
+                return Err("odd".into());
+            }
             Ok(Even)
-        }
-
-        fn is_valid(value: &Value) -> bool {
-            value != &value!({ "n": 1 })
         }
 
         fn to_value(&self) -> Value {
@@ -360,10 +359,9 @@ async fn test_repeated_query_with_a_value_that_does_not_fit() {
             assert_eq!(ask(&good).await.errors, [], "{query}");
             let errors = ask(&bad).await.errors;
             assert_eq!(errors.len(), 1, "{query}");
-            assert!(
-                errors[0].message.starts_with("Invalid value for argument"),
-                "{query}: {errors:?}"
-            );
+            assert_eq!(errors[0].code, Some(ErrorCode::BadUserInput), "{query}");
+            // Null where it does not fit is an error of the field.
+            assert_eq!(errors[0].path().is_empty(), bad != Value::Null, "{query}");
         }
     }
 }

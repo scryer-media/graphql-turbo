@@ -86,9 +86,7 @@ pub(crate) fn check_rules(
         .zip(operation)
         .and_then(|(known, operation)| known.costs(operation));
     // Whether what passed before passes again.
-    let is_sure = known.is_some_and(|known| {
-        variables.is_none_or(|variables| !known.misfits.may_include(variables))
-    });
+    let is_sure = known.is_some_and(|known| variables.is_none() || known.misfits == Misfits::None);
     if let Some(costs) = costs_known
         && is_sure
     {

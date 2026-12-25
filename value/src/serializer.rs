@@ -5,7 +5,7 @@ use serde_core::{
     ser::{self, Impossible},
 };
 
-use crate::{ConstValue, Name, Number, hash::IndexMap};
+use crate::{ConstValue, Name, hash::IndexMap};
 
 /// This type represents errors that can occur when serializing.
 #[derive(Debug)]
@@ -111,10 +111,7 @@ impl ser::Serializer for Serializer {
 
     #[inline]
     fn serialize_f64(self, v: f64) -> Result<Self::Ok, Self::Error> {
-        match Number::from_f64(v) {
-            Some(v) => Ok(ConstValue::Number(v)),
-            None => Err(SerializerError::not_finite(v)),
-        }
+        v.try_into()
     }
 
     #[inline]

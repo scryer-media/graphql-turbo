@@ -38,7 +38,13 @@ pub trait SubscriptionType: Send + Sync {
     fn subscribe<'a>(&'a self, ctx: &'a Context<'a>) -> Subscribed<'a>;
 }
 
-type Messages<'a> = Pin<Box<dyn Stream<Item = Returned<'a>> + Send + 'a>>;
+type Messages<'a> = Pin<Box<dyn Stream<Item = Message<'a>> + Send + 'a>>;
+
+struct Message<'a> {
+    /// Whether it is an error of the stream, which ends with it.
+    is_last: bool,
+    value: Returned<'a>,
+}
 
 /// What became of subscribing to a field. The code the macros generate makes
 /// these.
@@ -82,7 +88,10 @@ where
     S: Stream + Send + 'a,
     S::Item: OutputType + 'a,
 {
-    Box::pin(stream.map(Output::into_returned))
+    Box::pin(stream.map(|item| Message {
+        is_last: item.is_error(),
+        value: item.into_returned(),
+    }))
 }
 
 /// The resolver returns a stream.
