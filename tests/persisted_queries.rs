@@ -3,6 +3,7 @@
 use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,
+    io::{self, BufWriter, Write},
     sync::{Arc, Mutex, mpsc},
     time::Duration,
 };
@@ -669,6 +670,42 @@ fn a_manifest_is_written_as_it_is_read() {
     );
     // What cannot be written is an error.
     assert!(written.write_json(&mut [0; 60][..]).is_err());
+}
+
+/// A full disk is often noticed only when a buffer in front of the file is written.
+#[test]
+fn a_manifest_that_does_not_fit_in_a_file_is_an_error() {
+    struct Full;
+
+    impl Write for Full {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(io::ErrorKind::StorageFull.into())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    struct FullAtTheEnd;
+
+    impl Write for FullAtTheEnd {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Err(io::ErrorKind::StorageFull.into())
+        }
+    }
+
+    let manifest = manifest(&["{ name }"]);
+    for written in [
+        manifest.write_json(BufWriter::new(Full)),
+        manifest.write_json(FullAtTheEnd),
+    ] {
+        assert_eq!(written.unwrap_err().kind(), io::ErrorKind::StorageFull);
+    }
 }
 
 #[test]

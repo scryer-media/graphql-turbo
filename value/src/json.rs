@@ -162,7 +162,9 @@ fn check_limits(json: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn check_len(len: usize) -> Result<()> {
+/// Whether JSON of this length may be read.
+#[doc(hidden)]
+pub fn check_len(len: usize) -> Result<()> {
     if len > MAX_LEN {
         return Err(Error::new(ErrorKind::TooLong));
     }

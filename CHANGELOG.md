@@ -833,7 +833,8 @@ What a crate that implements the traits of the library itself has to change:
 - `Extensions` of a request is a `BTreeMap` that takes no memory until something is
   in it. It was a `HashMap` in a public field; `From` makes one from the other.
 - `PersistedQueryManifest::to_json` and `write_json` write a manifest, sorted by the
-  ids, and `PersistedOperation::new` works out an id. `into_list` makes a
+  ids, and `PersistedOperation::new` works out an id. Both refuse one that is too long
+  to be read again, and `write_json` flushes what it writes to. `into_list` makes a
   `PersistedQueryList`, which finds an operation by its hash.
 - `Extension::persisted_query` is told about each hit, miss, registration and
   refusal.
