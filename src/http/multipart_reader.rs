@@ -133,10 +133,13 @@ impl<R: AsyncRead + Unpin> MultipartReader<R> {
         Ok(Some(&self.buffer[range]))
     }
 
-    /// The rest of the content of this part.
-    pub(super) async fn content(&mut self) -> Result<Vec<u8>, ParseRequestError> {
+    /// The rest of the content of this part, if it is no more than `max` bytes.
+    pub(super) async fn content(&mut self, max: usize) -> Result<Vec<u8>, ParseRequestError> {
         let mut content = Vec::new();
         while let Some(chunk) = self.chunk().await? {
+            if chunk.len() > max.saturating_sub(content.len()) {
+                return Err(ParseRequestError::PayloadTooLarge(max));
+            }
             content.extend_from_slice(chunk);
         }
         Ok(content)
@@ -247,7 +250,8 @@ fn parse_headers(headers: &[u8], options: &MultipartOptions) -> Result<Part, Mul
         return Ok(part);
     }
     let headers = std::str::from_utf8(headers).map_err(|_| MultipartError::InvalidHeader)?;
-    let (mut disposition, mut content_type) = (false, false);
+    let (mut disposition, mut content_type, mut encoding) = (false, false, false);
+    let mut decoded = true;
     for (index, header) in headers.split("\r\n").enumerate() {
         if index == options.max_num_headers {
             return Err(MultipartError::TooManyHeaders(options.max_num_headers));
@@ -277,7 +281,18 @@ fn parse_headers(headers: &[u8], options: &MultipartOptions) -> Result<Part, Mul
                 return Err(MultipartError::DuplicateHeader);
             }
             part.content_type = value.parse().ok();
+        } else if name.eq_ignore_ascii_case("content-transfer-encoding") {
+            if std::mem::replace(&mut encoding, true) {
+                return Err(MultipartError::DuplicateHeader);
+            }
+            // With these the content is there as it is.
+            decoded = ["binary", "8bit", "7bit"]
+                .iter()
+                .any(|plain| value.eq_ignore_ascii_case(plain));
         }
+    }
+    if !decoded {
+        return Err(MultipartError::UnsupportedTransferEncoding(part.name));
     }
     Ok(part)
 }
@@ -416,7 +431,7 @@ mod tests {
         let mut reader = MultipartReader::new(Chunks { body, chunk }, boundary, options)?;
         let mut parts = Vec::new();
         while let Some(part) = reader.next_part().await? {
-            parts.push((part, reader.content().await?));
+            parts.push((part, reader.content(usize::MAX).await?));
             // Reading on after the end of a part does nothing.
             assert!(reader.chunk().await?.is_none());
         }
@@ -538,7 +553,7 @@ mod tests {
                 MultipartReader::new(body, "part", MultipartOptions::default()).unwrap();
             reader.next_part().await.unwrap().unwrap();
             reader.next_part().await.unwrap().unwrap();
-            assert_eq!(reader.content().await.unwrap(), b"read");
+            assert_eq!(reader.content(4).await.unwrap(), b"read");
             assert!(reader.next_part().await.unwrap().is_none());
         }
     }
@@ -592,6 +607,10 @@ mod tests {
                 DuplicateHeader,
             ),
             ("Content-Type: a/b\r\nContent-Type: a/b", DuplicateHeader),
+            (
+                "Content-Transfer-Encoding: 8bit\r\ncontent-transfer-encoding: 8bit",
+                DuplicateHeader,
+            ),
         ] {
             assert_eq!(
                 read(format!("--part\r\n{headers}\r\n\r\n\r\n--part--")).await,
@@ -610,6 +629,34 @@ mod tests {
             read(b"--part\r\na: \xff\r\n\r\n\r\n--part--").await,
             Err(Failure::Multipart(InvalidHeader))
         );
+    }
+
+    #[tokio::test]
+    async fn test_transfer_encoding() {
+        let body = |headers: String| format!("--part\r\n{headers}\r\n\r\nYQ==\r\n--part--");
+        const NAME: &str = "Content-Disposition: form-data; name=\"a\"";
+        for plain in ["binary", "8bit", "7bit", "Binary", "8BIT"] {
+            let parts = read(body(format!(
+                "{NAME}\r\nContent-Transfer-Encoding: {plain}"
+            )))
+            .await;
+            assert_eq!(parts, Ok(vec![(named("a"), b"YQ==".to_vec())]), "{plain}");
+        }
+        for encoding in ["base64", "BASE64", "quoted-printable", "x-other", ""] {
+            let header = format!("content-transfer-encoding: {encoding}");
+            for (headers, name) in [
+                (format!("{NAME}\r\n{header}"), Some("a".to_string())),
+                (format!("{header}\r\n{NAME}"), Some("a".to_string())),
+                (header, None),
+            ] {
+                assert_eq!(
+                    read(body(headers)).await,
+                    Err(Failure::Multipart(
+                        MultipartError::UnsupportedTransferEncoding(name)
+                    ))
+                );
+            }
+        }
     }
 
     #[tokio::test]

@@ -16,6 +16,13 @@ static PREFLIGHT_HEADERS: [Cow<'static, str>; 2] = [
 pub struct RequestOptions {
     /// The limits of a multipart request.
     pub multipart: MultipartOptions,
+    /// The maximum size of the JSON of a request, in bytes, 2 MiB by default.
+    ///
+    /// It holds for a body of JSON, and for the parts `operations` and `map` of a
+    /// multipart request each. It counts what is left after a layer in front of the
+    /// server decoded the body, so a small body that is large when it is
+    /// decompressed is refused as well. No more than this is read.
+    pub max_json_size: usize,
     /// Whether several requests can come in one body, as a list. They can by
     /// default.
     pub allow_batch: bool,
@@ -56,6 +63,7 @@ impl Default for RequestOptions {
     fn default() -> Self {
         Self {
             multipart: MultipartOptions::default(),
+            max_json_size: 2 * 1024 * 1024,
             allow_batch: true,
             max_batch_size: 1_000,
             preflight_check: true,
@@ -71,6 +79,15 @@ impl RequestOptions {
     #[must_use]
     pub fn multipart(self, multipart: MultipartOptions) -> Self {
         Self { multipart, ..self }
+    }
+
+    /// Set the maximum size of the JSON of a request, in bytes.
+    #[must_use]
+    pub fn max_json_size(self, size: usize) -> Self {
+        Self {
+            max_json_size: size,
+            ..self
+        }
     }
 
     /// Set whether several requests can come in one body.
@@ -152,18 +169,44 @@ pub enum RequestSource {
 /// Decides from what comes before the body whether an HTTP request is one that a
 /// server should read, and where the GraphQL request is.
 ///
-/// `has_header` tells whether the request has a header with this name that is
-/// not empty.
+/// `headers` has the names and the values of all headers, a name once for each of
+/// its values. An integration of a server that decodes compressed bodies calls this
+/// with the headers that are left after that: a body that still has a
+/// `Content-Encoding` is refused, as nothing here decodes it.
 ///
 /// # Errors
 ///
 /// What to answer with is [`ParseRequestError::to_response`].
-pub fn check_request(
+pub fn check_request<'a>(
     method: &str,
-    content_type: Option<&str>,
-    has_header: &dyn Fn(&str) -> bool,
+    headers: impl IntoIterator<Item = (&'a str, &'a [u8])>,
     opts: &RequestOptions,
 ) -> Result<RequestSource, ParseRequestError> {
+    check(method, &mut headers.into_iter(), opts)
+}
+
+fn check(
+    method: &str,
+    headers: &mut dyn Iterator<Item = (&str, &[u8])>,
+    opts: &RequestOptions,
+) -> Result<RequestSource, ParseRequestError> {
+    let mut content_type = None;
+    let mut encoded = false;
+    let mut preflight_header = false;
+    for (name, value) in headers {
+        if name.eq_ignore_ascii_case("content-type") {
+            content_type.get_or_insert(value);
+        } else if name.eq_ignore_ascii_case("content-encoding") {
+            encoded |= !is_identity(value);
+        }
+        preflight_header |= !value.is_empty()
+            && opts
+                .preflight_headers
+                .iter()
+                .any(|preflight| preflight.eq_ignore_ascii_case(name));
+    }
+    let content_type = content_type.and_then(|value| std::str::from_utf8(value).ok());
+
     let (source, preflighted) = match method {
         "GET" => (
             RequestSource::QueryString,
@@ -172,20 +215,26 @@ pub fn check_request(
         "POST" => (
             RequestSource::Body,
             match BodyType::parse(content_type)? {
+                _ if encoded => return Err(ParseRequestError::UnsupportedContentEncoding),
                 BodyType::Json => true,
                 BodyType::Multipart(_) => false,
             },
         ),
         _ => return Err(ParseRequestError::UnsupportedMethod),
     };
-    if preflighted
-        || !opts.preflight_check
-        || opts.preflight_headers.iter().any(|name| has_header(name))
-    {
+    if preflighted || preflight_header || !opts.preflight_check {
         Ok(source)
     } else {
         Err(ParseRequestError::MissingPreflightHeader)
     }
+}
+
+/// If a value of the header `Content-Encoding` leaves the body as it is.
+fn is_identity(value: &[u8]) -> bool {
+    value.split(|byte| *byte == b',').all(|coding| {
+        let coding = coding.trim_ascii();
+        coding.is_empty() || coding.eq_ignore_ascii_case(b"identity")
+    })
 }
 
 /// The types of the bodies that can have a GraphQL request.
@@ -220,8 +269,54 @@ mod tests {
         header: &str,
         opts: &RequestOptions,
     ) -> Result<RequestSource, u16> {
-        check_request(method, content_type, &|name| name == header, opts)
-            .map_err(|err| err.http_status().as_u16())
+        let content_type = content_type.map(|value| ("content-type", value.as_bytes()));
+        check_request(
+            method,
+            content_type.into_iter().chain([(header, &b"1"[..])]),
+            opts,
+        )
+        .map_err(|err| err.http_status().as_u16())
+    }
+
+    #[test]
+    fn a_body_that_is_still_compressed_is_refused() {
+        let opts = RequestOptions::default();
+        let check = |method, content_type: &'static str, encodings: &[&'static str]| {
+            let encodings = encodings
+                .iter()
+                .map(|value| ("Content-Encoding", value.as_bytes()));
+            let headers = [
+                ("content-type", content_type.as_bytes()),
+                ("x-graphql-turbo-preflight", b"1"),
+            ];
+            check_request(method, headers.into_iter().chain(encodings), &opts)
+        };
+        let mut content_types = vec!["application/json"];
+        if cfg!(feature = "multipart") {
+            content_types.push("multipart/form-data; boundary=b");
+        }
+        for content_type in content_types {
+            for encodings in [
+                &["gzip"][..],
+                &["br"],
+                &["zstd"],
+                &["deflate"],
+                &["GZIP"],
+                &["identity, gzip"],
+                &["identity", "gzip"],
+                &["\u{e9}"],
+            ] {
+                let err = check("POST", content_type, encodings).unwrap_err();
+                assert!(matches!(err, ParseRequestError::UnsupportedContentEncoding));
+                assert_eq!(err.http_status(), 415, "{encodings:?}");
+            }
+            for encodings in [&[][..], &[""], &["identity"], &["Identity , identity"]] {
+                let source = check("POST", content_type, encodings).unwrap();
+                assert_eq!(source, RequestSource::Body, "{encodings:?}");
+            }
+        }
+        // It has no body that is read.
+        assert!(check("GET", "application/json", &["gzip"]).is_ok());
     }
 
     #[test]

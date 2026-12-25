@@ -606,7 +606,7 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 /// What is wrong with a multipart body. Those about a limit have the limit.
 #[cfg(feature = "multipart")]
 #[cfg_attr(docsrs, doc(cfg(feature = "multipart")))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum MultipartError {
     /// The content type names no boundary.
@@ -649,11 +649,19 @@ pub enum MultipartError {
     /// A header of a part is malformed.
     InvalidHeader,
 
-    /// A part has a second `Content-Disposition` or `Content-Type`.
+    /// A part has a second `Content-Disposition`, `Content-Type` or
+    /// `Content-Transfer-Encoding`.
     DuplicateHeader,
 
     /// The `Content-Disposition` of a part is malformed, or is not `form-data`.
     InvalidDisposition,
+
+    /// A part has a `Content-Transfer-Encoding` that is not `binary`, `8bit` or
+    /// `7bit`. The name of the part is in here, if it has one.
+    ///
+    /// [RFC 7578](https://www.rfc-editor.org/rfc/rfc7578#section-4.7) deprecates the
+    /// header for forms, and what it stands for is not decoded here.
+    UnsupportedTransferEncoding(Option<String>),
 
     /// The `map` names more files than
     /// [`max_num_map_entries`](crate::http::MultipartOptions::max_num_map_entries)
@@ -682,6 +690,9 @@ impl Display for MultipartError {
             Self::InvalidHeader => "a header of a part is invalid",
             Self::DuplicateHeader => "a header of a part is there twice",
             Self::InvalidDisposition => "the content disposition of a part is invalid",
+            Self::UnsupportedTransferEncoding(_) => {
+                "a part has a content transfer encoding, which is not supported"
+            }
             Self::TooManyMapEntries(_) => "the map names too many files",
             Self::TooManyMapPaths(_) => "the map has too many paths for a file",
         })
@@ -710,7 +721,8 @@ impl MultipartError {
             | Self::InvalidDelimiter
             | Self::InvalidHeader
             | Self::DuplicateHeader
-            | Self::InvalidDisposition => None,
+            | Self::InvalidDisposition
+            | Self::UnsupportedTransferEncoding(_) => None,
         }
     }
 }
@@ -749,10 +761,20 @@ pub enum ParseRequestError {
     /// Files were missing the request.
     MissingFiles,
 
-    /// A file is larger than
-    /// [`MultipartOptions::max_file_size`](crate::http::MultipartOptions::max_file_size),
-    /// which is in here.
+    /// The JSON of the request is larger than
+    /// [`RequestOptions::max_json_size`](crate::http::RequestOptions::max_json_size),
+    /// or a file is larger than
+    /// [`MultipartOptions::max_file_size`](crate::http::MultipartOptions::max_file_size).
+    /// The limit is in here.
     PayloadTooLarge(usize),
+
+    /// The body is larger than a limit that something in front of this library
+    /// has. It sends this in the [`io::Error`](std::io::Error) of the body.
+    BodyTooLarge,
+
+    /// The body is not encoded the way its headers say. What decodes it sends this
+    /// in the [`io::Error`](std::io::Error) of the body.
+    InvalidBodyEncoding,
 
     /// There are more files than
     /// [`MultipartOptions::max_num_files`](crate::http::MultipartOptions::max_num_files),
@@ -773,6 +795,10 @@ pub enum ParseRequestError {
 
     /// The body has no content type, or not one of a GraphQL request.
     UnsupportedContentType,
+
+    /// The body has a `Content-Encoding`, so it is compressed, and nothing in front
+    /// of this library decoded it.
+    UnsupportedContentEncoding,
 
     /// The HTTP method is neither `GET` nor `POST`.
     UnsupportedMethod,
@@ -796,17 +822,20 @@ impl ParseRequestError {
     #[must_use]
     pub fn http_status(&self) -> http::StatusCode {
         match self {
-            Self::PayloadTooLarge(_) | Self::TooManyFiles(_) => http::StatusCode::PAYLOAD_TOO_LARGE,
-            Self::NotAcceptable => http::StatusCode::NOT_ACCEPTABLE,
-            Self::UnsupportedMultipart | Self::UnsupportedContentType => {
-                http::StatusCode::UNSUPPORTED_MEDIA_TYPE
+            Self::PayloadTooLarge(_) | Self::BodyTooLarge | Self::TooManyFiles(_) => {
+                http::StatusCode::PAYLOAD_TOO_LARGE
             }
+            Self::NotAcceptable => http::StatusCode::NOT_ACCEPTABLE,
+            Self::UnsupportedMultipart
+            | Self::UnsupportedContentType
+            | Self::UnsupportedContentEncoding => http::StatusCode::UNSUPPORTED_MEDIA_TYPE,
             Self::UnsupportedMethod => http::StatusCode::METHOD_NOT_ALLOWED,
             // These could be read, but are nothing that the server takes.
             Self::NotARequest(_) | Self::UnsupportedBatch | Self::BatchTooLarge(_) => {
                 http::StatusCode::UNPROCESSABLE_ENTITY
             }
             Self::Io(_)
+            | Self::InvalidBodyEncoding
             | Self::InvalidRequest(_)
             | Self::InvalidFilesMap(_)
             | Self::MissingOperatorsPart
@@ -829,18 +858,24 @@ impl ParseRequestError {
             | Self::MissingMapPart
             | Self::NotUpload => ErrorCode::UploadMalformed,
             #[cfg(feature = "multipart")]
+            Self::InvalidMultipart(MultipartError::UnsupportedTransferEncoding(_)) => {
+                ErrorCode::UploadEncodingNotSupported
+            }
+            #[cfg(feature = "multipart")]
             Self::InvalidMultipart(err) => match err.limit() {
                 Some(_) => ErrorCode::UploadLimitExceeded,
                 None => ErrorCode::UploadMalformed,
             },
             Self::MissingFiles => ErrorCode::UploadMissingFile,
-            Self::PayloadTooLarge(_) => ErrorCode::PayloadTooLarge,
+            Self::InvalidBodyEncoding => ErrorCode::InvalidBodyEncoding,
+            Self::PayloadTooLarge(_) | Self::BodyTooLarge => ErrorCode::PayloadTooLarge,
             Self::TooManyFiles(_) => ErrorCode::UploadLimitExceeded,
             Self::UnsupportedBatch => ErrorCode::BatchNotSupported,
             Self::BatchTooLarge(_) => ErrorCode::BatchTooLarge,
             Self::UnsupportedMultipart | Self::UnsupportedContentType => {
                 ErrorCode::UnsupportedMediaType
             }
+            Self::UnsupportedContentEncoding => ErrorCode::UnsupportedContentEncoding,
             Self::UnsupportedMethod => ErrorCode::MethodNotAllowed,
             Self::MissingPreflightHeader => ErrorCode::PreflightRequired,
             Self::NotAcceptable => ErrorCode::NotAcceptable,
@@ -880,9 +915,9 @@ impl ParseRequestError {
     /// The response to the request that is refused with this error. It has the
     /// [`code`](ParseRequestError::code), the
     /// [`http_status`](ParseRequestError::http_status) and the header `Allow`
-    /// where that is needed. What the client has to know is in the extensions of
-    /// the error: the `limit` it is past, or the `line` and `column` where its
-    /// JSON is wrong.
+    /// or `Accept-Encoding` where that is needed. What the client has to know is in
+    /// the extensions of the error: the `limit` it is past, the `line` and `column`
+    /// where its JSON is wrong, or the `part` that has an encoding.
     #[must_use]
     pub fn to_response(&self, format: ResponseFormat) -> Response {
         let mut err = ServerError::coded(self.code(), self.to_string(), None);
@@ -894,12 +929,22 @@ impl ParseRequestError {
                 .with_extension("line", json.line())
                 .with_extension("column", json.column());
         }
+        #[cfg(feature = "multipart")]
+        if let Self::InvalidMultipart(MultipartError::UnsupportedTransferEncoding(Some(part))) =
+            self
+        {
+            err = err.with_extension("part", crate::echo(part).to_string());
+        }
         let mut response = Response::refused_with(self.http_status(), err).format(format);
-        if matches!(self, Self::UnsupportedMethod) {
-            response.http_headers.insert(
-                http::header::ALLOW,
-                http::HeaderValue::from_static(Self::ALLOWED_METHODS),
-            );
+        let header = match self {
+            Self::UnsupportedMethod => Some((http::header::ALLOW, Self::ALLOWED_METHODS)),
+            Self::UnsupportedContentEncoding => Some((http::header::ACCEPT_ENCODING, "identity")),
+            _ => None,
+        };
+        if let Some((name, value)) = header {
+            response
+                .http_headers
+                .insert(name, http::HeaderValue::from_static(value));
         }
         response
     }
@@ -922,13 +967,17 @@ impl Display for ParseRequestError {
             Self::MissingMapPart => "Missing \"map\" part",
             Self::NotUpload => "It's not an upload operation",
             Self::MissingFiles => "Missing files",
-            Self::PayloadTooLarge(_) => "Payload too large",
+            Self::PayloadTooLarge(_) | Self::BodyTooLarge => "Payload too large",
+            Self::InvalidBodyEncoding => "The body is not encoded the way its headers say",
             Self::TooManyFiles(_) => "Too many files",
             Self::UnsupportedBatch => "Batch requests are not supported",
             Self::BatchTooLarge(_) => "Too many requests in one batch",
             Self::UnsupportedMultipart => "Multipart requests are not supported",
             Self::UnsupportedContentType => {
                 "The content type has to be one of a GraphQL request, such as application/json"
+            }
+            Self::UnsupportedContentEncoding => {
+                "The body has a content encoding, which this server does not decode"
             }
             Self::UnsupportedMethod => "GraphQL only supports GET and POST requests",
             Self::MissingPreflightHeader => {
@@ -954,8 +1003,10 @@ impl std::error::Error for ParseRequestError {
 }
 
 impl From<std::io::Error> for ParseRequestError {
+    /// An integration can only send an [`io::Error`](std::io::Error) through the
+    /// body, so one that has a [`ParseRequestError`] is that error.
     fn from(err: std::io::Error) -> Self {
-        Self::Io(err)
+        err.downcast().unwrap_or_else(Self::Io)
     }
 }
 

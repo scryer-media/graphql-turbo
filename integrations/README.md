@@ -14,11 +14,14 @@ they must all internally use the below functions.
 	1. Get the `graphql_turbo::http::RequestOptions` that the application has set, or their default.
 	1. Call `graphql_turbo::http::response_format` with all values of the `Accept` header. It tells
 	   the content type of the response, or refuses a client that takes neither.
-	1. Call `graphql_turbo::http::check_request` with the method and the headers. It tells where the
-	   GraphQL request is, and refuses what browsers send without asking the server first.
+	1. Call `graphql_turbo::http::check_request` with the method and all headers. It tells where the
+	   GraphQL request is, and refuses what browsers send without asking the server first, and a
+	   body that is still compressed.
 	1. If it is in the query string, return what `graphql_turbo::http::parse_query_string` makes of it.
 	1. If it is in the body, call `graphql_turbo::http::receive_batch_body` with the `Content-Type`
-	   header, the body and the options.
+	   header, the body and the options. An error of the body that is not one of the connection is
+	   an `io::Error::other` of `ParseRequestError::BodyTooLarge`, if a layer in front has a limit,
+	   or of `ParseRequestError::InvalidBodyEncoding`, if it cannot be decompressed.
 	1. Set the content type of the response with `BatchRequest::response_format`.
 	1. Convert any `ParseRequestError` to a GraphQL response with `RequestRefusal::to_response`, and
 	   that one to a response as below.

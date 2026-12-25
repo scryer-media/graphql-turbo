@@ -243,6 +243,65 @@ async fn test_errors() {
     ));
 }
 
+#[tokio::test]
+async fn test_encoded_file() {
+    let file = [
+        ("operations", None, SINGLE),
+        ("map", None, r#"{ "0": ["variables.file"] }"#),
+        ("0", Some(("a", "text/plain")), "aGVsbG8="),
+    ];
+    let body = body(&file).replace(
+        "Content-Type: text/plain",
+        "Content-Type: text/plain\r\nContent-Transfer-Encoding: base64",
+    );
+    let err = receive(&body, MultipartOptions::default())
+        .await
+        .unwrap_err();
+    let refusal = http::RequestRefusal::from(err);
+    let response = refusal.to_response().format(http::ResponseFormat::Json);
+    assert_eq!(response.http_status(), 400);
+    let json: serde_json::Value = serde_json::from_slice(&response.to_json()).unwrap();
+    assert_eq!(
+        json["errors"][0]["extensions"],
+        serde_json::json!({ "code": "UPLOAD_ENCODING_NOT_SUPPORTED", "part": "0" })
+    );
+}
+
+/// The parts that are JSON have a limit of their own, which a file does not have.
+#[tokio::test]
+async fn test_json_limit() {
+    let map = r#"{ "0": ["variables.file"] }"#;
+    let file = "x".repeat(4096);
+    let body = body(&[
+        ("operations", None, SINGLE),
+        ("map", None, map),
+        ("0", Some(("a", "text/plain")), &file),
+    ]);
+    let larger = SINGLE.len().max(map.len());
+    for (max, fits) in [(larger, true), (larger - 1, false)] {
+        let result = receive_batch_body(
+            Some("multipart/form-data; boundary=----WebKitFormBoundary7MA4YWxkTrZu0gW"),
+            body.as_bytes(),
+            RequestOptions::default().max_json_size(max),
+        )
+        .await;
+        match result {
+            Ok(_) => assert!(fits),
+            Err(ParseRequestError::PayloadTooLarge(limit)) => assert!(!fits && limit == max),
+            Err(err) => panic!("{err}"),
+        }
+
+        let json = format!("{:<larger$}", r#"{"query":"{ value }"}"#);
+        let result = receive_batch_body(
+            Some("application/json"),
+            json.as_bytes(),
+            RequestOptions::default().max_json_size(max),
+        )
+        .await;
+        assert_eq!(result.is_ok(), fits);
+    }
+}
+
 /// A list of files, each path of which is in the entry that `entry` says.
 fn list_of_files(paths: usize, files: usize) -> String {
     let nulls = vec!["null"; paths].join(",");

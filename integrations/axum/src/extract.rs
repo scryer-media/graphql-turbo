@@ -1,4 +1,4 @@
-use std::marker::PhantomData;
+use std::{error::Error, io, marker::PhantomData};
 
 use axum::{
     extract::{FromRequest, Request},
@@ -137,21 +137,39 @@ fn read_body(
         let content_type = headers
             .get(http::header::CONTENT_TYPE)
             .and_then(|value| value.to_str().ok());
-        let has_header = |name: &str| headers.get(name).is_some_and(|value| !value.is_empty());
-        match check_request(req.method().as_str(), content_type, &has_header, &options)? {
+        let all = headers
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.as_bytes()));
+        match check_request(req.method().as_str(), all, &options)? {
             RequestSource::QueryString => {
                 parse_query_string(req.uri().query().unwrap_or_default()).map(BatchRequest::Single)
             }
             RequestSource::Body => {
                 let content_type = content_type.map(ToString::to_string);
-                let body_stream = req
-                    .into_body()
-                    .into_data_stream()
-                    .map_err(|err| std::io::Error::other(err.to_string()));
+                let body_stream = req.into_body().into_data_stream().map_err(body_error);
                 receive_batch_body(content_type, body_stream.into_async_read(), options).await
             }
         }
     })
+}
+
+/// What went wrong with a body that comes through other layers.
+fn body_error(err: axum::Error) -> io::Error {
+    let mut cause: Option<&(dyn Error + 'static)> = Some(&err);
+    // The only errors without anything around them that are of this type are
+    // those of a layer that decompresses. The ones of a connection are of hyper.
+    let mut outer = true;
+    while let Some(err) = cause {
+        if err.is::<http_body_util::LengthLimitError>() {
+            return io::Error::other(ParseRequestError::BodyTooLarge);
+        }
+        if outer && err.is::<io::Error>() {
+            return io::Error::other(ParseRequestError::InvalidBodyEncoding);
+        }
+        outer &= err.is::<axum::Error>();
+        cause = err.source();
+    }
+    io::Error::other(err.to_string())
 }
 
 #[cfg(test)]

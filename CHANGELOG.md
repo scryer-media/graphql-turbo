@@ -151,8 +151,23 @@ Changes made to that work since are listed in the sections below.
   status 400, as a web page of anybody could have sent them. For a `GET` request a
   JSON content type does as well. `RequestOptions` has other names for the
   headers, and turns the check off.
-- `http::check_request` decides this for an integration from the method and the
+- `http::check_request` decides this for an integration from the method and all
   headers, and `ParseRequestError::http_status` has the status of each refusal.
+- The JSON of a request has at most 2 MiB, and so do the `operations` and the `map`
+  of a multipart request, each. It had no limit, and that of `axum` or `actix-web`
+  did not apply. `RequestOptions::max_json_size` changes it. Reading stops where
+  the limit is passed, and the status is 413.
+- A body with a `Content-Encoding` that nothing in front of the handler decoded is
+  refused with status 415 and the code `UNSUPPORTED_CONTENT_ENCODING`. It was read
+  as if it were JSON.
+- A body that a layer in front of the handler cannot decompress has the code
+  `INVALID_BODY_ENCODING`, and one that passes the limit of such a layer has
+  status 413 and `PAYLOAD_TOO_LARGE`. `ParseRequestError` has a variant for each.
+- A part of a multipart request with a `Content-Transfer-Encoding` other than
+  `binary`, `8bit` or `7bit` is refused with status 400 and the code
+  `UPLOAD_ENCODING_NOT_SUPPORTED`, and the extensions have the name of the `part`.
+  The file used to have the encoded content. `MultipartError` is not `Copy` any
+  more, as it carries this name.
 - `http::RequestOptions` is new and has the `MultipartOptions` in it.
   `receive_body`, `receive_batch_body` and `receive_batch_json` take it.
 - A batch has at most 1,000 requests, which `RequestOptions::max_batch_size`
