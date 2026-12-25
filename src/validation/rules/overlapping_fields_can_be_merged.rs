@@ -33,6 +33,9 @@ struct FindConflicts<'a, 'ctx> {
 impl<'a> FindConflicts<'a, '_> {
     pub fn find(&mut self, on_type: Option<&'a str>, selection_set: &'a Positioned<SelectionSet>) {
         for selection in &selection_set.node.items {
+            if self.ctx.is_stopped() {
+                return;
+            }
             match &selection.node {
                 Selection::Field(field) => {
                     let output_name = field

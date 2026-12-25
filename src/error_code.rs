@@ -75,6 +75,10 @@ error_codes! {
     ParseFailed = "GRAPHQL_PARSE_FAILED",
     /// The query does not fit the schema.
     ValidationFailed = "GRAPHQL_VALIDATION_FAILED",
+    /// There are more validation errors than `limit_validation_errors` allows. This
+    /// comes after those that were found by then, and the rest of the document was
+    /// not checked. The extensions have the `limit`.
+    TooManyValidationErrors = "TOO_MANY_VALIDATION_ERRORS",
     /// An argument or a variable has a value that its type or a validator does
     /// not allow.
     BadUserInput = "BAD_USER_INPUT",
@@ -187,6 +191,7 @@ impl ErrorCode {
             | Self::PersistedQueryHashMismatch
             | Self::PersistedQueryInvalid => StatusCode::BAD_REQUEST,
             Self::ValidationFailed
+            | Self::TooManyValidationErrors
             | Self::BadUserInput
             | Self::OperationResolutionFailure
             | Self::OperationNotSupported

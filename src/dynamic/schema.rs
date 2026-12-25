@@ -15,6 +15,7 @@ use crate::{
     extensions::{ExtensionFactory, Extensions},
     registry::{MetaType, Registry},
     schema::{ErrorMapper, SchemaEnvInner, complete, no_stream, prepare_request},
+    validation::MAX_ERRORS,
 };
 
 /// Dynamic schema builder
@@ -29,6 +30,7 @@ pub struct SchemaBuilder {
     recursive_depth: usize,
     max_directives: Option<usize>,
     max_aliases: Option<usize>,
+    max_errors: usize,
     complexity: Option<usize>,
     depth: Option<usize>,
     error_mapper: Option<ErrorMapper>,
@@ -116,6 +118,17 @@ impl SchemaBuilder {
     /// limit)
     pub fn limit_aliases(mut self, max_aliases: usize) -> Self {
         self.max_aliases = Some(max_aliases);
+        self
+    }
+
+    /// Set the maximum number of validation errors in a response. (default: 100)
+    ///
+    /// The validation stops at the next one, and an error with the code
+    /// [`ErrorCode::TooManyValidationErrors`](crate::ErrorCode::TooManyValidationErrors)
+    /// comes after the others.
+    #[must_use]
+    pub fn limit_validation_errors(mut self, max_errors: usize) -> Self {
+        self.max_errors = max_errors;
         self
     }
 
@@ -235,6 +248,7 @@ impl SchemaBuilder {
             recursive_depth: self.recursive_depth,
             max_directives: self.max_directives,
             max_aliases: self.max_aliases,
+            max_errors: self.max_errors,
             complexity: self.complexity,
             depth: self.depth,
             error_mapper: self.error_mapper,
@@ -265,6 +279,7 @@ pub struct SchemaInner {
     recursive_depth: usize,
     max_directives: Option<usize>,
     max_aliases: Option<usize>,
+    max_errors: usize,
     complexity: Option<usize>,
     depth: Option<usize>,
     error_mapper: Option<ErrorMapper>,
@@ -286,6 +301,7 @@ impl Schema {
             recursive_depth: 32,
             max_directives: None,
             max_aliases: None,
+            max_errors: MAX_ERRORS,
             complexity: None,
             depth: None,
             error_mapper: None,
@@ -419,6 +435,7 @@ impl Schema {
                     self.0.max_aliases,
                     self.0.complexity,
                     self.0.depth,
+                    self.0.max_errors,
                     None,
                 )
                 .await
@@ -484,6 +501,7 @@ impl Schema {
                     schema.0.max_aliases,
                     schema.0.complexity,
                     schema.0.depth,
+                    schema.0.max_errors,
                     None,
                 )
                 .await

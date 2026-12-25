@@ -31,6 +31,8 @@ impl Query {
 
 由库自身产生的错误带有 `ErrorCode`，以 `extensions.code` 发送，例如 `GRAPHQL_VALIDATION_FAILED` 或 `QUERY_TOO_DEEP`。与限制有关的错误还会在扩展中带有 `limit`，并在已知时带有 `actual` 值。解析函数的错误只有在它自己设置时才有代码：使用 `Error::coded`，或在扩展中设置 `code`。
 
+一个响应最多包含 100 个验证错误。再遇到一个时验证就会停止，这时最后一个错误的代码是 `TOO_MANY_VALIDATION_ERRORS`。可以用 `SchemaBuilder::limit_validation_errors` 更改这个数量。
+
 `SchemaBuilder::map_errors` 在每个错误发送之前调用一次，并且可以修改它：
 
 ```rust

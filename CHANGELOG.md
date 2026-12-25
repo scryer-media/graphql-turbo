@@ -199,6 +199,11 @@ Changes made to that work since are listed in the sections below.
   `BAD_USER_INPUT`, `OPERATION_RESOLUTION_FAILURE`, `QUERY_TOO_DEEP` and others.
   An error about a limit also has the `limit` and, where it is known, the
   `actual` value. An error of a resolver keeps the code that it has, and gets none.
+- A response has at most 100 validation errors, which
+  `SchemaBuilder::limit_validation_errors` changes, also for dynamic schemas. The
+  validation stops at the next one, and the last error is then
+  `TOO_MANY_VALIDATION_ERRORS` with the `limit`. There was one for everything wrong
+  in the document.
 - `ServerError` and `Error` have the field `code`, which a literal of them needs,
   and `ServerError::coded` and `Error::coded` make one with it.
 - `SchemaBuilder::map_errors` takes a function that is called once for each error

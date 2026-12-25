@@ -31,7 +31,7 @@ use crate::{
     resolver_utils::resolve_container_dyn,
     subscription::{RootSubscription, collect_subscription_streams},
     types::{MutationRoot, QueryRoot, RootObject},
-    validation::{ValidationMode, check_rules, is_valid_input_value},
+    validation::{MAX_ERRORS, ValidationMode, check_rules, is_valid_input_value},
 };
 
 /// Introspection mode
@@ -72,6 +72,7 @@ struct Parts {
     recursive_depth: usize,
     max_directives: Option<usize>,
     max_aliases: Option<usize>,
+    max_errors: usize,
     document_cache: Option<DocumentCache>,
     error_mapper: Option<ErrorMapper>,
     extensions: Vec<Box<dyn ExtensionFactory>>,
@@ -167,6 +168,17 @@ impl<Query, Mutation, Subscription> SchemaBuilder<Query, Mutation, Subscription>
     /// limit)
     pub fn limit_directives(mut self, max_directives: usize) -> Self {
         self.parts.max_directives = Some(max_directives);
+        self
+    }
+
+    /// Set the maximum number of validation errors in a response. (default: 100)
+    ///
+    /// The validation stops at the next one, and an error with the code
+    /// [`ErrorCode::TooManyValidationErrors`](crate::ErrorCode::TooManyValidationErrors)
+    /// comes after the others.
+    #[must_use]
+    pub fn limit_validation_errors(mut self, max_errors: usize) -> Self {
+        self.parts.max_errors = max_errors;
         self
     }
 
@@ -376,6 +388,7 @@ impl Parts {
             recursive_depth: 32,
             max_directives: None,
             max_aliases: None,
+            max_errors: MAX_ERRORS,
             document_cache: None,
             error_mapper: None,
             extensions: Default::default(),
@@ -399,6 +412,7 @@ impl Parts {
             recursive_depth: self.recursive_depth,
             max_directives: self.max_directives,
             max_aliases: self.max_aliases,
+            max_errors: self.max_errors,
             document_cache: self.document_cache,
             error_mapper: self.error_mapper,
             extensions: self.extensions,
@@ -442,6 +456,7 @@ pub(crate) struct SchemaInner {
     pub(crate) recursive_depth: usize,
     pub(crate) max_directives: Option<usize>,
     pub(crate) max_aliases: Option<usize>,
+    max_errors: usize,
     pub(crate) document_cache: Option<DocumentCache>,
     error_mapper: Option<ErrorMapper>,
     pub(crate) extensions: Vec<Box<dyn ExtensionFactory>>,
@@ -702,6 +717,7 @@ impl SchemaInner {
             self.max_aliases,
             self.complexity,
             self.depth,
+            self.max_errors,
             self.document_cache.as_ref(),
         )
         .await
@@ -1229,6 +1245,7 @@ pub(crate) async fn prepare_request(
     max_aliases: Option<usize>,
     complexity: Option<usize>,
     depth: Option<usize>,
+    max_errors: usize,
     documents: Option<&DocumentCache>,
 ) -> Result<(QueryEnv, CacheControl), Refusal> {
     let mut request = extensions.prepare_request(request).await?;
@@ -1311,6 +1328,7 @@ pub(crate) async fn prepare_request(
                 validation_mode,
                 complexity,
                 depth,
+                max_errors,
                 known.as_deref(),
             );
             passed = result.is_ok();
