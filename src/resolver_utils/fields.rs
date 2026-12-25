@@ -8,8 +8,8 @@ use std::{
 use graphql_turbo_value::{Key, Mark};
 
 use crate::{
-    Context, ContextBase, ContextSelectionSet, Error, ErrorCode, JsonWriter, Positioned,
-    QueryPathNode, ServerError, ServerResult, Value,
+    Context, ContextSelectionSet, Error, ErrorCode, JsonWriter, Positioned, QueryPathNode,
+    ServerError, ServerResult, Value,
     parser::types::{
         Field,
         plan::{Plan, PlannedField, Source},
@@ -446,11 +446,9 @@ impl<'a> Fields<'a> {
                     if planned.settled() == Some(true)
                         && let Some(at) = &set.ctx.path_node
                     {
-                        match write_nested(set.object, planned, slot, scope, at, &mut out) {
-                            Wrote::Done => continue,
-                            Wrote::Failed(err) => return Err(*err),
-                            Wrote::Waits => out.rollback(mark),
-                        }
+                        write_nested(set.object, planned, slot, scope, at, &mut out)
+                            .map_err(|err| *err)?;
+                        continue;
                     }
                     Resolver::Whole(set.resolve(planned))
                 }
@@ -918,7 +916,12 @@ pub(super) fn write_object_now(
         return match at {
             // Once a resolver was called there is no way back, so this is only
             // for objects in which nothing has to wait.
-            Some(at) if plan.settled() == Some(true) => write_calls(object, plan, scope, at, out),
+            Some(at) if plan.settled() == Some(true) => {
+                match write_calls(object, plan, scope, at, out) {
+                    Ok(()) => Wrote::Done,
+                    Err(err) => Wrote::Failed(err),
+                }
+            }
             _ => Wrote::Waits,
         };
     }
@@ -939,58 +942,48 @@ pub(super) fn write_object_now(
 }
 
 /// The same for an object with resolvers to call, in it or in an object that it
-/// has.
+/// has. From here on nothing is resolved a second time: what fails is an error.
 fn write_calls(
     object: &dyn ContainerType,
     plan: &Plan,
     scope: &WriteScope<'_>,
     at: &QueryPathNode<'_>,
     out: &mut JsonWriter,
-) -> Wrote {
+) -> Result<(), Box<ServerError>> {
     let Some(first) = plan.fields.first() else {
         end_object(plan, out);
-        return Wrote::Done;
+        return Ok(());
     };
     // One for all of the fields without selections. Only the field is another
     // one each time.
     let mut ctx = scope.context(Some(at), first);
     for (number, planned) in plan.fields.iter().enumerate() {
         begin_field(planned, number, out);
-        let wrote = match planned.source {
-            Source::Typename => {
-                out.string(&plan.type_name);
-                continue;
-            }
+        match planned.source {
+            Source::Typename => out.string(&plan.type_name),
             Source::Now(slot) | Source::Nested(slot) => {
                 let mark = out.mark();
                 if write_held(object, planned, slot, scope, out) {
                     continue;
                 }
                 out.rollback(mark);
-                write_nested(object, planned, slot, scope, at, out)
+                write_nested(object, planned, slot, scope, at, out)?;
             }
             Source::Quick(slot) => {
                 ctx.item = &planned.field;
                 ctx.path_node = Some(field_path(Some(at), planned));
-                match write_quick(object, planned, slot, scope, &ctx, out) {
-                    Ok(()) => continue,
-                    Err(err) => Wrote::Failed(err),
-                }
+                write_quick(object, planned, slot, scope, &ctx, out)?;
             }
-            Source::Ready(slot) => write_ready(object, planned, slot, scope, at, out),
-            _ => Wrote::Waits,
-        };
-        match wrote {
-            Wrote::Done => {}
-            Wrote::Failed(err) => return Wrote::Failed(err),
-            Wrote::Waits => {
-                forget_errors(scope, &ctx, at);
-                return Wrote::Waits;
+            Source::Ready(slot) => write_ready(object, planned, slot, scope, at, out)?,
+            // A plan with one of the others is not settled.
+            _ => {
+                let ctx = scope.context(Some(at), planned);
+                write_error(no_value(&ctx), planned, &ctx, out)?;
             }
         }
     }
     end_object(plan, out);
-    Wrote::Done
+    Ok(())
 }
 
 /// Writes a field that the object holds, with objects in it that have resolvers.
@@ -1001,7 +994,7 @@ fn write_nested(
     scope: &WriteScope<'_>,
     at: &QueryPathNode<'_>,
     out: &mut JsonWriter,
-) -> Wrote {
+) -> Result<(), Box<ServerError>> {
     let ctx = scope.context(Some(at), planned);
     match part_of(object, planned) {
         Some(part) => write_settled(Returned::view(part.held(slot)), planned, scope, &ctx, out),
@@ -1017,7 +1010,7 @@ fn write_ready(
     scope: &WriteScope<'_>,
     at: &QueryPathNode<'_>,
     out: &mut JsonWriter,
-) -> Wrote {
+) -> Result<(), Box<ServerError>> {
     let ctx = scope.context(Some(at), planned);
     let started = part_of(object, planned).map(|part| part.call(slot, &ctx).start(&ctx));
     let err = match started {
@@ -1039,11 +1032,11 @@ fn write_settled(
     scope: &WriteScope<'_>,
     ctx: &Context<'_>,
     out: &mut JsonWriter,
-) -> Wrote {
+) -> Result<(), Box<ServerError>> {
     let mark = out.mark();
     match write_returned(&returned, scope, ctx, out) {
-        Ok(None) => Wrote::Done,
-        Ok(Some(rest)) => write_rest(returned, rest, mark, planned.nullable, ctx, out),
+        Ok(None) => Ok(()),
+        Ok(Some(rest)) => write_rest(returned, rest, mark, planned, ctx, out),
         Err(err) => {
             out.rollback(mark);
             write_error(*err, planned, ctx, out)
@@ -1054,42 +1047,40 @@ fn write_settled(
 /// Resolves the rest of such a value, when there is an error in it that has to
 /// be reported.
 ///
-/// If something in it waits after all, then a type whose [`OutputType`] is not
-/// from the macros gave an object that the schema does not tell of. The object
-/// around it is resolved again then.
-///
-/// [`OutputType`]: crate::OutputType
+/// Nothing in it waits: that is what the types told when the plan was settled.
+/// Were something to wait all the same, that is an error, as resolvers were
+/// called already and none may be called twice.
 #[cold]
 #[inline(never)]
 fn write_rest(
     returned: Returned<'_>,
     rest: Rest,
     mark: Mark,
-    nullable: bool,
+    planned: &PlannedField,
     ctx: &Context<'_>,
     out: &mut JsonWriter,
-) -> Wrote {
+) -> Result<(), Box<ServerError>> {
     let mut future = match rest {
         Rest::Whole => {
             out.rollback(mark);
-            finish_field(returned, ctx, nullable)
+            finish_field(returned, ctx, planned.nullable)
         }
         Rest::Items(items) => {
             let begun = Begun {
                 out: out.split_off(mark),
                 items,
             };
-            finish_list(returned, begun, ctx, nullable)
+            finish_list(returned, begun, ctx, planned.nullable)
         }
     };
     let mut cx = std::task::Context::from_waker(Waker::noop());
     match future.as_mut().poll(&mut cx) {
         Poll::Ready(Ok(value)) => {
             out.put(value.unwrap_or_default());
-            Wrote::Done
+            Ok(())
         }
-        Poll::Ready(Err(err)) => Wrote::Failed(Box::new(err)),
-        Poll::Pending => Wrote::Waits,
+        Poll::Ready(Err(err)) => Err(Box::new(err)),
+        Poll::Pending => write_error(no_value(ctx), planned, ctx, out),
     }
 }
 
@@ -1100,24 +1091,12 @@ fn write_error(
     planned: &PlannedField,
     ctx: &Context<'_>,
     out: &mut JsonWriter,
-) -> Wrote {
+) -> Result<(), Box<ServerError>> {
     match failed(ctx, planned.nullable, err) {
         Ok(value) => {
             out.put(value);
-            Wrote::Done
+            Ok(())
         }
-        Err(err) => Wrote::Failed(Box::new(err)),
+        Err(err) => Err(Box::new(err)),
     }
-}
-
-/// Takes back the errors in the object at `at`, which is resolved again.
-#[cold]
-#[inline(never)]
-fn forget_errors(scope: &WriteScope<'_>, ctx: &Context<'_>, at: &QueryPathNode<'_>) {
-    let at = ContextBase {
-        path_node: Some(*at),
-        ..ctx.clone()
-    };
-    let at = at.set_error_path(ServerError::new("", None));
-    scope.retain_errors(|err| !err.path().starts_with(at.path()));
 }

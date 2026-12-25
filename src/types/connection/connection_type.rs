@@ -7,7 +7,7 @@ use crate::{
         ConnectionNameType, DefaultConnectionName, DefaultEdgeName, EdgeNameType, PageInfo,
         edge::Edge,
     },
-    registry::{MetaTypeId, ObjectBuilder, Registry, add_field},
+    registry::{MetaTypeId, ObjectBuilder, Registry, TypeRef, TypeRefKind, add_field},
     resolver_utils::{ContainerType, List, ObjectName, ObjectTable, Output, View},
     types::connection::{CursorType, EmptyFields},
 };
@@ -232,6 +232,10 @@ where
     EdgeName: EdgeNameType,
     NodesField: NodesFieldSwitcherSealed,
 {
+    const TYPE_REF: TypeRef = TypeRef::new(&TypeRefKind::Library(
+        <Self as OutputType>::create_type_info,
+    ));
+
     fn type_name() -> Cow<'static, str> {
         <Self as TypeName>::type_name()
     }
@@ -241,9 +245,9 @@ where
             registry,
             <Self as TypeName>::type_name(),
             std::any::type_name::<Self>(),
-            Edge::<Cursor, Node, EdgeFields, EdgeName>::create_type_info,
+            Edge::<Cursor, Node, EdgeFields, EdgeName>::TYPE_REF,
             if NodesField::NODES {
-                Some(Node::create_type_info)
+                Some(Node::TYPE_REF)
             } else {
                 None
             },
@@ -256,30 +260,35 @@ fn create_type_info(
     registry: &mut Registry,
     name: crate::registry::Text,
     rust_typename: &'static str,
-    edge: fn(&mut Registry) -> crate::registry::Text,
-    node: Option<fn(&mut Registry) -> crate::registry::Text>,
+    edge: TypeRef,
+    node: Option<TypeRef>,
     additional_fields: fn(&mut Registry) -> crate::registry::Text,
 ) -> crate::registry::Text {
     let mut create = |registry: &mut Registry| {
         let mut fields = Default::default();
-        let mut field = |name, ty, description: &'static str| {
-            add_field(&mut fields, name, ty).description = Some(description.into());
+        let mut field = |name, ty, description: &'static str, sure| {
+            let field = add_field(&mut fields, name, ty);
+            field.description = Some(description.into());
+            field.sure = sure;
         };
         field(
             "pageInfo",
             PageInfo::create_type_info(registry),
             "Information to aid in pagination.",
+            PageInfo::TYPE_REF.is_sure(),
         );
         field(
             "edges",
-            format!("[{}]!", edge(registry)).into(),
+            format!("[{}]!", registry.create_type_by_ref(edge)).into(),
             "A list of edges.",
+            edge.is_sure(),
         );
         if let Some(node) = node {
             field(
                 "nodes",
-                format!("[{}]!", node(registry)).into(),
+                format!("[{}]!", registry.create_type_by_ref(node)).into(),
                 "A list of nodes.",
+                node.is_sure(),
             );
         }
         fields.extend(registry.merged_fields(&[additional_fields]).0);

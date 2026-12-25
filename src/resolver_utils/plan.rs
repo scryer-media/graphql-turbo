@@ -1,7 +1,4 @@
-use std::sync::{
-    OnceLock,
-    atomic::{AtomicBool, AtomicUsize},
-};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize};
 
 use graphql_turbo_value::Key;
 
@@ -15,7 +12,7 @@ use crate::{
         Field, Selection, SelectionSet, TypeCondition,
         plan::{Plan, PlannedField, Source},
     },
-    registry::{MetaType, MetaTypeName},
+    registry::{MetaField, MetaType, MetaTypeName},
     resolver_utils::container::{ContainerType, Found, Located, locate},
 };
 
@@ -45,10 +42,6 @@ impl<'a> WriteScope<'a> {
 
     pub(super) fn add_error(&self, err: ServerError) {
         self.query_env.errors().lock().unwrap().push(err);
-    }
-
-    pub(super) fn retain_errors(&self, keep: impl FnMut(&ServerError) -> bool) {
-        self.query_env.errors().lock().unwrap().retain(keep);
     }
 
     /// The context of a field of the object at `parent`.
@@ -111,7 +104,7 @@ impl<'a> WriteScope<'a> {
                 let mut planned = plan_field(object, Key::new(&key), field);
                 let field = ty.and_then(|ty| ty.field_by_name(&planned.field.node.name.node));
                 planned.nullable = field.is_some_and(|field| !field.ty.ends_with('!'));
-                planned.types = field.map_or(0, |field| self.types_in(&field.ty));
+                planned.types = field.map_or(0, |field| self.types_in(field));
                 planned
             })
             .collect();
@@ -135,7 +128,7 @@ impl<'a> WriteScope<'a> {
             })),
             batches: any(&|source| matches!(source, Source::Batch(_))),
             calls,
-            settled: OnceLock::new(),
+            settled: AtomicU8::new(0),
             size: AtomicUsize::new(0),
             slots: fields
                 .iter()
@@ -215,16 +208,22 @@ impl<'a> WriteScope<'a> {
         Ok(())
     }
 
-    /// How many types of objects there may be in a field of this type.
-    fn types_in(self, ty: &str) -> usize {
-        match self
-            .schema_env
-            .registry
-            .types
-            .get(MetaTypeName::concrete_typename(ty))
-        {
+    /// How many types of objects there may be in a field. Zero if there is no
+    /// telling: if the objects may be of others, or if a name may stand for
+    /// several Rust types.
+    fn types_in(self, field: &MetaField) -> usize {
+        let registry = &self.schema_env.registry;
+        let name = MetaTypeName::concrete_typename(&field.ty);
+        let shared = &registry.ignore_name_conflicts;
+        if !field.sure || shared.contains(name) {
+            return 0;
+        }
+        match registry.types.get(name) {
             Some(MetaType::Object { .. }) => 1,
-            Some(ty) => ty.possible_types().map_or(0, IndexSet::len),
+            Some(ty) => ty
+                .possible_types()
+                .filter(|types| !types.iter().any(|name| shared.contains(name)))
+                .map_or(0, IndexSet::len),
             None => 0,
         }
     }

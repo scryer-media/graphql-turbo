@@ -309,6 +309,11 @@ pub struct MetaField {
     /// the authenticated supergraph users with the appropriate JWT scopes
     /// when using Apollo Federation.
     pub requires_scopes: Vec<Text>,
+    /// Whether the objects in it are sure to be of the types that `ty` stands
+    /// for. That goes for the types of the macros and of the library. An
+    /// `OutputType` that is written by hand may give any object.
+    #[doc(hidden)]
+    pub sure: bool,
 }
 
 /// Inserts a field into a type's field map and returns it for further setup.
@@ -369,6 +374,7 @@ impl MetaField {
             compute_complexity: None,
             directive_invocations: Vec::new(),
             requires_scopes: Vec::new(),
+            sure: false,
         }
     }
 }
@@ -1969,6 +1975,7 @@ impl Registry {
                     compute_complexity: None,
                     directive_invocations: vec![],
                     requires_scopes: vec![],
+                    sure: false,
                 },
             );
         }
@@ -2027,6 +2034,7 @@ impl Registry {
                         compute_complexity: None,
                         directive_invocations: vec![],
                         requires_scopes: vec![],
+                        sure: false,
                     },
                 );
             }
@@ -2059,6 +2067,7 @@ impl Registry {
                     override_from: None,
                     directive_invocations: vec![],
                     requires_scopes: vec![],
+                    sure: false,
                 },
             );
 
@@ -2102,6 +2111,7 @@ impl Registry {
                     compute_complexity: None,
                     directive_invocations: vec![],
                     requires_scopes: vec![],
+                    sure: false,
                 },
             );
         }
@@ -2137,6 +2147,7 @@ impl Registry {
                             compute_complexity: None,
                             directive_invocations: vec![],
                             requires_scopes: vec![],
+                            sure: false,
                         },
                     );
                     fields

@@ -88,6 +88,7 @@ pub fn generate(interface_args: &args::Interface) -> GeneratorResult<TokenStream
 
     let mut registry_types = Vec::new();
     let mut possible_types = Vec::new();
+    let mut type_refs = Vec::new();
     let mut views = Vec::new();
 
     for variant in s {
@@ -146,6 +147,8 @@ pub fn generate(interface_args: &args::Interface) -> GeneratorResult<TokenStream
                 <#p as #crate_name::OutputType>::create_type_info(registry);
                 registry.add_implements(<#p as #crate_name::OutputType>::type_name(), #gql_typename);
             });
+
+            type_refs.push(quote!(<#p as #crate_name::OutputType>::TYPE_REF));
 
             possible_types.push(quote! {
                 possible_types.insert(<#p as #crate_name::OutputType>::type_name());
@@ -316,6 +319,14 @@ pub fn generate(interface_args: &args::Interface) -> GeneratorResult<TokenStream
 
         #[allow(clippy::all, clippy::pedantic)]
         impl #impl_generics #crate_name::OutputType for #ident #ty_generics #where_clause {
+            #[doc(hidden)]
+            const TYPE_REF: #crate_name::registry::TypeRef = #crate_name::registry::TypeRef::new(
+                &#crate_name::registry::TypeRefKind::OneOf(
+                    Self::create_type_info,
+                    &[ #(#type_refs),* ],
+                ),
+            );
+
             fn type_name() -> ::std::borrow::Cow<'static, ::std::primitive::str> {
                 #gql_typename
             }

@@ -7,7 +7,7 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
-use graphql_turbo::{resolver_utils::View, *};
+use graphql_turbo::{connection::EmptyFields, resolver_utils::View, *};
 
 type Calls = Arc<AtomicUsize>;
 
@@ -50,6 +50,14 @@ impl Slow {
 
 #[derive(Union)]
 enum Either {
+    Leaf(Leaf),
+    Slow(Slow),
+}
+
+/// Of the same types as `Either`.
+#[derive(Interface)]
+#[graphql(field(name = "id", ty = "i32"))]
+enum Numbered {
     Leaf(Leaf),
     Slow(Slow),
 }
@@ -109,6 +117,23 @@ impl Row {
         } else {
             Leaf(self.0, self.1.clone()).into()
         }
+    }
+
+    async fn numbered(&self) -> Numbered {
+        call(&self.1);
+        if self.0 == 3 {
+            Slow(self.0, self.1.clone()).into()
+        } else {
+            Leaf(self.0, self.1.clone()).into()
+        }
+    }
+
+    async fn numbers(&self) -> Vec<Numbered> {
+        call(&self.1);
+        vec![
+            Leaf(self.0, self.1.clone()).into(),
+            Slow(self.0, self.1.clone()).into(),
+        ]
     }
 
     async fn slow(&self) -> Slow {
@@ -330,6 +355,37 @@ async fn one_of_the_types_waits() {
 }
 
 #[tokio::test]
+async fn one_of_the_members_of_an_interface_waits() {
+    let (items, errors, calls) = run("rows", "n: number numbered { id } last: number").await;
+    assert_eq!(
+        items,
+        rows(|id| format!(r#""numbered":{{"id":{id}}},"last":{id}"#))
+    );
+    assert!(errors.is_empty());
+    assert_eq!(calls, 4 * 4);
+
+    let (items, errors, calls) = run("rows", "n: number numbers { id } last: number").await;
+    assert_eq!(
+        items,
+        rows(|id| format!(r#""numbers":[{{"id":{id}}},{{"id":{id}}}],"last":{id}"#))
+    );
+    assert!(errors.is_empty());
+    assert_eq!(calls, 4 * 5);
+
+    // Nothing in the one member that is asked for something waits.
+    let (items, _, calls) = run("rows", "n: number numbered { ... on Leaf { id } }").await;
+    assert_eq!(
+        items,
+        rows(|id| if id == 3 {
+            r#""numbered":{}"#.to_owned()
+        } else {
+            format!(r#""numbered":{{"id":{id}}}"#)
+        })
+    );
+    assert_eq!(calls, 4 * 2 + 3);
+}
+
+#[tokio::test]
 async fn an_object_that_waits() {
     let (items, errors, calls) = run("rows", "n: number slow { id } leaf { id }").await;
     assert_eq!(
@@ -366,17 +422,19 @@ async fn a_held_object_with_resolvers() {
 }
 
 /// Says that it is a `Leaf`, and may be something else that has to wait.
+#[derive(Clone)]
 enum Unsaid {
     Leaf(Leaf),
     Slow(SlowLeaf),
 }
 
 #[derive(Clone)]
-struct SlowLeaf(i32);
+struct SlowLeaf(i32, Calls);
 
-#[Object]
+#[Object(name = "Leaf")]
 impl SlowLeaf {
     async fn id(&self) -> i32 {
+        call(&self.1);
         tokio::task::yield_now().await;
         self.0
     }
@@ -401,51 +459,301 @@ impl OutputType for Unsaid {
     }
 }
 
-struct Around(i32);
+impl ObjectType for Unsaid {}
 
-#[Object]
-impl Around {
-    async fn note(&self) -> Result<Option<i32>> {
-        Err("no note".into())
+/// The same, and claims to be from the macros.
+struct Untrue(Unsaid);
+
+impl Output for Untrue {
+    fn view(&self) -> View<'_> {
+        self.0.view()
+    }
+}
+
+impl OutputType for Untrue {
+    const TYPE_REF: registry::TypeRef = <Leaf as OutputType>::TYPE_REF;
+
+    fn type_name() -> std::borrow::Cow<'static, str> {
+        <Leaf as OutputType>::type_name()
     }
 
-    async fn unsaid(&self) -> Unsaid {
+    fn create_type_info(registry: &mut registry::Registry) -> registry::Text {
+        <Leaf as OutputType>::create_type_info(registry)
+    }
+}
+
+#[derive(Union)]
+enum OneOf {
+    Leaf(Unsaid),
+    Row(Row),
+}
+
+#[derive(Interface)]
+#[graphql(field(name = "id", ty = "i32"))]
+enum Any {
+    Leaf(Unsaid),
+}
+
+impl Unsaid {
+    #[allow(clippy::unused_async)]
+    #[expect(dead_code, reason = "only the objects are asked")]
+    async fn id(&self, _: &Context<'_>) -> Result<i32> {
+        Err("only the objects are asked".into())
+    }
+}
+
+struct Named;
+
+impl connection::ConnectionNameType for Named {
+    fn type_name<T: OutputType>() -> String {
+        "Unsaids".into()
+    }
+}
+
+impl connection::EdgeNameType for Named {
+    fn type_name<T: OutputType>() -> String {
+        "UnsaidEdge".into()
+    }
+}
+
+type Unsaids = connection::Connection<i32, Unsaid, EmptyFields, EmptyFields, Named, Named>;
+
+struct Around(i32, Calls);
+
+impl Around {
+    fn one(&self) -> Unsaid {
+        let calls = self.1.clone();
         if self.0 == 3 {
-            Unsaid::Slow(SlowLeaf(self.0))
+            Unsaid::Slow(SlowLeaf(self.0, calls))
         } else {
-            Unsaid::Leaf(Leaf(self.0 * 2, Calls::default()))
+            Unsaid::Leaf(Leaf(self.0 * 2, calls))
         }
     }
 }
 
-struct Arounds;
+#[Object]
+impl Around {
+    async fn note(&self) -> Result<Option<i32>> {
+        call(&self.1);
+        Err("no note".into())
+    }
+
+    async fn unsaid(&self) -> Unsaid {
+        call(&self.1);
+        self.one()
+    }
+
+    async fn unsaids(&self) -> Vec<Option<Unsaid>> {
+        call(&self.1);
+        vec![Some(self.one()), Some(self.one())]
+    }
+
+    async fn one_of(&self) -> OneOf {
+        call(&self.1);
+        OneOf::Leaf(self.one())
+    }
+
+    async fn any(&self) -> Any {
+        call(&self.1);
+        Any::Leaf(self.one())
+    }
+
+    async fn untrue(&self) -> Option<Untrue> {
+        call(&self.1);
+        Some(Untrue(self.one()))
+    }
+
+    async fn inner(&self) -> Self {
+        call(&self.1);
+        Self(self.0, self.1.clone())
+    }
+
+    async fn page(&self) -> Unsaids {
+        call(&self.1);
+        let mut page = connection::Connection::new(false, false);
+        page.edges.push(connection::Edge::new(self.0, self.one()));
+        page
+    }
+}
+
+struct Arounds(Calls);
 
 #[Object]
 impl Arounds {
     async fn all(&self) -> Vec<Around> {
-        (1..=4).map(Around).collect()
+        (1..=4).map(|id| Around(id, self.0.clone())).collect()
     }
+}
+
+struct Change(Calls);
+
+#[Object]
+impl Change {
+    async fn change(&self) -> Around {
+        call(&self.0);
+        Around(3, self.0.clone())
+    }
+
+    async fn change_all(&self) -> Vec<Around> {
+        call(&self.0);
+        (1..=4).map(|id| Around(id, self.0.clone())).collect()
+    }
+}
+
+/// The data, the paths of the errors, and how many resolvers ran: the same for
+/// each of three requests, of which the later ones find what the first learned.
+async fn around(query: &str) -> (String, Vec<String>, usize) {
+    let calls = Calls::default();
+    let schema = Schema::build(
+        Arounds(calls.clone()),
+        Change(calls.clone()),
+        EmptySubscription,
+    )
+    .document_cache(DocumentCacheOptions::default())
+    .finish()
+    .unwrap();
+    let mut before = None;
+    for _ in 0..3 {
+        calls.store(0, Ordering::Relaxed);
+        let response = schema.execute(query).await;
+        let paths: Vec<_> = response
+            .errors
+            .iter()
+            .map(|err| json::to_string(err.path()).unwrap())
+            .collect();
+        let data = json::to_string(&response.data).unwrap();
+        let now = (data, paths, calls.load(Ordering::Relaxed));
+        if let Some(before) = &before {
+            assert_eq!(before, &now);
+        }
+        before = Some(now);
+    }
+    before.unwrap()
+}
+
+/// `item` for each of the four, with the number that is in its `Leaf`.
+fn all_four(field: &str, item: impl Fn(i32) -> String) -> String {
+    let items: Vec<_> = [2, 4, 3, 8].into_iter().map(item).collect();
+    format!(r#"{{"{field}":[{}]}}"#, items.join(","))
 }
 
 #[tokio::test]
 async fn an_object_that_the_schema_does_not_tell_of() {
-    let schema = Schema::new(Arounds, EmptyMutation, EmptySubscription).unwrap();
-    let response = schema.execute("{ all { note unsaid { id } } }").await;
-    // One for each, also where the object was begun twice.
-    let paths: Vec<_> = response
-        .errors
-        .iter()
-        .map(|err| json::to_string(err.path()).unwrap())
-        .collect();
+    let notes = |field: &str| [0, 1, 2, 3].map(|at| format!(r#"["{field}",{at},"note"]"#));
+
+    let (data, errors, calls) = around("{ all { note unsaid { id } } }").await;
+    let item = |id| format!(r#"{{"note":null,"unsaid":{{"id":{id}}}}}"#);
+    assert_eq!(data, all_four("all", item));
+    assert_eq!(errors, notes("all"));
+    assert_eq!(calls, 4 * 3);
+
+    let (data, errors, calls) = around("{ all { note unsaids { id } } }").await;
+    let item = |id| format!(r#"{{"note":null,"unsaids":[{{"id":{id}}},{{"id":{id}}}]}}"#);
+    assert_eq!(data, all_four("all", item));
+    assert_eq!(errors, notes("all"));
+    assert_eq!(calls, 4 * 4);
+
+    let (data, errors, calls) = around("{ all { note oneOf { ... on Leaf { id } } } }").await;
+    let item = |id| format!(r#"{{"note":null,"oneOf":{{"id":{id}}}}}"#);
+    assert_eq!(data, all_four("all", item));
+    assert_eq!(errors, notes("all"));
+    assert_eq!(calls, 4 * 3);
+
+    let (data, errors, calls) = around("{ all { note any { id } } }").await;
+    let item = |id| format!(r#"{{"note":null,"any":{{"id":{id}}}}}"#);
+    assert_eq!(data, all_four("all", item));
+    assert_eq!(errors, notes("all"));
+    assert_eq!(calls, 4 * 3);
+
+    let (data, errors, calls) = around("{ all { note page { edges { node { id } } } } }").await;
+    let item = |id| format!(r#"{{"note":null,"page":{{"edges":[{{"node":{{"id":{id}}}}}]}}}}"#);
+    assert_eq!(data, all_four("all", item));
+    assert_eq!(errors, notes("all"));
+    assert_eq!(calls, 4 * 3);
+}
+
+#[tokio::test]
+async fn a_mutation_with_such_an_object_runs_once() {
+    let (data, errors, calls) =
+        around("mutation { change { note inner { note unsaid { id } } } }").await;
     assert_eq!(
-        paths,
-        [0, 1, 2, 3].map(|at| format!(r#"["all",{at},"note"]"#))
+        data,
+        r#"{"change":{"note":null,"inner":{"note":null,"unsaid":{"id":3}}}}"#
     );
     assert_eq!(
-        json::to_string(&response.data).unwrap(),
-        concat!(
-            r#"{"all":[{"note":null,"unsaid":{"id":2}},{"note":null,"unsaid":{"id":4}},"#,
-            r#"{"note":null,"unsaid":{"id":3}},{"note":null,"unsaid":{"id":8}}]}"#
-        )
+        errors,
+        [r#"["change","note"]"#, r#"["change","inner","note"]"#]
     );
+    // The mutation, its two fields, two in the object in it, and `id`.
+    assert_eq!(calls, 6);
+
+    let (data, _, calls) = around("mutation { changeAll { inner { unsaid { id } } } }").await;
+    let item = |id| format!(r#"{{"inner":{{"unsaid":{{"id":{id}}}}}}}"#);
+    assert_eq!(data, all_four("changeAll", item));
+    assert_eq!(calls, 1 + 4 * 3);
+}
+
+/// Such a type is wrong, and what waits in it is an error rather than resolved
+/// again.
+#[tokio::test]
+async fn a_type_with_the_description_of_another_one_runs_once() {
+    let (data, errors, calls) = around("{ all { inner { untrue { id } } } }").await;
+    assert_eq!(calls, 4 * 3);
+    if !errors.is_empty() {
+        assert_eq!(errors, [r#"["all",2,"inner","untrue"]"#]);
+        assert!(data.contains(r#"{"inner":{"untrue":null}}"#), "{data}");
+    }
+}
+
+/// Which fields are sure to give objects of the types in the schema.
+#[test]
+fn hand_written_types_are_not_trusted() {
+    #[derive(SimpleObject)]
+    struct Pages {
+        leaves: connection::Connection<i32, Leaf>,
+        unsaids: Unsaids,
+    }
+
+    struct Both(Calls);
+
+    #[Object]
+    impl Both {
+        async fn row(&self) -> Row {
+            Row(1, self.0.clone())
+        }
+
+        async fn around(&self) -> Around {
+            Around(1, self.0.clone())
+        }
+
+        async fn pages(&self) -> Option<Pages> {
+            None
+        }
+    }
+
+    let mut registry = registry::Registry::default();
+    <Both as OutputType>::create_type_info(&mut registry);
+    let sure = |ty: &str, field: &str| {
+        let ty = &registry.types[ty];
+        ty.field_by_name(field).unwrap().sure
+    };
+    for field in [
+        "leaf",
+        "maybeLeaves",
+        "results",
+        "either",
+        "numbered",
+        "numbers",
+        "held",
+    ] {
+        assert!(sure("Row", field), "{field}");
+    }
+    assert!(sure("Around", "inner"));
+    for field in ["unsaid", "unsaids", "oneOf", "any"] {
+        assert!(!sure("Around", field), "{field}");
+    }
+    assert!(sure("Pages", "leaves") && sure("LeafConnection", "edges"));
+    assert!(sure("LeafConnection", "nodes") && sure("LeafEdge", "node"));
+    assert!(sure("Pages", "unsaids") && sure("Unsaids", "edges"));
+    assert!(!sure("Unsaids", "nodes") && !sure("UnsaidEdge", "node"));
 }

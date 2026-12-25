@@ -5,7 +5,7 @@ use std::{
     fmt,
     sync::{
         OnceLock,
-        atomic::{AtomicBool, AtomicUsize},
+        atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering},
     },
 };
 
@@ -50,8 +50,9 @@ pub struct Plan {
     pub batches: bool,
     /// Whether one of the fields is a [`Source::Quick`] or a [`Source::Ready`].
     pub calls: bool,
-    /// See [`Plan::settled`].
-    pub settled: OnceLock<bool>,
+    /// See [`Plan::settled`]. Zero as long as it is not known, then [`SETTLED`]
+    /// or [`WAITS`].
+    pub settled: AtomicU8,
     /// Whether an object inside one of these had to wait. Turns true for good
     /// when one had to, since the next one is likely the same.
     pub nested_waits: AtomicBool,
@@ -59,6 +60,9 @@ pub struct Plan {
     /// the one before.
     pub waits: AtomicBool,
 }
+
+const SETTLED: u8 = 1;
+const WAITS: u8 = 2;
 
 /// One field of a [`Plan`].
 pub struct PlannedField {
@@ -80,7 +84,8 @@ pub struct PlannedField {
     /// it, and otherwise the object it is in fails with it.
     pub nullable: bool,
     /// How many types of objects there may be in it: those that the type it has
-    /// in the schema stands for. Zero if there is no telling.
+    /// in the schema stands for. Zero if there is no telling, as for a Rust type
+    /// that is not from the macros and may give any object.
     pub types: usize,
 }
 
@@ -88,12 +93,16 @@ impl Plan {
     /// Whether nothing in such an object has to wait, whatever its resolvers
     /// return. `None` as long as some type that may be in it was not seen.
     ///
-    /// A resolver is always followed by the same Rust code, so it returns
-    /// objects of the types that the schema tells, and the plans of these are
-    /// with its selection set.
+    /// Only fields count whose Rust types are sure to give objects of the types
+    /// that the schema tells. The plans of these are with its selection set.
     #[inline]
     pub fn settled(&self) -> Option<bool> {
-        self.settled.get().copied().or_else(|| self.settle())
+        // It stands for nothing but itself.
+        match self.settled.load(Ordering::Relaxed) {
+            SETTLED => Some(true),
+            WAITS => Some(false),
+            _ => self.settle(),
+        }
     }
 
     #[inline(never)]
@@ -109,7 +118,11 @@ impl Plan {
                 None => all = None,
             }
         }
-        all.map(|all| *self.settled.get_or_init(|| all))
+        if let Some(all) = all {
+            let all = if all { SETTLED } else { WAITS };
+            self.settled.store(all, Ordering::Relaxed);
+        }
+        all
     }
 }
 
@@ -267,7 +280,7 @@ mod tests {
             plain: 0,
             batches: false,
             calls: false,
-            settled: OnceLock::new(),
+            settled: AtomicU8::new(0),
             nested_waits: AtomicBool::new(false),
             waits: AtomicBool::new(false),
         })

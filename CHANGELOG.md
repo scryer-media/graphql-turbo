@@ -198,7 +198,12 @@ What a crate that implements the traits of the library itself has to change:
 - An object that a resolver returns is written into the object around it too, when
   nothing in it can have to wait: its resolvers have no `.await` and no guard, and
   the same holds for all types of objects in it. Such an object took a future of
-  its own. It takes a quarter of the instructions beside those of its fields.
+  its own. It takes a quarter of the instructions beside those of its fields. This
+  is for objects, unions and interfaces from the macros without type parameters,
+  lists and options of them, and connections. An object of a hand-written
+  `OutputType` has a future of its own, as nothing says what it returns.
+- `registry::MetaField` has a new hidden field, `sure`, which says whether that is
+  known of a field, and `registry::TypeRefKind` the variants `Library` and `OneOf`.
 - What a resolver returns after it waited is written in place.
 - `resolver_utils::View` takes 40 bytes in place of 72, and is what a resolver
   returns, also for a value that is kept in a box.
