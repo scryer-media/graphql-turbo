@@ -18,11 +18,13 @@ use json::Json;
 use profile::{Activity, Macro, Pass, Stage};
 
 const USAGE: &str = "\
-cargo xtask compile-bench [--server] [--runs <n>] [--keep] [--json <file>]
+cargo xtask compile-bench [--server | --schema-only] [--runs <n>] [--keep] [--json <file>]
     Builds benches/compile-schema and everything it depends on from nothing, in
     the debug profile, and prints what that cost.
     --server       also builds an HTTP and WebSocket server for the schema. The
                    numbers cannot be compared with those of a run without it
+    --schema-only  builds only what writes the schema to a file, with the feature
+                   of this name
     --runs <n>     builds n times and prints the best of each measure
     --keep         leaves the build in target/compile-bench
     --json <file>  also writes the measures to a file, for `compare`
@@ -30,13 +32,13 @@ cargo xtask compile-bench [--server] [--runs <n>] [--keep] [--json <file>]
 cargo xtask compile-bench compare <before.json> <after.json>
     Prints how two runs differ.
 
-cargo xtask compile-bench passes [--server] [--top <n>] [--json <file>]
+cargo xtask compile-bench passes [--server | --schema-only] [--top <n>] [--json <file>]
     Prints what rustc does with its time when it builds the consumer: how long
     each stage takes, the 25 longest activities, the passes as rustc times them,
     and how much each macro expands to. The times include what profiling costs.
     The build stays in target/compile-ir.
 
-cargo xtask compile-bench ir-report [--server] [--top <n>]
+cargo xtask compile-bench ir-report [--server | --schema-only] [--top <n>]
     Prints what the LLVM IR of the consumer is made of: how many lines come from
     each function of the source, over all of its copies, and how many of those
     there are. The first 40 are printed of the consumer, of this library and of
@@ -151,6 +153,8 @@ enum Consumer {
     Schema,
     /// The same, behind an HTTP and WebSocket server.
     Server,
+    /// The schema, and nothing that executes a request.
+    SchemaOnly,
 }
 
 impl Consumer {
@@ -159,6 +163,7 @@ impl Consumer {
         match self {
             Self::Schema => &[],
             Self::Server => &["--features", "server"],
+            Self::SchemaOnly => &["--features", "graphql-turbo/schema-only"],
         }
     }
 
@@ -249,6 +254,7 @@ fn options(args: &[&str]) -> Option<Options> {
     while let Some(arg) = args.next() {
         match *arg {
             "--server" => options.consumer = Consumer::Server,
+            "--schema-only" => options.consumer = Consumer::SchemaOnly,
             "--runs" => options.runs = args.next()?.parse().ok().filter(|runs| *runs > 0)?,
             "--keep" => options.keep = true,
             "--json" => options.json = Some(PathBuf::from(args.next()?)),
@@ -276,6 +282,7 @@ fn report_options(args: &[&str], top: usize) -> Option<ReportOptions> {
     while let Some(arg) = args.next() {
         match *arg {
             "--server" => options.consumer = Consumer::Server,
+            "--schema-only" => options.consumer = Consumer::SchemaOnly,
             "--top" => options.top = args.next()?.parse().ok()?,
             "--json" => options.json = Some(PathBuf::from(args.next()?)),
             _ => return None,
