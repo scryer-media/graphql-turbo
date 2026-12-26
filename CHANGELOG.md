@@ -12,6 +12,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A list whose items have a `batch` field no longer panics when one of its items
   is null because of an error in a field, and another field of that item could not
   be written at once, such as a float that is not a number.
+- Validation goes through a fragment once for all subscriptions that spread it,
+  instead of once for each. A document where too much would be gone through for
+  errors is refused with `Too many operations use the same fragments.`
 
 ## [1.0.0]
 
