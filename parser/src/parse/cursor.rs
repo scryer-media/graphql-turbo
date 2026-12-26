@@ -70,8 +70,8 @@ pub(super) struct Cursor<'a> {
     input: &'a str,
     /// The offset of the next token.
     at: usize,
-    /// The line that the next token is in. A carriage return begins a line
-    /// without counting it, so that one with a line feed counts once.
+    /// The line that the next token is in. A line ends with a line feed, with a
+    /// carriage return, or with both in this order.
     line: u32,
     /// The offset that column 1 of the line would have if all of its
     /// characters up to the next token were one byte long.
@@ -239,7 +239,11 @@ impl<'a> Cursor<'a> {
                 self.line = self.line.saturating_add(1);
                 self.line_start = self.at;
             }
-            b'\r' => self.line_start = self.at,
+            // The line feed after it ends the same line, and counts it.
+            b'\r' if self.peek() != Some(b'\n') => {
+                self.line = self.line.saturating_add(1);
+                self.line_start = self.at;
+            }
             byte if is_continuation(byte) => self.line_start += 1,
             _ => {}
         }

@@ -43,6 +43,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `error`.
 - The SDL for federation has a scalar of the schema that is named `Any`. It was
   left out, while fields still referred to it.
+- A carriage return without a line feed ends a line in the positions of errors, as
+  the specification says.
 
 ### Added
 
