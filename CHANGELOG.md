@@ -19,6 +19,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   was refused in every argument, input field and variable. A number that is too
   large for an `f32` argument is an error of the field that has the argument, and no
   longer of the whole request.
+- The error of a value that `Json<T>`, a `scalar!` type or a map refuses says of
+  which kind the value was, and no longer has the value, which may be secret and of
+  any length: `invalid type: string, expected u32`. A message of a type's own
+  `Deserialize` is cut after 256 characters, and hidden for a `secret` value.
 
 ## [1.0.0]
 

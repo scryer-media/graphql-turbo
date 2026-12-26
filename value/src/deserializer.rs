@@ -1,26 +1,179 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
-use std::{fmt, vec};
+use std::{
+    fmt::{self, Write as _},
+    vec,
+};
 
 use serde_core::{
     de::{
         self, Deserialize, DeserializeOwned, DeserializeSeed, EnumAccess, Error as DeError,
-        IntoDeserializer, MapAccess, SeqAccess, Unexpected, VariantAccess, Visitor,
+        Expected, IntoDeserializer, MapAccess, SeqAccess, Unexpected, VariantAccess, Visitor,
     },
     forward_to_deserialize_any,
 };
 
 use crate::{ConstValue, Name, hash::IndexMap};
 
-/// This type represents errors that can occur when deserializing.
-#[derive(Debug)]
-pub struct DeserializerError(String);
+/// How many characters of a message are kept that may quote the value.
+const MAX_QUOTING: usize = 256;
 
+/// This type represents errors that can occur when deserializing.
+///
+/// The value can be one that a client sent, and secret, so the message says of
+/// which kind it was and not what it was. Only a [`Deserialize`] implementation
+/// that writes a message of its own can put it there, and of such a message no
+/// more than the start is kept.
+#[derive(Debug)]
+pub struct DeserializerError {
+    message: String,
+    may_quote: bool,
+}
+
+impl DeserializerError {
+    /// An error whose message has nothing of the value.
+    #[cold]
+    fn stated(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            may_quote: false,
+        }
+    }
+
+    /// An error whose message was written by other code, which may have put the
+    /// value in it.
+    #[cold]
+    fn quoting(message: &dyn fmt::Display) -> Self {
+        let mut start = Start {
+            text: String::new(),
+            left: MAX_QUOTING,
+            cut: false,
+        };
+        // Stopping there is how the rest is left out. A `Display` that fails
+        // leaves the message short.
+        let _ = write!(start, "{message}");
+        Self {
+            message: start.text,
+            may_quote: true,
+        }
+    }
+
+    #[cold]
+    fn unexpected(what: &str, kind: &str, expected: &dyn Expected) -> Self {
+        Self::stated(format!("{what}: {kind}, expected {expected}"))
+    }
+
+    #[cold]
+    fn unknown(what: &str, expected: &[&str]) -> Self {
+        let mut message = format!("unknown {what}, ");
+        match expected {
+            [] => {
+                message.push_str("there are no ");
+                message.push_str(what);
+                message.push('s');
+            }
+            [one] => message.push_str(&format!("expected `{one}`")),
+            [one, other] => message.push_str(&format!("expected `{one}` or `{other}`")),
+            names => {
+                message.push_str("expected one of `");
+                message.push_str(&names.join("`, `"));
+                message.push('`');
+            }
+        }
+        Self::stated(message)
+    }
+
+    /// Whether other code wrote the message, which may have put the value in it.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn may_quote(&self) -> bool {
+        self.may_quote
+    }
+}
+
+/// The start of a text.
+struct Start {
+    text: String,
+    /// How many more characters it may have.
+    left: usize,
+    cut: bool,
+}
+
+impl fmt::Write for Start {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        for c in text.chars() {
+            if self.cut {
+                return Err(fmt::Error);
+            }
+            if self.left == 0 {
+                self.cut = true;
+                self.text.push('\u{2026}');
+                return Err(fmt::Error);
+            }
+            self.left -= 1;
+            self.text.push(c);
+        }
+        Ok(())
+    }
+}
+
+/// Of which kind a value is, without the value.
+fn kind(unexpected: &Unexpected<'_>) -> &'static str {
+    match unexpected {
+        Unexpected::Bool(_) => "boolean",
+        Unexpected::Unsigned(_) | Unexpected::Signed(_) => "integer",
+        Unexpected::Float(_) => "floating point number",
+        Unexpected::Char(_) => "character",
+        Unexpected::Str(_) => "string",
+        Unexpected::Bytes(_) => "byte array",
+        Unexpected::Unit => "unit value",
+        Unexpected::Option => "Option value",
+        Unexpected::NewtypeStruct => "newtype struct",
+        Unexpected::Seq => "sequence",
+        Unexpected::Map => "map",
+        Unexpected::Enum => "enum",
+        Unexpected::UnitVariant => "unit variant",
+        Unexpected::NewtypeVariant => "newtype variant",
+        Unexpected::TupleVariant => "tuple variant",
+        Unexpected::StructVariant => "struct variant",
+        // Any text. serde has integers of 128 bits in it.
+        Unexpected::Other(_) => "value",
+    }
+}
+
+/// The messages are those of serde, without what they have of the value.
 impl de::Error for DeserializerError {
-    #[inline]
     fn custom<T: fmt::Display>(msg: T) -> Self {
-        DeserializerError(msg.to_string())
+        Self::quoting(&msg)
+    }
+
+    fn invalid_type(unexpected: Unexpected<'_>, expected: &dyn Expected) -> Self {
+        Self::unexpected("invalid type", kind(&unexpected), expected)
+    }
+
+    fn invalid_value(unexpected: Unexpected<'_>, expected: &dyn Expected) -> Self {
+        Self::unexpected("invalid value", kind(&unexpected), expected)
+    }
+
+    fn invalid_length(_len: usize, expected: &dyn Expected) -> Self {
+        Self::stated(format!("invalid length, expected {expected}"))
+    }
+
+    fn unknown_variant(_variant: &str, expected: &'static [&'static str]) -> Self {
+        Self::unknown("variant", expected)
+    }
+
+    fn unknown_field(_field: &str, expected: &'static [&'static str]) -> Self {
+        Self::unknown("field", expected)
+    }
+
+    fn missing_field(field: &'static str) -> Self {
+        Self::stated(format!("missing field `{field}`"))
+    }
+
+    fn duplicate_field(field: &'static str) -> Self {
+        Self::stated(format!("duplicate field `{field}`"))
     }
 }
 
@@ -34,41 +187,41 @@ impl std::error::Error for DeserializerError {
 impl fmt::Display for DeserializerError {
     #[inline]
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        match self {
-            DeserializerError(msg) => write!(f, "{}", msg),
-        }
+        f.write_str(&self.message)
     }
 }
 
 #[cfg(feature = "json")]
 impl From<crate::json::Error> for DeserializerError {
     fn from(e: crate::json::Error) -> DeserializerError {
-        DeserializerError(e.to_string())
+        // It never holds any of the text or the value.
+        DeserializerError::stated(e.to_string())
     }
 }
 
 impl From<de::value::Error> for DeserializerError {
     #[inline]
     fn from(e: de::value::Error) -> DeserializerError {
-        DeserializerError(e.to_string())
+        DeserializerError::quoting(&e)
     }
 }
 
 impl ConstValue {
-    #[inline]
-    fn unexpected(&self) -> Unexpected<'_> {
-        match self {
-            ConstValue::Null => Unexpected::Unit,
-            ConstValue::Number(_) => Unexpected::Other("number"),
-            ConstValue::String(v) => Unexpected::Str(v),
-            ConstValue::Boolean(v) => Unexpected::Bool(*v),
-            ConstValue::Binary(v) => Unexpected::Bytes(v),
-            ConstValue::Enum(v) => Unexpected::Str(v),
-            ConstValue::List(_) => Unexpected::Seq,
-            ConstValue::Object(_) => Unexpected::Map,
+    /// The error that it is not of the type that is read.
+    #[cold]
+    fn unexpected(&self, expected: &dyn Expected) -> DeserializerError {
+        let kind = match self {
+            ConstValue::Null => "unit value",
+            ConstValue::Number(_) => "number",
+            ConstValue::String(_) | ConstValue::Enum(_) => "string",
+            ConstValue::Boolean(_) => "boolean",
+            ConstValue::Binary(_) => "byte array",
+            ConstValue::List(_) => "sequence",
+            ConstValue::Object(_) => "map",
             #[cfg(feature = "json")]
-            ConstValue::Rendered(_) => Unexpected::Other("JSON"),
-        }
+            ConstValue::Rendered(_) => "JSON",
+        };
+        DeserializerError::unexpected("invalid type", kind, expected)
     }
 }
 
@@ -202,10 +355,7 @@ impl<'de> de::Deserializer<'de> for ConstValue {
             ConstValue::String(variant) => (Name::new(variant), None),
             ConstValue::Enum(variant) => (variant, None),
             other => {
-                return Err(DeserializerError::invalid_type(
-                    other.unexpected(),
-                    &"string or map",
-                ));
+                return Err(other.unexpected(&"string or map"));
             }
         };
 
@@ -283,10 +433,7 @@ impl<'de> VariantAccess<'de> for VariantDeserializer {
             Some(ConstValue::List(v)) => {
                 serde_core::Deserializer::deserialize_any(SeqDeserializer::new(v), visitor)
             }
-            Some(other) => Err(serde_core::de::Error::invalid_type(
-                other.unexpected(),
-                &"tuple variant",
-            )),
+            Some(other) => Err(other.unexpected(&"tuple variant")),
             None => Err(DeserializerError::invalid_type(
                 Unexpected::UnitVariant,
                 &"tuple variant",
@@ -306,10 +453,7 @@ impl<'de> VariantAccess<'de> for VariantDeserializer {
             Some(ConstValue::Object(v)) => {
                 serde_core::Deserializer::deserialize_any(MapDeserializer::new(v), visitor)
             }
-            Some(other) => Err(DeserializerError::invalid_type(
-                other.unexpected(),
-                &"struct variant",
-            )),
+            Some(other) => Err(other.unexpected(&"struct variant")),
             None => Err(DeserializerError::invalid_type(
                 Unexpected::UnitVariant,
                 &"struct variant",
@@ -423,7 +567,7 @@ impl<'de> MapAccess<'de> for MapDeserializer {
     {
         match self.value.take() {
             Some(value) => seed.deserialize(value),
-            None => Err(serde_core::de::Error::custom("value is missing")),
+            None => Err(DeserializerError::stated("value is missing")),
         }
     }
 

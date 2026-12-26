@@ -253,7 +253,10 @@ macro_rules! scalar_internal {
     ($ty:ty, $name:expr, $desc:expr, $specified_by_url:expr) => {
         impl $crate::ScalarType for $ty {
             fn parse(value: $crate::Value) -> $crate::InputValueResult<Self> {
-                ::std::result::Result::Ok($crate::from_value(value)?)
+                ::std::result::Result::map_err(
+                    $crate::from_value(value),
+                    $crate::InputValueError::unreadable,
+                )
             }
 
             fn to_value(&self) -> $crate::Value {

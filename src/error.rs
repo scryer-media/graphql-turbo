@@ -21,7 +21,9 @@ use serde_core::{
 
 #[cfg(feature = "resolvers")]
 use crate::members::read_members;
-use crate::{ErrorCode, InputType, Pos, UploadError, Value, members::transparent, parser};
+use crate::{
+    DeserializerError, ErrorCode, InputType, Pos, UploadError, Value, members::transparent, parser,
+};
 
 #[cfg(feature = "resolvers")]
 mod request;
@@ -631,6 +633,19 @@ impl InputErrorParts {
         parts
     }
 
+    /// An error of what `err` says after `before`. If other code wrote that, it
+    /// may have put the value in it, which is taken for all of it.
+    pub(crate) fn unreadable(
+        type_name: fn() -> Cow<'static, str>,
+        before: &str,
+        err: &DeserializerError,
+    ) -> Box<Self> {
+        match err.may_quote() {
+            true => Self::about(&type_name, &before, &crate::echo::echo_path(err), &""),
+            false => custom(&type_name, &format_args!("{before}{err}")),
+        }
+    }
+
     /// Goes on with the message.
     fn show(&mut self, value: &dyn Display, after: &dyn Display) {
         let start = self.message.len();
@@ -721,6 +736,13 @@ impl<T: InputType> InputValueError<T> {
     #[must_use]
     pub fn custom(msg: impl Display) -> Self {
         Self::from_parts(custom(&T::type_name, &msg))
+    }
+
+    /// The value could not be deserialized.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn unreadable(err: DeserializerError) -> Self {
+        Self::from_parts(InputErrorParts::unreadable(T::type_name, "", &err))
     }
 
     /// Propagate the error message to a different type.

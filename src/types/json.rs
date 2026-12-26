@@ -10,7 +10,8 @@ use std::{
 use serde_core::{Serialize, de::DeserializeOwned};
 
 use crate::{
-    InputType, InputValueResult, JsonWriter, Output, OutputType, Result, Value, from_value,
+    InputType, InputValueError, InputValueResult, JsonWriter, Output, OutputType, Result, Value,
+    from_value,
     members::transparent,
     registry::{MetaType, MetaTypeId, Registry, Text},
     resolver_utils::{Leaf, View, no_json},
@@ -81,7 +82,7 @@ impl<T: DeserializeOwned + Serialize + Send + Sync> InputType for Json<T> {
     }
 
     fn parse(value: Option<Value>) -> InputValueResult<Self> {
-        Ok(from_value(value.unwrap_or_default())?)
+        from_value(value.unwrap_or_default()).map_err(InputValueError::unreadable)
     }
 
     fn to_value(&self) -> Result<Value> {
@@ -132,7 +133,7 @@ impl InputType for serde_json::Value {
     }
 
     fn parse(value: Option<Value>) -> InputValueResult<Self> {
-        Ok(from_value(value.unwrap_or_default())?)
+        from_value(value.unwrap_or_default()).map_err(InputValueError::unreadable)
     }
 
     fn to_value(&self) -> Result<Value> {
