@@ -1620,3 +1620,36 @@ pub async fn test_subscription_argument_marks() {
         "{sdl}"
     );
 }
+
+/// The scalar of federation is `_Any`. One that is named `Any` is the user's.
+#[test]
+fn test_scalar_named_any() {
+    struct Anything(Value);
+
+    #[Scalar(name = "Any")]
+    impl ScalarType for Anything {
+        fn parse(value: Value) -> InputValueResult<Self> {
+            Ok(Self(value))
+        }
+
+        fn to_value(&self) -> Value {
+            self.0.clone()
+        }
+    }
+
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn anything(&self) -> Anything {
+            Anything(Value::Null)
+        }
+    }
+
+    let sdl = Schema::new(Query, EmptyMutation, EmptySubscription)
+        .unwrap()
+        .sdl_with_options(SDLExportOptions::new().federation());
+    assert!(sdl.contains("anything: Any!"), "{sdl}");
+    assert_eq!(sdl.matches("scalar Any\n").count(), 1, "{sdl}");
+    assert!(!sdl.contains("scalar _Any"), "{sdl}");
+}

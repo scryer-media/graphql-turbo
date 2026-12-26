@@ -41,6 +41,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `subscriptions-transport-ws`: when a `start` with the id of a running operation
   is refused for its size, that operation ends. It went on sending `data` after the
   `error`.
+- The SDL for federation has a scalar of the schema that is named `Any`. It was
+  left out, while fields still referred to it.
 
 ### Added
 
