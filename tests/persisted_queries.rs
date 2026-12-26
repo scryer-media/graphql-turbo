@@ -950,6 +950,158 @@ async fn a_hash_subscribes() {
     }
 }
 
+struct Never;
+
+#[Subscription]
+impl Never {
+    async fn never(&self) -> impl Stream<Item = i32> {
+        stream::pending()
+    }
+}
+
+/// A store that has one query.
+struct One(&'static str);
+
+impl QueryStore for One {
+    fn get<'a>(&'a self, hash: &'a QueryHash) -> BoxFuture<'a, Option<String>> {
+        let found = (*hash == QueryHash::of(self.0)).then(|| self.0.to_string());
+        Box::pin(async move { found })
+    }
+
+    fn set(&self, _: QueryHash, _: Arc<str>) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
+    }
+}
+
+/// Runs what another executor does.
+#[derive(Clone)]
+struct Around<E>(E);
+
+impl<E: Executor> Executor for Around<E> {
+    async fn execute(&self, request: Request) -> Response {
+        self.0.execute(request).await
+    }
+
+    fn execute_stream(
+        &self,
+        request: Request,
+        session_data: Option<Arc<Data>>,
+    ) -> stream::BoxStream<'static, Response> {
+        self.0.execute_stream(request, session_data)
+    }
+}
+
+/// Subscribes with each of these, all of which stay open. Returns the ids of those that
+/// are refused for their size, and then those that a second round is refused for, after
+/// all others ended.
+async fn refused_for_size(
+    executor: impl Executor,
+    protocol: WebSocketProtocols,
+    max: usize,
+    requests: &[serde_json::Value],
+) -> [Vec<usize>; 2] {
+    let (sender, messages) = futures_channel::mpsc::unbounded::<String>();
+    let send = |message: serde_json::Value| sender.unbounded_send(message.to_string()).unwrap();
+    let mut socket = http::WebSocket::new(executor, messages, protocol).max_operations_size(max);
+    let (start, stop) = match protocol {
+        WebSocketProtocols::GraphQLWS => ("subscribe", "complete"),
+        WebSocketProtocols::SubscriptionsTransportWS => ("start", "stop"),
+    };
+    let mut next = async || {
+        let text = socket.next().await.unwrap().unwrap_text();
+        serde_json::from_str::<serde_json::Value>(&text).unwrap()
+    };
+    send(json!({ "type": "connection_init" }));
+    assert_eq!(next().await["type"], "connection_ack");
+    let mut rounds = [Vec::new(), Vec::new()];
+    for refused in &mut rounds {
+        for (id, request) in requests.iter().enumerate() {
+            send(json!({ "type": start, "id": id.to_string(), "payload": request }));
+        }
+        // Runs after the others, which were in the queue before it.
+        send(json!({ "type": start, "id": "last", "payload": { "query": "{ name }" } }));
+        loop {
+            let message = next().await;
+            let id = message["id"].as_str().unwrap();
+            if id == "last" {
+                match message["type"].as_str().unwrap() {
+                    "complete" => break,
+                    _ => continue,
+                }
+            }
+            assert_eq!(message["type"], "error", "{message}");
+            let payload = match protocol {
+                WebSocketProtocols::GraphQLWS => &message["payload"][0],
+                WebSocketProtocols::SubscriptionsTransportWS => &message["payload"],
+            };
+            assert_eq!(
+                payload["extensions"],
+                json!({ "code": "TOO_MANY_OPERATIONS", "limit": max, "unit": "BYTES" })
+            );
+            refused.push(id.parse().unwrap());
+        }
+        refused.sort_unstable();
+        for id in (0..requests.len()).filter(|id| !refused.contains(id)) {
+            send(json!({ "type": stop, "id": id.to_string() }));
+            if protocol == WebSocketProtocols::SubscriptionsTransportWS {
+                assert_eq!(
+                    next().await,
+                    json!({ "type": "complete", "id": id.to_string() })
+                );
+            }
+        }
+    }
+    rounds
+}
+
+/// It holds its document as if the text had come.
+#[tokio::test]
+async fn an_operation_of_a_hash_counts_its_document() {
+    let query = format!("subscription {{ {} }}", "value: never ".repeat(1_000));
+    let query: &'static str = query.leak();
+    let with_text = json!({ "query": query, "extensions": persisted(query) });
+    let only_hash = json!({ "extensions": persisted(query) });
+    let room_for = |halves: usize| query.len() * 40 * halves / 2;
+    let build = |mode| {
+        Schema::build(Query, EmptyMutation, Never)
+            .persisted_queries(mode)
+            .finish()
+            .unwrap()
+    };
+    let allowlist = || {
+        let schema = build(PersistedQueries::Allowlist { ad_hoc: true });
+        schema.load_persisted_queries(manifest(&[query])).unwrap();
+        schema
+    };
+    let stored = || {
+        build(PersistedQueries::Automatic {
+            store: Some(Arc::new(One(query))),
+        })
+    };
+    let mut requests = vec![only_hash; 21];
+    for protocol in [
+        WebSocketProtocols::GraphQLWS,
+        WebSocketProtocols::SubscriptionsTransportWS,
+    ] {
+        // One and a half of them, and three and a half.
+        for (halves, taken) in [(3, 1), (7, 3)] {
+            let expected = [(); 2].map(|()| (taken..21).collect::<Vec<_>>());
+            let max = room_for(halves);
+            let refused = refused_for_size(allowlist(), protocol, max, &requests).await;
+            assert_eq!(refused, expected, "{protocol:?}");
+            let refused = refused_for_size(Around(allowlist()), protocol, max, &requests).await;
+            assert_eq!(refused, expected, "{protocol:?}");
+            let refused = refused_for_size(stored(), protocol, max, &requests).await;
+            assert_eq!(refused, expected, "{protocol:?}");
+        }
+        // The text registers it, and counts once.
+        let hash = std::mem::replace(&mut requests[0], with_text.clone());
+        let refused = refused_for_size(build(automatic()), protocol, room_for(3), &requests).await;
+        assert_eq!(refused, [(); 2].map(|()| (1..21).collect::<Vec<_>>()));
+        requests[0] = hash;
+    }
+}
+
 struct Held {
     started: mpsc::Sender<()>,
     /// Ends when its sender is gone.

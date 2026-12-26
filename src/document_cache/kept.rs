@@ -54,6 +54,8 @@ struct Table<K: Hash + Eq> {
 
 struct Entry {
     known: Arc<KnownDocument>,
+    /// The length of its text.
+    query_len: usize,
     /// When it is too old.
     until: Option<Instant>,
 }
@@ -72,7 +74,12 @@ impl<K: Hash + Eq> Table<K> {
         self.bytes.load(Ordering::Relaxed)
     }
 
-    fn get<Q>(&mut self, key: &Q, now: impl FnOnce() -> Instant) -> Option<Arc<KnownDocument>>
+    /// The document, and the length of its text.
+    fn get<Q>(
+        &mut self,
+        key: &Q,
+        now: impl FnOnce() -> Instant,
+    ) -> Option<(Arc<KnownDocument>, usize)>
     where
         K: Borrow<Q>,
         Q: Hash + Eq + ?Sized,
@@ -84,7 +91,7 @@ impl<K: Hash + Eq> Table<K> {
             }
             return None;
         }
-        Some(entry.known.clone())
+        Some((entry.known.clone(), entry.query_len))
     }
 
     fn put(&mut self, key: K, entry: Entry) {
@@ -157,7 +164,7 @@ impl DocumentCache {
         }
         let mut tables = lock(&self.tables);
         tables.fit(&self.options);
-        tables.texts.get(query, now)
+        tables.texts.get(query, now).map(|(known, _)| known)
     }
 
     /// Remembers a document that passed validation.
@@ -181,9 +188,10 @@ impl DocumentCache {
         known
     }
 
-    /// The document of a query that was registered under this hash.
+    /// The document of a query that was registered under this hash, and the length of
+    /// its text.
     #[cfg(feature = "persisted-queries")]
-    pub(crate) fn get_hash(&self, hash: &QueryHash) -> Option<Arc<KnownDocument>> {
+    pub(crate) fn get_hash(&self, hash: &QueryHash) -> Option<(Arc<KnownDocument>, usize)> {
         let mut tables = lock(&self.tables);
         tables.fit(&self.options);
         tables.hashes.get(hash, Instant::now)
@@ -229,6 +237,7 @@ impl DocumentCache {
         let fits = known.base_size <= self.options.bytes / 8;
         let entry = fits.then(|| Entry {
             known: known.clone(),
+            query_len,
             // A time that the clock does not reach is no limit.
             until: self
                 .options

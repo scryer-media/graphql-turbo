@@ -25,6 +25,7 @@ use crate::{
         operations::Operations,
     },
     members::OneOf,
+    persisted_queries::only_hash,
     runtime::Timer as RtTimer,
 };
 
@@ -315,7 +316,8 @@ impl<S: Stream> WebSocket<S> {
     /// [`DEFAULT_MAX_OPERATIONS_SIZE`] by default.
     ///
     /// An operation holds its variables and its document until it ends. For the document
-    /// 40 bytes are counted for each one of the query, which few documents take.
+    /// 40 bytes are counted for each one of the query, which few documents take. One that
+    /// a request names by its hash counts as if its text had been sent.
     ///
     /// One more is refused as with [`max_operations`](Self::max_operations). An operation
     /// that is the only one is never refused for its size, as
@@ -491,7 +493,12 @@ impl Connection {
         self.operations.poll(cx).map(|(id, response)| {
             let message = match response {
                 Some(response) if response.is_request_error() => {
+                    let is_refused = self.operations.is_refused(&id);
                     self.operations.remove(&id);
+                    // There was no room for its document.
+                    if is_refused {
+                        return Some(self.too_many_operations(&id, Some("BYTES")));
+                    }
                     ServerMessage::Error(self.protocol, &id, &response.errors).into()
                 }
                 Some(response) => ServerMessage::Next(self.protocol, &id, response).into(),
@@ -533,7 +540,8 @@ impl Connection {
             }
             (
                 protocol,
-                ClientMessage::Start { id, payload } | ClientMessage::Subscribe { id, payload },
+                ClientMessage::Start { id, mut payload }
+                | ClientMessage::Subscribe { id, mut payload },
             ) => {
                 let Some(data) = self.data.clone() else {
                     return Some(match protocol {
@@ -559,10 +567,18 @@ impl Connection {
                 let size = size_of_request(&payload);
                 let beside = self.operations.size_beside(&id);
                 if beside > 0 && beside.saturating_add(size) > self.max_operations_size {
+                    // The older protocol replaces the one with this id, and nothing comes
+                    // after the error.
+                    self.operations.remove(&id);
                     return Some(self.too_many_operations(&id, Some("BYTES")));
                 }
+                self.operations.remove(&id);
+                let room = self.operations.room(size, self.max_operations_size);
+                if only_hash(&payload) {
+                    payload.data.insert(room.clone());
+                }
                 let responses = self.executor.execute_stream(payload, Some(data));
-                self.operations.insert(id, size, responses);
+                self.operations.insert(id, room, responses);
             }
             (protocol, ClientMessage::Stop { id } | ClientMessage::Complete { id }) => {
                 let stopped = self.operations.remove(&id);

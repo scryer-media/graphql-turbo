@@ -174,12 +174,17 @@ fn value(of: &Value) -> usize {
     }
 }
 
+/// What a document takes at most whose text has this length.
+pub(crate) fn of_text(query_len: usize) -> usize {
+    query_len.saturating_mul(PER_QUERY_BYTE)
+}
+
 /// What a client makes a request hold as long as it runs, without its files.
 pub(crate) fn request(request: &Request) -> usize {
     let variables = request.variables.iter();
     let extensions = request.extensions.iter();
     let name_of_operation = request.operation_name.as_ref().map_or(0, String::capacity);
-    request.query.capacity() * PER_QUERY_BYTE
+    of_text(request.query.capacity())
         + name_of_operation
         + variables
             .map(|(key, held)| size_of::<(Name, ConstValue)>() + name(key) + const_value(held))

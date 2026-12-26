@@ -11,7 +11,11 @@ use std::{
 use axum::{
     BoxError,
     body::{Body, HttpBody},
-    http::{Request as HttpRequest, Response as HttpResponse, StatusCode, request::Parts},
+    http::{
+        HeaderMap, HeaderValue, Request as HttpRequest, Response as HttpResponse, StatusCode,
+        header::{CACHE_CONTROL, CONTENT_TYPE, VARY},
+        request::Parts,
+    },
     response::IntoResponse,
 };
 use bytes::Bytes;
@@ -23,7 +27,7 @@ use futures_util::{
 use graphql_turbo::{
     AnyExecutor, BatchRequest, Data, Executor, Response,
     http::{
-        RequestOptions, RequestRefusal, create_multipart_mixed_stream, is_accept_multipart_mixed,
+        RequestOptions, RequestRefusal, accepts_multipart_mixed, create_multipart_mixed_stream,
     },
     runtime::TokioTimer,
 };
@@ -121,12 +125,8 @@ impl GraphQL {
         // If the client takes the responses as the parts of a `multipart/mixed`
         // body.
         let (parts, body) = req.into_parts();
-        let mixed = parts
-            .headers
-            .get_all("accept")
-            .into_iter()
-            .filter_map(|value| value.to_str().ok())
-            .any(is_accept_multipart_mixed);
+        let accept = parts.headers.get_all("accept").into_iter();
+        let mixed = accepts_multipart_mixed(accept.filter_map(|value| value.to_str().ok()));
         let mut options = match &self.options {
             Some(options) => RequestOptions::clone(options),
             None => extract::options(&parts.extensions),
@@ -182,7 +182,7 @@ async fn respond(
         return Ok(if request.queries_only {
             query_multipart_mixed(executor.execute(request).await)
         } else {
-            multipart_mixed(executor.execute_stream(request, None))
+            stream_multipart_mixed(executor.execute_stream(request, None))
         });
     }
     let response = match request {
@@ -192,27 +192,46 @@ async fn respond(
     Ok(GraphQLResponse(response).into_response())
 }
 
-fn query_multipart_mixed(response: Response) -> HttpResponse<Body> {
+/// The answer has the headers that the same response has as JSON.
+fn query_multipart_mixed(mut response: Response) -> HttpResponse<Body> {
     if response.http_status() == StatusCode::OK {
-        multipart_mixed(stream::once(future::ready(response)).boxed())
+        let headers = response.take_headers_beside_body();
+        multipart_mixed(stream::once(future::ready(response)).boxed(), headers)
     } else {
         GraphQLResponse(response.into()).into_response()
     }
 }
 
-fn multipart_mixed(responses: BoxStream<'static, Response>) -> HttpResponse<Body> {
+/// The headers are sent before the first response is there. So those that the
+/// resolvers set are not among them, nor what the fields say of `Cache-Control`: it
+/// is `no-store`, and `Vary` is `accept`.
+fn stream_multipart_mixed(responses: BoxStream<'static, Response>) -> HttpResponse<Body> {
+    let headers = HeaderMap::from_iter([
+        (CACHE_CONTROL, HeaderValue::from_static("no-store")),
+        (VARY, HeaderValue::from_static("accept")),
+    ]);
+    multipart_mixed(responses, headers)
+}
+
+fn multipart_mixed(
+    responses: BoxStream<'static, Response>,
+    mut headers: HeaderMap,
+) -> HttpResponse<Body> {
     let parts =
         create_multipart_mixed_stream(responses, TokioTimer::default(), Duration::from_secs(30));
-    HttpResponse::builder()
-        .header("content-type", "multipart/mixed; boundary=graphql")
-        .body(Body::from_stream(parts.map(Ok::<_, std::io::Error>)))
-        .expect("BUG: invalid response")
+    headers.insert(
+        CONTENT_TYPE,
+        HeaderValue::from_static("multipart/mixed; boundary=graphql"),
+    );
+    let mut response = HttpResponse::new(Body::from_stream(parts.map(Ok::<_, std::io::Error>)));
+    *response.headers_mut() = headers;
+    response
 }
 
 #[cfg(test)]
 mod tests {
     use futures_util::FutureExt;
-    use graphql_turbo::{EmptyMutation, EmptySubscription, Object, Schema};
+    use graphql_turbo::{Context, EmptyMutation, EmptySubscription, Object, Schema};
 
     use super::*;
 
@@ -231,6 +250,15 @@ mod tests {
 
         async fn fails(&self) -> graphql_turbo::Result<Option<i32>> {
             Err("no".into())
+        }
+
+        #[graphql(cache_control(max_age = 60))]
+        async fn sets(&self, ctx: &Context<'_>) -> i32 {
+            ctx.append_http_header("set-cookie", "a=1");
+            ctx.append_http_header("set-cookie", "b=2");
+            ctx.insert_http_header("vary", "x-tenant");
+            ctx.insert_http_header("content-length", "1");
+            1
         }
     }
 
@@ -316,6 +344,76 @@ mod tests {
         assert_eq!(cached.headers()["vary"], "accept");
         let other = call("application/json", "%7Bvalue%7D");
         assert_eq!(other.headers()["cache-control"], "no-store");
+    }
+
+    const MIXED: &str = r#"multipart/mixed;boundary="graphql";subscriptionSpec="1.0""#;
+
+    fn values(response: &HttpResponse<Body>, name: &str) -> Vec<String> {
+        let values = response.headers().get_all(name).into_iter();
+        values
+            .map(|value| value.to_str().unwrap().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn parts_have_the_headers_of_the_json() {
+        type Values = &'static [&'static str];
+        let none: Values = &[];
+        for (query, cache_control, vary, cookies) in [
+            ("%7Bcached%7D", &["max-age=60"][..], &["accept"][..], none),
+            ("%7Bvalue%7D", &["no-store"], &["accept"], none),
+            ("%7Bfails%7D", &["no-store"], none, none),
+            (
+                "%7Bsets%7D",
+                &["max-age=60"],
+                &["x-tenant", "accept"],
+                &["a=1", "b=2"],
+            ),
+        ] {
+            for accept in ["application/json", MIXED] {
+                let response = call(accept, query);
+                assert_eq!(response.status(), 200);
+                assert_eq!(values(&response, "cache-control"), cache_control, "{query}");
+                assert_eq!(values(&response, "vary"), vary, "{query} {accept}");
+                assert_eq!(values(&response, "set-cookie"), cookies, "{query}");
+            }
+            let mixed = call(MIXED, query);
+            let content_type = values(&mixed, "content-type");
+            assert_eq!(content_type, ["multipart/mixed; boundary=graphql"]);
+            assert_eq!(values(&mixed, "content-length"), none);
+        }
+    }
+
+    #[test]
+    fn the_headers_accept_count_together() {
+        let less = format!("{MIXED};q=0.1");
+        for (accept, content_type) in [
+            (
+                ["application/json", &less],
+                "application/json; charset=utf-8",
+            ),
+            (
+                [&less, "application/json"],
+                "application/json; charset=utf-8",
+            ),
+            (["text/html", MIXED], "multipart/mixed; boundary=graphql"),
+            (
+                ["application/json;q=0.05", &less],
+                "multipart/mixed; boundary=graphql",
+            ),
+        ] {
+            let schema = Schema::new(Query, Mutation, EmptySubscription).unwrap();
+            let request = HttpRequest::post("/")
+                .header("content-type", "application/json")
+                .header("accept", accept[0])
+                .header("accept", accept[1])
+                .body(Body::from(r#"{"query":"{ value }"}"#))
+                .unwrap();
+            let response = GraphQL::new(schema).call(request).now_or_never();
+            let response = response.unwrap().unwrap();
+            assert_eq!(values(&response, "content-type"), [content_type]);
+        }
+        assert_eq!(call(&format!("{MIXED};q=0"), "%7Bvalue%7D").status(), 406);
     }
 
     #[test]

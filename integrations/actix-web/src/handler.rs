@@ -3,7 +3,10 @@
 
 use std::{sync::Arc, time::Duration};
 
-use actix_http::StatusCode;
+use actix_http::{
+    StatusCode,
+    header::{CACHE_CONTROL, HeaderValue, VARY},
+};
 use actix_web::{Handler, HttpRequest, HttpResponse, Result, web};
 use futures_util::{
     FutureExt, StreamExt,
@@ -12,7 +15,7 @@ use futures_util::{
 };
 use graphql_turbo::{
     AnyExecutor, BatchRequest, Data, Executor, Response,
-    http::{create_multipart_mixed_stream, is_accept_multipart_mixed},
+    http::{accepts_multipart_mixed, create_multipart_mixed_stream},
     runtime::TokioTimer,
 };
 
@@ -87,7 +90,7 @@ impl Handler<(HttpRequest, web::Payload)> for GraphQL {
     fn call(&self, (http_req, payload): (HttpRequest, web::Payload)) -> Self::Future {
         // If the client takes the responses as the parts of a `multipart/mixed`
         // body.
-        let mixed = accepts_multipart_mixed(&http_req);
+        let mixed = wants_parts(&http_req);
         let mut options = request::options(&http_req);
         options.allow_batch &= !mixed;
         let request = request::read(&http_req, &mut payload.into_inner(), options);
@@ -105,7 +108,7 @@ impl Handler<(HttpRequest, web::Payload)> for GraphQL {
                 return Ok(if request.queries_only {
                     query_multipart_mixed(executor.execute(request).await)
                 } else {
-                    multipart_mixed(executor.execute_stream(request, None))
+                    stream_multipart_mixed(executor.execute_stream(request, None))
                 });
             }
             let response = match request {
@@ -118,19 +121,32 @@ impl Handler<(HttpRequest, web::Payload)> for GraphQL {
     }
 }
 
-fn accepts_multipart_mixed(req: &HttpRequest) -> bool {
-    req.headers()
-        .get_all("accept")
-        .filter_map(|value| value.to_str().ok())
-        .any(is_accept_multipart_mixed)
+fn wants_parts(req: &HttpRequest) -> bool {
+    let accept = req.headers().get_all("accept");
+    accepts_multipart_mixed(accept.filter_map(|value| value.to_str().ok()))
 }
 
-fn query_multipart_mixed(response: Response) -> HttpResponse {
+/// The answer has the headers that the same response has as JSON.
+fn query_multipart_mixed(mut response: Response) -> HttpResponse {
     if response.http_status().is_success() {
-        multipart_mixed(stream::once(future::ready(response)).boxed())
+        let headers = response.take_headers_beside_body();
+        let mut answer = multipart_mixed(stream::once(future::ready(response)).boxed());
+        request::add_headers(&mut answer, &headers);
+        answer
     } else {
         request::respond(response.into())
     }
+}
+
+/// The headers are sent before the first response is there. So those that the
+/// resolvers set are not among them, nor what the fields say of `Cache-Control`: it
+/// is `no-store`, and `Vary` is `accept`.
+fn stream_multipart_mixed(responses: BoxStream<'static, Response>) -> HttpResponse {
+    let mut answer = multipart_mixed(responses);
+    let headers = answer.headers_mut();
+    headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(VARY, HeaderValue::from_static("accept"));
+    answer
 }
 
 fn multipart_mixed(responses: BoxStream<'static, Response>) -> HttpResponse {

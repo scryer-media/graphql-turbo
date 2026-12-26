@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
-use std::sync::{Arc, PoisonError, RwLock};
+use std::{
+    any::TypeId,
+    sync::{Arc, PoisonError, RwLock},
+};
 
 use super::{
     EXTENSION, LoadError, Lookup, Origin, PersistedQueryError, PersistedQueryEvent,
@@ -9,8 +12,9 @@ use super::{
 };
 use crate::{
     Request, Value,
-    document_cache::{DocumentCache, KnownDocument, Passed},
+    document_cache::{DocumentCache, KnownDocument, Passed, size_of_text},
     extensions::{BoxFuture, Extensions},
+    http::Room,
     registry::Registry,
     schema::Checks,
 };
@@ -120,6 +124,12 @@ impl Persisted {
     ) -> Lookup<'a> {
         let (hash, store) = match self.find(request, documents) {
             Ok(Found::Origin(origin)) => return Lookup::Done(told(Ok(origin), extensions)),
+            Ok(Found::ByHash(known, query_len)) => {
+                return Lookup::Done(match has_room(request, query_len) {
+                    true => told(Ok(Origin::Known(known)), extensions),
+                    false => Err(NO_ROOM),
+                });
+            }
             Ok(Found::OnlyHash(hash, Some(store))) => (hash, &**store),
             Ok(Found::OnlyHash(_, None)) => {
                 return Lookup::Done(told(Err(PersistedQueryError::NotFound), extensions));
@@ -129,6 +139,9 @@ impl Persisted {
         Lookup::Store(Box::pin(async move {
             let origin = match fetch(store, &hash, documents).await {
                 Some(query) => {
+                    if !has_room(request, query.len()) {
+                        return Err(NO_ROOM);
+                    }
                     request.query = query;
                     Ok(Origin::New {
                         hash,
@@ -160,7 +173,10 @@ impl Persisted {
                     return Err(PersistedQueryError::HashMismatch);
                 }
                 match documents.and_then(|documents| documents.get_hash(&hash)) {
-                    Some(known) => Origin::Known(known),
+                    Some((known, query_len)) if only_hash => {
+                        return Ok(Found::ByHash(known, query_len));
+                    }
+                    Some((known, _)) => Origin::Known(known),
                     None if only_hash => return Ok(Found::OnlyHash(hash, store.as_ref())),
                     None => Origin::New {
                         hash,
@@ -168,12 +184,12 @@ impl Persisted {
                     },
                 }
             }
-            PersistedQueries::Allowlist { ad_hoc } => self.listed(request, *ad_hoc)?,
+            PersistedQueries::Allowlist { ad_hoc } => return self.listed(request, *ad_hoc),
         };
         Ok(Found::Origin(origin))
     }
 
-    fn listed(&self, request: &Request, ad_hoc: bool) -> Result<Origin, PersistedQueryError> {
+    fn listed(&self, request: &Request, ad_hoc: bool) -> Result<Found<'_>, PersistedQueryError> {
         let hash = asked_for(request)?;
         let list = self
             .list
@@ -185,8 +201,9 @@ impl Persisted {
             && only_hash(request)
         {
             match known(hash) {
+                Some((known, query_len)) => return Ok(Found::ByHash(known, query_len)),
                 None if ad_hoc => return Err(PersistedQueryError::NotFound),
-                found => found,
+                None => None,
             }
         } else if request.parsed_query.is_some() {
             None
@@ -204,8 +221,8 @@ impl Persisted {
             }
         };
         match found {
-            Some(known) => Ok(Origin::Known(known)),
-            None if ad_hoc => Ok(Origin::Text),
+            Some((known, _)) => Ok(Found::Origin(Origin::Known(known))),
+            None if ad_hoc => Ok(Found::Origin(Origin::Text)),
             None => Err(PersistedQueryError::NotInList),
         }
     }
@@ -241,8 +258,22 @@ impl Persisted {
 /// What [`Persisted::find`] finds without the store.
 enum Found<'a> {
     Origin(Origin),
+    /// The document of a request that has no text, and how long the text is.
+    ByHash(Arc<KnownDocument>, usize),
     /// No text, and nothing in the document cache.
     OnlyHash(QueryHash, Option<&'a Arc<dyn QueryStore>>),
+}
+
+/// What a request is refused with whose operation has no room for its document. The
+/// client gets another error from the connection, which sees that in its [`Room`].
+const NO_ROOM: PersistedQueryError = PersistedQueryError::NotFound;
+
+/// Takes the room for a document that a request over a WebSocket names by its hash. Its
+/// text would have been counted when the request came.
+fn has_room(request: &Request, query_len: usize) -> bool {
+    let room = request.data.get(&TypeId::of::<Arc<Room>>());
+    let room = room.and_then(|room| room.downcast_ref::<Arc<Room>>());
+    room.is_none_or(|room| room.take(size_of_text(query_len)))
 }
 
 /// Tells the extensions what became of the request.

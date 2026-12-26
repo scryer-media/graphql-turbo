@@ -26,6 +26,8 @@ mod kept;
 mod size;
 
 pub(crate) use kept::DocumentCache;
+#[cfg(feature = "persisted-queries")]
+pub(crate) use size::of_text as size_of_text;
 pub(crate) use size::request as size_of_request;
 
 /// How many ways to run one document are kept. A client picks between a few

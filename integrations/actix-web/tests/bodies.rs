@@ -238,11 +238,14 @@ async fn compressing_does_not_hold_back_a_streamed_part() {
         ("content-type", Some("multipart/mixed; boundary=graphql")),
         ("content-encoding", Some("gzip")),
         ("content-length", None),
-        ("vary", Some("accept-encoding")),
+        // The responses come after the headers.
+        ("cache-control", Some("no-store")),
     ] {
         let found = headers.get(name).map(|value| value.to_str().unwrap());
         assert_eq!(found, value, "{name}");
     }
+    let vary: Vec<_> = headers.get_all("vary").collect();
+    assert_eq!(vary, ["accept", "accept-encoding"]);
 
     let mut body = Box::pin(response.into_body());
     let first = async {

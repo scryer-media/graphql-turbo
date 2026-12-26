@@ -143,7 +143,7 @@ pub(crate) enum Lookup<'a> {
 }
 
 /// Whether a request leaves the query to its hash.
-fn only_hash(request: &Request) -> bool {
+pub(crate) fn only_hash(request: &Request) -> bool {
     #[cfg(feature = "persisted-queries")]
     let hash = request.persisted_query.is_some();
     #[cfg(not(feature = "persisted-queries"))]

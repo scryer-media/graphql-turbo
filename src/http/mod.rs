@@ -43,7 +43,11 @@ pub use format::ResponseFormat;
 #[cfg(feature = "graphiql")]
 pub use graphiql_source::{Credentials, GraphiQLSource};
 pub use multipart_options::MultipartOptions;
-pub use multipart_subscribe::{create_multipart_mixed_stream, is_accept_multipart_mixed};
+pub use multipart_subscribe::{
+    accepts_multipart_mixed, create_multipart_mixed_stream, is_accept_multipart_mixed,
+};
+#[cfg(feature = "persisted-queries")]
+pub(crate) use operations::Room;
 pub use request_options::{RequestOptions, RequestSource, check_request};
 pub use websocket::{
     ALL_WEBSOCKET_PROTOCOLS, ClientMessage, DEFAULT_CONNECTION_INIT_TIMEOUT,

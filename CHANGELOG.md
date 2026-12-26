@@ -27,6 +27,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   OpenTelemetry extensions record, writes the value of a variable at its first use,
   and at further ones up to 4096 bytes in all. After that it writes `$name`. The
   text could be many times as long as the request.
+- The HTTP response to a batch has every `Set-Cookie`, `Link`, `WWW-Authenticate`,
+  `Proxy-Authenticate` and `Warning` of its responses, and every different value of
+  `Vary` and `Cache-Control`. It had those of the last response only.
+- axum, actix-web: a `multipart/mixed` answer to a GET request has the headers of
+  the resolvers, `Cache-Control` and `Vary`, as the JSON answer does. The answer to
+  a POST request, whose headers go out before the first response, has
+  `Cache-Control: no-store` and `Vary: accept`.
+- `multipart/mixed` with `q=0` in `Accept` is not accepted, a malformed weight
+  leaves the type out, and several `Accept` headers count as one list.
+- `WebSocket::max_operations_size` counts the document of an operation that is sent
+  by the hash of its query, as if its text had been sent.
+- `subscriptions-transport-ws`: when a `start` with the id of a running operation
+  is refused for its size, that operation ends. It went on sending `data` after the
+  `error`.
+
+### Added
+
+- `Response::take_headers_beside_body`, for an integration that sends a response in
+  a body of another type than JSON.
+- `http::accepts_multipart_mixed`, which takes every value of `Accept`.
 
 ## [1.0.0]
 

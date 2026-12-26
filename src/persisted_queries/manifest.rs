@@ -393,7 +393,8 @@ impl std::error::Error for ManifestError {}
 
 /// The queries of a manifest, ready to run.
 pub(super) struct List {
-    documents: HashMap<QueryHash, Arc<KnownDocument>>,
+    /// With the length of its text.
+    documents: HashMap<QueryHash, (Arc<KnownDocument>, usize)>,
     /// The length of the longest text. A longer one is not in the list.
     pub(super) longest: usize,
 }
@@ -443,11 +444,13 @@ impl List {
             document: Arc::new(document),
             misfits,
         });
-        self.documents.insert(hash, Arc::new(known));
+        let query_len = operation.body.len();
+        self.documents.insert(hash, (Arc::new(known), query_len));
         Ok(())
     }
 
-    pub(super) fn get(&self, hash: &QueryHash) -> Option<Arc<KnownDocument>> {
+    /// The document of a query, and the length of its text.
+    pub(super) fn get(&self, hash: &QueryHash) -> Option<(Arc<KnownDocument>, usize)> {
         self.documents.get(hash).cloned()
     }
 }
