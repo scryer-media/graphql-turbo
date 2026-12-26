@@ -1647,7 +1647,9 @@ impl Registry {
         // create system scalars
         <bool as InputType>::create_type_info(self);
         <i32 as InputType>::create_type_info(self);
-        <f32 as InputType>::create_type_info(self);
+        // `Float` has double precision. What does not fit an `f32` is an error of the
+        // argument that is one.
+        <f64 as InputType>::create_type_info(self);
         <String as InputType>::create_type_info(self);
         <ID as InputType>::create_type_info(self);
     }

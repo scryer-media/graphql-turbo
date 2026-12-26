@@ -15,6 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Validation goes through a fragment once for all subscriptions that spread it,
   instead of once for each. A document where too much would be gone through for
   errors is refused with `Too many operations use the same fragments.`
+- `Float` has double precision for an `f64`: a number beyond the range of an `f32`
+  was refused in every argument, input field and variable. A number that is too
+  large for an `f32` argument is an error of the field that has the argument, and no
+  longer of the whole request.
 
 ## [1.0.0]
 
