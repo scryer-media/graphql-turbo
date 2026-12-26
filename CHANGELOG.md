@@ -23,6 +23,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   which kind the value was, and no longer has the value, which may be secret and of
   any length: `invalid type: string, expected u32`. A message of a type's own
   `Deserialize` is cut after 256 characters, and hidden for a `secret` value.
+- `ExtensionContext::stringify_execute_doc`, which the logger, tracing and
+  OpenTelemetry extensions record, writes the value of a variable at its first use,
+  and at further ones up to 4096 bytes in all. After that it writes `$name`. The
+  text could be many times as long as the request.
 
 ## [1.0.0]
 
