@@ -237,6 +237,50 @@ fn value_error(value: &str) -> (SyntaxError, u32) {
     (kind, column - 7)
 }
 
+/// Section 2.1.2: a line ends with a line feed, with a carriage return, or with
+/// both in this order.
+#[test]
+fn ends_of_lines() {
+    let found = |found| unexpected(Expected::Selection, Some(found));
+    for (text, at) in [
+        ("{\n  a\n  !\n}", (3, 3)),
+        ("{\r\n  a\r\n  !\r\n}", (3, 3)),
+        ("{\r  a\r  !\r}", (3, 3)),
+        ("{\r  a\r\n  b\n  !}", (4, 3)),
+        ("{\r\r!}", (3, 1)),
+        ("{\r\r\n!}", (3, 1)),
+        ("{\n\r!}", (3, 1)),
+        ("{\r\n\r\n!}", (3, 1)),
+        ("{\r \n!}", (3, 1)),
+        // After a comment.
+        ("{ # a\n!}", (2, 1)),
+        ("{ # a\r\n!}", (2, 1)),
+        ("{ # a\r!}", (2, 1)),
+        ("{ # \u{e6}\r # b\r a !}", (3, 4)),
+        // In a block string.
+        ("{a(b:\"\"\"\n\"\"\") !}", (2, 6)),
+        ("{a(b:\"\"\"\r\n\"\"\") !}", (2, 6)),
+        ("{a(b:\"\"\"\r\"\"\") !}", (2, 6)),
+        ("{a(b:\"\"\"\r\r\u{e6}\"\"\") !}", (3, 7)),
+        // One that is escaped ends nothing.
+        ("{a(b:\"\\r\") !}", (1, 12)),
+    ] {
+        assert_eq!(query_error(text), (found('!'), at), "{text:?}");
+    }
+    for end in ["\n", "\r", "\r\n"] {
+        // At the end of the document.
+        let expected = unexpected(Expected::Selection, None);
+        let text = format!("{{a{end}");
+        assert_eq!(query_error(&text), (expected, (2, 1)), "{text:?}");
+        // No string goes on in the next line.
+        let text = format!("{{{end}a(b: \"c{end}\")}}");
+        let expected = (SyntaxError::UnterminatedString, (2, 6));
+        assert_eq!(query_error(&text), expected, "{text:?}");
+        let text = format!("type A {{{end}  a: Int{end}  ?{end}}}");
+        assert_eq!(schema_error(&text).1, (3, 3), "{text:?}");
+    }
+}
+
 #[test]
 fn numbers() {
     for text in [

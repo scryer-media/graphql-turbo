@@ -15,6 +15,8 @@ use serde_core::{Serialize, de::DeserializeOwned};
 use super::{AnyObject, json_object};
 use crate::{
     InputType, InputValueError, InputValueResult, Output, OutputType, Value,
+    echo::echo_path,
+    error::InputErrorParts,
     registry::{MetaTypeId, Registry},
     resolver_utils::View,
 };
@@ -44,9 +46,23 @@ where
                 .map(|(name, value)| {
                     Ok((
                         K::from_str(&name).map_err(|err| {
-                            InputValueError::<Self>::custom(format!("object key: {}", err))
+                            let name = <Self as InputType>::type_name;
+                            // What it says is up to the type of the key.
+                            InputValueError::<Self>::from_parts(InputErrorParts::about(
+                                &name,
+                                &"object key: ",
+                                &echo_path(&err),
+                                &"",
+                            ))
                         })?,
-                        from_value(value).map_err(|err| format!("object value: {}", err))?,
+                        from_value(value).map_err(|err| {
+                            let name = <Self as InputType>::type_name;
+                            InputValueError::<Self>::from_parts(InputErrorParts::unreadable(
+                                name,
+                                "object value: ",
+                                &err,
+                            ))
+                        })?,
                     ))
                 })
                 .collect::<Result<_, _>>()

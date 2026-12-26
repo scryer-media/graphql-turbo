@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use super::{RequestOptions, ResponseFormat, is_accept_multipart_mixed};
+use super::{RequestOptions, ResponseFormat, multipart_subscribe::MixedOrJson};
 use crate::{ParseRequestError, Response};
 
 /// Decides from the header `Accept` which content type the response has.
@@ -36,9 +36,9 @@ fn decide(
     let mut graphql = Weight::default();
     let mut json = Weight::default();
     let mut any = false;
-    let mut mixed = false;
+    let mut mixed = MixedOrJson::default();
     for value in accept {
-        mixed |= is_accept_multipart_mixed(value);
+        mixed.read(value);
         for range in split(value, b',') {
             any = true;
             if let Some((range, weight)) = parse_range(range) {
@@ -52,7 +52,7 @@ fn decide(
         json.weight = 1;
     }
     if graphql.weight == 0 && json.weight == 0 {
-        return if mixed || !opts.accept_check {
+        return if mixed.is_mixed() || !opts.accept_check {
             Ok(ResponseFormat::GraphqlResponse)
         } else {
             Err(ParseRequestError::NotAcceptable)
@@ -131,8 +131,8 @@ fn parse_range(range: &str) -> Option<((&str, &str), u16)> {
     Some(((kind, subtype), weight))
 }
 
-/// Reads a weight from 0 to 1 with up to three decimals.
-fn parse_weight(value: &str) -> Option<u16> {
+/// Reads a weight from 0 to 1 with up to three decimals, in thousandths.
+pub(super) fn parse_weight(value: &str) -> Option<u16> {
     let (whole, decimals) = value.split_once('.').unwrap_or((value, ""));
     if decimals.len() > 3 || !decimals.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
@@ -153,7 +153,7 @@ pub(super) fn has(text: &str, byte: u8) -> bool {
 
 /// The trimmed parts between the separators that are not in quotes, without the
 /// empty ones.
-fn split(text: &str, separator: u8) -> impl Iterator<Item = &str> {
+pub(super) fn split(text: &str, separator: u8) -> impl Iterator<Item = &str> {
     let mut rest = Some(text);
     let quotes = has(text, b'"');
     std::iter::from_fn(move || {
@@ -324,6 +324,8 @@ mod tests {
     fn a_client_can_ask_for_what_is_not_a_response_of_json() {
         let mixed = "multipart/mixed; boundary=graphql; subscriptionSpec=1.0";
         assert_eq!(format(&[mixed]), GRAPHQL);
+        assert_eq!(format(&["text/html", mixed]), GRAPHQL);
+        assert_eq!(format(&[&format!("{mixed};q=0")]), None);
         let off = RequestOptions::default().accept_check(false);
         assert_eq!(
             response_format(["text/event-stream"], &off).ok(),

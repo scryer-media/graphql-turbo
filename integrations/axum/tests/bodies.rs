@@ -215,6 +215,9 @@ async fn a_streamed_part_is_sent_when_it_is_there() {
         "multipart/mixed; boundary=graphql"
     );
     assert!(!response.headers().contains_key("content-length"));
+    // The responses come after the headers.
+    assert_eq!(response.headers()["cache-control"], "no-store");
+    assert_eq!(response.headers()["vary"], "accept");
 
     let mut body = response.into_body().into_data_stream();
     let first = async {

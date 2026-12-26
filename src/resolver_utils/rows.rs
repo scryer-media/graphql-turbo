@@ -660,12 +660,16 @@ async fn resolve_objects<'a>(
         let before = out.mark();
         out.raw(",");
         let from = out.mark();
+        let late_before = late.len();
         let mut wait = |planned, hole| late.push(LateField { at, planned, hole });
         cells.push(
             match write_object(objects, at, plan, &scope, &mut columns, &mut out, &mut wait) {
                 Ok(()) => Cell::Text(from, out.mark()),
                 Err(err) => {
+                    // The places of its late fields go with its text. The next
+                    // object may get places with the same numbers.
                     out.rollback(before);
+                    late.truncate(late_before);
                     let (planned, err) = *err;
                     // One of the whole column has no path yet.
                     let ctx = field_context(&place.base, path, planned);
@@ -699,7 +703,7 @@ async fn resolve_objects<'a>(
 }
 
 /// A field that could not be written with the others after all, most often
-/// because it is an error.
+/// because it is an error. The text of its object is there, with a place for it.
 struct LateField<'r> {
     at: usize,
     planned: &'r PlannedField,

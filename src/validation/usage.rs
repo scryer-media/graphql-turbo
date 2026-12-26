@@ -261,6 +261,13 @@ pub(crate) struct Reached {
 }
 
 impl Reached {
+    /// Notes that `steps` were taken for operations by a rule that counts its own,
+    /// and `most` of them for one operation. Returns whether that is too much.
+    pub(crate) fn is_too_much(&mut self, steps: usize, most: usize) -> bool {
+        self.is_exhausted |= steps > MIN_STEPS.saturating_add(STEPS_PER_ENTRY.saturating_mul(most));
+        self.is_exhausted
+    }
+
     /// Goes on from another definition. What was reached before is not again.
     pub(crate) fn follow(&mut self, usage: &Usage<'_>, from: usize) {
         self.from = None;

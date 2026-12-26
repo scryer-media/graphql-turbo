@@ -7,7 +7,7 @@
 use std::{
     collections::VecDeque,
     sync::{
-        Arc, Mutex, PoisonError,
+        Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
     task::{Context, Poll, Wake, Waker},
@@ -28,12 +28,80 @@ pub(super) struct Operations {
     running: HashMap<u64, Operation>,
     next: u64,
     /// About how many bytes they hold together.
-    size: usize,
+    size: Arc<Mutex<usize>>,
     queue: Arc<Queue>,
 }
 
-struct Operation {
+/// What an operation takes of the bytes that those of its connection hold together.
+///
+/// How long the document of a hash is turns out when the operation is prepared. So the
+/// request of one that has only a hash carries this in its data, and
+/// [`Persisted`](crate::persisted_queries) takes the room for the document before the
+/// operation runs.
+pub(crate) struct Room {
+    all: Arc<Mutex<usize>>,
+    max: usize,
+    own: Mutex<Own>,
+}
+
+struct Own {
     size: usize,
+    state: RoomState,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RoomState {
+    Open,
+    /// The operation wanted more than there is, and does not run.
+    Refused,
+    /// The operation ended.
+    Ended,
+}
+
+impl Room {
+    /// Takes as much more. `false` if there is no room for it, and then the operation is
+    /// not to run. One that is the only one always has room.
+    #[cfg_attr(
+        not(feature = "persisted-queries"),
+        allow(dead_code, reason = "without the feature no request has a hash")
+    )]
+    pub(crate) fn take(&self, more: usize) -> bool {
+        let mut own = lock(&self.own);
+        if own.state != RoomState::Open {
+            return false;
+        }
+        let mut all = lock(&self.all);
+        let beside = all.saturating_sub(own.size);
+        let together = all.saturating_add(more);
+        if beside > 0 && together > self.max {
+            own.state = RoomState::Refused;
+            return false;
+        }
+        *all = together;
+        own.size = own.size.saturating_add(more);
+        true
+    }
+
+    fn size(&self) -> usize {
+        lock(&self.own).size
+    }
+
+    /// Gives back what it took. Nothing is taken after this, also if the executor still
+    /// has the request.
+    fn end(&self) {
+        let mut own = lock(&self.own);
+        own.state = RoomState::Ended;
+        let mut all = lock(&self.all);
+        *all = all.saturating_sub(std::mem::take(&mut own.size));
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+struct Operation {
+    room: Arc<Room>,
     id: Arc<str>,
     stream: BoxStream<'static, Response>,
     signal: Arc<Signal>,
@@ -59,8 +127,8 @@ struct Signal {
 }
 
 impl Queue {
-    fn lock(&self) -> std::sync::MutexGuard<'_, Queued> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    fn lock(&self) -> MutexGuard<'_, Queued> {
+        lock(&self.0)
     }
 }
 
@@ -94,7 +162,7 @@ impl Operations {
             numbers: HashMap::default(),
             running: HashMap::default(),
             next: 0,
-            size: 0,
+            size: Arc::default(),
             queue: Arc::default(),
         }
     }
@@ -109,16 +177,44 @@ impl Operations {
 
     /// About how many bytes the operations hold that have another id.
     pub(super) fn size_beside(&self, id: &str) -> usize {
-        let number = self.numbers.get(id);
-        let same = number.and_then(|number| self.running.get(number));
-        self.size - same.map_or(0, |operation| operation.size)
+        let same = self.room_of(id).map_or(0, Room::size);
+        lock(&self.size).saturating_sub(same)
     }
 
-    /// Starts an operation, instead of the one that has the same id. It holds about
-    /// `size` bytes until it ends.
-    pub(super) fn insert(&mut self, id: String, size: usize, stream: BoxStream<'static, Response>) {
+    fn room_of(&self, id: &str) -> Option<&Room> {
+        let operation = self.running.get(self.numbers.get(id)?)?;
+        Some(&operation.room)
+    }
+
+    /// Whether there was no room for the document of this operation.
+    pub(super) fn is_refused(&self, id: &str) -> bool {
+        self.room_of(id)
+            .is_some_and(|room| lock(&room.own).state == RoomState::Refused)
+    }
+
+    /// The room for the next operation, which holds about `size` bytes until it ends. It
+    /// can take more as long as all of them do not hold more than `max`.
+    pub(super) fn room(&self, size: usize, max: usize) -> Arc<Room> {
+        let mut all = lock(&self.size);
+        *all = all.saturating_add(size);
+        Arc::new(Room {
+            all: self.size.clone(),
+            max,
+            own: Mutex::new(Own {
+                size,
+                state: RoomState::Open,
+            }),
+        })
+    }
+
+    /// Starts an operation, instead of the one that has the same id.
+    pub(super) fn insert(
+        &mut self,
+        id: String,
+        room: Arc<Room>,
+        stream: BoxStream<'static, Response>,
+    ) {
         self.remove(&id);
-        self.size += size;
         let (id, number) = (Arc::<str>::from(id), self.next);
         self.next += 1;
         let signal = Arc::new(Signal {
@@ -130,7 +226,7 @@ impl Operations {
         signal.queue();
         let operation = Operation {
             id: id.clone(),
-            size,
+            room,
             stream,
             waker: signal.clone().into(),
             signal,
@@ -147,7 +243,7 @@ impl Operations {
         let Some(operation) = self.running.remove(&number) else {
             return false;
         };
-        self.size -= operation.size;
+        operation.room.end();
         drop(operation);
         // A connection may live long after it had many.
         if self.running.capacity() > KEPT && self.running.len() < self.running.capacity() / 8 {
@@ -206,6 +302,16 @@ mod tests {
 
     use super::*;
 
+    fn start(
+        operations: &mut Operations,
+        id: &str,
+        size: usize,
+        stream: BoxStream<'static, Response>,
+    ) {
+        let room = operations.room(size, usize::MAX);
+        operations.insert(id.to_string(), room, stream);
+    }
+
     #[derive(Default)]
     struct Count(AtomicUsize);
 
@@ -260,7 +366,7 @@ mod tests {
         let mut operations = Operations::new();
         let sources: Vec<Arc<Source>> = (0..100).map(|_| Arc::default()).collect();
         for (id, source) in sources.iter().enumerate() {
-            operations.insert(id.to_string(), 0, source.stream());
+            start(&mut operations, &id.to_string(), 0, source.stream());
         }
         let asked = || sources.iter().map(|source| source.asked.take());
         let next = |operations: &mut Operations| match operations.poll(&cx) {
@@ -288,11 +394,11 @@ mod tests {
         assert!(!operations.remove("3"));
         assert_eq!(next(&mut operations), None);
         sources[4].wake(1);
-        operations.insert("4".to_string(), 0, sources[3].stream());
+        start(&mut operations, "4", 0, sources[3].stream());
         assert_eq!(next(&mut operations), Some(("4".to_string(), true)));
         assert_eq!(sources[4].asked.take(), 0);
         assert_eq!((operations.len(), operations.contains("3")), (99, false));
-        operations.insert("5".to_string(), 0, stream::empty().boxed());
+        start(&mut operations, "5", 0, stream::empty().boxed());
         assert_eq!(next(&mut operations), Some(("5".to_string(), false)));
         assert!(!operations.contains("5"));
     }
@@ -308,7 +414,7 @@ mod tests {
             cx.waker().wake_by_ref();
             Poll::Pending
         });
-        operations.insert("1".to_string(), 0, restless.boxed());
+        start(&mut operations, "1", 0, restless.boxed());
         for _ in 0..3 {
             assert!(operations.poll(&Context::from_waker(&waker)).is_pending());
             assert_eq!(task.take(), 1);
@@ -320,18 +426,18 @@ mod tests {
         let mut operations = Operations::new();
         let pending = || stream::pending().boxed();
         for id in 0..10_000 {
-            operations.insert(id.to_string(), 10, pending());
+            start(&mut operations, &id.to_string(), 10, pending());
         }
         // Instead of the one that is there.
-        operations.insert("0".to_string(), 7, pending());
-        assert_eq!(operations.size, 99_997);
+        start(&mut operations, "0", 7, pending());
+        assert_eq!(*lock(&operations.size), 99_997);
         assert_eq!(operations.size_beside("0"), 99_990);
         assert_eq!(operations.size_beside("none"), 99_997);
         for id in 1..10_000 {
             assert!(operations.remove(&id.to_string()));
         }
         assert!(!operations.remove("1"));
-        assert_eq!((operations.len(), operations.size), (1, 7));
+        assert_eq!((operations.len(), *lock(&operations.size)), (1, 7));
         let queued = operations.queue.lock().numbers.capacity();
         for room in [operations.running.capacity(), operations.numbers.capacity()] {
             assert!(room <= 2 * KEPT, "{room}");
@@ -340,6 +446,38 @@ mod tests {
         assert!(queued >= 10_000);
         let _ = operations.poll(&Context::from_waker(Waker::noop()));
         assert!(operations.remove("0"));
-        assert_eq!(operations.size, 0);
+        assert_eq!(*lock(&operations.size), 0);
+    }
+
+    #[test]
+    fn a_document_takes_room_until_its_operation_ends() {
+        let mut operations = Operations::new();
+        let mut open = |id: &str| {
+            let room = operations.room(10, 100);
+            operations.insert(id.to_string(), room.clone(), stream::pending().boxed());
+            (room, *lock(&operations.size))
+        };
+        // The only one has any size.
+        let (first, size) = open("1");
+        assert!(first.take(200));
+        assert_eq!(size, 10);
+        let (second, size) = open("2");
+        assert_eq!(size, 220);
+        assert!(!second.take(1));
+        assert!(!second.take(0));
+        assert!(operations.is_refused("2") && !operations.is_refused("1"));
+        assert_eq!(operations.size_beside("1"), 10);
+
+        assert!(operations.remove("1"));
+        assert_eq!(*lock(&operations.size), 10);
+        // Its request may still be there.
+        assert!(!first.take(1));
+        assert_eq!(*lock(&operations.size), 10);
+
+        let third = operations.room(10, 100);
+        assert!(!third.take(81));
+        let fourth = operations.room(10, 100);
+        assert!(fourth.take(70));
+        assert_eq!(*lock(&operations.size), 100);
     }
 }

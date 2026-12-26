@@ -19,8 +19,8 @@ use futures_util::{StreamExt, TryStreamExt, future::LocalBoxFuture, stream};
 use graphql_turbo::{
     BatchRequest, ParseRequestError, Request,
     http::{
-        JsonBody, MultipartOptions, RequestOptions, RequestRefusal, RequestSource, check_request,
-        parse_query_string, receive_batch_body, response_format,
+        HeaderMap, JsonBody, MultipartOptions, RequestOptions, RequestRefusal, RequestSource,
+        check_request, parse_query_string, receive_batch_body, response_format,
     },
 };
 use tokio::sync::mpsc;
@@ -228,7 +228,13 @@ impl Responder for GraphQLResponse {
 pub(crate) fn respond(response: graphql_turbo::BatchResponse) -> HttpResponse {
     let (parts, body) = response.into_http().into_parts();
     let mut response = HttpResponse::with_body(status(parts.status.as_u16()), BoxBody::new(body));
-    for (name, value) in &parts.headers {
+    add_headers(&mut response, &parts.headers);
+    response
+}
+
+/// The core has the types of another version of `http`.
+pub(crate) fn add_headers(response: &mut HttpResponse, headers: &HeaderMap) {
+    for (name, value) in headers {
         if let (Ok(name), Ok(value)) = (
             HeaderName::from_str(name.as_str()),
             HeaderValue::from_bytes(value.as_bytes()),
@@ -236,5 +242,4 @@ pub(crate) fn respond(response: graphql_turbo::BatchResponse) -> HttpResponse {
             response.headers_mut().append(name, value);
         }
     }
-    response
 }

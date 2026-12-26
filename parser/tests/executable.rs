@@ -271,12 +271,12 @@ fn block_strings() {
 
 #[test]
 fn positions() {
-    // Columns count characters. A carriage return begins a line, but only a
-    // line feed counts one.
+    // Columns count characters. A carriage return ends a line, together with a
+    // line feed after it.
     check(
         "\u{feff}# \u{e6}\u{1f600}\r\n\t{ ,a(b: \"\u{e6}\u{1f600}\\n\") c,\rd\n\n  e #\u{e6}\n}",
         "query@2:2 {@2:2 field@2:5 a@2:5(b@2:7:\"\u{e6}\u{1f600}\\n\"@2:10) field@2:18 c@2:18 \
-         field@2:1 d@2:1 field@4:3 e@4:3}",
+         field@3:1 d@3:1 field@5:3 e@5:3}",
     );
     // Block strings may have line ends in them.
     check(
@@ -286,7 +286,7 @@ fn positions() {
     );
     check(
         "#\n#a\r\n#b\r{#{\na#\u{feff}}\n}\u{feff}\u{feff}#",
-        "query@3:1 {@3:1 field@4:1 a@4:1}",
+        "query@4:1 {@4:1 field@5:1 a@5:1}",
     );
 }
 

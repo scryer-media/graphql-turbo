@@ -15,20 +15,22 @@ use crate::{
     registry::{MetaInputValue, MetaType, MetaTypeName, Registry, Text, export_sdl::escape_string},
 };
 
+/// How many bytes the values of variables may take where they are written again.
+const REPEATED_MAX: usize = 4096;
+
 impl Registry {
     /// Writes a document with the values of its variables in their places, and
     /// without those of secret arguments and input fields.
+    ///
+    /// Each value is written once, and again up to [`REPEATED_MAX`] bytes in all.
+    /// Further uses are written as the variable, so the text grows with what was
+    /// sent, and not with the uses times the values.
     pub(crate) fn stringify_exec_doc(
         &self,
         variables: &Variables,
         doc: &ExecutableDocument,
     ) -> Result<String, Error> {
-        let mut printer = Printer {
-            registry: self,
-            variables,
-            defaults: HashMap::default(),
-            secrets: HashSet::default(),
-        };
+        let mut printer = Printer::new(self, variables);
 
         // A fragment does not say which operation it is for.
         for (_, operation) in doc.operations.iter() {
@@ -104,12 +106,8 @@ impl Registry {
     pub(crate) fn is_secret_variable(&self, doc: &ExecutableDocument, name: &Name) -> bool {
         // Without the values of variables, so that a document which uses a long one
         // many times is not a long text.
-        let mut printer = Printer {
-            registry: self,
-            variables: &Variables::default(),
-            defaults: HashMap::default(),
-            secrets: HashSet::default(),
-        };
+        let variables = Variables::default();
+        let mut printer = Printer::new(self, &variables);
         let fragments = doc.fragments.values().map(|fragment| {
             let fragment = &fragment.node;
             let on = Some(&fragment.type_condition.node.on.node);
@@ -160,6 +158,12 @@ struct Printer<'a> {
     defaults: HashMap<&'a Name, &'a ConstValue>,
     /// The variables that are used in a secret place.
     secrets: HashSet<&'a Name>,
+    /// How long the text of each value of a variable was that is written already.
+    /// Two operations may have other defaults for one name, so it is the value that
+    /// counts, by its address.
+    written: HashMap<*const ConstValue, usize>,
+    /// What is left of [`REPEATED_MAX`].
+    repeated_left: usize,
 }
 
 /// What is known of the place that a value is for.
@@ -171,6 +175,17 @@ struct Place<'a> {
 }
 
 impl<'a> Printer<'a> {
+    fn new(registry: &'a Registry, variables: &'a Variables) -> Self {
+        Self {
+            registry,
+            variables,
+            defaults: HashMap::default(),
+            secrets: HashSet::default(),
+            written: HashMap::default(),
+            repeated_left: REPEATED_MAX,
+        }
+    }
+
     fn place(&self, input: Option<&'a MetaInputValue>) -> Place<'a> {
         input.map_or_else(Place::default, |input| Place {
             is_secret: input.is_secret,
@@ -269,7 +284,7 @@ impl<'a> Printer<'a> {
         }
         match value {
             Value::Variable(name) => match self.variable(name) {
-                Some(value) => self.const_value(output, value, place),
+                Some(value) => self.variable_value(output, name, value, place),
                 None => {
                     output.push_str("null");
                     Ok(())
@@ -306,6 +321,32 @@ impl<'a> Printer<'a> {
             }
             _ => write!(output, "{value}"),
         }
+    }
+
+    /// Writes the value of a variable where it is used, or the variable if that
+    /// would repeat too much.
+    fn variable_value(
+        &mut self,
+        output: &mut String,
+        name: &Name,
+        value: &'a ConstValue,
+        place: Place<'a>,
+    ) -> FmtResult {
+        let address = std::ptr::from_ref(value);
+        let written = self.written.get(&address).copied();
+        if written.is_some_and(|len| len > self.repeated_left) {
+            return write!(output, "${name}");
+        }
+        let before = output.len();
+        self.const_value(output, value, place)?;
+        let len = output.len() - before;
+        if written.is_some() {
+            // It may be longer than before, where more of it was secret.
+            self.repeated_left = self.repeated_left.saturating_sub(len);
+        } else {
+            self.written.insert(address, len);
+        }
+        Ok(())
     }
 
     fn const_value(&self, output: &mut String, value: &ConstValue, place: Place<'a>) -> FmtResult {
@@ -543,6 +584,57 @@ mod tests {
             "fragment F on T { d(a: 1, c: 2) }\n\n\
              query A($a: Int = 1) { b(a: 1) ...F }\n\nquery B($c: Int = 2) { ...F }",
         );
+    }
+
+    #[test]
+    fn test_stringify_repeated_variables() {
+        let registry = Registry::default();
+        let text = |variables: Value, query: &str| {
+            registry
+                .stringify_exec_doc(
+                    &Variables::from_value(variables),
+                    &parse_query(query).unwrap(),
+                )
+                .unwrap()
+        };
+
+        // 2,000 bytes with the quotes. So it is there once, twice more, and then only
+        // what is short.
+        let long = "x".repeat(1_998);
+        assert_eq!(
+            text(
+                value!({ "v": long.clone(), "n": 7 }),
+                "query ($v: String, $n: Int) { a(x: [$v, $v, $v, $v, $n, $n]) b(o: { v: $v }) }",
+            ),
+            format!(
+                "query ($v: String, $n: Int) \
+                 {{ a(x: [\"{long}\", \"{long}\", \"{long}\", $v, 7, 7]) b(o: {{v: $v}}) }}"
+            ),
+        );
+
+        // The first use has the value, however long it is, also that of a default,
+        // which each operation has its own of.
+        let (one, two) = ("1".repeat(5_000), "2".repeat(5_000));
+        assert_eq!(
+            text(
+                Value::Null,
+                &format!(
+                    "query A($v: String = \"{one}\") {{ a(x: $v) b(x: $v) }} \
+                     query B($v: String = \"{two}\") {{ a(x: $v) b(x: $v) }}"
+                ),
+            ),
+            format!(
+                "query A($v: String = \"{one}\") {{ a(x: \"{one}\") b(x: $v) }}\n\n\
+                 query B($v: String = \"{two}\") {{ a(x: \"{two}\") b(x: $v) }}"
+            ),
+        );
+
+        // 1,000 uses of 10,000 bytes.
+        let long = "x".repeat(10_000);
+        let query = format!("query($v: String!) {{ a(x: [{}]) }}", "$v,".repeat(1_000));
+        let sent = query.len() + long.len();
+        let text = text(value!({ "v": long }), &query);
+        assert!(text.len() < 2 * sent, "{} for {sent}", text.len());
     }
 
     #[test]

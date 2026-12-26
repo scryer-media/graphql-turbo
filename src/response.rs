@@ -5,8 +5,11 @@ use std::{borrow::Cow, collections::BTreeMap};
 
 use graphql_turbo_value::{JsonPieces, json};
 use http::{
-    HeaderValue,
-    header::{CACHE_CONTROL, CONTENT_TYPE, VARY},
+    HeaderMap, HeaderValue,
+    header::{
+        CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, LINK, PROXY_AUTHENTICATE, SET_COOKIE, VARY,
+        WARNING, WWW_AUTHENTICATE,
+    },
 };
 use serde_core::{Deserialize, Deserializer, Serialize, Serializer, ser::SerializeStruct};
 
@@ -50,6 +53,91 @@ fn refusal_code(errors: &[ServerError]) -> Option<ErrorCode> {
 
 /// The value of `Cache-Control` for what no cache is to keep.
 const NO_STORE: &str = "no-store";
+
+/// The headers of an HTTP response. `own` are those that the resolvers set.
+fn http_head(
+    content_type: &'static str,
+    cache_control: Option<Cow<'static, str>>,
+    own: HeaderMap,
+    is_ok: bool,
+    condition: &Condition,
+) -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    headers.insert(CONTENT_TYPE, HeaderValue::from_static(content_type));
+    let cache_control = cache_control.and_then(|value| match value {
+        Cow::Borrowed(value) => Some(HeaderValue::from_static(value)),
+        Cow::Owned(value) => HeaderValue::from_str(&value).ok(),
+    });
+    if let Some(value) = cache_control {
+        headers.insert(CACHE_CONTROL, value);
+    }
+    headers.extend(own);
+    if is_ok {
+        condition.restrict_headers(&mut headers);
+    }
+    // A cache is not to give it to a client that wants another type. What a
+    // resolver depends on stays there.
+    if is_ok && headers.contains_key(CACHE_CONTROL) {
+        let vary = condition.vary();
+        let vary = vary.unwrap_or_else(|| HeaderValue::from_static("accept"));
+        add_vary(&mut headers, &vary);
+    }
+    headers
+}
+
+/// Adds the headers of one more response of a batch.
+fn add_headers(all: &mut HeaderMap, own: &HeaderMap) {
+    for name in own.keys() {
+        let values = own.get_all(name).iter();
+        if name == VARY {
+            values.for_each(|value| add_vary(all, value));
+        } else if name == CACHE_CONTROL {
+            // A cache obeys all of them, so none may hide a stricter one.
+            for value in values {
+                if !all.get_all(name).iter().any(|other| other == value) {
+                    all.append(name.clone(), value.clone());
+                }
+            }
+        } else {
+            let is_list = [
+                SET_COOKIE,
+                LINK,
+                WWW_AUTHENTICATE,
+                PROXY_AUTHENTICATE,
+                WARNING,
+            ]
+            .contains(name);
+            if !is_list {
+                all.remove(name);
+            }
+            for value in values {
+                all.append(name.clone(), value.clone());
+            }
+        }
+    }
+}
+
+/// Adds the names in a value of `Vary` that are not there yet.
+fn add_vary(all: &mut HeaderMap, value: &HeaderValue) {
+    fn names(value: &HeaderValue) -> impl Iterator<Item = &[u8]> {
+        let names = value.as_bytes().split(|byte| *byte == b',');
+        names
+            .map(<[u8]>::trim_ascii)
+            .filter(|name| !name.is_empty())
+    }
+    let is_new = |name: &&[u8]| {
+        let mut there = all.get_all(VARY).iter().flat_map(names);
+        !there.any(|other| other.eq_ignore_ascii_case(name))
+    };
+    let new = names(value).filter(is_new).collect::<Vec<_>>();
+    if new.is_empty() {
+        return;
+    }
+    // They are parts of a valid value.
+    if let Ok(value) = HeaderValue::from_bytes(&new.join(&b", "[..])) {
+        all.append(VARY, value);
+    }
+}
 
 /// How far a request came.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -261,6 +349,37 @@ impl Response {
             cache_control,
             ..self
         }
+    }
+
+    /// The headers that the resolvers set, and the condition of the request, which
+    /// restricts who may keep the response.
+    fn take_head(&mut self) -> (HeaderMap, Condition) {
+        let condition = std::mem::take(&mut self.condition);
+        if self.is_ok() {
+            condition.restrict(&mut self.cache_control);
+        }
+        (std::mem::take(&mut self.http_headers), condition)
+    }
+
+    /// Takes the headers of an HTTP response that has this one in a body of another
+    /// type than JSON, such as the only part of a `multipart/mixed` one.
+    ///
+    /// They are those of [`BatchResponse::into_http`], also `Cache-Control` and
+    /// `Vary`, without `Content-Type` and `Content-Length`, which are about the body.
+    /// The response has none of the headers of the resolvers after this.
+    #[must_use]
+    pub fn take_headers_beside_body(&mut self) -> HeaderMap {
+        let (own, condition) = self.take_head();
+        let mut headers = http_head(
+            self.content_type(),
+            self.cache_control_header(),
+            own,
+            self.is_ok(),
+            &condition,
+        );
+        headers.remove(CONTENT_TYPE);
+        headers.remove(CONTENT_LENGTH);
+        headers
     }
 
     /// The response as JSON.
@@ -507,13 +626,7 @@ impl BatchResponse {
         let status = self.http_status();
         let content_type = self.content_type();
         let (own, condition) = match &mut self {
-            BatchResponse::Single(response) => {
-                let condition = std::mem::take(&mut response.condition);
-                if is_ok {
-                    condition.restrict(&mut response.cache_control);
-                }
-                (std::mem::take(&mut response.http_headers), condition)
-            }
+            BatchResponse::Single(response) => response.take_head(),
             #[allow(
                 clippy::default_constructed_unit_structs,
                 reason = "it has a field with the feature `persisted-queries`"
@@ -524,28 +637,7 @@ impl BatchResponse {
 
         let mut response = http::Response::new(self.into_json_text());
         *response.status_mut() = status;
-        let headers = response.headers_mut();
-        headers.insert(CONTENT_TYPE, HeaderValue::from_static(content_type));
-        let cache_control = cache_control.and_then(|value| match value {
-            Cow::Borrowed(value) => Some(HeaderValue::from_static(value)),
-            Cow::Owned(value) => HeaderValue::from_str(&value).ok(),
-        });
-        if let Some(value) = cache_control {
-            headers.insert(CACHE_CONTROL, value);
-        }
-        headers.extend(own);
-        if is_ok {
-            condition.restrict_headers(headers);
-        }
-        // A cache is not to give it to a client that wants another type. What a
-        // resolver depends on stays there.
-        if is_ok && headers.contains_key(CACHE_CONTROL) {
-            let vary = condition.vary();
-            headers.append(
-                VARY,
-                vary.unwrap_or_else(|| HeaderValue::from_static("accept")),
-            );
-        }
+        *response.headers_mut() = http_head(content_type, cache_control, own, is_ok, &condition);
         if is_ok {
             condition.check(&mut response);
         }
@@ -584,14 +676,20 @@ impl BatchResponse {
     }
 
     /// Returns HTTP headers map.
+    ///
+    /// A batch has every value that its responses have of `Set-Cookie`, `Link`,
+    /// `WWW-Authenticate`, `Proxy-Authenticate` and `Warning`, and each different one
+    /// of `Vary` and `Cache-Control`. Of any other header it has what the last
+    /// response with that header has.
     pub fn http_headers(&self) -> http::HeaderMap {
         match self {
             BatchResponse::Single(resp) => resp.http_headers.clone(),
             BatchResponse::Batch(resp) => {
-                resp.iter().fold(http::HeaderMap::new(), |mut acc, resp| {
-                    acc.extend(resp.http_headers.clone());
-                    acc
-                })
+                let mut all = HeaderMap::new();
+                for response in resp {
+                    add_headers(&mut all, &response.http_headers);
+                }
+                all
             }
         }
     }

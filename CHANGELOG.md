@@ -5,6 +5,53 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- A list whose items have a `batch` field no longer panics when one of its items
+  is null because of an error in a field, and another field of that item could not
+  be written at once, such as a float that is not a number.
+- Validation goes through a fragment once for all subscriptions that spread it,
+  instead of once for each. A document where too much would be gone through for
+  errors is refused with `Too many operations use the same fragments.`
+- `Float` has double precision for an `f64`: a number beyond the range of an `f32`
+  was refused in every argument, input field and variable. A number that is too
+  large for an `f32` argument is an error of the field that has the argument, and no
+  longer of the whole request.
+- The error of a value that `Json<T>`, a `scalar!` type or a map refuses says of
+  which kind the value was, and no longer has the value, which may be secret and of
+  any length: `invalid type: string, expected u32`. A message of a type's own
+  `Deserialize` is cut after 256 characters, and hidden for a `secret` value.
+- `ExtensionContext::stringify_execute_doc`, which the logger, tracing and
+  OpenTelemetry extensions record, writes the value of a variable at its first use,
+  and at further ones up to 4096 bytes in all. After that it writes `$name`. The
+  text could be many times as long as the request.
+- The HTTP response to a batch has every `Set-Cookie`, `Link`, `WWW-Authenticate`,
+  `Proxy-Authenticate` and `Warning` of its responses, and every different value of
+  `Vary` and `Cache-Control`. It had those of the last response only.
+- axum, actix-web: a `multipart/mixed` answer to a GET request has the headers of
+  the resolvers, `Cache-Control` and `Vary`, as the JSON answer does. The answer to
+  a POST request, whose headers go out before the first response, has
+  `Cache-Control: no-store` and `Vary: accept`.
+- `multipart/mixed` with `q=0` in `Accept` is not accepted, a malformed weight
+  leaves the type out, and several `Accept` headers count as one list.
+- `WebSocket::max_operations_size` counts the document of an operation that is sent
+  by the hash of its query, as if its text had been sent.
+- `subscriptions-transport-ws`: when a `start` with the id of a running operation
+  is refused for its size, that operation ends. It went on sending `data` after the
+  `error`.
+- The SDL for federation has a scalar of the schema that is named `Any`. It was
+  left out, while fields still referred to it.
+- A carriage return without a line feed ends a line in the positions of errors, as
+  the specification says.
+
+### Added
+
+- `Response::take_headers_beside_body`, for an integration that sends a response in
+  a body of another type than JSON.
+- `http::accepts_multipart_mixed`, which takes every value of `Accept`.
+
 ## [1.0.0]
 
 > **BREAKING CHANGE.** 1.0.0 is not a drop-in replacement for async-graphql 7.x, nor

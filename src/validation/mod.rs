@@ -126,7 +126,7 @@ pub(crate) fn check_rules(
         (ValidationMode::Fast, None) => {
             let mut visitor = VisitorNil
                 .with(rules::NoFragmentCycles)
-                .with(rules::SingleRootField)
+                .with(rules::SingleRootField::default())
                 .with(rules::UploadFile);
             visit(&mut visitor, &mut ctx, doc);
         }
@@ -206,7 +206,7 @@ fn visit_all_rules<'a>(ctx: &mut VisitorContext<'a>, doc: &'a ExecutableDocument
         .with(rules::KnownDirectives)
         .with(rules::DirectivesUnique)
         .with(rules::OverlappingFieldsCanBeMerged::default())
-        .with(rules::SingleRootField)
+        .with(rules::SingleRootField::default())
         .with(rules::UploadFile);
     visit(&mut visitor, ctx, doc);
 }

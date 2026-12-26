@@ -593,3 +593,112 @@ async fn the_handler_takes_a_batch() {
         assert!(answer.contains(body), "{path} {accept}: {answer}");
     }
 }
+
+struct Sets;
+
+#[Object]
+impl Sets {
+    async fn value(&self) -> i32 {
+        1
+    }
+
+    #[graphql(cache_control(max_age = 60))]
+    async fn cached(&self) -> i32 {
+        1
+    }
+
+    async fn fails(&self) -> Result<Option<i32>> {
+        Err("no".into())
+    }
+
+    #[graphql(cache_control(max_age = 60))]
+    async fn sets(&self, ctx: &Context<'_>) -> i32 {
+        ctx.append_http_header("set-cookie", "a=1");
+        ctx.append_http_header("set-cookie", "b=2");
+        ctx.insert_http_header("vary", "x-tenant");
+        ctx.insert_http_header("content-length", "1");
+        1
+    }
+}
+
+const MIXED: &str = r#"multipart/mixed;boundary="graphql";subscriptionSpec="1.0""#;
+
+/// The values of the headers that `names` has, one list for each.
+async fn headers_of<const N: usize>(
+    request: test::TestRequest,
+    names: [&str; N],
+) -> (u16, [Vec<String>; N]) {
+    let schema = Schema::new(Sets, EmptyMutation, EmptySubscription).unwrap();
+    let handler = graphql_turbo_actix_web::GraphQL::new(schema);
+    let app = App::new().service(web::resource("/").to(handler));
+    let app = test::init_service(app).await;
+    let response = app.call(request.to_request()).await.unwrap();
+    let headers = names.map(|name| {
+        let values = response.headers().get_all(name);
+        values
+            .map(|value| value.to_str().unwrap().to_string())
+            .collect()
+    });
+    (response.status().as_u16(), headers)
+}
+
+#[actix_rt::test]
+async fn parts_have_the_headers_of_the_json() {
+    type Values = &'static [&'static str];
+    let none: Values = &[];
+    for (field, cache_control, vary, cookies) in [
+        ("cached", &["max-age=60"][..], &["accept"][..], none),
+        ("value", &["no-store"], &["accept"], none),
+        ("fails", &["no-store"], none, none),
+        (
+            "sets",
+            &["max-age=60"],
+            &["x-tenant", "accept"],
+            &["a=1", "b=2"],
+        ),
+    ] {
+        let get = |accept: &str| {
+            test::TestRequest::with_uri(&format!("/?query=%7B{field}%7D"))
+                .insert_header(("accept", accept))
+                .insert_header(("x-graphql-turbo-preflight", "1"))
+        };
+        for accept in ["application/json", MIXED] {
+            let names = ["cache-control", "vary", "set-cookie"];
+            let (status, headers) = headers_of(get(accept), names).await;
+            assert_eq!(status, 200);
+            assert_eq!(headers[0], cache_control, "{field} {accept}");
+            assert_eq!(headers[1], vary, "{field} {accept}");
+            assert_eq!(headers[2], cookies, "{field} {accept}");
+        }
+        let (_, headers) = headers_of(get(MIXED), ["content-type", "content-length"]).await;
+        assert_eq!(headers[0], ["multipart/mixed; boundary=graphql"]);
+        assert_eq!(headers[1], none);
+    }
+}
+
+#[actix_rt::test]
+async fn the_headers_accept_count_together() {
+    const JSON: &str = "application/json; charset=utf-8";
+    const PARTS: &str = "multipart/mixed; boundary=graphql";
+    let less = format!("{MIXED};q=0.1");
+    let post = || {
+        test::TestRequest::post()
+            .insert_header(("content-type", "application/json"))
+            .set_payload(r#"{"query":"{ value }"}"#)
+    };
+    for (accept, content_type) in [
+        (["application/json", &less], JSON),
+        ([&less, "application/json"], JSON),
+        (["text/html", MIXED], PARTS),
+        (["application/json;q=0.05", &less], PARTS),
+    ] {
+        let request = post()
+            .append_header(("accept", accept[0]))
+            .append_header(("accept", accept[1]));
+        let (status, [found]) = headers_of(request, ["content-type"]).await;
+        assert_eq!((status, found), (200, vec![content_type.to_string()]));
+    }
+    let request = post().insert_header(("accept", format!("{MIXED};q=0")));
+    let (status, _) = headers_of(request, []).await;
+    assert_eq!(status, 406);
+}

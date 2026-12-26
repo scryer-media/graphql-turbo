@@ -24,7 +24,6 @@ pub(super) const FEDERATION_DIRECTIVES: [&str; 11] = [
     "interfaceObject",
     "requiresScopes",
 ];
-const FEDERATION_SCALARS: &[&str] = &["Any"];
 
 /// Options for SDL export
 #[derive(Debug, Copy, Clone)]
@@ -363,11 +362,7 @@ impl Registry {
                 requires_scopes,
                 ..
             } => {
-                let mut export_scalar = !SYSTEM_SCALARS.contains(&name.as_ref());
-                if options.federation && FEDERATION_SCALARS.contains(&name.as_ref()) {
-                    export_scalar = false;
-                }
-                if export_scalar {
+                if !SYSTEM_SCALARS.contains(&name.as_ref()) {
                     if let Some(description) = description {
                         write_description(sdl, options, 0, description);
                     }

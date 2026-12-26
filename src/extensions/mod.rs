@@ -84,6 +84,13 @@ impl<'a> ExtensionContext<'a> {
     /// Convert the specified [ExecutableDocument] into a query string.
     ///
     /// Usually used for log extension, it can hide secret arguments.
+    ///
+    /// The value of a variable is written in the places where the variable is used,
+    /// so that the text can be read without the variables. The first use of each
+    /// variable always has the value. Further uses have it until the values written
+    /// again come to 4096 bytes. After that, a value that is longer than what is left
+    /// of these is written as the variable, `$name`. So the text is not much longer
+    /// than the query and its variables, however often it uses them.
     pub fn stringify_execute_doc(&self, doc: &ExecutableDocument, variables: &Variables) -> String {
         self.schema_env
             .registry
