@@ -180,7 +180,7 @@ pub(crate) fn is_early(env: &QueryEnv) -> bool {
     }
 }
 
-/// Waits for one poll.
+/// Waits for one poll, which whoever takes the text does at once.
 async fn pause() {
     let mut is_over = false;
     poll_fn(|_| {
@@ -189,6 +189,21 @@ async fn pause() {
         } else {
             Poll::Pending
         }
+    })
+    .await;
+}
+
+/// Waits for one poll, and asks for it. What the client was just told of goes out before
+/// anything that comes of it. Whoever polls this may only poll what was woken, as
+/// [`Turns`](crate::budget::turns::Turns) does with many side by side.
+async fn step_aside() {
+    let mut is_over = false;
+    poll_fn(|cx| {
+        if std::mem::replace(&mut is_over, true) {
+            return Poll::Ready(());
+        }
+        cx.waker().wake_by_ref();
+        Poll::Pending
     })
     .await;
 }
@@ -379,7 +394,7 @@ impl<'a> Later<'a> {
             Poll::Ready(())
         })
         .await;
-        pause().await;
+        step_aside().await;
         poll_fn(|cx| self.poll(cx)).await;
     }
 
@@ -659,6 +674,6 @@ pub(super) async fn stay_list<'a>(
         Poll::Ready(())
     })
     .await;
-    pause().await;
+    step_aside().await;
     id
 }

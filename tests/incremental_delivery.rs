@@ -94,6 +94,9 @@ impl Node {
     async fn child(&self) -> Option<Node> {
         Some(node(&self.gates, self.id * 10))
     }
+    async fn nums(&self) -> Vec<i32> {
+        vec![0, 1]
+    }
 }
 
 fn node(gates: &Gates, id: i32) -> Node {
@@ -146,7 +149,10 @@ impl Run {
 
     /// The next payload, if there is one without waiting.
     fn next(&mut self) -> Option<String> {
+        let mut polls = 0;
         while !self.is_over && self.woken.0.swap(false, Ordering::SeqCst) {
+            polls += 1;
+            assert!(polls < 10_000, "it wakes itself and gets nowhere");
             let waker = self.woken.clone().into();
             match self
                 .stream
@@ -157,7 +163,7 @@ impl Run {
                 Poll::Ready(None) => self.is_over = true,
                 Poll::Ready(Some(response)) => {
                     self.woken.0.store(true, Ordering::SeqCst);
-                    return Some(String::from_utf8(response.to_json()).unwrap());
+                    return Some(text(&response));
                 }
             }
         }
@@ -167,6 +173,14 @@ impl Run {
     #[track_caller]
     fn sends(&mut self, payload: &str) {
         assert_eq!(self.next().unwrap(), payload);
+    }
+
+    /// All that is left, none of which has to wait.
+    #[track_caller]
+    fn rest(&mut self) -> String {
+        let rest = std::iter::from_fn(|| self.next()).collect();
+        assert!(self.is_over, "nothing wakes it");
+        rest
     }
 
     #[track_caller]
@@ -221,6 +235,10 @@ fn of_names(query: &str) -> Run {
             let parent = of(&ctx);
             let child = node(&parent.gates, parent.id * 10);
             FieldFuture::Value(Some(FieldValue::owned_any(child)))
+        }))
+        .field(Field::new("nums", TypeRef::named_nn_list_nn("Int"), |_| {
+            let all = [0, 1].map(|number| FieldValue::value(number));
+            FieldFuture::Value(Some(FieldValue::list(all)))
         }));
     let (one, many) = (gates.clone(), gates.clone());
     let query_object = Object::new("Query")
@@ -395,6 +413,50 @@ fn many_objects_in_another_order() {
         }
         run.ends();
         assert_eq!(run.gates.calls().len(), 400);
+    });
+}
+
+/// More than share a waker. What is told of in a later payload goes on by itself.
+#[test]
+fn many_objects_with_a_part_in_a_part() {
+    let query = "{ nodes(count: 100) { id ... @defer { a: id ... @defer { b: id } } } }";
+    each(query, |mut run| {
+        let rest = run.rest();
+        assert_eq!(rest.matches(r#""data":{"a":"#).count(), 100);
+        assert_eq!(rest.matches(r#""data":{"b":"#).count(), 100);
+        run.ends();
+    });
+}
+
+/// The same when the parts around them are there one by one.
+#[test]
+fn many_parts_in_parts_one_by_one() {
+    let query = "{ nodes(count: 40) { id ... @defer { slow ... @defer { b: id } } } }";
+    each(query, |mut run| {
+        run.next().unwrap();
+        run.waits();
+        for id in 1..=40 {
+            run.gates.open(&format!("slow{id}"));
+            assert!(run.next().unwrap().contains(&format!(r#""slow{id}""#)));
+            let inner = run.next().unwrap();
+            assert!(inner.contains(&format!(r#""data":{{"b":{id}}}"#)));
+            if id < 40 {
+                run.waits();
+            }
+        }
+        run.ends();
+    });
+}
+
+/// The same with lists in the parts.
+#[test]
+fn many_parts_with_a_stream() {
+    let query = "{ nodes(count: 100) { id ... @defer { nums @stream(initialCount: 1) } } }";
+    each(query, |mut run| {
+        let rest = run.rest();
+        assert_eq!(rest.matches(r#""data":{"nums":[0]}"#).count(), 100);
+        assert_eq!(rest.matches(r#""items":[1]"#).count(), 100);
+        run.ends();
     });
 }
 
