@@ -165,7 +165,7 @@ These are methods of `http::RequestOptions`, which the integrations take:
 | Method | Default | Status and code | What it counts |
 | --- | --- | --- | --- |
 | `max_json_size` | 16 MiB | 413 `PAYLOAD_TOO_LARGE` | The bytes of the JSON after decompression. Also those of a message over a WebSocket. |
-| `max_json_values` | 1,000,000 | 422 `TOO_MANY_INPUT_VALUES` | The values in the variables and extensions of a body. |
+| `max_json_values` | 1,000,000 | 413 `TOO_MANY_INPUT_VALUES` | The values in the variables and extensions of a body. |
 | `max_batch_size` | 1,000 | 422 `BATCH_TOO_LARGE` | The requests of a batch. `allow_batch(false)` refuses all batches. |
 
 `http::MultipartOptions` has those for uploads. `RequestOptions::multipart` takes them:
