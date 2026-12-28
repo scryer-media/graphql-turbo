@@ -752,7 +752,7 @@ impl<'a> Call<'a> {
 
     /// Drops it once what it gave is written. What the compiler makes for that is code for
     /// everything that may be in it, which it calls or repeats as it likes. Nearly always
-    /// there is nothing to drop.
+    /// there is nothing to drop, or the object that the resolver made.
     #[inline(always)]
     pub(super) fn done(self) {
         #[cold]
@@ -761,6 +761,11 @@ impl<'a> Call<'a> {
 
         match self.0 {
             Called::Now(Ok(Returned(view))) if !view.kind.owns() => std::mem::forget(view),
+            // Not with the others, which are moved for the call and told apart once more.
+            Called::Now(Ok(Returned(View {
+                kind: Kind::Owned(output),
+                ..
+            }))) => drop(output),
             other => drop_other(other),
         }
     }
