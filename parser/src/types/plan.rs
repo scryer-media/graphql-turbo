@@ -180,6 +180,9 @@ pub struct PlannedField {
     /// Which part of the object has the field, when it is in one: the number of
     /// a part, then of a part in that one, and so on.
     pub parts: Box<[u16]>,
+    /// Whether that is not where the field before it is, or for the first field not
+    /// the object itself. Who writes one after the other goes to a part once then.
+    pub moves: bool,
     /// Stands for the table the slot in `source` counts in.
     pub table: usize,
     /// Whether the field has a guard.
@@ -478,6 +481,7 @@ mod tests {
             key: Key::new(&graphql_turbo_value::Name::new("a"), true),
             source,
             parts: Box::default(),
+            moves: false,
             table: 0,
             guard: false,
             guard_once: false,

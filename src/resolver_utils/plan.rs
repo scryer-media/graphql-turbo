@@ -290,6 +290,7 @@ impl<'a> WriteScope<'a> {
             let field = ty.and_then(|ty| ty.field_by_name(&planned.field.node.name.node));
             planned.nullable = field.is_some_and(|field| !field.ty().ends_with('!'));
             planned.types = field.map_or(0, |field| self.types_in(field));
+            planned.moves = fields.last().map_or(&[][..], |last| &last.parts) != &*planned.parts;
             fields.push(planned);
         };
         let mut fields;
@@ -587,6 +588,7 @@ fn plan_field(
         key,
         source: Source::Typename,
         parts: Box::default(),
+        moves: false,
         table: object.key(),
         guard: false,
         guard_once: false,

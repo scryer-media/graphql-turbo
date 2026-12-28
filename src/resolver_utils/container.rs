@@ -176,13 +176,9 @@ pub(crate) trait Holds: Copy + Send + Sync + 'static {
 
     fn held(object: Self::Object<'_>, slot: u16) -> View<'_>;
 
-    /// The same for a field that is in a part of the object. `None` if there is no such
-    /// part.
-    fn held_in_part<'a>(
-        object: Self::Object<'a>,
-        planned: &PlannedField,
-        slot: u16,
-    ) -> Option<View<'a>>;
+    /// Goes to the part of the object that a field is in which is not in the object
+    /// itself. Says whether there is one.
+    fn enter_part(object: &mut Self::Object<'_>, planned: &PlannedField) -> bool;
 }
 
 /// Which of the forms of [`ObjectRef`] an object has. What goes over the fields of an
@@ -201,10 +197,6 @@ pub(crate) trait Form: Holds {
     fn as_held(object: Self::Object<'_>) -> Option<HeldObject<'_>>;
 
     fn call<'a>(object: Self::Object<'a>, slot: u16, ctx: &'a Context<'a>) -> Call<'a>;
-
-    /// Goes to the part of the object that a field is in which is not in the object
-    /// itself. Says whether there is one.
-    fn enter_part(object: &mut Self::Object<'_>, planned: &PlannedField) -> bool;
 }
 
 /// [`ObjectRef::Rust`].
@@ -222,13 +214,18 @@ impl Holds for OfRust {
         }
     }
 
-    #[inline]
-    fn held_in_part<'a>(
-        mut object: Self::Object<'a>,
-        planned: &PlannedField,
-        slot: u16,
-    ) -> Option<View<'a>> {
-        Self::enter_part(&mut object, planned).then(|| Self::held(object, slot))
+    #[inline(never)]
+    fn enter_part(object: &mut Self::Object<'_>, planned: &PlannedField) -> bool {
+        // Not in the memory of the caller for each of them.
+        let mut inner = *object;
+        for part in &planned.parts {
+            let Kind::Object(ObjectRef::Rust(part)) = inner.part(*part).kind else {
+                return false;
+            };
+            inner = part;
+        }
+        *object = inner;
+        Self::key(inner) == planned.table
     }
 }
 
@@ -246,12 +243,8 @@ impl Holds for OfHeld {
 
     /// It has no parts.
     #[inline]
-    fn held_in_part<'a>(
-        _object: Self::Object<'a>,
-        _planned: &PlannedField,
-        _slot: u16,
-    ) -> Option<View<'a>> {
-        None
+    fn enter_part(_object: &mut Self::Object<'_>, _planned: &PlannedField) -> bool {
+        false
     }
 }
 
@@ -286,20 +279,6 @@ impl Form for OfRust {
             RustObject::Dyn(object) => object.call(slot, ctx),
         }
     }
-
-    #[inline(never)]
-    fn enter_part(object: &mut Self::Object<'_>, planned: &PlannedField) -> bool {
-        // Not in the memory of the caller for each of them.
-        let mut inner = *object;
-        for part in &planned.parts {
-            let Kind::Object(ObjectRef::Rust(part)) = inner.part(*part).kind else {
-                return false;
-            };
-            inner = part;
-        }
-        *object = inner;
-        Self::key(inner) == planned.table
-    }
 }
 
 /// [`ObjectRef::Named`].
@@ -318,12 +297,8 @@ impl Holds for OfNames {
     }
 
     #[inline]
-    fn held_in_part<'a>(
-        _object: Self::Object<'a>,
-        _planned: &PlannedField,
-        _slot: u16,
-    ) -> Option<View<'a>> {
-        None
+    fn enter_part(_object: &mut Self::Object<'_>, _planned: &PlannedField) -> bool {
+        false
     }
 }
 
@@ -352,11 +327,6 @@ impl Form for OfNames {
     #[inline]
     fn call<'a>(object: Self::Object<'a>, slot: u16, ctx: &'a Context<'a>) -> Call<'a> {
         object.call(slot, ctx)
-    }
-
-    #[inline]
-    fn enter_part(_object: &mut Self::Object<'_>, _planned: &PlannedField) -> bool {
-        false
     }
 }
 
@@ -846,7 +816,7 @@ fn locate_in(
 /// The part of an object that a planned field is in. `None` if this object is
 /// not like the one the plan was made with.
 #[inline]
-pub(super) fn part_of<'a, F: Form>(
+pub(super) fn part_of<'a, F: Holds>(
     mut object: F::Object<'a>,
     planned: &PlannedField,
 ) -> Option<F::Object<'a>> {
