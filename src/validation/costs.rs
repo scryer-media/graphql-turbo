@@ -548,11 +548,11 @@ impl<'a> Walk<'a, '_> {
         let variables = &self.operation.variable_definitions;
         // Leaves the expression of the schema room to calculate.
         let child = child.min(u32::MAX as usize);
-        if let Some(compute) = meta_field.compute_complexity {
+        if let Some(compute) = meta_field.compute_complexity() {
             return Some(compute(self.ctx, variables, node, child));
         }
         #[cfg(feature = "dynamic-schema")]
-        if let Some(compute) = &meta_field.dynamic_complexity {
+        if let Some(compute) = meta_field.dynamic_complexity() {
             return Some(compute(self.ctx, variables, node, child));
         }
         None

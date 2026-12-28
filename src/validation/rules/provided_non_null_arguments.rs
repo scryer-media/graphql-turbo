@@ -33,7 +33,7 @@ impl<'a> Visitor<'a> for ProvidedNonNullArguments {
                         vec![directive.pos],
                         format!(
                             "Directive \"@{}\" argument \"{}\" of type \"{}\" is required but not provided",
-                            directive.node.name, arg.name, arg.ty
+                            directive.node.name, arg.name(), arg.ty()
                         ),
                     )
                 });
@@ -46,13 +46,15 @@ impl<'a> Visitor<'a> for ProvidedNonNullArguments {
 
     fn enter_field(&mut self, ctx: &mut VisitorContext<'a>, field: &'a Positioned<Field>) {
         if let Some(schema_field) = ctx.field {
-            for arg in missing(&schema_field.args, &field.node.arguments) {
+            for arg in missing(schema_field.args(), &field.node.arguments) {
                 let has_room = ctx.report(|| {
                     RuleError::new(
                         vec![field.pos],
                         format!(
                             r#"Field "{}" argument "{}" of type "{}" is required but not provided"#,
-                            field.node.name, arg.name, arg.ty
+                            field.node.name,
+                            arg.name(),
+                            arg.ty()
                         ),
                     )
                 });
@@ -78,14 +80,14 @@ fn missing<'a>(
     // same one may be there any number of times.
     let mut many = None;
     args.values().filter(move |arg| {
-        if !MetaTypeName::create(&arg.ty).is_non_null() || arg.default_value.is_some() {
+        if !MetaTypeName::create(arg.ty()).is_non_null() || arg.default_value().is_some() {
             return false;
         }
         if arguments.len() <= FEW {
-            return !names(arguments).any(|name| name == &*arg.name);
+            return !names(arguments).any(|name| name == arg.name());
         }
         let many = many.get_or_insert_with(|| names(arguments).collect::<HashSet<_>>());
-        !many.contains(&*arg.name)
+        !many.contains(arg.name())
     })
 }
 
@@ -354,8 +356,8 @@ mod tests {
     fn check_repeated(repeated: usize) {
         const REQUIRED: usize = 64;
         let args = (0..REQUIRED)
-            .map(|n| registry::MetaInputValue::new(format!("a{n}"), "Int!"))
-            .map(|arg| (arg.name.clone(), arg))
+            .map(|n| Text::from(format!("a{n}")))
+            .map(|name| (name.clone(), registry::MetaInputValue::new(name, "Int!")))
             .collect::<IndexMap<_, _>>();
         let mut arguments = "a0: 0 ".repeat(repeated);
         for n in 1..REQUIRED - 1 {
@@ -367,10 +369,8 @@ mod tests {
             unreachable!();
         };
 
-        let schema_field = registry::MetaField {
-            args: args.clone(),
-            ..registry::MetaField::new("value", "Int")
-        };
+        let mut schema_field = registry::MetaField::new("value", "Int");
+        schema_field.set_args(args.clone());
         let directive = registry::MetaDirective {
             name: "wide".into(),
             description: None,

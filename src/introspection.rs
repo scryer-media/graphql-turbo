@@ -201,7 +201,7 @@ fn is_constant(field: &Field, document: &ExecutableDocument) -> bool {
 
 /// Whether anything in a schema is only there for some requests.
 fn has_visibility_rules(registry: &Registry) -> bool {
-    let of_argument = |argument: &MetaInputValue| argument.visible.is_some();
+    let of_argument = |argument: &MetaInputValue| argument.visible().is_some();
     let of_type = |ty: &MetaType| {
         let (visible, fields) = match ty {
             MetaType::Object {
@@ -223,15 +223,15 @@ fn has_visibility_rules(registry: &Registry) -> bool {
                 ..
             } => {
                 return visible.is_some()
-                    || enum_values.values().any(|value| value.visible.is_some());
+                    || enum_values.values().any(|value| value.visible().is_some());
             }
             MetaType::Scalar { visible, .. } | MetaType::Union { visible, .. } => (visible, None),
         };
         visible.is_some()
             || fields.is_some_and(|fields| {
-                fields
-                    .values()
-                    .any(|field| field.visible.is_some() || field.args.values().any(of_argument))
+                fields.values().any(|field| {
+                    field.visible().is_some() || field.args().values().any(of_argument)
+                })
             })
     };
     registry.types.values().any(of_type)

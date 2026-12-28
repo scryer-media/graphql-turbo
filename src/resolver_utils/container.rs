@@ -595,7 +595,7 @@ fn told_of<'a>(ctx: &Context<'a>, planned: &PlannedField, way: Way<'_>) -> Optio
     let field = ty.field_by_name(ctx.item.node.name.node.as_str())?;
     let unwanted = way.unwanted(ctx, planned);
     Some(Told {
-        ty: &field.ty,
+        ty: field.ty(),
         unwanted,
     })
 }
@@ -817,11 +817,11 @@ pub(crate) async fn resolve_field_with_hooks(
         return Err(unknown_field(ctx_field, &type_name));
     };
     let is_for_introspection = ctx_field.is_for_introspection;
-    let unwanted = extensions.unwanted(known, &type_name, &meta.name, is_for_introspection);
+    let unwanted = extensions.unwanted(known, &type_name, meta.name(), is_for_introspection);
     let resolve_info = ResolveInfo {
         path_node: ctx_field.path_node.as_ref().unwrap(),
         parent_type: &type_name,
-        return_type: &meta.ty,
+        return_type: meta.ty(),
         name: field.node.name.node.as_str(),
         alias: field.node.alias.as_ref().map(|alias| alias.node.as_str()),
         is_for_introspection,

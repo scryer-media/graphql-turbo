@@ -78,17 +78,17 @@ impl Registry {
     /// How long a field of an object or an interface may be cached, without what the
     /// object says itself.
     pub(crate) fn field_cache_control(&self, parent: &MetaType, field: &MetaField) -> CacheControl {
-        if field.cache_control.has_max_age() {
-            return field.cache_control;
+        if field.cache_control().has_max_age() {
+            return *field.cache_control();
         }
         let answered = match field.concrete_type(self) {
             Some(ty) if ty.is_composite() => ty.is_entity_union() || !ty.lacks_max_age(),
             _ => !self.is_root(parent.name()) || !parent.lacks_max_age(),
         };
         if answered {
-            field.cache_control
+            *field.cache_control()
         } else {
-            field.cache_control.merge(&self.max_age_if_unset())
+            field.cache_control().merge(&self.max_age_if_unset())
         }
     }
 
@@ -163,7 +163,7 @@ impl Registry {
         for (name, interfaces) in &self.implements {
             let fields = self.types.get(name).and_then(MetaType::fields);
             for (field, meta) in fields.into_iter().flatten() {
-                for (argument, _) in meta.args.iter().filter(|(_, value)| value.is_secret) {
+                for (argument, _) in meta.args().iter().filter(|(_, value)| value.is_secret()) {
                     let found = interfaces.iter().cloned();
                     secrets.extend(found.map(|of| (of, field.clone(), argument.clone())));
                 }
@@ -172,9 +172,9 @@ impl Registry {
         for (interface, field, argument) in secrets {
             if let Some(MetaType::Interface { fields, .. }) = self.types.get_mut(&interface)
                 && let Some(field) = fields.get_mut(&field)
-                && let Some(argument) = field.args.get_mut(&argument)
+                && let Some(argument) = field.args_mut().get_mut(&argument)
             {
-                argument.is_secret = true;
+                argument.set_is_secret(true);
             }
         }
     }

@@ -803,7 +803,7 @@ fn visit_field<'a, V: Visitor<'a>>(
     field: &'a Positioned<Field>,
 ) {
     v.enter_field(ctx, field);
-    ctx.arguments = ctx.field.map(|field| &field.args);
+    ctx.arguments = ctx.field.map(MetaField::args);
     visit_arguments(v, ctx, field.pos, &field.node.arguments);
     visit_directives(v, ctx, __DirectiveLocation::FIELD, &field.node.directives);
     visit_selection_set(v, ctx, &field.node.selection_set);
@@ -826,8 +826,8 @@ fn visit_arguments<'a, V: Visitor<'a>>(
         v.enter_argument(ctx, name, value);
         ctx.usage.note_argument(name.pos, &value.node);
         if let Some(argument) = ctx.argument {
-            ctx.has_default = argument.default_value.is_some();
-            let ty = MetaTypeName::create(&argument.ty);
+            ctx.has_default = argument.default_value().is_some();
+            let ty = MetaTypeName::create(argument.ty());
             let named = argument.concrete_type(ctx.registry);
             visit_input_value(ctx, pos, ty, named, None, &value.node);
         }
@@ -873,8 +873,8 @@ fn visit_input_value<'a>(
                 let one_of = oneof.then_some(name.as_ref());
                 for (name, value) in values {
                     if let Some(field) = input_fields.get(name.as_str()) {
-                        ctx.has_default = field.default_value.is_some();
-                        let ty = MetaTypeName::create(&field.ty);
+                        ctx.has_default = field.default_value().is_some();
+                        let ty = MetaTypeName::create(field.ty());
                         let named = field.concrete_type(ctx.registry);
                         visit_input_value(ctx, pos, ty, named, one_of, value);
                     }
