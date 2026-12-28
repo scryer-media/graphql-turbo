@@ -184,6 +184,44 @@ fn roots() {
     assert!(of(Some("Other"), Some("Events")).finish().is_ok());
 }
 
+/// A member of a union and an interface are named, and have no `!` and no list.
+#[test]
+fn members_and_interfaces_are_names() {
+    let hit = |member: &str| Type::from(Union::new("Hit").possible_type(member));
+    for member in ["Query!", "[Query]", "[Query!]!"] {
+        invalid!(
+            [hit(member)],
+            UnknownType {
+                at: "Hit",
+                name: member
+            }
+        );
+    }
+    let schema = builder([hit("Query")]).finish().unwrap();
+    let sdl = schema.sdl();
+    assert!(sdl.contains("union Hit = Query\n"), "{sdl}");
+    graphql_turbo::parser::parse_schema(&sdl).unwrap();
+
+    let implements = |interface: &str| {
+        types![
+            Interface::new("Shape").field(InterfaceField::new("a", ty("Int"))),
+            Object::new("Square")
+                .field(field("a", "Int"))
+                .implement(interface),
+        ]
+    };
+    assert!(builder(implements("Shape")).finish().is_ok());
+    for interface in ["Shape!", "[Shape]"] {
+        invalid!(
+            implements(interface),
+            UnknownType {
+                at: "Square",
+                name: interface
+            }
+        );
+    }
+}
+
 #[test]
 fn types_with_nothing_in_them() {
     let types: [Type; 5] = types![

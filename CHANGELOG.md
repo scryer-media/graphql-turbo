@@ -86,6 +86,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `InvalidDefault` of the schema also when the macro cannot tell what the type is,
   as with an alias of `u8` or a scalar that is `TryFrom<i32>`. The default was the
   `Default` of the type, such as 0. Write a number that the type has.
+- A member of a union and an interface of a dynamic type are the name of a type. One
+  with `!` or in a list, such as `possible_type("Dog!")`, is the error
+  `UnknownType`. It was let through and could not be resolved. Give the name alone.
 
 ### Fixed
 

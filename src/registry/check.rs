@@ -653,12 +653,18 @@ impl Registry {
         Ok(())
     }
 
+    /// The type that is named, with nothing around it.
     fn known(
         &self,
         at: SchemaCoordinate<'_>,
         name: &str,
     ) -> std::result::Result<&MetaType, SchemaError> {
-        self.known_type(at, self.concrete_type_by_name(name), name)
+        self.types
+            .get(name)
+            .ok_or_else(|| SchemaError::UnknownType {
+                at: at.to_string(),
+                name: name.to_string(),
+            })
     }
 
     fn known_type<'a>(
