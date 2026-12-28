@@ -2476,7 +2476,7 @@ subscription Tick { tick { __typename } }
 
 `limit_depth`, `limit_complexity`, `limit_recursive_depth`, `limit_nested_selections`, `limit_directives`, `limit_nested_directives` and `limit_aliases` count the operation that runs, with its fragments. The other operations of the document do not count. These limits are checked first, so a request that passes one has that error only. `limit_directives` is for each place that can have directives: a field, a fragment, a spread of one, a variable and the operation, and not only a field, and is 32 unless you set it. An error about a limit has the `limit` in its extensions.
 
-`limit_recursive_depth` counts fields only. Inline fragments and fragments that are spread do not count, but have a limit together with the fields, `limit_nested_selections`, which is 128 unless you set it and can be no more.
+`limit_recursive_depth` counts fields only. Inline fragments and fragments that are spread do not count, but have a limit together with the fields, `limit_nested_selections`, which is 128 unless you set it. Neither can be more than its default, which is 32 for the fields, without the feature [`grow-stack`](limits.md#deeper-requests).
 
 Some limits have a default now, see [Limits](limits.md).
 
@@ -3076,7 +3076,8 @@ With the protocol `graphql-transport-ws`:
 
 - The time for `connection_init` is 3 seconds in both integrations and with both protocols. `WebSocketOptions::connection_init_timeout` changes it.
 - An operation that is refused ends with one `error` message, and no longer with a `next` and a `complete`.
-- A connection has at most 10,000 operations at once, set with `max_operations`. One more ends with an `error` message with the code `TOO_MANY_OPERATIONS`.
+- A client that takes nothing of a message for 30 seconds is let go, with all of its operations. `WebSocketOptions::write_timeout` changes this, and `None` turns it off. The server used to wait without an end.
+- A connection has at most 200 operations at once, set with `max_operations`, and 10,000 with `LimitMode::SafeMax`. One more ends with an `error` message with the code `TOO_MANY_OPERATIONS`.
 - The requests of these operations hold at most about 64 MiB together, set with `max_operations_size`. One more ends in the same way, and its error has the `unit` `BYTES`. For a query, 40 bytes are counted for each of its bytes, as its document stays until the operation ends.
 - With `GraphQLSubscription`, a message has at most `max_json_size` of the `RequestOptions`, which is 16 MiB. In axum it was 64 MiB. A message that is sent as one frame has at most 1 MiB, where axum had 16 MiB. [`WebSocketOptions::max_frame_size`](websockets.md#the-size-of-a-message) raises this.
 - A web page of another host or port than that of the request is refused with status 403. Set `WebSocketOptions::origin_policy` if [your pages are elsewhere](websockets.md#pages-of-other-sites). There was no check.

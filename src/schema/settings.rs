@@ -323,8 +323,11 @@ macro_rules! shared_setters {
         /// out. [`limit_nested_selections`](Self::limit_nested_selections) is for both.
         ///
         /// The fields are on the stack together, with what each extension that has
-        /// [`Extension::resolve`](crate::extensions::Extension::resolve) takes there. If the
-        /// value is too large, that overflows, first in a build without optimizations.
+        /// [`Extension::resolve`](crate::extensions::Extension::resolve) takes there. So it
+        /// can be 32 at most, or 256 with the feature `grow-stack`, which adds to the stack
+        /// where that is needed. `finish` returns
+        /// [`SchemaError::LimitTooLarge`](crate::SchemaError::LimitTooLarge) for more. Beyond
+        /// 128, raise [`limit_nested_selections`](Self::limit_nested_selections) as well.
         ///
         /// ```
         /// use graphql_turbo::*;
@@ -358,7 +361,7 @@ macro_rules! shared_setters {
         /// refused with the code
         /// [`ErrorCode::TooManyNestedSelections`](crate::ErrorCode::TooManyNestedSelections).
         ///
-        /// It can be 128 at most. `finish` returns
+        /// It can be 128 at most, or 512 with the feature `grow-stack`. `finish` returns
         /// [`SchemaError::LimitTooLarge`](crate::SchemaError::LimitTooLarge) for more.
         ///
         /// ```
@@ -502,7 +505,8 @@ macro_rules! shared_setters {
         /// ```
         #[must_use]
         pub fn limit_response_bytes(mut self, max_bytes: usize) -> Self {
-            self.$($settings).+.limits.response_bytes = max_bytes;
+            self.$($settings).+.limits.response_bytes =
+                max_bytes.min($crate::validation::Limits::MOST_BYTES);
             self
         }
 
@@ -513,6 +517,9 @@ macro_rules! shared_setters {
         /// none of that list or object waits. The next ones are begun as some of these are
         /// done. So this never refuses a request, and the response is the same. The requests of
         /// a batch count together.
+        ///
+        /// The same is done, whatever this is set to, while the objects that wait take
+        /// 128 MiB.
         ///
         /// What a `DataLoader` is asked for later is in a later batch, so a low number gives it
         /// smaller batches.
@@ -537,6 +544,14 @@ macro_rules! shared_setters {
         #[must_use]
         pub fn limit_waiting(mut self, max_waiting: usize) -> Self {
             self.$($settings).+.limits.waiting = max_waiting;
+            self
+        }
+
+        /// How much the objects that wait may take before others do with less.
+        #[cfg(all(test, feature = "resolvers"))]
+        #[allow(dead_code)] // For one of the two kinds of schema.
+        pub(crate) fn limit_held(mut self, bytes: usize) -> Self {
+            self.$($settings).+.limits.held = bytes;
             self
         }
 

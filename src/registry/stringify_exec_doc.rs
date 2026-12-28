@@ -9,8 +9,12 @@ use crate::{
     Name, Positioned, Variables,
     error::SECRET,
     hash::{HashMap, HashSet, IndexMap},
-    parser::types::{
-        Directive, ExecutableDocument, OperationType, Selection, SelectionSet, VariableDefinition,
+    parser::{
+        types::{
+            Directive, ExecutableDocument, OperationType, Selection, SelectionSet,
+            VariableDefinition,
+        },
+        with_stack,
     },
     registry::{
         MetaInputValue, MetaType, MetaTypeName, Registry, Text, export_sdl::escape_string,
@@ -582,7 +586,7 @@ impl<'a> Printer<'a> {
                         output.push(' ');
                         let ty = meta
                             .and_then(|meta| types.get(MetaTypeName::concrete_typename(meta.ty())));
-                        self.selection_set(output, &field.selection_set.node, ty)?;
+                        with_stack!(self.selection_set(output, &field.selection_set.node, ty))?;
                     }
                 }
                 Selection::FragmentSpread(spread) => {
@@ -601,7 +605,7 @@ impl<'a> Printer<'a> {
                     };
                     self.directives(output, &fragment.directives)?;
                     output.push(' ');
-                    self.selection_set(output, &fragment.selection_set.node, ty)?;
+                    with_stack!(self.selection_set(output, &fragment.selection_set.node, ty))?;
                 }
             }
         }

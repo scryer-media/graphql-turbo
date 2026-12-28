@@ -3,7 +3,7 @@
 
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize},
+    atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize},
 };
 
 use graphql_turbo_value::{Key, Rendered};
@@ -15,12 +15,15 @@ use crate::{
     context::{QueryEnv, is_same_name},
     hash::{HashMap, IndexSet},
     merged_fields::difference,
-    parser::types::{
-        Field, Selection, SelectionSet, TypeCondition,
-        plan::{
-            Difference, IMMEDIATE, IMMEDIATE_CHECKED, IMMEDIATE_MIXED, IMMEDIATE_NUMBERS, Made,
-            NOT_IMMEDIATE, Plan, PlannedField, Plans, Settled, Source,
+    parser::{
+        types::{
+            Field, Selection, SelectionSet, TypeCondition,
+            plan::{
+                Difference, IMMEDIATE, IMMEDIATE_CHECKED, IMMEDIATE_MIXED, IMMEDIATE_NUMBERS, Made,
+                NOT_IMMEDIATE, Plan, PlannedField, Plans, Settled, Source,
+            },
         },
+        with_stack,
     },
     registry::{MetaField, MetaType, MetaTypeName},
     resolver_utils::{
@@ -326,7 +329,7 @@ impl<'a> WriteScope<'a> {
         let registry = &self.schema_env.registry;
         let is_query = type_name == registry.query_type;
         let add = |fields: &mut Vec<PlannedField>,
-                   places: Option<&Places>,
+                   places: Option<&Places<'_>>,
                    field: Positioned<Field>,
                    conflict: Option<Difference>| {
             let key = Key::new(&field.node.response_key().node, fields.is_empty());
@@ -365,7 +368,8 @@ impl<'a> WriteScope<'a> {
             self.count_planned(Selected::Fields, selected.fields.len().max(1))?;
             // It is kept for as long as the document is, so there is no room to spare.
             fields = Vec::with_capacity(selected.fields.len());
-            let places = Places::for_many(object, selected.fields.len());
+            let names = selected.fields.iter().map(Picked::name);
+            let places = Places::for_many(object, names);
             for field in selected.fields {
                 let conflict = field.conflict;
                 add(&mut fields, places.as_ref(), field.into_field(), conflict);
@@ -412,7 +416,7 @@ impl<'a> WriteScope<'a> {
                 .count(),
             plain: fields.iter().filter(|field| field.is_plain()).count(),
             nested_waits: AtomicBool::new(false),
-            waits: AtomicBool::new(false),
+            waits: AtomicU32::new(0),
             fields,
         })
     }
@@ -473,22 +477,22 @@ impl<'a> WriteScope<'a> {
                     if self.applies(Some(&fragment.node.type_condition), type_name)
                         && spread.insert(name)
                     {
-                        self.select(
+                        with_stack!(self.select(
                             &fragment.node.selection_set.node,
                             type_name,
                             selected,
                             spread,
-                        )?;
+                        ))?;
                     }
                 }
                 Selection::InlineFragment(fragment) => {
                     if self.applies(fragment.node.type_condition.as_ref(), type_name) {
-                        self.select(
+                        with_stack!(self.select(
                             &fragment.node.selection_set.node,
                             type_name,
                             selected,
                             spread,
-                        )?;
+                        ))?;
                     }
                 }
             }
@@ -548,6 +552,10 @@ struct Picked<'s> {
 impl<'s> Picked<'s> {
     fn response_key(&self) -> &'s Name {
         &self.field.node.response_key().node
+    }
+
+    fn name(&self) -> &'s str {
+        &self.field.node.name.node
     }
 
     fn merged(&mut self) -> &mut Positioned<Field> {
@@ -643,7 +651,7 @@ pub(super) fn field_path<'a>(
 /// Works out how an object's field is had.
 fn plan_field(
     object: ObjectRef<'_>,
-    places: Option<&Places>,
+    places: Option<&Places<'_>>,
     key: Key,
     field: Positioned<Field>,
 ) -> PlannedField {

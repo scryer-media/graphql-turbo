@@ -96,6 +96,7 @@ assert_eq!(ErrorCode::from_wire("QUERY_TOO_DEEP"), Some(ErrorCode::QueryTooDeep)
 | `PREFLIGHT_REQUIRED` | 400 | 任何网页都可能让浏览器发送了这个请求。 |
 | `PAYLOAD_TOO_LARGE` | 413 | JSON 或某个文件太大。 |
 | `TOO_MANY_JSON_VALUES` | 413 | JSON 中的值多于 `max_json_values` 所允许的数量。 |
+| `SERVER_SHUTTING_DOWN` | — | 操作来自正在[停止](websockets.md#服务器停止时)的服务器的 WebSocket。 |
 
 ## 上传
 

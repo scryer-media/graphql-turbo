@@ -6,17 +6,28 @@
 use std::{
     future::Future,
     pin::Pin,
-    sync::Arc,
-    task::{Context, Poll, ready},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    task::{Context, Poll, Wake, Waker, ready},
     time::Duration,
 };
 
 use bytes::Bytes;
+use futures_util::task::AtomicWaker;
 
-use super::{Connection, Protocols, Received, WebSocketOptions, WsMessage, read};
+use super::{
+    Connection, DEFAULT_WRITE_TIMEOUT, Protocols, Received, WebSocketOptions, WebSocketShutdown,
+    WsMessage, read,
+    shutdown::{Member, Phase},
+};
 use crate::{
     Data, Executor, Result, Value,
-    http::{DEFAULT_CONNECTION_INIT_TIMEOUT, DEFAULT_KEEPALIVE_INTERVAL, RequestOptions},
+    http::{
+        DEFAULT_CONNECTION_INIT_TIMEOUT, DEFAULT_KEEPALIVE_INTERVAL, RequestOptions,
+        interval::Interval,
+    },
     runtime::Timer,
 };
 
@@ -70,6 +81,11 @@ pub struct WsClosed;
 /// The connection does the rest: the messages of both protocols, their limits, all timers
 /// and the codes that it is closed with. It reads the next frame when it has use for it,
 /// and sends a message when the one before it is out. So neither side needs a queue.
+///
+/// A method that has to wait wakes the task once it can go on. For the ones that send, that
+/// is what [`write_timeout`](WebSocketOptions::write_timeout) goes by: a client that takes
+/// some of a message wakes the task now and then, and one that takes nothing never does. So
+/// a server that only says when a whole message is out gets a long one in several frames.
 ///
 /// For requests over HTTP see [`IncomingRequest`](crate::http::IncomingRequest).
 ///
@@ -170,10 +186,14 @@ pub struct WebSocketConnection {
     connection: Connection,
     keepalive_interval: Option<Duration>,
     connection_init_timeout: Option<Duration>,
+    write_timeout: Option<Duration>,
     /// The parts of a message whose last one is not there.
     parts: Vec<u8>,
     max_message_size: usize,
     outgoing: Outgoing,
+    shutdown: Option<WebSocketShutdown>,
+    /// There once it is served, if it has a shutdown.
+    member: Option<Member>,
 }
 
 /// The message that is being sent.
@@ -183,6 +203,44 @@ struct Outgoing {
     message: Option<WsMessage>,
     /// Whether the last message is not out yet.
     is_sending: bool,
+    /// Runs while the message has to wait.
+    timeout: Option<Interval>,
+    /// Kept once a message had to wait.
+    blocked: Option<Blocked>,
+}
+
+/// Notices whether a client takes something of a message that waits. Only the methods of
+/// the transport that send have this waker, so nothing else that wakes the task counts.
+struct Blocked {
+    progress: Arc<Progress>,
+    waker: Waker,
+}
+
+#[derive(Default)]
+struct Progress {
+    was_made: AtomicBool,
+    task: AtomicWaker,
+}
+
+impl Wake for Progress {
+    fn wake(self: Arc<Self>) {
+        self.wake_by_ref();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.was_made.store(true, Ordering::Release);
+        self.task.wake();
+    }
+}
+
+impl Blocked {
+    fn new() -> Self {
+        let progress = Arc::new(Progress::default());
+        Self {
+            waker: Waker::from(progress.clone()),
+            progress,
+        }
+    }
 }
 
 impl WebSocketConnection {
@@ -194,9 +252,12 @@ impl WebSocketConnection {
             connection,
             keepalive_interval: Some(DEFAULT_KEEPALIVE_INTERVAL),
             connection_init_timeout: Some(DEFAULT_CONNECTION_INIT_TIMEOUT),
+            write_timeout: Some(DEFAULT_WRITE_TIMEOUT),
             parts: Vec::new(),
             max_message_size: RequestOptions::default().max_json_size,
             outgoing: Outgoing::default(),
+            shutdown: None,
+            member: None,
         }
     }
 
@@ -207,6 +268,8 @@ impl WebSocketConnection {
         let settings = options.settings();
         self.keepalive_interval = settings.keepalive_interval;
         self.connection_init_timeout = settings.connection_init_timeout;
+        self.write_timeout = settings.write_timeout;
+        self.shutdown.clone_from(&settings.shutdown);
         self.connection.max_operations = settings.max_operations;
         self.connection.max_operations_size = settings.max_operations_size;
         if let Some(callback) = settings.on_connection_init.clone() {
@@ -284,12 +347,26 @@ impl WebSocketConnection {
         self.connection.init_timer = self
             .connection_init_timeout
             .map(|timeout| timer.delay(timeout));
+        self.outgoing.timeout = self
+            .write_timeout
+            .map(|timeout| Interval::new(timer.clone(), timeout));
+        self.member = (self.shutdown.as_ref()).map(|shutdown| shutdown.join(timer.clone()));
         self.connection
             .keep_alive_each(timer, self.keepalive_interval);
     }
 
     /// The only loop there is for a transport. It is compiled once, in this crate.
     fn poll(&mut self, transport: &mut dyn WsTransport, cx: &mut Context<'_>) -> Poll<()> {
+        if let Some(member) = &mut self.member {
+            match member.poll(cx) {
+                Phase::Open => {}
+                Phase::Closing => self.connection.is_closing = true,
+                Phase::Over => {
+                    self.end(transport, cx);
+                    return Poll::Ready(());
+                }
+            }
+        }
         let Self {
             connection,
             parts,
@@ -299,8 +376,12 @@ impl WebSocketConnection {
         } = self;
         let max_values = connection.max_json_values;
         loop {
-            if ready!(outgoing.poll(transport, cx)).is_err() {
-                return Poll::Ready(());
+            match ready!(outgoing.poll(transport, cx)) {
+                Ok(Sent::AtOnce) => {}
+                // A client that takes something is there. What it said meanwhile is not
+                // read yet.
+                Ok(Sent::AfterAWait) => connection.silent = 0,
+                Err(WsClosed) => return Poll::Ready(()),
             }
             let next = connection.poll(
                 &mut |cx| {
@@ -322,17 +403,74 @@ impl WebSocketConnection {
     }
 }
 
+impl WebSocketConnection {
+    /// Closes the connection with what the socket takes now, and waits for nothing.
+    fn end(&mut self, transport: &mut dyn WsTransport, cx: &mut Context<'_>) {
+        let sent = self.outgoing.poll(transport, cx);
+        if matches!(sent, Poll::Ready(Ok(_))) && !self.connection.close {
+            self.outgoing.message = Some(self.connection.go_away());
+            self.outgoing.is_sending = true;
+            // Nobody is there to tell that this could not be sent.
+            let _ = self.outgoing.poll(transport, cx);
+        }
+    }
+}
+
+/// How the last message went out.
+enum Sent {
+    AtOnce,
+    AfterAWait,
+}
+
 impl Outgoing {
     /// Sends the last message if it is not out yet. What was done of that stays done when
-    /// this has to wait.
+    /// this has to wait. It is an error if the client is gone, or took nothing for too long.
     fn poll(
         &mut self,
         transport: &mut dyn WsTransport,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), WsClosed>> {
+    ) -> Poll<Result<Sent, WsClosed>> {
         if !self.is_sending {
-            return Poll::Ready(Ok(()));
+            return Poll::Ready(Ok(Sent::AtOnce));
         }
+        let has_waited = self.timeout.as_ref().is_some_and(Interval::is_running);
+        if !has_waited {
+            // Nearly every message goes out at once, so there is no more to do for one.
+            let sent = self.send(transport, cx);
+            if sent.is_ready() || self.timeout.is_none() {
+                return sent.map_ok(|()| Sent::AtOnce);
+            }
+        }
+
+        let blocked = self.blocked.get_or_insert_with(Blocked::new);
+        let progress = blocked.progress.clone();
+        let waker = blocked.waker.clone();
+        progress.task.register(cx.waker());
+        if !has_waited {
+            progress.was_made.store(false, Ordering::Release);
+        }
+        let sent = self.send(transport, &mut Context::from_waker(&waker));
+        let Some(timeout) = &mut self.timeout else {
+            return sent.map_ok(|()| Sent::AfterAWait);
+        };
+        if sent.is_ready() {
+            timeout.stop();
+            return sent.map_ok(|()| Sent::AfterAWait);
+        }
+        while timeout.poll(cx).is_ready() {
+            if !progress.was_made.swap(false, Ordering::AcqRel) {
+                return Poll::Ready(Err(WsClosed));
+            }
+        }
+        Poll::Pending
+    }
+
+    /// Hands the message over if that was not done yet, and sends it.
+    fn send(
+        &mut self,
+        transport: &mut dyn WsTransport,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<(), WsClosed>> {
         if self.message.is_some() {
             ready!(transport.poll_ready(cx))?;
             if let Some(message) = self.message.take() {

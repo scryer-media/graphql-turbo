@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
+#![cfg(feature = "resolvers")]
+
 //! What the responses over HTTP are with every integration, on a server that is only in
 //! memory.
 
@@ -499,7 +501,13 @@ fn the_values_in_a_url_are_counted() {
 
 #[test]
 fn a_compressed_body_that_nothing_decodes_is_refused() {
-    for content_type in [JSON, MULTIPART] {
+    // A body in parts is read only with the feature for it.
+    let content_types: &[&str] = if cfg!(feature = "multipart") {
+        &[JSON, MULTIPART]
+    } else {
+        &[JSON]
+    };
+    for &content_type in content_types {
         for encoding in ["gzip", "br", "zstd", "deflate", "identity, gzip"] {
             let response = send(content_type, Some(encoding), "compressed");
             assert_eq!(response.headers()["accept-encoding"], "identity");

@@ -4,6 +4,7 @@
 use graphql_turbo_value::{DeserializerError, indexmap::map::VacantEntry};
 
 use super::*;
+use crate::with_stack;
 
 /// Parse a GraphQL query document.
 ///
@@ -17,7 +18,7 @@ pub fn parse_query<T: AsRef<str>>(input: T) -> Result<ExecutableDocument> {
     parse_query_within(
         input.as_ref(),
         &mut ItemBudget::default(),
-        MAX_NESTED_SELECTIONS,
+        NESTED_SELECTIONS,
     )
 }
 
@@ -231,7 +232,7 @@ impl Cursor<'_> {
     /// Reads a selection set in another one.
     fn nested_selection_set(&mut self, remaining_depth: usize) -> Result<Positioned<SelectionSet>> {
         match remaining_depth.checked_sub(1) {
-            Some(remaining_depth) => self.selection_set(remaining_depth),
+            Some(remaining_depth) => with_stack!(self.selection_set(remaining_depth)),
             None if self.peek() == Some(b'{') => Err(self.too_many_nested()),
             None => Err(self.unexpected(Expected::Punctuator('{'))),
         }

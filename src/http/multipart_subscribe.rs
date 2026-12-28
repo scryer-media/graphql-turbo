@@ -19,10 +19,14 @@ use crate::{Response, runtime::Timer};
 
 /// The content type of the whole response, with the boundary that is before each part.
 pub(super) const MIXED_CONTENT_TYPE: &str = "multipart/mixed; boundary=graphql";
-static PART_HEADER: Bytes =
-    Bytes::from_static(b"--graphql\r\nContent-Type: application/json\r\n\r\n");
-static EOF: Bytes = Bytes::from_static(b"--graphql--\r\n");
-static CRLF: Bytes = Bytes::from_static(b"\r\n");
+/// What the body begins with, unless it has no parts.
+static FIRST_BOUNDARY: Bytes = Bytes::from_static(b"--graphql");
+/// The boundary after a part. A client takes a part as whole once it has read this.
+static BOUNDARY: Bytes = Bytes::from_static(b"\r\n--graphql");
+/// What goes on from a boundary to the text of the next part.
+static PART_HEADER: Bytes = Bytes::from_static(b"\r\nContent-Type: application/json\r\n\r\n");
+/// What makes a boundary the last one.
+static END: Bytes = Bytes::from_static(b"--\r\n");
 static HEARTBEAT: Bytes = Bytes::from_static(b"{}");
 
 /// Create a stream for `multipart/mixed` responses.
@@ -32,6 +36,8 @@ static HEARTBEAT: Bytes = Bytes::from_static(b"{}");
 /// request was not taken, as one of a [`ParseRequestError`](crate::ParseRequestError)
 /// does, has the errors beside a `payload` of `null`, and is the last part. A part
 /// with `{}` says that the stream is still there.
+///
+/// The boundary after a part is sent with it, so that a client has the part at once.
 ///
 /// Reference: <https://www.apollographql.com/docs/router/executing-operations/subscription-multipart-protocol/>
 pub fn create_multipart_mixed_stream<'a, T>(
@@ -80,9 +86,21 @@ pub(super) fn mixed_stream<'a>(
         is_over: false,
     };
     let bodies = stream::poll_fn(move |cx| mixed.poll(cx));
+    let mut first = Some(FIRST_BOUNDARY.clone());
     bodies
-        .flat_map(|body| stream::iter([PART_HEADER.clone(), body, CRLF.clone()]))
-        .chain(stream::once(ready(EOF.clone())))
+        .map(Some)
+        .chain(stream::once(ready(None)))
+        .flat_map(move |body| {
+            let rest = match body {
+                Some(body) => [
+                    Some(PART_HEADER.clone()),
+                    Some(body),
+                    Some(BOUNDARY.clone()),
+                ],
+                None => [Some(END.clone()), None, None],
+            };
+            stream::iter(first.take().into_iter().chain(rest.into_iter().flatten()))
+        })
         .boxed()
 }
 
@@ -126,7 +144,7 @@ pub fn is_accept_multipart_mixed(accept: &str) -> bool {
 mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    use futures_util::future::pending;
+    use futures_util::{FutureExt, future::pending};
 
     use super::*;
     use crate::Value;
@@ -238,23 +256,45 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn test_mixed_stream() {
+    /// All that is there without waiting.
+    fn sent(output: &mut BoxStream<'_, Bytes>) -> String {
+        let mut text = Vec::new();
+        while let Some(Some(piece)) = output.next().now_or_never() {
+            text.extend_from_slice(&piece);
+        }
+        String::from_utf8(text).unwrap()
+    }
+
+    /// A client waits for the boundary after a part before it looks at the part.
+    #[test]
+    fn a_part_comes_with_the_boundary_after_it() {
         let (sender, input) = futures_channel::mpsc::unbounded();
         let mut output = create_multipart_mixed_stream(input, Once::default(), Duration::ZERO);
-        assert_eq!(output.next().await, Some(PART_HEADER.clone()));
-        assert_eq!(output.next().await, Some(HEARTBEAT.clone()));
-        assert_eq!(output.next().await, Some(CRLF.clone()));
-
-        sender
-            .unbounded_send(Response::new(Value::from(1)))
-            .unwrap();
-        drop(sender);
-        let rest = output.collect::<Vec<_>>().await.concat();
         assert_eq!(
-            String::from_utf8(rest).unwrap(),
-            "--graphql\r\nContent-Type: application/json\r\n\r\n{\"payload\":{\"data\":1}}\r\n--graphql--\r\n"
+            sent(&mut output),
+            "--graphql\r\nContent-Type: application/json\r\n\r\n{}\r\n--graphql"
         );
+
+        for value in [1, 2] {
+            sender.unbounded_send(Response::new(value)).unwrap();
+            assert_eq!(
+                sent(&mut output),
+                format!(
+                    "\r\nContent-Type: application/json\r\n\r\n{{\"payload\":{{\"data\":{value}}}}}\r\n--graphql"
+                )
+            );
+        }
+
+        drop(sender);
+        assert_eq!(sent(&mut output), "--\r\n");
+        assert_eq!(output.next().now_or_never(), Some(None));
+    }
+
+    #[test]
+    fn a_body_without_parts() {
+        let timer = Once(AtomicBool::new(true));
+        let mut output = create_multipart_mixed_stream(stream::empty(), timer, Duration::ZERO);
+        assert_eq!(sent(&mut output), "--graphql--\r\n");
     }
 
     /// An error of GraphQL is in the payload. One that says that the request was not
@@ -288,10 +328,16 @@ mod tests {
             let input = stream::iter([response, Response::new(1)]);
             let timer = Once(AtomicBool::new(true));
             let output = create_multipart_mixed_stream(input, timer, Duration::ZERO);
-            let output = output.collect::<Vec<_>>().await;
-            assert_eq!(String::from_utf8_lossy(&output[1]), expected);
-            // Three pieces for each part, and the end.
-            assert_eq!(output.len(), if is_last { 4 } else { 7 });
+            let output = output.collect::<Vec<_>>().await.concat();
+            let header = "\r\nContent-Type: application/json\r\n\r\n";
+            let next = match is_last {
+                true => String::new(),
+                false => format!("{header}{{\"payload\":{{\"data\":1}}}}\r\n--graphql"),
+            };
+            assert_eq!(
+                String::from_utf8(output).unwrap(),
+                format!("--graphql{header}{expected}\r\n--graphql{next}--\r\n")
+            );
         }
     }
 }

@@ -96,6 +96,7 @@ All but `TOO_MANY_FRAGMENT_VISITS` have the `limit` in their extensions. [Limits
 | `PREFLIGHT_REQUIRED` | 400 | Any web page could have made a browser send the request. |
 | `PAYLOAD_TOO_LARGE` | 413 | The JSON or a file is too large. |
 | `TOO_MANY_JSON_VALUES` | 413 | The JSON has more values than `max_json_values` allows. |
+| `SERVER_SHUTTING_DOWN` | — | The operation came over a WebSocket of a server that [stops](websockets.md#when-the-server-stops). |
 
 ## Uploads
 

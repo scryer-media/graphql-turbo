@@ -344,6 +344,7 @@ fn all(number: u32) -> Limits {
         directives: size,
         nested_directives: size,
         waiting: size,
+        held: size,
         ahead: size,
         looked_at: number,
         walk_least: size,

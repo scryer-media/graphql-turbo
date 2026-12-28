@@ -88,7 +88,16 @@ const MAX_RECURSIVE_DEPTH: usize = 32;
 /// gets to several times the fields.
 const MAX_NESTED_SELECTIONS: usize = 128;
 
-/// The most that a schema can say for it, which is as deep as the parser goes.
+/// The most that a schema can say for the fields. What they take on the stack is known, but
+/// not how much of it a thread has. If it grows, this bounds what the paths of errors take.
+const MOST_RECURSIVE_DEPTH: usize = if parser::STACK_GROWS {
+    256
+} else {
+    MAX_RECURSIVE_DEPTH
+};
+
+/// The most that a schema can say for all selection sets, which is as deep as the parser
+/// goes.
 const MOST_NESTED_SELECTIONS: usize = parser::MAX_NESTED_SELECTIONS;
 
 /// How many selections an operation has at most with its fragments written out,
@@ -136,6 +145,12 @@ const MAX_INPUT_VALUES: usize = 250_000;
 /// even so, or it would not go on.
 const MAX_WAITING: usize = 2 * 1024;
 
+/// How much memory the objects that wait have before no others are begun next to them, and
+/// those that go on do with less. An object with twenty fields takes about 2 KiB until all
+/// of them are there, so this is for as many as may wait and all but the deepest of what
+/// these are in.
+const MAX_HELD: usize = 128 * 1024 * 1024;
+
 /// The most memory that a request takes for no other reason than that others like it took
 /// as much, beyond what it has in its response so far. There is no more than a little
 /// for each object of a query, but a short query can have thousands of them.
@@ -168,6 +183,7 @@ pub(crate) struct Limits {
     pub(crate) directives: usize,
     pub(crate) nested_directives: usize,
     pub(crate) waiting: usize,
+    pub(crate) held: usize,
     pub(crate) ahead: usize,
     pub(crate) looked_at: u32,
     pub(crate) walk_least: usize,
@@ -180,6 +196,9 @@ pub(crate) struct Limits {
 }
 
 impl Limits {
+    /// The most that a response may be told to have. No text in memory is longer.
+    pub(crate) const MOST_BYTES: usize = usize::MAX / 2;
+
     /// Those of a schema without any of the setters. They are chosen to keep what the
     /// library holds for one request near 256 MiB, without what the resolvers hold.
     pub(crate) const DEFAULT: Self = Self {
@@ -196,6 +215,7 @@ impl Limits {
         directives: MAX_DIRECTIVES,
         nested_directives: MAX_NESTED_DIRECTIVES,
         waiting: MAX_WAITING,
+        held: MAX_HELD,
         ahead: MAX_AHEAD,
         looked_at: MAX_LOOKED_AT,
         walk_least: MIN_WALKED,
@@ -245,6 +265,7 @@ impl Limits {
         nested_directives: MAX_NESTED_DIRECTIVES,
         // These have no setter, or refuse nothing.
         waiting: MAX_WAITING,
+        held: MAX_HELD,
         ahead: MAX_AHEAD,
         looked_at: MAX_LOOKED_AT,
         walk_least: MIN_WALKED,
@@ -281,6 +302,7 @@ impl Limits {
             directives,
             nested_directives,
             waiting,
+            held,
             ahead,
             looked_at,
             walk_least,
@@ -306,6 +328,7 @@ impl Limits {
             directives: larger(directives, safe.directives),
             nested_directives: larger(nested_directives, safe.nested_directives),
             waiting,
+            held,
             ahead,
             looked_at,
             walk_least,
@@ -331,6 +354,13 @@ impl Limits {
     ///
     /// Returns the first limit that is larger than it can be.
     pub(crate) const fn check_nesting(&self) -> Result<(), SchemaError> {
+        if self.recursive_depth > MOST_RECURSIVE_DEPTH {
+            return Err(SchemaError::LimitTooLarge {
+                limit: LimitKind::RecursiveDepth,
+                value: self.recursive_depth,
+                most: MOST_RECURSIVE_DEPTH,
+            });
+        }
         if self.nested_selections > MOST_NESTED_SELECTIONS {
             return Err(SchemaError::LimitTooLarge {
                 limit: LimitKind::NestedSelections,

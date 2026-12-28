@@ -4,6 +4,7 @@
 //! What a request has used up of what a schema lets it use.
 
 mod ahead;
+mod held;
 pub(crate) mod input;
 mod planned;
 mod response;
@@ -15,6 +16,7 @@ pub(crate) mod weight;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
 pub(crate) use self::ahead::Ahead;
+pub(crate) use self::held::Held;
 pub(crate) use self::input::{Charged, Values};
 use self::planned::Planned;
 pub(crate) use self::planned::Selected;
@@ -67,13 +69,16 @@ pub(crate) struct Requested {
     /// How many fields and items wait for something, see
     /// [`SideBySide`](side_by_side::SideBySide).
     pending: AtomicU32,
+    /// What the objects among them take, see [`Self::hold`].
+    held: AtomicU32,
     /// How many input values the request has itself, without those of its variables unless
     /// it is in a batch. It stays at the most that fits here.
     own_values: AtomicU32,
     /// What the plans were made of that it asked for first.
     planned: Planned,
-    /// Those of its variables, once it matters how many these are. 0 until then.
-    variables: AtomicUsize,
+    /// Those of its variables, once it matters how many these are. 0 until then. It stays
+    /// at the most that fits here.
+    variables: AtomicU32,
 }
 
 /// Where a request counts: for itself, for an event, or together with a batch.

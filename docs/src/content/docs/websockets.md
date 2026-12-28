@@ -54,6 +54,62 @@ With `graphql-transport-ws` the server sends a `ping` message, which clients of 
 
 A proxy or a load balancer in front of the server closes a connection on which nothing was sent for some time. Set that time in it to more than the interval, or set a shorter interval.
 
+## Clients that take nothing
+
+A client can also stay connected and take nothing of what it is sent. The connection ends when a message has waited for 30 seconds without the client taking any of it, and all of its operations end with it. A slow client that takes some of the message now and then stays, however long the whole message needs. When such a client stops, it is noticed after 60 seconds at most. `write_timeout` sets another time, and `None` turns this off.
+
+## When the server stops
+
+A server that stops gracefully waits for its requests over HTTP. axum does not wait for WebSockets, and actix-web waits for them until its `shutdown_timeout`. `WebSocketShutdown` closes them first:
+
+```rust,no_run
+# extern crate axum;
+# extern crate graphql_turbo_axum;
+# extern crate graphql_turbo;
+# extern crate tokio;
+# use graphql_turbo::*;
+# #[derive(Default, SimpleObject)]
+# struct Query { a: i32 }
+use std::time::Duration;
+
+use axum::Router;
+use graphql_turbo::http::{WebSocketOptions, WebSocketShutdown};
+use graphql_turbo_axum::GraphQLSubscription;
+
+# #[tokio::main]
+# async fn main() -> std::io::Result<()> {
+# let schema = Schema::build(Query::default(), EmptyMutation, EmptySubscription).finish().unwrap();
+# let stop = std::future::pending::<()>();
+let shutdown = WebSocketShutdown::default();
+let options = WebSocketOptions::default().shutdown(&shutdown);
+let subscriptions = GraphQLSubscription::new(schema).options(options);
+let app = Router::new().route_service("/ws", subscriptions);
+
+let listener = tokio::net::TcpListener::bind("127.0.0.1:8000").await?;
+axum::serve(listener, app)
+    .with_graceful_shutdown(async move {
+        stop.await;
+        shutdown.close(Duration::from_secs(10)).await;
+    })
+    .await
+# }
+```
+
+From the call of `close` on, no new connection is accepted, which has the status 503, and no new operation, which has the code `SERVER_SHUTTING_DOWN`. The operations that run go on. A connection is closed with the code 1001 when it has none, and after the 10 seconds in any case. `close` is ready when all connections have ended.
+
+With actix-web, stop the server after it:
+
+```rust,ignore
+let server = HttpServer::new(app).disable_signals().bind("127.0.0.1:8000")?.run();
+let handle = server.handle();
+actix_web::rt::spawn(async move {
+    stop.await;
+    shutdown.close(Duration::from_secs(10)).await;
+    handle.stop(true).await;
+});
+server.await
+```
+
 ## Limits
 
 `http::WebSocketOptions` has the settings of connections, the same for both integrations. `GraphQLSubscription::options` takes them:
@@ -81,8 +137,11 @@ let subscriptions = GraphQLSubscription::new(schema).options(options);
 | `max_frame_size` | 1 MiB | The connection is closed. |
 | `connection_init_timeout` | 3 seconds | The connection is closed. |
 | `keepalive_interval` | 30 seconds | [See above](#clients-that-are-gone). |
-| `max_operations` | 10,000 | The new operation is refused with an `error` of the code `TOO_MANY_OPERATIONS`. The others go on. |
+| `write_timeout` | 30 seconds | [See above](#clients-that-take-nothing). |
+| `max_operations` | 200 | The new operation is refused with an `error` of the code `TOO_MANY_OPERATIONS`. The others go on. |
 | `max_operations_size` | 64 MiB | The same. It counts the requests of the operations that run. One alone is never refused for this. |
+
+With [`LimitMode::SafeMax`](limits.md#the-safe-maximum) a connection has 10,000 operations, or what `max_operations` says if that is more. The mode is a `LimitMode` in the data of the connection, or else that of the schema. An executor of your own that is around a schema has to pass on its `Executor::limit_mode`.
 
 An operation of the client has an `id` of at most 1,024 bytes. A message has the limits `max_json_size` and `max_json_values` of a [request](limits.md#requests-over-http), and the operation those of the schema.
 
@@ -96,6 +155,7 @@ A client sends a message as one frame or as several. **A message that is sent as
 
 | `graphql-transport-ws` | `graphql-ws` | Cause |
 | --- | --- | --- |
+| 1001 | 1001 | [The server stops](#when-the-server-stops). |
 | 1009 | 1009 | A message has more bytes or more values than allowed, or a frame has more bytes. |
 | 1002 | — | `on_ping` returned an error. |
 | 3008 | 3008 | Nothing came from the client for the `keepalive_interval`. |
@@ -108,10 +168,16 @@ A client sends a message as one frame or as several. **A message that is sent as
 
 The older protocol has the message `connection_error` for some of these, with the reason in it, and the connection ends after that. An operation with an `id` that is in use takes the place of the other one there.
 
+A client that takes nothing for the `write_timeout` gets no code: no close frame can pass the message that waits.
+
 ## Differences between the servers
 
 A connection behaves the same with axum and actix-web. Only `WebSocketOptions::read_buffer_size` is for axum alone, as the WebSocket library of actix-web has no such setting. It is 4 KiB: how much of a client is read at once, and what each open connection keeps for that. It is no limit for a message.
 
 In a handler of your own with `GraphQLWebSocket` for axum, `WebSocketUpgrade` has these settings: `max_frame_size`, which is 16 MiB there, `max_message_size` and `read_buffer_size`, which is 128 KiB.
+
+When a client takes nothing for the `write_timeout`, axum closes its TCP connection. actix-web only looks at a connection again when the client takes something, so there the operations end and the TCP connection stays until the client or the system ends it, with at most about 512 KiB that wait. A message of more than 16 KiB goes out in several frames there.
+
+With axum, a connection keeps its buffers until it ends: as much as the longest frame that the client sent and the longest message that it got, which can be `limit_response_bytes`. The WebSocket library of axum cannot give them back. So page a long list, or set a lower [`limit_response_bytes`](limits.md#the-schema), if many clients stay connected. With actix-web a connection keeps nothing of a long response.
 
 For a server without an integration, see [a server of your own](http_requests.md#a-server-of-your-own).

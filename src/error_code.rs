@@ -190,6 +190,9 @@ wire_names! {
     /// a WebSocket allows, or larger ones than `max_operations_size` does. The
     /// extensions have the `limit`, and for the size the `unit`, `BYTES`.
     TooManyOperations = "TOO_MANY_OPERATIONS",
+    /// A client opens an operation over a WebSocket of a server that stops. It can open
+    /// one on another connection.
+    ServerShuttingDown = "SERVER_SHUTTING_DOWN",
     /// There are more aliases than `limit_aliases` allows. The extensions have
     /// the `limit`.
     AliasLimitExceeded = "ALIAS_LIMIT_EXCEEDED",
@@ -380,6 +383,7 @@ impl ErrorCode {
             | Self::BodyNotReceived
             | Self::TooManyJsonValues
             | Self::InternalServerError
+            | Self::ServerShuttingDown
             | Self::TooManyOperations
             | Self::BatchTooLarge
             | Self::BatchNotSupported
@@ -501,6 +505,7 @@ impl ErrorCode {
                 StatusCode::INTERNAL_SERVER_ERROR
             }
             Self::SchemaOnly => StatusCode::NOT_IMPLEMENTED,
+            Self::ServerShuttingDown => StatusCode::SERVICE_UNAVAILABLE,
             Self::MethodNotAllowed => StatusCode::METHOD_NOT_ALLOWED,
             Self::UnsupportedMediaType | Self::UnsupportedContentEncoding => {
                 StatusCode::UNSUPPORTED_MEDIA_TYPE

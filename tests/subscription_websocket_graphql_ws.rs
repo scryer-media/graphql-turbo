@@ -1340,7 +1340,7 @@ async fn a_connection_has_so_many_operations_at_once() {
         WebSocketProtocols::SubscriptionsTransportWS,
     ] {
         for set in [None, Some(3)] {
-            let max = set.unwrap_or(10_000);
+            let max = set.unwrap_or(200);
             let schema = Schema::new(Query, EmptyMutation, Subscription).unwrap();
             let (tx, rx) = mpsc::unbounded();
             let mut stream = http::WebSocket::new(schema, rx, protocol);

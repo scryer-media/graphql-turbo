@@ -57,8 +57,9 @@ impl Meter<'_> {
     }
 }
 
-/// Set in the length of an answer that is refused for its plans. No response is as long.
-const REFUSED: usize = 1 << (usize::BITS - 1);
+/// Set in the length of an answer that is refused for its plans. No response is as long,
+/// and no limit: see [`Limits::MOST_BYTES`].
+const REFUSED: usize = Limits::MOST_BYTES + 1;
 
 impl Counters {
     /// Ends the answer as a response does that is too long. So all that looks whether there
