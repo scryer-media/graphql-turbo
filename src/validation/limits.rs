@@ -198,8 +198,8 @@ impl Limits {
         // The default. Each level takes up to 28 KiB of the stack without optimizations, and
         // 32 of them with all directives half of the 2 MiB of a thread.
         recursive_depth: 32,
-        // How a selection is resolved takes up to 450 bytes for each type of the objects
-        // that it is on: 1.7 GiB for eight types.
+        // How a selection is resolved takes up to 450 bytes. It counts for each type of the
+        // objects that it is on: 0.2 GiB.
         selections: 500_000,
         // An item takes up to 500 bytes in the document and to check it: 0.5 GiB.
         document_items: 1_000_000,

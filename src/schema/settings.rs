@@ -551,6 +551,10 @@ macro_rules! shared_setters {
         /// [`ErrorCode::TooManySelections`](crate::ErrorCode::TooManySelections). The
         /// requests of a batch count together.
         ///
+        /// Those on an interface or a union count again for each type of object that the
+        /// data has there. If these are too many the response has the same error, and no
+        /// data.
+        ///
         /// ```
         /// use graphql_turbo::*;
         /// # struct Query;

@@ -5,6 +5,7 @@
 
 mod ahead;
 pub(crate) mod input;
+mod planned;
 mod response;
 pub(crate) mod side_by_side;
 pub(crate) mod turns;
@@ -15,6 +16,8 @@ use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
 pub(crate) use self::ahead::Ahead;
 pub(crate) use self::input::{Charged, Values};
+use self::planned::Planned;
+pub(crate) use self::planned::Selected;
 pub(crate) use self::response::{
     Answer, CHARGED_ALONE, CHARGED_AT_ONCE, Kept, KeptText, length_of,
 };
@@ -65,6 +68,8 @@ pub(crate) struct Requested {
     /// How many input values the request has itself, without those of its variables unless
     /// it is in a batch. It stays at the most that fits here.
     own_values: AtomicU32,
+    /// What the plans were made of that it asked for first.
+    planned: Planned,
     /// Those of its variables, once it matters how many these are. 0 until then.
     variables: AtomicUsize,
 }
