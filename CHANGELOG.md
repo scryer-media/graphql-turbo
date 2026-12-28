@@ -61,6 +61,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   chain of fragments is collected once.
 - A complexity that depends on many arguments of a field goes through those that are
   written once, and not again for each.
+- What the errors for unknown fields and arguments suggest takes a bounded amount of
+  work for each document, and is found once for each name. After that, the errors come
+  without suggestions.
 
 ### Added
 

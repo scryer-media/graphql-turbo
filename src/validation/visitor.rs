@@ -23,6 +23,7 @@ use crate::{
     registry::{self, MetaDirective, MetaField, MetaInputValue, MetaType, MetaTypeName},
     resolver_utils::Supplied,
     spent::Values,
+    validation::suggestion::Suggestions,
     validation::usage::{Definition, DefinitionIndex, Reached, Usage, VariablePosition},
     validation::utils::InvalidValue,
 };
@@ -83,6 +84,7 @@ pub struct VisitorContext<'a> {
     fragments: &'a IndexMap<Name, Positioned<FragmentDefinition>>,
     definitions: RefCell<LastDefinitions>,
     written: RefCell<LastArguments>,
+    suggestions: Suggestions<'a>,
 }
 
 /// Where the arguments are of the field that was asked for one last, by name. Only
@@ -220,6 +222,7 @@ impl<'a> VisitorContext<'a> {
             fragments: &doc.fragments,
             definitions: RefCell::default(),
             written: RefCell::default(),
+            suggestions: Suggestions::default(),
         }
     }
 
@@ -269,6 +272,23 @@ impl<'a> VisitorContext<'a> {
             }
             self.errors.push(error);
         }
+    }
+
+    /// What to add to the error for a name that is not one of `names`. They are what
+    /// `on` has, which is the address of something in the registry.
+    ///
+    /// There is nothing to add to an error that is not kept, or once this took too
+    /// much for one document.
+    pub(crate) fn suggestion<'n>(
+        &mut self,
+        on: usize,
+        names: impl Iterator<Item = &'n str>,
+        input: &'a str,
+    ) -> String {
+        if !self.registry.enable_suggestions || self.errors.len() >= self.max_errors {
+            return String::new();
+        }
+        self.suggestions.get(on, names, input)
     }
 
     /// Whether there are more errors than are kept, so that nothing else has to be

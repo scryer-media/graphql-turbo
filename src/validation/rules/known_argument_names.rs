@@ -5,13 +5,8 @@ use graphql_turbo_value::Value;
 
 use crate::{
     Name, Positioned,
-    hash::IndexMap,
     parser::types::{Directive, Field},
-    registry::{MetaInputValue, Registry, Text},
-    validation::{
-        suggestion::make_suggestion,
-        visitor::{Visitor, VisitorContext},
-    },
+    validation::visitor::{Visitor, VisitorContext},
 };
 
 /// Has what the arguments belong to.
@@ -27,18 +22,6 @@ enum Of<'a> {
         field_name: &'a str,
         type_name: &'a str,
     },
-}
-
-fn get_suggestion(
-    registry: &Registry,
-    arguments: &IndexMap<Text, MetaInputValue>,
-    name: &str,
-) -> String {
-    if !registry.enable_suggestions {
-        return String::new();
-    }
-    let mut names = arguments.keys().map(AsRef::as_ref);
-    make_suggestion(" Did you mean", &mut names, name).unwrap_or_default()
 }
 
 impl<'a> Visitor<'a> for KnownArgumentNames<'a> {
@@ -61,22 +44,25 @@ impl<'a> Visitor<'a> for KnownArgumentNames<'a> {
             && let Some(arguments) = ctx.arguments
             && let Some(of) = self.of
         {
+            let suggestion = ctx.suggestion(
+                std::ptr::from_ref(arguments).addr(),
+                arguments.keys().map(AsRef::as_ref),
+                &name.node,
+            );
             let message = match of {
                 Of::Field {
                     field_name,
                     type_name,
                 } => format!(
-                    "Unknown argument \"{}\" on field \"{}\" of type \"{}\".{}",
+                    "Unknown argument \"{}\" on field \"{}\" of type \"{}\".{suggestion}",
                     crate::echo(name),
                     field_name,
                     type_name,
-                    get_suggestion(ctx.registry, arguments, &name.node)
                 ),
                 Of::Directive(directive_name) => format!(
-                    "Unknown argument \"{}\" on directive \"{}\".{}",
+                    "Unknown argument \"{}\" on directive \"{}\".{suggestion}",
                     crate::echo(name),
                     directive_name,
-                    get_suggestion(ctx.registry, arguments, &name.node)
                 ),
             };
             ctx.report_error(vec![name.pos], message);
@@ -253,6 +239,24 @@ mod tests {
             }
           }
         "#,
+        );
+    }
+
+    #[test]
+    fn a_few_wrong_names_have_suggestions() {
+        let query = "{ dog { name(surnam: true, surnam: true, z: 1) @skip(iff: true) } }";
+        let document = crate::parser::parse_query(query).unwrap();
+        let errors = crate::validation::test_harness::validate(&document, factory).unwrap_err();
+        let messages = errors.iter().map(|err| &*err.message).collect::<Vec<_>>();
+        let surname = "Unknown argument \"surnam\" on field \"name\" of type \"Dog\". Did you mean \"surname\"?";
+        assert_eq!(
+            messages,
+            [
+                surname,
+                surname,
+                "Unknown argument \"z\" on field \"name\" of type \"Dog\".",
+                "Unknown argument \"iff\" on directive \"skip\".",
+            ]
         );
     }
 }
