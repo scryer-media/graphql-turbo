@@ -252,6 +252,11 @@ mod tests {
             Err("no".into())
         }
 
+        async fn shares(&self, ctx: &Context<'_>) -> i32 {
+            ctx.insert_http_header("cache-control", "public, max-age=60");
+            1
+        }
+
         #[graphql(cache_control(max_age = 60))]
         async fn sets(&self, ctx: &Context<'_>) -> i32 {
             ctx.append_http_header("set-cookie", "a=1");
@@ -362,7 +367,8 @@ mod tests {
         for (query, cache_control, vary, cookies) in [
             ("%7Bcached%7D", &["max-age=60"][..], &["accept"][..], none),
             ("%7Bvalue%7D", &["no-store"], &["accept"], none),
-            ("%7Bfails%7D", &["no-store"], none, none),
+            ("%7Bfails%7D", &["no-store"], &["accept"], none),
+            ("%7Bshares%20fails%7D", &["no-store"], &["accept"], none),
             (
                 "%7Bsets%7D",
                 &["max-age=60"],

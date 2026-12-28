@@ -72,6 +72,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The values of variables are only checked in the fragments that the selected operation
   leads to. An operation was refused for a fragment that only another operation of the
   document spreads.
+- A response with errors has `Cache-Control: no-store` also if a resolver sets that
+  header, and in every case the `Vary` that a response without errors has.
 
 ### Added
 

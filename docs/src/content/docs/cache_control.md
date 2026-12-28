@@ -72,7 +72,7 @@ let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
     .finish().unwrap();
 ```
 
-There is no header if nothing in the schema says anything about caches. A response with errors has `no-store`.
+There is no header if nothing in the schema says anything about caches. A response with errors has `no-store`, whatever a resolver sets as the header.
 
 ## Requests for what has changed
 

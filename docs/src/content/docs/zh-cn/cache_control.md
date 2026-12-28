@@ -72,7 +72,7 @@ let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
     .finish().unwrap();
 ```
 
-如果模式中没有任何关于缓存的内容，就没有这个头。带有错误的响应是 `no-store`。
+如果模式中没有任何关于缓存的内容，就没有这个头。带有错误的响应是 `no-store`，无论解析函数设置了什么头。
 
 ## 条件请求
 

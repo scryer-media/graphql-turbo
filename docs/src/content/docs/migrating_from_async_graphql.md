@@ -2482,7 +2482,7 @@ A response is cacheable if every field that needs a max age has one. A field nee
 - If one has none, the header is `no-store`. Such a field was ignored before, so a response could be cached that should not be.
 - `max_age = 0` means that the response is not stored. It was the same as no max age.
 - `private` without a max age gives `no-store`.
-- A header that a resolver sets takes the place of the one of the library, except for `Vary`, which has both.
+- A header that a resolver sets takes the place of the one of the library, except for `Vary`, which has both. In a response with errors, `Cache-Control` is always the one of the library.
 - `SchemaBuilder::default_max_age` is for the fields that have none.
 - Only the operation that runs counts.
 - A schema without any cache control gets no header, as before. A refused request has `no-store`, and so has a response with an error of a field, which had no header.

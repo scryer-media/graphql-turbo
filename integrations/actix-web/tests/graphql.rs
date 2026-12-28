@@ -611,6 +611,11 @@ impl Sets {
         Err("no".into())
     }
 
+    async fn shares(&self, ctx: &Context<'_>) -> i32 {
+        ctx.insert_http_header("cache-control", "public, max-age=60");
+        1
+    }
+
     #[graphql(cache_control(max_age = 60))]
     async fn sets(&self, ctx: &Context<'_>) -> i32 {
         ctx.append_http_header("set-cookie", "a=1");
@@ -649,7 +654,8 @@ async fn parts_have_the_headers_of_the_json() {
     for (field, cache_control, vary, cookies) in [
         ("cached", &["max-age=60"][..], &["accept"][..], none),
         ("value", &["no-store"], &["accept"], none),
-        ("fails", &["no-store"], none, none),
+        ("fails", &["no-store"], &["accept"], none),
+        ("shares%20fails", &["no-store"], &["accept"], none),
         (
             "sets",
             &["max-age=60"],

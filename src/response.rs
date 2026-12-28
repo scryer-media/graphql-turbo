@@ -54,7 +54,8 @@ fn refusal_code(errors: &[ServerError]) -> Option<ErrorCode> {
 /// The value of `Cache-Control` for what no cache is to keep.
 const NO_STORE: &str = "no-store";
 
-/// The headers of an HTTP response. `own` are those that the resolvers set.
+/// The headers of an HTTP response. `own` are those that the resolvers set. What
+/// they say of caches holds for a response without errors only.
 fn http_head(
     content_type: &'static str,
     cache_control: Option<Cow<'static, str>>,
@@ -68,16 +69,19 @@ fn http_head(
         Cow::Borrowed(value) => Some(HeaderValue::from_static(value)),
         Cow::Owned(value) => HeaderValue::from_str(&value).ok(),
     });
-    if let Some(value) = cache_control {
-        headers.insert(CACHE_CONTROL, value);
+    if let Some(value) = &cache_control {
+        headers.insert(CACHE_CONTROL, value.clone());
     }
     headers.extend(own);
     if is_ok {
         condition.restrict_headers(&mut headers);
+    } else if let Some(value) = cache_control {
+        // It is as strict as can be, for a client with credentials as well.
+        headers.insert(CACHE_CONTROL, value);
     }
     // A cache is not to give it to a client that wants another type. What a
     // resolver depends on stays there.
-    if is_ok && headers.contains_key(CACHE_CONTROL) {
+    if headers.contains_key(CACHE_CONTROL) {
         let vary = condition.vary();
         let vary = vary.unwrap_or_else(|| HeaderValue::from_static("accept"));
         add_vary(&mut headers, &vary);
@@ -617,7 +621,8 @@ impl BatchResponse {
     /// The HTTP response to send this with: the status, the headers and the body.
     ///
     /// It has the content type, `Cache-Control` and `Vary`. The headers that the
-    /// resolvers set take the place of the first two, and add to the third. If the
+    /// resolvers set take the place of the first two, and add to the third. A
+    /// response with errors keeps its own `Cache-Control` in any case. If the
     /// request was a [conditional](crate::Request#method.conditional) one, it can
     /// be `304 Not Modified`.
     #[must_use]
