@@ -2756,21 +2756,10 @@ unsafe fn read_all(
         // there yet, since each one is in there once.
         let at = unsafe { object.add(field.offset) };
         let read = match options.default {
-            Some(preset) if !given => {
-                let charged = match options.role {
-                    // What is skipped is no input value.
-                    Role::Skipped => Ok(value.charged()),
-                    _ => value.spend(options.weight().unwrap_or(1)),
-                };
-                match charged {
-                    // SAFETY: as above, and the options are for the type of the field.
-                    Ok(charged) => unsafe {
-                        preset.write(at, ops.get().size, charged);
-                        None
-                    },
-                    Err(error) => Some(error),
-                }
-            }
+            // SAFETY: as above, and the options are for the type of the field.
+            Some(preset) if !given => unsafe {
+                put_default(preset, &value, &fields[..=index], field, at, &mut filled)
+            },
             // SAFETY: as above.
             _ => unsafe { read_one(ops.get(), at, &mut value) },
         };
@@ -2781,25 +2770,10 @@ unsafe fn read_all(
             }),
             None => {
                 filled.fields = &fields[..=index];
-                let is_known = options.weight().is_some() || options.role == Role::Skipped;
-                let refused = if given || is_known {
-                    None
-                } else {
-                    // It took one that the default is there, and the rest is known now.
-                    // SAFETY: the field is there now, and nothing else uses it.
-                    let weight = unsafe { weight_at(ops.get(), at) };
-                    value.spend(weight.saturating_sub(1)).err()
-                };
-                match refused {
-                    Some(error) => Some(Refusal {
-                        error,
-                        from: ops.get().name(),
-                    }),
-                    // SAFETY: as above.
-                    None => options
-                        .check
-                        .and_then(|check| unsafe { check.of(at, given) }),
-                }
+                // SAFETY: the field is there now, and nothing else uses it.
+                options
+                    .check
+                    .and_then(|check| unsafe { check.of(at, given) })
             }
         };
         if let Some(Refusal { mut error, from }) = refusal {
@@ -2818,6 +2792,49 @@ unsafe fn read_all(
     }
     std::mem::forget(filled);
     None
+}
+
+/// Puts the default of a field at `at`, and counts it. `value` is that of the field, which
+/// is left out. Once the default is there, `filled` has `with_it`: the fields up to this one.
+///
+/// It is a function of its own to keep it out of the way of the fields that are given.
+///
+/// # Safety
+///
+/// `field` is right about its type, for which there is room at `at`, and it is the last one
+/// of `with_it`, of which the others are there.
+#[inline(never)]
+unsafe fn put_default(
+    preset: Preset,
+    value: &Supplied<'_>,
+    with_it: &'static [ReadField],
+    field: &ReadField,
+    at: *mut u8,
+    filled: &mut Filled,
+) -> Option<Box<InputErrorParts>> {
+    let (ops, options) = (field.ops.get(), &field.options);
+    let known = match options.role {
+        // What is skipped is no input value.
+        Role::Skipped => Some(0),
+        _ => options.weight(),
+    };
+    let charged = match known {
+        Some(0) => value.charged(),
+        _ => match value.spend(known.unwrap_or(1)) {
+            Ok(charged) => charged,
+            Err(error) => return Some(error),
+        },
+    };
+    // SAFETY: as for this.
+    unsafe { preset.write(at, ops.size, charged) };
+    filled.fields = with_it;
+    if known.is_some() {
+        return None;
+    }
+    // It took one that the default is there, and the rest is known now.
+    // SAFETY: the field is there now, and nothing else uses it.
+    let weight = unsafe { weight_at(ops, at) };
+    value.spend(weight.saturating_sub(1)).err()
 }
 
 /// Room for values of one type, which are in there from the start on.
