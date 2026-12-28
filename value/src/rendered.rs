@@ -622,6 +622,15 @@ impl Mark {
     pub fn at(&self) -> usize {
         self.text
     }
+
+    /// Where the text from here to another place begins, and how long it is. `None` if it
+    /// has places for other values, or is too far behind for this.
+    #[must_use]
+    pub fn plain(&self, to: Self) -> Option<(u32, u32)> {
+        let (at, end) = (self.text, u32::try_from(to.text).ok()?);
+        let at = u32::try_from(at).ok()?;
+        (self.holes == to.holes).then_some((at, end.checked_sub(at)?))
+    }
 }
 
 /// Writes a value as JSON text.
@@ -911,6 +920,14 @@ impl JsonWriter {
         self.copy_parts(&mut other.0.0, from, to);
     }
 
+    /// The same for what [`Mark::plain`] gave.
+    #[doc(hidden)]
+    pub fn copy_plain(&mut self, other: &mut JsonWriter, at: u32, len: u32) {
+        let mark = |text| Mark { text, holes: 0 };
+        let from = at as usize;
+        self.copy_parts(&mut other.0.0, mark(from), mark(from + len as usize));
+    }
+
     fn copy_parts(&mut self, parts: &mut Parts, from: Mark, to: Mark) {
         let out = &mut *self.0.0;
         let text = out.text.len();
@@ -937,6 +954,13 @@ impl JsonWriter {
         self.raw(",");
         self.0.0.beside -= 1;
         self.mark()
+    }
+
+    /// Says that the comma before the last such value is a part of the text after all, as
+    /// it stays next to the one before it.
+    #[doc(hidden)]
+    pub fn join_apart(&mut self) {
+        self.0.0.beside += 1;
     }
 
     /// Takes such a value back, and its comma.

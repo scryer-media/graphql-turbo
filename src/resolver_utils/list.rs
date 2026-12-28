@@ -2,9 +2,11 @@
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
 use std::{
+    collections::VecDeque,
     future::poll_fn,
+    ops::Range,
     pin::Pin,
-    task::{Poll, Waker},
+    task::{Context, Poll},
 };
 
 use graphql_turbo_value::Mark;
@@ -12,7 +14,12 @@ use graphql_turbo_value::Mark;
 use crate::{
     ContextSelectionSet, JsonWriter, Positioned, QueryPathNode, QueryPathSegment, ServerError,
     ServerResult, Value,
-    budget::{Kept, Waits, turns::Turns},
+    budget::{
+        Kept,
+        side_by_side::{
+            Begun, Children, Next, Order, Siblings, SideBySide, Turn, has_room_for_entries,
+        },
+    },
     extensions::ResolveInfo,
     parser::types::Field,
     resolver_utils::{
@@ -26,6 +33,7 @@ use crate::{
             write_view,
         },
     },
+    validation::Limits,
 };
 
 /// The items of a list, however it keeps them.
@@ -84,38 +92,61 @@ fn item_of(list: &str) -> &str {
         .unwrap_or(list)
 }
 
-/// An item whose place in the text is after one that waits.
+/// Items whose place in the text is after one that waits, or that one.
 enum Item<'a> {
     Waiting(BoxValue<'a>),
-    Done(Kept),
-    Written,
+    /// Some that are next to each other are in the text beside.
+    Beside(Beside),
+    /// One that is long, or no text, or has places for other values.
+    Done(Box<Kept>),
 }
 
-// A list has one for each item from the first that waits.
-const _: () = assert!(size_of::<Item<'_>>() <= 72);
+// A list has one for each item that waits, and may have one for each of those after them:
+// rows of a few bytes, of which there may be millions.
+const _: () = assert!(size_of::<Item<'_>>() <= 24);
+
+/// Where the text of some items is.
+#[derive(Clone, Copy)]
+struct Beside {
+    at: u32,
+    len: u32,
+    items: u32,
+}
+
+/// Text that is longer than this has its own memory, so that it need not be copied.
+const LONG: usize = 16 * 1024;
 
 /// A list being resolved: its text up to the first item that waits, and what
 /// comes after. Not generic, so it is compiled once instead of once per item
 /// type.
 struct ItemTexts<'a> {
+    /// The items of the list.
+    all: Items<'a>,
+    ctx: &'a ContextSelectionSet<'a>,
+    field: &'a Positioned<Field>,
+    told: Option<&'a Told<'a>>,
+    /// Whether extensions are told of the items, or of what is in them.
+    hooks: bool,
+    scope: WriteScope<'a>,
+    /// The first item that was not written at once. It is known to wait.
+    first: usize,
+    /// The item that is begun next.
+    next: usize,
     out: JsonWriter,
-    /// Every item from the first one that had to wait.
-    items: Vec<Item<'a>>,
-    /// How many of them are in the text.
-    written: usize,
-    /// How many items are in the text, with those before the first that waits.
+    /// How many items are in the text.
     in_text: usize,
     room: Room,
-    turns: Turns,
-    waits: Waits<'a>,
+    /// The items from the first that waits.
+    after: VecDeque<Item<'a>>,
+    /// How many of these there were that are in the text now.
+    passed: usize,
+    /// The text of some of them.
+    beside: Option<JsonWriter>,
+    /// How many [`Item::Beside`] there are.
+    runs: usize,
 }
 
 impl<'a> ItemTexts<'a> {
-    /// Whether the next item goes straight into the text.
-    fn is_open(&self) -> bool {
-        self.written == self.items.len()
-    }
-
     /// Writes the comma before an item. The text does not tell whether there is
     /// one before it: a long one is kept beside.
     fn separate(&mut self) {
@@ -124,83 +155,101 @@ impl<'a> ItemTexts<'a> {
         }
     }
 
-    fn write(&mut self, value: Value, scope: &WriteScope<'_>) -> ServerResult<()> {
-        self.write_with(scope, |out| out.put(value))
-    }
-
+    /// Writes the next `items`.
     fn write_with(
         &mut self,
-        scope: &WriteScope<'_>,
-        put: impl FnOnce(&mut JsonWriter),
-    ) -> ServerResult<()> {
-        self.room
-            .make(&mut self.out, self.in_text, scope)
-            .map_err(|err| *err)?;
+        items: usize,
+        put: impl FnOnce(&mut JsonWriter, &mut Option<JsonWriter>),
+    ) -> Result<(), Box<ServerError>> {
+        self.room.make(&mut self.out, self.in_text, &self.scope)?;
         self.separate();
-        put(&mut self.out);
-        self.in_text += 1;
+        put(&mut self.out, &mut self.beside);
+        self.in_text += items;
         // Long text does not go into this one, so there may be room for ever.
-        scope.check(&mut self.out).map_err(|err| *err)
+        self.scope.check(&mut self.out)
     }
 
-    /// Adds an item that needs a future, and polls it. Says whether the next one may be
-    /// begun.
-    #[inline(never)]
-    fn start(
-        &mut self,
-        mut future: BoxValue<'a>,
-        left: usize,
-        (batch, lender): (&mut Batch, Lender<'_>),
-        task: &Waker,
-        scope: &WriteScope<'_>,
-    ) -> ServerResult<bool> {
-        let at = self.items.len();
-        let waker = self.turns.waker(at, task);
-        let mut cx = std::task::Context::from_waker(waker);
-        match batch.poll(lender, &mut future, &mut cx)? {
-            Poll::Ready(value) => self.add(value, scope).map(|()| true),
-            Poll::Pending => {
-                if at == 0 {
-                    // Items of one type usually all wait, or none do.
-                    self.items.reserve_exact(left.min(MAX_RESERVED));
-                }
-                self.items.push(Item::Waiting(future));
-                self.waits.add();
-                Ok(self.waits.has_room(scope.limits()))
+    /// Adds the value of the next item.
+    fn add(&mut self, value: Value) -> Result<(), Box<ServerError>> {
+        if self.after.is_empty() {
+            return self.write_with(1, |out, _| out.put(value));
+        }
+        let item = match self.set_beside(value)? {
+            Item::Beside(text) => {
+                self.add_beside(text);
+                return Ok(());
+            }
+            item => item,
+        };
+        self.after.push_back(item);
+        Ok(())
+    }
+
+    /// Keeps a value until the items before it are there.
+    fn set_beside(&mut self, value: Value) -> Result<Item<'a>, Box<ServerError>> {
+        let is_long = match &value {
+            Value::Rendered(text) => text.size() > LONG,
+            Value::List(_) | Value::Object(_) => true,
+            _ => false,
+        };
+        if is_long {
+            return Ok(Item::Done(Box::new(self.scope.keep(value)?)));
+        }
+        let out = self.beside.get_or_insert_with(new_text);
+        // The comma is before each of them, but is not a part of the first of some.
+        let from = out.apart();
+        out.put(value);
+        Self::end_beside(self.scope, out, from)
+    }
+
+    /// Keeps what was written beside from one place on.
+    fn end_beside(
+        scope: WriteScope<'a>,
+        out: &mut JsonWriter,
+        from: Mark,
+    ) -> Result<Item<'a>, Box<ServerError>> {
+        match from.plain(out.mark()) {
+            Some((at, len)) if len as usize <= LONG => {
+                scope.check_kept(out)?;
+                Ok(Item::Beside(Beside { at, len, items: 1 }))
+            }
+            _ => {
+                let text = out.split_off(from);
+                out.rollback_apart(from);
+                Ok(Item::Done(Box::new(scope.keep(text.finish())?)))
             }
         }
     }
 
-    /// Adds an item that is there.
-    fn add(&mut self, value: Value, scope: &WriteScope<'_>) -> ServerResult<()> {
-        if self.is_open() {
-            return self.write(value, scope);
+    /// Adds what was written beside last, with what is before it if that is next to it in
+    /// the list as well.
+    fn add_beside(&mut self, text: Beside) {
+        if let Some(Item::Beside(before)) = self.after.back_mut()
+            && let Some(out) = &mut self.beside
+            && before.at + before.len + 1 == text.at
+            && let Some(len) = before.len.checked_add(1 + text.len)
+        {
+            out.join_apart();
+            before.len = len;
+            before.items += text.items;
+        } else {
+            self.runs += 1;
+            self.after.push_back(Item::Beside(text));
         }
-        self.keep(value, scope).map_err(|err| *err)
-    }
-
-    /// Keeps the next item until those before it are there.
-    fn keep(&mut self, value: Value, scope: &WriteScope<'_>) -> Result<(), Box<ServerError>> {
-        self.items.push(Item::Done(scope.keep(value)?));
-        Ok(())
     }
 
     /// Writes an item, unless something in it has to wait: then it says `false`.
-    /// `beside` is for the text of one that has to go beside, until there is some.
     #[inline(never)]
     fn write_now(
         &mut self,
         item: &View<'_>,
         at: &QueryPathNode<'_>,
-        field: &Positioned<Field>,
-        scope: &WriteScope<'_>,
-        beside: &mut Option<JsonWriter>,
     ) -> Result<bool, Box<ServerError>> {
-        if self.is_open() {
-            self.room.make(&mut self.out, self.in_text, scope)?;
+        if self.after.is_empty() {
+            self.room.make(&mut self.out, self.in_text, &self.scope)?;
             let mark = self.out.mark();
             self.separate();
-            return match write_view(item, scope, Some(at), field, &mut self.out) {
+            return match write_view(item, &self.scope, Some(at), self.field, &mut self.out) {
                 Wrote::Done => {
                     self.in_text += 1;
                     Ok(true)
@@ -212,80 +261,168 @@ impl<'a> ItemTexts<'a> {
                 }
             };
         }
-        let mut out = beside
-            .take()
-            .unwrap_or_else(|| JsonWriter::with_capacity(0));
-        match write_view(item, scope, Some(at), field, &mut out) {
-            Wrote::Done => {
-                self.keep(scope.finish(out)?, scope)?;
-                Ok(true)
-            }
-            Wrote::Failed(err) => Err(err),
+        let out = self.beside.get_or_insert_with(new_text);
+        let from = out.apart();
+        match write_view(item, &self.scope, Some(at), self.field, out) {
+            Wrote::Done => {}
+            Wrote::Failed(err) => return Err(err),
             Wrote::Waits => {
-                out.rollback(Mark::default());
-                *beside = Some(out);
-                Ok(false)
+                out.rollback_apart(from);
+                return Ok(false);
             }
         }
+        match Self::end_beside(self.scope, out, from)? {
+            Item::Beside(text) => self.add_beside(text),
+            item => self.after.push_back(item),
+        }
+        Ok(true)
     }
 
-    /// Polls the items that may go on, and writes those whose turn has come.
+    /// The future of the next item, unless the item was written. This is apart so that
+    /// nothing it makes is on the stack below the item.
     #[inline(never)]
-    fn go_on(&mut self, task: &Waker, scope: &WriteScope<'_>) -> ServerResult<()> {
-        self.turns.begin(task);
-        let mut turns = std::mem::take(&mut self.turns);
-        turns.each(self.written, self.items.len(), task, |at, cx| {
-            if let Item::Waiting(future) = &mut self.items[at] {
-                let Poll::Ready(value) = future.as_mut().poll(cx)? else {
-                    return Ok(true);
-                };
-                self.waits.remove();
-                if at == self.written {
-                    self.items[at] = Item::Written;
-                    self.write(value, scope)?;
-                    self.written += 1;
-                } else {
-                    let kept = scope.keep(value).map_err(|err| *err)?;
-                    self.items[at] = Item::Done(kept);
-                }
+    fn begin_next(&mut self, batch: &mut Batch) -> Result<Option<BoxValue<'a>>, Box<ServerError>> {
+        let index = self.next;
+        self.next += 1;
+        let item = self.all.at(index);
+        // If the item before one waits, an object of the same type is not done at once
+        // either.
+        let may_be_done = !self.hooks
+            && index > self.first
+            && !(batch.waits() && is_same_type(&self.all.at(index - 1), &item));
+        if may_be_done {
+            let at = QueryPathNode {
+                parent: self.ctx.path_node.as_ref(),
+                segment: QueryPathSegment::Index(index),
+            };
+            if self.write_now(&item, &at)? {
+                return Ok(None);
             }
-            self.write_done(scope)?;
-            Ok::<_, ServerError>(false)
-        })?;
-        self.turns = turns;
+        }
+        let ctx = self.ctx.with_index(index);
+        let left = self.all.len() - index;
+        Ok(Some(box_item(
+            item, ctx, self.field, self.told, batch, left,
+        )))
+    }
+
+    /// Writes the items that are there after one that was the first to wait.
+    fn write_done(&mut self) -> Result<(), Box<ServerError>> {
+        while let Some(item) = self.after.pop_front() {
+            match item {
+                Item::Waiting(_) => {
+                    self.after.push_front(item);
+                    break;
+                }
+                Item::Beside(Beside { at, len, items }) => {
+                    self.runs -= 1;
+                    self.write_with(items as usize, |out, beside| {
+                        if let Some(beside) = beside {
+                            out.copy_plain(beside, at, len);
+                        }
+                    })?;
+                }
+                Item::Done(kept) => self.write_with(1, |out, _| kept.put(out))?,
+            }
+            self.passed += 1;
+        }
+        // All of it was copied.
+        if self.runs == 0
+            && let Some(beside) = self.beside.take()
+        {
+            beside.keep_memory();
+        }
         Ok(())
     }
 
-    /// Ends the text if all of the items are in it. All of them were begun, or one waits.
-    #[inline(never)]
-    fn end(&mut self, scope: &WriteScope<'_>) -> Poll<ServerResult<()>> {
-        self.write_done(scope)?;
-        if self.is_open() {
-            self.out.raw("]");
-            Poll::Ready(Ok(()))
-        } else {
-            scope.check_kept(&mut self.out).map_err(|err| *err)?;
-            Poll::Pending
-        }
-    }
-
-    fn write_done(&mut self, scope: &WriteScope<'_>) -> ServerResult<()> {
-        while let Some(item @ Item::Done(_)) = self.items.get_mut(self.written) {
-            if let Item::Done(kept) = std::mem::replace(item, Item::Written) {
-                self.write_with(scope, |out| kept.put(out))?;
-            }
-            self.written += 1;
+    /// Notes the text there is so far, as it is kept.
+    fn check_kept(&mut self) -> ServerResult<()> {
+        self.scope.check_kept(&mut self.out).map_err(|err| *err)?;
+        if let Some(beside) = self.beside.as_mut() {
+            self.scope.check_kept(beside).map_err(|err| *err)?;
         }
         Ok(())
     }
 }
 
+fn new_text() -> JsonWriter {
+    JsonWriter::with_capacity(0)
+}
+
+impl Children for ItemTexts<'_> {
+    type Error = ServerError;
+    type Round = Batch;
+
+    fn there(&self) -> Range<usize> {
+        self.passed..self.passed + self.after.len()
+    }
+
+    fn has_room(&self, limits: &Limits) -> bool {
+        has_room_for_entries(self.after.len(), limits)
+    }
+
+    fn begin(&mut self, next: &mut Next<'_>, batch: &mut Batch) -> ServerResult<Begun> {
+        while self.next < self.all.len() {
+            let Some(mut future) = self.begin_next(batch).map_err(|err| *err)? else {
+                continue;
+            };
+            let waker = next.waker(self.passed + self.after.len());
+            let mut cx = Context::from_waker(waker);
+            match Lender::with(|lender| batch.poll(lender, &mut future, &mut cx))? {
+                Poll::Ready(value) => self.add(value).map_err(|err| *err)?,
+                Poll::Pending => {
+                    if self.after.is_empty() {
+                        // Items of one type usually all wait, or none do.
+                        let left = self.all.len() - self.next + 1;
+                        self.after.reserve_exact(left.min(MAX_RESERVED));
+                    }
+                    self.after.push_back(Item::Waiting(future));
+                    return Ok(Begun::Waits);
+                }
+            }
+        }
+        Ok(Begun::All)
+    }
+
+    fn go_on(&mut self, number: usize, cx: &mut Context<'_>) -> ServerResult<Turn> {
+        // Those before it may have been written since this turn began.
+        let Some(at) = number.checked_sub(self.passed) else {
+            return Ok(Turn::Not);
+        };
+        let Some(Item::Waiting(future)) = self.after.get_mut(at) else {
+            return Ok(Turn::Not);
+        };
+        let Poll::Ready(value) = future.as_mut().poll(cx)? else {
+            return Ok(Turn::Waits);
+        };
+        self.take(at, value).map_err(|err| *err)?;
+        Ok(Turn::Done)
+    }
+}
+
+impl ItemTexts<'_> {
+    /// Takes the value of an item that waited. This is apart for the same reason.
+    #[inline(never)]
+    fn take(&mut self, at: usize, value: Value) -> Result<(), Box<ServerError>> {
+        if at > 0 {
+            let item = self.set_beside(value)?;
+            self.runs += usize::from(matches!(item, Item::Beside(..)));
+            self.after[at] = item;
+            return Ok(());
+        }
+        self.after.pop_front();
+        self.passed += 1;
+        self.write_with(1, |out, _| out.put(value))?;
+        self.write_done()
+    }
+}
+
 /// How many items there is made room for at once, at most.
-const MAX_RESERVED: usize = 1 << 16;
+const MAX_RESERVED: usize = 1024;
 
 /// The text of the first items of a list, and how many there are. The next one
 /// has to wait.
-pub(super) struct Begun {
+pub(super) struct FirstItems {
     pub(super) out: JsonWriter,
     pub(super) items: usize,
 }
@@ -347,13 +484,13 @@ pub(super) fn begin_items(
 /// future, unless extensions need to see each item resolve. The others are
 /// polled as soon as they are made, so an item that does not have to wait is
 /// written and gone before the next one is made. Only so many wait at once, see
-/// [`Waits`]: the next ones are begun when some of these are done.
+/// [`SideBySide`]: the next ones are begun when some of these are done.
 ///
 /// Objects with a `#[graphql(batch)]` resolver that the query selects are
 /// resolved together instead.
 pub(super) async fn resolve_items<'a>(
     items: Items<'a>,
-    begun: Option<Begun>,
+    begun: Option<FirstItems>,
     ctx: &'a ContextSelectionSet<'a>,
     field: &'a Positioned<Field>,
     told: Option<&'a Told<'a>>,
@@ -384,70 +521,38 @@ pub(super) async fn resolve_items<'a>(
                     Err(err) => return Err(*err),
                 }
             }
-            Begun { out, items: first }
+            FirstItems { out, items: first }
         }
     };
-    let mut started = false;
+    let requested = scope.requested();
+    // Dropped after the items.
+    let mut level = SideBySide::new(requested, Siblings::Items, Order::Together);
     let mut texts = ItemTexts {
+        all: items,
+        ctx,
+        field,
+        told,
+        hooks,
+        scope,
+        first: begun.items,
+        next: begun.items,
         out: begun.out,
-        items: Vec::new(),
-        written: 0,
         in_text: begun.items,
         room: Room::new(1, items.len()),
-        turns: Turns::default(),
-        waits: Waits::new(scope.requested()),
+        after: VecDeque::new(),
+        passed: 0,
+        beside: None,
+        runs: 0,
     };
-    let len = items.len();
-    let mut next = begun.items;
     poll_fn(|cx| {
-        if started {
-            texts.go_on(cx.waker(), &scope)?;
-            if next == len || !texts.waits.has_room(scope.limits()) {
-                return texts.end(&scope);
-            }
+        let polled = level.poll(cx, scope.limits(), &mut texts)?;
+        if polled.is_pending() {
+            texts.check_kept()?;
         }
-        started = true;
-        Lender::with(|lender| {
-            let mut batch = Batch::default();
-            let mut beside = None;
-            // The future of an item, unless the item was written. This is apart so that
-            // nothing it makes is on the stack below the item.
-            let mut future_of = |texts: &mut ItemTexts<'a>, batch: &mut Batch, index| {
-                let item = items.at(index);
-                // The first of these is known to wait. If the item before one waits, an
-                // object of the same type is not done at once either.
-                let may_be_done = !hooks
-                    && index > begun.items
-                    && !(batch.waits() && is_same_type(&items.at(index - 1), &item));
-                if may_be_done {
-                    let at = QueryPathNode {
-                        parent: ctx.path_node.as_ref(),
-                        segment: QueryPathSegment::Index(index),
-                    };
-                    if texts.write_now(&item, &at, field, &scope, &mut beside)? {
-                        return Ok(None);
-                    }
-                }
-                let ctx = ctx.with_index(index);
-                let future = box_item(item, ctx, field, told, batch, len - index);
-                Ok::<_, Box<ServerError>>(Some(future))
-            };
-            while next < len {
-                let index = next;
-                next += 1;
-                let future = future_of(&mut texts, &mut batch, index).map_err(|err| *err)?;
-                if let Some(future) = future {
-                    let batch = (&mut batch, lender);
-                    if !texts.start(future, len - index, batch, cx.waker(), &scope)? {
-                        break;
-                    }
-                }
-            }
-            Ok::<_, ServerError>(())
-        })?;
-        texts.end(&scope)
+        polled.map(ServerResult::Ok)
     })
     .await?;
+    texts.out.raw("]");
     scope.finish(texts.out)
 }
 

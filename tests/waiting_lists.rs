@@ -171,6 +171,14 @@ impl Row {
         rows.iter().map(|row| row.id * 2).collect()
     }
 
+    /// It waits once for all of them.
+    #[graphql(batch)]
+    async fn slow(rows: &[&Self], ctx: &Context<'_>) -> Vec<usize> {
+        let held = Held::new(ctx);
+        held.log.wait().await;
+        rows.iter().map(|row| row.id * *held.value).collect()
+    }
+
     async fn late(&self, ctx: &Context<'_>) -> usize {
         let held = Held::new(ctx);
         held.log.wait().await;
@@ -181,6 +189,23 @@ impl Row {
         let held = Held::new(ctx);
         held.log.wait().await;
         Err("never".into())
+    }
+}
+
+/// The same for fields that are resolved in turn.
+#[derive(SimpleObject)]
+#[graphql(complex, serial)]
+struct Turn {
+    id: usize,
+}
+
+#[ComplexObject]
+impl Turn {
+    #[graphql(batch)]
+    async fn slow(turns: &[&Self], ctx: &Context<'_>) -> Vec<usize> {
+        let held = Held::new(ctx);
+        held.log.wait().await;
+        turns.iter().map(|turn| turn.id * *held.value).collect()
     }
 }
 
@@ -226,6 +251,10 @@ impl Query {
 
     async fn rows(&self, len: usize) -> Vec<Row> {
         rows(len)
+    }
+
+    async fn turns(&self, len: usize) -> Vec<Turn> {
+        (0..len).map(|id| Turn { id }).collect()
     }
 
     async fn maybe_items(&self, len: usize) -> Option<Vec<Item>> {
@@ -705,6 +734,180 @@ fn as_many_wait_as_the_schema_says() {
                 let (_, text) = finish(&mut answer, &log, begun);
                 assert_eq!(text, expected);
             }
+        }
+    }
+}
+
+/// A field that takes all rows at once waits as any other field does.
+#[test]
+fn columns_wait_as_other_fields_do() {
+    const COLUMNS: usize = Size::SMALL.fields;
+
+    let fields: String = (0..COLUMNS).map(|at| format!("f{at}: slow ")).collect();
+    let row = |id| {
+        let fields = (0..COLUMNS).map(|at| format!(r#""f{at}":{}"#, 7 * id));
+        format!("{{{}}}", Vec::from_iter(fields).join(","))
+    };
+    for (list, begun) in [
+        // The list that they are in counts for one of them.
+        ("rows", [(0, 1), (1, 2), (3, 4), (1_000, COLUMNS)]),
+        ("turns", [(0, 1), (1, 1), (3, 1), (1_000, 1)]),
+    ] {
+        let expected = format!(
+            r#"{{"data":{{"{list}":[{},{},{}]}}}}"#,
+            row(0),
+            row(1),
+            row(2)
+        );
+        let query = format!("{{ {list}(len: 3) {{ {fields} }} }}");
+        for (waiting, begun) in begun {
+            let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+                .limit_waiting(waiting)
+                .finish()
+                .unwrap();
+            let log = Arc::new(Log::default());
+            log.waits_once.store(true, SeqCst);
+            let mut answer = start(&schema, &query, &log);
+            assert!(poll(&mut answer).is_pending());
+            assert_eq!(log.made.load(SeqCst), begun, "{waiting}: {list}");
+            log.wake_all();
+            let (_, text) = finish(&mut answer, &log, begun);
+            assert_eq!(text, expected);
+            assert_eq!(log.made.load(SeqCst), COLUMNS);
+
+            // Those that wait are gone with the answer.
+            let log = Arc::new(Log::default());
+            let mut answer = start(&schema, &query, &log);
+            assert!(poll(&mut answer).is_pending());
+            drop(answer);
+            assert_eq!(log.made.load(SeqCst), begun);
+            assert!(log.all_are_dropped());
+        }
+    }
+}
+
+/// Values that are there before the first one is go to their places.
+#[test]
+fn items_that_are_done_before_the_first_keep_their_order() {
+    const LONG: usize = 20_000;
+
+    struct Texts;
+
+    struct Text {
+        id: usize,
+    }
+
+    #[Object]
+    impl Text {
+        async fn text(&self) -> String {
+            for _ in 0..if self.id == 0 { 40 } else { self.id * 7 % 5 } {
+                tokio::task::yield_now().await;
+            }
+            // Some are long enough to be kept on their own.
+            let len = if self.id % 10 == 9 { LONG } else { self.id % 4 };
+            format!("{}{}", self.id, "x".repeat(len))
+        }
+    }
+
+    #[Object]
+    impl Texts {
+        async fn texts(&self, len: usize) -> Vec<Text> {
+            (0..len).map(|id| Text { id }).collect()
+        }
+    }
+
+    let text = |id: usize| {
+        let len = if id % 10 == 9 { LONG } else { id % 4 };
+        format!(r#"{{"text":"{id}{}"}}"#, "x".repeat(len))
+    };
+    let expected: Vec<_> = (0..100).map(text).collect();
+    let expected = format!(r#"{{"data":{{"texts":[{}]}}}}"#, expected.join(","));
+    // With few that wait, those that are done have to be let in as well.
+    for waiting in [0, 1, 7, 1_000] {
+        let schema = Schema::build(Texts, EmptyMutation, EmptySubscription)
+            .limit_waiting(waiting)
+            .finish()
+            .unwrap();
+        let mut answer: Answer =
+            Box::pin(async move { schema.execute("{ texts(len: 100) { text } }").await });
+        let text = loop {
+            if let Poll::Ready(response) = poll(&mut answer) {
+                break String::from_utf8(response.into_json_text()).unwrap();
+            }
+        };
+        assert!(text == expected, "{waiting}");
+    }
+}
+
+/// The fields of a mutation are begun one after the other, and none after one whose error
+/// leaves nothing of the response.
+#[test]
+fn the_fields_of_a_mutation_are_begun_in_turn() {
+    struct Mutation;
+
+    #[Object]
+    impl Mutation {
+        async fn waits(&self, ctx: &Context<'_>) -> usize {
+            let held = Held::new(ctx);
+            held.log.wait().await;
+            *held.value
+        }
+
+        async fn fails(&self, ctx: &Context<'_>) -> Result<usize> {
+            let held = Held::new(ctx);
+            held.log.wait().await;
+            Err("no".into())
+        }
+    }
+
+    #[cfg(feature = "dynamic-schema")]
+    fn dynamic() -> AnyExecutor {
+        use graphql_turbo::dynamic::{Field, FieldFuture, Object, Schema, TypeRef};
+
+        let field = |name: &str, fails: bool| {
+            Field::new(name, TypeRef::named_nn(TypeRef::INT), move |ctx| {
+                FieldFuture::new(async move {
+                    let held = Held::new(ctx.ctx);
+                    held.log.wait().await;
+                    if fails {
+                        return Err("no".into());
+                    }
+                    Ok(Some(Value::from(*held.value)))
+                })
+            })
+        };
+        Schema::build("Query", Some("Mutation"), None)
+            .register(Object::new("Query").field(field("waits", false)))
+            .register(
+                Object::new("Mutation")
+                    .field(field("waits", false))
+                    .field(field("fails", true)),
+            )
+            .finish()
+            .unwrap()
+            .into_any()
+    }
+
+    let schemas = [
+        Schema::new(Query, Mutation, EmptySubscription)
+            .unwrap()
+            .into_any(),
+        #[cfg(feature = "dynamic-schema")]
+        dynamic(),
+    ];
+    for schema in schemas {
+        for (query, made) in [
+            ("mutation { a: waits b: waits c: waits }", 3),
+            ("mutation { a: waits fails c: waits }", 2),
+        ] {
+            let log = Arc::new(Log::default());
+            log.waits_once.store(true, SeqCst);
+            let (schema, request) = (schema.clone(), Request::new(query).data(log.clone()));
+            let mut answer: Answer = Box::pin(async move { schema.execute(request).await });
+            let (waits, text) = finish(&mut answer, &log, 1);
+            assert_eq!((waits, log.made.load(SeqCst)), (made, made), "{query}");
+            let has_data = text.contains(r#""data":{"a":7,"b":7,"c":7}"#);
+            assert_eq!(has_data, made == 3, "{text}");
         }
     }
 }

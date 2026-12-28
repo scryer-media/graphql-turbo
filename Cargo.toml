@@ -13,6 +13,7 @@ exclude = [
   "/AGENTS.md",
   "/ARCHITECTURE.md",
   "/benches/",
+  "/clippy.toml",
   "/docs/",
   "/integrations/README.md",
   "/renovate.json",

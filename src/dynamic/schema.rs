@@ -1,48 +1,25 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
-use std::{
-    any::{Any, TypeId},
-    fmt::Debug,
-    sync::Arc,
-};
+use std::{any::Any, fmt::Debug, sync::Arc};
 
-use futures_util::{
-    StreamExt,
-    future::{BoxFuture, FutureExt},
-    stream::BoxStream,
-};
-use graphql_turbo_parser::types::OperationType;
+use futures_util::{future::BoxFuture, stream::BoxStream};
 
 #[cfg(feature = "persisted-queries")]
 use crate::persisted_queries::{LoadError, PersistedQueryManifest};
 use crate::{
-    AnyExecutor, CustomDirectiveFactory, Data, ErrorCode, Executor, ID, InputValueError, QueryEnv,
-    Request, Response, SDLExportOptions, SchemaEnv, ServerError, ServerResult, SharedData,
-    TypeDirective, Value,
+    AnyExecutor, BatchRequest, BatchResponse, CustomDirectiveFactory, Data, Executor, ID,
+    InputValueError, Request, Response, SDLExportOptions, TypeDirective, ValidationMode, Value,
     dynamic::{
-        DynamicRequest, FieldFuture, FieldValue, Object, ResolverContext, Scalar, SchemaError,
-        Subscription, TypeRef, Union,
-        field::BoxResolverFn,
-        request::NULL_ROOT,
-        resolve::{Groups, resolve_container},
-        scalar::NATIVE,
-        r#type::Type,
+        DynamicRequest, FieldFuture, ResolverContext, Scalar, SchemaError, TypeRef, Union,
+        field::BoxResolverFn, scalar::NATIVE, r#type::Type,
     },
-    extensions::{ExtensionFactory, Extensions},
     hash::{HashMap, HashSet, IndexMap},
-    int_width::{OwnRules, OwnRulesStream},
     registry::{
         MetaType, Registry, RootNames, ScalarCheckFn, SchemaCoordinate, SchemaCoordinateError,
         SchemaElement, Text, scalar_check,
     },
-    response_stream::ResponseStream,
-    schema::{
-        Checks, ErrorMapper, Settings, complete, no_stream, no_subscription, prepare_request,
-        shared_setters,
-    },
-    subscription::{Begun, Responses},
-    types::introspection_only,
+    schema::{Kind, SchemaInner, Settings, shared_setters},
 };
 
 /// Dynamic schema builder
@@ -180,15 +157,12 @@ impl SchemaBuilder {
                 .insert(Text::Borrowed("_Entity"), Type::Union(entity));
         }
 
-        let inner = SchemaInner {
-            env: finished.env,
-            extensions: finished.extensions,
-            types: self.types,
-            checks: finished.checks,
-            error_mapper: finished.error_mapper,
+        let types = Types {
+            by_name: self.types,
             entity_resolver: self.entity_resolver,
+            is_validated: matches!(finished.checks.validation_mode, ValidationMode::Strict),
         };
-        Ok(Schema(Arc::new(inner)))
+        Ok(Schema(SchemaInner::new(Kind::Dynamic(types), finished)))
     }
 }
 
@@ -204,13 +178,13 @@ impl Debug for Schema {
     }
 }
 
-pub struct SchemaInner {
-    pub(crate) env: SchemaEnv,
-    pub(crate) types: IndexMap<Text, Type>,
-    extensions: Vec<Box<dyn ExtensionFactory>>,
-    pub(super) checks: Checks,
-    error_mapper: Option<ErrorMapper>,
-    pub(crate) entity_resolver: Option<BoxResolverFn>,
+/// What a dynamic schema has where another one has the types of Rust.
+pub(crate) struct Types {
+    pub(super) by_name: IndexMap<Text, Type>,
+    /// What finds the entities of a request, all of them at once.
+    pub(super) entity_resolver: Option<BoxResolverFn>,
+    /// Whether the values of a request were checked before a resolver is called.
+    pub(super) is_validated: bool,
 }
 
 impl Schema {
@@ -222,8 +196,7 @@ impl Schema {
 
     /// Access global data stored in the Schema
     pub fn data<D: Any + Send + Sync>(&self) -> Option<&D> {
-        let data = self.0.env.data.get(&TypeId::of::<D>())?;
-        data.downcast_ref()
+        self.0.data()
     }
 
     /// Create a schema builder
@@ -240,54 +213,6 @@ impl Schema {
         }
     }
 
-    fn create_extensions(&self, session_data: SharedData) -> Extensions {
-        Extensions::new(&self.0.extensions, self.0.env.clone(), session_data)
-    }
-
-    fn query_root(&self) -> ServerResult<&Object> {
-        self.0
-            .types
-            .get(&self.0.env.registry.query_type)
-            .and_then(Type::as_object)
-            .ok_or_else(|| {
-                ServerError::coded(ErrorCode::InternalServerError, "Query root not found", None)
-            })
-    }
-
-    fn mutation_root(&self) -> ServerResult<&Object> {
-        self.0
-            .env
-            .registry
-            .mutation_type
-            .as_ref()
-            .and_then(|mutation_name| self.0.types.get(mutation_name))
-            .and_then(Type::as_object)
-            .ok_or_else(|| {
-                ServerError::coded(
-                    ErrorCode::OperationNotSupported,
-                    "Mutation root not found",
-                    None,
-                )
-            })
-    }
-
-    fn subscription_root(&self) -> ServerResult<&Subscription> {
-        self.0
-            .env
-            .registry
-            .subscription_type
-            .as_ref()
-            .and_then(|subscription_name| self.0.types.get(subscription_name))
-            .and_then(Type::as_subscription)
-            .ok_or_else(|| {
-                ServerError::coded(
-                    ErrorCode::OperationNotSupported,
-                    "Subscription root not found",
-                    None,
-                )
-            })
-    }
-
     /// Returns SDL(Schema Definition Language) of this schema.
     pub fn sdl(&self) -> String {
         self.0.env.registry.export_sdl(Default::default())
@@ -296,41 +221,6 @@ impl Schema {
     /// Returns SDL(Schema Definition Language) of this schema with options.
     pub fn sdl_with_options(&self, options: SDLExportOptions) -> String {
         self.0.env.registry.export_sdl(options)
-    }
-
-    async fn execute_once(
-        &self,
-        env: &QueryEnv,
-        root_value: &FieldValue<'static>,
-        execute_data: Option<&Data>,
-    ) -> Response {
-        // execute
-        let groups = Groups::default();
-        let ctx = env.create_context(
-            &self.0.env,
-            None,
-            &env.prepared.operation.node.selection_set,
-            execute_data,
-        );
-        let (root, serial) = match &env.prepared.operation.node.ty {
-            OperationType::Query => (self.query_root(), false),
-            OperationType::Mutation => (self.mutation_root(), true),
-            OperationType::Subscription => return no_stream(),
-        };
-        let res = match root {
-            Ok(root) => resolve_container(self, root, &ctx, &groups, root_value, serial).await,
-            Err(err) => Err(err),
-        };
-
-        let mut resp = match res {
-            Ok(value) => Response::new(value.unwrap_or_default()),
-            Err(err) => Response::from_errors(vec![err]),
-        }
-        .http_headers(env.take_http_headers());
-
-        // All of the data was noted when it was made.
-        env.finish(&self.0.env, &mut resp, 0);
-        resp
     }
 
     /// Replace the queries that a schema with
@@ -349,86 +239,12 @@ impl Schema {
         &self,
         manifest: PersistedQueryManifest,
     ) -> Result<(), LoadError> {
-        let schema = &self.0;
-        // No request marks a list, so it is held to what the schema says.
-        let in_force = schema.checks.in_force(&schema.env, None);
-        schema
-            .checks
-            .persisted
-            .load(manifest, &schema.env, in_force)
+        self.0.load_persisted_queries(manifest)
     }
 
     /// Execute a GraphQL query.
     pub fn execute(&self, request: impl Into<DynamicRequest>) -> BoxFuture<'_, Response> {
-        self.execute_boxed(request.into())
-    }
-
-    fn execute_boxed(&self, mut request: DynamicRequest) -> BoxFuture<'_, Response> {
-        let format = request.inner.response_format;
-        let condition = std::mem::take(&mut request.inner.condition);
-        let complete = move |response| {
-            let mut response = complete(response, format, self.0.error_mapper.as_ref());
-            response.condition = condition;
-            response
-        };
-        if !self.0.extensions.iter().any(|factory| factory.is_enabled()) {
-            let future = self.answer(None, request);
-            Box::pin(OwnRules::new(future).map(complete))
-        } else {
-            let future = self.answer_with_hooks(request);
-            Box::pin(OwnRules::new(future).map(complete))
-        }
-    }
-
-    #[expect(
-        clippy::manual_async_fn,
-        reason = "the bound says once that the future is `Send`"
-    )]
-    fn answer_with_hooks(&self, request: DynamicRequest) -> impl Future<Output = Response> + Send {
-        async move {
-            let extensions = self.create_extensions(Default::default());
-            let answer = self.answer(Some(extensions.clone()), request);
-            futures_util::pin_mut!(answer);
-            extensions.request(&mut answer).await
-        }
-    }
-
-    /// `extensions` are those of the request, if the schema has any.
-    ///
-    /// Two futures as in a schema of types.
-    fn answer(
-        &self,
-        extensions: Option<Extensions>,
-        mut request: DynamicRequest,
-    ) -> impl Future<Output = Response> + Send {
-        let prepare = async move {
-            // None of the schema's are asked: there is none that is enabled.
-            let extensions = extensions
-                .unwrap_or_else(|| Extensions::new(&[], self.0.env.clone(), Default::default()));
-            let prepared =
-                prepare_request(extensions, &mut request.inner, &self.0.env, &self.0.checks).await;
-            (prepared, request.root_value)
-        };
-        prepare.then(move |(prepared, root_value)| async move {
-            let (env, cache_control) = match prepared {
-                Ok(prepared) => prepared,
-                Err(refusal) => return refusal.into_response(),
-            };
-            let root_value = root_value.as_deref().unwrap_or(&NULL_ROOT);
-            let env = &env;
-            if env.extensions.is_empty() {
-                let response = self.execute_once(env, root_value, None).await;
-                return response.cache_control(cache_control);
-            }
-            let execute = move |execute_data: Option<Data>| async move {
-                self.execute_once(env, root_value, execute_data.as_ref())
-                    .await
-                    .cache_control(cache_control)
-            };
-            env.extensions
-                .execute(env.prepared.name.as_deref(), execute)
-                .await
-        })
+        self.0.execute(request.into().inner)
     }
 
     /// Execute a GraphQL subscription with session data.
@@ -437,59 +253,8 @@ impl Schema {
         request: impl Into<DynamicRequest>,
         session_data: Arc<Data>,
     ) -> BoxStream<'static, Response> {
-        let schema = self.clone();
-        let mut request = request.into();
-        let format = request.inner.response_format;
-        let session_data = SharedData::from(session_data);
-        let extensions = self.create_extensions(session_data);
-
-        let stream = {
-            let schema = schema.clone();
-            let extensions = extensions.clone();
-
-            let begin = async move {
-                let prepared = prepare_request(
-                    extensions,
-                    &mut request.inner,
-                    &schema.0.env,
-                    &schema.0.checks,
-                );
-                let (env, cache_control) = match prepared.await {
-                    Ok(prepared) => prepared,
-                    Err(refusal) => return Begun::Answered(refusal.into_response()),
-                };
-
-                if env.prepared.operation.node.ty != OperationType::Subscription {
-                    let (env, schema, root_value) = (
-                        &env,
-                        &schema,
-                        request.root_value.as_deref().unwrap_or(&NULL_ROOT),
-                    );
-                    let execute = move |execute_data: Option<Data>| async move {
-                        schema
-                            .execute_once(env, root_value, execute_data.as_ref())
-                            .await
-                            .cache_control(cache_control)
-                    };
-                    let response = env
-                        .extensions
-                        .execute(env.prepared.name.as_deref(), execute);
-                    return Begun::Answered(response.await);
-                }
-
-                if introspection_only(&schema.0.env, &env) {
-                    return Begun::Answered(no_subscription());
-                }
-                if let Err(err) = schema.subscription_root() {
-                    return Begun::Answered(Response::from_request_errors(vec![err]));
-                }
-                Begun::Subscribed(subscribe(schema, env, request.root_value))
-            };
-            Responses::Beginning(Box::pin(begin))
-        };
-        OwnRulesStream::new(extensions.subscribe(stream.boxed()))
-            .map(move |response| complete(response, format, schema.0.error_mapper.as_ref()))
-            .boxed()
+        let request = request.into().inner;
+        self.0.clone().start_stream(request, session_data)
     }
 
     /// Execute a GraphQL subscription.
@@ -521,7 +286,14 @@ impl Schema {
 
 impl Executor for Schema {
     fn execute(&self, request: Request) -> impl Future<Output = Response> + Send {
-        Schema::execute(self, request)
+        self.0.execute(request)
+    }
+
+    fn execute_batch(
+        &self,
+        batch_request: BatchRequest,
+    ) -> impl Future<Output = BatchResponse> + Send {
+        self.0.execute_batch(batch_request)
     }
 
     fn execute_stream(
@@ -529,30 +301,14 @@ impl Executor for Schema {
         request: Request,
         session_data: Option<Arc<Data>>,
     ) -> BoxStream<'static, Response> {
-        Schema::execute_stream_with_session_data(self, request, session_data.unwrap_or_default())
+        self.0
+            .clone()
+            .start_stream(request, session_data.unwrap_or_default())
     }
 
-    // The default would be compiled in the crate that calls it.
     fn into_any(self) -> AnyExecutor {
-        AnyExecutor::new(self)
+        AnyExecutor(self.0)
     }
-}
-
-/// The responses of a subscription. It may be there for days, so it holds what the
-/// request came to and not the request.
-fn subscribe(
-    schema: Schema,
-    env: QueryEnv,
-    root_value: Option<Box<FieldValue<'static>>>,
-) -> BoxStream<'static, Response> {
-    ResponseStream::new(async move {
-        // It was there when the request was checked.
-        if let Ok(subscription) = schema.subscription_root() {
-            let root_value = root_value.as_deref().unwrap_or(&NULL_ROOT);
-            subscription.run(&schema, &env, root_value).await;
-        }
-    })
-    .boxed()
 }
 
 /// Adds the scalars of the library that something in the registry has, and that are not

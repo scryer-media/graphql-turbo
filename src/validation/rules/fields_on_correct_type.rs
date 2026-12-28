@@ -2,7 +2,7 @@
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
 use crate::{
-    ErrorCode, Positioned,
+    Positioned,
     parser::types::Field,
     validation::visitor::{Visitor, VisitorContext},
 };
@@ -16,13 +16,6 @@ impl<'a> Visitor<'a> for FieldsOnCorrectType {
             && !ctx.is_stopped()
             && ctx.field.is_none()
         {
-            let introspection = matches!(field.node.name.node.as_str(), "__schema" | "__type")
-                && parent_type.name() == ctx.registry.query_type;
-            let code = if introspection {
-                ErrorCode::IntrospectionDisabled
-            } else {
-                ErrorCode::ValidationFailed
-            };
             let names = parent_type
                 .fields()
                 .into_iter()
@@ -32,8 +25,7 @@ impl<'a> Visitor<'a> for FieldsOnCorrectType {
                 names.map(AsRef::as_ref),
                 &field.node.name.node,
             );
-            ctx.report_coded_error(
-                code,
+            ctx.report_error(
                 vec![field.pos],
                 format!(
                     "Unknown field \"{}\" on type \"{}\".{suggestion}",

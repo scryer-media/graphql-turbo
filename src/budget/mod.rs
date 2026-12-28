@@ -9,7 +9,6 @@ mod response;
 pub(crate) mod side_by_side;
 pub(crate) mod turns;
 mod validation;
-mod waiting;
 pub(crate) mod weight;
 
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
@@ -18,7 +17,6 @@ pub(crate) use self::ahead::Ahead;
 pub(crate) use self::input::{Charged, Values};
 pub(crate) use self::response::{Answer, CHARGED_ALONE, CHARGED_AT_ONCE, Kept, KeptText};
 pub(crate) use self::validation::{Stepped, Steps, Walked};
-pub(crate) use self::waiting::Waits;
 pub(crate) use self::weight::{literal_weight, text_weight, weight};
 use crate::{ErrorCode, LimitKind, ServerError, ServerResult, validation::Limits};
 
@@ -59,7 +57,8 @@ pub(crate) struct Counters {
 /// request has itself are what each of its answers may read beyond the limit.
 #[derive(Debug, Default)]
 pub(crate) struct Requested {
-    /// How many fields and items wait for something, see [`Waits`].
+    /// How many fields and items wait for something, see
+    /// [`SideBySide`](side_by_side::SideBySide).
     pending: AtomicU32,
     /// How many input values the request has itself, without those of its variables unless
     /// it is in a batch. It stays at the most that fits here.

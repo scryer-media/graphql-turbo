@@ -9,6 +9,8 @@ use std::{
     sync::Arc,
 };
 
+#[cfg(feature = "dynamic-schema")]
+use crate::dynamic::Types;
 #[cfg(all(feature = "resolvers", feature = "persisted-queries"))]
 use crate::persisted_queries::PersistedQueries;
 use crate::{
@@ -32,10 +34,9 @@ use crate::{
 mod run;
 mod settings;
 
-pub(crate) use settings::{Settings, shared_setters};
-
 #[cfg(feature = "dynamic-schema")]
-pub(crate) use run::{complete, no_stream, no_subscription, prepare_request};
+pub(crate) use run::no_object;
+pub(crate) use settings::{Finished, Settings, shared_setters};
 
 /// Introspection mode
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Default)]
@@ -70,7 +71,7 @@ struct Parts {
 }
 
 /// The roots themselves. Without the feature `resolvers` nothing asks them.
-struct RootObjects {
+pub(crate) struct RootObjects {
     #[cfg(feature = "resolvers")]
     query: Box<dyn Viewed>,
     #[cfg(feature = "resolvers")]
@@ -192,14 +193,7 @@ impl Parts {
         // Types may have been added since the registry was created.
         self.registry.inherit_interfaces();
         let finished = self.settings.finish(self.registry)?;
-        Ok(Arc::new(SchemaInner {
-            objects: self.objects,
-            checks: finished.checks,
-            error_mapper: finished.error_mapper,
-            #[cfg(feature = "resolvers")]
-            extensions: finished.extensions,
-            env: finished.env,
-        }))
+        Ok(SchemaInner::new(Kind::Rust(self.objects), finished))
     }
 }
 
@@ -225,15 +219,43 @@ impl Deref for SchemaEnv {
     }
 }
 
-/// What a [`Schema`] holds. Like [`Parts`], it does not name the types of the
-/// roots: requests run in this crate, whatever the schema.
+/// What the types of a schema are made of, which is all that two schemas differ in.
+pub(crate) enum Kind {
+    /// They are types of Rust, and the roots know the others.
+    Rust(RootObjects),
+    /// They were made at run time, and go by their names.
+    #[cfg(feature = "dynamic-schema")]
+    Dynamic(Types),
+}
+
+/// What a schema holds, whether it is a [`Schema`] or a dynamic one. Like [`Parts`], it
+/// does not name the types of the roots: requests run in this crate, whatever the
+/// schema.
 pub(crate) struct SchemaInner {
-    objects: RootObjects,
+    kind: Kind,
     pub(crate) checks: Checks,
     error_mapper: Option<ErrorMapper>,
     #[cfg(feature = "resolvers")]
     pub(crate) extensions: Vec<Box<dyn ExtensionFactory>>,
     pub(crate) env: SchemaEnv,
+}
+
+impl SchemaInner {
+    pub(crate) fn new(kind: Kind, finished: Finished) -> Arc<Self> {
+        Arc::new(Self {
+            kind,
+            checks: finished.checks,
+            error_mapper: finished.error_mapper,
+            #[cfg(feature = "resolvers")]
+            extensions: finished.extensions,
+            env: finished.env,
+        })
+    }
+
+    pub(crate) fn data<D: Any + Send + Sync>(&self) -> Option<&D> {
+        let data = self.env.data.get(&TypeId::of::<D>())?;
+        data.downcast_ref()
+    }
 }
 
 /// GraphQL schema.
@@ -396,11 +418,7 @@ where
 
     /// Access global data stored in the Schema
     pub fn data<D: Any + Send + Sync>(&self) -> Option<&D> {
-        self.0
-            .env
-            .data
-            .get(&TypeId::of::<D>())
-            .and_then(|d| d.downcast_ref::<D>())
+        self.0.data()
     }
 }
 

@@ -1,0 +1,7 @@
+# What begins several things at once, and waits for them, goes through `budget::side_by_side`:
+# that is where `limit_waiting` is asked, and where what is not finished ends.
+disallowed-methods = [
+  { path = "futures_util::future::join_all", reason = "use `budget::side_by_side`, which respects `limit_waiting`" },
+  { path = "futures_util::future::try_join_all", reason = "use `budget::side_by_side`, which respects `limit_waiting`" },
+  { path = "futures_util::stream::FuturesUnordered::new", reason = "use `budget::side_by_side`, which respects `limit_waiting`" },
+]

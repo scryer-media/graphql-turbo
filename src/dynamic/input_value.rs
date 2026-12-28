@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
-use std::{borrow::Cow, sync::OnceLock};
+use std::sync::OnceLock;
 
 use super::{Directive, checks::Steps, directive::to_meta_directive_invocation};
-use crate::hash::IndexMap;
 use crate::{
-    Context, CustomValidator, InputType, Name, ServerResult, Value,
+    CustomValidator, InputType, Name, Value,
     dynamic::TypeRef,
     registry::{Deprecation, MetaInputValue, Text},
 };
@@ -140,19 +139,4 @@ impl InputValue {
     pub(super) fn key(&self) -> Name {
         self.key.get_or_init(|| Name::new(&self.name)).clone()
     }
-}
-
-/// The arguments of a field, as the request has them.
-pub(crate) fn given_arguments<'a>(
-    ctx: &'a Context<'a>,
-) -> ServerResult<IndexMap<Name, Cow<'a, Value>>> {
-    let mut args = IndexMap::default();
-    for (name, value) in &ctx.item.node.arguments {
-        // Drop omitted variable-backed arguments instead of materializing them as
-        // `null`.
-        if let Some(value) = ctx.lend_input_value(value)? {
-            args.insert(name.node.clone(), value);
-        }
-    }
-    Ok(args)
 }

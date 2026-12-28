@@ -1416,6 +1416,7 @@ impl<K: Send + Sync + Hash + Eq + Clone + 'static, T: Loader<K>> Submitted<K, T>
 }
 
 #[cfg(test)]
+#[allow(clippy::disallowed_methods)] // The keys are asked for outside of a request.
 mod tests {
     use super::*;
     use crate::runtime::{TokioSpawner, TokioTimer};

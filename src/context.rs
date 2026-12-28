@@ -542,18 +542,6 @@ impl<'a, T> ContextBase<'a, T> {
             .map_err(|err| *err)
     }
 
-    /// The same, but the value of a variable is lent.
-    #[cfg(feature = "dynamic-schema")]
-    pub(crate) fn lend_input_value(
-        &self,
-        value: &'a Positioned<InputValue>,
-    ) -> ServerResult<Option<std::borrow::Cow<'a, Value>>> {
-        self.query_env
-            .supply_input_value(&self.schema_env.limits, &value.node, value.pos, None)
-            .map(|(value, charged)| value.into_cow(charged))
-            .map_err(|err| *err)
-    }
-
     #[doc(hidden)]
     #[must_use]
     pub fn with_index(&'a self, idx: usize) -> ContextBase<'a, T>
