@@ -352,7 +352,10 @@ fn resolve_rows<'a>(items: Items<'a>, which: Option<&'a [u32]>, place: Place<'a>
         );
         let column = column.await.with_nulls(None, each.nullable, &place);
         #[cfg(feature = "incremental-delivery")]
-        let column = stay_cells(place.base.query_env, column, kept, &place.paths).await;
+        if !kept.is_empty() {
+            let left = stay_cells(place.base.query_env, column, kept, &place.paths);
+            return Box::pin(left).await;
+        }
         column
     })
 }
@@ -686,15 +689,20 @@ pub(super) fn resolve_list_rows<'a>(
         let list = column.await?.into_list(items.len(), &scope);
         #[cfg(feature = "incremental-delivery")]
         if stays || streamed.is_some() {
-            let mut later = Later::new(ctx.query_env);
-            if stays {
-                later.add(Run::Column(rows));
-            }
-            let id = stay_list(ctx, list?, streamed.as_ref(), &mut later).await;
-            if let (Some(streamed), Some(id)) = (streamed, id) {
-                later.add(send_rows(ctx, field, all, streamed.initial, id));
-            }
-            poll_fn(|cx| later.poll(cx)).await;
+            let list = list?;
+            // Boxed, so that a list without any of this has no room for it.
+            Box::pin(async move {
+                let mut later = Later::new(ctx.query_env);
+                if stays {
+                    later.add(Run::Column(rows));
+                }
+                let id = stay_list(ctx, list, streamed.as_ref(), &mut later).await;
+                if let (Some(streamed), Some(id)) = (streamed, id) {
+                    later.add(send_rows(ctx, field, all, streamed.initial, id));
+                }
+                poll_fn(|cx| later.poll(cx)).await;
+            })
+            .await;
             return Ok(Value::Null);
         }
         list
@@ -799,9 +807,6 @@ async fn stay_cells(
     kept: Vec<Kept<'_>>,
     paths: &Paths<'_>,
 ) -> Column {
-    if kept.is_empty() {
-        return column;
-    }
     give_column(env, column).await;
     let mut later = Later::new(env);
     for (row, run) in kept {
@@ -1359,7 +1364,6 @@ async fn resolve_objects<'a>(
     };
     let serial = first.is_serial();
     let distinct = Distinct::of(objects);
-    #[cfg_attr(feature = "incremental-delivery", expect(unused_mut))]
     let mut objects_at = InRows {
         paths: place.paths,
         rows: &rows,
@@ -1401,13 +1405,22 @@ async fn resolve_objects<'a>(
     let level = SideBySide::new(scope.requested(), Siblings::Fields, order);
     let Ok(()) = resolve_all(level, scope.limits(), others.len(), &mut columns).await;
     #[cfg(feature = "incremental-delivery")]
-    let kept_columns = columns.kept;
+    let (mut columns, kept_columns) = columns.into_parts();
+    #[cfg(not(feature = "incremental-delivery"))]
     let mut columns = columns.columns;
-    // Nothing waits for these any more. A column that stays has them.
+    // Nothing waits for these any more, unless a column stays and has them.
     #[cfg(not(feature = "incremental-delivery"))]
     {
         objects_at.all = OnceLock::new();
     }
+    #[cfg(feature = "incremental-delivery")]
+    let kept_columns = if kept_columns.is_empty() {
+        drop(kept_columns);
+        objects_at.all = OnceLock::new();
+        Vec::new()
+    } else {
+        kept_columns
+    };
 
     let written = Written {
         objects,
@@ -1469,7 +1482,8 @@ async fn resolve_objects<'a>(
         ..Column::default()
     };
     #[cfg(feature = "incremental-delivery")]
-    if let Some(cells) = &column.cells.any
+    if place.base.query_env.later.is_some()
+        && let Some(cells) = &column.cells.any
         && cells.iter().any(|cell| matches!(cell, Cell::Error(_)))
     {
         let failed = cells.iter().map(|cell| matches!(cell, Cell::Error(_)));
@@ -1479,26 +1493,25 @@ async fn resolve_objects<'a>(
     let column = column.with_nulls(picks, rows.nullable, place);
     #[cfg(feature = "incremental-delivery")]
     if !(kept_columns.is_empty() && kept.is_empty() && plan.later.is_empty()) {
-        give_column(place.base.query_env, column).await;
-        let mut later = Later::new(place.base.query_env);
-        let left = (0..objects.len()).filter(|at| !objects_at.is_gone(*at));
-        add_parts(
-            objects,
-            left.collect(),
-            &rows,
-            place,
-            &plan.later,
-            &mut later,
-        );
-        for run in kept_columns {
-            later.add(Run::Column(run));
-        }
-        for (at, run) in kept {
-            if !objects_at.is_gone(at) {
-                later.add(run);
+        // Boxed, so that objects without any of this have no room for it.
+        let (rows, objects_at) = (&rows, &objects_at);
+        Box::pin(async move {
+            give_column(place.base.query_env, column).await;
+            let mut later = Later::new(place.base.query_env);
+            let left = (0..objects.len()).filter(|at| !objects_at.is_gone(*at));
+            let left = left.collect();
+            add_parts(objects, left, rows, place, &plan.later, &mut later);
+            for run in kept_columns {
+                later.add(Run::Column(run));
             }
-        }
-        later.run().await;
+            for (at, run) in kept {
+                if !objects_at.is_gone(at) {
+                    later.add(run);
+                }
+            }
+            later.run().await;
+        })
+        .await;
         return Column::default();
     }
     column
@@ -1809,6 +1822,15 @@ struct Columns<'r> {
     kept: Vec<BoxColumn<'r>>,
 }
 
+#[cfg(feature = "incremental-delivery")]
+impl<'r> Columns<'r> {
+    /// Without what the columns were made of, which nothing has borrowed after this if
+    /// none stays.
+    fn into_parts(self) -> (Vec<Column>, Vec<BoxColumn<'r>>) {
+        (self.columns, self.kept)
+    }
+}
+
 impl<'r> Futures for Columns<'r> {
     type Future = BoxColumn<'r>;
     /// Each has the errors of its field.
@@ -1867,7 +1889,10 @@ impl<'r> Futures for Columns<'r> {
             );
             let column = column.await;
             #[cfg(feature = "incremental-delivery")]
-            let column = stay_cells(ctx.query_env, column, kept, &paths).await;
+            if !kept.is_empty() {
+                let left = stay_cells(ctx.query_env, column, kept, &paths);
+                return Box::pin(left).await;
+            }
             column
         })))
     }

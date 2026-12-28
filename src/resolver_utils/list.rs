@@ -154,8 +154,8 @@ impl<'a> ToldItems<'a> {
             let result = or_null(result, !told.ty.ends_with('!'), ctx);
             #[cfg(feature = "incremental-delivery")]
             let result = match result {
-                Ok(value) => Ok(work.goes_on(value).await),
-                err => err,
+                Ok(value) if work.stays() => Ok(Box::pin(work.goes_on(value)).await),
+                result => result,
             };
             result
         })
@@ -603,7 +603,10 @@ pub(super) async fn resolve_items<'a>(
     #[cfg(feature = "incremental-delivery")]
     let all = items;
     #[cfg(feature = "incremental-delivery")]
-    let streamed = streamed(ctx, field)?.filter(|streamed| streamed.initial < all.len());
+    let streamed = match &ctx.query_env.later {
+        Some(_) => streamed(ctx, field)?.filter(|streamed| streamed.initial < all.len()),
+        None => None,
+    };
     #[cfg(feature = "incremental-delivery")]
     let items = match &streamed {
         Some(streamed) => all.first(streamed.initial),

@@ -942,8 +942,10 @@ pub(super) fn resolve_field<'a>(
                 .await
                 .or_else(|err| failed(&ctx, planned.nullable, err).map(Some));
             #[cfg(feature = "incremental-delivery")]
-            if let Ok(Some(value)) = result {
-                return Ok(Some(future.goes_on(value).await));
+            if future.stays()
+                && let Ok(Some(value)) = result
+            {
+                return Ok(Some(Box::pin(future.goes_on(value)).await));
             }
             result
         });

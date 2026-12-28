@@ -1243,7 +1243,7 @@ impl<'a> Fields<'a> {
     }
 
     /// Makes the slot of a field, if it is to have one, and calls its resolver.
-    // This is apart for the reason that `Set::write_or_start` is.
+    // This is apart for the reason that `Set::write_now` is.
     #[inline]
     fn start_slot<F: Form>(
         &mut self,
@@ -1536,14 +1536,15 @@ impl<'a> Left<'a> {
             if plan.is_checked {
                 scope.check(out).map_err(|err| *err)?;
             }
-            let resolver = if EACH {
-                set.start_apart(planned, &mut self.contexts, out)?
+            let resolver = if EACH && planned.source != Source::Typename && set.apart(planned) {
+                begin_field(planned, out);
+                Begin::Whole(set.resolve(planned))
+            } else if set.write_now(planned, out).map_err(|err| *err)? {
+                continue;
             } else {
-                set.write_or_start(planned, &mut self.contexts, out)?
+                set.begin(planned, &mut self.contexts)
             };
-            if let Some(resolver) = resolver
-                && start_late(waker, set, resolver, out, late)?
-            {
+            if start_late(waker, set, resolver, out, late)? {
                 // Another object may do this too, and then it is one of the two.
                 let waits = u32::try_from(late.len()).unwrap_or(u32::MAX);
                 if waits > plan.waits.load(Ordering::Relaxed) {
@@ -1648,6 +1649,7 @@ impl<'a> Open<'a> {
 
     /// Gives the text, and goes on with what is left if there is any.
     #[cfg(feature = "incremental-delivery")]
+    #[cold]
     #[inline(never)]
     fn stay<F: Form>(&mut self, value: Value, set: &Set<'a, F>) -> Poll<ServerResult<Value>> {
         let late = std::mem::take(&mut self.fields.late);
@@ -1691,17 +1693,36 @@ fn write_at_once<'a, F: Form>(
     let mut out = text_of(set.plan, &set.scope);
     let mut late = Vec::new();
     match left.write(cx.waker(), set, &mut out, &mut late)? {
-        // Only what stays is in `late` once all of it is written.
         #[cfg(feature = "incremental-delivery")]
-        Begun::All if !(late.is_empty() && set.plan.later.is_empty()) => {
-            let value = set.scope.finish(out)?;
-            let open = open.insert(Open::new(&set.scope, order, size_of_val(contexts)));
-            open.fields.late = late;
-            open.stay(value, set)
+        Begun::All if set.scope.query_env.later.is_some() => {
+            stay_at_once(set, contexts, (open, order), (&mut out, &mut late))
         }
         Begun::All => Poll::Ready(set.scope.finish(out)),
         Begun::Waits => open_at(cx, set, contexts, (open, order), (out, late), &left),
     }
+}
+
+/// What becomes of an object that has all of its text, if some of it may be left. Only what
+/// stays is in `late` by then. Both are borrowed, so that nothing is moved for the objects
+/// that do not come here.
+#[cfg(feature = "incremental-delivery")]
+#[cold]
+#[inline(never)]
+fn stay_at_once<'a, F: Form>(
+    set: &Set<'a, F>,
+    contexts: &'a [Context<'a>],
+    (open, order): (&mut Option<Open<'a>>, Order),
+    (out, late): (&mut JsonWriter, &mut Vec<Option<LateField<'a>>>),
+) -> Poll<ServerResult<Value>> {
+    let value = set
+        .scope
+        .finish(std::mem::replace(out, JsonWriter::with_capacity(0)))?;
+    if late.is_empty() && set.plan.later.is_empty() {
+        return Poll::Ready(Ok(value));
+    }
+    let open = open.insert(Open::new(&set.scope, order, size_of_val(contexts)));
+    open.fields.late = std::mem::take(late);
+    open.stay(value, set)
 }
 
 /// Goes on with the first field that has to wait after all.
@@ -1799,60 +1820,46 @@ impl<'a, F: Form> Set<'a, F> {
         Begin::Whole(self.resolve(planned))
     }
 
-    /// Writes a field, or its key and gives what resolves it.
+    /// Writes a field, or only its key if there is something to resolve for it. Says which
+    /// of them it was: then [`Set::begin`] is next.
+    // What resolves it is not returned: the caller would copy it for every field before it
+    // asks if there is any.
     // Not inlined without optimizations: its caller would have a large frame then, for all
     // that is in a field.
     #[cfg_attr(not(unoptimized), inline(always))]
-    fn write_or_start(
+    fn write_now(
         &self,
         planned: &'a PlannedField,
-        contexts: &mut std::slice::Iter<'a, Context<'a>>,
         out: &mut JsonWriter,
-    ) -> ServerResult<Option<Begin<'a, F>>> {
+    ) -> Result<bool, Box<ServerError>> {
         let scope = &self.scope;
         begin_field(planned, out);
         match planned.source {
             Source::Typename => {
                 out.string(&self.plan.type_name);
-                Ok(None)
+                Ok(true)
             }
             Source::Now(slot) | Source::Nested(slot) => {
                 let mark = out.mark();
                 if write_held::<F>(&self.object, planned, slot, scope, out) {
-                    return Ok(None);
+                    return Ok(true);
                 }
                 out.rollback(mark);
                 if planned.settled() == Some(true)
                     && let Some(at) = &self.ctx.path_node
                 {
-                    write_nested::<F>(&self.object, planned, slot, scope, at, out)
-                        .map_err(|err| *err)?;
-                    return Ok(None);
+                    write_nested::<F>(&self.object, planned, slot, scope, at, out)?;
+                    return Ok(true);
                 }
-                Ok(Some(Begin::Whole(self.resolve(planned))))
+                Ok(false)
             }
             Source::Quick(slot) => {
                 let ctx = scope.context(self.ctx.path_node.as_ref(), planned);
-                write_quick::<F>(&self.object, planned, slot, scope, &ctx, out)
-                    .map_err(|err| *err)?;
-                Ok(None)
+                write_quick::<F>(&self.object, planned, slot, scope, &ctx, out)?;
+                Ok(true)
             }
-            _ => Ok(Some(self.begin(planned, contexts))),
+            _ => Ok(false),
         }
-    }
-
-    /// The same for a field of [`Left::write_apart`].
-    fn start_apart(
-        &self,
-        planned: &'a PlannedField,
-        contexts: &mut std::slice::Iter<'a, Context<'a>>,
-        out: &mut JsonWriter,
-    ) -> ServerResult<Option<Begin<'a, F>>> {
-        if planned.source == Source::Typename || !self.apart(planned) {
-            return self.write_or_start(planned, contexts, out);
-        }
-        begin_field(planned, out);
-        Ok(Some(Begin::Whole(self.resolve(planned))))
     }
 
     /// The future that does all there is to do for a field.

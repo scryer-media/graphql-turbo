@@ -166,7 +166,10 @@ pub(crate) async fn resolve_query_field<'a>(
             let values = entities.values.into_iter().map(Option::unwrap_or_default);
             let value = Value::List(values.collect());
             #[cfg(feature = "incremental-delivery")]
-            let value = stay_values(ctx.query_env, value, entities.kept).await;
+            if !entities.kept.is_empty() {
+                let left = stay_values(ctx.query_env, value, entities.kept);
+                return Ok(Box::pin(left).await);
+            }
             Ok(value)
         }
     }

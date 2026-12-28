@@ -106,6 +106,37 @@ impl Outbox {
         state.notes.completed.push(CompletedPart { id, errors });
     }
 
+    /// See [`early`].
+    #[cold]
+    #[inline(never)]
+    fn take_value(&self) -> Option<Value> {
+        let mut state = self.lock();
+        let is_value = |early: &mut Early| matches!(early, Early::Value(_));
+        match state.early.take_if(is_value)? {
+            Early::Value(value) => Some(value),
+            Early::Column(_) => None,
+        }
+    }
+
+    /// See [`early_column`].
+    #[cold]
+    #[inline(never)]
+    fn take_column(&self) -> Option<Column> {
+        let mut state = self.lock();
+        let is_column = |early: &mut Early| matches!(early, Early::Column(_));
+        match state.early.take_if(is_column)? {
+            Early::Column(column) => Some(column),
+            Early::Value(_) => None,
+        }
+    }
+
+    /// See [`is_early`].
+    #[cold]
+    #[inline(never)]
+    fn has_early(&self) -> bool {
+        self.lock().early.is_some()
+    }
+
     /// What to say next, if there is anything.
     pub(crate) fn take(&self) -> Option<Delivery> {
         let mut state = self.lock();
@@ -120,36 +151,33 @@ impl Outbox {
 
 /// The text of something that was polled just now and says that it waits, if it is there
 /// and only some of it is left.
-#[inline]
+///
+/// Whatever waits asks for it, so a request that leaves nothing for later is to see at one
+/// glance that there is none.
+#[inline(always)]
 pub(crate) fn early(env: &QueryEnv) -> Option<Value> {
-    let mut state = env.later.as_ref()?.lock();
-    let given = state
-        .early
-        .take_if(|early| matches!(early, Early::Value(_)));
-    match given? {
-        Early::Value(value) => Some(value),
-        Early::Column(_) => None,
+    match &env.later {
+        None => None,
+        Some(outbox) => outbox.take_value(),
     }
 }
 
 /// The same for a column.
-#[inline]
+#[inline(always)]
 pub(super) fn early_column(env: &QueryEnv) -> Option<Column> {
-    let mut state = env.later.as_ref()?.lock();
-    let given = state
-        .early
-        .take_if(|early| matches!(early, Early::Column(_)));
-    match given? {
-        Early::Column(column) => Some(column),
-        Early::Value(_) => None,
+    match &env.later {
+        None => None,
+        Some(outbox) => outbox.take_column(),
     }
 }
 
 /// Whether there is such a text, or a column.
-#[inline]
+#[inline(always)]
 pub(crate) fn is_early(env: &QueryEnv) -> bool {
-    let outbox = env.later.as_ref();
-    outbox.is_some_and(|outbox| outbox.lock().early.is_some())
+    match &env.later {
+        None => false,
+        Some(outbox) => outbox.has_early(),
+    }
 }
 
 /// Waits for one poll.
@@ -196,6 +224,11 @@ where
             future,
             stays: false,
         }
+    }
+
+    /// Whether there is something to go on with.
+    pub(super) const fn stays(&self) -> bool {
+        self.stays
     }
 
     /// Gives the value, and goes on with what is left. If the value is null by now, there
@@ -510,12 +543,10 @@ pub(super) fn streamed<'a>(
     ctx: &ContextSelectionSet<'a>,
     field: &'a Positioned<Field>,
 ) -> ServerResult<Option<Streamed<'a>>> {
-    if ctx.query_env.later.is_none()
-        || !matches!(
-            ctx.path_node.as_ref().map(|node| node.segment),
-            Some(QueryPathSegment::Name(_))
-        )
-    {
+    if !matches!(
+        ctx.path_node.as_ref().map(|node| node.segment),
+        Some(QueryPathSegment::Name(_))
+    ) {
         return Ok(None);
     }
     // These come together, whatever resolves them. The specification leaves it to the

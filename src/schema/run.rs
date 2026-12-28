@@ -999,7 +999,8 @@ async fn prepare_request(
 
     variables_checked.map_err(|err| *err)?;
     let operation_name = request.operation_name.as_deref();
-    let prepared = match known {
+    #[cfg_attr(not(feature = "incremental-delivery"), expect(unused_mut))]
+    let mut prepared = match known {
         Some(known) => known.prepare(operation_name, &request.variables),
         None => PreparedOperation::new(
             Arc::unwrap_or_clone(document),
@@ -1012,22 +1013,25 @@ async fn prepare_request(
         return Err(Refusal::NeedsPost);
     }
 
-    // An event is one response.
     #[cfg(feature = "incremental-delivery")]
-    if prepared.has_later() && prepared.operation.node.ty == OperationType::Subscription {
-        let err = ServerError::coded(
-            ErrorCode::OperationNotSupported,
-            "A subscription cannot have `@defer` or `@stream`.",
-            Some(prepared.operation.pos),
-        );
-        return Err(err.into());
+    let mut later = None;
+    #[cfg(feature = "incremental-delivery")]
+    if prepared.has_later() {
+        // An event is one response.
+        if prepared.operation.node.ty == OperationType::Subscription {
+            let err = ServerError::coded(
+                ErrorCode::OperationNotSupported,
+                "A subscription cannot have `@defer` or `@stream`.",
+                Some(prepared.operation.pos),
+            );
+            return Err(err.into());
+        }
+        if request.single_response {
+            prepared = prepared.in_one();
+        } else {
+            later = Some(Box::default());
+        }
     }
-    #[cfg(feature = "incremental-delivery")]
-    let prepared = if request.single_response {
-        prepared.in_one()
-    } else {
-        prepared
-    };
 
     let (answer, requested) = (Answer::default(), Requested::default());
     let batch = request.batch.as_deref();
@@ -1055,8 +1059,6 @@ async fn prepare_request(
             limits_used: used,
         })
     });
-    #[cfg(feature = "incremental-delivery")]
-    let later = prepared.has_later().then(Default::default);
     let env = QueryEnvInner {
         #[cfg(feature = "incremental-delivery")]
         later,
