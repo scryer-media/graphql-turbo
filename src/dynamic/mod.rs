@@ -67,7 +67,7 @@ pub(crate) use resolve::{AllEntities, resolve_root};
 pub use scalar::Scalar;
 pub(crate) use schema::Types;
 pub use schema::{Schema, SchemaBuilder};
-pub(crate) use subscription::run_dynamic_subscription;
+pub(crate) use subscription::Named;
 pub use subscription::{Subscription, SubscriptionField, SubscriptionFieldFuture};
 pub use r#type::Type;
 pub use type_ref::TypeRef;
