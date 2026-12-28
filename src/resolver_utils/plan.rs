@@ -3,12 +3,12 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize};
 
-use graphql_turbo_value::Key;
+use graphql_turbo_value::{Key, Rendered};
 
 use crate::{
     Context, ContextBase, Data, ErrorCode, JsonWriter, Name, Positioned, QueryPathNode,
     QueryPathSegment, SchemaEnv, ServerError, ServerResult, Value,
-    budget::{CHARGED_ALONE, CHARGED_AT_ONCE, Counters, Meter, Noted, Requested},
+    budget::{CHARGED_ALONE, CHARGED_AT_ONCE, Counters, Kept, KeptText, Requested},
     context::{QueryEnv, is_same_name},
     hash::{HashMap, IndexSet},
     merged_fields::difference,
@@ -79,12 +79,6 @@ impl<'a> WriteScope<'a> {
         counters.check(&self.schema_env.limits).map_err(Box::new)
     }
 
-    /// Where it is counted what is used up.
-    #[inline]
-    pub(super) fn meter(&self) -> Meter<'a> {
-        self.query_env.meter()
-    }
-
     /// What the answer has used up.
     #[inline]
     pub(super) fn counters(&self) -> &'a Counters {
@@ -123,30 +117,35 @@ impl<'a> WriteScope<'a> {
     #[cold]
     #[inline(never)]
     fn charge(&self, out: &mut JsonWriter) -> Result<(), Box<ServerError>> {
-        let len = out.uncharged();
-        out.charge();
-        self.add_bytes(len).map(|_| ())
+        self.add_bytes(out.charge())
     }
 
     /// Notes some of the response that is no text yet.
-    pub(crate) fn add_bytes(&self, len: usize) -> Result<Noted, Box<ServerError>> {
+    pub(crate) fn add_bytes(&self, len: usize) -> Result<(), Box<ServerError>> {
         let meter = self.query_env.meter();
         meter.add_bytes(len);
         meter.counters.noted(&self.schema_env.limits)
     }
 
     /// Notes text that is kept while something is waited for: there may be many that are
-    /// kept so. `later` is how much of it is not yet known to be in the response.
+    /// kept so.
     #[inline]
-    pub(super) fn check_kept(
-        &self,
-        out: &mut JsonWriter,
-        later: usize,
-    ) -> Result<(), Box<ServerError>> {
+    pub(super) fn check_kept(&self, out: &mut JsonWriter) -> Result<(), Box<ServerError>> {
         if out.uncharged() < CHARGED_ALONE {
             return Ok(());
         }
-        self.add_bytes(out.charge_all_but(later)).map(|_| ())
+        self.charge(out)
+    }
+
+    /// Notes text, to keep it until all it goes into is there.
+    pub(super) fn keep_text(&self, text: Rendered) -> Result<KeptText, Box<ServerError>> {
+        let meter = self.query_env.meter();
+        meter.keep_text(text, &self.schema_env.limits)
+    }
+
+    /// Notes a value, to keep it until there is what goes before it.
+    pub(super) fn keep(&self, value: Value) -> Result<Kept, Box<ServerError>> {
+        self.query_env.meter().keep(value, &self.schema_env.limits)
     }
 
     /// Ends a text that is kept until there is what goes before it.

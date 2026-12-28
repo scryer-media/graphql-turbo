@@ -162,6 +162,7 @@ impl QueryEnv {
 
     /// Starts the answer to an event. It is of the same request, but has neither the
     /// errors of another event nor what that used up.
+    #[inline]
     pub(crate) fn start_event(&mut self) {
         let fresh = Answer::default();
         // The last event is over, so its memory is free unless something kept it.
@@ -180,8 +181,9 @@ impl QueryEnv {
     #[inline]
     pub(crate) fn meter(&self) -> Meter<'_> {
         match (&self.1, &self.0.batch) {
+            (Some(event), _) => Meter::new(&event.counters, &self.0.requested),
             (None, Some(batch)) => batch.meter(),
-            _ => Meter::new(&self.answer().counters, &self.0.requested),
+            (None, None) => Meter::new(&self.0.answer.counters, &self.0.requested),
         }
     }
 

@@ -5,9 +5,11 @@
 
 use std::sync::{Mutex, OnceLock, atomic::Ordering};
 
+use graphql_turbo_value::Rendered;
+
 use super::{Counters, Meter};
 use crate::{
-    ErrorCode, PathSegment, Response, ServerError, ServerResult, Value,
+    ErrorCode, JsonWriter, PathSegment, Response, ServerError, ServerResult, Value,
     document_cache::PreparedOperation, error_order, validation::Limits,
 };
 
@@ -70,11 +72,11 @@ impl Counters {
 
     /// Says that what was added is noted, unless the response is refused.
     #[inline]
-    pub(crate) fn noted(&self, limits: &Limits) -> Result<Noted, Box<ServerError>> {
+    pub(crate) fn noted(&self, limits: &Limits) -> Result<(), Box<ServerError>> {
         if self.is_over(limits) {
             self.check(limits).map_err(Box::new)?;
         }
-        Ok(Noted(()))
+        Ok(())
     }
 
     /// The error if it is.
@@ -121,66 +123,55 @@ pub(crate) const CHARGED_AT_ONCE: usize = 64 * 1024;
 /// list.
 pub(crate) const CHARGED_ALONE: usize = 256;
 
-/// Says that a part of the response is noted, so that it may be kept. What is only a
-/// little is noted by [`Kept`] once it is more.
-#[derive(Copy, Clone, Debug)]
-pub(crate) struct Noted(());
+/// A value of the response that is kept until there is what goes before it. It is noted, so
+/// there is no other way to make one than [`Meter::keep`], and none to get the value back
+/// but to write it, which can be done once.
+#[derive(Debug)]
+#[must_use]
+pub(crate) struct Kept(Value);
 
-impl Noted {
-    /// For what does not go into the response.
-    pub(crate) const NO_OUTPUT: Self = Self(());
-}
+// There is one for each field or item that is there before its turn.
+const _: () = assert!(size_of::<Kept>() == size_of::<Value>());
 
-/// The values that an object or a list keeps until there is what goes before them.
-///
-/// Every object that is resolved has one of these, so it is small.
-#[derive(Default)]
-pub(crate) struct Kept {
-    /// How much was noted for them, beside what they noted themselves. If that is more than
-    /// fits here, the rest is noted again with the text.
-    noted: u32,
-    /// How much was not, which is less than [`CHARGED_ALONE`].
-    unnoted: u16,
+impl Meter<'_> {
+    /// Notes text to keep it. It is an error if the response is too long with it.
+    pub(crate) fn keep_text(
+        self,
+        mut text: Rendered,
+        limits: &Limits,
+    ) -> Result<KeptText, Box<ServerError>> {
+        self.add_bytes(text.charge());
+        self.counters.noted(limits)?;
+        Ok(KeptText(text))
+    }
+
+    /// Notes a value to keep it. It is an error if the response is too long with it.
+    #[inline]
+    pub(crate) fn keep(self, value: Value, limits: &Limits) -> Result<Kept, Box<ServerError>> {
+        self.add_bytes(value.uncharged());
+        self.counters.noted(limits)?;
+        Ok(Kept(value))
+    }
 }
 
 impl Kept {
-    pub(crate) const fn new() -> Self {
-        Self {
-            unnoted: 0,
-            noted: 0,
-        }
+    /// Writes it in its place.
+    #[inline]
+    pub(crate) fn put(self, out: &mut JsonWriter) {
+        out.add_charged(self.0.uncharged());
+        out.put(self.0);
     }
+}
 
-    /// Notes values once there is some more of them. It is an error if the response is too
-    /// long with them.
-    pub(crate) fn add(
-        &mut self,
-        value: &Value,
-        meter: Meter<'_>,
-        limits: &Limits,
-    ) -> Result<Noted, Box<ServerError>> {
-        let len = usize::from(self.unnoted).saturating_add(value.uncharged());
-        if len < CHARGED_ALONE
-            && let Ok(len) = u16::try_from(len)
-        {
-            self.unnoted = len;
-            return Ok(Noted(()));
-        }
-        self.unnoted = 0;
-        let noted = u32::try_from(len).unwrap_or(u32::MAX);
-        self.noted = self.noted.saturating_add(noted);
-        meter.add_bytes(len);
-        meter.counters.noted(limits)
-    }
+/// The same for text that may have more than one place. It was noted for the first copy,
+/// and each further one is noted with what it goes into.
+#[derive(Debug)]
+#[must_use]
+pub(crate) struct KeptText(Rendered);
 
-    /// How much was noted for a value that now goes into a text.
-    pub(crate) fn take(&mut self, value: &Value) -> usize {
-        let len = u32::try_from(value.uncharged()).unwrap_or(u32::MAX);
-        let noted = len.min(self.noted);
-        self.noted -= noted;
-        let rest = u16::try_from(len - noted).unwrap_or(u16::MAX);
-        self.unnoted = self.unnoted.saturating_sub(rest);
-        noted as usize
+impl KeptText {
+    pub(crate) fn copy(&mut self, out: &mut JsonWriter) {
+        out.copy_text(&mut self.0);
     }
 }
 

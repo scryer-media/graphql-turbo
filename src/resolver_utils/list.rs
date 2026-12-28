@@ -12,7 +12,7 @@ use graphql_turbo_value::Mark;
 use crate::{
     ContextSelectionSet, JsonWriter, Positioned, QueryPathNode, QueryPathSegment, ServerError,
     ServerResult, Value,
-    budget::{Kept, Noted, Waits, turns::Turns},
+    budget::{Kept, Waits, turns::Turns},
     extensions::ResolveInfo,
     parser::types::Field,
     resolver_utils::{
@@ -87,9 +87,12 @@ fn item_of(list: &str) -> &str {
 /// An item whose place in the text is after one that waits.
 enum Item<'a> {
     Waiting(BoxValue<'a>),
-    Done(Value, Noted),
+    Done(Kept),
     Written,
 }
+
+// A list has one for each item from the first that waits.
+const _: () = assert!(size_of::<Item<'_>>() <= 72);
 
 /// A list being resolved: its text up to the first item that waits, and what
 /// comes after. Not generic, so it is compiled once instead of once per item
@@ -104,8 +107,6 @@ struct ItemTexts<'a> {
     in_text: usize,
     room: Room,
     turns: Turns,
-    /// The items that are done.
-    kept: Kept,
     waits: Waits<'a>,
 }
 
@@ -124,11 +125,19 @@ impl<'a> ItemTexts<'a> {
     }
 
     fn write(&mut self, value: Value, scope: &WriteScope<'_>) -> ServerResult<()> {
+        self.write_with(scope, |out| out.put(value))
+    }
+
+    fn write_with(
+        &mut self,
+        scope: &WriteScope<'_>,
+        put: impl FnOnce(&mut JsonWriter),
+    ) -> ServerResult<()> {
         self.room
             .make(&mut self.out, self.in_text, scope)
             .map_err(|err| *err)?;
         self.separate();
-        self.out.put(value);
+        put(&mut self.out);
         self.in_text += 1;
         // Long text does not go into this one, so there may be room for ever.
         scope.check(&mut self.out).map_err(|err| *err)
@@ -172,8 +181,7 @@ impl<'a> ItemTexts<'a> {
 
     /// Keeps the next item until those before it are there.
     fn keep(&mut self, value: Value, scope: &WriteScope<'_>) -> Result<(), Box<ServerError>> {
-        let noted = self.kept.add(&value, scope.meter(), scope.limits())?;
-        self.items.push(Item::Done(value, noted));
+        self.items.push(Item::Done(scope.keep(value)?));
         Ok(())
     }
 
@@ -237,11 +245,8 @@ impl<'a> ItemTexts<'a> {
                     self.write(value, scope)?;
                     self.written += 1;
                 } else {
-                    let noted = self
-                        .kept
-                        .add(&value, scope.meter(), scope.limits())
-                        .map_err(|err| *err)?;
-                    self.items[at] = Item::Done(value, noted);
+                    let kept = scope.keep(value).map_err(|err| *err)?;
+                    self.items[at] = Item::Done(kept);
                 }
             }
             self.write_done(scope)?;
@@ -259,17 +264,15 @@ impl<'a> ItemTexts<'a> {
             self.out.raw("]");
             Poll::Ready(Ok(()))
         } else {
-            scope.check_kept(&mut self.out, 0).map_err(|err| *err)?;
+            scope.check_kept(&mut self.out).map_err(|err| *err)?;
             Poll::Pending
         }
     }
 
     fn write_done(&mut self, scope: &WriteScope<'_>) -> ServerResult<()> {
-        while let Some(item @ Item::Done(..)) = self.items.get_mut(self.written) {
-            if let Item::Done(value, _) = std::mem::replace(item, Item::Written) {
-                let noted = self.kept.take(&value);
-                self.out.add_charged(noted);
-                self.write(value, scope)?;
+        while let Some(item @ Item::Done(_)) = self.items.get_mut(self.written) {
+            if let Item::Done(kept) = std::mem::replace(item, Item::Written) {
+                self.write_with(scope, |out| kept.put(out))?;
             }
             self.written += 1;
         }
@@ -392,7 +395,6 @@ pub(super) async fn resolve_items<'a>(
         in_text: begun.items,
         room: Room::new(1, items.len()),
         turns: Turns::default(),
-        kept: Kept::default(),
         waits: Waits::new(scope.requested()),
     };
     let len = items.len();

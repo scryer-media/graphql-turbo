@@ -14,7 +14,7 @@ use crate::{
     Context, ContextSelectionSet, Error, ErrorCode, JsonWriter, Positioned, QueryPathNode,
     ServerError, ServerResult, Value,
     budget::{
-        Ahead, Kept, Noted,
+        Ahead, Kept,
         turns::{BLOCK, Turns},
     },
     parser::types::{
@@ -497,7 +497,7 @@ enum Slot<'a> {
     /// Its resolver is not done.
     Open(Resolver<'a>),
     /// Its value is there.
-    Done(Value, Noted),
+    Done(Kept),
     /// It is in the text beside, from one place to the other.
     Beside(Mark, Mark),
     /// The object holds it, and it is written with the rest unless something in
@@ -506,6 +506,10 @@ enum Slot<'a> {
     /// It is in the text.
     Written,
 }
+
+// An object that waits has one for each field, and one of the other.
+const _: () = assert!(size_of::<Slot<'_>>() <= 72);
+const _: () = assert!(size_of::<Fields<'_>>() <= 136);
 
 /// What [`Fields::write_next`] did.
 enum Next {
@@ -567,8 +571,6 @@ struct Fields<'a> {
     /// `None` for those that are in the text.
     late: Vec<Option<LateField<'a>>>,
     late_left: u32,
-    /// The values in the slots.
-    kept: Kept,
 }
 
 impl<'a> Fields<'a> {
@@ -589,7 +591,6 @@ impl<'a> Fields<'a> {
             late: Vec::new(),
             late_left: 0,
             beside: None,
-            kept: Kept::new(),
             together: Together::beside(0, Ahead::NONE),
         }
     }
@@ -652,12 +653,10 @@ impl<'a> Fields<'a> {
     #[inline]
     fn check_kept(&mut self, set: &Set<'a>) -> ServerResult<()> {
         if let Some(out) = &mut self.out {
-            // A field that is late may be shorter than its place, which is a null.
-            let places = Value::Null.json_len() * self.late_left as usize;
-            set.scope.check_kept(out, places).map_err(|err| *err)?;
+            set.scope.check_kept(out).map_err(|err| *err)?;
         }
         if let Some(beside) = &mut self.beside {
-            set.scope.check_kept(beside, 0).map_err(|err| *err)?;
+            set.scope.check_kept(beside).map_err(|err| *err)?;
         }
         Ok(())
     }
@@ -956,11 +955,8 @@ impl<'a> Fields<'a> {
         } else {
             match came.keep(cx, &set.scope)? {
                 Ok(value) => {
-                    let noted = self
-                        .kept
-                        .add(&value, set.scope.meter(), set.scope.limits())
-                        .map_err(|err| *err)?;
-                    self.slots[at] = Slot::Done(value, noted);
+                    let kept = set.scope.keep(value).map_err(|err| *err)?;
+                    self.slots[at] = Slot::Done(kept);
                     self.unresolved -= 1;
                     return Ok(true);
                 }
@@ -1026,11 +1022,10 @@ impl<'a> Fields<'a> {
         if Self::has_slot(set, planned) {
             let slot = &mut self.slots[self.next];
             match slot {
-                Slot::Done(value, _) => {
-                    let noted = self.kept.take(value);
-                    out.put(std::mem::take(value));
-                    out.add_charged(noted);
-                    *slot = Slot::Written;
+                Slot::Done(_) => {
+                    if let Slot::Done(kept) = std::mem::replace(slot, Slot::Written) {
+                        kept.put(out);
+                    }
                 }
                 Slot::Beside(from, to) => {
                     if let Some(beside) = &mut self.beside {

@@ -17,18 +17,21 @@ impl<'a> Meter<'a> {
     ///
     /// The variables are only counted for a batch. Otherwise the [`Values`] have them,
     /// as hardly any request gets as far as the limit without them.
-    // Without a batch it is little more than one addition, which takes less than a call.
+    // Without a batch it is little more than one store, which takes less than a call.
     #[inline]
     pub(crate) fn add_own_values(self, query_bytes: u32, variables: &Variables) {
         // A value takes at least one byte there.
-        let mut own = query_bytes as usize;
+        let own = query_bytes as usize;
+        let own_values = &self.requested.own_values;
+        let fit = |own| u32::try_from(own).unwrap_or(u32::MAX);
         if self.is_shared {
-            own = own.saturating_add(weight_of_all(variables));
+            let own = fit(own.saturating_add(weight_of_all(variables)));
+            let add = |others: u32| Some(others.saturating_add(own));
+            // It never fails.
+            let _ = own_values.fetch_update(Ordering::Relaxed, Ordering::Relaxed, add);
+        } else {
+            own_values.store(fit(own), Ordering::Relaxed);
         }
-        let own = u32::try_from(own).unwrap_or(u32::MAX);
-        let add = |others: u32| Some(others.saturating_add(own));
-        // It never fails.
-        let _ = (self.requested.own_values).fetch_update(Ordering::Relaxed, Ordering::Relaxed, add);
     }
 
     /// Counts the input values that a request with these `variables` reads.

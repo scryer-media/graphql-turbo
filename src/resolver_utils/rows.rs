@@ -13,7 +13,7 @@ use crate::hash::HashMap;
 use crate::{
     Context, ContextBase, ContextSelectionSet, ErrorCode, JsonWriter, Positioned, QueryPathNode,
     QueryPathSegment, ServerError, ServerResult, Value,
-    budget::{Kept, Noted, Waits, turns::Turns},
+    budget::{KeptText, Waits, turns::Turns},
     parser::types::{
         Field,
         plan::{Plan, PlannedField, Source},
@@ -277,10 +277,16 @@ fn has_batches(object: ObjectRef<'_>) -> bool {
 enum Cell {
     /// Its text, from one place in the column's text to another.
     Text(Mark, Mark),
-    Value(Value, Noted),
+    /// Text of its own.
+    Kept(KeptText),
     Null,
+    /// The guard let the object through. No row has this.
+    Allowed,
     Error(Box<ServerError>),
 }
+
+// There is one for each value of a column.
+const _: () = assert!(size_of::<Cell>() <= 40);
 
 /// The values of one field in many rows, as JSON.
 #[derive(Default)]
@@ -288,8 +294,6 @@ struct Column {
     out: JsonWriter,
     cells: Vec<Cell>,
     picks: Vec<u32>,
-    /// The values in the cells.
-    kept: Kept,
 }
 
 impl Column {
@@ -327,12 +331,8 @@ impl Column {
         };
         match cell {
             Cell::Text(from, to) => out.copy(&mut self.out, *from, *to),
-            Cell::Value(value, _) => {
-                let noted = self.kept.take(value);
-                out.copy_value(value);
-                out.add_charged(noted);
-            }
-            Cell::Null => out.null(),
+            Cell::Kept(text) => text.copy(out),
+            Cell::Null | Cell::Allowed => out.null(),
             Cell::Error(err) => return Err((**err).clone()),
         }
         Ok(())
@@ -355,7 +355,7 @@ impl Column {
             );
         if whole && end > 0 {
             let mut out = self.out;
-            out.make_list();
+            out.make_list(self.cells.len());
             return scope.finish(out);
         }
         let mut out = JsonWriter::with_capacity(self.out.len() + 2);
@@ -468,7 +468,7 @@ async fn resolve_batch<'a>(batch: Batch<'a>, ctx: &'a Context<'a>) -> Column {
     if scope.is_over() {
         return Column::nulls(paths.len());
     }
-    let is_allowed = |cell: &Cell| matches!(cell, Cell::Value(..));
+    let is_allowed = |cell: &Cell| matches!(cell, Cell::Allowed);
     if asked.cells.iter().all(is_allowed) {
         return call_batch(batch, None, ctx).await;
     }
@@ -477,7 +477,7 @@ async fn resolve_batch<'a>(batch: Batch<'a>, ctx: &'a Context<'a>) -> Column {
     let mut refused = Vec::new();
     for (at, cell) in (0..).zip(asked.cells) {
         match cell {
-            Cell::Value(..) => allowed.push(at),
+            Cell::Allowed => allowed.push(at),
             Cell::Error(err) if planned.nullable => {
                 ctx.add_error(*err);
                 if scope.is_over() {
@@ -486,7 +486,9 @@ async fn resolve_batch<'a>(batch: Batch<'a>, ctx: &'a Context<'a>) -> Column {
             }
             Cell::Error(err) => refused.push((at, err)),
             // It was not asked, which only is so once the response is refused.
-            Cell::Null | Cell::Text(..) => return Column::nulls(paths.len()),
+            Cell::Null | Cell::Text(..) | Cell::Kept(_) => {
+                return Column::nulls(paths.len());
+            }
         }
     }
     let mut column = if allowed.is_empty() {
@@ -629,9 +631,21 @@ trait Each<'r>: Sync {
     /// taken back.
     fn write_now(&self, at: usize, out: &mut JsonWriter) -> Wrote;
     fn start(&self, at: usize) -> BoxValue<'r>;
-    /// Whether the values are for the response.
-    fn is_output(&self) -> bool {
-        true
+    /// Keeps a value, in the text of the `column` if it is no text yet. It is an error if
+    /// the response is too long with it.
+    fn keep(
+        &self,
+        value: Value,
+        column: &mut JsonWriter,
+        scope: &WriteScope<'_>,
+    ) -> Result<Cell, Over> {
+        if let Value::Rendered(text) = value {
+            return scope.keep_text(text).map(Cell::Kept).map_err(|_| Over);
+        }
+        let from = column.apart();
+        column.put(value);
+        let cell = Cell::Text(from, column.mark());
+        scope.check_kept(column).map(|()| cell).map_err(|_| Over)
     }
 }
 
@@ -672,9 +686,7 @@ async fn resolve_each<'r>(each: &dyn Each<'r>, scope: &WriteScope<'_>, len: usiz
     let mut cells = Vec::with_capacity(len);
     let mut waiting: Vec<(usize, Option<BoxValue<'r>>)> = Vec::new();
     for at in 0..len {
-        let before = out.mark();
-        out.raw(",");
-        let from = out.mark();
+        let from = out.apart();
         let cell = match each.write_now(at, &mut out) {
             Wrote::Done => Cell::Text(from, out.mark()),
             Wrote::Failed(err) => Cell::Error(err),
@@ -684,7 +696,7 @@ async fn resolve_each<'r>(each: &dyn Each<'r>, scope: &WriteScope<'_>, len: usiz
             }
         };
         if !matches!(cell, Cell::Text(..)) {
-            out.rollback(before);
+            out.rollback_apart(from);
         }
         let failed = matches!(cell, Cell::Error(_));
         cells.push(cell);
@@ -694,9 +706,8 @@ async fn resolve_each<'r>(each: &dyn Each<'r>, scope: &WriteScope<'_>, len: usiz
             break;
         }
     }
-    // It is kept until the other fields of the objects are there. The commas are not a part
-    // of the texts.
-    if scope.check_kept(&mut out, cells.len()).is_err() {
+    // It is kept until the other fields of the objects are there.
+    if scope.check_kept(&mut out).is_err() {
         waiting.clear();
     }
     let mut column = Column {
@@ -722,7 +733,6 @@ struct Waiting<'e, 'r> {
     futures: Vec<(usize, Option<BoxValue<'r>>)>,
     /// How many were begun.
     begun: usize,
-    is_output: bool,
     turns: Turns,
     waits: Waits<'e>,
 }
@@ -737,7 +747,6 @@ impl<'e, 'r> Waiting<'e, 'r> {
             each,
             futures,
             begun: 0,
-            is_output: each.is_output(),
             turns: Turns::default(),
             waits: Waits::new(scope.requested()),
         }
@@ -750,7 +759,7 @@ impl<'e, 'r> Waiting<'e, 'r> {
         scope: &WriteScope<'_>,
     ) -> Poll<()> {
         let len = self.futures.len();
-        let (futures, waits, is_output) = (&mut self.futures, &mut self.waits, self.is_output);
+        let (futures, waits) = (&mut self.futures, &mut self.waits);
         let mut poll = |waits: &mut Waits<'_>, at: usize, is_new, cx: &mut TaskContext<'_>| {
             let (cell, slot) = &mut futures[at];
             let cell = *cell;
@@ -771,17 +780,7 @@ impl<'e, 'r> Waiting<'e, 'r> {
                 waits.remove();
             }
             column.cells[cell] = match value {
-                Ok(value) => {
-                    let noted = if is_output {
-                        column
-                            .kept
-                            .add(&value, scope.meter(), scope.limits())
-                            .map_err(|_| Over)?
-                    } else {
-                        Noted::NO_OUTPUT
-                    };
-                    Cell::Value(value, noted)
-                }
+                Ok(value) => self.each.keep(value, &mut column.out, scope)?,
                 Err(_) if scope.is_over() => return Err(Over),
                 Err(err) => Cell::Error(Box::new(err)),
             };
@@ -867,11 +866,16 @@ impl<'r> Each<'r> for EachGuard<'r> {
         Wrote::Waits
     }
 
-    fn is_output(&self) -> bool {
-        false
+    /// There is only a value if the guard let the object through.
+    fn keep(
+        &self,
+        _value: Value,
+        _column: &mut JsonWriter,
+        _scope: &WriteScope<'_>,
+    ) -> Result<Cell, Over> {
+        Ok(Cell::Allowed)
     }
 
-    /// The value says that the guard let the object through.
     fn start(&self, at: usize) -> BoxValue<'r> {
         let (object, slot) = (self.objects[at], self.slot);
         let ctx = ContextBase {
@@ -965,9 +969,7 @@ async fn resolve_objects<'a>(
         if room.make(&mut out, at, &scope).is_err() {
             return Column::nulls(picks.len());
         }
-        let before = out.mark();
-        out.raw(",");
-        let from = out.mark();
+        let from = out.apart();
         let late_before = late.len();
         let mut wait = |planned, hole| late.push(LateField { at, planned, hole });
         cells.push(match written.write(at, &mut columns, &mut out, &mut wait) {
@@ -975,7 +977,7 @@ async fn resolve_objects<'a>(
             Err(err) => {
                 // The places of its late fields go with its text. The next
                 // object may get places with the same numbers.
-                out.rollback(before);
+                out.rollback_apart(from);
                 late.truncate(late_before);
                 let (planned, err) = *err;
                 // One of the whole column has no path yet.
@@ -1001,7 +1003,7 @@ async fn resolve_objects<'a>(
         .await;
     }
     // Whether it is too long is asked before anything else is done.
-    let _ = scope.check_kept(&mut out, cells.len());
+    let _ = scope.check_kept(&mut out);
     let column = Column {
         out,
         cells,

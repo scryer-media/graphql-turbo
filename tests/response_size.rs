@@ -142,6 +142,17 @@ impl Query {
         items(1).remove(0)
     }
 
+    /// One item, as often as that.
+    async fn same(&self, count: usize) -> Vec<Arc<Item>> {
+        vec![Arc::new(items(1).remove(0)); count]
+    }
+
+    #[graphql(entity)]
+    async fn find_item(&self, id: ID) -> Item {
+        let _ = id;
+        items(1).remove(0)
+    }
+
     async fn texts(&self, count: usize) -> Vec<String> {
         vec![text(); count]
     }
@@ -207,11 +218,32 @@ const QUERIES: &[&str] = &[
     "{ rows(count: 100) { short again: short __typename } }",
     "{ item { late starts guarded a: guarded waits held } }",
     "{ items(count: 100) { late starts guarded a: guarded called } }",
+    r#"{ _entities(representations: [{ __typename: "Item", id: 1 }, { __typename: "Item", id: 2 }]) { ... on Item { held waits } } }"#,
+];
+
+/// The same where values are kept until there is what goes before them: in an object, in a
+/// list and in a column of a batch. Some are too short to be noted before they are written,
+/// and some go into the response more than once.
+const KEPT: &[&str] = &[
+    "{ item { late waits } }",
+    "{ item { late starts a: starts called b: starts } }",
+    "{ item { held late a: items(count: 1) { late waits } called } }",
+    "{ rows(count: 2) { short } }",
+    "{ rows(count: 1) { short } }",
+    "{ rows(count: 50) { short a: short } }",
+    "{ items(count: 1) { together } }",
+    "{ items(count: 2) { together starts late } }",
+    "{ items(count: 50) { together starts late waits called held } }",
+    "{ items(count: 100) { together: starts a: together late } }",
+    "{ items(count: 3) { together items(count: 3) { together late } } }",
+    "{ same(count: 30) { together } }",
+    "{ same(count: 30) { together starts late waits held } }",
+    "{ same(count: 3) { items(count: 2) { together starts } together } }",
 ];
 
 #[tokio::test]
 async fn a_response_is_so_long_only() {
-    for query in QUERIES {
+    for query in QUERIES.iter().chain(KEPT) {
         let response = build()
             .finish()
             .unwrap()
@@ -613,6 +645,9 @@ mod dynamic {
             "{ items(count: 100) { text starts broken: null } }",
             "{ items(count: 3) { whole part no yes id null color colors none matrix } }",
             "{ items(count: 3) { any { __typename ... on Item { a: id items(count: 2) { color } } } } }",
+            // What is there before a field that waits.
+            "{ items(count: 1) { starts text } }",
+            "{ items(count: 50) { starts text whole color matrix a: starts items(count: 2) { starts id } } }",
             "{ __schema { queryType { name } } __type(name: \"Item\") { kind } none: __type(name: \"None\") { kind } }",
             "{ _service { sdl } }",
             entities,

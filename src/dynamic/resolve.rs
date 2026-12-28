@@ -13,10 +13,7 @@ use graphql_turbo_value::{key_len, list_len, object_len};
 use crate::{
     Context, ContextSelectionSet, Error, ErrorCode, Name, ServerError, ServerResult, Value,
     apart::{apart, boxed},
-    budget::{
-        Noted,
-        side_by_side::{Child, Siblings, one_by_one, side_by_side},
-    },
+    budget::side_by_side::{Child, Siblings, one_by_one, side_by_side},
     dynamic::{
         FieldFuture, FieldValue, Object, ObjectAccessor, ResolverContext, Schema, Type, TypeRef,
         field::FieldValueInner,
@@ -87,7 +84,7 @@ impl Groups {
 }
 
 /// Notes some more of the response.
-fn note(ctx: &Context<'_>, len: usize) -> ServerResult<Noted> {
+fn note(ctx: &Context<'_>, len: usize) -> ServerResult<()> {
     WriteScope::new(ctx).add_bytes(len).map_err(|err| *err)
 }
 
@@ -101,7 +98,8 @@ pub(crate) async fn resolve_container<'a>(
 ) -> ServerResult<Option<Value>> {
     let fields = groups.of(object, ctx)?;
     let scope = WriteScope::new(ctx);
-    let noted = scope
+    // The keys and the values are noted on their own.
+    scope
         .add_bytes(object_len(fields.len()))
         .map_err(|err| *err)?;
     let container = Container {
@@ -131,11 +129,10 @@ pub(crate) async fn resolve_container<'a>(
         })
         .await?
     };
-    Ok(Some(object_of(fields, values, noted)))
+    Ok(Some(object_of(fields, values)))
 }
 
-/// The keys and the values were noted on their own.
-fn object_of(fields: &IndexMap<Name, Merged>, values: Vec<Option<Value>>, _noted: Noted) -> Value {
+fn object_of(fields: &IndexMap<Name, Merged>, values: Vec<Option<Value>>) -> Value {
     let mut map = IndexMap::with_capacity_and_hasher(values.len(), Default::default());
     for (name, value) in fields.keys().zip(values) {
         if let Some(value) = value {
@@ -143,11 +140,6 @@ fn object_of(fields: &IndexMap<Name, Merged>, values: Vec<Option<Value>>, _noted
         }
     }
     Value::Object(map)
-}
-
-/// The items were noted on their own.
-fn list_of(items: Vec<Option<Value>>, _noted: Noted) -> Value {
-    Value::List(items.into_iter().flatten().collect())
 }
 
 #[cfg_attr(unoptimized, inline(never))]
@@ -532,7 +524,7 @@ pub(crate) fn resolve<'a>(
         }
         (TypeRef::Named(type_name), Some(value)) => boxed(|| async move {
             match complete(schema, ctx, &schema.0.types[type_name.as_ref()], value)? {
-                Completed::Leaf(value, _) => Ok(Some(value)),
+                Completed::Leaf(value) => Ok(Some(value)),
                 Completed::Object(object, value) => {
                     let ctx = &ctx.with_selection_set(&ctx.item.node.selection_set);
                     apart(|| resolve_container(schema, object, ctx, groups, value, false)).await
@@ -581,7 +573,8 @@ async fn resolve_list<'a>(
     values: &'a [FieldValue<'a>],
     unwanted: u32,
 ) -> ServerResult<Option<Value>> {
-    let noted = note(ctx, list_len(values.len()))?;
+    // The items are noted on their own.
+    note(ctx, list_len(values.len()))?;
     let is_told = ctx.query_env.extensions.tells(unwanted);
     let begin = &mut |at: usize| {
         let Some(value) = values.get(at) else {
@@ -598,7 +591,7 @@ async fn resolve_list<'a>(
     let (requested, limits) = (ctx.query_env.requested(), &ctx.schema_env.limits);
     let items =
         apart(|| side_by_side(requested, limits, Siblings::Items, values.len(), begin)).await?;
-    Ok(Some(list_of(items, noted)))
+    Ok(Some(Value::List(items.into_iter().flatten().collect())))
 }
 
 /// An item that has nothing to wait for: a null, a scalar or an enum.
@@ -617,7 +610,7 @@ fn resolve_now(
         _ if matches!(value.0, FieldValueInner::Value(Value::Null)) => Some(Ok(None)),
         TypeRef::Named(type_name) => match &schema.0.types[type_name.as_ref()] {
             ty @ (Type::Scalar(_) | Type::Enum(_)) => match complete(schema, ctx, ty, value) {
-                Ok(Completed::Leaf(value, _)) => Some(Ok(Some(value))),
+                Ok(Completed::Leaf(value)) => Some(Ok(Some(value))),
                 Ok(Completed::Object(..)) => None,
                 Err(err) => Some(Err(err)),
             },
@@ -669,7 +662,8 @@ async fn tell_item(
 
 /// What a value is, once it is known to go with the type of the field.
 enum Completed<'a> {
-    Leaf(Value, Noted),
+    /// It is noted.
+    Leaf(Value),
     Object(&'a Object, &'a FieldValue<'a>),
 }
 
@@ -697,8 +691,8 @@ fn complete<'a>(
                 }
                 _ => None,
             };
-            let noted = note(ctx, id.as_ref().unwrap_or(value).json_len())?;
-            Ok(Completed::Leaf(id.unwrap_or_else(|| value.clone()), noted))
+            note(ctx, id.as_ref().unwrap_or(value).json_len())?;
+            Ok(Completed::Leaf(id.unwrap_or_else(|| value.clone())))
         }
         (Type::Scalar(scalar), _) => Err(internal(
             ctx,
@@ -724,8 +718,8 @@ fn complete<'a>(
             match name.filter(|name| e.enum_values.contains_key(name.as_str())) {
                 Some(name) => {
                     let value = Value::Enum(name);
-                    let noted = note(ctx, value.json_len())?;
-                    Ok(Completed::Leaf(value, noted))
+                    note(ctx, value.json_len())?;
+                    Ok(Completed::Leaf(value))
                 }
                 None => Err(internal(
                     ctx,
