@@ -1600,7 +1600,7 @@ impl Check {
 /// What is in it can only be made here, so it is right about `T`.
 #[doc(hidden)]
 pub struct Reads<T: InputType> {
-    known: ReadBy,
+    known: ReadBy<T>,
     /// What looks at an input object once all fields of it are there.
     check: Option<CheckObject<T>>,
     of: PhantomData<fn(&mut T)>,
@@ -1610,8 +1610,7 @@ pub struct Reads<T: InputType> {
 type CheckObject<T> = fn(&T) -> Option<Box<InputErrorParts>>;
 
 /// What a [`Reads`] has.
-#[derive(Clone, Copy)]
-struct ReadBy {
+struct ReadBy<T> {
     ops: Option<Ops>,
     /// What the schema has for it, if that is in the same table. It is here as well,
     /// as the table cannot be looked into while it is made, and it may lead back here.
@@ -1620,21 +1619,25 @@ struct ReadBy {
     /// compiler would look at its type for each constant.
     itself: bool,
     /// What there is for a type that has no `ops`.
-    coded: CodedBy,
+    coded: CodedBy<T>,
 }
 
 /// How a type that is asked to read itself does it without handing the value over, which
 /// would be on the stack once more for each step.
-#[derive(Clone, Copy)]
-struct CodedBy {
+///
+/// The functions are for a `T`, which only [`coded_of`] leaves out, next to the size of it:
+/// what a type has cannot be handed on as that of one around it.
+struct CodedBy<T> {
     read: Option<ReadAt>,
     run: Option<ReadRun>,
+    of: PhantomData<fn(&mut T)>,
 }
 
-impl CodedBy {
+impl<T> CodedBy<T> {
     const NONE: Self = Self {
         read: None,
         run: None,
+        of: PhantomData,
     };
 }
 
@@ -1924,7 +1927,7 @@ unsafe fn drop_fields(fields: &[ReadField], object: *mut u8) {
 /// A `T` that is asked to read itself.
 const fn coded_of<T: InputType>() -> ReadOps {
     let write: for<'a> fn(&'a T) -> crate::Result<Value> = T::to_value;
-    let coded = T::READS.known.coded;
+    let coded: CodedBy<T> = T::READS.known.coded;
     ReadOps::coded::<T>(How::Code {
         ty: T::TYPE_REF,
         qualified: T::qualified_type_name,
