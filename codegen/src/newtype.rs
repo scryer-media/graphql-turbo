@@ -10,7 +10,7 @@ use crate::{
     Mode,
     args::{self, NewTypeName, RenameTarget},
     code::code,
-    utils::{GeneratorResult, description, get_crate_path, some_text, texts, visible_fn},
+    utils::{GeneratorResult, Named, description, get_crate_path, some_text, texts, visible_fn},
 };
 
 pub fn generate(newtype_args: &args::NewType, mode: Mode) -> GeneratorResult<TokenStream> {
@@ -24,6 +24,9 @@ pub fn generate(newtype_args: &args::NewType, mode: Mode) -> GeneratorResult<Tok
         NewTypeName::Rust => Some(RenameTarget::Type.rename(ident.to_string())),
         NewTypeName::Original => None,
     };
+    if let Some(name) = &gql_typename {
+        Named::ty(newtype_args.internal).check(name, ident)?;
+    }
     let desc = description(&newtype_args.attrs)?;
     let visible = visible_fn(&newtype_args.visible);
 

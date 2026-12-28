@@ -245,7 +245,7 @@ These are errors of `finish`:
 - A deprecated field if the field of its interface is not deprecated.
 - An object, an input object, an enum or a union with nothing in it.
 - An object that does not have a field of its interface, or has it with another type or without an argument.
-- Names that begin with `__`.
+- A name that is not valid, or begins with `__`. If a macro sees the name, the compiler already reports it there. `finish` does it for a name from `name_type` and for a dynamic schema.
 
 Build the schema in a test, so that this does not show at the start of the server:
 

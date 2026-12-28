@@ -2,12 +2,13 @@
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
 use super::{Directive, directive::to_meta_directive_invocation, insert};
-use crate::hash::IndexMap;
+use crate::hash::{IndexMap, map_for};
 use crate::{
     dynamic::SchemaError,
     registry::Text,
     registry::{Deprecation, MetaEnumValue, MetaType, Registry, SchemaCoordinate},
 };
+use std::mem::take;
 
 /// A GraphQL enum item
 #[derive(Debug)]
@@ -113,25 +114,26 @@ impl Enum {
         &self.name
     }
 
-    pub(crate) fn register(&self, registry: &mut Registry) -> Result<(), SchemaError> {
+    pub(crate) fn register(&mut self, registry: &mut Registry) -> Result<(), SchemaError> {
         if let Some(name) = &self.duplicate {
             return Err(SchemaError::Duplicate {
                 at: SchemaCoordinate::Type(&self.name).member(name).to_string(),
             });
         }
-        let mut enum_values = IndexMap::default();
+        let mut enum_values = map_for(self.enum_values.len());
 
-        for item in self.enum_values.values() {
+        for item in self.enum_values.values_mut() {
             enum_values.insert(
                 item.name.clone(),
                 MetaEnumValue {
-                    name: item.name.clone(),
-                    description: item.description.clone(),
-                    deprecation: item.deprecation.clone(),
+                    name: take(&mut item.name),
+                    description: item.description.take(),
+                    deprecation: take(&mut item.deprecation),
                     visible: item.visible,
                     inaccessible: item.inaccessible,
-                    tags: item.tags.clone(),
-                    directive_invocations: to_meta_directive_invocation(item.directives.clone()),
+                    tags: take(&mut item.tags),
+                    directive_invocations: to_meta_directive_invocation(take(&mut item.directives)),
+                    name_is_checked: false,
                 },
             );
         }
@@ -140,14 +142,14 @@ impl Enum {
             self.name.clone(),
             MetaType::Enum {
                 name: self.name.clone(),
-                description: self.description.clone(),
+                description: self.description.take(),
                 enum_values,
                 visible: self.visible,
                 inaccessible: self.inaccessible,
-                tags: self.tags.clone(),
+                tags: take(&mut self.tags),
                 rust_typename: None,
-                directive_invocations: to_meta_directive_invocation(self.directives.clone()),
-                requires_scopes: self.requires_scopes.clone(),
+                directive_invocations: to_meta_directive_invocation(take(&mut self.directives)),
+                requires_scopes: take(&mut self.requires_scopes),
             },
         );
 

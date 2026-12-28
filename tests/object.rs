@@ -6,6 +6,32 @@
 use graphql_turbo::*;
 
 #[tokio::test]
+async fn a_method_with_two_attributes() {
+    struct Query;
+
+    #[Object]
+    impl Query {
+        #[graphql(name = "sum")]
+        #[graphql(deprecation = "No longer")]
+        async fn add(
+            &self,
+            #[graphql(name = "a")]
+            #[graphql(default = 2)]
+            value: i32,
+        ) -> i32 {
+            value + 1
+        }
+    }
+
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+    let field = "\tsum(a: Int! = 2): Int! @deprecated(reason: \"No longer\")\n";
+    assert!(schema.sdl().contains(field), "{}", schema.sdl());
+    let answer = schema.execute("{ sum other: sum(a: 5) }").await;
+    let data = answer.into_result().unwrap().data;
+    assert_eq!(data, value!({ "sum": 3, "other": 6 }));
+}
+
+#[tokio::test]
 async fn test_flatten() {
     #[derive(SimpleObject)]
     struct A {

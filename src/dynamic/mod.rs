@@ -62,6 +62,7 @@ pub use input_object::InputObject;
 pub use input_value::InputValue;
 pub use interface::{Interface, InterfaceField};
 pub use object::Object;
+pub(crate) use request::KeptRoot;
 pub use request::{DynamicRequest, DynamicRequestExt};
 pub(crate) use resolve::{AllEntities, resolve_root};
 pub use scalar::Scalar;

@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
-use std::sync::OnceLock;
+use std::{mem::take, sync::OnceLock};
 
 use super::{Directive, checks::Steps, directive::to_meta_directive_invocation};
 use crate::{
     CustomValidator, InputType, Name, Value,
     dynamic::TypeRef,
+    hash::{IndexMap, map_for},
     registry::{Deprecation, MetaInputValue, Text},
 };
 
@@ -114,23 +115,53 @@ impl InputValue {
         self
     }
 
+    /// Its texts are moved, but for what a request reads: its name and its default value.
+    pub(crate) fn move_meta_input_value(&mut self) -> MetaInputValue {
+        let shown = (
+            self.description.take(),
+            take(&mut self.deprecation),
+            take(&mut self.tags),
+            take(&mut self.directives),
+        );
+        self.meta(shown)
+    }
+
+    /// The same for one that stays as it is.
     pub(crate) fn to_meta_input_value(&self) -> MetaInputValue {
+        self.meta((
+            self.description.clone(),
+            self.deprecation.clone(),
+            self.tags.clone(),
+            self.directives.clone(),
+        ))
+    }
+
+    fn meta(
+        &self,
+        (description, deprecation, tags, directives): (
+            Option<Text>,
+            Deprecation,
+            Vec<Text>,
+            Vec<Directive>,
+        ),
+    ) -> MetaInputValue {
         MetaInputValue {
             name: self.name.clone(),
-            description: self.description.clone(),
-            ty: Text::Owned(self.ty.to_string()),
+            description,
+            ty: self.ty.to_text(),
             type_index: Default::default(),
-            deprecation: self.deprecation.clone(),
+            deprecation,
             default_value: self
                 .default_value
                 .as_ref()
                 .map(|it| Text::Owned(it.to_string())),
             visible: self.visible,
             inaccessible: self.inaccessible,
-            tags: self.tags.clone(),
+            tags,
             is_secret: self.secret,
             pattern: None,
-            directive_invocations: to_meta_directive_invocation(self.directives.clone()),
+            directive_invocations: to_meta_directive_invocation(directives),
+            name_is_checked: false,
         }
     }
 
@@ -139,4 +170,15 @@ impl InputValue {
     pub(super) fn key(&self) -> Name {
         self.key.get_or_init(|| Name::new(&self.name)).clone()
     }
+}
+
+/// What the registry has for the arguments of a field.
+pub(super) fn move_meta_arguments(
+    arguments: &mut IndexMap<Text, InputValue>,
+) -> IndexMap<Text, MetaInputValue> {
+    let mut args = map_for(arguments.len());
+    for (name, argument) in arguments {
+        args.insert(name.clone(), argument.move_meta_input_value());
+    }
+    args
 }

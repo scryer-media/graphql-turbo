@@ -39,8 +39,8 @@ pub trait EnumType: Sized + Eq + Send + Copy + 'static {
 #[doc(hidden)]
 pub struct EnumTable<T: 'static> {
     rust_typename: &'static str,
-    /// The name in the schema, with a `!` at the end.
-    pub(super) qualified: &'static str,
+    /// The name in the schema, in that of a list: `[Name!]!`.
+    pub(super) listed: &'static str,
     description: &'static str,
     names: &'static [&'static str],
     pub(super) values: &'static [T],
@@ -55,14 +55,14 @@ impl<T> EnumTable<T> {
     /// There may be fewer `texts`, the descriptions of the values, than there are values.
     #[must_use]
     pub const fn new(
-        [rust_typename, qualified, description]: [&'static str; 3],
+        [rust_typename, listed, description]: [&'static str; 3],
         names: &'static [&'static str],
         values: &'static [T],
         texts: &'static [&'static str],
     ) -> Self {
         Self {
             rust_typename,
-            qualified,
+            listed,
             description,
             names,
             values,
@@ -96,13 +96,13 @@ pub const fn enum_ref<T: EnumType>() -> TypeRef {
         const {
             let EnumTable {
                 rust_typename,
-                qualified,
+                listed,
                 description,
                 ..
             } = T::TABLE;
             &TypeTable::of(
                 rust_typename,
-                qualified,
+                listed,
                 description,
                 const { &TypeKind::Enum(T::TABLE.described, T::TABLE.more, TypeId::of::<T>()) },
             )
@@ -125,7 +125,7 @@ pub const fn enum_ref<T: EnumType>() -> TypeRef {
 ///     const ONE: Self = Self(std::mem::MaybeUninit::uninit());
 /// }
 ///
-/// graphql_turbo::__enum! { [value] Byte "Byte!" "" ["ONE"] [ONE] [] }
+/// graphql_turbo::__enum! { [value] Byte "[Byte!]!" "" ["ONE"] [ONE] [] }
 /// # fn main() {}
 /// ```
 ///
@@ -137,7 +137,7 @@ pub const fn enum_ref<T: EnumType>() -> TypeRef {
 ///     One,
 /// }
 ///
-/// graphql_turbo::__enum! { [value] One "One!" "" ["ONE"] [One] [] .with(std::mem::zeroed()) }
+/// graphql_turbo::__enum! { [value] One "[One!]!" "" ["ONE"] [One] [] .with(std::mem::zeroed()) }
 /// # fn main() {}
 /// ```
 #[doc(hidden)]

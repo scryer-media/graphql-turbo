@@ -12,9 +12,9 @@ use futures_util::Stream;
 use graphql_turbo::{
     Bytes, CustomDirective, Directive, EmptyMutation, EmptySubscription, Enum, ErrorCode, Executor,
     ID, InputType, InputValueError, InputValueResult, IntWidth, PathSegment, Request, Response,
-    SDLExportOptions, SchemaError, SimpleObject, Value, Variables,
+    SDLExportOptions, SchemaError, SimpleObject, TypeName, Value, Variables,
     dynamic::{self, FieldFuture, FieldValue, InputValue, TypeRef},
-    registry::{MetaDirectiveInvocation, MetaType, Registry, Text},
+    registry::{__DirectiveLocation, MetaDirectiveInvocation, MetaType, Registry, Text},
     value,
 };
 
@@ -739,10 +739,17 @@ extend schema @link(
     assert_eq!(made(shareable()).finish().map(drop), Err(unknown()));
 }
 
+/// The macro does not see its name.
 #[derive(SimpleObject)]
-#[graphql(name = "__Type")]
+#[graphql(name_type)]
 struct Taken {
     a: i32,
+}
+
+impl TypeName for Taken {
+    fn type_name() -> std::borrow::Cow<'static, str> {
+        "__Type".into()
+    }
 }
 
 struct GivesTaken;
@@ -766,7 +773,18 @@ fn the_types_of_introspection_have_their_names() {
     let taken = field("taken", TypeRef::named_nn("__Type"), Value::Null);
     let mutation = dynamic::Object::new("Mutation").field(taken);
 
+    let ignored = graphql_turbo::Schema::build_with_ignore_name_conflicts;
     let errors = [
+        ignored(One, EmptyMutation, EmptySubscription, ["__Type"])
+            .register_output_type::<Taken>()
+            .finish()
+            .map(drop),
+        // The type that introspection has.
+        graphql_turbo::Schema::build(One, EmptyMutation, EmptySubscription)
+            .register_output_type::<Taken>()
+            .register_output_type::<__DirectiveLocation>()
+            .finish()
+            .map(drop),
         graphql_turbo::Schema::build(One, GivesTaken, EmptySubscription)
             .finish()
             .map(drop),

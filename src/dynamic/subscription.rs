@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
-use std::{fmt, fmt::Debug, sync::Arc};
+use std::{fmt, fmt::Debug, mem::take, sync::Arc};
 
 use futures_util::{
     Future, FutureExt, Stream, StreamExt, TryStreamExt, future::BoxFuture, stream::BoxStream,
@@ -19,11 +19,12 @@ use crate::{
     apart::boxed,
     dynamic::{
         FieldValue, InputValue, ObjectAccessor, ResolverContext, SchemaError, Type, TypeRef, Types,
+        input_value::move_meta_arguments,
         read::read_arguments,
         request::root_value,
         resolve::{Groups, resolve},
     },
-    hash::IndexMap,
+    hash::{IndexMap, map_for},
     parser::types::Field,
     registry::Text,
     registry::{Deprecation, MetaField, MetaType, Registry, SchemaCoordinate},
@@ -181,15 +182,15 @@ impl Subscription {
         &self.name
     }
 
-    pub(crate) fn register(&self, registry: &mut Registry) -> Result<(), SchemaError> {
+    pub(crate) fn register(&mut self, registry: &mut Registry) -> Result<(), SchemaError> {
         if let Some(name) = &self.duplicate {
             return Err(SchemaError::Duplicate {
                 at: SchemaCoordinate::Type(&self.name).member(name).to_string(),
             });
         }
-        let mut fields = IndexMap::default();
+        let mut fields = map_for(self.fields.len());
 
-        for field in self.fields.values() {
+        for field in self.fields.values_mut() {
             if let Some(argument) = &field.duplicate {
                 return Err(SchemaError::Duplicate {
                     at: SchemaCoordinate::Type(&self.name)
@@ -198,21 +199,17 @@ impl Subscription {
                         .to_string(),
                 });
             }
-            let mut args = IndexMap::default();
-
-            for argument in field.arguments.values() {
-                args.insert(argument.name.clone(), argument.to_meta_input_value());
-            }
+            let args = move_meta_arguments(&mut field.arguments);
 
             fields.insert(
                 field.name.clone(),
                 MetaField {
-                    name: field.name.clone(),
-                    description: field.description.clone(),
+                    name: take(&mut field.name),
+                    description: field.description.take(),
                     args,
-                    ty: Text::Owned(field.ty.to_string()),
+                    ty: field.ty.to_text(),
                     type_index: Default::default(),
-                    deprecation: field.deprecation.clone(),
+                    deprecation: take(&mut field.deprecation),
                     cache_control: Default::default(),
                     external: false,
                     requires: None,
@@ -227,9 +224,12 @@ impl Subscription {
                         field.complexity.as_ref(),
                         &field.arguments,
                     ),
-                    directive_invocations: to_meta_directive_invocation(field.directives.clone()),
+                    directive_invocations: to_meta_directive_invocation(take(
+                        &mut field.directives,
+                    )),
                     requires_scopes: vec![],
                     sure: false,
+                    name_is_checked: false,
                 },
             );
         }
@@ -238,7 +238,7 @@ impl Subscription {
             self.name.clone(),
             MetaType::Object {
                 name: self.name.clone(),
-                description: self.description.clone(),
+                description: self.description.take(),
                 fields,
                 cache_control: Default::default(),
                 extends: false,
@@ -251,7 +251,7 @@ impl Subscription {
                 tags: vec![],
                 is_subscription: true,
                 rust_typename: None,
-                directive_invocations: to_meta_directive_invocation(self.directives.clone()),
+                directive_invocations: to_meta_directive_invocation(take(&mut self.directives)),
                 requires_scopes: vec![],
             },
         );

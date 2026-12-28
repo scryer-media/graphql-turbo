@@ -530,7 +530,7 @@ pub struct ObjectTable {
 #[derive(Clone, Copy)]
 pub enum ObjectName {
     Static(&'static str),
-    Qualified(&'static str),
+    Listed(&'static str),
     Code(fn() -> Cow<'static, str>),
 }
 
@@ -538,7 +538,7 @@ impl ObjectName {
     fn get(self) -> Cow<'static, str> {
         match self {
             Self::Static(name) => Cow::Borrowed(name),
-            Self::Qualified(name) => Cow::Borrowed(name.strip_suffix('!').unwrap_or(name)),
+            Self::Listed(name) => Cow::Borrowed(crate::registry::name_in_list(name)),
             Self::Code(name) => name(),
         }
     }

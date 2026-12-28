@@ -39,6 +39,8 @@ pub(crate) use self::limit_usage::LimitsUsed;
 pub use self::logger::Logger;
 #[cfg(feature = "tracing")]
 pub use self::tracing::{Tracing, TracingConfig};
+#[cfg(feature = "dynamic-schema")]
+use crate::dynamic::KeptRoot;
 use crate::{
     Data, DataContext, Error, ErrorCode, QueryPathNode, Request, Response, Result,
     SDLExportOptions, SchemaEnv, ServerError, ServerResult, SharedData, ValidationResult, Value,
@@ -914,10 +916,14 @@ impl Extensions {
             };
             // It is of the HTTP request, also if an extension makes another one.
             let condition = std::mem::take(&mut request.condition);
+            #[cfg(feature = "dynamic-schema")]
+            let root = KeptRoot::take_from(request);
             let taken = std::mem::replace(request, Request::new(String::new()));
             let prepared = next.run(&self.create_context(), taken).await;
             let prepared = prepared.map(|prepared| *request = prepared);
             request.condition = condition;
+            #[cfg(feature = "dynamic-schema")]
+            root.put_into(request);
             prepared
         })
     }

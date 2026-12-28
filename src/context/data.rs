@@ -58,8 +58,14 @@ impl Data {
         self.insert_boxed(TypeId::of::<D>(), Box::new(data));
     }
 
+    /// Takes out what there is of a type, for [`insert_boxed`](Self::insert_boxed).
+    #[cfg(feature = "dynamic-schema")]
+    pub(crate) fn take(&mut self, ty: TypeId) -> Option<Box<dyn Any + Sync + Send>> {
+        self.0.remove(&ty)
+    }
+
     /// Compiled once, whatever is inserted.
-    fn insert_boxed(&mut self, ty: TypeId, data: Box<dyn Any + Sync + Send>) {
+    pub(crate) fn insert_boxed(&mut self, ty: TypeId, data: Box<dyn Any + Sync + Send>) {
         self.0.insert(ty, data);
     }
 

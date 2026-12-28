@@ -173,8 +173,7 @@ impl TypeRef {
     #[cfg(not(feature = "resolvers"))]
     /// The names of its fields, if these are in its table.
     pub(crate) fn field_names(self) -> impl Iterator<Item = &'static str> {
-        let names = self.table().texts.split('\0').step_by(2);
-        names.map(|name| name.split(DEFAULT).next().unwrap_or_default())
+        Texts(self.table().texts).step_by(Inputs::TEXTS)
     }
 
     /// Whether this refers to a type described by a table.
@@ -193,6 +192,11 @@ impl TypeRef {
             "an impl of `InputType` or `OutputType` has to have `type_name`"
         );
         self.table().name()
+    }
+
+    /// The name of a list of the type, if there is a text of it.
+    fn listed(self) -> Option<&'static str> {
+        self.has_table().then(|| self.table().listed)
     }
 
     const fn has_table(self) -> bool {
@@ -268,8 +272,8 @@ impl AnyType {
 /// which for most types is to the same constant.
 #[doc(hidden)]
 pub struct TypeTable {
-    /// The type's name as a type that is not null: with a `!` at the end.
-    qualified: &'static str,
+    /// The name of a list of the type, `[Name!]!`, which has the other names of it in it.
+    listed: &'static str,
     /// The Rust type, for the name conflict check.
     rust_typename: &'static str,
     /// Empty if there is none, and [`EMPTY`] if there is one that is empty.
@@ -562,21 +566,46 @@ const fn joined<const N: usize>(first: &[TypeRef], then: &[TypeRef]) -> [TypeRef
     all
 }
 
+/// Several texts in one. How many bytes a text has is before it, as the character that is
+/// so many after a space, so that nobody looks for its end. The macros write them.
+#[derive(Clone, Copy)]
+pub(crate) struct Texts(pub(crate) &'static str);
+
+impl Iterator for Texts {
+    type Item = &'static str;
+
+    #[inline]
+    fn next(&mut self) -> Option<&'static str> {
+        let mut rest = self.0.chars();
+        let mut length = 0;
+        loop {
+            let after = rest.next()?;
+            // There are no characters for the surrogates.
+            let before = if after < '\u{e000}' { 0x20 } else { 0x820 };
+            length += (after as usize).saturating_sub(before);
+            // The last one stands for that many and for what the next one says.
+            if after != char::MAX {
+                break;
+            }
+        }
+        let (text, rest) = rest.as_str().split_at_checked(length)?;
+        self.0 = rest;
+        Some(text)
+    }
+}
+
 /// Fields or arguments, with the parts that all of them have next to each other: the
 /// compiler has one text and one list of types to work on, and not a value for each.
 #[doc(hidden)]
 pub struct Columns<M: 'static>(
-    /// The name and the description of each, and a `\0` between any two of these. The
-    /// name may have a [`DEFAULT`] after it, and the default value after that.
+    /// The name and the description of each, and the default value of an argument, which
+    /// is empty if there is none. Each has its length before it, see [`Texts`].
     pub &'static str,
     /// The type of each.
     pub &'static [TypeRef],
     /// What some have beside that, each with the index of the one it is for.
     pub &'static [(usize, M)],
 );
-
-/// See [`Columns`].
-const DEFAULT: char = '\u{1}';
 
 /// The fields of an object, a subscription or an interface.
 pub type Fields = Columns<FieldMore>;
@@ -592,9 +621,8 @@ impl<M> Clone for Columns<M> {
 impl<M> Copy for Columns<M> {}
 
 /// One of [`Columns`].
-struct Entry<M: 'static> {
-    name: &'static str,
-    description: &'static str,
+struct Entry<const TEXTS: usize, M: 'static> {
+    texts: [&'static str; TEXTS],
     ty: TypeRef,
     more: Option<&'static M>,
 }
@@ -602,15 +630,30 @@ struct Entry<M: 'static> {
 impl<M> Columns<M> {
     const NONE: Self = Self("", &[], &[]);
 
-    fn entries(self) -> impl Iterator<Item = Entry<M>> {
-        let mut texts = self.0.split('\0');
+    /// Each with its `TEXTS`, of which there are as many for all of one kind.
+    fn entries_with<const TEXTS: usize>(self) -> impl Iterator<Item = Entry<TEXTS, M>> {
+        let mut texts = Texts(self.0);
         let mut more = self.2.iter().peekable();
         self.1.iter().enumerate().map(move |(index, ty)| Entry {
-            name: texts.next().unwrap_or_default(),
-            description: texts.next().unwrap_or_default(),
+            texts: [(); TEXTS].map(|()| texts.next().unwrap_or_default()),
             ty: *ty,
             more: more.next_if(|(of, _)| *of == index).map(|(_, more)| more),
         })
+    }
+}
+
+impl Fields {
+    fn entries(self) -> impl Iterator<Item = Entry<2, FieldMore>> {
+        self.entries_with()
+    }
+}
+
+impl Inputs {
+    /// The name, the description and the default value.
+    const TEXTS: usize = 3;
+
+    fn entries(self) -> impl Iterator<Item = Entry<{ Inputs::TEXTS }, InputMore>> {
+        self.entries_with()
     }
 }
 
@@ -778,12 +821,12 @@ impl TypeTable {
     /// A type that has everything in `kind`.
     pub const fn of(
         rust_typename: &'static str,
-        qualified: &'static str,
+        listed: &'static str,
         description: &'static str,
         kind: &'static TypeKind,
     ) -> Self {
         Self {
-            qualified,
+            listed,
             rust_typename,
             description,
             texts: "",
@@ -796,12 +839,12 @@ impl TypeTable {
     /// An object with these fields and nothing else. `texts` is as in [`Columns`].
     pub const fn object<T: OutputTypes>(
         rust_typename: &'static str,
-        qualified: &'static str,
+        listed: &'static str,
         description: &'static str,
         texts: &'static str,
     ) -> Self {
         Self {
-            qualified,
+            listed,
             rust_typename,
             description,
             texts,
@@ -814,13 +857,13 @@ impl TypeTable {
     /// The same with what most have not.
     pub const fn object_with<T: OutputTypes>(
         rust_typename: &'static str,
-        qualified: &'static str,
+        listed: &'static str,
         description: &'static str,
         texts: &'static str,
         kind: &'static TypeKind,
     ) -> Self {
         Self {
-            qualified,
+            listed,
             rust_typename,
             description,
             texts,
@@ -833,12 +876,12 @@ impl TypeTable {
     /// An input object with these fields and nothing else.
     pub const fn input_object<T: InputTypes>(
         rust_typename: &'static str,
-        qualified: &'static str,
+        listed: &'static str,
         description: &'static str,
         texts: &'static str,
     ) -> Self {
         Self {
-            qualified,
+            listed,
             rust_typename,
             description,
             texts,
@@ -851,13 +894,13 @@ impl TypeTable {
     /// The same with what most have not.
     pub const fn input_object_with<T: InputTypes>(
         rust_typename: &'static str,
-        qualified: &'static str,
+        listed: &'static str,
         description: &'static str,
         texts: &'static str,
         kind: &'static TypeKind,
     ) -> Self {
         Self {
-            qualified,
+            listed,
             rust_typename,
             description,
             texts,
@@ -867,12 +910,24 @@ impl TypeTable {
         }
     }
 
-    /// The macros put the `!` there.
     const fn name(&self) -> &'static str {
-        match self.qualified.as_bytes() {
-            [name @ .., b'!'] => self.qualified.split_at(name.len()).0,
-            _ => self.qualified,
+        name_in_list(self.listed)
+    }
+
+    /// The name as a type that is not null: with a `!` at the end.
+    const fn qualified(&self) -> &'static str {
+        match self.listed.as_bytes() {
+            [b'[', name @ .., b']', b'!'] => self.listed.split_at(1).1.split_at(name.len()).0,
+            _ => self.listed,
         }
+    }
+}
+
+/// `Name` in the `[Name!]!` that the macros write.
+pub(crate) const fn name_in_list(listed: &'static str) -> &'static str {
+    match listed.as_bytes() {
+        [b'[', name @ .., b'!', b']', b'!'] => listed.split_at(1).1.split_at(name.len()).0,
+        _ => listed,
     }
 }
 
@@ -1001,11 +1056,13 @@ impl Registry {
     #[doc(hidden)]
     pub fn create_type_by_ref(&mut self, ty: TypeRef) -> Text {
         if let Some((wrapper, inner)) = ty.unwrap() {
-            let inner = self.create_type_by_ref(inner);
+            let name = self.create_type_by_ref(inner);
             return match wrapper {
-                Wrapper::Nullable => nullable(inner),
-                Wrapper::List => list_name(&inner),
-                Wrapper::Secret => inner,
+                Wrapper::Nullable => nullable(name),
+                Wrapper::List => inner
+                    .listed()
+                    .map_or_else(|| list_name(&name), Text::Borrowed),
+                Wrapper::Secret => name,
             };
         }
         let table = ty.table();
@@ -1022,7 +1079,7 @@ impl Registry {
                 _ => Identity::Table(std::ptr::from_ref(table).addr()),
             },
         );
-        Text::Borrowed(table.qualified)
+        Text::Borrowed(table.qualified())
     }
 
     fn create_members(&mut self, members: &[TypeRef]) -> IndexSet<Text> {
@@ -1051,8 +1108,12 @@ impl Registry {
         match ty.around() {
             Around::Nullable(inner) => nullable(self.create_any_type(inner)),
             Around::List(inner) => {
-                let inner = self.create_any_type(inner);
-                Text::Owned(format!("[{inner}]!"))
+                let name = self.create_any_type(inner);
+                let listed = match inner.around() {
+                    Around::Nothing(ty) => ty.listed(),
+                    _ => None,
+                };
+                listed.map_or_else(|| list_name(&name), Text::Borrowed)
             }
             Around::Nothing(ty) => self.create_type_by_ref(ty),
         }
@@ -1071,14 +1132,13 @@ impl Registry {
             ObjectFields::Described(fields) => {
                 for field in fields.entries() {
                     let ty = AnyType::Ref(field.ty);
-                    let texts = [field.name, field.description];
                     let (args, extra) = match field.more {
                         None => (Columns::NONE, None),
                         Some(FieldMore::Args(args)) => (*args, None),
                         Some(FieldMore::Extra(extra)) => (Columns::NONE, Some(*extra)),
                         Some(FieldMore::Both(args, extra)) => (*args, Some(*extra)),
                     };
-                    self.add_desc_field(&mut map, texts, ty, args, extra);
+                    self.add_desc_field(&mut map, field.texts, ty, args, extra);
                 }
             }
             ObjectFields::Held(fields) => {
@@ -1225,7 +1285,12 @@ impl Registry {
         extra: Option<&'static FieldExtra>,
     ) {
         let field = add_field(fields, name, self.create_any_type(ty));
+        field.type_index = self.recent.last;
+        field.name_is_checked = true;
         field.sure = ty.is_sure();
+        if !args.1.is_empty() {
+            field.args.reserve_exact(args.1.len());
+        }
         self.add_desc_inputs(&mut field.args, args);
         field.description = text(description).map(Text::Borrowed);
         if let Some(extra) = extra {
@@ -1248,12 +1313,11 @@ impl Registry {
         for input in inputs.entries() {
             let ty = AnyType::Ref(input.ty);
             let mut more = *input.more.unwrap_or(&InputMore::DEFAULT);
-            let mut name = input.name;
-            if let Some((before, default)) = name.split_once(DEFAULT) {
-                name = before;
+            let [name, description, default] = input.texts;
+            if let Some(default) = text(default) {
                 more.default_value = Some(DefaultValue::Text(default));
             }
-            self.add_desc_input_value(values, [name, input.description], ty, more);
+            self.add_desc_input_value(values, [name, description], ty, more);
         }
     }
 
@@ -1265,6 +1329,8 @@ impl Registry {
         more: InputMore,
     ) {
         let value = add_input_value(values, name, self.create_any_type(ty));
+        value.type_index = self.recent.last;
+        value.name_is_checked = true;
         value.description = text(description).map(Text::Borrowed);
         value.default_value = more.default_value.map(|value| match value {
             DefaultValue::Text(text) => Text::Borrowed(text),
@@ -1294,23 +1360,23 @@ mod tests {
     const OBJECT: TypeRef = TypeRef::new(const { &TypeTable::code_object(code) });
 
     const fn object(
-        qualified: &'static str,
+        listed: &'static str,
         texts: &'static str,
         types: &'static [TypeRef],
     ) -> TypeTable {
         TypeTable {
             texts,
             types,
-            ..TypeTable::of(qualified, qualified, "", TypeKind::PLAIN_OBJECT)
+            ..TypeTable::of(listed, listed, "", TypeKind::PLAIN_OBJECT)
         }
     }
 
     /// Two objects that refer to each other.
-    static LEFT: TypeTable = object("Left!", "right", &[TypeRef::new(&RIGHT).nullable()]);
-    static RIGHT: TypeTable = object("Right!", "lefts", &[TypeRef::new(&LEFT).list()]);
+    static LEFT: TypeTable = object("[Left!]!", "%right ", &[TypeRef::new(&RIGHT).nullable()]);
+    static RIGHT: TypeTable = object("[Right!]!", "%lefts ", &[TypeRef::new(&LEFT).list()]);
 
     const fn either(kind: &'static TypeKind) -> TypeTable {
-        TypeTable::of("Either", "Either!", "", kind)
+        TypeTable::of("Either", "[Either!]!", "", kind)
     }
 
     static EITHER: TypeTable = either(&TypeKind::Union(UnionDesc {
@@ -1329,11 +1395,33 @@ mod tests {
     }));
 
     #[test]
+    fn texts_have_their_length_before_them() {
+        let read = |texts: &'static str| Texts(texts).collect::<Vec<_>>();
+        assert_eq!(read("\"é #a\0b"), ["é", "", "a\0b"]);
+        assert_eq!(read(""), [""; 0]);
+        // Too short, and in the middle of a character. The macros write neither.
+        assert_eq!(read("!a#bc"), ["a"]);
+        assert_eq!(read("!é"), [""; 0]);
+        let lengths = |length: &str, count: usize| {
+            let text = [length, &"x".repeat(count), "!y"].concat();
+            let read = Texts(Box::leak(text.into_boxed_str())).map(str::len);
+            assert_eq!(read.collect::<Vec<_>>(), [count, 1], "{count}");
+        };
+        lengths("~", 94);
+        lengths("\u{7f}", 95);
+        lengths("\u{d7ff}", 0xd7df);
+        lengths("\u{e000}", 0xd7e0);
+        lengths("\u{10fffe}", 0x10_f7de);
+        lengths("\u{10ffff} ", 0x10_f7df);
+        lengths("\u{10ffff}\"", 0x10_f7e1);
+    }
+
+    #[test]
     fn tables_can_be_shared() {
         fn is_sync<T: Sync>(_: &T) {}
         // Nobody's word is taken for the parts, and none is left out.
         let TypeTable {
-            qualified,
+            listed,
             rust_typename,
             description,
             texts,
@@ -1341,7 +1429,7 @@ mod tests {
             kind,
             code,
         } = &LEFT;
-        for text in [qualified, rust_typename, description, texts] {
+        for text in [listed, rust_typename, description, texts] {
             is_sync(text);
         }
         is_sync(types);
@@ -1366,6 +1454,25 @@ mod tests {
         };
         assert_eq!(field("Left", "right"), ("Right".to_owned(), true));
         assert_eq!(field("Right", "lefts"), ("[Left!]!".to_owned(), true));
+        assert!(matches!(
+            registry.types["Right"].field_by_name("lefts").unwrap().ty,
+            Text::Borrowed("[Left!]!")
+        ));
+    }
+
+    #[test]
+    fn names_of_lists() {
+        let name = |ty| Registry::default().create_type_by_ref(ty).into_owned();
+        let left = TypeRef::new(&LEFT);
+        assert_eq!(name(left), "Left!");
+        assert_eq!(name(left.nullable()), "Left");
+        assert_eq!(name(left.list()), "[Left!]!");
+        assert_eq!(name(left.list().nullable()), "[Left!]");
+        assert_eq!(name(left.nullable().list()), "[Left]!");
+        assert_eq!(name(left.list().list()), "[[Left!]!]!");
+        assert_eq!(name(CODE.list()), "[Some!]!");
+        assert_eq!(name_in_list("[A!]!"), "A");
+        assert_eq!(name_in_list(""), "");
     }
 
     #[test]

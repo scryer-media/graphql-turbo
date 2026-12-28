@@ -282,26 +282,6 @@ fn names_of_introspection() {
         }
     }
     assert!(builder([]).disable_introspection().finish().is_ok());
-
-    struct Fields;
-
-    #[StaticObject(name = "Query")]
-    impl Fields {
-        #[graphql(name = "__type")]
-        async fn a(&self) -> i32 {
-            1
-        }
-    }
-
-    let build = || graphql_turbo::Schema::build(Fields, EmptyMutation, EmptySubscription);
-    for builder in [build(), build().disable_introspection()] {
-        assert_eq!(
-            builder.finish().map(|_| ()).unwrap_err(),
-            SchemaError::ReservedName {
-                at: "Query.__type".into()
-            }
-        );
-    }
 }
 
 #[test]

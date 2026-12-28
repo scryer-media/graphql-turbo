@@ -13,8 +13,8 @@ use graphql_turbo::{
     AnyExecutor, BatchRequest, CacheControl, Context, Data, ErrorCode, Executor, PathSegment,
     Request, Response, ServerError, ServerResult, ValidationResult, Value, Variables,
     dynamic::{
-        Field, FieldFuture, Object, Subscription, SubscriptionField, SubscriptionFieldFuture,
-        TypeRef,
+        DynamicRequestExt, Field, FieldFuture, FieldValue, Object, Subscription, SubscriptionField,
+        SubscriptionFieldFuture, TypeRef,
     },
     extensions::{
         Extension, ExtensionContext, ExtensionFactory, NextExecute, NextParseQuery,
@@ -328,6 +328,56 @@ async fn the_data_and_the_headers_are_those_of_the_request() {
             serde_json::to_string(&response).unwrap(),
             r#"[{"data":{"value":7}},{"data":{"value":0}}]"#
         );
+    }
+}
+
+/// Answers with a request that has only the query of the one that came.
+struct Replaced;
+
+impl ExtensionFactory for Replaced {
+    fn create(&self) -> Arc<dyn Extension> {
+        Arc::new(Self)
+    }
+}
+
+impl Extension for Replaced {
+    fn prepare_request<'a>(
+        &'a self,
+        ctx: &'a ExtensionContext<'_>,
+        request: Request,
+        next: NextPrepareRequest<'a>,
+    ) -> BoxFuture<'a, ServerResult<Request>> {
+        Box::pin(async move {
+            let request = next.run(ctx, request).await?;
+            Ok(Request::new(request.query).data(Session(5)))
+        })
+    }
+}
+
+#[tokio::test]
+async fn an_extension_does_not_lose_the_root_value() {
+    let root = |name: &str| {
+        Field::new(name, TypeRef::named_nn(TypeRef::INT), |ctx| {
+            let root = *ctx.parent_value.try_downcast_ref::<i32>().unwrap();
+            let session = ctx.data_opt::<Session>().map_or(0, |session| session.0);
+            FieldFuture::from_value(Some((root + session).into()))
+        })
+    };
+    let schema = graphql_turbo::dynamic::Schema::build("Query", Some("Mutation"), None)
+        .register(Object::new("Query").field(root("value")))
+        .register(Object::new("Mutation").field(root("set")))
+        .extension(Replaced)
+        .finish()
+        .unwrap();
+    for (query, data) in [
+        ("{ value }", value!({ "value": 105 })),
+        ("mutation { set }", value!({ "set": 105 })),
+    ] {
+        // The data of the request is the extension's to replace.
+        let request = Request::new(query).data(Session(7));
+        let request = request.root_value(FieldValue::owned_any(100));
+        let response = schema.execute(request).await;
+        assert_eq!(parts(response).0, data);
     }
 }
 

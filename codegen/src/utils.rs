@@ -6,9 +6,9 @@ use std::{borrow::Cow, collections::HashSet, fmt};
 use proc_macro2::{Group, Literal, Span, TokenStream, TokenTree};
 use quote::{ToTokens, quote, quote_spanned};
 use syn::{
-    Attribute, Error, Expr, FnArg, GenericArgument, Ident, ImplItemFn, Lifetime, Lit, LitStr, Pat,
-    PatIdent, PathArguments, Type, TypeGroup, TypeParamBound, TypeReference, ext::IdentExt,
-    parse_quote,
+    Attribute, Error, Expr, FnArg, GenericArgument, Ident, ImplItemFn, Lifetime, Lit, LitStr, Meta,
+    Pat, PatIdent, PathArguments, Token, Type, TypeGroup, TypeParamBound, TypeReference,
+    ext::IdentExt, parse_quote,
 };
 
 use crate::{
@@ -184,12 +184,74 @@ pub fn allow_async(method: &mut ImplItemFn) {
         .push(parse_quote!(#[allow(clippy::unused_async)]));
 }
 
-/// The expression for the name of a type: `name`, unless the type says it.
-pub fn type_name_of(crate_name: &syn::Path, name_type: bool, name: &str) -> TokenStream {
+/// The expression for the name of the type at `at`: `name`, unless the type says it.
+pub fn type_name_of(
+    crate_name: &syn::Path,
+    named: Named,
+    name_type: bool,
+    name: &str,
+    at: &impl ToTokens,
+) -> GeneratorResult<TokenStream> {
     if name_type {
-        quote!(<Self as #crate_name::TypeName>::type_name())
-    } else {
-        quote!(::std::borrow::Cow::Borrowed(#name))
+        return Ok(quote!(<Self as #crate_name::TypeName>::type_name()));
+    }
+    named.check(name, at)?;
+    Ok(quote!(::std::borrow::Cow::Borrowed(#name)))
+}
+
+/// What a name in the schema is of.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Named {
+    Type,
+    /// A type of the library, which those of introspection are.
+    InternalType,
+    Directive,
+    Field,
+    Argument,
+    EnumItem,
+}
+
+impl Named {
+    pub fn ty(internal: bool) -> Self {
+        if internal {
+            Self::InternalType
+        } else {
+            Self::Type
+        }
+    }
+
+    fn what(self) -> &'static str {
+        match self {
+            Self::Type | Self::InternalType => "a type",
+            Self::Directive => "a directive",
+            Self::Field => "a field",
+            Self::Argument => "an argument",
+            Self::EnumItem => "an item",
+        }
+    }
+
+    /// Refuses a name that no schema can have. The library does not look at those of
+    /// fields, arguments and items again.
+    pub fn check(self, name: &str, at: &impl ToTokens) -> GeneratorResult<()> {
+        let what = self.what();
+        let is_start = |byte: u8| byte == b'_' || byte.is_ascii_alphabetic();
+        let mut bytes = name.bytes();
+        let is_name = bytes.next().is_some_and(is_start)
+            && bytes.all(|byte| is_start(byte) || byte.is_ascii_digit());
+        let message = if !is_name {
+            format!(
+                "`{name}` cannot be the name of {what}: a name has the letters `a` to `z` and `A` to `Z`, `_`, and digits after the first of these"
+            )
+        } else if self != Self::InternalType && name.starts_with("__") {
+            format!(
+                "`{name}` cannot be the name of {what}: names with `__` in front are for introspection"
+            )
+        } else if self == Self::EnumItem && matches!(name, "true" | "false" | "null") {
+            format!("`{name}` cannot be the name of {what}: it is a value of its own")
+        } else {
+            return Ok(());
+        };
+        Err(Error::new_spanned(at, message).into())
     }
 }
 
@@ -490,25 +552,25 @@ pub fn default_text(default: &Option<args::DefaultValue>, ty: &Type) -> Option<S
 /// The names that the parts of a type have. The last of two with the same name
 /// would take the place of the first, without a word.
 pub struct Names {
-    what: &'static str,
+    of: Named,
     seen: HashSet<String>,
 }
 
 impl Names {
-    /// `what` is what a part of the type is called.
-    pub fn of(what: &'static str) -> Self {
+    pub fn of(of: Named) -> Self {
         Self {
-            what,
+            of,
             seen: HashSet::new(),
         }
     }
 
     /// Adds the name of what is at `at`.
     pub fn add(&mut self, name: &str, at: &impl ToTokens) -> GeneratorResult<()> {
+        self.of.check(name, at)?;
         if self.seen.insert(name.to_string()) {
             return Ok(());
         }
-        let what = self.what;
+        let what = self.of.what();
         Err(Error::new_spanned(
             at,
             format!(
@@ -532,25 +594,39 @@ pub fn get_cfg_attrs(attrs: &[Attribute]) -> Vec<Attribute> {
         .collect()
 }
 
+fn is_graphql(attr: &Attribute) -> bool {
+    attr.path().is_ident("graphql")
+}
+
+/// Reads all `#[graphql(...)]` of an item as one.
 pub fn parse_graphql_attrs<T: FromMeta + Default>(
     attrs: &[Attribute],
 ) -> GeneratorResult<Option<T>> {
+    let mut attrs = attrs.iter().filter(|attr| is_graphql(attr));
+    let Some(first) = attrs.next() else {
+        return Ok(None);
+    };
+    let mut meta = first.meta.clone();
     for attr in attrs {
-        if attr.path().is_ident("graphql") {
-            return Ok(Some(T::from_meta(&attr.meta)?));
+        let more = &attr.meta.require_list()?.tokens;
+        if let Meta::List(list) = &mut meta
+            && !more.is_empty()
+        {
+            let items = &list.tokens;
+            let is_ended = items.is_empty()
+                || matches!(
+                    items.clone().into_iter().last(),
+                    Some(TokenTree::Punct(end)) if end.as_char() == ','
+                );
+            let comma = (!is_ended).then(<Token![,]>::default);
+            list.tokens = quote!(#items #comma #more);
         }
     }
-    Ok(None)
+    Ok(Some(T::from_meta(&meta)?))
 }
 
 pub fn remove_graphql_attrs(attrs: &mut Vec<Attribute>) {
-    if let Some((idx, _)) = attrs
-        .iter()
-        .enumerate()
-        .find(|(_, a)| a.path().is_ident("graphql"))
-    {
-        attrs.remove(idx);
-    }
+    attrs.retain(|attr| !is_graphql(attr));
 }
 
 pub fn get_type_path_and_name(ty: &Type) -> GeneratorResult<(&Type, String)> {

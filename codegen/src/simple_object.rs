@@ -20,8 +20,8 @@ use crate::{
     static_desc::{self, FieldTable},
     table::{Held, ObjectImpl, Table, held_entries, object_name, where_self},
     utils::{
-        GeneratorResult, Names, gen_complexity, gen_directive_calls, get_crate_path, get_rustdoc,
-        some_text, type_name_of,
+        GeneratorResult, Named, Names, gen_complexity, gen_directive_calls, get_crate_path,
+        get_rustdoc, some_text, type_name_of,
     },
 };
 
@@ -77,7 +77,13 @@ fn expand(
         .name
         .clone()
         .unwrap_or_else(|| RenameTarget::Type.rename(ident.to_string()));
-    let gql_typename = type_name_of(&crate_name, object_args.name_type, &type_name);
+    let gql_typename = type_name_of(
+        &crate_name,
+        Named::ty(object_args.internal),
+        object_args.name_type,
+        &type_name,
+        ident,
+    )?;
 
     let s = match &object_args.data {
         Data::Struct(e) => e,
@@ -135,7 +141,7 @@ fn expand(
         }
     }
 
-    let mut names = Names::of("a field");
+    let mut names = Names::of(Named::Field);
     for SimpleObjectFieldGenerator { field, derived } in &processed_fields {
         if (field.skip || field.skip_output) && derived.is_none() {
             continue;
@@ -630,6 +636,7 @@ fn expand(
 
         for concrete in &object_args.concretes {
             let gql_typename = &concrete.name;
+            Named::Type.check(gql_typename, ident)?;
             let params = &concrete.params.0;
             let concrete_type = quote! { #ident<#type_lifetimes #(#params),*> };
 
