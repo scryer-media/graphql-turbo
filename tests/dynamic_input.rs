@@ -5,7 +5,7 @@
 //! What the resolvers of a dynamic schema get for what a request gives.
 
 use graphql_turbo::{
-    ErrorCode, PathSegment, Request, Value, Variables,
+    ErrorCode, PathSegment, Pos, Request, Value, Variables,
     dynamic::{
         Field, FieldFuture, InputObject, InputValue, Object, ResolverContext, Schema, TypeRef,
     },
@@ -80,6 +80,97 @@ async fn null_for_a_oneof_field() {
     assert_eq!(err.path(), [PathSegment::Field("find".into())]);
     assert_eq!(err.code, Some(ErrorCode::BadUserInput));
     assert_eq!(response.data, value!({ "find": null }));
+}
+
+/// Such an error is the one that a static schema has.
+#[tokio::test]
+async fn an_argument_is_refused_where_its_value_is() {
+    let field = |name: &str, ty: TypeRef| {
+        Field::new(name.to_string(), TypeRef::named(TypeRef::INT), |_| {
+            FieldFuture::from_value(None)
+        })
+        .argument(InputValue::new("of", ty))
+    };
+    let filter = InputObject::new("Filter")
+        .field(InputValue::new("and", TypeRef::named_nn_list("Filter")))
+        .field(InputValue::new("limit", TypeRef::named_nn(TypeRef::INT)).default_value(1));
+    let query = Object::new("Query")
+        .field(field("first", TypeRef::named_nn(TypeRef::INT)))
+        .field(field("all", TypeRef::named_list(TypeRef::INT)))
+        .field(field("filter", TypeRef::named("Filter")));
+    let schema = Schema::build("Query", None, None)
+        .register(filter)
+        .register(query)
+        .limit_input_values(10)
+        .finish()
+        .unwrap();
+
+    let null = "Expected input type \"Int\", found null.";
+    let nested = format!(
+        "{null} (occurred while parsing \"Filter\") (occurred while parsing \"[Filter!]\") \
+         (occurred while parsing \"Filter\")"
+    );
+    let cases = [
+        ("query($v: Int = 3) { first(of: $v) }", null, 32, None),
+        (
+            "query($v: Int = 3) { filter(of: { and: [{ limit: $v }] }) }",
+            &nested,
+            33,
+            Some(value!(["and", 0, "limit"])),
+        ),
+        (
+            "query($v: Int = 3) { filter(of: { and: { limit: $v } }) }",
+            &nested,
+            33,
+            Some(value!(["and", "limit"])),
+        ),
+    ];
+    for (query, message, column, path) in cases {
+        let variables = Variables::from_value(value!({ "v": null }));
+        let response = schema
+            .execute(Request::new(query).variables(variables))
+            .await;
+        assert_eq!(response.errors.len(), 1, "{:?}", response.errors);
+        let err = &response.errors[0];
+        assert_eq!(err.code, Some(ErrorCode::BadUserInput));
+        assert_eq!(err.message, message);
+        assert_eq!(err.locations(), [Pos { line: 1, column }]);
+        assert_eq!(err.extensions().get("path"), path.as_ref());
+    }
+}
+
+/// One of the two limits is reached by the value, and the other by the list around it.
+#[tokio::test]
+async fn one_value_too_many_is_refused_where_it_is() {
+    let all = || {
+        Field::new("all", TypeRef::named(TypeRef::INT), |_| {
+            FieldFuture::from_value(None)
+        })
+        .argument(InputValue::new("of", TypeRef::named_list(TypeRef::INT)))
+    };
+    let rows = || {
+        Field::new("rows", TypeRef::named_nn_list_nn("Row"), |_| {
+            FieldFuture::from_value(Some(Value::from(vec![value!({}); 100])))
+        })
+    };
+    for limit in [10, 11] {
+        let schema = Schema::build("Query", None, None)
+            .register(Object::new("Query").field(rows()))
+            .register(Object::new("Row").field(all()))
+            .limit_input_values(limit)
+            .finish()
+            .unwrap();
+        let response = schema.execute("{ rows { all(of: 1) } }").await;
+        let err = &response.errors[0];
+        assert_eq!(err.code, Some(ErrorCode::TooManyInputValues));
+        assert_eq!(
+            err.locations(),
+            [Pos {
+                line: 1,
+                column: 18
+            }]
+        );
+    }
 }
 
 /// Where the value of the argument is, and what it is.

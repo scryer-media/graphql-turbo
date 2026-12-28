@@ -12,6 +12,7 @@ use crate::{
     Any, Context, CustomValidator, ErrorCode, InputType, InputValueError, Name, PathSegment,
     ServerError, ServerResult, ValidationMode, Value,
     dynamic::{ObjectAccessor, Schema, Type, TypeRef},
+    error::InputErrorParts,
     registry::Text,
     registry::{Deprecation, MetaInputValue, MetaType},
     spent::{Charged, TOO_MANY, Values},
@@ -153,17 +154,23 @@ pub(crate) fn coerce_arguments<'a>(
     for (name, definition) in definitions {
         complete_given(completing, name, definition, &mut args).map_err(|refused| {
             ctx.set_error_path(match refused {
-                Refused::Invalid(err) => ctx.arg_error(name, err),
-                Refused::TooMany => values.error(Some(ctx.item.pos)),
+                Refused::Invalid(err) | Refused::Null(err) => ctx.arg_error(name, err),
+                Refused::TooMany => values.error(Some(position_of(ctx, name))),
                 refused => ServerError::coded(
                     ErrorCode::BadUserInput,
                     refused.to_string(),
-                    Some(ctx.item.pos),
+                    Some(position_of(ctx, name)),
                 ),
             })
         })?;
     }
     Ok(ObjectAccessor::arguments(args))
+}
+
+/// Where the value of an argument is, or the field if it has none.
+fn position_of(ctx: &Context<'_>, name: &str) -> crate::Pos {
+    let value = ctx.item.node.get_argument(name);
+    value.map_or(ctx.item.pos, |value| value.pos)
 }
 
 /// The arguments of a field, as the request has them.
@@ -196,8 +203,9 @@ enum Refused<'a> {
     OneOf(&'a str),
     /// A number is not within the 32 bits of an `Int`.
     IntRange,
-    /// There is null for a type that has none.
-    Null(&'a TypeRef),
+    /// There is null for a type that has none. The error is the one of a static schema,
+    /// which names the types around it.
+    Null(InputValueError<Any>),
     /// There is no value for an argument or input field that needs one.
     Missing(&'a InputValue),
     /// A validator refuses the value.
@@ -212,6 +220,21 @@ impl Refused<'_> {
             Self::Invalid(mut err) => {
                 err.parts.push_step(step);
                 Self::Invalid(err)
+            }
+            Self::Null(mut err) => {
+                err.parts.push_step(step);
+                Self::Null(err)
+            }
+            refused => refused,
+        }
+    }
+
+    /// `ty` is the list or the input object with the value.
+    fn within(self, ty: &dyn Display) -> Self {
+        match self {
+            Self::Null(err) => {
+                let parts = err.parts.propagated("".into(), ty.to_string().into());
+                Self::Null(InputValueError::from_parts(parts))
             }
             refused => refused,
         }
@@ -231,13 +254,12 @@ impl Display for Refused<'_> {
                 i32::MIN,
                 i32::MAX
             ),
-            Self::Null(ty) => write!(f, "A value of type \"{ty}\" must not be null."),
             Self::Missing(definition) => write!(
                 f,
                 "\"{}\" of type \"{}\" is required but not provided.",
                 definition.name, definition.ty
             ),
-            Self::Invalid(err) => f.write_str(err.parts.message()),
+            Self::Invalid(err) | Self::Null(err) => f.write_str(err.parts.message()),
             Self::TooMany => f.write_str(TOO_MANY),
         }
     }
@@ -376,6 +398,7 @@ fn complete<'a>(
         .and_then(|()| run_steps(schema, &definition.steps, value))
         .map_err(|refused| match refused {
             Refused::Invalid(err) if definition.secret => Refused::Invalid(err.hide_value()),
+            Refused::Null(err) if definition.secret => Refused::Null(err.hide_value()),
             refused => refused,
         })
 }
@@ -452,19 +475,22 @@ fn complete_value<'a>(
         values: counted,
     } = completing;
     match (ty, value) {
-        (TypeRef::NonNull(_), Value::Null) => return Err(Refused::Null(ty)),
+        (TypeRef::NonNull(ty), Value::Null) => {
+            let parts = InputErrorParts::expected(ty.to_string().into(), Value::Null);
+            return Err(Refused::Null(InputValueError::from_parts(parts)));
+        }
         (TypeRef::NonNull(ty), value) => complete_value(completing, ty, value)?,
         (_, Value::Null) => {}
-        (TypeRef::List(ty), Value::List(items)) => {
+        (TypeRef::List(item_ty), Value::List(items)) => {
             for (idx, item) in items.iter_mut().enumerate() {
-                complete_value(completing, ty, item)
-                    .map_err(|refused| refused.at(PathSegment::Index(idx)))?;
+                complete_value(completing, item_ty, item)
+                    .map_err(|refused| refused.at(PathSegment::Index(idx)).within(ty))?;
             }
         }
-        (TypeRef::List(ty), value) => {
+        (TypeRef::List(item_ty), value) => {
             // A single value is a list with that value, which counts as well.
             let charged = counted.add(1).ok_or(Refused::TooMany)?;
-            complete_value(completing, ty, value)?;
+            complete_value(completing, item_ty, value).map_err(|refused| refused.within(ty))?;
             *value = list_of_one(std::mem::take(value), charged);
         }
         (TypeRef::Named(name), value @ Value::Number(_)) if name == TypeRef::ID => {
@@ -490,7 +516,8 @@ fn complete_value<'a>(
                 if object.oneof && (values.len() != 1 || values[0] == Value::Null) {
                     return Err(Refused::OneOf(&object.name));
                 }
-                add_defaults(completing, &object.fields, values)?;
+                add_defaults(completing, &object.fields, values)
+                    .map_err(|refused| refused.within(name))?;
                 run_steps(schema, &object.steps, value)?;
             }
         }

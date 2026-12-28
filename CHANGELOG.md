@@ -99,6 +99,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `Value::Rendered` equals the value that its JSON stands for, and so does not equal a
   `Value::Binary`, for which JSON has a list of numbers. It equalled both, which are not
   equal to each other. Compare the data of a response with the list.
+- Null in a variable for an argument or input field of a dynamic schema that is not
+  nullable is the error that a static schema has: `Expected input type "Int", found
+  null.`, with the types around it, the `path` in the extensions and the place of the
+  value. It was `A value of type "Int!" must not be null.` at the field.
 
 ### Fixed
 
@@ -280,6 +284,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   number in its text. For `to_value` it is the name of a struct that makes it a number
   of `serde_json`, and not that of a field.
 - `from_value` reads a map whose keys are a newtype of a string.
+- The place of an error for an argument of a dynamic schema is that of its value, as in a
+  static schema, also if the request reads too many input values. It was the field.
 
 ### Added
 
