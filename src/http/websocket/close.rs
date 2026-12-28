@@ -11,6 +11,8 @@ use super::Protocols;
 pub enum WsCloseCode {
     /// 1000: the client closed the connection, and this is the answer.
     Normal,
+    /// 1001: the server stops.
+    GoingAway,
     /// 1002: something is not as the protocol says.
     ProtocolError,
     /// 1009: a message or a frame is larger than a limit.
@@ -39,6 +41,7 @@ impl WsCloseCode {
     pub const fn code(self) -> u16 {
         match self {
             Self::Normal => 1000,
+            Self::GoingAway => 1001,
             Self::ProtocolError => 1002,
             Self::TooLarge => 1009,
             Self::InternalError => 1011,

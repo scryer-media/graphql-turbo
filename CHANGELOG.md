@@ -94,6 +94,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `None` turns it off. No close frame can pass the message that waits, so the client sees
   an end without a code.
 - actix-web: a WebSocket message of more than 16 KiB is sent in several frames.
+- `http::WebSocketShutdown` closes the WebSocket connections of a server that stops, with
+  the code 1001. The operations that run have some time to end, and no new connection or
+  operation is accepted. Pass it to `WebSocketOptions::shutdown`, and await its `close`
+  before the server is stopped. New are `ErrorCode::ServerShuttingDown`,
+  `WsCloseCode::GoingAway` and `WebSocketRefusal::ShuttingDown`: a `match` over one of these
+  needs an arm for it.
 - axum: `graphql-turbo-axum` needs axum 0.8.9 or later of 0.8. With the feature `ws` it
   depends on `tungstenite` in the version that axum has, to tell from its error that a frame
   is too large. No other crate is built for this.
