@@ -523,6 +523,7 @@ async fn borrowed_text_stays_where_it_is() {
             );
         }
     });
+    #[allow(clippy::disallowed_methods)] // These are requests.
     futures_util::future::join_all(runs).await;
 
     let streams: Vec<_> = (0..3)

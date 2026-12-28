@@ -15,7 +15,7 @@ use crate::{
     },
     resolver_utils::{
         HeldColumns, HeldObject,
-        list::{Begun, Told, resolve_items},
+        list::{FirstItems, Told, resolve_items},
         output::{Call, Kind, Returned, View, Viewed},
         pinned::{Pinned, pin},
         rows::single_batch_value,
@@ -696,7 +696,7 @@ pub(super) fn finish_field<'a>(
 /// Resolves the rest of a list that the resolver of a plain field returned.
 pub(super) fn finish_list<'a>(
     returned: Returned<'a>,
-    begun: Begun,
+    begun: FirstItems,
     ctx: &'a Context<'a>,
     nullable: bool,
 ) -> FieldFuture<'a> {

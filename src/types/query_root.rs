@@ -5,7 +5,7 @@
 use crate::dynamic::AllEntities;
 use crate::{
     Any, Context, ErrorCode, SchemaEnv, ServerError, ServerResult, SimpleObject, Value,
-    budget::side_by_side::{Child, Siblings, side_by_side},
+    budget::side_by_side::{Child, Order, Siblings, SideBySide, resolve_values},
     context::QueryEnv,
     introspection::KnownSchema,
     model::{__Schema, __Type},
@@ -147,6 +147,14 @@ pub(crate) async fn resolve_query_field<'a>(
         QueryField::Service => resolve_service(ctx).await,
         QueryField::Entities => {
             let (_, representations) = ctx.param_value::<Vec<Any>>("representations", None)?;
+            // Without dynamic schemas there is one way only, and the `match` has one arm.
+            #[cfg_attr(
+                not(feature = "dynamic-schema"),
+                expect(
+                    clippy::infallible_destructuring_match,
+                    reason = "the other arm is of a feature"
+                )
+            )]
             let root = match entities {
                 Entities::Each(root) => root,
                 #[cfg(feature = "dynamic-schema")]
@@ -161,7 +169,8 @@ pub(crate) async fn resolve_query_field<'a>(
             };
             let (requested, limits) = (ctx.query_env.requested(), &ctx.schema_env.limits);
             let len = representations.len();
-            let entities = side_by_side(requested, limits, Siblings::Items, len, find).await?;
+            let level = SideBySide::new(requested, Siblings::Items, Order::Together);
+            let entities = resolve_values(level, limits, len, find).await?;
             Ok(Value::List(
                 entities
                     .into_iter()

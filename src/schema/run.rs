@@ -258,7 +258,7 @@ impl SchemaInner {
                 .unwrap_or_else(|| Extensions::new(&[], self.env.clone(), Default::default()));
             prepare_request(extensions, &mut request, &self.env.registry, &self.checks).await
         };
-        InTurn::new(prepare, move |prepared| self.execute_prepared(prepared))
+        Steps::new(prepare, move |prepared| self.execute_prepared(prepared))
     }
 
     /// The response to a query or a mutation, or to what is refused.
@@ -375,8 +375,8 @@ pin_project_lite::pin_project! {
     /// It is made there, once the first one is gone. With the futures of a library for each
     /// step, it is up to how a program is compiled whether it is moved there instead, which
     /// is more than some requests take for a field.
-    #[project = InTurnProject]
-    enum InTurn<A, B, F> {
+    #[project = StepsProject]
+    enum Steps<A, B, F> {
         First {
             #[pin]
             future: A,
@@ -390,7 +390,7 @@ pin_project_lite::pin_project! {
     }
 }
 
-impl<A, B, F> InTurn<A, B, F>
+impl<A, B, F> Steps<A, B, F>
 where
     A: Future,
     F: Fn(A::Output) -> B + Copy,
@@ -400,16 +400,16 @@ where
     }
 }
 
-impl<A, B, F> Future for InTurn<A, B, F>
+impl<A, B, F> Future for Steps<A, B, F>
 where
     A: Future,
-    B: Future,
+    B: Future<Output = Response>,
     F: Fn(A::Output) -> B + Copy,
 {
-    type Output = B::Output;
+    type Output = Response;
 
-    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<B::Output> {
-        if let InTurnProject::First { future, next } = self.as_mut().project() {
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Response> {
+        if let StepsProject::First { future, next } = self.as_mut().project() {
             let output = ready!(future.poll(cx));
             let next = *next;
             self.set(Self::Between);
@@ -418,10 +418,14 @@ where
             });
         }
         match self.project() {
-            InTurnProject::Second { future } => future.poll(cx),
-            // Only after a panic, where a future is not polled any more.
-            InTurnProject::First { .. } | InTurnProject::Between => {
-                panic!("the request ended with a panic")
+            StepsProject::Second { future } => future.poll(cx),
+            // Only if something has polled it again after a panic in between.
+            StepsProject::First { .. } | StepsProject::Between => {
+                Poll::Ready(Response::from_request_errors(vec![ServerError::coded(
+                    ErrorCode::InternalServerError,
+                    "The request ended before there was a response.",
+                    None,
+                )]))
             }
         }
     }

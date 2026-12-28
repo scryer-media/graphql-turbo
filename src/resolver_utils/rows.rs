@@ -2,9 +2,10 @@
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
 use std::{
+    convert::Infallible,
     future::{Future, poll_fn},
     pin::Pin,
-    task::{Context as TaskContext, Poll},
+    sync::OnceLock,
 };
 
 use graphql_turbo_value::Mark;
@@ -13,19 +14,22 @@ use crate::hash::HashMap;
 use crate::{
     Context, ContextBase, ContextSelectionSet, ErrorCode, JsonWriter, Positioned, QueryPathNode,
     QueryPathSegment, ServerError, ServerResult, Value,
-    budget::{KeptText, Waits, turns::Turns},
+    budget::{
+        KeptText,
+        side_by_side::{Futures, Order, Siblings, SideBySide, resolve_all},
+    },
     parser::types::{
         Field,
         plan::{Plan, PlannedField, Source},
     },
     resolver_utils::{
         WriteScope,
-        container::{ObjectRef, Way, part_of, resolve_field},
+        container::{FieldFuture, ObjectRef, Way, part_of, resolve_field},
         fields::{begin_field, end_object, note_size, write_held, write_quick},
         list::Items,
         output::{Kind, View},
         pinned::pin,
-        value::{BoxValue, Room, Wrote, resolve_view, write_view},
+        value::{BoxValue, Room, Wrote, resolve_view, write_inner, write_leaf},
     },
 };
 
@@ -46,43 +50,89 @@ enum Paths<'a> {
     },
     /// Those of one field in many objects.
     Field {
-        objects: &'a [QueryPathNode<'a>],
+        objects: &'a dyn ObjectPaths,
         name: &'a str,
+        len: usize,
     },
     /// Some of others, by their places.
     Some { of: &'a Paths<'a>, at: &'a [u32] },
 }
 
 impl<'a> Paths<'a> {
-    fn of_field(objects: &'a [QueryPathNode<'a>], planned: &'a PlannedField) -> Self {
-        let name = &planned.field.node.response_key().node;
-        Self::Field { objects, name }
-    }
-
     fn len(&self) -> usize {
         match self {
-            Self::Items { len, .. } => *len,
-            Self::Field { objects, .. } => objects.len(),
+            Self::Items { len, .. } | Self::Field { len, .. } => *len,
             Self::Some { at, .. } => at.len(),
         }
     }
 
+    /// One of them, for something that waits. The paths of all of the objects may be kept
+    /// from then on.
     fn at(&self, row: usize) -> QueryPathNode<'a> {
         match *self {
             Self::Items { list, .. } => QueryPathNode {
                 parent: list,
                 segment: QueryPathSegment::Index(row),
             },
-            Self::Field { objects, name } => QueryPathNode {
-                parent: Some(&objects[row]),
+            Self::Field { objects, name, .. } => QueryPathNode {
+                parent: Some(objects.at(row)),
                 segment: QueryPathSegment::Name(name),
             },
             Self::Some { of, at } => of.at(at[row] as usize),
         }
     }
 
+    /// Calls `then` with one of them, which is gone after that.
+    fn with(&self, row: usize, then: &mut dyn FnMut(QueryPathNode<'_>)) {
+        match *self {
+            Self::Items { .. } => then(self.at(row)),
+            Self::Field { objects, name, .. } => objects.with(row, &mut |object| {
+                then(QueryPathNode {
+                    parent: Some(&object),
+                    segment: QueryPathSegment::Name(name),
+                });
+            }),
+            Self::Some { of, at } => of.with(at[row] as usize, then),
+        }
+    }
+
     fn first(&self) -> Option<QueryPathNode<'a>> {
         (self.len() > 0).then(|| self.at(0))
+    }
+}
+
+/// The paths of many objects.
+trait ObjectPaths: Sync {
+    fn at(&self, object: usize) -> &QueryPathNode<'_>;
+    fn with(&self, object: usize, then: &mut dyn FnMut(QueryPathNode<'_>));
+}
+
+/// Those of the objects in some rows.
+struct InRows<'a> {
+    paths: Paths<'a>,
+    rows: &'a Rows,
+    /// That of the first object, whose path a resolver for all of them gets.
+    first: QueryPathNode<'a>,
+    /// Those of all objects, once something has to wait that is in another one.
+    all: OnceLock<Vec<QueryPathNode<'a>>>,
+}
+
+impl ObjectPaths for InRows<'_> {
+    fn at(&self, object: usize) -> &QueryPathNode<'_> {
+        if object == 0 {
+            return &self.first;
+        }
+        let all = self.all.get_or_init(|| {
+            let objects = 0..self.rows.objects(self.paths.len());
+            objects
+                .map(|object| self.paths.at(self.rows.row(object)))
+                .collect()
+        });
+        &all[object]
+    }
+
+    fn with(&self, object: usize, then: &mut dyn FnMut(QueryPathNode<'_>)) {
+        self.paths.with(self.rows.row(object), then);
     }
 }
 
@@ -100,9 +150,9 @@ impl<'a> Place<'a> {
     }
 
     /// The context to resolve the value of a row in.
-    fn context(&self, row: u32) -> ContextSelectionSet<'a> {
+    fn context(&self, row: usize) -> ContextSelectionSet<'a> {
         ContextBase {
-            path_node: Some(self.paths.at(row as usize)),
+            path_node: Some(self.paths.at(row)),
             ..self
                 .base
                 .with_selection_set(&self.base.item.node.selection_set)
@@ -110,73 +160,131 @@ impl<'a> Place<'a> {
     }
 
     fn error(&self, row: usize, err: ServerError) -> ServerError {
-        self.context(row as u32).complete_error_path(err)
+        self.context(row).complete_error_path(err)
     }
 }
 
-/// The values one field has in many rows. Each is resolved for its own row, even if rows
-/// share an object: a resolver may ask for its path, and an error has one.
+/// The rows that have an object. The others are `null`.
 struct Rows {
-    /// The row each value is in.
-    rows: Vec<u32>,
-    /// Which value each row has.
-    picks: Vec<u32>,
-    /// Whether an error in a value turns it into `null`.
+    /// The row of each object, and the object of each row. Without them each row has the
+    /// object of its number.
+    some: Option<(Vec<u32>, Vec<u32>)>,
+    /// Whether an error in an object turns it into `null`.
     nullable: bool,
 }
 
-/// Resolves the values one field has in many rows together. `which` says which of the
-/// views each row has, if several have the same.
-fn resolve_rows<'a>(
-    views: Vec<View<'a>>,
-    which: Option<Vec<u32>>,
-    place: Place<'a>,
-) -> BoxColumn<'a> {
-    Box::pin(async move {
-        // What is made for a view has to be there at once, so all of it is made
-        // first.
-        if views.iter().any(|view| matches!(view.kind, Kind::Owned(_))) {
-            let made = views.iter().map(View::opened).collect();
-            return resolve_rows(made, which, place).await;
+impl Rows {
+    fn objects(&self, rows: usize) -> usize {
+        self.some.as_ref().map_or(rows, |(rows, _)| rows.len())
+    }
+
+    fn row(&self, object: usize) -> usize {
+        match &self.some {
+            Some((rows, _)) => rows[object] as usize,
+            None => object,
         }
-        let count = place.paths.len();
-        let mut rows = Rows {
-            rows: Vec::with_capacity(count),
-            picks: Vec::with_capacity(count),
-            nullable: views.iter().any(|view| view.nullable),
-        };
-        let mut values = Vec::with_capacity(count);
-        let mut objects: Vec<ObjectRef<'_>> = Vec::with_capacity(count);
-        for row in 0..count {
-            let view = match &which {
-                Some(which) => &views[which[row] as usize],
-                None => &views[row],
-            };
-            if matches!(view.kind, Kind::Null) {
-                rows.picks.push(NONE);
+    }
+}
+
+/// Which item of a list a row has.
+fn item_of(which: Option<&[u32]>, row: usize) -> usize {
+    which.map_or(row, |which| which[row] as usize)
+}
+
+/// What the items of a list are, for a resolver that takes many objects.
+enum Found<'a> {
+    Objects(Vec<ObjectRef<'a>>, Rows),
+    /// Some are made when they are asked for, and have to be there at once.
+    Made,
+    /// They are resolved one by one.
+    Others,
+}
+
+fn find_objects<'a>(items: Items<'a>, which: Option<&[u32]>, count: usize) -> Found<'a> {
+    let mut objects: Vec<ObjectRef<'a>> = Vec::with_capacity(count);
+    let mut some = None;
+    let mut nullable = false;
+    for row in 0..count {
+        let view = items.at(item_of(which, row));
+        nullable |= view.nullable;
+        let next = objects.len() as u32;
+        let object = match view.kind {
+            Kind::Null
+            | Kind::Borrowed(View {
+                kind: Kind::Null, ..
+            }) => {
+                let (_, picks) =
+                    some.get_or_insert_with(|| ((0..next).collect(), (0..next).collect()));
+                let picks: &mut Vec<u32> = picks;
+                picks.push(NONE);
                 continue;
             }
-            rows.picks.push(values.len() as u32);
-            rows.rows.push(row as u32);
-            values.push(view);
-            objects.extend(view.as_object());
-        }
-        if let Some(first) = objects.first()
-            && objects.len() == values.len()
-            && objects
-                .iter()
-                .all(|object| object.table().address() == first.table().address())
-            && selects_batch(*first, &place.scope(), place.base.item)
-        {
-            return resolve_objects(&objects, rows, &place).await;
-        }
-        let each = EachValue {
-            values,
-            rows: &rows.rows,
-            place: &place,
+            Kind::Object(object) => Some(object),
+            Kind::Owned(_)
+            | Kind::OwnedObject(_)
+            | Kind::Borrowed(View {
+                kind: Kind::Owned(_),
+                ..
+            }) => return Found::Made,
+            Kind::Borrowed(view) => view.as_object(),
+            _ => None,
         };
-        let column = resolve_each(&each, &place.scope(), rows.rows.len()).await;
-        column.with_picks(rows.picks, rows.nullable, &place)
+        let Some(object) = object else {
+            return Found::Others;
+        };
+        if objects
+            .first()
+            .is_some_and(|first| first.table().address() != object.table().address())
+        {
+            return Found::Others;
+        }
+        if let Some((rows, picks)) = &mut some {
+            let rows: &mut Vec<u32> = rows;
+            rows.push(row as u32);
+            picks.push(next);
+        }
+        objects.push(object);
+    }
+    Found::Objects(objects, Rows { some, nullable })
+}
+
+/// Resolves the values one field has in many rows together. `which` says which of the
+/// items each row has, if several have the same. Each value is resolved for its own row,
+/// even if rows share an object: a resolver may ask for its path, and an error has one.
+///
+/// An item is asked for when its value is written. Kept, the views of all of them would
+/// take several times what they become.
+fn resolve_rows<'a>(items: Items<'a>, which: Option<&'a [u32]>, place: Place<'a>) -> BoxColumn<'a> {
+    Box::pin(async move {
+        let scope = place.scope();
+        let count = place.paths.len();
+        if may_batch(items, &scope, place.base.item) {
+            match find_objects(items, which, count) {
+                Found::Objects(objects, rows) => {
+                    return resolve_objects(&objects, rows, &place).await;
+                }
+                Found::Made => {
+                    let made: Vec<_> = (0..items.len()).map(|index| items.at(index)).collect();
+                    let opened: Vec<_> = made
+                        .iter()
+                        .map(|view| match view.kind {
+                            Kind::Borrowed(view) => view.opened(),
+                            _ => view.opened(),
+                        })
+                        .collect();
+                    return resolve_rows(Items::Views(&opened), which, place).await;
+                }
+                Found::Others => {}
+            }
+        }
+        let mut each = EachValue {
+            items,
+            which,
+            place: &place,
+            nullable: false,
+        };
+        let column = resolve_each(&mut each, &scope, count).await;
+        column.with_nulls(None, each.nullable, &place)
     })
 }
 
@@ -257,6 +365,7 @@ fn item_batches(
     match &item.kind {
         Kind::Null | Kind::Error(_) => None,
         Kind::Owned(output) => item_batches(&output.get().viewed(), scope, field),
+        Kind::Borrowed(view) => item_batches(view, scope, field),
         _ => Some(item.as_object().is_some_and(|object| {
             // Most types have no such resolver, and need no plan yet.
             has_batches(object) && selects_batch(object, scope, field)
@@ -275,8 +384,10 @@ fn has_batches(object: ObjectRef<'_>) -> bool {
 
 /// What became of one value.
 enum Cell {
-    /// Its text, from one place in the column's text to another.
-    Text(Mark, Mark),
+    /// Its text in that of the column: where it begins, and how long it is.
+    Text(u32, u32),
+    /// The same for text with places for other values, or far behind.
+    Marked(Box<(Mark, Mark)>),
     /// Text of its own.
     Kept(KeptText),
     Null,
@@ -286,29 +397,115 @@ enum Cell {
 }
 
 // There is one for each value of a column.
-const _: () = assert!(size_of::<Cell>() <= 40);
+const _: () = assert!(size_of::<Cell>() <= 16);
+
+impl Cell {
+    fn text(from: Mark, to: Mark) -> Self {
+        match from.plain(to) {
+            Some((at, len)) => Self::Text(at, len),
+            None => Self::Marked(Box::new((from, to))),
+        }
+    }
+
+    /// Where its text begins and ends, if it is in that of the column.
+    fn span(&self) -> Option<(usize, usize)> {
+        match self {
+            Self::Text(at, len) => Some((*at as usize, *at as usize + *len as usize)),
+            Self::Marked(marks) => Some((marks.0.at(), marks.1.at())),
+            Self::Kept(_) | Self::Null | Self::Allowed | Self::Error(_) => None,
+        }
+    }
+}
+
+/// What became of the values of a column.
+#[derive(Default)]
+struct Cells {
+    /// Where each ends, as long as each is text that follows that of the one before it,
+    /// with a comma between them. Most columns are nothing else.
+    ends: Vec<u32>,
+    any: Option<Vec<Cell>>,
+}
+
+impl Cells {
+    fn with_capacity(len: usize) -> Self {
+        Self {
+            ends: Vec::with_capacity(len),
+            any: None,
+        }
+    }
+
+    fn one(cell: Cell) -> Self {
+        Self {
+            ends: Vec::new(),
+            any: Some(vec![cell]),
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.any.as_ref().map_or(self.ends.len(), Vec::len)
+    }
+
+    /// Where the text at `at` in `ends` begins.
+    fn begin(ends: &[u32], at: usize) -> u32 {
+        match at.checked_sub(1) {
+            Some(before) => ends[before] + 1,
+            None => 1,
+        }
+    }
+
+    fn push(&mut self, cell: Cell) {
+        match cell {
+            Cell::Text(from, len)
+                if self.any.is_none() && from == Self::begin(&self.ends, self.ends.len()) =>
+            {
+                self.ends.push(from + len);
+            }
+            cell => self.any().push(cell),
+        }
+    }
+
+    /// All of them, so that they can become something else.
+    fn any(&mut self) -> &mut Vec<Cell> {
+        let ends = &mut self.ends;
+        self.any.get_or_insert_with(|| {
+            let ends = std::mem::take(ends);
+            let mut cells = Vec::with_capacity(ends.capacity());
+            cells.extend((0..ends.len()).map(|at| {
+                let from = Self::begin(&ends, at);
+                Cell::Text(from, ends[at] - from)
+            }));
+            cells
+        })
+    }
+
+    /// Whether each is text that follows that of the one before it.
+    fn are_in_order(&self) -> bool {
+        let mut end = 0;
+        self.any.iter().flatten().all(|cell| match cell.span() {
+            Some((from, to)) if from == end + 1 => {
+                end = to;
+                true
+            }
+            _ => false,
+        })
+    }
+}
 
 /// The values of one field in many rows, as JSON.
 #[derive(Default)]
 struct Column {
     out: JsonWriter,
-    cells: Vec<Cell>,
-    picks: Vec<u32>,
+    cells: Cells,
+    /// Which cell each row has. Without it that is the one of its number. A row whose
+    /// cell is not there is `null`.
+    picks: Option<Vec<u32>>,
 }
 
 impl Column {
-    fn nulls(rows: usize) -> Self {
-        Self {
-            cells: vec![Cell::Null],
-            picks: vec![0; rows],
-            ..Self::default()
-        }
-    }
-
     /// Says which value each row has, and makes errors `null` if they may be.
-    fn with_picks(mut self, picks: Vec<u32>, nullable: bool, place: &Place<'_>) -> Self {
-        if nullable {
-            for cell in &mut self.cells {
+    fn with_nulls(mut self, picks: Option<Vec<u32>>, nullable: bool, place: &Place<'_>) -> Self {
+        if nullable && let Some(cells) = &mut self.cells.any {
+            for cell in cells {
                 if let Cell::Error(_) = cell
                     && let Cell::Error(err) = std::mem::replace(cell, Cell::Null)
                 {
@@ -323,44 +520,56 @@ impl Column {
         self
     }
 
+    /// The cell of a row, or [`NONE`].
+    fn pick(&self, row: usize) -> u32 {
+        let pick = match &self.picks {
+            Some(picks) => picks[row],
+            None => row as u32,
+        };
+        if (pick as usize) < self.cells.len() {
+            pick
+        } else {
+            NONE
+        }
+    }
+
     /// Writes the value of a row. An error is the caller's to report.
     fn write(&mut self, row: usize, out: &mut JsonWriter) -> ServerResult<()> {
-        let Some(cell) = self.cells.get_mut(self.picks[row] as usize) else {
-            out.null();
+        let pick = self.pick(row) as usize;
+        let Cells { ends, any } = &mut self.cells;
+        let Some(cells) = any else {
+            match ends.get(pick) {
+                Some(end) => {
+                    let from = Cells::begin(ends, pick);
+                    out.copy_plain(&mut self.out, from, end - from);
+                }
+                None => out.null(),
+            }
             return Ok(());
         };
-        match cell {
-            Cell::Text(from, to) => out.copy(&mut self.out, *from, *to),
-            Cell::Kept(text) => text.copy(out),
-            Cell::Null | Cell::Allowed => out.null(),
-            Cell::Error(err) => return Err((**err).clone()),
+        match cells.get_mut(pick) {
+            Some(Cell::Text(at, len)) => out.copy_plain(&mut self.out, *at, *len),
+            Some(Cell::Marked(marks)) => out.copy(&mut self.out, marks.0, marks.1),
+            Some(Cell::Kept(text)) => text.copy(out),
+            Some(Cell::Null | Cell::Allowed) | None => out.null(),
+            Some(Cell::Error(err)) => return Err((**err).clone()),
         }
         Ok(())
     }
 
-    /// The column as a list, one item for each row.
-    fn into_list(mut self, scope: &WriteScope<'_>) -> ServerResult<Value> {
+    /// The column as a list, one item for each of the `rows`.
+    fn into_list(mut self, rows: usize, scope: &WriteScope<'_>) -> ServerResult<Value> {
         // Every text has a comma before it. So if each row has the next one,
         // the list is there already but for its brackets.
-        let mut end = 0;
-        let whole = self.picks.len() == self.cells.len()
-            && self.picks.iter().zip(&self.cells).enumerate().all(
-                |(row, (pick, cell))| match cell {
-                    Cell::Text(from, to) if *pick as usize == row && from.at() == end + 1 => {
-                        end = to.at();
-                        true
-                    }
-                    _ => false,
-                },
-            );
-        if whole && end > 0 {
+        if rows > 0 && self.picks.is_none() && self.cells.len() == rows && self.cells.are_in_order()
+        {
             let mut out = self.out;
-            out.make_list(self.cells.len());
+            out.make_list(rows);
             return scope.finish(out);
         }
         let mut out = JsonWriter::with_capacity(self.out.len() + 2);
         out.raw("[");
-        for row in 0..self.picks.len() {
+        for row in 0..rows {
             if row > 0 {
                 out.raw(",");
             }
@@ -386,9 +595,8 @@ pub(super) fn resolve_list_rows<'a>(
                 len: items.len(),
             },
         };
-        let views = (0..items.len()).map(|index| items.at(index)).collect();
         let scope = place.scope();
-        let mut rows = resolve_rows(views, None, place);
+        let mut rows = resolve_rows(items, None, place);
         // Columns do not end with an error, so nothing in them goes on once the
         // response is refused, and what waits is not waited for.
         let column = poll_fn(|cx| {
@@ -398,7 +606,7 @@ pub(super) fn resolve_list_rows<'a>(
             }
             column.map(ServerResult::Ok)
         });
-        column.await?.into_list(&scope)
+        column.await?.into_list(items.len(), &scope)
     })
 }
 
@@ -447,7 +655,7 @@ async fn resolve_batch<'a>(batch: Batch<'a>, ctx: &'a Context<'a>) -> Column {
         return Column::default();
     };
     if scope.is_over() {
-        return Column::nulls(paths.len());
+        return Column::default();
     }
     if !planned.guard {
         return call_batch(batch, None, ctx).await;
@@ -458,36 +666,36 @@ async fn resolve_batch<'a>(batch: Batch<'a>, ctx: &'a Context<'a>) -> Column {
             Err(err) => all_failed(ctx, planned.nullable, without_path(err), paths),
         };
     }
-    let asked = EachGuard {
+    let mut asked = EachGuard {
         objects,
         slot,
         base: ctx,
         paths,
     };
-    let asked = resolve_each(&asked, &scope, objects.len()).await;
+    let mut asked = resolve_each(&mut asked, &scope, objects.len()).await;
     if scope.is_over() {
-        return Column::nulls(paths.len());
+        return Column::default();
     }
     let is_allowed = |cell: &Cell| matches!(cell, Cell::Allowed);
-    if asked.cells.iter().all(is_allowed) {
+    if asked.cells.any().iter().all(is_allowed) {
         return call_batch(batch, None, ctx).await;
     }
 
     let mut allowed = Vec::new();
     let mut refused = Vec::new();
-    for (at, cell) in (0..).zip(asked.cells) {
+    for (at, cell) in (0..).zip(asked.cells.any().drain(..)) {
         match cell {
             Cell::Allowed => allowed.push(at),
             Cell::Error(err) if planned.nullable => {
                 ctx.add_error(*err);
                 if scope.is_over() {
-                    return Column::nulls(paths.len());
+                    return Column::default();
                 }
             }
             Cell::Error(err) => refused.push((at, err)),
             // It was not asked, which only is so once the response is refused.
-            Cell::Null | Cell::Text(..) | Cell::Kept(_) => {
-                return Column::nulls(paths.len());
+            Cell::Null | Cell::Text(..) | Cell::Marked(_) | Cell::Kept(_) => {
+                return Column::default();
             }
         }
     }
@@ -497,14 +705,14 @@ async fn resolve_batch<'a>(batch: Batch<'a>, ctx: &'a Context<'a>) -> Column {
         call_batch(batch, Some(&allowed), ctx).await
     };
     let mut picks = vec![NONE; paths.len()];
-    for (at, pick) in allowed.into_iter().zip(&column.picks) {
-        picks[at as usize] = *pick;
+    for (row, at) in allowed.into_iter().enumerate() {
+        picks[at as usize] = column.pick(row);
     }
     for (at, err) in refused {
         picks[at as usize] = column.cells.len() as u32;
         column.cells.push(Cell::Error(err));
     }
-    column.picks = picks;
+    column.picks = Some(picks);
     column
 }
 
@@ -555,13 +763,12 @@ async fn call_batch<'a>(batch: Batch<'a>, some: Option<&[u32]>, ctx: &'a Context
         Ok(values) => values,
         Err(err) => return failed(err),
     };
-    let views = (0..values.len()).map(|index| values.at(index)).collect();
-    let which = distinct.map(|distinct| distinct.which.clone());
+    let which = distinct.map(|distinct| &*distinct.which);
     let place = Place {
         base: ctx.clone(),
         paths,
     };
-    resolve_rows(views, which, place).await
+    resolve_rows(values, which, place).await
 }
 
 /// The column of a field that has the same error in every object, which has no path. If
@@ -570,8 +777,9 @@ async fn call_batch<'a>(batch: Batch<'a>, some: Option<&[u32]>, ctx: &'a Context
 fn all_failed(ctx: &Context<'_>, nullable: bool, err: ServerError, paths: Paths<'_>) -> Column {
     if !nullable {
         return Column {
-            cells: vec![Cell::Error(Box::new(err))],
-            ..Column::nulls(paths.len())
+            cells: Cells::one(Cell::Error(Box::new(err))),
+            picks: Some(vec![0; paths.len()]),
+            ..Column::default()
         };
     }
     for row in 0..paths.len() {
@@ -584,7 +792,7 @@ fn all_failed(ctx: &Context<'_>, nullable: bool, err: ServerError, paths: Paths<
             break;
         }
     }
-    Column::nulls(paths.len())
+    Column::default()
 }
 
 /// An error all of the objects have. Each one reports it at its own path.
@@ -626,10 +834,10 @@ fn batch_values<'a>(
 }
 
 /// Many values that are resolved one by one.
-trait Each<'r>: Sync {
+trait Each<'r>: Send + Sync {
     /// Writes a value if it is there already. Otherwise what was written is
     /// taken back.
-    fn write_now(&self, at: usize, out: &mut JsonWriter) -> Wrote;
+    fn write_now(&mut self, at: usize, out: &mut JsonWriter) -> Wrote;
     fn start(&self, at: usize) -> BoxValue<'r>;
     /// Keeps a value, in the text of the `column` if it is no text yet. It is an error if
     /// the response is too long with it.
@@ -644,33 +852,45 @@ trait Each<'r>: Sync {
         }
         let from = column.apart();
         column.put(value);
-        let cell = Cell::Text(from, column.mark());
+        let cell = Cell::text(from, column.mark());
         scope.check_kept(column).map(|()| cell).map_err(|_| Over)
     }
 }
 
 struct EachValue<'a> {
-    values: Vec<&'a View<'a>>,
-    rows: &'a [u32],
+    items: Items<'a>,
+    which: Option<&'a [u32]>,
     place: &'a Place<'a>,
+    /// Whether an error in one of those so far turns it into `null`.
+    nullable: bool,
 }
 
 impl<'a> Each<'a> for EachValue<'a> {
-    fn write_now(&self, at: usize, out: &mut JsonWriter) -> Wrote {
-        write_view(
-            self.values[at],
-            &self.place.scope(),
-            Some(&self.place.paths.at(self.rows[at] as usize)),
-            self.place.base.item,
-            out,
-        )
+    fn write_now(&mut self, at: usize, out: &mut JsonWriter) -> Wrote {
+        let view = self.items.at(item_of(self.which, at));
+        self.nullable |= view.nullable;
+        if let Kind::Null = view.kind {
+            out.null();
+            return Wrote::Done;
+        }
+        let scope = self.place.scope();
+        if write_leaf(&view, &scope, out) {
+            return Wrote::Done;
+        }
+        let mut wrote = Wrote::Waits;
+        self.place.paths.with(at, &mut |path| {
+            wrote = write_inner(&view, &scope, Some(&path), self.place.base.item, out);
+        });
+        wrote
     }
 
     fn start(&self, at: usize) -> BoxValue<'a> {
-        let (value, field) = (self.values[at], self.place.base.item);
-        let ctx = self.place.context(self.rows[at]);
+        let (items, field) = (self.items, self.place.base.item);
+        let index = item_of(self.which, at);
+        let ctx = self.place.context(at);
         pin(async move {
-            resolve_view(value, &ctx, field, None)
+            let value = items.at(index);
+            resolve_view(&value, &ctx, field, None)
                 .await
                 .map_err(|err| ctx.complete_error_path(err))
         })
@@ -678,30 +898,30 @@ impl<'a> Each<'a> for EachValue<'a> {
 }
 
 /// Resolves values one by one, side by side.
-async fn resolve_each<'r>(each: &dyn Each<'r>, scope: &WriteScope<'_>, len: usize) -> Column {
+async fn resolve_each<'r>(each: &mut dyn Each<'r>, scope: &WriteScope<'_>, len: usize) -> Column {
     if scope.is_over() {
-        return Column::nulls(len);
+        return Column::default();
     }
     let mut out = JsonWriter::default();
-    let mut cells = Vec::with_capacity(len);
-    let mut waiting: Vec<(usize, Option<BoxValue<'r>>)> = Vec::new();
-    for at in 0..len {
+    let mut cells = Cells::with_capacity(len);
+    let mut waiting = Vec::new();
+    for (at, number) in (0..len).zip(0u32..) {
         let from = out.apart();
         let cell = match each.write_now(at, &mut out) {
-            Wrote::Done => Cell::Text(from, out.mark()),
+            Wrote::Done => Cell::text(from, out.mark()),
             Wrote::Failed(err) => Cell::Error(err),
             Wrote::Waits => {
-                waiting.push((at, None));
+                waiting.push(number);
                 Cell::Null
             }
         };
-        if !matches!(cell, Cell::Text(..)) {
+        if !matches!(cell, Cell::Text(..) | Cell::Marked(_)) {
             out.rollback_apart(from);
         }
         let failed = matches!(cell, Cell::Error(_));
         cells.push(cell);
         if scope.check(&mut out).is_err() || (failed && scope.is_over()) {
-            cells.resize_with(len, || Cell::Null);
+            // Those that are missing are `null`.
             waiting.clear();
             break;
         }
@@ -716,8 +936,16 @@ async fn resolve_each<'r>(each: &dyn Each<'r>, scope: &WriteScope<'_>, len: usiz
         ..Column::default()
     };
     if !waiting.is_empty() {
-        let mut waiting = Waiting::new(waiting, each, scope);
-        poll_fn(|cx| waiting.poll(cx, &mut column, scope)).await;
+        let len = waiting.len();
+        let mut waiting = Waiting {
+            each,
+            cells: waiting,
+            column: &mut column,
+            scope,
+        };
+        let level = SideBySide::new(scope.requested(), Siblings::Items, Order::Together);
+        // Nobody asks for the values of a response that is refused.
+        let (Ok(()) | Err(Over)) = resolve_all(level, scope.limits(), len, &mut waiting).await;
     }
     column
 }
@@ -725,89 +953,31 @@ async fn resolve_each<'r>(each: &dyn Each<'r>, scope: &WriteScope<'_>, len: usiz
 /// The response is refused already.
 struct Over;
 
-/// Futures of the values of a column.
+/// The values of a column that have to wait.
 struct Waiting<'e, 'r> {
     each: &'e dyn Each<'r>,
-    /// The cells of those that have to wait. A future is there from when it is begun until
-    /// it is done.
-    futures: Vec<(usize, Option<BoxValue<'r>>)>,
-    /// How many were begun.
-    begun: usize,
-    turns: Turns,
-    waits: Waits<'e>,
+    /// The cells that they go to.
+    cells: Vec<u32>,
+    column: &'e mut Column,
+    scope: &'e WriteScope<'e>,
 }
 
-impl<'e, 'r> Waiting<'e, 'r> {
-    fn new(
-        futures: Vec<(usize, Option<BoxValue<'r>>)>,
-        each: &'e dyn Each<'r>,
-        scope: &WriteScope<'e>,
-    ) -> Self {
-        Self {
-            each,
-            futures,
-            begun: 0,
-            turns: Turns::default(),
-            waits: Waits::new(scope.requested()),
-        }
+impl<'r> Futures for Waiting<'_, 'r> {
+    type Future = BoxValue<'r>;
+    type Error = Over;
+
+    fn begin(&mut self, at: usize) -> Result<Option<BoxValue<'r>>, Over> {
+        Ok(Some(self.each.start(self.cells[at] as usize)))
     }
 
-    fn poll(
-        &mut self,
-        cx: &mut TaskContext<'_>,
-        column: &mut Column,
-        scope: &WriteScope<'_>,
-    ) -> Poll<()> {
-        let len = self.futures.len();
-        let (futures, waits) = (&mut self.futures, &mut self.waits);
-        let mut poll = |waits: &mut Waits<'_>, at: usize, is_new, cx: &mut TaskContext<'_>| {
-            let (cell, slot) = &mut futures[at];
-            let cell = *cell;
-            if is_new {
-                *slot = Some(self.each.start(cell));
-            }
-            let Some(future) = slot else {
-                return Ok(false);
-            };
-            let Poll::Ready(value) = future.as_mut().poll(cx) else {
-                if is_new {
-                    waits.add();
-                }
-                return Ok(true);
-            };
-            *slot = None;
-            if !is_new {
-                waits.remove();
-            }
-            column.cells[cell] = match value {
-                Ok(value) => self.each.keep(value, &mut column.out, scope)?,
-                Err(_) if scope.is_over() => return Err(Over),
-                Err(err) => Cell::Error(Box::new(err)),
-            };
-            Ok(false)
+    fn take(&mut self, at: usize, value: ServerResult<Value>) -> Result<(), Over> {
+        let (column, scope) = (&mut *self.column, self.scope);
+        column.cells.any()[self.cells[at] as usize] = match value {
+            Ok(value) => self.each.keep(value, &mut column.out, scope)?,
+            Err(_) if scope.is_over() => return Err(Over),
+            Err(err) => Cell::Error(Box::new(err)),
         };
-        if self.begun > 0 {
-            self.turns.begin(cx.waker());
-            let all = self.turns.each(0, self.begun, cx.waker(), |at, cx| {
-                poll(waits, at, false, cx)
-            });
-            if let Err(Over) = all {
-                return Poll::Ready(());
-            }
-        }
-        while self.begun < len && waits.has_room(scope.limits()) {
-            let at = self.begun;
-            self.begun += 1;
-            let mut cx = TaskContext::from_waker(self.turns.waker(at, cx.waker()));
-            if let Err(Over) = poll(waits, at, true, &mut cx) {
-                return Poll::Ready(());
-            }
-        }
-        if waits.is_empty() {
-            Poll::Ready(())
-        } else {
-            Poll::Pending
-        }
+        Ok(())
     }
 }
 
@@ -821,7 +991,7 @@ struct EachField<'r> {
 }
 
 impl<'r> Each<'r> for EachField<'r> {
-    fn write_now(&self, at: usize, out: &mut JsonWriter) -> Wrote {
+    fn write_now(&mut self, at: usize, out: &mut JsonWriter) -> Wrote {
         let (object, scope) = (self.objects[at], WriteScope::new(&self.base));
         match self.planned.source {
             Source::Now(slot) | Source::Nested(slot)
@@ -830,14 +1000,18 @@ impl<'r> Each<'r> for EachField<'r> {
                 Wrote::Done
             }
             Source::Quick(slot) => {
-                let ctx = ContextBase {
-                    path_node: Some(self.paths.at(at)),
-                    ..self.base.clone()
-                };
-                match write_quick(&object, self.planned, slot, &scope, &ctx, out) {
-                    Ok(()) => Wrote::Done,
-                    Err(err) => Wrote::Failed(err),
-                }
+                let mut wrote = Wrote::Waits;
+                self.paths.with(at, &mut |path| {
+                    let ctx = ContextBase {
+                        path_node: Some(path),
+                        ..self.base.clone()
+                    };
+                    wrote = match write_quick(&object, self.planned, slot, &scope, &ctx, out) {
+                        Ok(()) => Wrote::Done,
+                        Err(err) => Wrote::Failed(err),
+                    };
+                });
+                wrote
             }
             _ => Wrote::Waits,
         }
@@ -862,7 +1036,7 @@ struct EachGuard<'r> {
 }
 
 impl<'r> Each<'r> for EachGuard<'r> {
-    fn write_now(&self, _at: usize, _out: &mut JsonWriter) -> Wrote {
+    fn write_now(&mut self, _at: usize, _out: &mut JsonWriter) -> Wrote {
         Wrote::Waits
     }
 
@@ -898,38 +1072,35 @@ async fn resolve_objects<'a>(
     rows: Rows,
     place: &'a Place<'a>,
 ) -> Column {
-    let Rows {
-        rows,
-        picks,
-        nullable,
-    } = rows;
+    let Some(first) = objects.first() else {
+        return Column::default();
+    };
     let scope = place.scope();
     let selection_set = &place.base.item.node.selection_set.node;
-    let plan = match objects
-        .first()
-        .map(|first| scope.plan(selection_set, *first))
-    {
-        Some(Ok(plan)) => plan,
-        Some(Err(err)) => {
+    let plan = match scope.plan(selection_set, *first) {
+        Ok(plan) => plan,
+        Err(err) => {
             let column = Column {
-                cells: vec![Cell::Error(Box::new(place.error(0, err)))],
+                cells: Cells::one(Cell::Error(Box::new(place.error(0, err)))),
                 ..Column::default()
             };
-            return column.with_picks(vec![0; picks.len()], nullable, place);
+            let all = vec![0; place.paths.len()];
+            return column.with_nulls(Some(all), rows.nullable, place);
         }
-        None => return Column::default(),
     };
     let way = Way {
         type_name: &plan.type_name,
         hooks: false,
         closed: false,
     };
-    let serial = objects.first().is_some_and(|first| first.table().serial);
+    let serial = first.table().serial;
     let distinct = Distinct::of(objects);
-    let objects_at: Vec<_> = rows
-        .iter()
-        .map(|row| place.paths.at(*row as usize))
-        .collect();
+    let mut objects_at = InRows {
+        paths: place.paths,
+        rows: &rows,
+        first: place.paths.at(rows.row(0)),
+        all: OnceLock::new(),
+    };
     let others: Vec<_> = plan
         .fields
         .iter()
@@ -939,20 +1110,30 @@ async fn resolve_objects<'a>(
     // response, so they are noted before there is any: this many cells are never made for a
     // response that is too long with the keys alone.
     let keys: usize = others.iter().map(|planned| planned.key.json_len()).sum();
-    let keys = keys.saturating_mul(rows.len());
+    let keys = keys.saturating_mul(objects.len());
     if scope.add_bytes(keys).is_err() {
-        return Column::nulls(picks.len());
+        return Column::default();
     }
-    let mut columns = resolve_columns(
+    let mut columns = Columns {
         objects,
-        distinct.as_ref(),
-        serial,
+        distinct: distinct.as_ref(),
         way,
-        &place.base,
-        &objects_at,
-        &others,
-    )
-    .await;
+        base: &place.base,
+        objects_at: &objects_at,
+        fields: &others,
+        columns: others.iter().map(|_| Column::default()).collect(),
+    };
+    let order = if serial {
+        Order::InTurn
+    } else {
+        Order::Together
+    };
+    // Each may be the future of a resolver, for one of a lot of lists.
+    let level = SideBySide::new(scope.requested(), Siblings::Fields, order);
+    let Ok(()) = resolve_all(level, scope.limits(), others.len(), &mut columns).await;
+    let mut columns = columns.columns;
+    // Nothing waits for these any more.
+    objects_at.all = OnceLock::new();
 
     let written = Written {
         objects,
@@ -962,18 +1143,18 @@ async fn resolve_objects<'a>(
     };
     let mut out = JsonWriter::default();
     out.add_charged(keys);
-    let mut room = Room::new(0, rows.len());
-    let mut cells = Vec::with_capacity(rows.len());
+    let mut room = Room::new(0, objects.len());
+    let mut cells = Cells::with_capacity(objects.len());
     let mut late = Vec::new();
-    for (at, path) in objects_at.iter().enumerate() {
+    for at in 0..objects.len() {
         if room.make(&mut out, at, &scope).is_err() {
-            return Column::nulls(picks.len());
+            return Column::default();
         }
         let from = out.apart();
         let late_before = late.len();
         let mut wait = |planned, hole| late.push(LateField { at, planned, hole });
         cells.push(match written.write(at, &mut columns, &mut out, &mut wait) {
-            Ok(()) => Cell::Text(from, out.mark()),
+            Ok(()) => Cell::text(from, out.mark()),
             Err(err) => {
                 // The places of its late fields go with its text. The next
                 // object may get places with the same numbers.
@@ -981,15 +1162,15 @@ async fn resolve_objects<'a>(
                 late.truncate(late_before);
                 let (planned, err) = *err;
                 // One of the whole column has no path yet.
-                let ctx = field_context(&place.base, path, planned);
+                let ctx = field_context(&place.base, objects_at.at(at), planned);
                 Cell::Error(Box::new(ctx.complete_error_path(err)))
             }
         });
         if scope.check(&mut out).is_err() {
-            return Column::nulls(picks.len());
+            return Column::default();
         }
     }
-    note_size(plan, out.len() / rows.len() + 1);
+    note_size(plan, out.len() / objects.len() + 1);
     if !late.is_empty() {
         resolve_late(
             objects,
@@ -1009,7 +1190,8 @@ async fn resolve_objects<'a>(
         cells,
         ..Column::default()
     };
-    column.with_picks(picks, nullable, place)
+    let nullable = rows.nullable;
+    column.with_nulls(rows.some.map(|(_, picks)| picks), nullable, place)
 }
 
 /// A field that could not be written with the others after all, most often
@@ -1041,34 +1223,83 @@ fn resolve_late<'r>(
     objects: &'r [ObjectRef<'r>],
     way: Way<'r>,
     base: &'r ContextBase<'r, &'r Positioned<Field>>,
-    objects_at: &'r [QueryPathNode<'r>],
+    objects_at: &'r dyn ObjectPaths,
     late: Vec<LateField<'r>>,
     out: &'r mut JsonWriter,
-    cells: &'r mut [Cell],
+    cells: &'r mut Cells,
 ) -> Pin<Box<dyn Future<Output = ()> + Send + 'r>> {
     Box::pin(async move {
         let scope = WriteScope::new(base);
-        let futures = late.iter().map(|field| {
-            let ctx = field_context(base, &objects_at[field.at], field.planned);
-            let field = resolve_field(objects[field.at], field.planned, way, ctx);
-            async move {
-                match field.await {
-                    Err(_) if scope.is_over() => Err(Over),
-                    value => Ok(value),
-                }
-            }
-        });
-        let Ok(values) = futures_util::future::try_join_all(futures).await else {
-            return;
+        let len = late.len();
+        let mut fields = Late {
+            objects,
+            way,
+            base,
+            objects_at,
+            fields: late,
+            out,
+            errors: Vec::new(),
         };
-        for (field, value) in late.iter().zip(values) {
-            match value {
-                Ok(value) => out.fill(field.hole, value.unwrap_or_default()),
-                Err(_) if matches!(cells[field.at], Cell::Error(_)) => {}
-                Err(err) => cells[field.at] = Cell::Error(Box::new(err)),
+        let level = SideBySide::new(scope.requested(), Siblings::Items, Order::Together);
+        if let Err(Over) = resolve_all(level, scope.limits(), len, &mut fields).await {
+            return;
+        }
+        // An object has the error of the first of its fields, not that of the first to end.
+        let Late {
+            fields, mut errors, ..
+        } = fields;
+        errors.sort_unstable_by_key(|(at, _)| *at);
+        for (at, err) in errors {
+            let cell = &mut cells.any()[fields[at].at];
+            if !matches!(cell, Cell::Error(_)) {
+                *cell = Cell::Error(err);
             }
         }
     })
+}
+
+/// Such fields while they are resolved.
+struct Late<'r> {
+    objects: &'r [ObjectRef<'r>],
+    way: Way<'r>,
+    base: &'r ContextBase<'r, &'r Positioned<Field>>,
+    objects_at: &'r dyn ObjectPaths,
+    fields: Vec<LateField<'r>>,
+    out: &'r mut JsonWriter,
+    /// Those of some of the fields.
+    errors: Vec<(usize, Box<ServerError>)>,
+}
+
+impl<'r> Futures for Late<'r> {
+    type Future = FieldFuture<'r>;
+    type Error = Over;
+
+    fn begin(&mut self, at: usize) -> Result<Option<FieldFuture<'r>>, Over> {
+        let LateField { at, planned, .. } = self.fields[at];
+        let ctx = field_context(self.base, self.objects_at.at(at), planned);
+        Ok(Some(resolve_field(
+            self.objects[at],
+            planned,
+            self.way,
+            ctx,
+        )))
+    }
+
+    fn take(&mut self, at: usize, value: ServerResult<Option<Value>>) -> Result<(), Over> {
+        let scope = WriteScope::new(self.base);
+        match value {
+            Ok(value) => {
+                let hole = self.fields[at].hole;
+                self.out.fill(hole, value.unwrap_or_default());
+                scope.check(self.out).map_err(|_| Over)
+            }
+            Err(_) if scope.is_over() => Err(Over),
+            Err(err) => {
+                self.errors.push((at, Box::new(err)));
+                Ok(())
+            }
+        }
+    }
 }
 
 /// Whether a field is written with the object, and has no column. The fields of a
@@ -1082,74 +1313,73 @@ fn is_beside(planned: &PlannedField, serial: bool) -> bool {
     }
 }
 
-/// Resolves the fields that objects do not simply hold: side by side, or one after the
-/// other if they are `serial`.
-async fn resolve_columns<'r>(
+/// The fields that objects do not simply hold. Each is resolved for all of them at once.
+struct Columns<'r> {
     objects: &'r [ObjectRef<'r>],
     distinct: Option<&'r Distinct>,
-    serial: bool,
     way: Way<'r>,
-    base: &ContextBase<'r, &'r Positioned<Field>>,
-    objects_at: &'r [QueryPathNode<'r>],
+    base: &'r ContextBase<'r, &'r Positioned<Field>>,
+    objects_at: &'r dyn ObjectPaths,
     fields: &'r [&'r PlannedField],
-) -> Vec<Column> {
-    let columns = fields.iter().map(|planned| -> BoxColumn<'r> {
-        let paths = Paths::of_field(objects_at, planned);
+    /// Those that are done.
+    columns: Vec<Column>,
+}
+
+impl<'r> Futures for Columns<'r> {
+    type Future = BoxColumn<'r>;
+    /// Each has the errors of its field.
+    type Error = Infallible;
+
+    fn begin(&mut self, at: usize) -> Result<Option<BoxColumn<'r>>, Infallible> {
+        let (objects, distinct, way) = (self.objects, self.distinct, self.way);
+        let planned = self.fields[at];
+        let paths = Paths::Field {
+            objects: self.objects_at,
+            name: &planned.field.node.response_key().node,
+            len: objects.len(),
+        };
         let ctx = ContextBase {
             path_node: paths.first(),
-            ..with_field(base, &planned.field)
+            ..with_field(self.base, &planned.field)
         };
-        Box::pin(async move {
+        Ok(Some(Box::pin(async move {
             if let Source::Batch(slot) = planned.source {
                 // Objects of a type that cannot be told apart from others at run
                 // time are resolved one by one.
-                let same: Option<Vec<_>> = objects
-                    .iter()
-                    .map(|object| part_of(*object, planned))
-                    .map(|object| object.filter(|object| object.as_any().is_some()))
-                    .collect();
-                if let Some(objects) = same {
+                let parts: Option<Vec<_>> = (!planned.parts.is_empty()).then(|| {
+                    let parts = objects.iter().map(|object| part_of(*object, planned));
+                    parts.collect::<Option<_>>().unwrap_or_default()
+                });
+                let given = parts.as_deref().unwrap_or(objects);
+                if given.len() == objects.len()
+                    && given.iter().all(|object| object.as_any().is_some())
+                {
                     let batch = Batch {
                         slot,
                         planned,
-                        objects: &objects,
+                        objects: given,
                         distinct,
                         paths,
                     };
                     return resolve_batch(batch, &ctx).await;
                 }
             }
-            let each = EachField {
+            let mut each = EachField {
                 objects,
                 planned,
                 way,
-                base: ctx,
+                base: ctx.clone(),
                 paths,
             };
-            let scope = WriteScope::new(&each.base);
-            let mut column = resolve_each(&each, &scope, paths.len()).await;
-            column.picks = (0..paths.len() as u32).collect();
-            column
-        })
-    });
-    if serial {
-        let mut done = Vec::with_capacity(fields.len());
-        for column in columns {
-            done.push(column.await);
-        }
-        return done;
+            let scope = WriteScope::new(&ctx);
+            resolve_each(&mut each, &scope, paths.len()).await
+        })))
     }
-    let mut all = futures_util::future::join_all(columns);
-    let mut waits = Waits::new(base.query_env.requested());
-    poll_fn(|cx| {
-        let columns = Pin::new(&mut all).poll(cx);
-        if columns.is_pending() {
-            // Each may be the future of a resolver, for one of a lot of lists.
-            waits.add_others(fields.len());
-        }
-        columns
-    })
-    .await
+
+    fn take(&mut self, at: usize, column: Column) -> Result<(), Infallible> {
+        self.columns[at] = column;
+        Ok(())
+    }
 }
 
 /// The objects that are written one after the other, and what is the same for them.
