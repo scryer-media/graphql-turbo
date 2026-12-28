@@ -2212,7 +2212,10 @@ Documents that are read differently:
 - Releases are made by `.github/workflows/release.yml`, which publishes to
   crates.io through trusted publishing.
 - `cargo xtask compile-bench` measures what a crate with a large schema costs to
-  build, and with `--server` also one that serves it over HTTP and WebSockets.
+  build, and with `--server` also one that serves it over HTTP and WebSockets. The
+  schema has the proportions of a large one in use: how many objects, inputs and enums
+  there are, how large they are, what the fields, arguments and descriptions are like.
+  `generate --types <n> --to <directory>` writes one of another size.
 - Development and test builds carry no debug information.
 - The `examples` submodule is removed. It pointed to a separate repository of
   upstream's.
