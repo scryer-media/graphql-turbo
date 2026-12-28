@@ -97,7 +97,8 @@ const PARTS: &[(&str, &[(&str, u32)])] = &[
     ("docs", &[("examples", 1), ("site", 1)]),
 ];
 
-/// The seeds that the part `seeds` of `miri` runs its tests with.
+/// The seeds that `miri` runs the tests of threads with: zero in the part `lib`, the
+/// others in the part `seeds`.
 const SEEDS: u32 = 32;
 
 /// What of a check to run: all of it, or one part, or one runner's share of a part.
@@ -615,9 +616,11 @@ fn miri(chosen: &Chosen) -> bool {
         passed &= run_with("-Ctarget-feature=+avx2", once, VALUE, &["escape::"], true);
     }
     if chosen.has("seeds") {
-        // A runner's share is of the seeds, and every test runs with each of them.
+        // A runner's share is of the seeds, and every test runs with each of them. Not
+        // with zero, which is the seed that `lib` runs these tests with.
         let (this, all) = chosen.shard.unwrap_or((1, 1));
-        for seed in SEEDS * (this - 1) / all..SEEDS * this / all {
+        let last = SEEDS - 1;
+        for seed in last * (this - 1) / all + 1..=last * this / all {
             let flags = format!("{once} -Zmiri-seed={seed}");
             passed &= run_with("", &flags, ROOT, THREADS, false);
         }
