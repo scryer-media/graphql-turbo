@@ -958,9 +958,7 @@ fn told_of<'a>(ctx: &Context<'a>, planned: &PlannedField, way: Way<'_>) -> Optio
     let field = ty.field_by_name(ctx.item.node.name.node.as_str())?;
     let unwanted = way.unwanted(ctx, planned);
     Some(Told {
-        within: "",
         ty: field.ty(),
-        field: ctx.item,
         unwanted,
     })
 }

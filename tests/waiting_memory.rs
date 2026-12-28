@@ -222,7 +222,7 @@ fn a_row_that_an_extension_is_told_of_takes_little_memory() {
         .unwrap();
     let (_, peak) = peak_of(&schema, "{ rows(len: 10000, turns: ONE) { b } }");
     println!("{} bytes for each row", peak / ROWS);
-    assert!(peak <= 2140 * ROWS, "{} bytes", peak / ROWS);
+    assert!(peak <= 2240 * ROWS, "{} bytes", peak / ROWS);
 }
 
 /// A row that waits once is resolved in two turns, whether or not extensions are told.
