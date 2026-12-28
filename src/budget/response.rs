@@ -188,6 +188,17 @@ pub(crate) struct Answer {
 const FEW_ERRORS: usize = 10;
 
 impl Answer {
+    /// Makes it a new one, unless that is more than to begin to count again.
+    #[inline]
+    pub(crate) fn begin_anew(&mut self) -> bool {
+        let Self { errors, counters } = self;
+        let has_none = errors.get_mut().is_none();
+        if has_none {
+            *counters = Counters::default();
+        }
+        has_none
+    }
+
     /// The `counters` may be those of a batch.
     pub(crate) fn add_error(&self, counters: &Counters, limits: &Limits, error: ServerError) {
         counters.add_bytes(length_of(&error));

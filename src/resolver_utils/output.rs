@@ -635,8 +635,17 @@ impl<'a> Call<'a> {
 
     /// What the resolver returned, if it is there.
     pub(super) const fn view(&self) -> Option<&View<'a>> {
+        match self.returned() {
+            Some(Returned(view)) => Some(view),
+            None => None,
+        }
+    }
+
+    /// The same, with what tells how it is written.
+    #[inline]
+    pub(super) const fn returned(&self) -> Option<&Returned<'a>> {
         match &self.0 {
-            Called::Now(Ok(Returned(view))) => Some(view),
+            Called::Now(Ok(returned)) => Some(returned),
             _ => None,
         }
     }

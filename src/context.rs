@@ -164,12 +164,18 @@ impl QueryEnv {
     /// errors of another event nor what that used up.
     #[inline]
     pub(crate) fn start_event(&mut self) {
-        let fresh = Answer::default();
         // The last event is over, so its memory is free unless something kept it.
-        match self.1.as_mut().and_then(Arc::get_mut) {
-            Some(answer) => *answer = fresh,
-            None => self.1 = Some(Arc::new(fresh)),
+        let last = self.1.as_mut().and_then(Arc::get_mut);
+        if !last.is_some_and(Answer::begin_anew) {
+            self.start_with_new_answer();
         }
+    }
+
+    /// For the first event, and the few after one with an error.
+    #[cold]
+    #[inline(never)]
+    fn start_with_new_answer(&mut self) {
+        self.1 = Some(Arc::default());
     }
 
     fn answer(&self) -> &Answer {
@@ -862,7 +868,7 @@ fn read_input_value<'v>(
             *into = Source::Owned(Value::String(text.clone()));
             Ok(charged)
         }
-        _ => read_other_value(value, pos, env, *values, variable, into),
+        _ => read_other_value(value, pos, env, values, variable, into),
     }
 }
 
@@ -872,7 +878,7 @@ fn read_other_value<'v>(
     value: &'v InputValue,
     pos: Pos,
     env: Option<&'v QueryEnv>,
-    values: Values<'v>,
+    values: &Values<'v>,
     variable: &FindVariable<'_, 'v>,
     into: &mut Source<'v>,
 ) -> Result<Charged, Box<ServerError>> {

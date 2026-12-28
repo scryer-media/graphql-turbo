@@ -28,19 +28,19 @@ impl Charged {
 impl Values<'_> {
     pub(crate) const UNCOUNTED: Self = Self(std::marker::PhantomData);
 
-    pub(crate) const fn add(self, _count: usize) -> Option<Charged> {
+    pub(crate) const fn add(&self, _count: usize) -> Option<Charged> {
         Some(Charged(()))
     }
 
     /// There is never one, as nothing is refused.
     #[cold]
-    pub(crate) fn error(self, _pos: Option<Pos>) -> ServerError {
+    pub(crate) fn error(&self, _pos: Option<Pos>) -> ServerError {
         crate::schema_only::schema_only_error()
     }
 
     /// There is never one either.
     #[cold]
-    pub(crate) fn refused(self) -> Box<InputErrorParts> {
+    pub(crate) fn refused(&self) -> Box<InputErrorParts> {
         InputErrorParts::new(String::new(), None)
     }
 }
