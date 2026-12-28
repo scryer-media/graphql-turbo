@@ -72,12 +72,8 @@ macro_rules! resolve_inside {
         let (view, ctx, field, told) = ($view, $ctx, $field, $told);
         let (inside, nullable) = value::Inside::of(view);
         let result = match inside {
-            value::Inside::Object($crate::resolver_utils::ObjectRef::Rust(object)) => {
-                value::resolve_inside!(@future $how fields::resolve_object::<container::OfRust>(ctx, object, None)).await
-            }
-            #[cfg(feature = "dynamic-schema")]
-            value::Inside::Object($crate::resolver_utils::ObjectRef::Named(object)) => {
-                value::resolve_inside!(@future $how fields::resolve_object::<container::OfNames>(ctx, object, None)).await
+            value::Inside::Object(object) => {
+                value::resolve_inside!(@future $how fields::resolve_object(ctx, object, None)).await
             }
             value::Inside::Items(items) => {
                 let items = value::resolve_inside!(

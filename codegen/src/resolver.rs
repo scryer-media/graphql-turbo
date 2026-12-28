@@ -26,7 +26,7 @@ use crate::{
     static_desc::{self, Column},
     table::{Arg, Method, Table},
     utils::{
-        GeneratorResult, InputArg, Names, Text, allow_async, converted_number, default_text,
+        GeneratorResult, InputArg, Named, Names, Text, allow_async, converted_number, default_text,
         extract_input_args, gen_complexity, gen_directive_calls, generate_default, get_cfg_attrs,
         get_rustdoc, parse_graphql_attrs, quiet, schema_type,
     },
@@ -53,7 +53,7 @@ impl<'a> Arguments<'a> {
             entries: tabled.then(Vec::new),
             params: Vec::new(),
         };
-        let mut names = Names::of("an argument");
+        let mut names = Names::of(Named::Argument);
         for (ident, ty, arg) in args {
             if arg.key {
                 let message = "Only an argument of an `entity` resolver can be a `key`.";
@@ -285,6 +285,8 @@ impl Resolvers<'_> {
         // One of two with the same name may be left out by its `cfg`.
         if cfg.is_empty() {
             self.names.add(&name, &method.sig.ident)?;
+        } else {
+            Named::Field.check(&name, &method.sig.ident)?;
         }
 
         // The first parameter of a batch resolver is the objects instead of

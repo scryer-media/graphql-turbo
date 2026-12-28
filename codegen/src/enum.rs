@@ -13,7 +13,7 @@ use crate::{
     entry::has_visible,
     static_desc, table,
     utils::{
-        GeneratorResult, Names, gen_directive_calls, get_crate_path, get_rustdoc, texts,
+        GeneratorResult, Named, Names, gen_directive_calls, get_crate_path, get_rustdoc, texts,
         type_name_of, visible_fn,
     },
 };
@@ -41,7 +41,13 @@ fn expand(
         .name
         .clone()
         .unwrap_or_else(|| RenameTarget::Type.rename(ident.to_string()));
-    let gql_typename = type_name_of(&crate_name, enum_args.name_type, &type_name);
+    let gql_typename = type_name_of(
+        &crate_name,
+        Named::ty(enum_args.internal),
+        enum_args.name_type,
+        &type_name,
+        ident,
+    )?;
 
     let inaccessible = enum_args.inaccessible;
     let tags = texts(&enum_args.tags);
@@ -62,7 +68,7 @@ fn expand(
     if tabled && (enum_args.name_type || !enum_args.directives.is_empty()) {
         return Ok(None);
     }
-    let mut names = Names::of("an item");
+    let mut names = Names::of(Named::EnumItem);
     // The descriptions of the values in the table, and whether these have nothing else.
     let mut descriptions = Vec::new();
     let mut all_plain = true;
@@ -409,7 +415,7 @@ fn enum_table(
     let description = static_desc::doc_literal(&enum_args.attrs).ok()?;
     let description = static_desc::type_description(description.as_deref());
     let ident = &enum_args.ident;
-    let qualified = format!("{type_name}!");
+    let listed = format!("[{type_name}!]!");
     let values = variants.iter().map(|variant| &variant.ident);
     let texts = descriptions
         .iter()
@@ -417,7 +423,7 @@ fn enum_table(
         .map(Option::unwrap_or_default);
     let texts = (descriptions.iter().any(Option::is_some)).then(|| quote!(#(#texts)*));
     let table = quote! {
-        #ident #qualified #description [ #(#names)* ] [ #(#values)* ] [ #texts ]
+        #ident #listed #description [ #(#names)* ] [ #(#values)* ] [ #texts ]
     };
     let described = if all_plain {
         None

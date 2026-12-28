@@ -26,8 +26,12 @@ use crate::{
 };
 #[cfg(feature = "resolvers")]
 use crate::{
-    document_cache::DocumentCache, extensions::ExtensionFactory, introspection::LastIntrospection,
-    persisted_queries::Persisted, resolver_utils::Viewed, subscription::RootSubscription,
+    document_cache::DocumentCache,
+    extensions::ExtensionFactory,
+    introspection::LastIntrospection,
+    persisted_queries::Persisted,
+    resolver_utils::Viewed,
+    subscription::{RootSubscription, Typed},
 };
 
 #[cfg(feature = "resolvers")]
@@ -77,7 +81,7 @@ pub(crate) struct RootObjects {
     #[cfg(feature = "resolvers")]
     mutation: Box<dyn Viewed>,
     #[cfg(feature = "resolvers")]
-    subscription: Box<dyn RootSubscription>,
+    subscription: Box<dyn RootSubscription<Typed>>,
 }
 
 /// What a schema, static or dynamic, checks a request against beside its types,
@@ -456,6 +460,7 @@ fn create_registry(
         (root.create)(&mut registry);
     }
 
+    registry.create_introspection_types();
     registry.inherit_interfaces();
     registry.remove_unused_types();
     registry

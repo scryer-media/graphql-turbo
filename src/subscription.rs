@@ -14,12 +14,12 @@ mod start;
 
 #[cfg(feature = "resolvers")]
 pub(crate) use run::run_subscription;
+#[cfg(feature = "resolvers")]
+pub(crate) use start::{Begun, Responses, RootSubscription, Typed};
 #[cfg(feature = "dynamic-schema")]
-pub(crate) use run::{RootField, object, root_fields};
+pub(crate) use start::{EventKind, Message, Messages, Start};
 #[cfg(feature = "resolvers")]
-pub(crate) use start::{Begun, Responses, RootSubscription};
-#[cfg(feature = "resolvers")]
-pub use start::{Subscribed, subscribe, try_subscribe};
+pub use start::{NotStarted, Subscribed, subscribe, subscribe_guarded, try_subscribe};
 
 /// A GraphQL subscription object
 pub trait SubscriptionType: Send + Sync {

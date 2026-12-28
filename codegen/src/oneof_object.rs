@@ -14,8 +14,8 @@ use crate::{
     entry::{InputMap, InputObject, InputValue},
     static_desc,
     utils::{
-        GeneratorResult, Names, description, gen_directive_calls, get_crate_path, get_rustdoc,
-        quiet, refuse, texts, type_name_of, visible_fn,
+        GeneratorResult, Named, Names, description, gen_directive_calls, get_crate_path,
+        get_rustdoc, quiet, refuse, texts, type_name_of, visible_fn,
     },
 };
 
@@ -59,7 +59,13 @@ fn expand(
         .clone()
         .or_else(|| object_args.name.clone())
         .unwrap_or_else(|| RenameTarget::Type.rename(ident.to_string()));
-    let gql_typename = type_name_of(&crate_name, object_args.name_type, &type_name);
+    let gql_typename = type_name_of(
+        &crate_name,
+        Named::ty(object_args.internal),
+        object_args.name_type,
+        &type_name,
+        ident,
+    )?;
     let s = match &object_args.data {
         Data::Enum(s) => s,
         _ => {
@@ -85,7 +91,7 @@ fn expand(
         return Ok(None);
     }
 
-    let mut names = Names::of("a field");
+    let mut names = Names::of(Named::Field);
     for variant in s {
         let enum_name = &variant.ident;
         let field_name = variant.name.clone().unwrap_or_else(|| {
@@ -353,6 +359,7 @@ fn expand(
 
         for concrete in &object_args.concretes {
             let gql_typename = concrete.input_name.as_ref().unwrap_or(&concrete.name);
+            Named::Type.check(gql_typename, ident)?;
             let params = &concrete.params.0;
             let concrete_type = quote! { #ident<#(#params),*> };
 

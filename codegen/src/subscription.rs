@@ -2,7 +2,7 @@
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
 use proc_macro2::{Span, TokenStream};
-use quote::{quote, quote_spanned};
+use quote::{ToTokens, quote, quote_spanned};
 use syn::{
     Error, Ident, ImplItem, ItemImpl, Type, TypeImplTrait, TypeParamBound, ext::IdentExt,
     spanned::Spanned,
@@ -19,10 +19,10 @@ use crate::{
     schema_only, static_desc,
     table::{Sent, check, located, read_args, sent_pair_alone},
     utils::{
-        GeneratorResult, Names, allow_async, allow_signatures, description, extract_input_args,
-        gen_complexity, gen_directive_calls, get_cfg_attrs, get_crate_path, get_rustdoc,
-        get_type_path_and_name, parse_graphql_attrs, remove_graphql_attrs, some_text, type_name_of,
-        visible_fn, without_lifetimes,
+        GeneratorResult, Named, Names, allow_async, allow_signatures, description,
+        extract_input_args, gen_complexity, gen_directive_calls, get_cfg_attrs, get_crate_path,
+        get_rustdoc, get_type_path_and_name, mentions, parse_graphql_attrs, remove_graphql_attrs,
+        some_text, type_name_of, visible_fn, without_lifetimes,
     },
 };
 
@@ -46,7 +46,13 @@ pub fn generate(
         .name
         .clone()
         .unwrap_or_else(|| RenameTarget::Type.rename(self_name.clone()));
-    let gql_typename = type_name_of(&crate_name, subscription_args.name_type, &type_name);
+    let gql_typename = type_name_of(
+        &crate_name,
+        Named::ty(subscription_args.internal),
+        subscription_args.name_type,
+        &type_name,
+        &self_ty,
+    )?;
 
     let desc = if subscription_args.use_type_description {
         some_text(Some(
@@ -69,7 +75,7 @@ pub fn generate(
         .then(Vec::new);
 
     allow_signatures(&mut item_impl.attrs, mode);
-    let mut names = Names::of("a field");
+    let mut names = Names::of(Named::Field);
     for item in &mut item_impl.items {
         if let ImplItem::Fn(method) = item {
             let field: SubscriptionField = parse_graphql_attrs(&method.attrs)?.unwrap_or_default();
@@ -87,6 +93,8 @@ pub fn generate(
             let cfg_attrs = get_cfg_attrs(&method.attrs);
             if cfg_attrs.is_empty() {
                 names.add(&field_name, &ident)?;
+            } else {
+                Named::Field.check(&field_name, &ident)?;
             }
 
             if method.sig.asyncness.is_none() {
@@ -193,11 +201,9 @@ pub fn generate(
             }
 
             let params = arguments.params;
-            let read_args = read_args(
-                &crate_name,
-                &Ident::new("Subscribed", Span::call_site()),
-                &params,
-            );
+            let read = |outcome, args: &[_]| {
+                read_args(&crate_name, &Ident::new(outcome, Span::call_site()), args)
+            };
             let use_params = params.iter().map(|arg| &arg.ident.ident);
             let at = Span::call_site().located_at(ty.value_type().span());
             let mut its_name = ident.clone();
@@ -214,18 +220,31 @@ pub fn generate(
             };
             let subscribe = match field.guard.as_ref().or(subscription_args.guard.as_ref()) {
                 Some(guard) => {
+                    // Who is refused is not told what is wrong with the arguments, but for
+                    // those that the guard asks for.
+                    let asked = guard.to_token_stream();
+                    let (first, rest): (Vec<_>, Vec<_>) = (params.iter().cloned())
+                        .partition(|arg| mentions(asked.clone(), &arg.ident.ident));
+                    let (first, rest) = (read("NotStarted", &first), read("NotStarted", &rest));
                     let check = check(&crate_name, guard);
-                    let constructor = constructor("try_subscribe");
+                    let constructor = constructor("subscribe_guarded");
                     let result = if fallible {
-                        code!([call] #call.await.map_err(::std::convert::Into::into))
+                        code! {[call, crate_name]
+                            #call.await.map_err(|err| {
+                                #crate_name::resolver_utils::NotStarted::Refused(
+                                    ::std::convert::Into::into(err)
+                                )
+                            })
+                        }
                     } else {
-                        quote!(#crate_name::Result::Ok(#call.await))
+                        quote!(::std::result::Result::Ok(#call.await))
                     };
-                    code! {[crate_name, constructor, check, result, its]
+                    code! {[constructor, first, check, rest, result, its]
                         #constructor(#its, async move {
+                            #first
                             #check
-                            let result: #crate_name::Result<_> = #result;
-                            result
+                            #rest
+                            #result
                         })
                     }
                 }
@@ -235,13 +254,16 @@ pub fn generate(
                     } else {
                         "subscribe"
                     });
-                    quote!(#constructor(#its, #call))
+                    let read_args = read("Subscribed", &params);
+                    code!([read_args, constructor, its, call]
+                        #read_args
+                        #constructor(#its, #call)
+                    )
                 }
             };
-            subscribes.push(code! {[field_name, read_args, subscribe; cfg_attrs]
+            subscribes.push(code! {[field_name, subscribe; cfg_attrs]
                 #(#cfg_attrs)*
                 #field_name => {
-                    #read_args
                     #subscribe
                 }
             });

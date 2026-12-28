@@ -766,3 +766,167 @@ pub async fn test_max_age_of_one_member() {
     assert!(max_age("{ notCached }").await <= 0);
     assert!(max_age("{ cached neverCached }").await < 0);
 }
+
+/// The fields of a merged object are moved into it, unless something else has the object
+/// that they are of.
+#[tokio::test]
+async fn members_that_are_used_elsewhere() {
+    #[derive(SimpleObject, Default)]
+    #[graphql(cache_control(max_age = 20))]
+    struct Kept {
+        /// Of `Kept`.
+        kept: i32,
+        next: Option<Box<Kept>>,
+    }
+
+    #[derive(SimpleObject, Default)]
+    #[graphql(cache_control(max_age = 30))]
+    struct Long {
+        #[graphql(cache_control(max_age = 5))]
+        five: i32,
+        thirty: i32,
+    }
+
+    #[derive(SimpleObject, Default)]
+    struct Gone {
+        gone: i32,
+    }
+
+    #[derive(MergedObject, Default)]
+    struct Inner(Gone, Object4);
+
+    #[derive(SimpleObject, Default)]
+    struct Object4 {
+        #[graphql(deprecation = "old")]
+        four: i32,
+    }
+
+    #[derive(SimpleObject, Default)]
+    #[graphql(cache_control(max_age = 100))]
+    struct Others {
+        long: Long,
+        #[graphql(cache_control(max_age = 100))]
+        four: Object4,
+        #[graphql(flatten)]
+        flat: Flat,
+    }
+
+    #[derive(MergedObject, Default)]
+    struct Flat(One);
+
+    #[derive(SimpleObject, Default)]
+    struct One {
+        one: i32,
+    }
+
+    #[derive(MergedObject, Default)]
+    struct Timed(Kept, Long);
+
+    #[derive(MergedObject, Default)]
+    struct Untimed(Gone, Long);
+
+    #[derive(SimpleObject, Default)]
+    struct Rest {
+        timed: Timed,
+        #[graphql(cache_control(max_age = 100))]
+        untimed: Untimed,
+        others: Others,
+    }
+
+    #[derive(MergedObject, Default)]
+    struct Query(Rest, Inner2);
+
+    #[derive(MergedObject, Default)]
+    struct Inner2(Inner);
+
+    // It is registered after the types that are not used are gone.
+    #[derive(MergedObject, Default)]
+    struct Late(One, Two);
+
+    #[derive(SimpleObject, Default)]
+    struct Two {
+        two: i32,
+    }
+
+    let schema = Schema::build(Query::default(), EmptyMutation, EmptySubscription)
+        .register_output_type::<Late>()
+        .finish()
+        .unwrap();
+    let sdl = schema.sdl();
+    assert_eq!(
+        sdl.trim(),
+        r#"type Kept {
+	"""
+	Of `Kept`.
+	"""
+	kept: Int!
+	next: Kept
+}
+
+type Late {
+	one: Int!
+	two: Int!
+}
+
+type Long {
+	five: Int!
+	thirty: Int!
+}
+
+type Object4 {
+	four: Int! @deprecated(reason: "old")
+}
+
+type One {
+	one: Int!
+}
+
+type Others {
+	long: Long!
+	four: Object4!
+	one: Int!
+}
+
+type Query {
+	timed: Timed!
+	untimed: Untimed!
+	others: Others!
+	gone: Int!
+	four: Int! @deprecated(reason: "old")
+}
+
+type Timed {
+	"""
+	Of `Kept`.
+	"""
+	kept: Int!
+	next: Kept
+	five: Int!
+	thirty: Int!
+}
+
+type Two {
+	two: Int!
+}
+
+type Untimed {
+	gone: Int!
+	five: Int!
+	thirty: Int!
+}"#
+    );
+    for (query, expected) in [
+        ("{ timed { five } }", 5),
+        ("{ timed { thirty } }", 20),
+        ("{ untimed { five } }", 5),
+        ("{ untimed { thirty } }", 30),
+        ("{ untimed { gone } }", 100),
+        ("{ others { long { five } } }", 5),
+        ("{ others { long { thirty } } }", 30),
+        ("{ others { four { four } one } }", 100),
+    ] {
+        let response = schema.execute(query).await;
+        assert!(response.is_ok(), "{query}: {:?}", response.errors);
+        assert_eq!(response.cache_control.max_age, expected, "{query}");
+    }
+}

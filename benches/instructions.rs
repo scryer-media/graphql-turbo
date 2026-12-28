@@ -8,7 +8,7 @@
 //! cargo bench --bench instructions
 //! cargo bench --bench instructions --features dataloader # and a `DataLoader`
 //! cargo bench --bench instructions --features dynamic-schema # and dynamic schemas, one of
-//!                                                            # them of 3,000 types
+//!                                                            # them of 3,200 types
 //! ```
 //!
 //! `cargo xtask run-bench` runs it for a default build and for one with
@@ -19,6 +19,9 @@
 
 #[path = "../tests/support/instructions.rs"]
 mod instructions;
+#[cfg(feature = "dynamic-schema")]
+#[path = "../tests/support/shape.rs"]
+mod shape;
 #[allow(dead_code)]
 #[path = "static_schema.rs"]
 mod star_wars;
@@ -615,7 +618,7 @@ impl Lists {
 mod named {
     use std::{future::ready, hint::black_box};
 
-    use futures_util::FutureExt;
+    use futures_util::{FutureExt, StreamExt, stream};
     use graphql_turbo::{ScalarType, Value, dynamic::*};
 
     use super::Held;
@@ -733,10 +736,21 @@ mod named {
             .field(rows("called", "Called"))
             .field(rows("nested", "Nesting"))
             .field(rows("arguments", "Arguments"));
+        // 100 events.
+        let events = SubscriptionField::new("held", TypeRef::named_nn("Held"), |ctx| {
+            SubscriptionFieldFuture::new(async move {
+                let rows = ctx.data::<Vec<Held>>()?.iter();
+                Ok(stream::iter(
+                    rows.map(|row| Ok(FieldValue::borrowed_any(row))),
+                ))
+            })
+        });
+        let builder = Schema::build("Query", None, Some("Events"));
         let schema = [held(), called(), nesting(), arguments(), query]
             .into_iter()
-            .fold(Schema::build("Query", None, None), SchemaBuilder::register)
+            .fold(builder, SchemaBuilder::register)
             .register(sent())
+            .register(Subscription::new("Events").field(events))
             .data(vec![row.clone(); 100])
             .document_cache(super::cache())
             .finish()
@@ -759,101 +773,288 @@ mod named {
                 assert!(response.is_ok(), "{:?}", response.errors);
             });
         }
+        super::measure("dyn-events", 1000, || {
+            let events = schema.execute_stream("subscription { held { a b c } }");
+            let events = events.filter(|event| ready(event.is_ok())).count();
+            assert_eq!(events.now_or_never(), Some(100));
+        });
     }
 }
 
-/// The making of a large schema and of its SDL, which takes about 2.5 MB. That of
-/// half the size shows whether anything takes more time for each type then.
+/// The making of a schema that is as large and as mixed as that of a large application,
+/// see `shape`, and of its SDL, which takes about 1.3 MB. One of twice the size shows
+/// whether anything takes more time for each type then.
 #[cfg(feature = "dynamic-schema")]
 mod large {
     use std::hint::black_box;
 
-    use graphql_turbo::{dynamic::*, value};
+    use graphql_turbo::{Name, Result, Value, dynamic::*, value};
 
-    /// Six in ten types are objects, and one of these in four has an interface.
-    fn schema(types: usize) -> SchemaBuilder {
-        let output = |at: usize| match at % 5 {
-            0 => TypeRef::named_nn(TypeRef::STRING),
-            1 => TypeRef::named(TypeRef::INT),
-            2 => TypeRef::named_nn_list_nn(format!("Object{}", at * 7 % types / 10 * 10)),
-            3 => TypeRef::named(format!("Enum{}", at % types / 10 * 10 + 7)),
-            _ => TypeRef::named(format!("Interface{}", at % types / 10 * 10 + 9)),
-        };
-        let input = |at: usize| match at % 3 {
-            0 => TypeRef::named_nn(TypeRef::STRING),
-            1 => TypeRef::named(format!("Enum{}", at % types / 10 * 10 + 7)),
-            _ => TypeRef::named(format!("Input{}", at * 3 % types / 10 * 10 + 8)),
-        };
-        let mut query = Object::new("Query");
-        let mut schema = Schema::build("Query", None, None);
-        for at in 0..types {
-            schema = match at % 10 {
-                0..6 => {
-                    let mut object = Object::new(format!("Object{at}"))
-                        .description("What the library knows of one of its rows.");
-                    for n in 0..10 {
-                        let args = InputValue::new("filter", input(at + n));
-                        object = object.field(
-                            Field::new(format!("field{n}"), output(at + n), |_| {
-                                FieldFuture::Value(None)
-                            })
-                            .description("A value that the row has, or none.")
-                            .argument(args.description("Which of them.")),
-                        );
-                    }
-                    if at % 4 == 0 {
-                        object = object
-                            .field(Field::new("id", TypeRef::named_nn(TypeRef::ID), |_| {
-                                FieldFuture::Value(None)
-                            }))
-                            .implement(format!("Interface{}", at / 10 * 10 + 9));
-                    }
-                    query = query.field(Field::new(
-                        format!("object{at}"),
-                        TypeRef::named(format!("Object{at}")),
-                        |_| FieldFuture::Value(None),
-                    ));
-                    schema.register(object)
-                }
-                6 => schema.register(
-                    Union::new(format!("Union{at}"))
-                        .possible_type(format!("Object{}", at - 1))
-                        .possible_type(format!("Object{}", at - 2)),
-                ),
-                7 => schema.register((0..8).fold(Enum::new(format!("Enum{at}")), |it, n| {
-                    it.item(EnumItem::new(format!("VALUE_{n}")).description("One of the values."))
-                })),
-                8 => {
-                    let name = format!("Input{at}");
-                    schema.register((0..8).fold(InputObject::new(name), |it, n| {
-                        let field = InputValue::new(format!("field{n}"), input(at + n));
-                        it.field(if (at + n) % 3 == 0 {
-                            field.default_value(value!("some text"))
-                        } else {
-                            field
-                        })
-                    }))
-                }
-                _ => schema.register(
-                    Interface::new(format!("Interface{at}"))
-                        .field(InterfaceField::new("id", TypeRef::named_nn(TypeRef::ID))),
-                ),
-            };
+    use super::shape::{
+        self, DefaultValue, Input, Named, Of, Scalar as ScalarShape, Shape, Type, Wrap,
+    };
+
+    /// A field, an argument, an input field or a value of an enum, with all its texts. They
+    /// are made before anything is counted: a program has them in it, or reads them.
+    struct Row {
+        name: String,
+        description: Option<String>,
+        deprecation: Option<String>,
+        /// The name of its type, and what is around that. An enum's value has none.
+        ty: (String, Wrap),
+        default: Option<Value>,
+        arguments: Vec<Row>,
+    }
+
+    struct Table {
+        name: String,
+        description: String,
+        one_of: bool,
+        rows: Vec<Row>,
+    }
+
+    struct Texts {
+        objects: Vec<Table>,
+        unions: Vec<Table>,
+        inputs: Vec<Table>,
+        enums: Vec<Table>,
+        query: Table,
+        mutation: Table,
+        subscription: Table,
+    }
+
+    /// The name of a field or an argument.
+    fn camel(named: &Named) -> String {
+        let name = named.pascal();
+        name[..1].to_lowercase() + &name[1..]
+    }
+
+    /// The name of a value of an enum.
+    fn upper(named: &Named) -> String {
+        named.snake().to_uppercase()
+    }
+
+    fn name_of(shape: &Shape, of: Of) -> String {
+        match of {
+            Of::Scalar(scalar) => match scalar {
+                ScalarShape::Id => TypeRef::ID,
+                ScalarShape::String => TypeRef::STRING,
+                ScalarShape::Int => TypeRef::INT,
+                ScalarShape::Float => TypeRef::FLOAT,
+                ScalarShape::Boolean => TypeRef::BOOLEAN,
+                ScalarShape::Long => "Long",
+                ScalarShape::DateTime => "DateTime",
+                ScalarShape::Date => "Date",
+                ScalarShape::Json => "JSON",
+            }
+            .to_owned(),
+            Of::Enum(at) => shape.enums[at].named.pascal(),
+            Of::Object(at) => shape.objects[at].named.pascal(),
+            Of::Union(at) => shape.unions[at].0.pascal(),
+            Of::Input(at) => shape.inputs[at].named.pascal(),
         }
-        schema.register(query)
+    }
+
+    fn row(named: &Named, name: String, ty: (String, Wrap)) -> Row {
+        Row {
+            name,
+            description: named.description.clone(),
+            deprecation: named.deprecation.clone(),
+            ty,
+            default: None,
+            arguments: Vec::new(),
+        }
+    }
+
+    fn typed(shape: &Shape, named: &Named, ty: Type) -> Row {
+        row(named, camel(named), (name_of(shape, ty.of), ty.wrap))
+    }
+
+    fn input_row(shape: &Shape, input: &Input) -> Row {
+        let default = input.default.map(|default| match default {
+            DefaultValue::Empty => value!([]),
+            DefaultValue::False => value!(false),
+            DefaultValue::Text => value!("amber"),
+            DefaultValue::Number => value!(25),
+            DefaultValue::First => match input.ty.of {
+                Of::Enum(at) => Value::Enum(Name::new(upper(&shape.enums[at].values[0]))),
+                _ => Value::Null,
+            },
+        });
+        Row {
+            default,
+            ..typed(shape, &input.named, input.ty)
+        }
+    }
+
+    fn table(named: &Named, rows: Vec<Row>) -> Table {
+        Table {
+            name: named.pascal(),
+            description: named.description.clone().unwrap_or_default(),
+            one_of: false,
+            rows,
+        }
+    }
+
+    fn field_rows(shape: &Shape, fields: &[shape::Field]) -> Vec<Row> {
+        let row = |it: &shape::Field| Row {
+            arguments: it.arguments.iter().map(|it| input_row(shape, it)).collect(),
+            ..typed(shape, &it.named, it.ty)
+        };
+        fields.iter().map(row).collect()
+    }
+
+    fn root(shape: &Shape, name: &str, fields: &[shape::Field]) -> Table {
+        Table {
+            name: name.to_owned(),
+            description: String::new(),
+            one_of: false,
+            rows: field_rows(shape, fields),
+        }
+    }
+
+    fn texts(shape: &Shape) -> Texts {
+        let objects = shape.objects.iter();
+        let unions = shape.unions.iter();
+        let inputs = shape.inputs.iter();
+        let enums = shape.enums.iter();
+        Texts {
+            objects: objects
+                .map(|it| table(&it.named, field_rows(shape, &it.fields)))
+                .collect(),
+            unions: unions
+                .map(|(named, members)| {
+                    let members = members.iter().map(|at| {
+                        let member = &shape.objects[*at].named;
+                        row(member, member.pascal(), (String::new(), Wrap::Nullable))
+                    });
+                    table(named, members.collect())
+                })
+                .collect(),
+            inputs: inputs
+                .map(|it| Table {
+                    one_of: it.one_of,
+                    ..table(
+                        &it.named,
+                        it.fields.iter().map(|it| input_row(shape, it)).collect(),
+                    )
+                })
+                .collect(),
+            enums: enums
+                .map(|it| {
+                    let values = it.values.iter();
+                    let values =
+                        values.map(|it| row(it, upper(it), (String::new(), Wrap::Nullable)));
+                    table(&it.named, values.collect())
+                })
+                .collect(),
+            query: root(shape, "Query", &shape.queries),
+            mutation: root(shape, "Mutation", &shape.mutations),
+            subscription: root(shape, "Subscription", &shape.subscriptions),
+        }
+    }
+
+    fn ty((name, wrap): &(String, Wrap)) -> TypeRef {
+        match wrap {
+            Wrap::Nullable => TypeRef::named(name),
+            Wrap::Required => TypeRef::named_nn(name),
+            Wrap::List => TypeRef::named_nn_list(name),
+            Wrap::RequiredList => TypeRef::named_nn_list_nn(name),
+        }
+    }
+
+    /// With the description and the deprecation, if there are any.
+    macro_rules! described {
+        ($item:expr, $row:expr) => {{
+            let mut item = $item;
+            if let Some(description) = &$row.description {
+                item = item.description(description);
+            }
+            if let Some(reason) = &$row.deprecation {
+                item = item.deprecation(Some(reason));
+            }
+            item
+        }};
+    }
+
+    fn input(row: &Row) -> InputValue {
+        let value = described!(InputValue::new(&row.name, ty(&row.ty)), row);
+        match &row.default {
+            Some(default) => value.default_value(default.clone()),
+            None => value,
+        }
+    }
+
+    macro_rules! field {
+        ($row:expr, $kind:ident, $resolver:expr) => {{
+            let row = $row;
+            let field = described!($kind::new(&row.name, ty(&row.ty), $resolver), row);
+            row.arguments
+                .iter()
+                .fold(field, |field, it| field.argument(input(it)))
+        }};
+    }
+
+    fn object(object: Object, table: &Table) -> Object {
+        table.rows.iter().fold(object, |object, it| {
+            object.field(field!(it, Field, |_| FieldFuture::Value(None)))
+        })
+    }
+
+    fn enumeration(table: &Table) -> Enum {
+        let made = Enum::new(&table.name).description(&table.description);
+        let items = table.rows.iter();
+        made.items(items.map(|it| described!(EnumItem::new(&it.name), it)))
+    }
+
+    fn schema(texts: &Texts) -> SchemaBuilder {
+        let mut schema = Schema::build("Query", Some("Mutation"), Some("Subscription"));
+        for name in ["Long", "DateTime", "Date", "JSON"] {
+            schema = schema.register(Scalar::new(name));
+        }
+        for it in &texts.objects {
+            let made = Object::new(&it.name).description(&it.description);
+            schema = schema.register(object(made, it));
+        }
+        for it in &texts.unions {
+            let made = Union::new(&it.name).description(&it.description);
+            let members = it.rows.iter().map(|member| &member.name);
+            schema = schema.register(members.fold(made, Union::possible_type));
+        }
+        for it in &texts.inputs {
+            let made = InputObject::new(&it.name).description(&it.description);
+            let made = if it.one_of { made.oneof() } else { made };
+            schema = schema.register(it.rows.iter().map(input).fold(made, InputObject::field));
+        }
+        for it in &texts.enums {
+            schema = schema.register(enumeration(it));
+        }
+        let subscription = texts.subscription.rows.iter();
+        let subscription = subscription.fold(Subscription::new("Subscription"), |all, it| {
+            all.field(field!(it, SubscriptionField, |_| {
+                SubscriptionFieldFuture::new(async {
+                    Ok(futures_util::stream::empty::<Result<Value>>())
+                })
+            }))
+        });
+        schema
+            .register(object(Object::new(&texts.query.name), &texts.query))
+            .register(object(Object::new(&texts.mutation.name), &texts.mutation))
+            .register(subscription)
     }
 
     pub fn cases() {
-        for (types, build, sdl) in [
-            (1500, "build-1500", "sdl-1500"),
-            (3000, "build-3000", "sdl-3000"),
+        for (types, [make, build, sdl]) in [
+            (shape::LARGE, ["make-1600", "build-1600", "sdl-1600"]),
+            (2 * shape::LARGE, ["make-3200", "build-3200", "sdl-3200"]),
         ] {
-            let made = schema(types).finish().unwrap();
-            super::measure("make", 4, || {
-                black_box(schema(types));
+            let texts = texts(&shape::shape(types));
+            let made = schema(&texts).finish().unwrap();
+            super::measure(make, 4, || {
+                black_box(schema(&texts));
             });
             super::measure(build, 4, || {
-                black_box(schema(types).finish().unwrap());
+                black_box(schema(&texts).finish().unwrap());
             });
             super::measure(sdl, 8, || {
                 black_box(made.sdl());

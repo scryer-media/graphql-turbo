@@ -3,6 +3,7 @@
 
 use std::{
     fmt::{self, Debug, Display},
+    mem::take,
     sync::Arc,
 };
 
@@ -188,19 +189,19 @@ impl Scalar {
         &self.name
     }
 
-    pub(crate) fn register(&self, registry: &mut Registry) -> Result<(), SchemaError> {
+    pub(crate) fn register(&mut self, registry: &mut Registry) -> Result<(), SchemaError> {
         registry.types.insert(
             self.name.clone(),
             MetaType::Scalar {
                 name: self.name.clone(),
-                description: self.description.clone(),
+                description: self.description.take(),
                 check: self.validator.clone(),
                 visible: self.visible,
                 inaccessible: self.inaccessible,
-                tags: self.tags.clone(),
-                specified_by_url: self.specified_by_url.clone(),
-                directive_invocations: to_meta_directive_invocation(self.directives.clone()),
-                requires_scopes: self.requires_scopes.clone(),
+                tags: take(&mut self.tags),
+                specified_by_url: self.specified_by_url.take(),
+                directive_invocations: to_meta_directive_invocation(take(&mut self.directives)),
+                requires_scopes: take(&mut self.requires_scopes),
                 rust_typename: None,
             },
         );

@@ -34,7 +34,7 @@ use crate::{
     hash::IndexMap,
     registry::{
         DefaultValue, FieldExtra, InputFields, InputMore, InputObjectDesc, InputValueExtra, Kept,
-        ObjectDesc, ObjectFields, Text, TypeKind, TypeRef, TypeTable,
+        ObjectDesc, ObjectFields, Text, Texts, TypeKind, TypeRef, TypeTable,
     },
     resolver_utils::{
         ObjectName, ObjectTable, Source, Supplied, View,
@@ -125,7 +125,7 @@ impl HeldColumns {
 
     /// The names of the fields.
     pub(super) fn names(&self) -> impl Iterator<Item = &'static str> {
-        let names = self.texts.split('\0').step_by(2);
+        let names = Texts(self.texts).step_by(2);
         names.zip(self.fields).map(|(name, _)| name)
     }
 
@@ -133,7 +133,7 @@ impl HeldColumns {
     pub(crate) fn describe(
         self,
     ) -> impl Iterator<Item = ([&'static str; 2], AnyType, Option<&'static FieldExtra>)> {
-        let mut texts = self.texts.split('\0');
+        let mut texts = Texts(self.texts);
         let mut more = self.more.iter().peekable();
         self.fields.iter().enumerate().map(move |(index, field)| {
             let texts = [(); 2].map(|()| texts.next().unwrap_or_default());
@@ -625,7 +625,7 @@ pub struct HeldMore(pub &'static [(usize, FieldExtra)], pub ObjectDesc);
 #[doc(hidden)]
 pub const unsafe fn held_table<const N: usize, S, P: HeldPlaces, const M: usize>(
     this: &'static HeldTable<N>,
-    [rust_typename, qualified, description, texts]: [&'static str; 4],
+    [rust_typename, listed, description, texts]: [&'static str; 4],
     more: [&'static HeldMore; M],
     object: *const S,
     places: P,
@@ -638,11 +638,11 @@ pub const unsafe fn held_table<const N: usize, S, P: HeldPlaces, const M: usize>
     HeldTable {
         head: Sealed::new(HeldHead {
             table: ObjectTable {
-                name: ObjectName::Qualified(qualified),
+                name: ObjectName::Listed(listed),
                 fields,
                 ..ObjectTable::EMPTY
             },
-            ty: TypeTable::of(rust_typename, qualified, description, &this.head.get().kind),
+            ty: TypeTable::of(rust_typename, listed, description, &this.head.get().kind),
             kind: TypeKind::ObjectOf(ObjectFields::Held(fields), desc),
         }),
         // SAFETY: as the caller says.
@@ -986,7 +986,7 @@ where
                             },
                         ]
                     },
-                    "node\0\0cursor\0",
+                    "$node &cursor ",
                     &[],
                 ),
                 ..ObjectTable::EMPTY
@@ -1066,7 +1066,7 @@ where
             let (fields, _) = fields.split_at(if S::NODES { 3 } else { 2 });
             &ObjectTable {
                 name: ObjectName::Code(<Connection<C, T, F, E, N, M, S> as TypeName>::type_name),
-                fields: HeldColumns::new(fields, "pageInfo\0\0edges\0\0nodes\0", &[]),
+                fields: HeldColumns::new(fields, "(pageInfo %edges %nodes ", &[]),
                 ..ObjectTable::EMPTY
             }
         },
@@ -1277,7 +1277,8 @@ pub struct ReadField {
 #[derive(Clone, Copy)]
 pub struct ReadColumns {
     fields: &'static [ReadField],
-    /// Their descriptions, with a `\0` between any two. Nothing if none has one.
+    /// Their descriptions, as in [`Columns`](crate::registry::Columns). Nothing if none has
+    /// one.
     descriptions: &'static str,
 }
 
@@ -1296,7 +1297,7 @@ impl ReadColumns {
     /// The name and the description of each field in the schema, its type, and what most
     /// do not have.
     pub(crate) fn describe(self) -> impl Iterator<Item = ([&'static str; 2], AnyType, InputMore)> {
-        let mut descriptions = self.descriptions.split('\0');
+        let mut descriptions = Texts(self.descriptions);
         self.fields.iter().filter_map(move |field| {
             let ReadOptions {
                 role,
@@ -2145,7 +2146,7 @@ struct HeadOf<T>(PhantomData<T>);
 
 impl<T: super::EnumType> HeadOf<T> {
     const HEAD: &'static EnumHead =
-        &EnumHead::of::<T>(enum_ref::<T>(), ObjectName::Qualified(T::TABLE.qualified));
+        &EnumHead::of::<T>(enum_ref::<T>(), ObjectName::Listed(T::TABLE.listed));
 }
 
 /// Not one more function for each step: the compiler goes through them for each enum.
@@ -2286,7 +2287,7 @@ pub const unsafe fn read_table<
     const G: usize,
 >(
     this: &'static ReadTable<N>,
-    [rust_typename, qualified, description, descriptions]: [&'static str; 4],
+    [rust_typename, listed, description, descriptions]: [&'static str; 4],
     more: [&'static InputObjectDesc; M],
     has_drop: bool,
     object: *mut S,
@@ -2299,7 +2300,7 @@ pub const unsafe fn read_table<
     let fields: [ReadField; N] = unsafe { read_fields(object, names, places, given, skipped) };
     let how = How::Object {
         ty: TypeRef::new(&this.head.get().ty),
-        name: ObjectName::Qualified(qualified),
+        name: ObjectName::Listed(listed),
         fields: Sealed::all(&this.fields),
         flattened: gives_flattened(&given),
     };
@@ -2309,7 +2310,7 @@ pub const unsafe fn read_table<
         } else {
             ReadOps::of::<S>(how)
         },
-        ty: TypeTable::of(rust_typename, qualified, description, &this.head.get().kind),
+        ty: TypeTable::of(rust_typename, listed, description, &this.head.get().kind),
         kind: TypeKind::InputObjectOf(
             InputFields::Read(ReadColumns::new(Sealed::all(&this.fields), descriptions)),
             match more.as_slice() {
@@ -3459,7 +3460,7 @@ macro_rules! __made_places {
 ///
 /// impl Size {
 ///     const FIELDS: Fields<Self, HeldColumns> = graphql_turbo::__held_fields!(
-///         2 [] [{__Places2 [width & height &]}] "width\0\0height\0" []
+///         2 [] [{__Places2 [width & height &]}] "%width &height " []
 ///     );
 /// }
 /// # fn main() {
@@ -3494,7 +3495,7 @@ macro_rules! __made_places {
 ///
 /// impl Small {
 ///     const FIELDS: Fields<Large, HeldColumns> =
-///         graphql_turbo::__held_fields!(1 [] [{__Places1 [value &]}] "value\0" []);
+///         graphql_turbo::__held_fields!(1 [] [{__Places1 [value &]}] "%value " []);
 /// }
 /// ```
 ///
@@ -3509,7 +3510,7 @@ macro_rules! __made_places {
 ///
 /// impl Either {
 ///     const FIELDS: Fields<Self, HeldColumns> =
-///         graphql_turbo::__held_fields!(1 [] [{__Places1 [text &]}] "text\0" []);
+///         graphql_turbo::__held_fields!(1 [] [{__Places1 [text &]}] "$text " []);
 /// }
 /// ```
 ///
@@ -3523,7 +3524,7 @@ macro_rules! __made_places {
 ///
 /// impl Small {
 ///     const FIELDS: Fields<Self, HeldColumns> =
-///         graphql_turbo::__held_fields!(2 [] [{__Places1 [value &]}] "value\0" []);
+///         graphql_turbo::__held_fields!(2 [] [{__Places1 [value &]}] "%value " []);
 /// }
 /// # fn main() {
 /// Small::FIELDS.entries();
@@ -3582,7 +3583,7 @@ macro_rules! __held_fields {
 ///     value: bool,
 /// }
 /// graphql_turbo::__held_object! {
-///     Small 1 "Small!" "" "value\0" [] [{__Places1 [value &]}] std::mem::zeroed()
+///     Small 1 "[Small!]!" "" "%value " [] [{__Places1 [value &]}] std::mem::zeroed()
 /// }
 /// # fn main() {}
 /// ```
@@ -3598,7 +3599,7 @@ macro_rules! __held_fields {
 /// const unsafe fn odd(at: *mut bool) -> Places1<bool> {
 ///     Places1(at)
 /// }
-/// graphql_turbo::__held_object! { Small 1 "Small!" "" "value\0" [] [{odd [value &]}] }
+/// graphql_turbo::__held_object! { Small 1 "[Small!]!" "" "%value " [] [{odd [value &]}] }
 /// # fn main() {}
 /// ```
 ///
@@ -3609,7 +3610,7 @@ macro_rules! __held_fields {
 ///     number: u64,
 ///     text: &'static str,
 /// }
-/// graphql_turbo::__held_object! { Either 1 "Either!" "" "text\0" [] [{__Places1 [text &]}] }
+/// graphql_turbo::__held_object! { Either 1 "[Either!]!" "" "$text " [] [{__Places1 [text &]}] }
 /// # fn main() {}
 /// ```
 #[doc(hidden)]
@@ -3911,7 +3912,7 @@ macro_rules! __read_fields {
 ///     value: u8,
 /// }
 /// graphql_turbo::__read_object! {
-///     Small "Small!" "" 1 ["value"] "" [] [{__Places1 [value &]}] [] [__Places0] std::mem::zeroed()
+///     Small "[Small!]!" "" 1 ["value"] "" [] [{__Places1 [value &]}] [] [__Places0] std::mem::zeroed()
 /// }
 /// # fn main() {}
 /// ```
@@ -3922,7 +3923,7 @@ macro_rules! __read_fields {
 ///     other: u8,
 /// }
 /// graphql_turbo::__read_object! {
-///     Small "Small!" "" 1 ["value"] "" [] [{__Places1 [value &]}] [] [__Places0]
+///     Small "[Small!]!" "" 1 ["value"] "" [] [{__Places1 [value &]}] [] [__Places0]
 /// }
 /// # fn main() {}
 /// ```
@@ -3930,7 +3931,7 @@ macro_rules! __read_fields {
 #[macro_export]
 macro_rules! __read_object {
     (
-        $ty:tt $(#[allow($allow:ident)])? $qualified:literal $description:literal
+        $ty:tt $(#[allow($allow:ident)])? $listed:literal $description:literal
         $count:literal [$($name:literal)*] $descriptions:literal
         [$($then:tt)?] [$({$places:tt $([$($field:tt $and:tt)*])+})+] [$($all:ident $([$at:tt $given:tt $($slot:tt)+]($($options:tt)+))+)?]
         [$($more_places:ident $($skipped:ident)*);+] $($more:expr)?
@@ -3968,7 +3969,7 @@ macro_rules! __read_object {
                     unsafe {
                         $crate::resolver_utils::read_table(
                             &__GQL_TABLE,
-                            [$crate::__rust_name!($ty), $qualified, $description, $descriptions],
+                            [$crate::__rust_name!($ty), $listed, $description, $descriptions],
                             __gql_more,
                             $crate::resolver_utils::Dropped::<$ty>::BY_ITSELF,
                             __gql_object,

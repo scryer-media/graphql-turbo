@@ -15,8 +15,6 @@ use futures_util::{
 };
 
 use super::{Checks, ErrorMapper, Kind, Schema, SchemaInner};
-#[cfg(feature = "dynamic-schema")]
-use crate::dynamic::{root_value, run_dynamic_subscription};
 #[cfg(feature = "persisted-queries")]
 use crate::persisted_queries::{LoadError, PersistedQueryManifest};
 use crate::{
@@ -37,11 +35,16 @@ use crate::{
     persisted_queries::{Lookup, Origin, PersistedQueryError},
     registry::Registry,
     request::{parse_document, share_limits},
-    resolver_utils::{ObjectRef, OfRust, Root, resolve_object},
+    resolver_utils::{Root, resolve_object},
     response_stream::ResponseStream,
     subscription::{Begun, Responses, run_subscription},
     types::introspection_only,
     validation::{Definitions, Input, check_rules, is_valid_input_value},
+};
+#[cfg(feature = "dynamic-schema")]
+use crate::{
+    dynamic::{Named, root_value},
+    subscription::RootSubscription,
 };
 
 impl<Query, Mutation, Subscription> Schema<Query, Mutation, Subscription>
@@ -195,13 +198,7 @@ impl SchemaInner {
             }
         };
         let res = match view.as_object() {
-            Some(ObjectRef::Rust(object)) => {
-                resolve_object::<OfRust>(&ctx, object, Some(root)).await
-            }
-            #[cfg(feature = "dynamic-schema")]
-            Some(ObjectRef::Named(object)) => {
-                resolve_object::<crate::resolver_utils::OfNames>(&ctx, object, Some(root)).await
-            }
+            Some(object) => resolve_object(&ctx, object, Some(root)).await,
             None => Err(no_object()),
         };
 
@@ -370,7 +367,10 @@ impl SchemaInner {
                     run_subscription(&self.env, &env, &*objects.subscription).await;
                 }
                 #[cfg(feature = "dynamic-schema")]
-                Kind::Dynamic => run_dynamic_subscription(&self.env, &env).await,
+                Kind::Dynamic => {
+                    let root: &dyn RootSubscription<Named> = &self.env.types;
+                    run_subscription(&self.env, &env, root).await;
+                }
             }
         }
     }

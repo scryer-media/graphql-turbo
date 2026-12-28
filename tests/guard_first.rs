@@ -317,6 +317,29 @@ impl Subscription {
     async fn ticks_after_wait(&self) -> Result<impl Stream<Item = i32>> {
         Ok(futures_util::stream::iter([self.0.now()]))
     }
+
+    #[graphql(guard = "Below(most)")]
+    async fn ticks_below(
+        &self,
+        #[graphql(validator(minimum = 1))] first: i32,
+        most: i32,
+    ) -> impl Stream<Item = i32> {
+        self.0.now();
+        futures_util::stream::iter([first, most])
+    }
+}
+
+/// Refuses a number from ten on.
+struct Below(i32);
+
+impl Guard for Below {
+    async fn check(&self, _: &Context<'_>) -> Result<()> {
+        if self.0 < 10 {
+            Ok(())
+        } else {
+            Err("too many".into())
+        }
+    }
 }
 
 fn schema(open: bool) -> (Schema<Query, Mutation, Subscription>, Ran) {
@@ -413,6 +436,35 @@ async fn a_refusal_keeps_a_subscription_from_starting() {
         assert!(responses[0].errors.is_empty(), "{query}");
         assert_eq!(ran.count(), 1, "{query}");
     }
+}
+
+/// The guard is given the argument that it asks for. The others are read after it.
+#[tokio::test]
+async fn the_guard_of_a_subscription_may_ask_for_an_argument() {
+    for (query, message) in [
+        (
+            "subscription { ticksBelow(first: 0, most: 10) }",
+            "too many",
+        ),
+        (
+            "subscription { ticksBelow(first: 0, most: 9) }",
+            "Failed to parse \"Int\": the value is 0, must be greater than or equal to 1",
+        ),
+    ] {
+        let (schema, ran) = schema(true);
+        let responses: Vec<_> = schema.execute_stream(query).collect().await;
+        assert_eq!(responses.len(), 1, "{query}");
+        assert_eq!(responses[0].errors[0].message, message, "{query}");
+        assert_eq!(ran.count(), 0, "{query}: the resolver ran");
+    }
+    let (schema, _) = schema(true);
+    let query = "subscription { ticksBelow(first: 1, most: 9) }";
+    let responses: Vec<_> = schema.execute_stream(query).collect().await;
+    let data: Vec<_> = responses.into_iter().map(|it| it.data).collect();
+    assert_eq!(
+        data,
+        [value!({ "ticksBelow": 1 }), value!({ "ticksBelow": 9 })]
+    );
 }
 
 /// The limits are checked before anything runs.

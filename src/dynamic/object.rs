@@ -2,16 +2,17 @@
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
 use super::{
-    Directive, directive::to_meta_directive_invocation, field::compute_complexity, insert,
-    seam::ObjectKey,
+    Directive, directive::to_meta_directive_invocation, field::compute_complexity,
+    input_value::move_meta_arguments, insert, seam::ObjectKey,
 };
-use crate::hash::{IndexMap, IndexSet};
+use crate::hash::{IndexMap, IndexSet, map_for};
 use crate::{
     CacheControl,
     dynamic::{Field, SchemaError},
     registry::Text,
     registry::{MetaField, MetaType, Registry, SchemaCoordinate},
 };
+use std::mem::take;
 
 /// A GraphQL object type
 ///
@@ -177,7 +178,7 @@ impl Object {
         &self.name
     }
 
-    pub(crate) fn register(&self, registry: &mut Registry) -> Result<(), SchemaError> {
+    pub(crate) fn register(&mut self, registry: &mut Registry) -> Result<(), SchemaError> {
         if let Some(name) = &self.duplicate {
             return Err(SchemaError::Duplicate {
                 at: SchemaCoordinate::Type(&self.name).member(name).to_string(),
@@ -195,9 +196,9 @@ impl Object {
                 at: self.name.to_string(),
             });
         }
-        let mut fields = IndexMap::default();
+        let mut fields = map_for(self.fields.len());
 
-        for field in self.fields.values() {
+        for field in self.fields.values_mut() {
             if let Some(argument) = &field.duplicate {
                 return Err(SchemaError::Duplicate {
                     at: SchemaCoordinate::Type(&self.name)
@@ -206,38 +207,37 @@ impl Object {
                         .to_string(),
                 });
             }
-            let mut args = IndexMap::default();
-
-            for argument in field.arguments.values() {
-                args.insert(argument.name.clone(), argument.to_meta_input_value());
-            }
+            let args = move_meta_arguments(&mut field.arguments);
 
             fields.insert(
                 field.name.clone(),
                 MetaField {
-                    name: field.name.clone(),
-                    description: field.description.clone(),
+                    name: take(&mut field.name),
+                    description: field.description.take(),
                     args,
-                    ty: Text::Owned(field.ty.to_string()),
+                    ty: field.ty.to_text(),
                     type_index: Default::default(),
-                    deprecation: field.deprecation.clone(),
+                    deprecation: take(&mut field.deprecation),
                     cache_control: field.cache_control,
                     external: field.external,
-                    requires: field.requires.clone(),
-                    provides: field.provides.clone(),
+                    requires: field.requires.take(),
+                    provides: field.provides.take(),
                     visible: field.visible,
                     shareable: field.shareable,
                     inaccessible: field.inaccessible,
-                    tags: field.tags.clone(),
-                    override_from: field.override_from.clone(),
+                    tags: take(&mut field.tags),
+                    override_from: field.override_from.take(),
                     compute_complexity: None,
                     dynamic_complexity: compute_complexity(
                         field.complexity.as_ref(),
                         &field.arguments,
                     ),
-                    directive_invocations: to_meta_directive_invocation(field.directives.clone()),
-                    requires_scopes: field.requires_scopes.clone(),
+                    directive_invocations: to_meta_directive_invocation(take(
+                        &mut field.directives,
+                    )),
+                    requires_scopes: take(&mut field.requires_scopes),
                     sure: false,
+                    name_is_checked: false,
                 },
             );
         }
@@ -246,25 +246,25 @@ impl Object {
             self.name.clone(),
             MetaType::Object {
                 name: self.name.clone(),
-                description: self.description.clone(),
+                description: self.description.take(),
                 fields,
                 cache_control: self.cache_control,
                 extends: self.extends,
                 shareable: self.shareable,
                 resolvable: self.resolvable,
                 keys: if !self.keys.is_empty() {
-                    Some(self.keys.clone())
+                    Some(take(&mut self.keys))
                 } else {
                     None
                 },
                 visible: self.visible,
                 inaccessible: self.inaccessible,
                 interface_object: self.interface_object,
-                tags: self.tags.clone(),
+                tags: take(&mut self.tags),
                 is_subscription: false,
                 rust_typename: None,
-                directive_invocations: to_meta_directive_invocation(self.directives.clone()),
-                requires_scopes: self.requires_scopes.clone(),
+                directive_invocations: to_meta_directive_invocation(take(&mut self.directives)),
+                requires_scopes: take(&mut self.requires_scopes),
             },
         );
 

@@ -298,18 +298,18 @@ fn a_change_stays_where_it_is() {
         for (file, from, to, item, parts) in [
             // The body of a resolver, which the schema alone does not have.
             (
-                "query.rs",
-                "name: id.to_string(),",
-                "name: format!(\"{id}\"),",
-                "impl Query",
+                "roots.rs",
+                "ctx.data::<Store>()?.count(",
+                "ctx.data::<Store>()?.clone().count(",
+                "impl Query0",
                 usize::from(mode == Mode::Full),
             ),
             // What a field is described as.
             (
                 "part0.rs",
-                "/// Value 3 of the record.",
-                "/// Another value.",
-                "struct Record0x0",
+                "    /// The ",
+                "    /// Another ",
+                "struct AmberAmberAmber",
                 1,
             ),
         ] {

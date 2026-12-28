@@ -102,8 +102,10 @@ impl SchemaBuilder {
             subscription: self.subscription_type,
         };
         let mut registry = Registry::new(roots, HashSet::default());
+        // With those of the library, which are fewer than this.
+        registry.types.reserve_exact(self.types.len() + 32);
 
-        for ty in self.types.values() {
+        for ty in self.types.values_mut() {
             ty.register(&mut registry)?;
         }
         add_native_scalars(&mut self.types, &mut registry)?;
@@ -319,7 +321,7 @@ fn add_native_scalars(
     for ((name, scalar), is_used) in NATIVE.iter().zip(is_used) {
         // A directive that is made with a macro has added what it takes.
         if is_used && !types.contains_key(*name) && !registry.types.contains_key(*name) {
-            let scalar = Type::Scalar(scalar());
+            let mut scalar = Type::Scalar(scalar());
             scalar.register(registry)?;
             types.insert(Text::Borrowed(name), scalar);
         }

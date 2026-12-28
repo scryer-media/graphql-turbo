@@ -9,8 +9,12 @@ use std::{
     task::{Poll, Waker, ready},
 };
 
+#[cfg(feature = "dynamic-schema")]
+use futures_util::future::Either;
 use graphql_turbo_value::{Key, Mark};
 
+#[cfg(feature = "dynamic-schema")]
+use crate::resolver_utils::container::OfNames;
 use crate::{
     Context, ContextSelectionSet, Error, ErrorCode, JsonWriter, Positioned, QueryPathNode,
     ServerError, ServerResult, Value,
@@ -25,8 +29,8 @@ use crate::{
     resolver_utils::{
         WriteScope,
         container::{
-            FieldFuture, Form, Holds, OfHeld, Way, failed, finish, finish_field, finish_list,
-            part_of, resolve_field,
+            FieldFuture, Form, Holds, ObjectRef, OfHeld, OfRust, Way, failed, finish, finish_field,
+            finish_list, part_of, resolve_field,
         },
         list::{FirstItems, begin_items},
         output::{Call, Kind, Returned, Started, View, Waiting, resolver_error},
@@ -53,7 +57,26 @@ pub(crate) enum Root {
 /// Resolvers run first, and there is no text before one of their values is there.
 /// Until then an object that waits is no more than their futures. What they give
 /// goes straight into the text if that is as far, which it mostly is.
-pub(crate) async fn resolve_object<'a, F: Form>(
+// One future for the forms, so that who awaits it has room for one.
+#[inline]
+pub(crate) fn resolve_object<'a>(
+    ctx: &'a ContextSelectionSet<'a>,
+    object: ObjectRef<'a>,
+    root: Option<Root>,
+) -> impl Future<Output = ServerResult<Value>> + Send + 'a {
+    #[cfg(feature = "dynamic-schema")]
+    return match object {
+        ObjectRef::Rust(object) => Either::Left(resolve_form::<OfRust>(ctx, object, root)),
+        ObjectRef::Named(object) => Either::Right(resolve_form::<OfNames>(ctx, object, root)),
+    };
+    #[cfg(not(feature = "dynamic-schema"))]
+    {
+        let ObjectRef::Rust(object) = object;
+        resolve_form::<OfRust>(ctx, object, root)
+    }
+}
+
+async fn resolve_form<'a, F: Form>(
     ctx: &'a ContextSelectionSet<'a>,
     object: F::Object<'a>,
     root: Option<Root>,

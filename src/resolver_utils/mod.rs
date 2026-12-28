@@ -26,9 +26,6 @@ mod supplied;
 mod text;
 mod value;
 
-#[cfg(feature = "dynamic-schema")]
-pub(crate) use container::OfNames;
-pub(crate) use container::OfRust;
 #[doc(hidden)]
 pub use container::{ContainerType, ObjectName, ObjectRef, ObjectTable};
 pub(crate) use container::{resolve_entity, resolve_event_with_hooks, resolve_output};
@@ -128,6 +125,8 @@ pub use crate::error::InputErrorParts;
 #[doc(hidden)]
 pub use crate::schema_only::{pending, schema_only, schema_only_error, schema_only_input};
 #[doc(hidden)]
-pub use crate::subscription::{Subscribed, subscribe, try_subscribe};
+pub use crate::subscription::{
+    NotStarted, Subscribed, subscribe, subscribe_guarded, try_subscribe,
+};
 #[doc(hidden)]
 pub use futures_util::stream::Stream;

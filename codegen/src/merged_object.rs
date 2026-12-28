@@ -14,7 +14,7 @@ use crate::{
     static_desc,
     table::{ObjectImpl, Table, object_name},
     utils::{
-        GeneratorResult, description, gen_directive_calls, get_crate_path, member, texts,
+        GeneratorResult, Named, description, gen_directive_calls, get_crate_path, member, texts,
         type_name_of, visible_fn,
     },
 };
@@ -32,7 +32,13 @@ pub fn generate(object_args: &args::MergedObject, mode: Mode) -> GeneratorResult
         .name
         .clone()
         .unwrap_or_else(|| RenameTarget::Type.rename(ident.to_string()));
-    let gql_typename = type_name_of(&crate_name, object_args.name_type, &type_name);
+    let gql_typename = type_name_of(
+        &crate_name,
+        Named::ty(object_args.internal),
+        object_args.name_type,
+        &type_name,
+        ident,
+    )?;
 
     let directives = gen_directive_calls(
         &crate_name,

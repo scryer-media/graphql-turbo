@@ -18,8 +18,7 @@ use std::{
 use futures_util::future::BoxFuture;
 
 use super::{
-    Enum, EnumItem, FieldFuture, FieldValue, Object, ObjectAccessor, ResolverContext, Scalar, Type,
-    TypeRef,
+    Enum, FieldFuture, FieldValue, Object, ObjectAccessor, ResolverContext, Scalar, Type, TypeRef,
     field::{BoxResolverFn, FieldValueInner},
     read::read_arguments,
     scalar::BuiltIn,
@@ -463,12 +462,13 @@ fn show_number<'a>(number: Number) -> View<'a> {
     }
 }
 
-fn enum_item<'a>(ty: &'a Enum, value: &Value) -> Option<&'a EnumItem> {
-    match value {
-        Value::Enum(name) => ty.enum_values.get(name.as_str()),
-        Value::String(name) => ty.enum_values.get(name.as_str()),
-        _ => None,
-    }
+fn enum_item<'a>(ty: &'a Enum, value: &Value) -> Option<&'a Text> {
+    let name = match value {
+        Value::Enum(name) => name.as_str(),
+        Value::String(name) => name.as_str(),
+        _ => return None,
+    };
+    ty.enum_values.get_key_value(name).map(|(name, _)| name)
 }
 
 /// An object whose data is a part of a [`Value`].
@@ -498,14 +498,15 @@ impl Leaf for Value {
     }
 }
 
-impl Leaf for EnumItem {
+/// The name of an item of an enum. No other text of a schema is in a response.
+impl Leaf for Text {
     fn write(&self, out: &mut JsonWriter) -> bool {
-        out.string(&self.name);
+        out.string(self);
         true
     }
 
     fn value(&self) -> Result<Value> {
-        Ok(Value::Enum(Name::new(&self.name)))
+        Ok(Value::Enum(Name::new(self)))
     }
 }
 

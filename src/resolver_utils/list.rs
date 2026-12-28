@@ -602,10 +602,26 @@ fn item_in_hooks<'a>(
     told: &'a Told<'a>,
 ) -> Pin<Box<impl Future<Output = ServerResult<Option<Value>>> + Send + 'a>> {
     Box::pin(async move {
-        resolve_inside!(apart: &item, ctx, field, Some(told))
-            .map(Some)
-            .map_err(|err| ctx.complete_error_path(err))
+        with_path(
+            resolve_inside!(apart: &item, ctx, field, Some(told)),
+            ctx,
+            Some,
+        )
     })
+}
+
+/// What an item came to. This is a function so that no frame on the way down has room
+/// for the steps.
+#[inline]
+fn with_path<T, U>(
+    result: ServerResult<T>,
+    ctx: &ContextSelectionSet<'_>,
+    value: impl FnOnce(T) -> U,
+) -> ServerResult<U> {
+    match result {
+        Ok(of) => Ok(value(of)),
+        Err(err) => Err(ctx.complete_error_path(err)),
+    }
 }
 
 /// Runs a list item through the request's extensions.
@@ -635,9 +651,7 @@ async fn resolve_item_with_hooks<'a>(
     // An error of the item itself is null by now if it may be that. This is one of an
     // extension.
     or_null(
-        result
-            .map(Option::unwrap_or_default)
-            .map_err(|err| ctx.complete_error_path(err)),
+        with_path(result, &ctx, Option::unwrap_or_default),
         !of_item.ty.ends_with('!'),
         &ctx,
     )

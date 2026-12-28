@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A name that no schema can have is an error of the compiler where a macro sees it: that of
+  a type, a field, an argument, a directive or an enum item, given with `name` or made from
+  the one in Rust. It was `SchemaError::InvalidName` or `ReservedName` from `finish`, which
+  is still so for `name_type` and for a dynamic schema. `MetaField`, `MetaInputValue` and
+  `MetaEnumValue` have a new hidden field, `name_is_checked`: use `new` to make one.
 - axum, actix-web: each part of a `multipart/mixed` response has its result as the
   `payload`, as the protocol `subscriptionSpec=1.0` says: `{"payload":{"data":…}}`, and
   not `{"data":…}`. This is so for results with errors and for the one part of a query
@@ -61,6 +66,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   request are answered. The whole request was refused, with "Unknown field". The code is
   `INTROSPECTION_DISABLED` as before. The types of introspection are in
   `Schema::registry` and `Schema::names` then as well.
+- Dynamic schemas: the root value of a request, `DynamicRequestExt::root_value`, is the one
+  that the resolvers get, also if an extension answers `Extension::prepare_request` with
+  another request or with other `data`.
 - A mutation or a subscription that an extension lets pass, and that the schema has no root
   for, has the error "Schema is not configured for mutation." or "... for subscription.",
   with the code `OPERATION_NOT_SUPPORTED`. A schema of Rust types answered the mutation
@@ -149,7 +157,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   also with a larger `max_batch_size`. The representations of `_entities` are such a list.
   Fields with a `batch` resolver, and fields beside them, count as well: each is one field
   for all objects of the list. A list began all of them at once.
-
+- Dynamic schemas: a subscription runs as in a schema of Rust types.
+  - A field that the subscription does not have, in a document that `ValidationMode::Fast`
+    or an extension lets pass, is the error `Cannot query field "x" on type
+    "Subscription".`, with the code `GRAPHQL_VALIDATION_FAILED`. The stream ended without
+    a response.
+  - The `data` of an event is text that is JSON already, as that of a query is. Code that
+    matches on `Value::Object` calls `Value::into_tree` first.
+- A field of a `#[Subscription]` asks its guard before it reads its arguments, as a field of
+  an object does: where both fail, the error is that of the guard. Arguments that the guard
+  uses are read before it.
 - Dynamic schemas run on the same executor as schemas of Rust types. What changes for you:
   - `Response::data` is a `Value::Rendered`, the JSON text of the response, as it is for a
     schema of Rust types, and no longer a tree with a `Value::Object`. It equals the same
@@ -170,6 +187,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The lists of a dynamic schema take no more memory than their items and the text of the
   response. A list of integers took about 300 bytes for each item beside them.
+- A method or an argument can have more than one `#[graphql(...)]` in `#[Object]`,
+  `#[ComplexObject]`, `#[Subscription]` and directives, as fields of the derive macros can.
+  Only the first was read, and the second was an attribute that does not exist.
 - `finish` of a dynamic schema with `enable_federation`, and without the query object that
   it names, returns `SchemaError::UnknownType`. It was a panic.
 - A list whose items have a `batch` field keeps no path for each field of each item, and
@@ -759,6 +779,19 @@ What a crate that implements the traits of the library itself has to change:
   then taken apart. In `benches/versus`, 100 objects with six arguments each take 344,000
   instructions, for a document that is cached, and 69,000 with two arguments each that
   are `&str`.
+- `sdl` goes through a description once if it is one line of plain text, and makes room
+  for the whole text at the start. A schema of 1,600 types takes half the instructions.
+- The texts of a type that the macros describe have their lengths before them, and
+  building a schema does not look for where each one ends.
+- A schema that is built knows where the type of a field is from when it is registered,
+  and does not look for it by name to find the types that are not used.
+- A merged object takes the fields of its members, which are copied only for a member that
+  something else in the schema leads to.
+- The types of a schema are sorted once, with those of introspection among them.
+- The maps of a schema have room for what is in them from the start.
+- The name of a list of a type is text that the macros write, and not made for each field.
+- A dynamic schema has each description, tag and directive of its types once. The builder
+  and the schema had one each.
 - `cargo xtask run-bench` counts the instructions of requests with the default codegen
   units and with one, and the book has a page on the settings of the release profile.
 - Fields whose resolvers do not wait, and fields without a resolver, are written
@@ -2234,7 +2267,10 @@ Documents that are read differently:
 - Releases are made by `.github/workflows/release.yml`, which publishes to
   crates.io through trusted publishing.
 - `cargo xtask compile-bench` measures what a crate with a large schema costs to
-  build, and with `--server` also one that serves it over HTTP and WebSockets.
+  build, and with `--server` also one that serves it over HTTP and WebSockets. The
+  schema has the proportions of a large one in use: how many objects, inputs and enums
+  there are, how large they are, what the fields, arguments and descriptions are like.
+  `generate --types <n> --to <directory>` writes one of another size.
 - Development and test builds carry no debug information.
 - The `examples` submodule is removed. It pointed to a separate repository of
   upstream's.
