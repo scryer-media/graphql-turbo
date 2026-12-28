@@ -10,15 +10,18 @@ use std::borrow::Cow;
 
 use super::{InputObject, InputValue, Type, TypeRef, Types, checks::Steps};
 use crate::{
-    Context, Name, Number, ServerResult, Value,
+    Context, Name, Number, Positioned, ServerResult, Value,
+    budget::{Charged, Values},
     context::Argument,
     dynamic::ObjectAccessor,
     error::InputErrorParts,
     hash::IndexMap,
     int_width::InputRules,
+    parser::types::{Field, VariableDefinition},
     registry::{MetaType, Registry, Text},
     resolver_utils::{Source, Supplied, name_of, unknown_name},
     types::not_within,
+    validation::VisitorContext,
 };
 
 /// What a value is once it is read. `None` if it is as it was given, and is still there then.
@@ -45,7 +48,7 @@ pub(super) fn read_arguments<'a>(
             registry: &ctx.schema_env.registry,
         },
         rules,
-        is_checked: types.is_validated,
+        is_checked: ctx.query_env.is_checked(),
     };
     let mut argument = Argument::new(ctx.item.pos);
     argument.enter(rules);
@@ -54,31 +57,50 @@ pub(super) fn read_arguments<'a>(
         let (from, charged) = ctx
             .lend_argument(name, &mut argument)
             .map_err(|err| located(*err))?;
-        let (from, default) = match (from, &definition.default_value) {
-            (Source::Absent, Some(default)) => (Source::Lent(default), Some(default)),
-            (from, _) => (from, None),
-        };
-        let read = {
-            let mut value = Supplied::new(from.lend(), &values, charged.part());
-            match default {
-                // The schema has it, and it counts once it is copied.
-                Some(default) => {
-                    reader
-                        .of_schema()
-                        .given(definition, &mut value)
-                        .and_then(|made| match made {
-                            Some(made) => value.spend_value(default).map(|_| Some(made)),
-                            None => Ok(None),
-                        })
-                }
-                None => reader.field(definition, &mut value),
-            }
-        };
-        let read = read.map_err(|error| located(*argument.refused(error)))?;
-        let value = match read {
-            Some(made) => Some(Cow::Owned(made)),
-            None => from.into_cow(charged),
-        };
+        let value = reader
+            .argument(definition, (from, charged), &values, Reader::given)
+            .map_err(|error| located(*argument.refused(error)))?;
+        if let Some(value) = value {
+            args.insert(definition.key(), value);
+        }
+    }
+    Ok(ObjectAccessor::arguments(args))
+}
+
+/// The same for the function that calculates the complexity of a field, before anything is
+/// executed. What a resolver has done to an argument as a whole, such as its validators, is
+/// left out: that is done once, when the resolver is called.
+pub(super) fn arguments_for_complexity<'v>(
+    ctx: &'v VisitorContext<'_>,
+    types: &'v Types,
+    variables: &'v [Positioned<VariableDefinition>],
+    field: &'v Field,
+    definitions: &'v IndexMap<Text, InputValue>,
+) -> ServerResult<ObjectAccessor<'v>> {
+    let reader = Reader {
+        known: &Known {
+            types,
+            registry: ctx.registry,
+        },
+        rules: ctx.limits.input,
+        // The rules look at the values after the limits.
+        is_checked: false,
+    };
+    let mut args = IndexMap::with_capacity_and_hasher(definitions.len(), Default::default());
+    for (name, definition) in definitions {
+        let mut argument = Argument::default();
+        let from = ctx
+            .argument(variables, field, name, &mut argument)
+            .map_err(|err| *err)?;
+        let charged = from.charged();
+        let value = reader
+            .argument(
+                definition,
+                (from.from, charged),
+                &ctx.values,
+                Reader::given_whole,
+            )
+            .map_err(|error| *argument.refused(error))?;
         if let Some(value) = value {
             args.insert(definition.key(), value);
         }
@@ -103,6 +125,41 @@ struct Reader<'a> {
 }
 
 impl Reader<'_> {
+    /// An argument, or its default if it is left out. `read` is what is done with a value
+    /// that is there.
+    #[inline]
+    fn argument<'v>(
+        self,
+        definition: &'v InputValue,
+        (from, charged): (Source<'v>, Charged),
+        values: &Values<'_>,
+        read: impl Fn(Self, &InputValue, &mut Supplied<'_>) -> Read,
+    ) -> Result<Option<Cow<'v, Value>>, Box<InputErrorParts>> {
+        let (from, default) = match (from, &definition.default_value) {
+            (Source::Absent, Some(default)) => (Source::Lent(default), Some(default)),
+            (from, _) => (from, None),
+        };
+        let made = {
+            let mut value = Supplied::new(from.lend(), values, charged.part());
+            match default {
+                // The schema has it, and it counts once it is copied.
+                Some(default) => {
+                    let made = read(self.of_schema(), definition, &mut value)?;
+                    if made.is_some() {
+                        let _ = value.spend_value(default)?;
+                    }
+                    made
+                }
+                None if matches!(from, Source::Absent) => self.field(definition, &mut value)?,
+                None => read(self, definition, &mut value)?,
+            }
+        };
+        Ok(match made {
+            Some(made) => Some(Cow::Owned(made)),
+            None => from.into_cow(charged),
+        })
+    }
+
     const fn of_schema(self) -> Self {
         Self {
             is_checked: true,
@@ -136,6 +193,12 @@ impl Reader<'_> {
             .value(&definition.ty, value)
             .and_then(|made| take_steps(&definition.steps, value, made));
         read.map_err(|error| hide_if_secret(definition, error))
+    }
+
+    /// The same without the steps that an argument has as a whole.
+    fn given_whole(self, definition: &InputValue, value: &mut Supplied<'_>) -> Read {
+        self.value(&definition.ty, value)
+            .map_err(|error| hide_if_secret(definition, error))
     }
 
     fn value(self, ty: &TypeRef, value: &mut Supplied<'_>) -> Read {

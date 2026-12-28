@@ -94,7 +94,7 @@ pub fn generate(
             &crate_name,
             &marks.directives,
             TypeDirectiveLocation::ArgumentDefinition,
-        );
+        )?;
         schema_args.push(value.register(
             &crate_name,
             InputMap::Directive,

@@ -15,7 +15,6 @@ use crate::{
     json,
     members::read_members,
     request::parse_document,
-    schema::SchemaEnv,
     validation::{InForce, check_document},
 };
 
@@ -401,7 +400,6 @@ pub(super) struct List {
 impl List {
     pub(super) fn new(
         manifest: PersistedQueryManifest,
-        env: &SchemaEnv,
         in_force: InForce<'_>,
     ) -> Result<Self, LoadError> {
         let mut list = Self {
@@ -413,7 +411,7 @@ impl List {
         };
         let mut errors = Vec::new();
         for operation in manifest.operations {
-            if let Err(cause) = list.add(&operation, env, in_force) {
+            if let Err(cause) = list.add(&operation, in_force) {
                 errors.push(operation.wrong(cause));
             }
         }
@@ -427,7 +425,6 @@ impl List {
     fn add(
         &mut self,
         operation: &PersistedOperation,
-        env: &SchemaEnv,
         in_force: InForce<'_>,
     ) -> Result<(), ManifestErrorCause> {
         let hash = operation.checked_hash()?;
@@ -436,8 +433,8 @@ impl List {
         }
         let (document, items) = parse_document(&operation.body, in_force.limits, None)
             .map_err(ManifestErrorCause::Syntax)?;
-        let (misfits, compared) = check_document(&env.registry, &document, in_force.limits)
-            .map_err(ManifestErrorCause::Invalid)?;
+        let (misfits, compared) =
+            check_document(in_force, &document).map_err(ManifestErrorCause::Invalid)?;
         self.longest = self.longest.max(operation.body.len());
         let known = KnownDocument::new(Passed {
             document: Arc::new(document),

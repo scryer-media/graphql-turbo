@@ -77,7 +77,7 @@ fn limits(parts: &Parts, data: &mut Data) {
 
 #[tokio::test]
 async fn a_request_with_the_mark_in_its_data_has_the_safe_maximum() {
-    const HELD: &str = r#""extensions":{"code":"ALIAS_LIMIT_EXCEEDED","limit":1}"#;
+    const HELD: &str = r#""extensions":{"code":"ALIAS_LIMIT_EXCEEDED","actual":2,"limit":1}"#;
     let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
         .limit_aliases(1)
         .finish()
@@ -269,7 +269,7 @@ mod websocket {
             GraphQLSubscription::new(schema).options(options)
         };
         let answer = r#"{"type":"next","id":"1","payload":{"data":{"a":null,"b":null}}}"#;
-        let held = r#""extensions":{"code":"ALIAS_LIMIT_EXCEEDED","limit":1}"#;
+        let held = r#""extensions":{"code":"ALIAS_LIMIT_EXCEEDED","actual":2,"limit":1}"#;
         for (payload, expected) in [("true", answer), ("false", held)] {
             let init = format!(r#"{{"type":"connection_init","payload":{payload}}}"#);
             let query = r#"{"query":"{ a: user b: user }"}"#;

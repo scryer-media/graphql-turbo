@@ -85,6 +85,11 @@ pub struct Seldom {
     pub(crate) introspection_mode: IntrospectionMode,
     /// See [`QueryEnvInner::has_many_fields`].
     pub(crate) has_many_fields: bool,
+    /// Whether a resolver of a dynamic schema is called without all of the rules having
+    /// looked at the values. They do not in the fast mode, and an extension may answer for
+    /// them.
+    #[cfg(feature = "dynamic-schema")]
+    pub(crate) is_unchecked: bool,
     /// What it used of the limits before it ran, if an extension wants to know that.
     pub(crate) limits_used: Option<Box<LimitsUsed>>,
 }
@@ -122,6 +127,12 @@ impl QueryEnvInner {
     pub(crate) fn introspection_mode(&self) -> IntrospectionMode {
         let seldom = self.seldom.as_deref();
         seldom.map_or_else(Default::default, |seldom| seldom.introspection_mode)
+    }
+
+    /// Whether all of the rules looked at the values, see [`Seldom::is_unchecked`].
+    #[cfg(feature = "dynamic-schema")]
+    pub(crate) fn is_checked(&self) -> bool {
+        !matches!(self.seldom.as_deref(), Some(seldom) if seldom.is_unchecked)
     }
 
     /// Whether there are so many fields that the length of the response is looked
@@ -211,6 +222,20 @@ impl QueryEnv {
     #[inline]
     pub(crate) fn begin_values(&self) {
         self.answer().counters.begin_values();
+    }
+
+    /// Counts a text that is lent to a resolver, or null in its place. `false` if there may
+    /// not be as many values.
+    #[inline]
+    pub(crate) fn lend_text(&self, limits: &Limits, text: Option<&str>) -> bool {
+        let count = text.map_or(1, text_weight);
+        self.answer().counters.add_as_before(count) || self.add_values(limits, count)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn add_values(&self, limits: &Limits, count: usize) -> bool {
+        self.values(limits).add(count).is_some()
     }
 
     /// What resolvers hold of the request, and of its batch if it is in one.

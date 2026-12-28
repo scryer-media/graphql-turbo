@@ -573,8 +573,10 @@ async fn data_marks_a_request() {
             (None, None, Some(SafeMax), Ok(())),
             (None, Some(Strict), Some(SafeMax), too_deep()),
             (None, Some(SafeMax), Some(Strict), Ok(())),
-            (Some(Strict), Some(SafeMax), Some(SafeMax), too_deep()),
-            (Some(SafeMax), Some(Strict), Some(Strict), Ok(())),
+            (Some(Strict), None, Some(SafeMax), too_deep()),
+            // They are the same mark, and this sets the data last.
+            (Some(SafeMax), Some(Strict), Some(SafeMax), too_deep()),
+            (Some(Strict), Some(SafeMax), Some(Strict), Ok(())),
         ] {
             let session = session.map(|mode| {
                 let mut data = Data::default();
@@ -608,7 +610,7 @@ async fn nothing_that_a_client_sends_marks_a_request() {
             "query=%7Bme%7Bvalue%7D%7D&limitMode={value}&limit_mode={value}\
              &extensions=%7B%22limitMode%22%3A%22{value}%22%7D"
         );
-        requests.push(parse_query_string(&parameters).unwrap());
+        requests.push(parse_query_string(&parameters, &RequestOptions::default()).unwrap());
 
         let part = |name: &str, value: &str| {
             format!("--X\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n")
@@ -783,16 +785,24 @@ async fn an_extension_can_only_hold_a_request_of_a_batch_to_less() {
     }
 }
 
-/// Outside of a batch the mark of a request goes before the one in its data.
+/// `Request::limit_mode` is the mark in the data, so of the two the last one counts.
 #[tokio::test]
-async fn either_mark_holds_a_batch_to_less() {
-    for (field, data, alone) in [(Strict, SafeMax, too_deep()), (SafeMax, Strict, Ok(()))] {
-        let request = || Request::new(DEEP).limit_mode(field).data(data);
-        for schema in both!(.limit_depth(1)) {
-            assert_eq!(refusal(&schema.execute(request()).await), alone);
-            let other = Request::new(DEEP).limit_mode(SafeMax);
-            let sent = send_batch(&schema, vec![request(), other]).await;
-            assert_eq!(sent, [too_deep(), too_deep()]);
+async fn the_last_mark_counts() {
+    let batch = |requests: Vec<Request>| BatchRequest::Batch(requests);
+    for schema in both!(.limit_depth(1)) {
+        for (first, last, expected) in [(Strict, SafeMax, Ok(())), (SafeMax, Strict, too_deep())] {
+            for request in [
+                Request::new(DEEP).limit_mode(first).data(last),
+                Request::new(DEEP).data(first).limit_mode(last),
+            ] {
+                assert_eq!(refusal(&schema.execute(request).await), expected);
+            }
+            let requests = batch(vec![Request::new(DEEP).data(first), Request::new(DEEP)]);
+            let BatchRequest::Batch(requests) = requests.limit_mode(last) else {
+                panic!("one request");
+            };
+            let sent = send_batch(&schema, requests).await;
+            assert_eq!(sent, [expected.clone(), expected]);
         }
     }
 }
@@ -854,4 +864,25 @@ fn parsing_ahead_follows_the_mark() {
     assert_eq!(err.code, Some(ErrorCode::TooManyDocumentItems));
     let mut marked = Request::new(&query).limit_mode(SafeMax);
     assert!(marked.parsed_query().is_ok());
+}
+
+/// It knows no schema, so one that allows less looks again at what was counted.
+#[tokio::test]
+async fn a_document_that_was_parsed_ahead_has_the_limit_of_the_schema() {
+    let ahead = |query: &str| {
+        let mut request = Request::new(query);
+        assert!(request.parsed_query().is_ok());
+        request
+    };
+    for schema in both!(.limit_document_items(3)) {
+        let fits = schema.execute(ahead("{ a: value b: value }")).await;
+        assert_eq!(refusal(&fits), Ok(()));
+        let too_long = "{ a: value b: value c: value }";
+        let refused = Err(vec![(ErrorCode::TooManyDocumentItems, Some(3))]);
+        assert_eq!(
+            refusal(&schema.execute(Request::new(too_long)).await),
+            refused
+        );
+        assert_eq!(refusal(&schema.execute(ahead(too_long)).await), refused);
+    }
 }

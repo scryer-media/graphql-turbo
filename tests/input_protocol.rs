@@ -465,7 +465,7 @@ fn what_the_field_finds_is_said_the_same() {
     same(
         "query($v: Key!) { key(of: $v) }",
         value!({"v": {"pin": 4321, "name": "a"}}),
-        r#"BAD_USER_INPUT 1:7 [] Invalid value for variable "v", Oneof input objects requires have exactly one field at []"#,
+        r#"BAD_USER_INPUT 1:7 [] Invalid value for variable "v", Oneof input objects require exactly one field at []"#,
     );
     same(
         "query($v: Int = 1) { key(of: {pin: $v}) }",
@@ -676,13 +676,13 @@ fn what_the_validation_finds_is_said_the_same() {
     found_first(
         "{ by(of: {}) }",
         none(),
-        r#"BAD_USER_INPUT 1:6 [] Invalid value for argument "of", Oneof input objects requires have exactly one field"#,
+        r#"BAD_USER_INPUT 1:6 [] Invalid value for argument "of", Oneof input objects require exactly one field"#,
         r#"BAD_USER_INPUT 1:10 ["by"] Expected input type "By", found {}."#,
     );
     found_first(
         r#"{ by(of: {id: 1, name: "a"}) }"#,
         none(),
-        r#"BAD_USER_INPUT 1:6 [] Invalid value for argument "of", Oneof input objects requires have exactly one field"#,
+        r#"BAD_USER_INPUT 1:6 [] Invalid value for argument "of", Oneof input objects require exactly one field"#,
         r#"BAD_USER_INPUT 1:10 ["by"] Expected input type "By", found {id: 1, name: "a"}."#,
     );
     found_first(
@@ -712,7 +712,7 @@ fn what_the_validation_finds_is_said_the_same() {
     found_first(
         r#"query($v: Int) { by(of: {id: 1, name: "a"}) }"#,
         none(),
-        r#"BAD_USER_INPUT 1:21 [] Invalid value for argument "of", Oneof input objects requires have exactly one field & GRAPHQL_VALIDATION_FAILED 1:7 [] Variable "$v" is not used"#,
+        r#"BAD_USER_INPUT 1:21 [] Invalid value for argument "of", Oneof input objects require exactly one field & GRAPHQL_VALIDATION_FAILED 1:7 [] Variable "$v" is not used"#,
         r#"BAD_USER_INPUT 1:25 ["by"] Expected input type "By", found {id: 1, name: "a"}."#,
     );
     found_first(
@@ -724,7 +724,7 @@ fn what_the_validation_finds_is_said_the_same() {
     found_first(
         r#"{ key(of: {pin: 4321, name: "a"}) }"#,
         none(),
-        r#"BAD_USER_INPUT 1:7 [] Invalid value for argument "of", Oneof input objects requires have exactly one field"#,
+        r#"BAD_USER_INPUT 1:7 [] Invalid value for argument "of", Oneof input objects require exactly one field"#,
         r#"BAD_USER_INPUT 1:11 ["key"] Expected input type "Key", found <secret>."#,
     );
     found_first(

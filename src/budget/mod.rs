@@ -20,7 +20,7 @@ use std::sync::{
 };
 
 pub(crate) use self::ahead::Ahead;
-pub(crate) use self::held::HeldValues;
+pub(crate) use self::held::{Held, HeldValues};
 pub(crate) use self::input::{Charged, Values};
 use self::planned::Planned;
 pub(crate) use self::planned::Selected;
@@ -29,7 +29,7 @@ pub(crate) use self::response::{
 };
 pub(crate) use self::validation::{Stepped, Steps, Walked};
 pub(crate) use self::weight::{SMALL_ROOM, literal_weight, room_weight, text_weight, weight};
-use crate::{ErrorCode, LimitKind, ServerError, ServerResult, http::Room, validation::Limits};
+use crate::{ErrorCode, LimitMode, ServerResult, http::Room, validation::Limits};
 
 /// What a request counts with, if it is not alone. No request is of both.
 pub(crate) enum Peers {
@@ -61,6 +61,8 @@ impl Peers {
 /// one, and what only a batch counts.
 #[derive(Debug, Default)]
 pub(crate) struct Batch {
+    /// The limits that all of its requests are held to, if they are marked.
+    pub(crate) limit_mode: Option<LimitMode>,
     pub(crate) counters: Counters,
     pub(crate) requested: Requested,
     /// The selections of the operations.
@@ -119,13 +121,16 @@ pub(crate) struct Requested {
     /// [`SideBySide`](side_by_side::SideBySide). While an operation of a WebSocket connection
     /// runs, those of the others are among them, see [`connection`].
     pending: AtomicU32,
+    /// What the objects among them take, see [`Self::hold`].
+    held: AtomicU32,
     /// How many input values the request has itself, without those of its variables unless
     /// it is in a batch. It stays at the most that fits here.
     own_values: AtomicU32,
     /// What the plans were made of that it asked for first.
     planned: Planned,
-    /// Those of its variables, once it matters how many these are. 0 until then.
-    variables: AtomicUsize,
+    /// Those of its variables, once it matters how many these are. 0 until then. It stays
+    /// at the most that fits here.
+    variables: AtomicU32,
 }
 
 /// Where a request counts: for itself, for an event, or together with a batch.
@@ -153,6 +158,13 @@ impl<'a> Meter<'a> {
 }
 
 impl Batch {
+    pub(crate) fn new(limit_mode: Option<LimitMode>) -> Self {
+        Self {
+            limit_mode,
+            ..Self::default()
+        }
+    }
+
     /// Where one of its requests counts, which has these for itself.
     #[inline]
     pub(crate) const fn meter<'a>(&'a self, own: &'a Counters) -> Meter<'a> {
@@ -171,12 +183,12 @@ impl Batch {
         if before.saturating_add(count) <= limit {
             return Ok(());
         }
-        Err(ServerError::coded(
+        Err(limits.refuse(
             ErrorCode::TooManySelections,
             format!("The requests of the batch have more than `{limit}` selections with their fragments written out"),
             None,
-        )
-        .with_limit(LimitKind::Selections, limits, None))
+            None,
+        ))
     }
 
     /// How many items a document may have, if one may have so many without the others.

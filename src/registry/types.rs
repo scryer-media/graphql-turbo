@@ -7,7 +7,7 @@
 
 use super::{
     CacheControl, MetaDirectiveInvocation, MetaEnumValue, MetaField, MetaInputValue, MetaVisibleFn,
-    ScalarCheckFn, Text,
+    ScalarCheckFn, Text, federation,
 };
 #[cfg(feature = "resolvers")]
 use super::{Context, is_visible};
@@ -25,7 +25,7 @@ pub enum MetaTypeId {
 
 impl MetaTypeId {
     /// A type without a name or members, which stands for one that is being made.
-    pub(super) fn create_fake_type(self, rust_typename: &'static str) -> MetaType {
+    pub(super) fn placeholder(self, rust_typename: &'static str) -> MetaType {
         let mut ty = match self {
             MetaTypeId::Scalar => ScalarBuilder::new("").build(),
             MetaTypeId::Object => ObjectBuilder::new("", IndexMap::default()).build(),
@@ -229,6 +229,37 @@ builders! {
     };
 }
 
+/// All that the macros know of a scalar.
+#[doc(hidden)]
+pub struct ScalarParts {
+    pub name: Text,
+    pub description: Option<Text>,
+    pub check: Option<ScalarCheckFn>,
+    pub visible: Option<MetaVisibleFn>,
+    pub inaccessible: bool,
+    pub tags: Vec<Text>,
+    pub specified_by_url: Option<Text>,
+    pub directive_invocations: Vec<MetaDirectiveInvocation>,
+    pub requires_scopes: Vec<Text>,
+    pub rust_typename: &'static str,
+}
+
+impl ScalarParts {
+    pub fn build(self) -> MetaType {
+        ScalarBuilder::new(self.name)
+            .description(self.description)
+            .check(self.check)
+            .visible(self.visible)
+            .inaccessible(self.inaccessible)
+            .tags(self.tags)
+            .specified_by_url(self.specified_by_url)
+            .directive_invocations(self.directive_invocations)
+            .requires_scopes(self.requires_scopes)
+            .rust_typename(self.rust_typename)
+            .build()
+    }
+}
+
 impl ScalarBuilder {
     /// Says why a value is not one of the scalar. Without it, any is.
     #[must_use]
@@ -404,34 +435,6 @@ impl MetaType {
         self.more_mut().keys.push(key);
     }
 
-    /// A scalar of the macros, in one call.
-    #[doc(hidden)]
-    #[allow(clippy::too_many_arguments)]
-    pub fn scalar(
-        name: Text,
-        description: Option<Text>,
-        check: Option<ScalarCheckFn>,
-        visible: Option<MetaVisibleFn>,
-        inaccessible: bool,
-        tags: Vec<Text>,
-        specified_by_url: Option<Text>,
-        directive_invocations: Vec<MetaDirectiveInvocation>,
-        requires_scopes: Vec<Text>,
-        rust_typename: &'static str,
-    ) -> Self {
-        ScalarBuilder::new(name)
-            .description(description)
-            .check(check)
-            .visible(visible)
-            .inaccessible(inaccessible)
-            .tags(tags)
-            .specified_by_url(specified_by_url)
-            .directive_invocations(directive_invocations)
-            .requires_scopes(requires_scopes)
-            .rust_typename(rust_typename)
-            .build()
-    }
-
     #[inline]
     pub fn type_id(&self) -> MetaTypeId {
         match self {
@@ -502,7 +505,7 @@ impl MetaType {
 
     /// Whether this is the union of the entities of a subgraph.
     pub(crate) fn is_entity_union(&self) -> bool {
-        self.name() == "_Entity"
+        self.name() == federation::ENTITY
     }
 
     #[inline]

@@ -11,7 +11,8 @@
 use std::path::Path;
 
 use graphql_turbo_codegen::{MacroKind, Mode, expand};
-use quote::ToTokens;
+use proc_macro2::{Delimiter, Group, TokenStream, TokenTree};
+use quote::{ToTokens, quote};
 use syn::parse_quote;
 
 /// An object with ten fields, each with a description.
@@ -568,5 +569,39 @@ fn a_derived_field_is_async_as_its_method_is() {
         assert!(!sync.contains("await"), "{kind:?}: {sync}");
         let waits = text(kind, &item("async fn"));
         assert!(waits.contains(". await"), "{kind:?}: {waits}");
+    }
+}
+
+/// The type of a variant that a `macro_rules!` macro is given as a `ty` comes in a group
+/// that no text shows, and can be in more than one.
+#[test]
+fn the_type_of_a_variant_can_come_from_a_macro() {
+    fn grouped(tokens: TokenStream) -> TokenStream {
+        TokenTree::Group(Group::new(Delimiter::None, tokens)).into()
+    }
+
+    for (kind, attributes) in [
+        (
+            MacroKind::Interface,
+            quote!(#[graphql(field(name = "id", ty = "&i32"))]),
+        ),
+        (MacroKind::Union, quote!()),
+        (MacroKind::OneofObject, quote!()),
+    ] {
+        let expanded = |ty: TokenStream| {
+            let item = quote!(#attributes enum Any { One(#ty) });
+            expand(kind, Mode::Full, Default::default(), item, || {
+                parse_quote!(::graphql_turbo)
+            })
+            .unwrap_or_else(|errors| panic!("{kind:?}: {errors}"))
+            .to_string()
+        };
+        let plain = expanded(quote!(a::Thing));
+        assert_eq!(expanded(grouped(quote!(a::Thing))), plain, "{kind:?}");
+        assert_eq!(
+            expanded(grouped(grouped(quote!(a::Thing)))),
+            plain,
+            "{kind:?}"
+        );
     }
 }

@@ -662,27 +662,32 @@ pub(super) enum Located {
     Nowhere,
 }
 
-/// The fields of an object and its parts by their names, to look for many of them:
-/// [`locate`] compares the names one by one.
-pub(super) struct Places {
-    by_name: HashMap<&'static str, Place>,
+/// Where some fields of an object and its parts are by their names, to look for many of
+/// them: [`locate`] compares the names one by one. It has no others, as a type can have
+/// many more than a query asks for.
+pub(super) struct Places<'a> {
+    /// `None` for one that was not found.
+    by_name: HashMap<&'a str, Option<Place>>,
     /// Whether an object that would tell of more is not there yet.
     later: bool,
 }
 
-impl Places {
-    /// `None` if [`locate`] takes no longer for `count` fields.
-    pub(super) fn for_many(object: ObjectRef<'_>, count: usize) -> Option<Self> {
+impl<'a> Places<'a> {
+    /// `None` if [`locate`] takes no longer for these names.
+    pub(super) fn for_many(
+        object: ObjectRef<'_>,
+        names: impl ExactSizeIterator<Item = &'a str>,
+    ) -> Option<Self> {
         const FEW: usize = 16;
         const FEW_NAMES: usize = 8;
         // One of a dynamic schema has them by name.
         let table = object.as_rust()?.table();
         let is_small = table.parts == 0 && table.complex.is_none() && table.len() <= FEW_NAMES;
-        if count <= FEW || is_small {
+        if names.len() <= FEW || is_small {
             return None;
         }
         let mut all = Self {
-            by_name: HashMap::default(),
+            by_name: names.map(|name| (name, None)).collect(),
             later: false,
         };
         all.add_object(object, &mut Vec::new());
@@ -716,27 +721,29 @@ impl Places {
                 }
             }
         }
-        self.by_name.reserve(of.len());
         for ((name, (found, slot)), guarded) in of.all().zip(guarded) {
             let Ok(slot) = u16::try_from(from + slot) else {
                 break;
             };
-            self.by_name.entry(name).or_insert_with(|| Place {
-                parts: parts.to_vec(),
-                table: table.address(),
-                found,
-                slot,
-                guard: guarded != Guarded::No,
-                guard_once: guarded == Guarded::Once,
-            });
+            if let Some(place @ None) = self.by_name.get_mut(name) {
+                *place = Some(Place {
+                    parts: parts.to_vec(),
+                    table: table.address(),
+                    found,
+                    slot,
+                    guard: guarded != Guarded::No,
+                    guard_once: guarded == Guarded::Once,
+                });
+            }
         }
     }
 
+    /// For one of the names that it was made for.
     pub(super) fn locate(&self, name: &str) -> Located {
         match self.by_name.get(name) {
-            Some(place) => Located::Here(place.clone()),
-            None if self.later => Located::Later,
-            None => Located::Nowhere,
+            Some(Some(place)) => Located::Here(place.clone()),
+            _ if self.later => Located::Later,
+            _ => Located::Nowhere,
         }
     }
 }
@@ -1395,18 +1402,18 @@ mod tests {
             let whole = wide(count, has_last);
             let view = object(&whole);
             let whole = view.into_object().unwrap().unwrap();
-            let places = Places::for_many(whole, 17).unwrap();
             let owners = ["whole", "a", "deep", "b", "complex", "nobody"];
             let kinds = ["held", "call", "batch", "shared", "none"];
             let own = owners.iter().flat_map(|owner| {
                 let kinds = kinds.iter();
                 kinds.flat_map(move |kind| (0..count).map(move |at| format!("{owner}_{kind}{at}")))
             });
-            let all = own.chain(kinds.map(str::to_owned));
+            let all: Vec<_> = own.chain(kinds.map(str::to_owned)).collect();
+            let places = Places::for_many(whole, all.iter().map(String::as_str)).unwrap();
             let mut found = 0;
-            for name in all {
-                let place = told(places.locate(&name));
-                assert_eq!(place, told(locate(whole, &name)), "{name}");
+            for name in &all {
+                let place = told(places.locate(name));
+                assert_eq!(place, told(locate(whole, name)), "{name}");
                 found += usize::from(place.is_some_and(|place| place.1 != 0));
             }
             // Three kinds for each owner that is there, and the four names they all have.
@@ -1423,10 +1430,22 @@ mod tests {
         let large = wide(1, true);
         let of = |of: &Wide, count| {
             let view = object(of);
-            Places::for_many(view.into_object().unwrap().unwrap(), count).is_some()
+            let names = vec!["name"; count];
+            Places::for_many(view.into_object().unwrap().unwrap(), names.into_iter()).is_some()
         };
         assert!(!of(&small, 1000));
         assert!(!of(&large, 16));
         assert!(of(&large, 17));
+    }
+
+    #[test]
+    fn an_index_has_what_is_asked_for() {
+        let whole = wide(300, true);
+        let view = object(&whole);
+        let names: Vec<_> = (0..20).map(|at| format!("whole_held{at}")).collect();
+        let whole = view.into_object().unwrap().unwrap();
+        let places = Places::for_many(whole, names.iter().map(String::as_str)).unwrap();
+        assert_eq!(places.by_name.len(), 20);
+        assert!(places.by_name.values().all(Option::is_some));
     }
 }

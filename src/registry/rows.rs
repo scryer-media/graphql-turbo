@@ -9,11 +9,9 @@
 
 use std::sync::LazyLock;
 
-#[cfg(feature = "dynamic-schema")]
-use super::DynamicComplexityFn;
 use super::{
-    CacheControl, ComputeComplexityFn, Deprecation, MetaDirectiveInvocation, MetaVisibleFn, Text,
-    TypeIndex,
+    CacheControl, Complexity, ComputeComplexityFn, Deprecation, MetaDirectiveInvocation,
+    MetaVisibleFn, Text, TypeIndex,
 };
 use crate::hash::IndexMap;
 
@@ -51,10 +49,6 @@ macro_rules! parts {
     (@cache_control $attrs:tt $part:ident $set:ident) => {
         parts!(@part $attrs $part $set
             &CacheControl, CacheControl, more => &more.$part, *$part != CacheControl::default());
-    };
-    (@complexity $attrs:tt $part:ident $set:ident) => {
-        parts!(@part $attrs $part $set Option<ComputeComplexityFn>, Option<ComputeComplexityFn>,
-            more => more.$part, $part.is_some());
     };
     (
         @part [$(#[$attr:meta])*] $part:ident $set:ident
@@ -135,9 +129,7 @@ more! {
         inaccessible: bool = false,
         tags: Vec<Text> = Vec::new(),
         override_from: Option<Text> = None,
-        compute_complexity: Option<ComputeComplexityFn> = None,
-        #[cfg(feature = "dynamic-schema")]
-        dynamic_complexity: Option<DynamicComplexityFn> = None,
+        complexity: Option<Complexity> = None,
         directive_invocations: Vec<MetaDirectiveInvocation> = Vec::new(),
         requires_scopes: Vec<Text> = Vec::new(),
     }
@@ -348,30 +340,21 @@ impl MetaField {
         self.sure
     }
 
-    /// The function that gets the complexity of a field of a dynamic schema.
-    #[cfg(feature = "dynamic-schema")]
+    /// The way that the schema has to calculate the complexity of the field.
     #[inline]
-    pub(crate) fn dynamic_complexity(&self) -> Option<&DynamicComplexityFn> {
-        self.more().dynamic_complexity.as_ref()
+    pub(crate) fn complexity(&self) -> Option<&Complexity> {
+        self.more().complexity.as_ref()
     }
 
-    #[cfg(feature = "dynamic-schema")]
-    pub(crate) fn set_dynamic_complexity(
-        &mut self,
-        dynamic_complexity: Option<DynamicComplexityFn>,
-    ) {
-        if dynamic_complexity.is_some() || self.has_more() {
-            self.more_mut().dynamic_complexity = dynamic_complexity;
-        }
+    #[doc(hidden)]
+    pub fn set_compute_complexity(&mut self, compute: Option<ComputeComplexityFn>) {
+        self.set_complexity(compute.map(Complexity::Static));
     }
 
-    /// Whether the schema has a way to calculate the complexity of the field.
-    pub(crate) fn calculates_complexity(&self) -> bool {
-        #[cfg(feature = "dynamic-schema")]
-        if self.dynamic_complexity().is_some() {
-            return true;
+    pub(crate) fn set_complexity(&mut self, complexity: Option<Complexity>) {
+        if complexity.is_some() || self.has_more() {
+            self.more_mut().complexity = complexity;
         }
-        self.compute_complexity().is_some()
     }
 
     /// The description of the field
@@ -388,8 +371,6 @@ impl MetaField {
     parts! {
         /// Used to create HTTP `Cache-Control` header
         cache_control cache_control set_cache_control;
-        /// A constant or function to get the complexity
-        complexity compute_complexity set_compute_complexity;
         /// Whether it should not be used any longer, and why
         deprecation deprecation set_deprecation;
         /// Mark a field as owned by another service. This allows service A to use

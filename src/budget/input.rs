@@ -9,7 +9,7 @@ use graphql_turbo_value::{Value as InputValue, Variables};
 
 use super::{
     BatchValues, Counters, Meter, Requested,
-    weight::{literal_weight, literal_weight_of_items, text_weight, weight, weight_of_items},
+    weight::{literal_weight, literal_weight_of_items, weight, weight_of_items},
 };
 use crate::{ErrorCode, Pos, ServerError, Value, error::InputErrorParts};
 
@@ -128,6 +128,31 @@ impl Charged {
     }
 }
 
+/// Whether more values were read than the limit and those that the request has itself.
+// It is given no `Values`: these would have to be in memory for each value that is read, as
+// this may be called.
+#[cold]
+fn is_beyond_own(
+    variables: Option<&Variables>,
+    limit: usize,
+    requested: &Requested,
+    values: usize,
+) -> bool {
+    let variables = variables.map_or(0, |variables| {
+        let known = requested.variables.load(Ordering::Relaxed);
+        if known != 0 {
+            return known as usize;
+        }
+        // Whoever else counts them gets the same number.
+        let count = weight_of_all(variables);
+        let known = u32::try_from(count).unwrap_or(u32::MAX);
+        requested.variables.store(known, Ordering::Relaxed);
+        known as usize
+    });
+    let own = requested.own_values.load(Ordering::Relaxed) as usize;
+    values > limit.saturating_add(own).saturating_add(variables)
+}
+
 impl Values<'_> {
     pub(crate) const UNCOUNTED: Self = Self {
         counts: None,
@@ -217,20 +242,9 @@ impl Values<'_> {
         values > self.limit && self.is_beyond_own(requested, values)
     }
 
-    #[cold]
+    #[inline(always)]
     fn is_beyond_own(&self, requested: &Requested, values: usize) -> bool {
-        let variables = self.of.variables().map_or(0, |variables| {
-            let known = requested.variables.load(Ordering::Relaxed);
-            if known != 0 {
-                return known;
-            }
-            // Whoever else counts them gets the same number.
-            let count = weight_of_all(variables);
-            requested.variables.store(count, Ordering::Relaxed);
-            count
-        });
-        let own = requested.own_values.load(Ordering::Relaxed) as usize;
-        values > self.limit.saturating_add(own).saturating_add(variables)
+        is_beyond_own(self.of.variables(), self.limit, requested, values)
     }
 
     /// How many a step has read, or the most that the fields had at once, beyond those that
@@ -279,12 +293,6 @@ impl Values<'_> {
         }
     }
 
-    /// Counts a text that is lent to a resolver, or null in its place.
-    #[inline]
-    pub(crate) fn spend_text(&self, text: Option<&str>) -> Option<Charged> {
-        self.add(text.map_or(1, text_weight))
-    }
-
     /// Does not look into a value once all is used up. So all that is looked at is
     /// counted, but for the one value that uses up the rest.
     #[inline]
@@ -316,8 +324,8 @@ impl Values<'_> {
 
     #[cold]
     pub(crate) fn error(&self, pos: Option<Pos>) -> ServerError {
-        ServerError::coded(ErrorCode::TooManyInputValues, TOO_MANY, pos)
-            .with_extension("limit", self.limit)
+        let code = ErrorCode::TooManyInputValues;
+        ServerError::past_limit(code, TOO_MANY, pos, Some(self.limit), None)
     }
 
     /// The same error where a value is read. It is about no value in particular.

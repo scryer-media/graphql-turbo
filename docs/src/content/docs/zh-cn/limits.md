@@ -15,8 +15,8 @@ title: 限制
 | `limit_depth` | 无 | 无 | `QUERY_TOO_DEEP` | 从根开始的最长路径上的字段数。 |
 | `limit_complexity` | 无 | 无 | `QUERY_TOO_COMPLEX` | 字段的代价，[由你设置](depth_and_complexity.md)。 |
 | `limit_aliases` | 无 | 无 | `ALIAS_LIMIT_EXCEEDED` | 查询中的别名。 |
-| `limit_recursive_depth` | 32 | 32 | `RECURSION_LIMIT_EXCEEDED` | 相互嵌套的、带有选择集的字段数。片段中的字段按片段展开后的层数计算。 |
-| `limit_nested_selections` | 128 | 128 | `TOO_MANY_NESTED_SELECTIONS` | 嵌套选择集的层数，包括字段、内联片段和展开的片段。最大只能是 128：超过时 `finish` 返回 `SchemaError::LimitTooLarge`。解析器对文档的每个定义也限制为 128 层。 |
+| `limit_recursive_depth` | 32 | 32 | `RECURSION_LIMIT_EXCEEDED` | 相互嵌套的、带有选择集的字段数。片段中的字段按片段展开后的层数计算。最大为 32，[启用 `grow-stack`](#更深的请求) 时为 256。 |
+| `limit_nested_selections` | 128 | 128 | `TOO_MANY_NESTED_SELECTIONS` | 嵌套选择集的层数，包括字段、内联片段和展开的片段。最大为 128，[启用 `grow-stack`](#更深的请求) 时为 512。解析器对文档的每个定义也限制为 128 层；如果此限制更大，则以它为准。 |
 | `limit_selections` | 50,000 | 500,000 | `TOO_MANY_SELECTIONS` | 操作的字段和片段，或者一个批量请求中所有操作的总数。片段每展开一次就计算一次。对接口或联合类型的选择，数据中出现的每种对象类型都会再计算一次。 |
 | `limit_document_items` | 50,000 | 1,000,000 | `TOO_MANY_DOCUMENT_ITEMS` | 文档文本的组成部分，在解析时计算：定义、选择、变量、参数、指令、列表的元素、输入对象的字段和类型中的列表。为一个批量请求解析的文档一起计算。 |
 | `limit_directives` | 32 | 无 | `DIRECTIVE_LIMIT_EXCEEDED` | 一处的指令：字段、片段、片段的展开、变量或操作上的指令。 |
@@ -27,11 +27,13 @@ title: 限制
 | `limit_input_values` | 250,000 | 10,000,000 | `TOO_MANY_INPUT_VALUES` | 操作或批量请求的解析函数同时持有的输入值；请求自身所含的数量不占用该限制。变量每使用一次就读取一次，参数则为每个带有该参数的字段所在的对象读取一次。解析函数结束后，其参数所占的数量即归还，可供其他字段使用。变量检查和校验各自单独计数，上限相同。为单个值补上的列表也计算在内，输入对象省略的字段所用的默认值同样计算在内。输入对象在列表、`Box` 或参数中按其 Rust 类型所占的内存计算，每 64 字节计一个。带指数的 `BigDecimal` 按展开后的位数计算。 |
 | `limit_execution_errors` | 10,000 | 500,000 | `TOO_MANY_EXECUTION_ERRORS` | 一个响应中字段的错误，或者一个批量请求的所有响应中的总数。 |
 | `limit_response_bytes` | 64 MiB | 256 MiB | `RESPONSE_TOO_LARGE` | 响应连同其错误的长度，或者一个批量请求的所有响应的总长度。Resolver [查看](context.md#选择集和-lookahead)的选择也计入其中：一个请求的前 1,048,576 个不计，之后每个计一个字节。响应本身未超限、加上这些选择才超限时，错误码为 `TOO_MANY_LOOKAHEAD_SELECTIONS`。一个 WebSocket 连接的所有未完成响应[共用该限制](websockets.md#限制)，但不会因此被拒绝。 |
-| `limit_waiting` | 2,048 | 2,048 | 无 | 一个请求（或一个批量请求）中同时等待的字段和列表项。它不会拒绝任何请求：达到该数量时，只是推迟开始对象的下一个字段或列表的下一项，响应不变。它也会限制 [`DataLoader` 的批次](dataloader.md#何时加载)大小。一个 WebSocket 连接的所有操作[共用该限制](websockets.md#限制)。 |
+| `limit_waiting` | 2,048 | 2,048 | 无 | 一个请求（或一个批量请求）中同时等待的字段和列表项。它不会拒绝任何请求：达到该数量时，只是推迟开始对象的下一个字段或列表的下一项，响应不变。其中的对象共占用 128 MiB 内存时也是如此。它也会限制 [`DataLoader` 的批次](dataloader.md#何时加载)大小。一个 WebSocket 连接的所有操作[共用该限制](websockets.md#限制)。 |
 | `limit_decoded_bytes` | 16 MiB | 4 GiB | `BAD_USER_INPUT` | 一个 [`Bytes`](custom_scalars.md#字节) 的文本所代表的字节。 |
 | `limit_big_number_digits` | 4,096 | 1,000,000 | `BAD_USER_INPUT` | 一个 [`BigInt` 或 `BigDecimal`](custom_scalars.md#任意大小的数字) 的位数。 |
 
 默认值的选择是为了让本库为单个请求占用的内存保持在 256 MiB 左右。Resolver 返回或自身持有的数据另计。如果需要更大的导出或更长的输入列表，请调高该请求所达到的限制，并测试它占用多少内存。
+
+`limit_recursive_depth` 和 `limit_nested_selections` 限制请求占用的栈。与其他限制不同，如果其中之一大于允许的最大值，就无法构建模式：`finish` 返回 `SchemaError::LimitTooLarge`。
 
 超过 `limit_execution_errors` 或 `limit_response_bytes`，或者按数据中的类型计算后超过 `limit_selections` 时，操作停止，响应包含超限错误并省略 `data`。订阅按事件单独计算。超限事件返回 `data: null`，后续事件仍可继续发送。
 
@@ -73,10 +75,9 @@ assert_eq!(response.errors[0].sent_code().as_deref(), Some("ALIAS_LIMIT_EXCEEDED
 
 请求的模式取以下各项中第一个有设置的：
 
-1. `Request::limit_mode`，或者用于批量请求中所有请求的 `BatchRequest::limit_mode`。
-2. 请求数据中的 `LimitMode`。
-3. 会话数据中的 `LimitMode`，例如 WebSocket 的 `on_connection_init` 所返回的数据。
-4. `SchemaBuilder::limit_mode`，未设置时为 `Strict`。传给 `SchemaBuilder::data` 的 `LimitMode` 不起作用。
+1. 请求数据中的 `LimitMode`。`Request::limit_mode` 会把它放入请求数据，`BatchRequest::limit_mode` 则对批量请求中的所有请求这样做。多次设置时，以最后一次为准。
+2. 会话数据中的 `LimitMode`，例如 WebSocket 的 `on_connection_init` 所返回的数据。
+3. `SchemaBuilder::limit_mode`，未设置时为 `Strict`。传给 `SchemaBuilder::data` 的 `LimitMode` 不起作用。
 
 客户端发送的任何内容都不能设置该模式。使用集成时，可以在确认发送者身份之后，通过 `request_data` 将 `LimitMode` 放入请求数据。一个批量请求只有一种模式：只要其中有一个请求是 `Strict`，所有请求就都是 `Strict`。
 
@@ -169,7 +170,7 @@ assert_eq!(
 | --- | --- | --- |
 | 文档的一个值中相互嵌套的列表和对象 | 127 | `RECURSION_LIMIT_EXCEEDED` |
 | 变量类型中相互嵌套的列表 | 128 | `RECURSION_LIMIT_EXCEEDED` |
-| 请求的 JSON 中相互嵌套的列表和对象，包括请求本身 | 127 | 400 `BAD_REQUEST` |
+| 请求的 JSON 中相互嵌套的列表和对象，包括请求本身 | 127 | 400 `INVALID_JSON` |
 
 ## 通过 HTTP 的请求
 
@@ -178,7 +179,7 @@ assert_eq!(
 | 方法 | 默认值 | 状态和错误码 | 计算什么 |
 | --- | --- | --- | --- |
 | `max_json_size` | 16 MiB | 413 `PAYLOAD_TOO_LARGE` | JSON 解压之后的字节。也包括 WebSocket 消息的字节。 |
-| `max_json_values` | 250,000 | 413 `TOO_MANY_INPUT_VALUES` | 一个正文的变量和扩展中的值。 |
+| `max_json_values` | 250,000 | 413 `TOO_MANY_JSON_VALUES` | 一个正文的变量和扩展中的值。 |
 | `max_batch_size` | 1,000 | 422 `BATCH_TOO_LARGE` | 一个批量请求中的请求。`allow_batch(false)` 拒绝所有批量请求。 |
 
 上传的限制在 `http::MultipartOptions` 中，用 `RequestOptions::multipart` 设置：
@@ -196,10 +197,23 @@ assert_eq!(
 
 前四个接受 `None`，表示没有限制。过大的请求错误码是 `PAYLOAD_TOO_LARGE`，文件、部分或头过多的请求是 `UPLOAD_LIMIT_EXCEEDED`。
 
-连接的限制见 [WebSocket](websockets.md#限制)。
+连接的限制见 [WebSocket](websockets.md#限制)。一个连接最多同时有 200 个操作，使用 `LimitMode::SafeMax` 时为 10,000 个。
 
 ## 栈和内存
 
-查询的各个字段是相互包含的 future，因此很深的查询需要栈。带有 `resolve` 的扩展在每个字段外层运行，所以每增加一个这样的扩展，每一层所需的栈都会增加，约相当于没有扩展时一层所需的栈。片段只在读取和检查文档时占用栈。未经优化的构建所需的栈是 release 构建的几倍。`limit_recursive_depth`、`limit_nested_directives` 和 `limit_depth` 限制了它。如果要提高前两个，请同时编写测试，在与服务端的栈大小相同的线程上执行它们所允许的最深的查询：`tokio` 的线程有 2 MiB，除非其运行时的 `thread_stack_size` 另有设置。栈不够会使整个进程结束。
+查询的各个字段是相互包含的 future，因此很深的查询需要栈。带有 `resolve` 的扩展在每个字段外层运行，所以每增加一个这样的扩展，每一层所需的栈都会增加，约相当于没有扩展时一层所需的栈。片段只在读取和检查文档时占用栈。未经优化的构建所需的栈是 release 构建的几倍。`limit_recursive_depth`、`limit_nested_directives` 和 `limit_depth` 限制了它。第一个不能超过 32：有一个这样的扩展时，即使是未经优化的构建，2 MiB 的线程也足够。`tokio` 的线程就是这个大小，除非其运行时的 `thread_stack_size` 另有设置。如果有更多这样的扩展、更小的线程或更大的 `limit_nested_directives`，请在与服务端的栈大小相同的线程上测试它们所允许的最深的查询。栈不够会使整个进程结束。
+
+### 更深的请求
+
+启用特性 `grow-stack` 后，剩余栈不多的请求会得到更多的栈，每次 4 MiB，用完即释放。这时 `limit_recursive_depth` 最大可为 256，`limit_nested_selections` 最大可为 512。默认值、安全上限和查询结果与不启用该特性时相同。
+
+```toml
+[dependencies]
+graphql-turbo = { version = "2.0.0", features = ["grow-stack"] }
+```
+
+该特性会构建 crate `stacker`，其中有一些汇编代码，需要 C 编译器。在 WebAssembly 以及 `stacker` 不支持的处理器上，该特性不起作用，限制仍为 32 和 128。
+
+resolver 自身的调用至少有 768 KiB 的栈，减去请求在一层中所用的部分。请求仍可能在一处用尽栈：一个字段上的许多自定义指令，或许多带有 `resolve` 的扩展，都在同一层之内。响应的 JSON 与请求一样深，有列表时更深：许多程序最多读取 128 层，把 `Response::data` 读成 `Value` 以及用 `serde` 序列化 `Response` 也是如此。`Response::to_json` 和各个集成可以写出任意深度。很深的请求也可能有很深的错误，因为每个错误都带有路径：`limit_execution_errors` 限制了错误的数量。
 
 变量中的值占用的内存比它的文本多：一个很小的值最多约 180 字节。`max_json_values` 对一个请求限制了这一点。请把它乘以你同时允许的请求数量，后者不是本库的设置：请使用 Web 服务器的层。

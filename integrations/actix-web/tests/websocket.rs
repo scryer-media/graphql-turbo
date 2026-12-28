@@ -12,6 +12,7 @@ use std::{
         Arc,
         atomic::{AtomicUsize, Ordering},
     },
+    time::Duration,
 };
 
 use actix_web::{
@@ -24,9 +25,15 @@ use actix_web::{
 use futures_util::{Stream, StreamExt, stream};
 use graphql_turbo::{
     Context, Data, EmptyMutation, EmptySubscription, Object, Schema, Subscription, Value,
-    http::{OriginPolicy, RequestOptions, WebSocketOptions},
+    http::{
+        DEFAULT_WRITE_TIMEOUT, OriginPolicy, RequestOptions, WebSocketOptions, WebSocketShutdown,
+    },
 };
 use graphql_turbo_actix_web::GraphQLSubscription;
+
+#[path = "../../../tests/support/counting.rs"]
+#[allow(dead_code)]
+mod counting;
 
 struct Query;
 
@@ -174,6 +181,185 @@ impl Silent {
     }
 }
 
+/// Counts the subscriptions that run, which say nothing or have a long text.
+struct Texts(Arc<AtomicUsize>);
+
+struct Running(Arc<AtomicUsize>);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+#[Subscription]
+impl Texts {
+    async fn silent(&self) -> impl Stream<Item = i32> + use<> {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        let running = Running(self.0.clone());
+        stream::pending().map(move |value: i32| {
+            let _ = &running;
+            value
+        })
+    }
+
+    async fn long(&self, length: usize) -> impl Stream<Item = String> + use<> {
+        // Characters of two bytes, one of which is in two frames.
+        stream::iter([format!("a{}", "ä".repeat(length))])
+    }
+}
+
+/// The messages in these frames of a server.
+fn messages(mut frames: &[u8]) -> Vec<String> {
+    let mut messages = Vec::new();
+    let mut message = Vec::new();
+    while let [kind, length, rest @ ..] = frames {
+        let (length, rest) = match length {
+            126 => {
+                let (length, rest) = rest.split_at(2);
+                (
+                    usize::from(u16::from_be_bytes([length[0], length[1]])),
+                    rest,
+                )
+            }
+            0..126 => (usize::from(*length), rest),
+            _ => panic!("a frame is too long"),
+        };
+        let (payload, rest) = rest.split_at(length);
+        frames = rest;
+        if kind & 15 == PING {
+            continue;
+        }
+        let expected = if message.is_empty() {
+            TEXT
+        } else {
+            CONTINUATION
+        };
+        assert_eq!(kind & 15, expected);
+        message.extend_from_slice(payload);
+        if kind & LAST != 0 {
+            messages.push(String::from_utf8(std::mem::take(&mut message)).unwrap());
+        }
+    }
+    messages
+}
+
+/// A client that takes nothing is let go, and one that is slow is not.
+#[actix_rt::test]
+async fn a_client_has_to_take_what_it_is_sent() {
+    const LENGTH: usize = 4 * 1024 * 1024;
+    // Time only passes here when nothing else is left to do.
+    tokio::time::pause();
+    let running = Arc::new(AtomicUsize::new(0));
+    let schema = Schema::new(Query, EmptyMutation, Texts(running.clone())).unwrap();
+    let handler = GraphQLSubscription::new(schema);
+    let mut sent = frame(LAST | TEXT, br#"{"type":"connection_init"}"#);
+    for (id, query) in [(1, "silent"), (2, &*format!("long(length: {LENGTH})"))] {
+        let query = format!("subscription {{ {query} }}");
+        let ask = format!(r#"{{"type":"subscribe","id":"{id}","payload":{{"query":"{query}"}}}}"#);
+        sent.extend(frame(LAST | TEXT, ask.as_bytes()));
+    }
+    let connect = || {
+        connect(
+            RequestOptions::default(),
+            &handler,
+            Data::default(),
+            sent.clone(),
+        )
+    };
+
+    let client = connect().await;
+    tokio::time::sleep(DEFAULT_WRITE_TIMEOUT - Duration::from_millis(10)).await;
+    assert_eq!(running.load(Ordering::Relaxed), 1);
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert_eq!(running.load(Ordering::Relaxed), 0);
+    drop(client);
+
+    let mut client = connect().await;
+    let mut frames = Vec::new();
+    let mut waits = 0;
+    while frames.len() < 2 * LENGTH {
+        tokio::time::sleep(DEFAULT_WRITE_TIMEOUT * 9 / 10).await;
+        let part = poll_fn(|cx| client.body.as_mut().poll_next(cx)).await;
+        frames.extend_from_slice(&part.expect("the connection ended").unwrap());
+        assert_eq!(running.load(Ordering::Relaxed), 1);
+        waits += 1;
+    }
+    assert!(waits > 10);
+    let messages = messages(&frames);
+    assert_eq!(messages[0], r#"{"type":"connection_ack"}"#);
+    let text = "ä".repeat(LENGTH);
+    let long = format!(r#"{{"type":"next","id":"2","payload":{{"data":{{"long":"a{text}"}}}}}}"#);
+    assert!(messages[1] == long, "the message is not whole");
+}
+
+/// A connection keeps nothing of a long response.
+#[actix_rt::test]
+async fn a_long_response_leaves_little() {
+    const LENGTH: usize = 7 * 1024 * 1024;
+    let schema = Schema::new(Query, EmptyMutation, Texts(Arc::default())).unwrap();
+    let handler = GraphQLSubscription::new(schema);
+    let mut sent = frame(LAST | TEXT, br#"{"type":"connection_init"}"#);
+    let query = format!("subscription {{ long(length: {LENGTH}) }}");
+    let ask = format!(r#"{{"type":"subscribe","id":"1","payload":{{"query":"{query}"}}}}"#);
+    sent.extend(frame(LAST | TEXT, ask.as_bytes()));
+    let start = counting::Start::now();
+    let mut client = connect(RequestOptions::default(), &handler, Data::default(), sent).await;
+    let mut length = 0;
+    let end = br#"{"type":"complete","id":"1"}"#;
+    loop {
+        let part = poll_fn(|cx| client.body.as_mut().poll_next(cx)).await;
+        let part = part.expect("the connection ended").unwrap();
+        length += part.len();
+        if part.ends_with(end) {
+            break;
+        }
+    }
+    assert!(length > 2 * LENGTH);
+    let kept = start.cost().kept;
+    assert!(kept < 64 * 1024, "{kept} bytes");
+}
+
+#[actix_rt::test]
+async fn a_server_that_stops_closes_its_connections() {
+    const TIMEOUT: Duration = Duration::from_secs(10);
+    // Time only passes here when nothing else is left to do.
+    tokio::time::pause();
+    let running = Arc::new(AtomicUsize::new(0));
+    let schema = Schema::new(Query, EmptyMutation, Texts(running.clone())).unwrap();
+    let shutdown = WebSocketShutdown::default();
+    let handler =
+        GraphQLSubscription::new(schema).options(WebSocketOptions::default().shutdown(&shutdown));
+    let init = frame(LAST | TEXT, br#"{"type":"connection_init"}"#);
+    let ask = br#"{"type":"subscribe","id":"1","payload":{"query":"subscription { silent }"}}"#;
+    let asked = [init.clone(), frame(LAST | TEXT, ask)].concat();
+    let connect = |sent| connect(RequestOptions::default(), &handler, Data::default(), sent);
+    let mut idle = connect(init).await;
+    let mut runs = connect(asked).await;
+    for client in [&mut idle, &mut runs] {
+        let ack = r#"{"type":"connection_ack"}"#;
+        assert_eq!(client.next().await.unwrap(), (TEXT, ack.to_owned()));
+    }
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(running.load(Ordering::Relaxed), 1);
+
+    let start = tokio::time::Instant::now();
+    let closed = shutdown.close(TIMEOUT);
+    let close = [&[0x03, 0xe9], &b"The server is shutting down"[..]].concat();
+    let close = (CLOSE, String::from_utf8_lossy(&close).into_owned());
+    assert_eq!(idle.next().await.unwrap(), close);
+    assert_eq!(start.elapsed(), Duration::ZERO);
+    closed.await;
+    assert_eq!(start.elapsed(), TIMEOUT);
+    assert_eq!(running.load(Ordering::Relaxed), 0);
+    assert_eq!(runs.next().await.unwrap(), close);
+
+    let (request, mut payload) = upgrade().to_http_parts();
+    let payload = Payload::from_request(&request, &mut payload).await.unwrap();
+    let refused = handler.start(&request, payload).unwrap_err();
+    assert_eq!(refused.error_response().status().as_u16(), 503);
+}
+
 /// A client may send all that it wants at once. Nothing waits then for the ping of the
 /// server, which is the only thing that happens later.
 #[actix_rt::test]
@@ -183,7 +369,8 @@ async fn many_messages_at_once_are_read_without_a_pause() {
     tokio::time::pause();
     let started = Arc::new(AtomicUsize::new(0));
     let schema = Schema::new(Query, EmptyMutation, Silent(started.clone())).unwrap();
-    let handler = GraphQLSubscription::new(schema);
+    let handler = GraphQLSubscription::new(schema)
+        .options(WebSocketOptions::default().max_operations(OPERATIONS));
     let ask = |id: usize, query: &str| {
         let ask = format!(r#"{{"type":"subscribe","id":"{id}","payload":{{"query":"{query}"}}}}"#);
         frame(LAST | TEXT, ask.as_bytes())

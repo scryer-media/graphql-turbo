@@ -27,6 +27,7 @@ graphql-turbo = { version = "2.0.0", features = ["dataloader", "tokio", "graphiq
 | `dataloader` | [DataLoader](dataloader.md)。 |
 | `tokio` | 提供 `TokioSpawner` 和 `TokioTimer`，用 Tokio 驱动加载器。还需单独启用 `dataloader`。 |
 | `regex` | [校验器](input_value_validators.md) `regex`。 |
+| `grow-stack` | 为[嵌套更深的请求](limits.md#更深的请求)增加栈。需要 C 编译器。 |
 
 ## 标量
 

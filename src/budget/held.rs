@@ -1,16 +1,73 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
-//! The input values that resolvers hold while they wait.
+//! What a request holds while it waits, each kind counted where it is taken and given back.
 //!
-//! One task calls the resolvers of a request, one after the other. So what one reads counts
-//! on from what those hold that wait, and nothing has to be done for one that returns at once:
-//! the next one that reads something starts at the same number again. Only what a resolver
-//! holds that has to wait is added to it, and given back once its future is dropped.
+//! These are the memory that its objects have, and the input values that its resolvers have.
+//! One task calls the resolvers of a request, one after the other. So the values that one
+//! reads count on from what those hold that wait, and nothing has to be done for one that
+//! returns at once: the next one that reads something starts at the same number again. Only
+//! what a resolver holds that has to wait is added to it, and given back once its future is
+//! dropped.
 
 use std::sync::atomic::Ordering;
 
-use super::{Batch, Counters};
+use super::{Batch, Counters, Requested};
+use crate::validation::Limits;
+
+/// What is counted as one.
+pub(super) const PART: usize = 256;
+
+/// What an object takes to wait, see [`Requested::hold`]. It is to be given back.
+#[derive(Debug, Default)]
+#[must_use]
+pub(crate) struct Held(u16);
+
+impl Requested {
+    /// Counts what an object takes to wait, which is there until it is done. That is
+    /// before it has it.
+    ///
+    /// Many can wait inside of each other while only one of them counts as waiting. So
+    /// once they have as much as they may, no further item of a list or field of an object
+    /// is begun next to one that waits, and an object that goes on takes as little as it
+    /// can. What they wrote so far counts for the response.
+    #[inline]
+    pub(crate) fn hold(&self, bytes: usize) -> Held {
+        // One with so many fields that they do not fit counts for as many as do.
+        let parts = u16::try_from(bytes.div_ceil(PART)).unwrap_or(u16::MAX);
+        self.held.fetch_add(parts.into(), Ordering::Relaxed);
+        Held(parts)
+    }
+
+    #[inline]
+    pub(crate) fn let_go(&self, held: &mut Held) {
+        let Held(parts) = std::mem::take(held);
+        self.held.fetch_sub(parts.into(), Ordering::Relaxed);
+    }
+
+    /// How many parts are held now.
+    #[inline]
+    pub(crate) fn held(&self) -> u32 {
+        self.held.load(Ordering::Relaxed)
+    }
+
+    /// Counts what the other operations of its connection hold, while it runs.
+    #[inline]
+    pub(super) fn hold_others(&self, parts: u32) {
+        self.held.fetch_add(parts, Ordering::Relaxed);
+    }
+
+    #[inline]
+    pub(super) fn let_go_others(&self, parts: u32) {
+        self.held.fetch_sub(parts, Ordering::Relaxed);
+    }
+
+    /// Whether the objects that wait have as much as they may.
+    #[inline]
+    pub(crate) fn holds_enough(&self, limits: &Limits) -> bool {
+        self.held() as usize >= limits.held / PART
+    }
+}
 
 /// What a resolver holds that has to wait, until this is dropped.
 pub(crate) struct HeldValues<'a> {
@@ -25,6 +82,19 @@ impl Counters {
     pub(crate) fn begin_values(&self) {
         let held = self.held_values.load(Ordering::Relaxed);
         self.values.store(held, Ordering::Relaxed);
+    }
+
+    /// Counts some that are read, if as many were there before. Otherwise nothing is counted,
+    /// and [`Values::add`](super::Values::add) says whether there may be as many. That is so
+    /// for each of a batch.
+    #[inline]
+    pub(crate) fn add_as_before(&self, count: usize) -> bool {
+        let values = self.values.load(Ordering::Relaxed).saturating_add(count);
+        let is_sure = values <= self.sure_values.load(Ordering::Relaxed);
+        if is_sure {
+            self.values.store(values, Ordering::Relaxed);
+        }
+        is_sure
     }
 
     /// Adds what was read since [`Counters::begin_values`] to what is held.
@@ -92,8 +162,32 @@ impl Drop for HeldValues<'_> {
     }
 }
 
-#[cfg(all(test, feature = "resolvers"))]
+#[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn what_is_held_counts_until_it_is_given_back() {
+        let requested = Requested::default();
+        let limits = Limits {
+            held: 1024,
+            ..Limits::default()
+        };
+        let mut all: Vec<_> = [1, 256, 257].map(|bytes| requested.hold(bytes)).into();
+        assert!(requested.holds_enough(&limits));
+        requested.let_go(&mut all[0]);
+        assert!(!requested.holds_enough(&limits));
+        let mut large = requested.hold(usize::MAX);
+        assert!(requested.holds_enough(&limits));
+        for held in all.iter_mut().chain([&mut large]) {
+            requested.let_go(held);
+        }
+        assert_eq!(requested.held.load(Ordering::Relaxed), 0);
+    }
+}
+
+#[cfg(all(test, feature = "resolvers"))]
+mod value_tests {
     use std::{panic::AssertUnwindSafe, sync::Arc};
 
     use futures_util::{FutureExt, StreamExt, future::BoxFuture, stream};

@@ -40,7 +40,7 @@ pub fn generate(
         &crate_name,
         &subscription_args.directives,
         TypeDirectiveLocation::Object,
-    );
+    )?;
 
     let type_name = subscription_args
         .name
@@ -189,7 +189,7 @@ pub fn generate(
                         &crate_name,
                         &field.directives,
                         TypeDirectiveLocation::FieldDefinition,
-                    ),
+                    )?,
                     to_list: false,
                 },
             );

@@ -9,6 +9,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `http::parse_query_string` takes the `RequestOptions` as its second argument.
+- `Request::limit_mode` and `BatchRequest::limit_mode` put the `LimitMode` into the data of
+  the request, and are no setting beside it. If a request has both, the last one counts;
+  the method used to go before the data.
+- The errors `ALIAS_LIMIT_EXCEEDED` and `TOO_MANY_NESTED_DIRECTIVES` have `actual` beside
+  `limit` in their `extensions`, as those of the depth and the complexity do.
+- `RequestOptions::conditional_get`, `Request::conditional` and the settings for headers with
+  credentials are there without the feature `persisted-queries`.
+- `ApolloTracing` measures with a clock that is never set back. `startTime` and `endTime` are
+  the time of day as before, and each `duration` is a number, never `null` or negative.
+- The message for a `OneofObject` with none or several of its fields is "Oneof input objects
+  require exactly one field".
+- `registry::Registry::create_fake_output_type` and `create_fake_input_type` return an
+  `Option`, and `create_fake_subscription_type` is gone.
+- `registry::MetaType::scalar` is gone. `registry::ScalarParts { .. }.build()` makes the
+  same, with a name for each part.
+- The extensions `Logger`, `Tracing` and `OpenTelemetry` have one type for what they tell,
+  `extensions::TellOptions`, and take it with `with_options`.
+  `Tracing::config().with_document(true).with_trace_scalars(true)` is
+  `Tracing::with_options(TellOptions::new().with_document(true).with_scalars(true))`,
+  and `TracingConfig` is gone, as are the four setters of `OpenTelemetry`. `Tracing` can
+  tell the variables too.
+- `Logger` writes no values of a client or a resolver by default: `[Execute]` has the type
+  and the name of each operation, and `[Error]` the `code` and the `path`. The document and
+  the text of an error are there with `Logger::with_options`.
+- JSON that cannot be read has the code `INVALID_JSON`, and a body that did not arrive as a
+  whole `BODY_NOT_RECEIVED`, both with status 400. `BAD_REQUEST`, which they had, is for JSON
+  that is no GraphQL request, with status 422.
+- JSON with more values than `max_json_values` has the code `TOO_MANY_JSON_VALUES`, still
+  with status 413. `TOO_MANY_INPUT_VALUES` is only for `limit_input_values`.
+- `UPLOAD_LIMIT_EXCEEDED` has status 413 in place of 400, as any other body that is larger
+  than allowed.
+- `MultipartError::NestedRequest` is new, for a part `operations` that is itself a
+  multipart request.
+- The type of a variant of a `Union` or a `OneofObject` that is no path is an error at that
+  type, with the same text as for an `Interface`.
+- `registry::MetaField::compute_complexity` is gone.
 - Limits have lower defaults, chosen to keep what the library holds for one request near
   256 MiB. A request that was within the old ones may be refused. Set the old number where
   your clients need it:
@@ -36,11 +73,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   were held at once.
 - `limit_recursive_depth` counts fields only: one in a fragment is as deep as with the
   fragment written out. The default is still 32. Fragments counted as a level each, so a
-  client with a fragment for each of its components was refused with far fewer fields. The
-  new `limit_nested_selections` of both schema builders is for the selection sets of fields
-  and of fragments together. It is 128 by default, and `finish` returns the new
-  `SchemaError::LimitTooLarge` for more. The code is the new `TOO_MANY_NESTED_SELECTIONS`,
-  and `LimitKind::NestedSelections` is in the report of `LimitReport`.
+  client with a fragment for each of its components was refused with far fewer fields.
+- `limit_nested_selections` of both schema builders is a new limit, for the selection sets
+  of fields and of fragments together. It is 128 by default. The code is the new
+  `TOO_MANY_NESTED_SELECTIONS`, and `LimitKind::NestedSelections` is in the report of
+  `LimitReport`.
+- `limit_recursive_depth` can be 32 at most and `limit_nested_selections` 128, or 256 and
+  512 with the new feature `grow-stack`. Unlike the other limits, these are refused when
+  the schema is built if they are larger: `finish` returns the new
+  `SchemaError::LimitTooLarge`. A schema with a `limit_recursive_depth` above 32 needs that
+  feature, or a lower number.
 - The parser reads selection sets that are nested 128 levels deep in one definition, and
   lists and objects of a value 127 deep, as in JSON. Both were 64. A document that is nested
   deeper has the code `TOO_MANY_NESTED_SELECTIONS`, or `RECURSION_LIMIT_EXCEEDED` for a
@@ -87,9 +129,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   several frames can have `max_json_size`, which is 16 MiB. If your clients send longer
   messages without splitting them, set `WebSocketOptions::max_frame_size`.
   The code is 1009, as for a message that is too long.
+- A WebSocket connection has at most 200 operations at once, and one more is refused with
+  `TOO_MANY_OPERATIONS`. It had 10,000, which `WebSocketOptions::max_operations(10_000)`
+  gives back. With `LimitMode::SafeMax`, in the data of the connection or else of the
+  schema, it has 10,000 or what was set if that is more. `Executor` has the method
+  `limit_mode` for this: an executor around a schema has to pass it on, and has the
+  limits of `Strict` if it does not.
+- axum, actix-web: a WebSocket connection ends, with all of its operations, when the client
+  takes nothing of a message for 30 seconds. A slow client that takes some of it stays. The
+  server used to wait without an end. `WebSocketOptions::write_timeout` sets the time, and
+  `None` turns it off. No close frame can pass the message that waits, so the client sees
+  an end without a code.
+- axum, actix-web: a WebSocket message of more than 16 KiB is sent in several frames. A
+  client that reads frames itself has to put them together, as the protocol says.
+- axum: a connection of `GraphQLSubscription` gives back what a long message took. It kept
+  as much as the longest frame of the client and the longest response until it ended. One
+  that got a response of 15 MiB keeps 24 KiB of it in place of 15 MiB. The crate accepts
+  the WebSocket itself for this. A `GraphQLWebSocket` is served on a socket of axum, which
+  keeps its buffers as before.
+- `http::WebSocketShutdown` closes the WebSocket connections of a server that stops, with
+  the code 1001. The operations that run have some time to end, and no new connection or
+  operation is accepted. Pass it to `WebSocketOptions::shutdown`, and await its `close`
+  before the server is stopped. New are `ErrorCode::ServerShuttingDown`,
+  `WsCloseCode::GoingAway` and `WebSocketRefusal::ShuttingDown`: a `match` over one of these
+  needs an arm for it.
 - axum: `graphql-turbo-axum` needs axum 0.8.9 or later of 0.8. With the feature `ws` it
-  depends on `tungstenite` in the version that axum has, to tell from its error that a frame
-  is too large. No other crate is built for this.
+  depends on `hyper` and `tungstenite` in the versions that axum has. No other crate is
+  built for this.
 - axum, actix-web: the server asks the client of a WebSocket every 30 seconds whether it is
   there, and closes the connection with the code 3008 if nothing came until the next time.
   Clients of `graphql-transport-ws` get a `ping` message and have to answer it, and those
@@ -289,6 +355,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `RequestOptions::max_json_values` holds for the `variables` and the `extensions` in the URL
+  of a `GET` request as well.
+- A document that `Request::parsed_query` parsed ahead is held to `limit_document_items` of the
+  schema that runs it.
+- What a macro cannot read is an error at that place, where the macro panicked: a directive
+  that is not applied as `name::apply(..)`, and a member of a `Union` with
+  `concrete` whose type is written as a macro.
+- A dynamic schema checks the values of a request where it reads them if an extension
+  answers for the validation without running it, or if the validation is not `Strict`.
+- The function for the complexity of a field in a dynamic schema has the arguments that the
+  resolver has: with their defaults, and with a list around a single value.
+- `Logger` writes the errors of parsing and validation, and those of a subscription. It wrote
+  only those of a field.
+- `Analyzer` adds its result to the first response of a subscription. It added none.
+- An `Interface` or a `OneofObject` that a `macro_rules!` macro makes can have the type of a
+  variant from an argument of that macro, as a `Union` can.
+- A `Union` with bounds in a `where` clause compiles if its members need them.
+- `multipart/mixed`: the boundary after a part is sent with the part, not with the next one.
+  A client that takes a part once it has read that boundary now gets each event of a
+  subscription when it is sent, and not with the next event or heartbeat. The body as a
+  whole has the same bytes.
 - The lists of a dynamic schema take no more memory than their items and the text of the
   response. A list of integers took about 300 bytes for each item beside them.
 - `limit_selections` counts the selections on an interface or a union for each type of
@@ -304,6 +391,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that waits, took 882 bytes for each row, and take 607.
 - With an extension that is told of the fields and of the items of lists, a row that waits
   takes less memory.
+- The memory that objects take while they wait is counted for the request. While they have
+  128 MiB, no further item of a list or field of an object is begun next to one that
+  waits, and those that go on take as little as they can. The response is the same.
+- An object with 32 fields or more, of which few have to wait, writes the others into the
+  response at once and keeps nothing else for them. A list of 16,000 such objects with 100
+  fields took 136 MB while one field of each waited, and takes 32 MB, of which most is the
+  response. On a dynamic schema these were 238 MB and 154 MB.
 - The keys of an object whose fields all wait count for `limit_response_bytes` before the
   next object begins, if they are long.
 - A request for many fields of a type that has many takes time for each field that it asks
@@ -543,6 +637,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `ServerError::path_text` has the path of an error as text, as in `users.0.name`.
+- The feature `grow-stack`, off by default, for requests that are nested deeper than the
+  stack of a thread has room for. With it `limit_recursive_depth` can be up to 256 and
+  `limit_nested_selections` up to 512, and a request that has little stack left gets more.
+  The defaults do not change. It builds the crate `stacker`, which can go to another stack:
+  that takes some assembly, so a C compiler has to be there. On WebAssembly it does nothing.
 - Dynamic schemas: `SchemaBuilder::enable_subscription_in_federation`,
   `with_sorted_fields` and `with_sorted_enums`, as for a schema of Rust types.
 - `Response::take_headers_beside_body`, for an integration that sends a response in
@@ -1154,6 +1254,8 @@ What a crate that implements the traits of the library itself has to change:
   one when a resolver returns them, and none in a field without a resolver.
 - What a query run keeps to run again is stored at its size, and all of it counts
   toward the limit of one document.
+- A query that asks for more than 16 fields of a type is planned with an index of the
+  fields that it asks for, not of all that the type has.
 - What a cached document remembers of the objects before is a hint for how much memory
   the next one gets, and has a limit: 16 KiB for a text and 4 KiB for the futures of an
   object. Of many objects that wait, each that begins leaves the next one half of it,

@@ -158,7 +158,7 @@ impl IncomingRequest {
         let refuse = |error| RequestRefusal { error, format };
         let source = match check_request(head.method, headers(), &options).map_err(refuse)? {
             RequestSource::QueryString => {
-                let request = parse_query_string(head.query).map_err(refuse)?;
+                let request = parse_query_string(head.query, &options).map_err(refuse)?;
                 Source::QueryString(request.conditional(headers(), &options).into())
             }
             RequestSource::Json => Source::Json(body()),

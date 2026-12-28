@@ -441,8 +441,6 @@ pub async fn test_issue_333() {
 
 #[tokio::test]
 pub async fn test_issue_539() {
-    // https://github.com/async-graphql/async-graphql/issues/539#issuecomment-862209442
-
     struct Query;
 
     #[Object]
@@ -523,7 +521,6 @@ pub async fn test_issue_694() {
     );
 }
 
-/// Regression test for https://github.com/async-graphql/async-graphql/issues/1647
 /// Merging 130+ objects with the old linear-chain macro would exceed the
 /// compiler's default recursion limit of 128. The balanced binary tree approach
 /// reduces depth from O(N) to O(log N), making this compile without increasing

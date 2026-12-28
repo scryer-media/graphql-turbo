@@ -141,10 +141,10 @@ impl<'a> ValueAccessor<'a> {
         self.0
     }
 
-    /// Returns a upload object
+    /// Returns the file that was uploaded
     pub fn upload(&self) -> Result<Upload> {
         <Upload as crate::InputType>::parse(Some(self.0.clone()))
-            .map_err(|_| Error::coded(ErrorCode::InternalServerError, "internal: not a upload"))
+            .map_err(|_| Error::coded(ErrorCode::InternalServerError, "internal: not an upload"))
     }
 }
 

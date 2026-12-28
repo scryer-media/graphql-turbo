@@ -23,7 +23,7 @@ use std::{
     pin::Pin,
     ptr::NonNull,
     slice,
-    sync::atomic::{AtomicUsize, Ordering, fence},
+    sync::atomic::{AtomicU32, Ordering, fence},
     task::{Context, Poll},
 };
 
@@ -286,19 +286,17 @@ pub(super) struct Together {
 /// What comes first in that memory.
 #[repr(align(16))]
 struct Shared {
-    /// How many use it: the futures in it, and the `Together`.
-    users: AtomicUsize,
-    from: Origin,
+    /// How many use it: the futures in it, and the `Together`. Each has some of the memory
+    /// or is the one who made it, and there are less than 4 GiB of it.
+    users: AtomicU32,
+    /// How much memory it is with this. It is from [`take`] if there is no `other`.
+    size: u32,
+    /// If this is a part of the memory of another one: that one, of which it is a user.
+    other: Option<NonNull<Shared>>,
 }
 
-/// Where the memory of a [`Shared`] is from.
-#[derive(Clone, Copy)]
-enum Origin {
-    /// From [`take`], for this layout.
-    Taken(Layout),
-    /// It is a part of the memory of another one, and one of its users.
-    Other(NonNull<Shared>),
-}
+// There are up to three for an object that waits.
+const _: () = assert!(size_of::<Shared>() == ALIGN);
 
 /// What is in front of a future.
 type Before = NonNull<Shared>;
@@ -604,14 +602,26 @@ impl Drop for Together {
 impl Shared {
     /// With one user, and `room` after it.
     fn new(room: usize) -> NonNull<Self> {
-        let layout = Self::layout(room);
+        // Nobody asks for so much, and no allocator would give it on every target.
+        let size = Self::with(room).unwrap_or_else(|| handle_alloc_error(Layout::new::<Self>()));
         // SAFETY: it is memory for this, and more, which is aligned to `ALIGN` as all
         // that `take` gives. Nobody else has it yet.
-        unsafe { Self::begin(take(layout), Origin::Taken(layout)) }
+        unsafe { Self::begin(take(Self::layout(size)), size, None) }
     }
 
-    fn layout(room: usize) -> Layout {
-        match Layout::from_size_align(size_of::<Self>() + room, ALIGN) {
+    /// How much memory this takes with `room` after it, if that is less than 2 GiB.
+    const fn with(room: usize) -> Option<u32> {
+        const MOST: usize = 1 << 30;
+        if room <= MOST {
+            Some((size_of::<Self>() + room) as u32)
+        } else {
+            None
+        }
+    }
+
+    /// For a size from [`Self::with`], which there is a layout for on every target.
+    const fn layout(size: u32) -> Layout {
+        match Layout::from_size_align(size as usize, ALIGN) {
             Ok(layout) => layout,
             Err(_) => Layout::new::<Self>(),
         }
@@ -620,13 +630,13 @@ impl Shared {
     /// # Safety
     ///
     /// There is room for it at `at`, which is aligned to [`ALIGN`], and nobody else has
-    /// that.
+    /// that. Without an `other`, it is from [`take`] for the [`Self::layout`] of the size.
     #[inline]
-    unsafe fn begin(at: NonNull<u8>, from: Origin) -> NonNull<Self> {
+    unsafe fn begin(at: NonNull<u8>, size: u32, other: Option<NonNull<Self>>) -> NonNull<Self> {
         let shared = at.cast::<Self>();
-        let users = AtomicUsize::new(1);
+        let users = AtomicU32::new(1);
         // SAFETY: as the caller says.
-        unsafe { shared.write(Self { users, from }) };
+        unsafe { shared.write(Self { users, size, other }) };
         shared
     }
 
@@ -638,20 +648,21 @@ impl Shared {
         loop {
             // SAFETY: it is there as long as there are users, and this is one until the
             // next line. Where it is from is copied before that, and never changes.
-            let (users, from) = unsafe { (&shared.as_ref().users, shared.as_ref().from) };
+            let Self { users, size, other } = unsafe { shared.as_ref() };
+            let (size, other) = (*size, *other);
             if users.fetch_sub(1, Ordering::Release) != 1 {
                 return;
             }
             // What the others did with the memory comes before it is given away.
             fence(Ordering::Acquire);
-            match from {
+            let Some(other) = other else {
                 // SAFETY: it is from `take` for this layout, whose address is a multiple
                 // of `ALIGN`. There was no user but this one, so none can come, and the
                 // fence has everything they did before.
-                Origin::Taken(layout) => return unsafe { give(shared.cast(), layout) },
-                // All of its users together were one there, which is now this.
-                Origin::Other(other) => shared = other,
-            }
+                return unsafe { give(shared.cast(), Self::layout(size)) };
+            };
+            // All of its users together were one there, which is now this.
+            shared = other;
         }
     }
 }
@@ -815,10 +826,10 @@ impl Batch {
                 return unsafe { batch.as_mut() }.object(room);
             }
             // As in `Shared::new`, without looking for the blocks of the thread again.
-            let layout = Shared::layout(room);
-            let block = blocks.take(Size::of(layout)?)?;
+            let size = Shared::with(room)?;
+            let block = blocks.take(Size::of(Shared::layout(size))?)?;
             // SAFETY: as there.
-            Some(unsafe { Shared::begin(block, Origin::Taken(layout)) })
+            Some(unsafe { Shared::begin(block, size, None) })
         });
         shared.ok().flatten().unwrap_or_else(|| Shared::new(room))
     }
@@ -837,7 +848,7 @@ impl Batch {
         // SAFETY: as in `place`.
         let shared = unsafe {
             let at = other.add(1).byte_add(used).cast();
-            Shared::begin(at, Origin::Other(other))
+            Shared::begin(at, size as u32, Some(other))
         };
         Some(shared)
     }
@@ -1184,7 +1195,7 @@ pub(super) unsafe fn own<'a, Kind>(at: *mut (dyn Wait<'a, Kind> + 'a)) -> Pinned
 mod tests {
     use std::{
         future::{pending, ready},
-        sync::{Arc, mpsc},
+        sync::{Arc, atomic::AtomicUsize, mpsc},
         task::Waker,
         thread,
     };

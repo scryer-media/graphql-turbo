@@ -419,7 +419,9 @@ fn test(chosen: &Chosen) -> bool {
     let manifest = manifest();
     let features = tested_features(&manifest, HASH_FEATURES);
     let features: &[&str] = &["--features", &features];
-    let serde_json = tested_features(&manifest, &[SONIC_FEATURES, &["hash-siphash"]].concat());
+    // One of them has the stack of the threads only.
+    let without = [SONIC_FEATURES, &["hash-siphash", "grow-stack"]].concat();
+    let serde_json = tested_features(&manifest, &without);
     let sonic = tested_features(&manifest, SERDE_JSON_FEATURES);
     let mut passed = true;
     if chosen.has("full") {
@@ -529,10 +531,15 @@ fn msrv() -> bool {
 }
 
 /// Nothing is linked and no test runs: this is whether the code compiles there. No
-/// crate of these has code in C, so any machine can check them all.
+/// crate of these has code in C, so any machine can check them all. `grow-stack` brings
+/// one that has, and is left out.
 fn targets(chosen: &Chosen) -> bool {
     // sonic-rs has no code for x86 with 32 bits.
-    let without_sonic = tested_features(&manifest(), SONIC_FEATURES);
+    let without_sonic = [SONIC_FEATURES, &["grow-stack"]].concat();
+    // Those of the other crates that no feature of the root crate turns on.
+    let others = "graphql-turbo-parser/serde,graphql-turbo-axum/ws,graphql-turbo-actix-web/ws";
+    let features = |without| format!("{},{others}", tested_features(&manifest(), without));
+    let (all, without_sonic) = (features(&["grow-stack"]), features(&without_sonic));
     let mut passed = true;
     for (part, target, sonic) in [
         ("android", "aarch64-linux-android", true),
@@ -542,11 +549,7 @@ fn targets(chosen: &Chosen) -> bool {
     ] {
         if chosen.has(part) {
             let check: &[&str] = &["check", "--locked", "--target", target];
-            let all: &[&str] = if sonic {
-                &["--all-features"]
-            } else {
-                &["--features", &without_sonic]
-            };
+            let all: &[&str] = &["--features", if sonic { &all } else { &without_sonic }];
             passed &= cargo(&[check, CRATES]) & cargo(&[check, CRATES, all]);
         }
     }

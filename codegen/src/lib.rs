@@ -41,6 +41,7 @@ mod type_directive;
 mod union;
 mod utils;
 mod validators;
+mod variant;
 mod wait;
 
 use proc_macro2::TokenStream;
