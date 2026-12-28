@@ -15,7 +15,9 @@ use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
 pub(crate) use self::ahead::Ahead;
 pub(crate) use self::input::{Charged, Values};
-pub(crate) use self::response::{Answer, CHARGED_ALONE, CHARGED_AT_ONCE, Kept, KeptText};
+pub(crate) use self::response::{
+    Answer, CHARGED_ALONE, CHARGED_AT_ONCE, Kept, KeptText, length_of,
+};
 pub(crate) use self::validation::{Stepped, Steps, Walked};
 pub(crate) use self::weight::{literal_weight, text_weight, weight};
 use crate::{ErrorCode, LimitKind, ServerError, ServerResult, validation::Limits};

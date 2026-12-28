@@ -324,7 +324,7 @@ impl<'a, T> ContextBase<'a, T> {
     #[inline(never)]
     pub fn set_error_path(&self, error: ServerError) -> ServerError {
         if let Some(node) = self.path_node {
-            let mut path = Vec::new();
+            let mut path = Vec::with_capacity(node.parents().count() + 1);
             node.for_each(|current_node| {
                 path.push(match current_node {
                     QueryPathSegment::Name(name) => PathSegment::Field((*name).to_string()),

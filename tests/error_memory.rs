@@ -13,7 +13,7 @@ mod counting;
 use counting::Start;
 use futures_util::FutureExt;
 use graphql_turbo::{
-    EmptyMutation, EmptySubscription, Error, Object, PathSegment, Pos, Result, Schema,
+    EmptyMutation, EmptySubscription, Error, Object, PathSegment, Pos, Result, Schema, ServerError,
 };
 
 const ERRORS: usize = 10_000;
@@ -68,4 +68,52 @@ fn an_error_takes_little_memory() {
         println!("{query}: {each}");
         assert!(each <= most, "{query}: {each}");
     }
+}
+
+#[test]
+fn the_errors_are_not_copied_to_the_response() {
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+    let start = Start::now();
+    let response = schema.execute("{ rows { fails } }").now_or_never().unwrap();
+    let cost = start.cost();
+    assert_eq!(response.errors.len(), ERRORS);
+    // A copy is there at the same time as what it is a copy of.
+    let more = (cost.peak - cost.kept) / ERRORS as i64;
+    assert!(more < size_of::<ServerError>() as i64, "{more}");
+}
+
+#[test]
+fn the_path_of_an_error_is_allocated_once() {
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+    let allocations = |query: &str| {
+        let start = Start::now();
+        let response = schema.execute(query).now_or_never().unwrap();
+        let allocations = start.cost().allocations;
+        assert_eq!(response.errors.len(), ERRORS);
+        allocations as f64 / ERRORS as f64
+    };
+    // Each of the two more segments has its name.
+    let (short, long) = (
+        allocations("{ rows { fails } }"),
+        allocations("{ rows { next { next { fails } } } }"),
+    );
+    assert!((long - short - 2.0).abs() < 0.1, "{short} {long}");
+    assert!(short < 7.5, "{short}");
+}
+
+#[test]
+fn errors_are_written_into_room_for_them() {
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+    let response = schema.execute("{ rows { fails } }").now_or_never().unwrap();
+    let start = Start::now();
+    let text = response.to_json();
+    let cost = start.cost();
+    // The room for the data, and then that for all of it, with little more than it takes.
+    assert_eq!(cost.allocations, 2);
+    assert!(cost.peak as usize <= text.len() * 5 / 4, "{}", cost.peak);
+    // The data is put after the errors there.
+    let start = Start::now();
+    assert_eq!(response.into_json_text(), text);
+    let allocations = start.cost().allocations;
+    assert!(allocations <= 4, "{allocations}");
 }

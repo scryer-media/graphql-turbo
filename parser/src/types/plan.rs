@@ -62,7 +62,7 @@ pub struct Plan {
     pub table: usize,
     /// What to write, in order.
     pub fields: Vec<PlannedField>,
-    /// [`IMMEDIATE`] or [`IMMEDIATE_CHECKED`] if every field may be written without
+    /// [`IMMEDIATE`] or another one of these if every field may be written without
     /// waiting, and without calling a resolver. Turns to [`NOT_IMMEDIATE`] for good
     /// when one could not be, since the next object is likely the same.
     pub immediate: AtomicU8,
@@ -98,6 +98,11 @@ pub const NOT_IMMEDIATE: u8 = 0;
 pub const IMMEDIATE: u8 = 1;
 /// The same for a plan that [is checked](Plan::is_checked).
 pub const IMMEDIATE_CHECKED: u8 = 2;
+/// The same for an object that holds all of its fields, which are numbers, booleans or
+/// `null`. They are written many at a time, whether the plan is checked or not.
+pub const IMMEDIATE_NUMBERS: u8 = 3;
+/// The same for one that has texts and other values among them.
+pub const IMMEDIATE_MIXED: u8 = 4;
 /// Whether nothing in an object, or in a field, has to wait. It says so of the types,
 /// not of an object: whether a resolver may wait is in its [`Source`], which is set when
 /// the plan is made. So the answer is one of these for good:
@@ -180,6 +185,9 @@ pub struct PlannedField {
     /// Which part of the object has the field, when it is in one: the number of
     /// a part, then of a part in that one, and so on.
     pub parts: Box<[u16]>,
+    /// Whether that is not where the field before it is, or for the first field not
+    /// the object itself. Who writes one after the other goes to a part once then.
+    pub moves: bool,
     /// Stands for the table the slot in `source` counts in.
     pub table: usize,
     /// Whether the field has a guard.
@@ -478,6 +486,7 @@ mod tests {
             key: Key::new(&graphql_turbo_value::Name::new("a"), true),
             source,
             parts: Box::default(),
+            moves: false,
             table: 0,
             guard: false,
             guard_once: false,

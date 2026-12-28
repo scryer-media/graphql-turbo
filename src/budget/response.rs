@@ -225,7 +225,13 @@ impl Answer {
         is_event: bool,
     ) {
         if let Some(errors) = self.errors.get() {
-            response.errors.append(&mut errors.lock().unwrap());
+            let mut errors = std::mem::take(&mut *errors.lock().unwrap());
+            if response.errors.is_empty() {
+                errors.shrink_to_fit();
+                response.errors = errors;
+            } else {
+                response.errors.append(&mut errors);
+            }
         }
         counters.add_bytes(uncounted);
         if let Err(err) = counters.check(limits) {
@@ -247,7 +253,7 @@ impl Answer {
 }
 
 /// How long an error is as JSON, about.
-fn length_of(error: &ServerError) -> usize {
+pub(crate) fn length_of(error: &ServerError) -> usize {
     const AROUND: usize = r#"{"message":"","locations":[{"line":1,"column":1}],"path":[]},"#.len();
     let path = error.path().iter().map(|segment| match segment {
         PathSegment::Field(name) => name.len() + 3,
