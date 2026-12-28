@@ -8,15 +8,15 @@
 
 use std::borrow::Cow;
 
-use super::{InputObject, InputValue, Schema, Type, TypeRef, checks::Steps};
+use super::{InputObject, InputValue, Type, TypeRef, Types, checks::Steps};
 use crate::{
-    Context, Name, Number, ServerResult, ValidationMode, Value,
+    Context, Name, Number, ServerResult, Value,
     context::Argument,
     dynamic::ObjectAccessor,
     error::InputErrorParts,
     hash::IndexMap,
     int_width::InputRules,
-    registry::{MetaType, Text},
+    registry::{MetaType, Registry, Text},
     resolver_utils::{Source, Supplied, name_of, unknown_name},
     types::not_within,
 };
@@ -28,7 +28,7 @@ type Read = Result<Option<Value>, Box<InputErrorParts>>;
 /// single value that stands for one, and text for each ID. A value that is as it has to be
 /// stays where the request has it.
 pub(super) fn read_arguments<'a>(
-    schema: &'a Schema,
+    types: &'a Types,
     ctx: &'a Context<'a>,
     definitions: &'a IndexMap<Text, InputValue>,
 ) -> ServerResult<ObjectAccessor<'a>> {
@@ -39,9 +39,12 @@ pub(super) fn read_arguments<'a>(
     let values = ctx.values();
     let rules = ctx.input_rules();
     let reader = Reader {
-        schema,
+        known: &Known {
+            types,
+            registry: &ctx.schema_env.registry,
+        },
         rules,
-        is_checked: matches!(schema.0.checks.validation_mode, ValidationMode::Strict),
+        is_checked: types.is_validated,
     };
     let mut argument = Argument::new(ctx.item.pos);
     argument.enter(rules);
@@ -82,9 +85,16 @@ pub(super) fn read_arguments<'a>(
     Ok(ObjectAccessor::arguments(args))
 }
 
+/// Where a type is found by its name.
+struct Known<'a> {
+    types: &'a Types,
+    registry: &'a Registry,
+}
+
+// It is copied for each value, so it is small.
 #[derive(Clone, Copy)]
 struct Reader<'a> {
-    schema: &'a Schema,
+    known: &'a Known<'a>,
     rules: InputRules,
     /// Whether the scalars, the enums and the names of the fields were looked at before. The
     /// validation does, unless it is the fast one, and the schema does for its defaults.
@@ -192,7 +202,7 @@ impl Reader<'_> {
 
     fn named(self, name: &str, value: &mut Supplied<'_>) -> Read {
         if value.is_object() || !self.is_checked {
-            match self.schema.0.types.get(name) {
+            match self.known.types.by_name.get(name) {
                 Some(Type::InputObject(object)) => return self.object(object, value),
                 Some(Type::Enum(ty)) if !self.is_checked => {
                     let type_name = || Cow::Owned(name.to_owned());
@@ -229,7 +239,7 @@ impl Reader<'_> {
 
     /// Has the scalar with this name look at a value.
     fn check_scalar(self, name: &str, value: &Value) -> Result<(), Box<InputErrorParts>> {
-        match (self.schema.0.env.registry.types.get(name), value) {
+        match (self.known.registry.types.get(name), value) {
             // Its range is that of the schema, whatever Rust type is behind it.
             (_, Value::Number(number)) if name == TypeRef::INT && !number.is_f64() => Ok(()),
             (

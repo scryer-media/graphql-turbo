@@ -228,18 +228,6 @@ impl<'a> VisitorContext<'a> {
         self.append_errors([RuleError::new(locations, msg)]);
     }
 
-    pub(crate) fn report_coded_error<T: Into<String>>(
-        &mut self,
-        code: ErrorCode,
-        locations: Vec<Pos>,
-        msg: T,
-    ) {
-        self.append_errors([RuleError {
-            code,
-            ..RuleError::new(locations, msg)
-        }]);
-    }
-
     /// Reports a value that is not of its type.
     pub(crate) fn report_value(&mut self, pos: Pos, what: &str, invalid: InvalidValue) {
         self.append_errors([RuleError {

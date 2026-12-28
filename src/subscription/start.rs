@@ -152,18 +152,12 @@ impl Stream for Responses {
 pub(crate) trait RootSubscription: Send + Sync {
     fn type_name(&self) -> Cow<'static, str>;
 
-    fn is_empty(&self) -> bool;
-
     fn subscribe<'a>(&'a self, ctx: &'a Context<'a>) -> Subscribed<'a>;
 }
 
 impl<T: SubscriptionType> RootSubscription for T {
     fn type_name(&self) -> Cow<'static, str> {
         T::type_name()
-    }
-
-    fn is_empty(&self) -> bool {
-        T::is_empty()
     }
 
     fn subscribe<'a>(&'a self, ctx: &'a Context<'a>) -> Subscribed<'a> {

@@ -21,7 +21,7 @@ use crate::{
         rows::single_batch_value,
         value::{resolve_inside, resolve_view},
     },
-    types::resolve_query_field,
+    types::{Entities, resolve_query_field},
 };
 
 /// A GraphQL object, without its type.
@@ -636,7 +636,7 @@ async fn call_field<'a>(
         Source::Unknown => return Ok(Called::Done(None)),
         Source::Conflict(difference) => return Err(differing(&planned.field, difference)),
         Source::OfQuery(field) => {
-            let value = Box::pin(resolve_query_field(object, ctx, field)).await?;
+            let value = Box::pin(resolve_query_field(Entities::Each(object), ctx, field)).await?;
             return Ok(Called::Done(Some(value)));
         }
         Source::Typename => return Ok(Called::Done(Some(Value::from(way.type_name)))),

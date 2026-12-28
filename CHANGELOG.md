@@ -61,6 +61,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   request are answered. The whole request was refused, with "Unknown field". The code is
   `INTROSPECTION_DISABLED` as before. The types of introspection are in
   `Schema::registry` and `Schema::names` then as well.
+- A mutation or a subscription that an extension lets pass, and that the schema has no root
+  for, has the error "Schema is not configured for mutation." or "... for subscription.",
+  with the code `OPERATION_NOT_SUPPORTED`. A schema of Rust types answered the mutation
+  with an empty object, and a dynamic schema had other messages.
+- The response of `execute_stream` to a query keeps the cache control that an extension
+  gives it in `Extension::execute`, as that of `execute` does and as it did in a dynamic
+  schema. A schema of Rust types put that of the operation in its place.
 - `SchemaBuilder::with_sorted_fields` and `with_sorted_enums` sort all types, also those
   that are registered after them.
 - An entity enables federation for the check of the schema too, as `enable_federation`
@@ -235,6 +242,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Dynamic schemas: `_entities`, `_service`, `__schema` and `__type` go through executable
   directives and `Extension::resolve`, as they do in a schema of types. Both were left
   out, so a directive that refuses a field did not refuse `_entities`.
+- Dynamic schemas: directives and `Extension::resolve` are called for `__schema` and
+  `__type` where introspection is disabled as well, as in a schema of types.
+- Dynamic schemas: the entity resolver is given `representations` as a list, also if the
+  request has one value that is in no list. It was given that value. With
+  `ValidationMode::Fast`, a request without the argument has the error of a schema of
+  types, and the resolver is not called.
 - Dynamic schemas: an error in `__type`, which may be null, makes that field null and
   has its path. The whole `data` was null, and the error had no path.
 - `__schema`, `__type`, `_entities` and `_service` are answered in every object of the
