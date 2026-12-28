@@ -405,7 +405,7 @@ async fn test_accept() {
                 422,
                 Some("OPERATION_RESOLUTION_FAILURE"),
             ),
-            (Method::POST, SENT, "{", 400, Some("BAD_REQUEST")),
+            (Method::POST, SENT, "{", 400, Some("INVALID_JSON")),
             (Method::POST, SENT, "{}", 422, Some("BAD_REQUEST")),
             (Method::PUT, SENT, "{}", 405, Some("METHOD_NOT_ALLOWED")),
             (
@@ -466,7 +466,7 @@ async fn test_multipart_options() {
     let app = App::new().app_data(limits).route("/", web::to(count));
     let srv = test::init_service(app).await;
     let response = srv.call(request()).await.unwrap();
-    assert_eq!(response.status(), 400);
+    assert_eq!(response.status(), 413);
     let body = actix_web::body::to_bytes(response.into_body()).await;
     let body: serde_json::Value = serde_json::from_slice(&body.unwrap()).unwrap();
     assert_eq!(

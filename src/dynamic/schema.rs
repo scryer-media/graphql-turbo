@@ -9,7 +9,7 @@ use futures_util::{future::BoxFuture, stream::BoxStream};
 use crate::persisted_queries::{LoadError, PersistedQueryManifest};
 use crate::{
     AnyExecutor, BatchRequest, BatchResponse, CustomDirectiveFactory, Data, Executor, ID,
-    InputValueError, Request, Response, SDLExportOptions, TypeDirective, ValidationMode, Value,
+    InputValueError, Request, Response, SDLExportOptions, TypeDirective, Value,
     dynamic::{
         DynamicRequest, FieldFuture, ResolverContext, Scalar, SchemaError, TypeRef, Union,
         field::BoxResolverFn,
@@ -169,7 +169,6 @@ impl SchemaBuilder {
                 resolver_fn,
                 ty: TypeRef::named_list_nn("_Entity"),
             }),
-            is_validated: matches!(finished.checks.validation_mode, ValidationMode::Strict),
         };
         Ok(Schema(SchemaInner::new(Kind::Dynamic, finished)))
     }

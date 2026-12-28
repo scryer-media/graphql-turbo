@@ -413,6 +413,19 @@ impl ServerError {
         self.details.get().map_or(&[], |detail| &detail.path)
     }
 
+    /// The [`path`](Self::path) as text, with a dot between two segments, or none if the
+    /// error is about no field.
+    #[must_use]
+    pub fn path_text(&self) -> Option<String> {
+        let (first, rest) = self.path().split_first()?;
+        let mut text = first.to_string();
+        for segment in rest {
+            text.push('.');
+            text.push_str(&segment.to_string());
+        }
+        Some(text)
+    }
+
     /// The extensions of the error, without the [`code`](Self::code).
     #[must_use]
     pub fn extensions(&self) -> &ErrorExtensionValues {
@@ -570,6 +583,15 @@ pub enum PathSegment {
     Field(String),
     /// An index in a list.
     Index(usize),
+}
+
+impl Display for PathSegment {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Field(name) => f.write_str(name),
+            Self::Index(index) => Display::fmt(index, f),
+        }
+    }
 }
 
 impl Serialize for PathSegment {

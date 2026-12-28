@@ -283,7 +283,7 @@ mod tests {
                 r#"{"payload":{"data":1,"extensions":{"a":1}}}"#,
             ),
             (
-                Response::refused_with(http::StatusCode::BAD_REQUEST, error()),
+                Response::refused_with(error()),
                 r#"{"payload":null,"errors":[{"message":"no"}]}"#,
             ),
         ] {

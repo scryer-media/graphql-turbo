@@ -260,6 +260,14 @@ impl Named {
     }
 }
 
+/// A type without the group that it is in if it comes from another macro.
+pub fn ungrouped(mut ty: &Type) -> &Type {
+    while let Type::Group(group) = ty {
+        ty = &group.elem;
+    }
+    ty
+}
+
 /// The name of a type that is no more than one, such as `i32`.
 pub fn simple_name(ty: &Type) -> Option<String> {
     if let Some(text) = Text::of(ty) {
@@ -750,12 +758,9 @@ pub fn gen_deprecation(deprecation: &Deprecation, crate_name: &syn::Path) -> Tok
     }
 }
 
-fn is_context(reference: &TypeReference) -> bool {
-    let mut ty = &*reference.elem;
-    while let Type::Group(group) = ty {
-        ty = &group.elem;
-    }
-    match ty {
+/// Whether a reference is one to a `Context`.
+pub fn is_context(reference: &TypeReference) -> bool {
+    match ungrouped(&reference.elem) {
         Type::Path(path) => path
             .path
             .segments
@@ -796,10 +801,7 @@ pub fn extract_input_args(
                 .into());
             }
 
-            let ty = match &*pat.ty {
-                Type::Group(group) => &*group.elem,
-                ty => ty,
-            };
+            let ty = ungrouped(&pat.ty);
             Text::check(ty)?;
             match (&*pat.pat, ty) {
                 (_, Type::Reference(reference)) if is_context(reference) => {

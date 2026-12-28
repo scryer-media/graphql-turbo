@@ -9,6 +9,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The extensions `Logger`, `Tracing` and `OpenTelemetry` have one type for what they tell,
+  `extensions::TellOptions`, and take it with `with_options`.
+  `Tracing::config().with_document(true).with_trace_scalars(true)` is
+  `Tracing::with_options(TellOptions::new().with_document(true).with_scalars(true))`,
+  and `TracingConfig` is gone, as are the four setters of `OpenTelemetry`. `Tracing` can
+  tell the variables too.
+- `Logger` writes no values of a client or a resolver by default: `[Execute]` has the type
+  and the name of each operation, and `[Error]` the `code` and the `path`. The document and
+  the text of an error are there with `Logger::with_options`.
+- JSON that cannot be read has the code `INVALID_JSON`, and a body that did not arrive as a
+  whole `BODY_NOT_RECEIVED`, both with status 400. `BAD_REQUEST`, which they had, is for JSON
+  that is no GraphQL request, with status 422.
+- JSON with more values than `max_json_values` has the code `TOO_MANY_JSON_VALUES`, still
+  with status 413. `TOO_MANY_INPUT_VALUES` is only for `limit_input_values`.
+- `UPLOAD_LIMIT_EXCEEDED` has status 413 in place of 400, as any other body that is larger
+  than allowed.
+- `MultipartError::NestedRequest` is new, for a part `operations` that is itself a
+  multipart request.
+- The type of a variant of a `Union` or a `OneofObject` that is no path is an error at that
+  type, with the same text as for an `Interface`.
+- `registry::MetaField::compute_complexity` is gone.
 - A name that no schema can have is an error of the compiler where a macro sees it: that of
   a type, a field, an argument, a directive or an enum item, given with `name` or made from
   the one in Rust. It was `SchemaError::InvalidName` or `ReservedName` from `finish`, which
@@ -220,6 +241,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A dynamic schema checks the values of a request where it reads them if an extension
+  answers for the validation without running it, or if the validation is not `Strict`.
+- The function for the complexity of a field in a dynamic schema has the arguments that the
+  resolver has: with their defaults, and with a list around a single value.
+- `Logger` writes the errors of parsing and validation, and those of a subscription. It wrote
+  only those of a field.
+- `Analyzer` adds its result to the first response of a subscription. It added none.
+- An `Interface` or a `OneofObject` that a `macro_rules!` macro makes can have the type of a
+  variant from an argument of that macro, as a `Union` can.
+- A `Union` with bounds in a `where` clause compiles if its members need them.
 - The lists of a dynamic schema take no more memory than their items and the text of the
   response. A list of integers took about 300 bytes for each item beside them.
 - `limit_selections` counts the selections on an interface or a union for each type of
@@ -474,6 +505,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `ServerError::path_text` has the path of an error as text, as in `users.0.name`.
 - Dynamic schemas: `SchemaBuilder::enable_subscription_in_federation`,
   `with_sorted_fields` and `with_sorted_enums`, as for a schema of Rust types.
 - `Response::take_headers_beside_body`, for an integration that sends a response in

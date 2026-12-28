@@ -2,17 +2,15 @@
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
 use core::panic;
-use std::collections::HashSet;
 
-use crate::attrs::{Data, Style};
 use proc_macro2::TokenStream;
 use quote::quote;
-use syn::{Error, Type};
+use syn::Error;
 
 use crate::{
     Mode,
     args::{self, RenameTarget, TypeDirectiveLocation},
-    assertion::{Also, Derived, TypeKind, assert_kind},
+    assertion::{Also, Derived, TypeKind, assert_kind, parameters},
     code::code,
     entry::About,
     static_desc,
@@ -20,6 +18,7 @@ use crate::{
         GeneratorResult, Named, description_if_any, gen_directive_calls, get_crate_path,
         type_name_of, without_lifetimes,
     },
+    variant::{check_unique, single_types},
 };
 
 pub fn generate(union_args: &args::Union, mode: Mode) -> GeneratorResult<TokenStream> {
@@ -41,12 +40,9 @@ fn expand(union_args: &args::Union, mode: Mode) -> GeneratorResult<TokenStream> 
     let ident = &union_args.ident;
     let type_params = union_args.generics.type_params().collect::<Vec<_>>();
     let (impl_generics, ty_generics, where_clause) = union_args.generics.split_for_impl();
-    let s = match &union_args.data {
-        Data::Enum(s) => s,
-        _ => return Err(Error::new_spanned(ident, "Union can only be applied to an enum.").into()),
-    };
-    let mut enum_names = Vec::new();
-    let mut enum_items = HashSet::new();
+    let parameters = parameters(&union_args.generics);
+    let variants = single_types(&union_args.data, ident, "Union")?;
+    check_unique(&variants)?;
     let mut type_into_impls = Vec::new();
     let type_name = union_args
         .name
@@ -78,78 +74,32 @@ fn expand(union_args: &args::Union, mode: Mode) -> GeneratorResult<TokenStream> 
 
     let mut views = Vec::new();
 
-    for variant in s {
+    for (variant, ty) in variants {
         let enum_name = &variant.ident;
-        let ty = match variant.fields.style {
-            Style::Tuple if variant.fields.fields.len() == 1 => &variant.fields.fields[0],
-            Style::Tuple => {
-                return Err(Error::new_spanned(
-                    enum_name,
-                    "Only single value variants are supported",
-                )
-                .into());
-            }
-            Style::Unit => {
-                return Err(
-                    Error::new_spanned(enum_name, "Empty variants are not supported").into(),
-                );
-            }
-            Style::Struct => {
-                return Err(Error::new_spanned(
-                    enum_name,
-                    "Variants with named fields are not supported",
-                )
-                .into());
-            }
-        };
-
-        let mut ty = ty.parsed();
-        while let Type::Group(group) = ty {
-            ty = &*group.elem;
-        }
-
-        if matches!(ty, Type::Path(_) | Type::Macro(_)) {
-            // This validates that the field type wasn't already used
-            if !enum_items.insert(quote!(#ty).to_string()) {
-                return Err(
-                    Error::new_spanned(ty, "This type is already used in another variant").into(),
-                );
-            }
-
-            enum_names.push(enum_name);
-
-            let kind = if variant.flatten {
-                TypeKind::Union
-            } else {
-                TypeKind::Object
-            };
-            let assertion = assert_kind(
-                &crate_name,
-                &quote!(#(#type_params),*),
-                &without_lifetimes(ty),
-                kind,
-            );
-            type_into_impls.push(code! {[assertion, impl_generics, ty, ident, ty_generics, where_clause, enum_name]
-                #assertion
-
-                impl #impl_generics ::std::convert::From<#ty> for #ident #ty_generics #where_clause {
-                    fn from(obj: #ty) -> Self {
-                        #ident::#enum_name(obj)
-                    }
-                }
-            });
-
-            lazy_types.push(LazyType {
-                ty: ty.clone(),
-                flatten: variant.flatten,
-            });
-
-            views.push(code! {[ident, enum_name, crate_name]
-                #ident::#enum_name(obj) => #crate_name::resolver_utils::Output::view(obj)
-            });
+        let kind = if variant.flatten {
+            TypeKind::Union
         } else {
-            return Err(Error::new_spanned(ty, "Invalid type").into());
-        }
+            TypeKind::Object
+        };
+        let assertion = assert_kind(&crate_name, &parameters, &without_lifetimes(ty), kind);
+        type_into_impls.push(code! {[assertion, impl_generics, ty, ident, ty_generics, where_clause, enum_name]
+            #assertion
+
+            impl #impl_generics ::std::convert::From<#ty> for #ident #ty_generics #where_clause {
+                fn from(obj: #ty) -> Self {
+                    #ident::#enum_name(obj)
+                }
+            }
+        });
+
+        lazy_types.push(LazyType {
+            ty: ty.clone(),
+            flatten: variant.flatten,
+        });
+
+        views.push(code! {[ident, enum_name, crate_name]
+            #ident::#enum_name(obj) => #crate_name::resolver_utils::Output::view(obj)
+        });
     }
 
     if lazy_types.is_empty() {

@@ -662,3 +662,39 @@ fn a_concrete_union_is_a_union() {
 
     assert_eq!(is_union::<Either<Two>>(), "OneOrTwo");
 }
+
+/// A member may need what the `where` clause of the union says.
+#[tokio::test]
+pub async fn test_union_with_where_clause() {
+    #[derive(SimpleObject)]
+    struct Page<T>
+    where
+        T: OutputType,
+    {
+        item: T,
+    }
+
+    #[derive(Union)]
+    enum Found<T>
+    where
+        T: OutputType,
+    {
+        Page(Page<T>),
+    }
+
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn found(&self) -> Found<i32> {
+            Page { item: 1 }.into()
+        }
+    }
+
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+    let response = schema.execute("{ found { __typename ... on Page { item } } }");
+    assert_eq!(
+        response.await.into_result().unwrap().data,
+        value!({ "found": { "__typename": "Page", "item": 1 } })
+    );
+}

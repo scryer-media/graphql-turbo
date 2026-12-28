@@ -165,7 +165,7 @@ assert_eq!(
 | 方法 | 默认值 | 状态和错误码 | 计算什么 |
 | --- | --- | --- | --- |
 | `max_json_size` | 16 MiB | 413 `PAYLOAD_TOO_LARGE` | JSON 解压之后的字节。也包括 WebSocket 消息的字节。 |
-| `max_json_values` | 1,000,000 | 413 `TOO_MANY_INPUT_VALUES` | 一个正文的变量和扩展中的值。 |
+| `max_json_values` | 1,000,000 | 413 `TOO_MANY_JSON_VALUES` | 一个正文的变量和扩展中的值。 |
 | `max_batch_size` | 1,000 | 422 `BATCH_TOO_LARGE` | 一个批量请求中的请求。`allow_batch(false)` 拒绝所有批量请求。 |
 
 上传的限制在 `http::MultipartOptions` 中，用 `RequestOptions::multipart` 设置：

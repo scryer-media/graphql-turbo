@@ -17,6 +17,8 @@ use futures_util::{
 use super::{Checks, ErrorMapper, IntrospectionMode, Kind, Schema, SchemaEnvInner, SchemaInner};
 #[cfg(feature = "persisted-queries")]
 use crate::persisted_queries::{LoadError, PersistedQueryManifest};
+#[cfg(feature = "dynamic-schema")]
+use crate::validation::ValidationMode;
 use crate::{
     AnyExecutor, BatchRequest, BatchResponse, CacheControl, ContextBase, ErrorCode,
     ErrorExtensionValues, Executor, ObjectType, QueryEnv, QueryPathSegment, Request, Response,
@@ -160,7 +162,7 @@ impl SchemaInner {
         let checks = &self.checks;
         // No request marks a list, so it is held to what the schema says.
         let in_force = checks.in_force(&self.env, None);
-        checks.persisted.load(manifest, &self.env, in_force)
+        checks.persisted.load(manifest, in_force)
     }
 
     fn create_extensions(&self, session_data: SharedData) -> Extensions {
@@ -803,6 +805,8 @@ async fn prepare_request(
     });
 
     // check rules
+    #[cfg(feature = "dynamic-schema")]
+    let mut is_checked = false;
     let validate = || {
         let in_force = InForce::new(schema_env, mode);
         let result = request.count_values(query_bytes, in_force.limits, |values| {
@@ -828,6 +832,10 @@ async fn prepare_request(
             && let Err(err) = &variables_checked
         {
             return Err(vec![(**err).clone()]);
+        }
+        #[cfg(feature = "dynamic-schema")]
+        {
+            is_checked = result.is_ok() && matches!(checks.validation_mode, ValidationMode::Strict);
         }
         result.map(|checked| checked.costs)
     };
@@ -901,11 +909,16 @@ async fn prepare_request(
     let batch = request.batch.as_deref();
     let meter = batch.map_or(Meter::new(&answer.counters, &requested), Batch::meter);
     meter.add_own_values(query_bytes, &request.variables);
+    #[cfg(feature = "dynamic-schema")]
+    let is_unchecked = !is_checked && !schema_env.types.is_empty();
+    #[cfg(not(feature = "dynamic-schema"))]
+    let is_unchecked = false;
     // Looked at first, so that a request without any of it does not make one.
     let has_seldom = known_schema.is_some()
         || !request.uploads.is_empty()
         || request.introspection_mode != IntrospectionMode::default()
         || has_many_fields
+        || is_unchecked
         || used.is_some();
     let seldom = has_seldom.then(|| {
         Box::new(Seldom {
@@ -913,6 +926,8 @@ async fn prepare_request(
             uploads: std::mem::take(&mut request.uploads),
             introspection_mode: request.introspection_mode,
             has_many_fields,
+            #[cfg(feature = "dynamic-schema")]
+            is_unchecked,
             limits_used: used,
         })
     });

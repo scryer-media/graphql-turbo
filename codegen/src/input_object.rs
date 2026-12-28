@@ -9,7 +9,7 @@ use syn::{Error, ext::IdentExt};
 use crate::{
     Mode,
     args::{self, RenameRuleExt, RenameTarget, TypeDirectiveLocation},
-    assertion::{Also, Derived, TypeKind, assert_kind},
+    assertion::{Also, Derived, TypeKind, assert_kind, parameters},
     code::code,
     entry::{InputMap, InputObject, InputValue},
     item::Ty,
@@ -231,10 +231,9 @@ fn expand(
         if field.flatten {
             flatten_fields.push((ident, ty));
 
-            let params = &object_args.generics.params;
             let assertion = assert_kind(
                 &crate_name,
-                &quote!(#params),
+                &parameters(&object_args.generics),
                 &quote!(#ty),
                 TypeKind::InputObject,
             );

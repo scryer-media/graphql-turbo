@@ -9,6 +9,8 @@ use std::{
 
 use graphql_turbo_value::Value;
 
+#[cfg(feature = "dynamic-schema")]
+use crate::dynamic::Types;
 use crate::hash::{HashMap, IndexMap};
 use crate::{
     ErrorCode, ErrorExtensionValues, InputType, Name, Pos, Positioned, ServerError, ServerResult,
@@ -44,6 +46,9 @@ pub(crate) enum Misfits {
 #[doc(hidden)]
 pub struct VisitorContext<'a> {
     pub(crate) registry: &'a registry::Registry,
+    /// Those of a dynamic schema.
+    #[cfg(feature = "dynamic-schema")]
+    pub(crate) types: Option<&'a Types>,
     pub(crate) variables: Option<&'a Variables>,
     /// Counts what is read of the arguments.
     pub(crate) values: Values<'a>,
@@ -197,6 +202,8 @@ impl<'a> VisitorContext<'a> {
     ) -> Self {
         Self {
             registry,
+            #[cfg(feature = "dynamic-schema")]
+            types: None,
             variables,
             values: Values::UNCOUNTED,
             operation_name,
@@ -363,22 +370,6 @@ impl<'a> VisitorContext<'a> {
         argument.parse(value, default).map(|(_, value)| value)
     }
 
-    /// The value of an argument, unless the field leaves it out.
-    #[cfg(feature = "dynamic-schema")]
-    pub(crate) fn argument_value<'v>(
-        &'v self,
-        variable_definitions: &'v [Positioned<VariableDefinition>],
-        field: &'v Field,
-        name: &str,
-    ) -> ServerResult<Option<std::borrow::Cow<'v, crate::Value>>> {
-        self.argument(variable_definitions, field, name, &mut Argument::default())
-            .map(|value| {
-                let charged = value.charged();
-                value.from.into_cow(charged)
-            })
-            .map_err(|err| *err)
-    }
-
     /// What the values in the document, and those of its variables, are checked against.
     pub(crate) fn input_check(&self) -> InputCheck<'a> {
         InputCheck {
@@ -388,7 +379,9 @@ impl<'a> VisitorContext<'a> {
         }
     }
 
-    fn argument<'v>(
+    /// The value that a field has for an argument. The `argument` enters the rules of the
+    /// schema until it is dropped, so it is for one alone.
+    pub(crate) fn argument<'v>(
         &'v self,
         variable_definitions: &'v [Positioned<VariableDefinition>],
         field: &'v Field,

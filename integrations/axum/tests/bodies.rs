@@ -101,7 +101,7 @@ async fn the_limits_of_a_body_are_the_same_in_each_mode() {
             (
                 format!(r#"{{"query":"{{ value }}","variables":{{"n":[{values}]}}}}"#),
                 413,
-                "TOO_MANY_INPUT_VALUES",
+                "TOO_MANY_JSON_VALUES",
             ),
             (format!("[{batch}]"), 422, "BATCH_TOO_LARGE"),
         ] {

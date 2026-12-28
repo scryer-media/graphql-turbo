@@ -72,7 +72,7 @@ assert_eq!(ErrorCode::from_wire("QUERY_TOO_DEEP"), Some(ErrorCode::QueryTooDeep)
 | `TOO_MANY_FIELD_COMPARISONS` | 422 | `limit_field_comparisons` |
 | `TOO_MANY_COMPLEXITY_CALCULATIONS` | 422 | `limit_field_comparisons`，针对计算接口字段复杂度的对象 |
 | `TOO_MANY_FRAGMENT_VISITS` | 422 | 无。文档中的操作过多地遍历它们共用的片段。允许的数量随文档大小增长。 |
-| `TOO_MANY_INPUT_VALUES` | 422，正文则为 413 | `limit_input_values`，对正文则是 `max_json_values` |
+| `TOO_MANY_INPUT_VALUES` | 422 | `limit_input_values` |
 | `TOO_MANY_EXECUTION_ERRORS` | 422 | `limit_execution_errors` |
 | `RESPONSE_TOO_LARGE` | 422 | `limit_response_bytes` |
 | `TOO_MANY_LOOKAHEAD_SELECTIONS` | 422 | `limit_response_bytes`，针对 resolver 查看的选择 |
@@ -83,7 +83,9 @@ assert_eq!(ErrorCode::from_wire("QUERY_TOO_DEEP"), Some(ErrorCode::QueryTooDeep)
 
 | 错误码 | 状态 | 原因 |
 | --- | --- | --- |
-| `BAD_REQUEST` | 422 | 正文不是 GraphQL 请求。 |
+| `INVALID_JSON` | 400 | 正文，或者 URL 中的变量或扩展，不是 JSON。 |
+| `BAD_REQUEST` | 422 | 正文是 JSON，但不是 GraphQL 请求。 |
+| `BODY_NOT_RECEIVED` | 400 | 正文没有完整到达。 |
 | `BATCH_NOT_SUPPORTED` | 422 | 服务端在这里不接受请求的列表。 |
 | `METHOD_NOT_ALLOWED` | 405 | 这个请求不能使用这种方法。响应头 `Allow` 列出可以使用的方法。 |
 | `UNSUPPORTED_MEDIA_TYPE` | 415 | 服务端不读取这种内容类型。 |
@@ -92,6 +94,7 @@ assert_eq!(ErrorCode::from_wire("QUERY_TOO_DEEP"), Some(ErrorCode::QueryTooDeep)
 | `NOT_ACCEPTABLE` | 406 | 客户端不接受服务端用来回答的任何内容类型。 |
 | `PREFLIGHT_REQUIRED` | 400 | 任何网页都可能让浏览器发送了这个请求。 |
 | `PAYLOAD_TOO_LARGE` | 413 | JSON 或某个文件太大。 |
+| `TOO_MANY_JSON_VALUES` | 413 | JSON 中的值多于 `max_json_values` 所允许的数量。 |
 
 ## 上传
 
@@ -101,7 +104,7 @@ assert_eq!(ErrorCode::from_wire("QUERY_TOO_DEEP"), Some(ErrorCode::QueryTooDeep)
 | `UPLOAD_MISSING_FILE` | 400 | map 中写明的文件不存在。 |
 | `UPLOAD_UNMAPPED_FILE` | 400 | map 中没有写明一个存在的文件。 |
 | `UPLOAD_DUPLICATE_PART` | 400 | 某个部分出现了两次，或者 map 写明了它两次。 |
-| `UPLOAD_LIMIT_EXCEEDED` | 400 | 文件、部分或头过多。 |
+| `UPLOAD_LIMIT_EXCEEDED` | 413 | 文件、部分或头过多。 |
 | `UPLOAD_ENCODING_NOT_SUPPORTED` | 400 | 服务端不解码某个部分的 `Content-Transfer-Encoding`。 |
 | `UPLOAD_STORAGE_FAILED` | 500 | 服务端无法保存文件。客户端可以重新发送请求。 |
 

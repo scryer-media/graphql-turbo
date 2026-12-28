@@ -490,7 +490,7 @@ mod tests {
                     422,
                     Some("OPERATION_RESOLUTION_FAILURE"),
                 ),
-                ("POST", SENT, "{", 400, Some("BAD_REQUEST")),
+                ("POST", SENT, "{", 400, Some("INVALID_JSON")),
                 ("POST", SENT, "{}", 422, Some("BAD_REQUEST")),
                 ("POST", SENT, r#"{"query":1}"#, 422, Some("BAD_REQUEST")),
                 ("POST", SENT, "[]", 422, Some("BAD_REQUEST")),
@@ -552,7 +552,7 @@ mod tests {
                 "GRAPHQL_VALIDATION_FAILED",
             ),
             // These are no GraphQL requests.
-            (SENT, "{", 400, "BAD_REQUEST"),
+            (SENT, "{", 400, "INVALID_JSON"),
             (SENT, "{}", 422, "BAD_REQUEST"),
             (
                 SENT,

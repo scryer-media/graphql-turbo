@@ -236,6 +236,30 @@ pub fn add_directive_argument<T: InputType>(
     directive.add_argument(name, value.to_value())
 }
 
+/// What calculates the complexity of a field.
+#[derive(Clone)]
+pub(crate) enum Complexity {
+    Static(ComputeComplexityFn),
+    #[cfg(feature = "dynamic-schema")]
+    Dynamic(DynamicComplexityFn),
+}
+
+impl Complexity {
+    pub(crate) fn compute(
+        &self,
+        ctx: &VisitorContext<'_>,
+        variables: &[Positioned<VariableDefinition>],
+        field: &Field,
+        child: usize,
+    ) -> ServerResult<usize> {
+        match self {
+            Self::Static(compute) => compute(ctx, variables, field, child),
+            #[cfg(feature = "dynamic-schema")]
+            Self::Dynamic(compute) => compute(ctx, variables, field, child),
+        }
+    }
+}
+
 type ComputeComplexityFn = fn(
     &VisitorContext<'_>,
     &[Positioned<VariableDefinition>],

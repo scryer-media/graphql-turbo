@@ -204,10 +204,8 @@ impl Subscription {
             meta.set_args(move_meta_arguments(&mut field.arguments));
             meta.set_deprecation(take(&mut field.deprecation));
             meta.set_visible(field.visible);
-            meta.set_dynamic_complexity(compute_complexity(
-                field.complexity.as_ref(),
-                &field.arguments,
-            ));
+            let complexity = compute_complexity(field.complexity.as_ref(), &self.name, &name);
+            meta.set_complexity(complexity);
             meta.set_directive_invocations(to_meta_directive_invocation(take(
                 &mut field.directives,
             )));

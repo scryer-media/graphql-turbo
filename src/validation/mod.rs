@@ -26,6 +26,8 @@ pub(crate) use visitor::Misfits;
 pub use visitor::VisitorContext;
 use visitor::{VisitorNil, visit};
 
+#[cfg(feature = "dynamic-schema")]
+use crate::dynamic::Types;
 use crate::{
     CacheControl, ErrorCode, LimitKind, ServerError, Variables,
     budget::{Steps, Values},
@@ -80,6 +82,9 @@ pub(crate) struct Asked<'a> {
 #[derive(Clone, Copy)]
 pub(crate) struct InForce<'a> {
     pub(crate) registry: &'a Registry,
+    /// Those of a dynamic schema.
+    #[cfg(feature = "dynamic-schema")]
+    pub(crate) types: &'a Types,
     pub(crate) mode: LimitMode,
     pub(crate) limits: &'a Limits,
 }
@@ -90,9 +95,28 @@ impl<'a> InForce<'a> {
     pub(crate) fn new(env: &'a SchemaEnvInner, mode: LimitMode) -> Self {
         Self {
             registry: &env.registry,
+            #[cfg(feature = "dynamic-schema")]
+            types: &env.types,
             mode,
             limits: env.limits_of(mode),
         }
+    }
+
+    /// What goes over a document with these.
+    #[inline]
+    fn visitor(
+        self,
+        doc: &'a ExecutableDocument,
+        variables: Option<&'a Variables>,
+        operation_name: Option<&'a str>,
+    ) -> VisitorContext<'a> {
+        let mut ctx = VisitorContext::new(self.registry, doc, variables, operation_name);
+        ctx.limits = *self.limits;
+        #[cfg(feature = "dynamic-schema")]
+        {
+            ctx.types = Some(self.types);
+        }
+        ctx
     }
 }
 
@@ -126,11 +150,7 @@ pub(crate) fn check_rules(
         variables,
         known,
     } = asked;
-    let InForce {
-        registry,
-        mode,
-        limits,
-    } = in_force;
+    let InForce { mode, limits, .. } = in_force;
     // Without an operation there is an error once it is to be prepared.
     let operation = selected_operation(doc, operation_name);
     let costs_known = known
@@ -156,8 +176,7 @@ pub(crate) fn check_rules(
         });
     }
 
-    let mut ctx = VisitorContext::new(registry, doc, variables, operation_name);
-    ctx.limits = *limits;
+    let mut ctx = in_force.visitor(doc, variables, operation_name);
     ctx.values = values;
     ctx.comparisons = Steps::new(limits.comparisons);
     // For once it passed, as only then the costs say so.
@@ -244,14 +263,13 @@ pub(crate) fn check_rules(
 /// how many steps the rules took to compare fields.
 #[cfg(feature = "persisted-queries")]
 pub(crate) fn check_document(
-    registry: &Registry,
+    in_force: InForce<'_>,
     doc: &ExecutableDocument,
-    limits: &Limits,
 ) -> Result<(Misfits, usize), Vec<ServerError>> {
-    let mut ctx = VisitorContext::new(registry, doc, None, None);
+    let mut ctx = in_force.visitor(doc, None, None);
     let limits = Limits {
         complexity: None,
-        ..*limits
+        ..*in_force.limits
     };
     ctx.limits = limits;
     ctx.comparisons = Steps::new(limits.comparisons);

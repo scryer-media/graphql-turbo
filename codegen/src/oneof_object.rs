@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
-use crate::attrs::{Data, Style};
 use proc_macro2::TokenStream;
 use quote::{ToTokens, quote};
 use syn::{Error, Type, ext::IdentExt};
@@ -17,6 +16,7 @@ use crate::{
         GeneratorResult, Named, Names, description_if_any, gen_directive_calls, get_crate_path,
         get_rustdoc, quiet, refuse, type_name_of,
     },
+    variant::single_types,
 };
 
 pub fn generate(object_args: &args::OneofObject, mode: Mode) -> GeneratorResult<TokenStream> {
@@ -64,16 +64,8 @@ fn expand(
         &type_name,
         ident,
     )?;
-    let s = match &object_args.data {
-        Data::Enum(s) => s,
-        _ => {
-            return Err(
-                Error::new_spanned(ident, "InputObject can only be applied to an enum.").into(),
-            );
-        }
-    };
+    let variants = single_types(&object_args.data, ident, "OneofObject")?;
 
-    let mut enum_names = Vec::new();
     let mut schema_fields = Vec::new();
     let mut parse_item = Vec::new();
     let mut has_secret = false;
@@ -90,7 +82,7 @@ fn expand(
     }
 
     let mut names = Names::of(Named::Field);
-    for variant in s {
+    for (variant, ty) in variants {
         let enum_name = &variant.ident;
         let field_name = variant.name.clone().unwrap_or_else(|| {
             object_args
@@ -98,134 +90,97 @@ fn expand(
                 .rename(enum_name.unraw().to_string(), RenameTarget::Field)
         });
         names.add(&field_name, enum_name)?;
-        let ty = match variant.fields.style {
-            Style::Tuple if variant.fields.fields.len() == 1 => &variant.fields.fields[0],
-            Style::Tuple => {
-                return Err(Error::new_spanned(
-                    enum_name,
-                    "Only single value variants are supported",
-                )
-                .into());
-            }
-            Style::Unit => {
-                return Err(
-                    Error::new_spanned(enum_name, "Empty variants are not supported").into(),
-                );
-            }
-            Style::Struct => {
-                return Err(Error::new_spanned(
-                    enum_name,
-                    "Variants with named fields are not supported",
-                )
-                .into());
-            }
-        };
-
-        // Type may be wrapped in `Type::Group` if the type comes from a macro
-        // substitution, so unwrap it.
-        let ty = match ty.parsed() {
-            Type::Group(tg) => &*tg.elem,
-            ty => ty,
-        };
-
-        if let Type::Path(path) = ty {
-            if path
-                .path
-                .segments
-                .last()
-                .is_some_and(|it| it.ident == "Option")
-            {
-                return Err(Error::new_spanned(
-                    ty,
-                    "The one field that is there is never null: write the type without `Option`.",
-                )
-                .into());
-            }
-            enum_names.push(enum_name);
-
-            let value = InputValue {
-                name: &field_name,
-                default: None,
-                default_text: None,
-                number: None,
-                deprecation: &variant.deprecation,
-                visible: &variant.visible,
-                inaccessible: variant.inaccessible,
-                tags: &variant.tags,
-                secret: variant.secret,
-                pattern: crate::validators::pattern(&variant.validator),
-            };
-            let option_ty = quote!(::std::option::Option<#ty>);
-            if tabled && !variant.directives.is_empty() {
-                return Ok(None);
-            }
-            if let Some(fields) = &mut static_fields {
-                let entry = static_desc::doc_literal(&variant.attrs)
-                    .ok()
-                    .and_then(|description| {
-                        let ty = static_desc::static_type(&option_ty, Some(ident))?;
-                        static_desc::input_value(&crate_name, &value, &ty, description.as_deref())
-                    });
-                match entry {
-                    Some(entry) => fields.push(entry),
-                    None => return Ok(None),
-                }
-            }
-            if !tabled {
-                let desc = get_rustdoc(&variant.attrs)?;
-                schema_fields.push(value.register(
-                    &crate_name,
-                    InputMap::Object,
-                    &option_ty,
-                    desc.as_ref().map(|desc| desc as &dyn ToTokens),
-                    &gen_directive_calls(
-                        &crate_name,
-                        &variant.directives,
-                        TypeDirectiveLocation::InputFieldDefinition,
-                    ),
-                ));
-            }
-
-            let validators = variant
-                .validator
-                .clone()
-                .filter(|_| mode == Mode::Full)
-                .unwrap_or_default()
-                .create_validators(
-                    (&crate_name, quiet(enum_name)),
-                    quote!(&__gql_value),
-                    variant.secret,
-                    &|check| refuse(check, Some(&field_name)),
-                );
-            let hide = variant.secret.then(|| quote!(__fields.hide_value();));
-            has_secret |= variant.secret;
-
-            let read = code! {[crate_name, ty, field_name]
-                #crate_name::resolver_utils::input_field::<#ty>(__fields, #field_name)
-            };
-            let read = match hide {
-                Some(hide) => code! {[read, hide]
-                    let ::std::option::Option::Some(__gql_value) = #read else {
-                        #hide
-                        return ::std::option::Option::None;
-                    };
-                },
-                None => code!([read] let __gql_value = #read?;),
-            };
-            parse_item.push(code! {[field_name, read, validators, enum_name]
-                if __fields.only(#field_name) {
-                    #read
-                    #validators
-                    return ::std::option::Option::Some(Self::#enum_name(__gql_value));
-                }
-            });
-
-            put_fields.push(code! {[enum_name, field_name]
-                Self::#enum_name(value) => (#field_name, value),
-            });
-        } else {
-            return Err(Error::new_spanned(ty, "Invalid type").into());
+        if let Type::Path(path) = ty
+            && let Some(last) = path.path.segments.last()
+            && last.ident == "Option"
+        {
+            return Err(Error::new_spanned(
+                ty,
+                "The one field that is there is never null: write the type without `Option`.",
+            )
+            .into());
         }
+
+        let value = InputValue {
+            name: &field_name,
+            default: None,
+            default_text: None,
+            number: None,
+            deprecation: &variant.deprecation,
+            visible: &variant.visible,
+            inaccessible: variant.inaccessible,
+            tags: &variant.tags,
+            secret: variant.secret,
+            pattern: crate::validators::pattern(&variant.validator),
+        };
+        let option_ty = quote!(::std::option::Option<#ty>);
+        if tabled && !variant.directives.is_empty() {
+            return Ok(None);
+        }
+        if let Some(fields) = &mut static_fields {
+            let entry = static_desc::doc_literal(&variant.attrs)
+                .ok()
+                .and_then(|description| {
+                    let ty = static_desc::static_type(&option_ty, Some(ident))?;
+                    static_desc::input_value(&crate_name, &value, &ty, description.as_deref())
+                });
+            match entry {
+                Some(entry) => fields.push(entry),
+                None => return Ok(None),
+            }
+        }
+        if !tabled {
+            let desc = get_rustdoc(&variant.attrs)?;
+            schema_fields.push(value.register(
+                &crate_name,
+                InputMap::Object,
+                &option_ty,
+                desc.as_ref().map(|desc| desc as &dyn ToTokens),
+                &gen_directive_calls(
+                    &crate_name,
+                    &variant.directives,
+                    TypeDirectiveLocation::InputFieldDefinition,
+                ),
+            ));
+        }
+
+        let validators = variant
+            .validator
+            .clone()
+            .filter(|_| mode == Mode::Full)
+            .unwrap_or_default()
+            .create_validators(
+                (&crate_name, quiet(enum_name)),
+                quote!(&__gql_value),
+                variant.secret,
+                &|check| refuse(check, Some(&field_name)),
+            );
+        let hide = variant.secret.then(|| quote!(__fields.hide_value();));
+        has_secret |= variant.secret;
+
+        let read = code! {[crate_name, ty, field_name]
+            #crate_name::resolver_utils::input_field::<#ty>(__fields, #field_name)
+        };
+        let read = match hide {
+            Some(hide) => code! {[read, hide]
+                let ::std::option::Option::Some(__gql_value) = #read else {
+                    #hide
+                    return ::std::option::Option::None;
+                };
+            },
+            None => code!([read] let __gql_value = #read?;),
+        };
+        parse_item.push(code! {[field_name, read, validators, enum_name]
+            if __fields.only(#field_name) {
+                #read
+                #validators
+                return ::std::option::Option::Some(Self::#enum_name(__gql_value));
+            }
+        });
+
+        put_fields.push(code! {[enum_name, field_name]
+            Self::#enum_name(value) => (#field_name, value),
+        });
     }
 
     let static_desc = static_fields.and_then(|fields| {

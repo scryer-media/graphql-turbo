@@ -40,8 +40,6 @@ pub(crate) struct Types {
     pub(super) by_name: IndexMap<Text, Type>,
     /// What finds the entities of a request, all of them at once.
     pub(super) entities: Option<EntityResolver>,
-    /// Whether the values of a request were checked before a resolver is called.
-    pub(super) is_validated: bool,
 }
 
 /// The resolver of `_entities`.
@@ -52,6 +50,11 @@ pub(super) struct EntityResolver {
 }
 
 impl Types {
+    /// Whether the schema is not a dynamic one, so that nothing is read with these.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.by_name.is_empty()
+    }
+
     /// The object that an operation starts at, if there is one of that name.
     pub(crate) fn root<'a>(
         &'a self,

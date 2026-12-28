@@ -681,3 +681,77 @@ async fn directives_have_a_limit_by_default() {
         json!({"code": "DIRECTIVE_LIMIT_EXCEEDED", "limit": 32, "actual": 100_000})
     );
 }
+
+/// Whoever refuses it, a code has one status.
+#[test]
+fn a_request_that_is_not_read_has_the_status_of_its_code() {
+    use graphql_turbo::ParseRequestError as Refused;
+
+    let io = || std::io::Error::other("broken");
+    #[allow(unused_mut, reason = "there are more with some features")]
+    let mut all = vec![
+        (Refused::Io(io()), "BODY_NOT_RECEIVED", 400),
+        (Refused::InvalidRequest("no".into()), "INVALID_JSON", 400),
+        (Refused::NotARequest("no".into()), "BAD_REQUEST", 422),
+        (
+            Refused::InvalidFilesMap("no".into()),
+            "UPLOAD_MALFORMED",
+            400,
+        ),
+        (Refused::MissingOperatorsPart, "UPLOAD_MALFORMED", 400),
+        (Refused::MissingMapPart, "UPLOAD_MALFORMED", 400),
+        (Refused::NotUpload, "UPLOAD_MALFORMED", 400),
+        (Refused::MissingFile("0".into()), "UPLOAD_MISSING_FILE", 400),
+        (Refused::PayloadTooLarge(1), "PAYLOAD_TOO_LARGE", 413),
+        (Refused::BodyTooLarge, "PAYLOAD_TOO_LARGE", 413),
+        (Refused::TooManyValues(1), "TOO_MANY_JSON_VALUES", 413),
+        (Refused::TooManyFiles(1), "UPLOAD_LIMIT_EXCEEDED", 413),
+        (Refused::InvalidBodyEncoding, "INVALID_BODY_ENCODING", 400),
+        (Refused::UnsupportedBatch, "BATCH_NOT_SUPPORTED", 422),
+        (Refused::BatchTooLarge(1), "BATCH_TOO_LARGE", 422),
+        (Refused::UnsupportedMultipart, "UNSUPPORTED_MEDIA_TYPE", 415),
+        (
+            Refused::UnsupportedContentType,
+            "UNSUPPORTED_MEDIA_TYPE",
+            415,
+        ),
+        (
+            Refused::UnsupportedContentEncoding,
+            "UNSUPPORTED_CONTENT_ENCODING",
+            415,
+        ),
+        (Refused::UnsupportedMethod, "METHOD_NOT_ALLOWED", 405),
+        (Refused::MissingPreflightHeader, "PREFLIGHT_REQUIRED", 400),
+        (Refused::NotAcceptable, "NOT_ACCEPTABLE", 406),
+    ];
+    #[cfg(feature = "multipart")]
+    all.extend([
+        (
+            MultipartError::TooManyParts(1).into(),
+            "UPLOAD_LIMIT_EXCEEDED",
+            413,
+        ),
+        (
+            MultipartError::HeadersTooLarge(1).into(),
+            "UPLOAD_LIMIT_EXCEEDED",
+            413,
+        ),
+        (
+            MultipartError::TooManyMapPaths(1).into(),
+            "UPLOAD_LIMIT_EXCEEDED",
+            413,
+        ),
+        (MultipartError::Incomplete.into(), "UPLOAD_MALFORMED", 400),
+    ]);
+    #[cfg(feature = "tempfile")]
+    all.push((Refused::UploadStorage(io()), "UPLOAD_STORAGE_FAILED", 500));
+    for (error, code, status) in all {
+        assert_eq!(error.code().as_str(), code, "{error:?}");
+        assert_eq!(error.http_status(), status, "{error:?}");
+        let response = error.to_response(ResponseFormat::JsonOnly);
+        assert_eq!(response.http_status(), status, "{error:?}");
+        let coded = vec![ServerError::coded(error.code(), "", None)];
+        let coded = Response::from_request_errors(coded);
+        assert_eq!(coded.http_status(), status, "{error:?}");
+    }
+}

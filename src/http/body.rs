@@ -407,11 +407,15 @@ mod tests {
         };
         let query = r#"{"query":"{a}"}"#;
         assert_eq!(receive("text/plain", query).unwrap().query, "{a}");
-        for (content_type, operations) in [("multipart/mixed", query), ("text/plain", "{a}")] {
-            assert!(matches!(
-                receive(content_type, operations),
-                Err(ParseRequestError::InvalidRequest(_))
-            ));
-        }
+        assert!(matches!(
+            receive("multipart/mixed", query),
+            Err(ParseRequestError::InvalidMultipart(
+                crate::MultipartError::NestedRequest
+            ))
+        ));
+        assert!(matches!(
+            receive("text/plain", "{a}"),
+            Err(ParseRequestError::InvalidRequest(_))
+        ));
     }
 }

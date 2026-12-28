@@ -15,7 +15,6 @@ use crate::{
     document_cache::{DocumentCache, KnownDocument, Passed, size_of_text},
     extensions::{BoxFuture, Extensions},
     http::Room,
-    schema::SchemaEnv,
     validation::InForce,
 };
 
@@ -98,13 +97,12 @@ impl Persisted {
     pub(crate) fn load(
         &self,
         manifest: PersistedQueryManifest,
-        env: &SchemaEnv,
         in_force: InForce<'_>,
     ) -> Result<(), LoadError> {
         if !matches!(self.mode, PersistedQueries::Allowlist { .. }) {
             return Err(LoadError::NotAnAllowlist);
         }
-        let list = Arc::new(List::new(manifest, env, in_force)?);
+        let list = Arc::new(List::new(manifest, in_force)?);
         let before = self
             .list
             .write()

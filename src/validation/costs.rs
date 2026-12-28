@@ -552,14 +552,8 @@ impl<'a> Walk<'a, '_> {
     ) -> Option<ServerResult<usize>> {
         let variables = &self.operation.variable_definitions;
         let child = child.min(MOST_FOR_EXPRESSION);
-        if let Some(compute) = meta_field.compute_complexity() {
-            return Some(compute(self.ctx, variables, node, child));
-        }
-        #[cfg(feature = "dynamic-schema")]
-        if let Some(compute) = meta_field.dynamic_complexity() {
-            return Some(compute(self.ctx, variables, node, child));
-        }
-        None
+        let complexity = meta_field.complexity()?;
+        Some(complexity.compute(self.ctx, variables, node, child))
     }
 
     /// The place under a type condition. An object stays what it is under that of

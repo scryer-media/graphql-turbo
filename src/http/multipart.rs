@@ -66,9 +66,7 @@ async fn receive(
                 if let Some(content_type) = &part.content_type
                     && content_type.type_() == mime::MULTIPART
                 {
-                    return Err(ParseRequestError::InvalidRequest(
-                        "a multipart request inside a multipart request".into(),
-                    ));
+                    return Err(MultipartError::NestedRequest.into());
                 }
                 let body = multipart.content(max_json_size).await?;
                 request = Some(super::parse_batch(&body, request_opts)?);

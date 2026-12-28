@@ -698,3 +698,37 @@ fn swapped_letters() {
         ["Unknown option: `nmae`. Did you mean `name`?"]
     );
 }
+
+/// The macros for enums whose variants have one type each say the same of a wrong one.
+#[test]
+fn variants_with_one_type() {
+    for (kind, name) in [
+        (MacroKind::Interface, "Interface"),
+        (MacroKind::Union, "Union"),
+        (MacroKind::OneofObject, "OneofObject"),
+    ] {
+        let of = |item: &str| errors(kind, "", item);
+        let wrong = format!("{name} can only be applied to an enum.");
+        assert_eq!(of("struct A { a: B }"), [wrong]);
+        for (item, message) in [
+            (
+                "enum A { B(B, C) }",
+                "Only single value variants are supported",
+            ),
+            ("enum A { B }", "Empty variants are not supported"),
+            (
+                "enum A { B { b: B } }",
+                "Variants with named fields are not supported",
+            ),
+            ("enum A { B((B, C)) }", "Invalid type"),
+        ] {
+            assert_eq!(of(item), [message], "{name}");
+        }
+    }
+    for kind in [MacroKind::Interface, MacroKind::Union] {
+        assert_eq!(
+            errors(kind, "", "enum A { B(C), D(C) }"),
+            ["This type is already used in another variant"]
+        );
+    }
+}
