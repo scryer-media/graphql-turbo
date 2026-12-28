@@ -184,6 +184,7 @@ impl<'a> Contexts<'a> {
 ///
 /// There is one of these for each row that waits, so it keeps nothing that can be had
 /// from the rest of it. An `async fn` would have room twice for all that it is given.
+#[allow(clippy::manual_async_fn)] // See above.
 pub(super) fn resolve_form<'a, F: Form, O: Owner + 'a>(
     owner: O,
     object: F::Object<'a>,
@@ -198,16 +199,14 @@ pub(super) fn resolve_form<'a, F: Form, O: Owner + 'a>(
                 let mut open;
                 (contexts, open) = begin(ctx, asked);
                 let contexts = contexts.all();
-                // Gone before the contexts are.
-                let result = poll_fn(move |cx| {
+                poll_fn(move |cx| {
                     let set = asked.set::<F>(ctx, F::near(*object));
                     match &mut open {
                         None => write_at_once(cx, &set, contexts, &mut open),
                         Some(open) => open.poll(cx, &set, contexts),
                     }
                 })
-                .await;
-                result
+                .await
             }
             Err(err) => Err(err),
         };

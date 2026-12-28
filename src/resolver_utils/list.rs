@@ -616,6 +616,7 @@ impl Owner for RowOf<'_> {
 }
 
 /// Any other item. An `async fn` would have room twice for what it is given.
+#[allow(clippy::manual_async_fn)] // See above.
 fn resolve_item<'a>(
     item: View<'a>,
     ctx: ContextSelectionSet<'a>,

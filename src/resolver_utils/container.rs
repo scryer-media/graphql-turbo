@@ -289,13 +289,16 @@ impl Form for OfRust {
 
     #[inline(never)]
     fn enter_part(object: &mut Self::Object<'_>, planned: &PlannedField) -> bool {
+        // Not in the memory of the caller for each of them.
+        let mut inner = *object;
         for part in &planned.parts {
-            let Kind::Object(ObjectRef::Rust(part)) = object.part(*part).kind else {
+            let Kind::Object(ObjectRef::Rust(part)) = inner.part(*part).kind else {
                 return false;
             };
-            *object = part;
+            inner = part;
         }
-        Self::key(*object) == planned.table
+        *object = inner;
+        Self::key(inner) == planned.table
     }
 }
 
