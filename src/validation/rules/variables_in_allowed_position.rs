@@ -25,7 +25,7 @@ impl<'a> Visitor<'a> for VariableInAllowedPosition {
                 continue;
             }
             let variables = Variables::new(definitions);
-            for index in reached.only_from(&usage, index) {
+            for index in reached.only_from(&usage, index, &ctx.limits) {
                 for used in usage.positions(*index) {
                     let Some(at) = variables.find(used.name) else {
                         continue;

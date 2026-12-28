@@ -457,7 +457,7 @@ impl<'a> Walk<'a, '_> {
                 self.computed = true;
                 computed.unwrap_or_else(|err| {
                     // One more than are kept shows that there are too many.
-                    if self.errors.len() <= self.ctx.max_errors {
+                    if self.errors.len() <= self.ctx.limits.errors {
                         self.errors.push(RuleError {
                             code: err.code.unwrap_or(ErrorCode::ValidationFailed),
                             ..RuleError::new(vec![field.pos], err.message)
@@ -688,6 +688,11 @@ mod tests {
         response_bytes: usize::MAX,
         directives: usize::MAX,
         nested_directives: usize::MAX,
+        waiting: usize::MAX,
+        ahead: usize::MAX,
+        looked_at: u32::MAX,
+        walk_least: usize::MAX,
+        walk_per_entry: usize::MAX,
         aliases: None,
         complexity: None,
         depth: None,
@@ -699,7 +704,7 @@ mod tests {
             Schema::<Query, EmptyMutation, Subscription>::create_registry(Default::default());
         let doc = parse_query(query).unwrap();
         let mut ctx = VisitorContext::new(&registry, &doc, None, operation);
-        ctx.max_errors = limits.errors;
+        ctx.limits.errors = limits.errors;
         let operation = selected_operation(&doc, operation).unwrap();
         calculate(&ctx, operation, limits)
     }

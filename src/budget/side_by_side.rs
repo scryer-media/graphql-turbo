@@ -9,7 +9,7 @@ use std::task::{Context, Poll};
 use futures_util::future::{BoxFuture, poll_fn};
 
 use super::{Spent, Waits, turns::Turns};
-use crate::{ServerError, ServerResult, Value};
+use crate::{ServerError, ServerResult, Value, validation::Limits};
 
 /// A field or an item that was begun.
 pub(crate) enum Child<'a> {
@@ -20,6 +20,27 @@ pub(crate) enum Child<'a> {
     Waits(BoxFuture<'a, ServerResult<Value>>),
 }
 
+/// What is resolved side by side, which says how many of those that wait count.
+#[derive(Copy, Clone)]
+pub(crate) enum Siblings {
+    /// Items of a list. Each that waits counts.
+    Items,
+    /// Fields of an object. All but one count: what the object is in waits as well, and
+    /// counts for that one.
+    #[cfg(feature = "dynamic-schema")]
+    Fields,
+}
+
+impl Siblings {
+    fn count(self, waiting: u32, waits: &mut Waits<'_>) {
+        waits.set_others(match self {
+            Self::Items => waiting.saturating_add(1),
+            #[cfg(feature = "dynamic-schema")]
+            Self::Fields => waiting,
+        });
+    }
+}
+
 /// Begins the one at an index.
 pub(crate) type Begin<'b, 'a> = &'b mut (dyn FnMut(usize) -> ServerResult<Child<'a>> + Send + 'b);
 
@@ -27,6 +48,8 @@ pub(crate) type Begin<'b, 'a> = &'b mut (dyn FnMut(usize) -> ServerResult<Child<
 /// are begun in order as well, and no more than may wait at once.
 pub(crate) async fn side_by_side(
     spent: &Spent,
+    limits: &Limits,
+    siblings: Siblings,
     len: usize,
     begin: Begin<'_, '_>,
 ) -> ServerResult<Vec<Option<Value>>> {
@@ -34,7 +57,10 @@ pub(crate) async fn side_by_side(
         children: Vec::with_capacity(len),
         len,
         first: 0,
+        siblings,
+        waiting: 0,
         waits: Waits::new(spent),
+        limits,
         turns: Turns::new(),
         begin,
     };
@@ -74,7 +100,11 @@ struct SideBySide<'b, 'a> {
     len: usize,
     /// None of those before this one waits.
     first: usize,
+    siblings: Siblings,
+    /// How many of them wait.
+    waiting: u32,
     waits: Waits<'b>,
+    limits: &'b Limits,
     turns: Turns,
     begin: Begin<'b, 'a>,
 }
@@ -82,13 +112,15 @@ struct SideBySide<'b, 'a> {
 impl SideBySide<'_, '_> {
     fn poll(&mut self, cx: &mut Context<'_>) -> Poll<ServerResult<()>> {
         self.turns.begin(cx.waker());
-        if !self.waits.is_empty() {
+        if self.waiting > 0 {
             self.go_on(cx)?;
         }
-        while self.children.len() < self.len && self.waits.has_room() {
+        while self.children.len() < self.len
+            && self.waits.has_room_next_to(self.waiting, self.limits)
+        {
             self.begin_next(cx)?;
         }
-        if self.waits.is_empty() {
+        if self.waiting == 0 {
             Poll::Ready(Ok(()))
         } else {
             Poll::Pending
@@ -97,7 +129,11 @@ impl SideBySide<'_, '_> {
 
     fn go_on(&mut self, cx: &Context<'_>) -> ServerResult<()> {
         let Self {
-            children, waits, ..
+            children,
+            siblings,
+            waiting,
+            waits,
+            ..
         } = self;
         let len = children.len();
         self.turns.each(self.first, len, cx.waker(), |at, cx| {
@@ -109,7 +145,8 @@ impl SideBySide<'_, '_> {
                 return Ok(true);
             };
             *child = Child::Done(value?);
-            waits.remove();
+            *waiting -= 1;
+            siblings.count(*waiting, waits);
             Ok::<_, ServerError>(false)
         })?;
         let before = &children[self.first..];
@@ -129,7 +166,10 @@ impl SideBySide<'_, '_> {
         if let Child::Waits(future) = &mut child {
             match future.as_mut().poll(&mut cx) {
                 Poll::Ready(value) => child = Child::Done(value?),
-                Poll::Pending => self.waits.add(),
+                Poll::Pending => {
+                    self.waiting += 1;
+                    self.siblings.count(self.waiting, &mut self.waits);
+                }
             }
         }
         self.children.push(child);

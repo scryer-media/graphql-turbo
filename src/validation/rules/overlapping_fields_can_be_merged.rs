@@ -337,7 +337,7 @@ impl<'a> OverlappingFieldsCanBeMerged<'a> {
         while let Some((check, start)) = self.pending.pop() {
             parts.clear();
             parts.extend(self.pending_parts.drain(start..));
-            if self.steps.is_exhausted() || self.errors.len() > ctx.max_errors {
+            if self.steps.is_exhausted() || self.errors.len() > ctx.limits.errors {
                 self.pending.clear();
                 self.pending_parts.clear();
                 return;
@@ -698,7 +698,7 @@ impl<'a> OverlappingFieldsCanBeMerged<'a> {
             group.dedup_by(|a, b| std::ptr::eq(a.field, b.field));
         }
         self.check_fields(ctx, check, group);
-        !self.steps.is_exhausted() && self.errors.len() <= ctx.max_errors
+        !self.steps.is_exhausted() && self.errors.len() <= ctx.limits.errors
     }
 
     fn check_fields(&mut self, ctx: &VisitorContext<'a>, check: Check, group: &[FieldUse<'a>]) {

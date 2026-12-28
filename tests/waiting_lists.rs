@@ -376,13 +376,13 @@ fn an_item_that_fails_after_it_waited_is_null() {
     assert!(log.all_are_dropped());
 }
 
-/// How many fields and items wait at once.
+/// How many fields and items wait at once, unless the schema says otherwise.
 const AT_ONCE: usize = 16 * 1024;
 
 /// Polls until the answer is there, and says after how many times that it was not. No more
 /// than `most` futures are there in between.
 fn finish(answer: &mut Answer, log: &Log, most: usize) -> (usize, String) {
-    for waits in 0..100 {
+    for waits in 0..1_000 {
         if let Poll::Ready(response) = poll(answer) {
             assert!(log.all_are_dropped());
             let text = String::from_utf8(response.into_json_text()).unwrap();
@@ -557,6 +557,89 @@ fn an_object_goes_on_as_its_fields_are_done() {
             let (waits, text) = finish(&mut answer, &log, AT_ONCE + ITEMS);
             assert!(text == expected, "{list} {inside:?} {field}");
             assert!(waits > 1, "{list} {inside:?} {field}: {waits}");
+        }
+    }
+}
+
+/// The `items` of [`Query`] with their `late`, in a dynamic schema.
+#[cfg(feature = "dynamic-schema")]
+fn dynamic_items(waiting: usize) -> AnyExecutor {
+    use graphql_turbo::dynamic::{
+        Field, FieldFuture, FieldValue, InputValue, Object, Schema, TypeRef,
+    };
+
+    let late = Field::new("late", TypeRef::named_nn(TypeRef::STRING), |ctx| {
+        FieldFuture::new(async move {
+            let id = *ctx.parent_value.try_downcast_ref::<u64>()?;
+            let held = Held::new(ctx.ctx);
+            held.log.wait().await;
+            Ok(Some(Value::from(format!("late n{id} {id} {}", held.value))))
+        })
+    });
+    let items = Field::new("items", TypeRef::named_nn_list_nn("Item"), |ctx| {
+        FieldFuture::new(async move {
+            let len = ctx.args.try_get("len")?.u64()?;
+            Ok(Some(FieldValue::list((0..len).map(FieldValue::owned_any))))
+        })
+    })
+    .argument(InputValue::new("len", TypeRef::named_nn(TypeRef::INT)));
+    Schema::build("Query", None, None)
+        .register(Object::new("Item").field(late))
+        .register(Object::new("Query").field(items))
+        .limit_waiting(waiting)
+        .finish()
+        .unwrap()
+        .into_any()
+}
+
+/// The schema says how many wait at once, and that refuses nothing.
+#[test]
+fn as_many_wait_as_the_schema_says() {
+    let schemas = |waiting| {
+        [
+            Schema::build(Query, EmptyMutation, EmptySubscription)
+                .limit_waiting(waiting)
+                .finish()
+                .unwrap()
+                .into_any(),
+            #[cfg(feature = "dynamic-schema")]
+            dynamic_items(waiting),
+        ]
+    };
+    let fields: String = (0..100).map(|at| format!("f{at}: late ")).collect();
+    let of_item = |id| format!(r#"{{"late":"late n{id} {id} 7"}}"#);
+    let of_items: Vec<_> = (0..100).map(of_item).collect();
+    let of_fields = |at| format!(r#""f{at}":"late n0 0 7""#);
+    let of_fields: Vec<_> = (0..100).map(of_fields).collect();
+    let of_fields = format!("{{{}}}", of_fields.join(","));
+    let cases = [
+        // One waits for each item.
+        (
+            "{ items(len: 100) { late } }".to_owned(),
+            of_items.join(","),
+            [(0, 1), (1, 1), (3, 3), (1_000, 100)],
+        ),
+        // The item that the fields are in counts for one of them, so there is one more.
+        (
+            format!("{{ items(len: 1) {{ {fields} }} }}"),
+            of_fields,
+            [(0, 1), (1, 2), (3, 4), (1_000, 100)],
+        ),
+    ];
+    for (query, items, begun) in cases {
+        let expected = format!(r#"{{"data":{{"items":[{items}]}}}}"#);
+        for (waiting, begun) in begun {
+            for schema in schemas(waiting) {
+                let log = Arc::new(Log::default());
+                log.waits_once.store(true, SeqCst);
+                let request = Request::new(&query).data(log.clone());
+                let mut answer: Answer = Box::pin(async move { schema.execute(request).await });
+                assert!(poll(&mut answer).is_pending());
+                assert_eq!(log.made.load(SeqCst), begun, "{waiting}: {query}");
+                log.wake_all();
+                let (_, text) = finish(&mut answer, &log, begun);
+                assert_eq!(text, expected);
+            }
         }
     }
 }

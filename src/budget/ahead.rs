@@ -6,27 +6,25 @@
 use std::sync::atomic::Ordering;
 
 use super::Spent;
-
-/// The most memory that a request takes for no other reason than that others like it took
-/// as much, beyond what it has in its response so far. There is no more than a little
-/// for each object of a query, but a short query can have thousands of them.
-const AHEAD: usize = 1024 * 1024;
+use crate::validation::Limits;
 
 impl Spent {
     /// Memory of this size that the request has no use for yet, or of the `least` size if
     /// it took too much of it already.
     #[inline]
-    pub(crate) fn take_ahead(&self, size: usize, least: usize) -> Ahead {
-        if size <= least || self.takes_ahead(size) {
+    pub(crate) fn take_ahead(&self, size: usize, least: usize, limits: &Limits) -> Ahead {
+        if size <= least || self.takes_ahead(size, limits) {
             Ahead(size)
         } else {
             Ahead(least)
         }
     }
 
-    fn takes_ahead(&self, size: usize) -> bool {
+    fn takes_ahead(&self, size: usize, limits: &Limits) -> bool {
         let ahead = self.ahead.load(Ordering::Relaxed);
-        let most = AHEAD.saturating_add(self.bytes.load(Ordering::Relaxed));
+        let most = limits
+            .ahead
+            .saturating_add(self.bytes.load(Ordering::Relaxed));
         let size = u32::try_from(size).ok();
         let Some(after) = size.and_then(|size| ahead.checked_add(size)) else {
             return false;
@@ -66,13 +64,14 @@ mod tests {
     #[test]
     fn memory_ahead_ends_with_a_little_for_each() {
         let spent = Spent::default();
+        let limits = Limits::default();
         let half = 512 * 1024;
-        assert_eq!(spent.take_ahead(half, 512).size(), half);
-        assert_eq!(spent.take_ahead(half, 512).size(), half);
-        assert_eq!(spent.take_ahead(half, 512).size(), 512);
-        assert_eq!(spent.take_ahead(100, 512).size(), 100);
+        assert_eq!(spent.take_ahead(half, 512, &limits).size(), half);
+        assert_eq!(spent.take_ahead(half, 512, &limits).size(), half);
+        assert_eq!(spent.take_ahead(half, 512, &limits).size(), 512);
+        assert_eq!(spent.take_ahead(100, 512, &limits).size(), 100);
         spent.add_bytes(half);
-        assert_eq!(spent.take_ahead(half, 512).size(), half);
-        assert_eq!(spent.take_ahead(half, 512).size(), 512);
+        assert_eq!(spent.take_ahead(half, 512, &limits).size(), half);
+        assert_eq!(spent.take_ahead(half, 512, &limits).size(), 512);
     }
 }

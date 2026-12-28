@@ -3,6 +3,8 @@
 
 //! The steps that the validation of a document takes.
 
+use crate::validation::Limits;
+
 /// Says that what is done for the validation of a document was counted.
 #[derive(Copy, Clone, Debug)]
 pub(crate) struct Stepped(());
@@ -54,14 +56,12 @@ impl Steps {
 pub(crate) struct Walked(usize);
 
 impl Walked {
-    const MIN: usize = 1_000_000;
-    const PER_ENTRY: usize = 8;
-
     /// Lets another operation be gone through, unless it was too much already for a
     /// document that has so many `entries`.
     #[inline]
-    pub(crate) fn go_on(&self, entries: usize) -> Option<Stepped> {
-        let most = Self::MIN.saturating_add(Self::PER_ENTRY.saturating_mul(entries));
+    pub(crate) fn go_on(&self, entries: usize, limits: &Limits) -> Option<Stepped> {
+        let more = limits.walk_per_entry.saturating_mul(entries);
+        let most = limits.walk_least.saturating_add(more);
         (self.0 <= most).then_some(Stepped(()))
     }
 
@@ -97,12 +97,13 @@ mod tests {
 
     #[test]
     fn a_document_is_gone_through_as_often_as_its_size_allows() {
+        let limits = Limits::default();
         let mut walked = Walked::default();
         walked.add(1_000_080);
-        assert!(walked.go_on(10).is_some());
+        assert!(walked.go_on(10, &limits).is_some());
         walked.add(1);
-        assert!(walked.go_on(10).is_none());
-        assert!(walked.go_on(11).is_some());
-        assert!(walked.go_on(usize::MAX).is_some());
+        assert!(walked.go_on(10, &limits).is_none());
+        assert!(walked.go_on(11, &limits).is_some());
+        assert!(walked.go_on(usize::MAX, &limits).is_some());
     }
 }

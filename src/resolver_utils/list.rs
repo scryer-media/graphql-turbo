@@ -157,7 +157,7 @@ impl<'a> ItemTexts<'a> {
                 }
                 self.items.push(Item::Waiting(future));
                 self.waits.add();
-                Ok(self.waits.has_room())
+                Ok(self.waits.has_room(scope.limits()))
             }
         }
     }
@@ -400,7 +400,7 @@ pub(super) async fn resolve_items<'a>(
     poll_fn(|cx| {
         if started {
             texts.go_on(cx.waker(), &scope)?;
-            if next == len || !texts.waits.has_room() {
+            if next == len || !texts.waits.has_room(scope.limits()) {
                 return texts.end(&scope);
             }
         }

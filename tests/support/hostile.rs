@@ -18,6 +18,7 @@ pub mod limits {
     pub const EXECUTION_ERRORS: usize = 200;
     pub const VALIDATION_ERRORS: usize = 20;
     pub const RECURSIVE_DEPTH: usize = 24;
+    pub const WAITING: usize = 16 * 1024;
 }
 
 /// Sets the limits for the builder of either kind of schema.
@@ -34,6 +35,7 @@ macro_rules! with_limits {
             .limit_execution_errors(limits::EXECUTION_ERRORS)
             .limit_validation_errors(limits::VALIDATION_ERRORS)
             .limit_recursive_depth(limits::RECURSIVE_DEPTH)
+            .limit_waiting(limits::WAITING)
     }};
 }
 

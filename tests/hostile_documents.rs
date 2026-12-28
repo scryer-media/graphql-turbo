@@ -37,9 +37,6 @@ async fn run(document: &Document) -> (Vec<Response>, Cost, Work) {
 /// How much of a response is not counted yet at most when it is found to be too long.
 const UNCOUNTED: usize = 64 * 1024;
 
-/// How many fields and items wait at once.
-const WAITING: usize = 16 * 1024;
-
 /// What a document may take.
 struct Bounds {
     /// Of one response.
@@ -62,7 +59,7 @@ impl Bounds {
         let len = document.len();
         // Only documents with this field have resolvers that wait.
         let waiting = if document.query.contains("later") {
-            WAITING
+            limits::WAITING
         } else {
             0
         };

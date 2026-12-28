@@ -20,7 +20,7 @@ impl<'a> Visitor<'a> for NoUnusedFragments {
         let usage = std::mem::take(&mut ctx.usage);
         let mut operations = usage.operations();
         if let Some(operation) = operations.next() {
-            reached.only_from(&usage, operation);
+            reached.only_from(&usage, operation, &ctx.limits);
         }
         for operation in operations {
             reached.follow(&usage, operation);

@@ -13,8 +13,10 @@ mod usage;
 mod utils;
 mod visitor;
 
+#[cfg(test)]
+pub(crate) use limits::MAX_ERRORS;
 pub use limits::ValidationMode;
-pub(crate) use limits::{Limits, MAX_COMPARISONS, MAX_ERRORS};
+pub(crate) use limits::{Limits, MAX_COMPARISONS};
 pub(crate) use usage::{DefinitionIndex, Variables as Definitions};
 pub(crate) use utils::{Input, UniqueNames, invalid_default, is_valid_input_value};
 pub(crate) use visitor::Misfits;
@@ -92,7 +94,7 @@ pub(crate) fn check_rules(
     }
 
     let mut ctx = VisitorContext::new(registry, doc, variables, operation_name);
-    ctx.max_errors = limits.errors;
+    ctx.limits = *limits;
     ctx.values = values;
     ctx.comparisons = Steps::new(limits.comparisons);
     let (costs, is_exact, cost_errors) = match (costs_known, operation) {
@@ -155,7 +157,7 @@ pub(crate) fn check_document(
         complexity: None,
         ..checks.limits
     };
-    ctx.max_errors = limits.errors;
+    ctx.limits = limits;
     ctx.comparisons = Steps::new(limits.comparisons);
     for (_, operation) in doc.operations.iter() {
         let checked = costs::calculate(&ctx, operation, &limits).and_then(|costs| {
@@ -469,7 +471,7 @@ mod tests {
             let document = parse_query(&query).unwrap();
             let mut visited = 0;
             let mut ctx = VisitorContext::new(&schema.0.env.registry, &document, None, None);
-            ctx.max_errors = 50;
+            ctx.limits.errors = 50;
             visit(&mut Counter(&mut visited), &mut ctx, &document);
             let start = &query[..query.len().min(40)];
             assert!(ctx.is_stopped(), "{start}");
@@ -484,7 +486,7 @@ mod tests {
         let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
         let document = parse_query("{ a b c }").unwrap();
         let mut ctx = VisitorContext::new(&schema.0.env.registry, &document, None, None);
-        ctx.max_errors = 3;
+        ctx.limits.errors = 3;
         let mut visited = 0;
         visit(&mut Counter(&mut visited), &mut ctx, &document);
         assert!(!ctx.is_stopped());

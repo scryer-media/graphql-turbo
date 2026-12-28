@@ -83,7 +83,7 @@ impl<'a> Visitor<'a> for SingleRootField<'a> {
         if operation_definition.node.ty != OperationType::Subscription {
             return;
         }
-        let Some(stepped) = ctx.reached.go_on(&self.walked, self.most) else {
+        let Some(stepped) = ctx.reached.go_on(&self.walked, self.most, &ctx.limits) else {
             return;
         };
         let before = self.walked.steps();
@@ -290,7 +290,7 @@ mod tests {
         let schema = Schema::new(Query, EmptyMutation, Events).unwrap();
         let document = parse_query(query).unwrap();
         let mut ctx = VisitorContext::new(&schema.0.env.registry, &document, None, None);
-        ctx.max_errors = max_errors;
+        ctx.limits.errors = max_errors;
         let mut rule = SingleRootField::default();
         crate::validation::visitor::visit(&mut rule, &mut ctx, &document);
         let errors = ctx.errors.iter().map(|err| {

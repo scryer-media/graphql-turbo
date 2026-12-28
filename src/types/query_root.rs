@@ -3,7 +3,7 @@
 
 use crate::{
     Any, Context, ErrorCode, SchemaEnv, ServerError, ServerResult, SimpleObject, Value,
-    budget::side_by_side::{Child, side_by_side},
+    budget::side_by_side::{Child, Siblings, side_by_side},
     context::QueryEnv,
     introspection::KnownSchema,
     model::{__Schema, __Type},
@@ -142,8 +142,9 @@ pub(crate) async fn resolve_query_field(
                 let entity = find_entity(root, ctx.with_index(at), &item.0);
                 Ok(Child::Waits(Box::pin(entity)))
             };
-            let spent = ctx.query_env.spent();
-            let entities = side_by_side(spent, representations.len(), find).await?;
+            let (spent, limits) = (ctx.query_env.spent(), &ctx.schema_env.limits);
+            let len = representations.len();
+            let entities = side_by_side(spent, limits, Siblings::Items, len, find).await?;
             Ok(Value::List(
                 entities
                     .into_iter()

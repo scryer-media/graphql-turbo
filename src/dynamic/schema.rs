@@ -273,6 +273,22 @@ impl SchemaBuilder {
         self
     }
 
+    /// Set how many fields and items of a request may wait at once. (default: 16,384)
+    ///
+    /// Each that waits has a future in memory, and nothing in the response yet. While so
+    /// many of them wait, no further item of a list or field of an object is begun, unless
+    /// none of that list or object waits. The next ones are begun as some of these are
+    /// done. So this never refuses a request, and the response is the same. The requests of
+    /// a batch count together.
+    ///
+    /// What a `DataLoader` is asked for later is in a later batch, so its batches have no
+    /// more keys than this.
+    #[must_use]
+    pub fn limit_waiting(mut self, max_waiting: usize) -> Self {
+        self.checks.limits.waiting = max_waiting;
+        self
+    }
+
     /// Set how many input values a request may read. (default: 10,000,000)
     ///
     /// The value of a variable is read wherever the variable is used, and each

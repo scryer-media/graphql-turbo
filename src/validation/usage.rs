@@ -23,6 +23,7 @@ use crate::{
         VariableDefinition,
     },
     registry::MetaTypeName,
+    validation::Limits,
 };
 
 #[derive(Copy, Clone)]
@@ -263,8 +264,13 @@ impl Reached {
 
     /// Lets a rule go on that counts what it `walked` itself, and at least `entries` of
     /// it for one operation.
-    pub(crate) fn go_on(&mut self, walked: &Walked, entries: usize) -> Option<Stepped> {
-        let stepped = walked.go_on(entries);
+    pub(crate) fn go_on(
+        &mut self,
+        walked: &Walked,
+        entries: usize,
+        limits: &Limits,
+    ) -> Option<Stepped> {
+        let stepped = walked.go_on(entries, limits);
         self.is_exhausted |= stepped.is_none();
         stepped.filter(|_| !self.is_exhausted)
     }
@@ -293,10 +299,15 @@ impl Reached {
 
     /// The definition itself and all that it leads to. Nothing any more once too
     /// much was gone through.
-    pub(crate) fn only_from(&mut self, usage: &Usage<'_>, from: usize) -> &[usize] {
+    pub(crate) fn only_from(
+        &mut self,
+        usage: &Usage<'_>,
+        from: usize,
+        limits: &Limits,
+    ) -> &[usize] {
         // Most documents have one operation, which several rules ask for.
         if self.from != Some(from) {
-            let stepped = self.walked.go_on(usage.total());
+            let stepped = self.walked.go_on(usage.total(), limits);
             let Some(stepped) = stepped.filter(|_| !self.is_exhausted) else {
                 self.is_exhausted = true;
                 return &[];

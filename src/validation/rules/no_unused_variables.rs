@@ -23,7 +23,7 @@ impl<'a> Visitor<'a> for NoUnusedVariables {
             }
             let variables = Variables::new(definitions);
             let mut used = vec![false; definitions.len()];
-            for index in reached.only_from(&usage, index) {
+            for index in reached.only_from(&usage, index, &ctx.limits) {
                 for variable in usage.variables(*index) {
                     if let Some(at) = variables.find(variable.name) {
                         used[at] = true;

@@ -15,7 +15,7 @@ use crate::{
     apart::{apart, boxed},
     budget::{
         Noted,
-        side_by_side::{Child, one_by_one, side_by_side},
+        side_by_side::{Child, Siblings, one_by_one, side_by_side},
     },
     dynamic::{
         FieldFuture, FieldValue, Object, ObjectAccessor, ResolverContext, Schema, Type, TypeRef,
@@ -116,10 +116,11 @@ pub(crate) async fn resolve_container<'a>(
         Some((_, merged)) => container.begin(merged),
         None => Ok(Child::Nothing),
     };
+    let limits = &ctx.schema_env.limits;
     let values = if serial {
         apart(|| one_by_one(fields.len(), begin)).await?
     } else {
-        apart(|| side_by_side(scope.spent(), fields.len(), begin)).await?
+        apart(|| side_by_side(scope.spent(), limits, Siblings::Fields, fields.len(), begin)).await?
     };
     Ok(Some(object_of(fields, values, noted)))
 }
@@ -585,8 +586,8 @@ async fn resolve_list<'a>(
             resolve_item(schema, ctx, groups, type_ref, value, unwanted)
         })))
     };
-    let spent = WriteScope::new(ctx).spent();
-    let items = apart(|| side_by_side(spent, values.len(), begin)).await?;
+    let (spent, limits) = (ctx.query_env.spent(), &ctx.schema_env.limits);
+    let items = apart(|| side_by_side(spent, limits, Siblings::Items, values.len(), begin)).await?;
     Ok(Some(list_of(items, noted)))
 }
 

@@ -62,6 +62,28 @@ const MAX_RESPONSE_BYTES: usize = 256 * 1024 * 1024;
 /// `i32`. A list of 1,000 ids to filter by for each of 10,000 objects is as many.
 const MAX_INPUT_VALUES: usize = 10_000_000;
 
+/// How many fields and items of a request wait at once, or of a batch of them, unless the
+/// schema says otherwise. Items of lists and fields of objects that come after them are
+/// not begun before some of these are there. Each list and each object has one that waits
+/// even so, or it would not go on.
+const MAX_WAITING: usize = 16 * 1024;
+
+/// The most memory that a request takes for no other reason than that others like it took
+/// as much, beyond what it has in its response so far. There is no more than a little
+/// for each object of a query, but a short query can have thousands of them.
+const MAX_AHEAD: usize = 1024 * 1024;
+
+/// How many selections the resolvers of a request look at before it counts. A thousand
+/// objects that each look at a thousand are as many.
+const MAX_LOOKED_AT: u32 = 1024 * 1024;
+
+/// How much of a document of any size the validation may go through for all of its
+/// operations.
+const MIN_WALKED: usize = 1_000_000;
+
+/// How often it may go through each thing in a larger one beyond that.
+const WALKED_PER_ENTRY: usize = 8;
+
 /// The limits of a schema.
 #[derive(Copy, Clone, Debug)]
 pub(crate) struct Limits {
@@ -76,6 +98,11 @@ pub(crate) struct Limits {
     pub(crate) response_bytes: usize,
     pub(crate) directives: usize,
     pub(crate) nested_directives: usize,
+    pub(crate) waiting: usize,
+    pub(crate) ahead: usize,
+    pub(crate) looked_at: u32,
+    pub(crate) walk_least: usize,
+    pub(crate) walk_per_entry: usize,
     pub(crate) aliases: Option<usize>,
     pub(crate) complexity: Option<usize>,
     pub(crate) depth: Option<usize>,
@@ -95,6 +122,11 @@ impl Default for Limits {
             response_bytes: MAX_RESPONSE_BYTES,
             directives: MAX_DIRECTIVES,
             nested_directives: MAX_NESTED_DIRECTIVES,
+            waiting: MAX_WAITING,
+            ahead: MAX_AHEAD,
+            looked_at: MAX_LOOKED_AT,
+            walk_least: MIN_WALKED,
+            walk_per_entry: WALKED_PER_ENTRY,
             aliases: None,
             complexity: None,
             depth: None,

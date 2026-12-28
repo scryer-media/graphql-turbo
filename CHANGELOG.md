@@ -311,6 +311,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `http::OriginPolicy` and `GraphQLSubscription::origin_policy`, for which web pages may
   open a WebSocket: `OriginPolicy::same_host()`, the default, `listed(..)` or `any()`.
   `InvalidOrigin::index` says which entry of a list is no origin.
+- `limit_waiting` of both schema builders says how many fields and items of a request, or
+  of a batch, wait at once. The default is 16,384, as many as without it. It refuses no
+  request: what comes after them is begun as some are done. A lower number takes less
+  memory for lists whose items wait, and gives a `DataLoader` smaller batches.
 
 ## [1.0.0]
 

@@ -669,9 +669,14 @@ mod dynamic {
     /// A long list of objects with many fields does not have all of them wait at once.
     #[tokio::test]
     async fn so_many_fields_wait_only() {
-        // `PENDING_AT_ONCE`, and one for each object on the way to it.
-        const MOST: usize = 16 * 1024 + 3;
-        let schema = build().limit_selections(usize::MAX).finish().unwrap();
+        const WAITING: usize = 16 * 1024;
+        // One more for each object on the way to it.
+        const MOST: usize = WAITING + 3;
+        let schema = build()
+            .limit_selections(usize::MAX)
+            .limit_waiting(WAITING)
+            .finish()
+            .unwrap();
         for (items, fields) in [(300, 100), (20_000, 1), (2, 10_000)] {
             let names = (0..fields).map(|at| format!("f{at}: waits "));
             let names = names.collect::<String>();

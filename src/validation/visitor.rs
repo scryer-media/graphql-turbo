@@ -26,6 +26,7 @@ use crate::{
     validation::suggestion::Suggestions,
     validation::usage::{Definition, DefinitionIndex, Reached, Usage, VariablePosition},
     validation::utils::InvalidValue,
+    validation::{Limits, MAX_COMPARISONS},
 };
 
 /// The field that every object, interface and union has without a definition.
@@ -48,8 +49,8 @@ pub struct VisitorContext<'a> {
     pub(crate) values: Values<'a>,
     pub(crate) operation_name: Option<&'a str>,
     pub(crate) errors: Vec<RuleError>,
-    /// How many errors are kept. One more stops the visit.
-    pub(crate) max_errors: usize,
+    /// The limits of the schema. One more error than these allow stops the visit.
+    pub(crate) limits: Limits,
     /// Whether there was one more.
     stopped: bool,
     /// The steps that the comparison of fields may take.
@@ -200,9 +201,9 @@ impl<'a> VisitorContext<'a> {
             values: Values::UNCOUNTED,
             operation_name,
             errors: Default::default(),
-            max_errors: super::MAX_ERRORS,
+            limits: Limits::default(),
             stopped: false,
-            comparisons: Steps::new(super::MAX_COMPARISONS),
+            comparisons: Steps::new(MAX_COMPARISONS),
             misfits: Misfits::None,
             usage: Default::default(),
             reached: Default::default(),
@@ -253,7 +254,7 @@ impl<'a> VisitorContext<'a> {
     /// Otherwise the error is not even made, and nothing else has to be looked at. A
     /// rule that can find many errors in one step reports each of them with this.
     pub(crate) fn report(&mut self, error: impl FnOnce() -> RuleError) -> bool {
-        if self.errors.len() >= self.max_errors {
+        if self.errors.len() >= self.limits.errors {
             self.stopped = true;
             return false;
         }
@@ -263,7 +264,7 @@ impl<'a> VisitorContext<'a> {
 
     pub(crate) fn append_errors(&mut self, errors: impl IntoIterator<Item = RuleError>) {
         for error in errors {
-            if self.errors.len() >= self.max_errors {
+            if self.errors.len() >= self.limits.errors {
                 self.stopped = true;
                 return;
             }
@@ -282,7 +283,7 @@ impl<'a> VisitorContext<'a> {
         names: impl Iterator<Item = &'n str>,
         input: &'a str,
     ) -> String {
-        if !self.registry.enable_suggestions || self.errors.len() >= self.max_errors {
+        if !self.registry.enable_suggestions || self.errors.len() >= self.limits.errors {
             return String::new();
         }
         self.suggestions.get(on, names, input)

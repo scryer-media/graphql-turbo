@@ -19,7 +19,7 @@ impl<'a> Visitor<'a> for NoUndefinedVariables {
         'operations: for index in usage.operations() {
             let (name, operation) = usage.operation(index);
             let variables = Variables::new(&operation.node.variable_definitions);
-            for index in reached.only_from(&usage, index) {
+            for index in reached.only_from(&usage, index, &ctx.limits) {
                 // One error for each variable of a definition, at its last use.
                 let mut undefined = None;
                 for variable in usage.variables(*index) {

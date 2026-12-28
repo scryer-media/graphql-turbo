@@ -11,10 +11,6 @@ use crate::{
     document_cache::PreparedOperation, error_order, validation::Limits,
 };
 
-/// How many selections the resolvers of a request look at before it counts. A thousand
-/// objects that each look at a thousand are as many.
-const LOOKED_AT: u32 = 1024 * 1024;
-
 impl Spent {
     /// Notes some more of the response of one request, which one task writes.
     #[inline]
@@ -38,7 +34,7 @@ impl Spent {
     /// each of a lot of objects, whose part of the response can be short. So beyond a number
     /// that few requests get to, each counts as a byte of the response, which is less than
     /// it takes if it is resolved.
-    pub(crate) fn add_looked_at(&self, count: usize) {
+    pub(crate) fn add_looked_at(&self, count: usize, limits: &Limits) {
         let more = u32::try_from(count).unwrap_or(u32::MAX);
         let before = self
             .looked_at
@@ -46,7 +42,7 @@ impl Spent {
                 Some(looked_at.saturating_add(more))
             })
             .unwrap_or_else(|looked_at| looked_at);
-        let counted = count.saturating_sub(LOOKED_AT.saturating_sub(before) as usize);
+        let counted = count.saturating_sub(limits.looked_at.saturating_sub(before) as usize);
         if counted > 0 {
             self.add_bytes(counted);
         }
@@ -83,7 +79,7 @@ impl Spent {
         let bytes = self.bytes.load(Ordering::Relaxed);
         let looked_at = self.looked_at.load(Ordering::Relaxed);
         // What the response has without the selections that count as some of it.
-        let written = bytes.saturating_sub(looked_at.saturating_sub(LOOKED_AT) as usize);
+        let written = bytes.saturating_sub(looked_at.saturating_sub(limits.looked_at) as usize);
         let (limit, code, message) = if bytes > limits.response_bytes
             && written <= limits.response_bytes
         {

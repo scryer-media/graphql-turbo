@@ -408,7 +408,7 @@ where
     let schema = TEST_HARNESS.get_or_init(|| Schema::new(Query, Mutation, Subscription).unwrap());
     let registry = &schema.0.env.registry;
     let mut ctx = VisitorContext::new(registry, doc, None, None);
-    ctx.max_errors = max_errors;
+    ctx.limits.errors = max_errors;
     let mut visitor = factory();
     visit(&mut visitor, &mut ctx, doc);
     let is_stopped = ctx.is_stopped();

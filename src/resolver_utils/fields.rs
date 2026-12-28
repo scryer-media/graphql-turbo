@@ -14,7 +14,7 @@ use crate::{
     Context, ContextSelectionSet, Error, ErrorCode, JsonWriter, Positioned, QueryPathNode,
     ServerError, ServerResult, Value,
     budget::{
-        Ahead, Kept, Noted, Spent,
+        Ahead, Kept, Noted,
         turns::{BLOCK, Turns},
     },
     parser::types::{
@@ -91,7 +91,7 @@ pub(crate) async fn resolve_object<'a>(
         Together::beside(rows, Ahead::NONE)
     } else {
         let slots = Row::<Slot<'a>>::bytes(set.slots());
-        Together::beside(rows + slots, room_of(&plan.futures, set.scope.spent()))
+        Together::beside(rows + slots, room_of(&plan.futures, &set.scope))
     };
     let contexts = if set.each || plan.plain == 0 {
         &[]
@@ -683,10 +683,7 @@ impl<'a> Fields<'a> {
         let (plan, scope) = (set.plan, &set.scope);
         let mut fields = after(&plan.fields, self.begun);
         let mut contexts_left = after(contexts, self.passed);
-        let mut out = self
-            .out
-            .take()
-            .unwrap_or_else(|| text_of(plan, scope.spent()));
+        let mut out = self.out.take().unwrap_or_else(|| text_of(plan, scope));
         while let Some(planned) = fields.next() {
             if plan.is_checked {
                 scope.check(&mut out).map_err(|err| *err)?;
@@ -833,7 +830,7 @@ impl<'a> Fields<'a> {
         // There is no text before there is a value for it.
         let out = self
             .out
-            .get_or_insert_with(|| text_of(set.plan, set.scope.spent()));
+            .get_or_insert_with(|| text_of(set.plan, &set.scope));
         if let Ok(returned) = result
             && let Some(planned) = set.next_with_slot(&mut self.written, out)
         {
@@ -945,7 +942,7 @@ impl<'a> Fields<'a> {
         let left = if self.write_until(at, set) {
             self.write_came(came, cx, set)?
         } else if came.is_leaf() {
-            let out = beside(&mut self.beside, set.plan, set.scope.spent());
+            let out = beside(&mut self.beside, set.plan, &set.scope);
             let from = out.mark();
             let left = poll_left(came.write(&set.scope, out)?, cx, out)?;
             if left.is_none() {
@@ -992,7 +989,7 @@ impl<'a> Fields<'a> {
         let mut out = self
             .out
             .take()
-            .unwrap_or_else(|| text_of(set.plan, set.scope.spent()));
+            .unwrap_or_else(|| text_of(set.plan, &set.scope));
         while let Some(planned) = set.plan.fields.get(self.written) {
             if at == self.next && Self::has_slot(set, planned) {
                 self.out = Some(out);
@@ -1174,7 +1171,7 @@ impl<'a> Fields<'a> {
             }
             Source::Quick(slot) if !set.apart(planned) => {
                 let ctx = set.context(planned);
-                let out = beside(&mut self.beside, set.plan, set.scope.spent());
+                let out = beside(&mut self.beside, set.plan, &set.scope);
                 let from = out.mark();
                 write_quick(&set.object, planned, slot, &set.scope, &ctx, out)
                     .map_err(|err| *err)?;
@@ -1257,7 +1254,7 @@ impl<'a> Fields<'a> {
     /// Writes a field the object holds beside the text, or starts its resolver
     /// if it has to wait.
     fn held_slot(&mut self, set: &Set<'a>, planned: &'a PlannedField, slot: u16) -> Slot<'a> {
-        let out = beside(&mut self.beside, set.plan, set.scope.spent());
+        let out = beside(&mut self.beside, set.plan, &set.scope);
         let from = out.mark();
         if set.write_held(planned, slot, out) {
             Slot::Beside(from, out.mark())
@@ -1272,10 +1269,7 @@ impl<'a> Fields<'a> {
     /// there is room for what has to wait even so.
     fn write_rest(&mut self, cx: &std::task::Context<'_>, set: &Set<'a>) -> ServerResult<()> {
         let plan = set.plan;
-        let mut out = self
-            .out
-            .take()
-            .unwrap_or_else(|| text_of(plan, set.scope.spent()));
+        let mut out = self.out.take().unwrap_or_else(|| text_of(plan, &set.scope));
         while let Some(planned) = plan.fields.get(self.written) {
             if plan.is_checked {
                 set.scope.check(&mut out).map_err(|err| *err)?;
@@ -1382,7 +1376,7 @@ impl<'a> Set<'a> {
     fn has_room(&self, waiting: u32) -> bool {
         waiting == 0 || {
             self.count_waiting(waiting);
-            self.scope.spent().has_room()
+            self.scope.spent().has_room(self.scope.limits())
         }
     }
 
@@ -1643,9 +1637,9 @@ fn no_value(ctx: &Context<'_>) -> ServerError {
 const AROUND: usize = 9;
 
 /// The text of an object, with room for about what the last one took.
-fn text_of(plan: &Plan, spent: &Spent) -> JsonWriter {
+fn text_of(plan: &Plan, scope: &WriteScope<'_>) -> JsonWriter {
     // A key asks for more room than it takes.
-    writer(take_room(&plan.size, spent))
+    writer(take_room(&plan.size, scope))
 }
 
 fn writer(room: Ahead) -> JsonWriter {
@@ -1653,8 +1647,12 @@ fn writer(room: Ahead) -> JsonWriter {
 }
 
 /// The text beside that of an object.
-fn beside<'t>(text: &'t mut Option<JsonWriter>, plan: &Plan, spent: &Spent) -> &'t mut JsonWriter {
-    text.get_or_insert_with(|| writer(take_room(&plan.beside, spent)))
+fn beside<'t>(
+    text: &'t mut Option<JsonWriter>,
+    plan: &Plan,
+    scope: &WriteScope<'_>,
+) -> &'t mut JsonWriter {
+    text.get_or_insert_with(|| writer(take_room(&plan.beside, scope)))
 }
 
 /// The most room for a text of which nothing is written yet. One that gets longer than
@@ -1671,8 +1669,8 @@ const LEAST_ROOM: usize = 512;
 /// together have no more than twice [`MOST_ROOM`] beyond [`LEAST_ROOM`] for each. A
 /// request with thousands of plans has [`Spent::take_ahead`] for all of them.
 #[inline]
-fn take_room(size: &AtomicUsize, spent: &Spent) -> Ahead {
-    let room = room_of(size, spent);
+fn take_room(size: &AtomicUsize, scope: &WriteScope<'_>) -> Ahead {
+    let room = room_of(size, scope);
     if room.size() > LEAST_ROOM {
         size.store((room.size() / 2).max(LEAST_ROOM), Ordering::Relaxed);
     }
@@ -1682,8 +1680,9 @@ fn take_room(size: &AtomicUsize, spent: &Spent) -> Ahead {
 /// As much as the last ones took, or [`LEAST_ROOM`] for a request that took too much for
 /// this reason already.
 #[inline]
-fn room_of(size: &AtomicUsize, spent: &Spent) -> Ahead {
-    spent.take_ahead(size.load(Ordering::Relaxed), LEAST_ROOM)
+fn room_of(size: &AtomicUsize, scope: &WriteScope<'_>) -> Ahead {
+    let size = size.load(Ordering::Relaxed);
+    scope.spent().take_ahead(size, LEAST_ROOM, scope.limits())
 }
 
 /// Notes how long the text of an object is, for the room the next one gets.

@@ -796,7 +796,7 @@ impl<'e, 'r> Waiting<'e, 'r> {
                 return Poll::Ready(());
             }
         }
-        while self.begun < len && waits.has_room() {
+        while self.begun < len && waits.has_room(scope.limits()) {
             let at = self.begun;
             self.begun += 1;
             let mut cx = TaskContext::from_waker(self.turns.waker(at, cx.waker()));

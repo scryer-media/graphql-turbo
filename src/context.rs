@@ -1418,7 +1418,7 @@ impl<'a> SelectedFragment<'a> {
     pub fn selections(&self) -> impl Iterator<Item = Selected<'a>> + use<'a> {
         let around = *self;
         let spent = around.context.query_env.spent();
-        spent.add_looked_at(around.items.len());
+        spent.add_looked_at(around.items.len(), &around.context.schema_env.limits);
         around.items.iter().filter_map(move |item| {
             let (condition, selection_set) = match &item.node {
                 Selection::Field(field) => {
@@ -1473,7 +1473,7 @@ struct SelectionFieldsIter<'a> {
 impl<'a> SelectionFieldsIter<'a> {
     fn enter(&mut self, items: &'a [Positioned<Selection>]) {
         let spent = self.context.query_env.spent();
-        spent.add_looked_at(items.len());
+        spent.add_looked_at(items.len(), &self.context.schema_env.limits);
         self.iter.push(items.iter());
     }
 }

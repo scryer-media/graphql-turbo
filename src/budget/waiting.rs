@@ -6,11 +6,7 @@
 use std::sync::atomic::Ordering;
 
 use super::Spent;
-
-/// How many fields and items of a request wait at once, or of a batch of them. Items of
-/// lists and fields of objects that come after them are not begun before some of these are
-/// there. Each list and each object has one that waits even so, or it would not go on.
-const PENDING_AT_ONCE: u32 = 16 * 1024;
+use crate::validation::Limits;
 
 impl Spent {
     /// Counts all but one of the `waiting` that wait together, of which `counted` are
@@ -28,8 +24,8 @@ impl Spent {
 
     /// Whether another field or item may be begun next to one that waits.
     #[inline]
-    pub(crate) fn has_room(&self) -> bool {
-        self.pending.load(Ordering::Relaxed) < PENDING_AT_ONCE
+    pub(crate) fn has_room(&self, limits: &Limits) -> bool {
+        (self.pending.load(Ordering::Relaxed) as usize) < limits.waiting
     }
 
     #[inline]
@@ -60,8 +56,8 @@ impl<'a> Waits<'a> {
 
     /// Whether another one may be begun.
     #[inline]
-    pub(crate) fn has_room(&self) -> bool {
-        self.count == 0 || self.spent.has_room()
+    pub(crate) fn has_room(&self, limits: &Limits) -> bool {
+        self.count == 0 || self.spent.has_room(limits)
     }
 
     /// One more waits.
@@ -76,6 +72,19 @@ impl<'a> Waits<'a> {
     pub(crate) fn remove(&mut self) {
         self.count -= 1;
         self.spent.pending.fetch_sub(1, Ordering::Relaxed);
+    }
+
+    /// Whether another one may be begun next to `waiting` that wait, of which not all
+    /// have to be counted here.
+    #[inline]
+    pub(crate) fn has_room_next_to(&self, waiting: u32, limits: &Limits) -> bool {
+        waiting == 0 || self.spent.has_room(limits)
+    }
+
+    /// Counts all but one of `waiting`, whatever was counted before.
+    #[inline]
+    pub(crate) fn set_others(&mut self, waiting: u32) {
+        self.count = self.spent.count_others(self.count, waiting);
     }
 
     /// Counts those that wait together with one that is counted already, or that has
