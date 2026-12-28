@@ -600,6 +600,84 @@ fn a_refusal_has_the_type_that_was_asked_for() {
     }
 }
 
+/// A refusal says what is wrong, and nothing of what the client sent.
+#[test]
+fn the_input_is_not_in_a_refusal() {
+    let none = ("x-other", "");
+    let json = ("content-type", JSON);
+    let preflight = ("x-graphql-turbo-preflight", "1");
+    let from_a_page = "This request could come from any web page.";
+    let content_type = "The content type has to be ";
+    let variables = "Invalid request: the parameter `variables` is invalid: ";
+    let batch = "Batch requests are not supported";
+    let method = "GraphQL only supports GET and POST requests";
+    for (method, query, headers, body, status, message) in [
+        (
+            "GET",
+            "variables=%7Bhunter2",
+            [preflight, none],
+            "",
+            400,
+            variables,
+        ),
+        ("GET", "query=hunter2", [none, none], "", 400, from_a_page),
+        (
+            "POST",
+            "",
+            [json, none],
+            "{hunter2",
+            400,
+            "Invalid request: ",
+        ),
+        (
+            "POST",
+            "",
+            [json, none],
+            r#"[{"query":"{ hunter2 }"},"#,
+            422,
+            batch,
+        ),
+        ("POST", "", [none, none], "{hunter2", 415, content_type),
+        (
+            "POST",
+            "",
+            [("content-type", "text/plain"), none],
+            "{hunter2",
+            415,
+            content_type,
+        ),
+        ("PUT", "", [none, none], "", 405, method),
+        ("POST", "", [json, ("accept", "text/html")], "", 406, ""),
+    ] {
+        let head = RequestHead {
+            method,
+            query,
+            authority: None,
+            headers,
+        };
+        let body = || stream::iter([Ok(body.into())]).boxed();
+        let request = async {
+            let request = IncomingRequest::new(&head, RequestOptions::default(), body);
+            request?.single().await
+        };
+        let refused = request.now_or_never().unwrap().err().unwrap().to_http();
+        assert_eq!(refused.status(), status, "{head:?}");
+        let allow = refused.headers().get("allow").map(|value| value.as_bytes());
+        assert_eq!(
+            allow,
+            (status == 405).then_some(&b"GET, POST"[..]),
+            "{head:?}"
+        );
+        let ResponseBody::Full(body) = refused.into_body() else {
+            panic!("the refusal is a stream");
+        };
+        let body = String::from_utf8(body).unwrap();
+        let expected = format!(r#"{{"errors":[{{"message":"{message}"#);
+        assert!(body.starts_with(&expected), "{body}");
+        assert!(!body.contains("hunter2"), "{body}");
+    }
+}
+
 /// Such a type is none that the server knows, whatever a part of it says.
 #[test]
 fn a_content_type_that_is_no_text_is_not_supported() {

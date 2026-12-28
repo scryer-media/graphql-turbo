@@ -76,6 +76,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and the connection ends for a larger one. With axum it could have 16 MiB. A message of
   several frames can have `max_json_size`, which is 16 MiB. If your clients send longer
   messages without splitting them, set `WebSocketOptions::max_frame_size`.
+  The code is 1009, as for a message that is too long.
+- axum: `graphql-turbo-axum` needs axum 0.8.9 or later of 0.8. With the feature `ws` it
+  depends on `tungstenite` in the version that axum has, to tell from its error that a frame
+  is too large. No other crate is built for this.
 - axum, actix-web: the server asks the client of a WebSocket every 30 seconds whether it is
   there, and closes the connection with the code 3008 if nothing came until the next time.
   Clients of `graphql-transport-ws` get a `ping` message and have to answer it, and those

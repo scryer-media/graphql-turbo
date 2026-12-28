@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
-//! What a connection takes while nothing happens on it.
+//! What a client sends over a WebSocket, and what a connection takes.
 
 #![cfg(feature = "ws")]
 
@@ -67,11 +67,15 @@ fn serve(
 }
 
 async fn send(client: &mut DuplexStream, message: &str) {
-    let length = (message.len() as u64).to_be_bytes();
+    send_frame(client, 0x81, message.as_bytes()).await;
+}
+
+async fn send_frame(client: &mut DuplexStream, kind: u8, payload: &[u8]) {
+    let length = (payload.len() as u64).to_be_bytes();
     // The mask is of zeros, which changes nothing.
-    let head = [&[0x81, 0x80 | 127], &length[..], &[0; 4]].concat();
+    let head = [&[kind, 0x80 | 127], &length[..], &[0; 4]].concat();
     client.write_all(&head).await.unwrap();
-    client.write_all(message.as_bytes()).await.unwrap();
+    client.write_all(payload).await.unwrap();
 }
 
 /// The next message, which is a short one.
@@ -147,4 +151,61 @@ async fn a_message_longer_than_the_buffer_arrives_whole() {
             r#"{"type":"complete","id":"1"}"#
         );
     }
+}
+
+/// The server says why it closes the connection, and nothing of what it was sent.
+#[tokio::test]
+async fn a_frame_and_a_message_have_a_limit() {
+    const FRAME: usize = 1024;
+    const MESSAGE: usize = 4 * 1024;
+    /// The first byte of a frame of text: alone, the first of several, and those after it.
+    const WHOLE: u8 = 0x81;
+    const FIRST: u8 = 0x01;
+    const NEXT: u8 = 0x00;
+    const LAST: u8 = 0x80;
+    let service = service().options(WebSocketOptions::default().max_frame_size(FRAME));
+    let server = serve(service, MESSAGE);
+    let ping = |length: usize| format!("{:<length$}", r#"{"type":"ping"}"#);
+    let whole = |length: usize| vec![(WHOLE, ping(length))];
+    let in_parts = |length: usize| {
+        let mut message = ping(length);
+        let mut frames = Vec::new();
+        while message.len() > FRAME {
+            let rest = message.split_off(FRAME);
+            let kind = if frames.is_empty() { FIRST } else { NEXT };
+            frames.push((kind, std::mem::replace(&mut message, rest)));
+        }
+        frames.push((LAST, message));
+        frames
+    };
+    for (frames, is_taken) in [
+        (whole(FRAME), true),
+        (whole(FRAME + 1), false),
+        (in_parts(MESSAGE), true),
+        (in_parts(MESSAGE + 1), false),
+        // More than the server itself puts together.
+        (in_parts(MESSAGE + 2 * FRAME), false),
+    ] {
+        let mut client = connect(&server).await;
+        for (kind, payload) in frames {
+            send_frame(&mut client, kind, payload.as_bytes()).await;
+        }
+        if is_taken {
+            assert_eq!(receive(&mut client).await, r#"{"type":"pong"}"#);
+            continue;
+        }
+        let mut sent = Vec::new();
+        client.read_to_end(&mut sent).await.unwrap();
+        let reason = b"The message is too large";
+        let close = [&[0x88, 2 + 24, 0x03, 0xf1], &reason[..]].concat();
+        assert_eq!(sent, close);
+    }
+
+    // The header of a frame says it already.
+    let mut client = connect(&server).await;
+    let header = [&[WHOLE, 0x80 | 127], &u64::MAX.to_be_bytes()[..], &[0; 4]].concat();
+    client.write_all(&header).await.unwrap();
+    let mut sent = Vec::new();
+    client.read_to_end(&mut sent).await.unwrap();
+    assert_eq!(sent[..4], [0x88, 2 + 24, 0x03, 0xf1]);
 }

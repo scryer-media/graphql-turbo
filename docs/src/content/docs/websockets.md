@@ -110,10 +110,7 @@ The older protocol has the message `connection_error` for some of these, with th
 
 ## Differences between the servers
 
-A connection behaves the same with axum and actix-web, but for two things that their WebSocket libraries decide:
-
-- A frame above `max_frame_size` closes the connection with the code 1009 with actix-web. With axum the connection ends without a code. A message that is above `max_json_size`, in one frame or in several, is closed with 1009 with both.
-- `WebSocketOptions::read_buffer_size` is only for axum. It is 4 KiB: how much of a client is read at once, and what each open connection keeps for that. It is no limit for a message.
+A connection behaves the same with axum and actix-web. Only `WebSocketOptions::read_buffer_size` is for axum alone, as the WebSocket library of actix-web has no such setting. It is 4 KiB: how much of a client is read at once, and what each open connection keeps for that. It is no limit for a message.
 
 In a handler of your own with `GraphQLWebSocket` for axum, `WebSocketUpgrade` has these settings: `max_frame_size`, which is 16 MiB there, `max_message_size` and `read_buffer_size`, which is 128 KiB.
 

@@ -3,6 +3,7 @@
 
 use std::{
     convert::Infallible,
+    error::Error as _,
     future::{self, Future},
     pin::Pin,
     sync::Arc,
@@ -32,6 +33,7 @@ use graphql_turbo::{
 use tower_service::Service;
 #[cfg(feature = "tracing")]
 use tracing::{Instrument, Span};
+use tungstenite::error::CapacityError;
 
 use crate::{
     extract::{self, RequestData},
@@ -350,6 +352,7 @@ where
             Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Close(_))) => {
                 Some(WsFrame::Alive)
             }
+            Some(Err(error)) if is_too_large(&error) => Some(WsFrame::TooLarge),
             Some(Err(_)) | None => None,
         })
     }
@@ -374,6 +377,18 @@ where
     fn poll_flush(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), WsClosed>> {
         self.0.as_mut().poll_flush(cx).map_err(|_| WsClosed)
     }
+}
+
+/// Whether a frame or a message has more bytes than the connection was accepted with. axum
+/// has the error of its WebSocket library without naming its type.
+fn is_too_large(error: &Error) -> bool {
+    let error = error.source().and_then(|error| error.downcast_ref());
+    matches!(
+        error,
+        Some(tungstenite::Error::Capacity(
+            CapacityError::MessageTooLong { .. }
+        ))
+    )
 }
 
 /// The two halves of a socket.
