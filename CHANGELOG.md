@@ -74,6 +74,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   document spreads.
 - A response with errors has `Cache-Control: no-store` also if a resolver sets that
   header, and in every case the `Vary` that a response without errors has.
+- `MultipartOptions::max_file_size` holds for the parts `operations` and `map` of a
+  multipart request too, if it is smaller than `max_json_size`.
 
 ### Added
 

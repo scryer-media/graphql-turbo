@@ -74,7 +74,7 @@ These are methods of `http::RequestOptions`, which the integrations take:
 
 | Method | Default | What it counts |
 | --- | --- | --- |
-| `max_file_size` | 256 MiB | The bytes of one file. |
+| `max_file_size` | 256 MiB | The bytes of one file, and of every other part. The parts with JSON also have the limit `max_json_size`. |
 | `max_num_files` | 64 | The files of a request. |
 | `max_upload_size` | 1 GiB | The bytes of all files of a request together. |
 | `max_upload_memory` | 64 MiB | The bytes of all files that are kept in memory, which is without the feature `tempfile`. |

@@ -40,6 +40,12 @@ async fn receive(
 ) -> Result<BatchRequest, ParseRequestError> {
     let opts = request_opts.multipart;
     let mut multipart = MultipartReader::new(body, boundary, opts)?;
+    // The limit of a part holds for those of JSON as well.
+    let max_json_size = opts
+        .max_file_size
+        .map_or(request_opts.max_json_size, |max| {
+            max.min(request_opts.max_json_size)
+        });
 
     let mut request = None;
     let mut map: Option<FilesMap> = None;
@@ -67,11 +73,11 @@ async fn receive(
                         "a multipart request inside a multipart request".into(),
                     ));
                 }
-                let body = multipart.content(request_opts.max_json_size).await?;
+                let body = multipart.content(max_json_size).await?;
                 request = Some(super::parse_batch(&body, request_opts)?);
             }
             Some("map") => {
-                let body = multipart.content(request_opts.max_json_size).await?;
+                let body = multipart.content(max_json_size).await?;
                 if has_more_values(&body, request_opts.max_json_values) {
                     let max = request_opts.max_json_values;
                     return Err(ParseRequestError::TooManyValues(max));

@@ -156,7 +156,7 @@ async fn test_batching() {
 async fn test_file_limits() {
     let body = body(&[
         ("operations", None, r#"{"query":"{a}"}"#),
-        ("map", None, r#"{ "0": [], "1": [] }"#),
+        ("map", None, r#"{"0":[],"1":[]}"#),
         ("0", Some(("a", "text/plain")), "0123456789abcdef"),
         ("1", Some(("b", "text/plain")), "0123456789abcdef"),
     ]);
@@ -526,6 +526,40 @@ async fn test_json_limit() {
         )
         .await;
         assert_eq!(result.is_ok(), fits);
+    }
+}
+
+/// The limit of a part holds for the two parts of JSON too, if it is the smaller one.
+#[tokio::test]
+async fn test_json_parts_have_the_limit_of_a_part() {
+    const REQUEST: &str = r#"{"query":"{ value }"}"#;
+    let padded = |text: &str| format!("{text:<64}");
+    for (operations, map) in [
+        (padded(REQUEST), "{}".into()),
+        (REQUEST.into(), padded("{}")),
+    ] {
+        let body = body(&[("operations", None, &operations), ("map", None, &map)]);
+        for (json, part, limit) in [
+            (1000, Some(64), None),
+            (1000, Some(63), Some(63)),
+            (63, Some(1000), Some(63)),
+            (63, None, Some(63)),
+            (64, None, None),
+        ] {
+            let result = receive_batch_body(
+                Some("multipart/form-data; boundary=----WebKitFormBoundary7MA4YWxkTrZu0gW"),
+                body.as_bytes(),
+                RequestOptions::default()
+                    .max_json_size(json)
+                    .multipart(MultipartOptions::default().max_file_size(part)),
+            )
+            .await;
+            match result {
+                Ok(_) => assert_eq!(limit, None),
+                Err(ParseRequestError::PayloadTooLarge(max)) => assert_eq!(limit, Some(max)),
+                Err(err) => panic!("{err}"),
+            }
+        }
     }
 }
 

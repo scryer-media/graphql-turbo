@@ -74,7 +74,7 @@ assert_eq!(response.errors[0].sent_code().as_deref(), Some("ALIAS_LIMIT_EXCEEDED
 
 | 方法 | 默认值 | 计算什么 |
 | --- | --- | --- |
-| `max_file_size` | 256 MiB | 一个文件的字节。 |
+| `max_file_size` | 256 MiB | 一个文件的字节，也包括其他每个部分的字节。JSON 部分同时受 `max_json_size` 限制。 |
 | `max_num_files` | 64 | 一个请求的文件。 |
 | `max_upload_size` | 1 GiB | 一个请求的所有文件的总字节。 |
 | `max_upload_memory` | 64 MiB | 保存在内存中的所有文件的字节，即没有启用特性 `tempfile` 时。 |
