@@ -541,6 +541,57 @@ pub async fn test_query_over_websocket() {
     );
 }
 
+/// The messages of a query are its one answer, whatever it leaves for later elsewhere.
+#[cfg(feature = "incremental-delivery")]
+#[tokio::test]
+pub async fn test_query_with_defer_over_websocket() {
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn value(&self) -> i32 {
+            999
+        }
+        async fn other(&self) -> Vec<i32> {
+            vec![1, 2]
+        }
+    }
+
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+    let query = "{ value ... @defer { other @stream } }";
+    for (protocol, start, next) in [
+        (WebSocketProtocols::GraphQLWS, "subscribe", "next"),
+        (
+            WebSocketProtocols::SubscriptionsTransportWS,
+            "start",
+            "data",
+        ),
+    ] {
+        let (mut tx, rx) = mpsc::unbounded();
+        let mut stream = http::WebSocket::new(schema.clone(), rx, protocol);
+        tx.send(r#"{"type":"connection_init"}"#.to_owned())
+            .await
+            .unwrap();
+        stream.next().await.unwrap();
+        let payload = value!({ "query": query });
+        let message = value!({ "type": start, "id": "1", "payload": payload });
+        tx.send(serde_json::to_string(&message).unwrap())
+            .await
+            .unwrap();
+        for expected in [
+            value!({
+                "type": next,
+                "id": "1",
+                "payload": { "data": { "value": 999, "other": [1, 2] } },
+            }),
+            value!({ "type": "complete", "id": "1" }),
+        ] {
+            let text = stream.next().await.unwrap().into_text().unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), expected);
+        }
+    }
+}
+
 #[tokio::test]
 pub async fn test_start_before_connection_init() {
     struct Query;
