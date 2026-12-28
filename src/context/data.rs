@@ -69,6 +69,7 @@ impl Data {
         self.0.insert(ty, data);
     }
 
+    #[inline(never)]
     pub(crate) fn merge(&mut self, other: Data) {
         self.0.extend(other.0);
     }

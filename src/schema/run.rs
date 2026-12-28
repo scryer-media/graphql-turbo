@@ -420,6 +420,9 @@ pub(crate) fn no_object() -> ServerError {
 }
 
 /// The response to an operation that the schema, or the request, has no root for.
+// Out of the futures that every request polls, as is the one below.
+#[cold]
+#[inline(never)]
 fn no_root(operation: OperationType) -> Response {
     Response::from_request_errors(vec![ServerError::coded(
         ErrorCode::OperationNotSupported,
@@ -429,6 +432,8 @@ fn no_root(operation: OperationType) -> Response {
 }
 
 /// The response to a subscription where there can only be one response.
+#[cold]
+#[inline(never)]
 fn no_stream() -> Response {
     Response::from_request_errors(vec![ServerError::coded(
         ErrorCode::OperationNotSupported,

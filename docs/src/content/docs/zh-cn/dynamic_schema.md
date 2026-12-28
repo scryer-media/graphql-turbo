@@ -61,6 +61,8 @@ assert_eq!(
 
 `Object`、`InputObject`、`Enum`、`Interface`、`Union`、`Scalar` 和 `Subscription` 是构建器，`register` 把它们逐个添加到模式。操作类型的名称传给 `Schema::build`。`finish` 检查整个模式，并返回说明错误所在的 `SchemaError`。
 
+您注册的每个类型都在模式中，即使没有任何地方引用它：SDL 和内省都会包含它。[由 Rust 类型定义的模式](define_schema.md)自行收集类型，因此只包含从根类型可以到达的类型、带有 Federation 键的类型，以及您手动注册的类型。
+
 `TypeRef` 指定类型，以及它是否可以为 `null`、是否为列表：
 
 | | |

@@ -269,4 +269,20 @@ mod tests {
             assert_eq!(response.errors.len(), errors, "{at}");
         }
     }
+
+    /// Nothing leads to it, but it was asked for.
+    #[test]
+    fn a_registered_type_stays() {
+        let query =
+            Object::new("Query").field(Field::new("a", TypeRef::named(TypeRef::INT), |_| {
+                FieldFuture::Value(None)
+            }));
+        let schema = Schema::build("Query", None, None)
+            .register(query)
+            .register(Enum::new("Alone").item("ONE"))
+            .finish()
+            .unwrap();
+        let sdl = schema.sdl();
+        assert!(sdl.contains("enum Alone {\n\tONE\n}"), "{sdl}");
+    }
 }

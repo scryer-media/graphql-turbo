@@ -61,6 +61,8 @@ assert_eq!(
 
 `Object`, `InputObject`, `Enum`, `Interface`, `Union`, `Scalar` and `Subscription` are builders, and `register` adds each to the schema. The names of the operation types go to `Schema::build`. `finish` checks the whole, and returns a `SchemaError` that says what is wrong.
 
+Every type that you register is in the schema, also one that nothing leads to: the SDL and introspection have it. A [schema of Rust types](define_schema.md) finds its types itself, so it has only those that its roots lead to, those with a federation key, and those you register by hand.
+
 `TypeRef` names a type, with or without `null` and lists:
 
 | | |
