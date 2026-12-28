@@ -19,7 +19,7 @@ use crate::{
         GeneratorResult, Named, Names, Text, allow_async, allow_signatures, extract_input_args,
         gen_directive_calls, get_cfg_attrs, get_crate_path, get_rustdoc, get_type_path_and_name,
         is_trait_object, odd_name, parse_graphql_attrs, quiet, remove_graphql_attrs, some_text,
-        type_name_of, while_checked,
+        type_name_of, while_checked, without_parameters,
     },
     validators::Check,
 };
@@ -354,7 +354,7 @@ pub fn generate(
                     &crate_name,
                     &object_args.directives,
                     TypeDirectiveLocation::Object,
-                ),
+                )?,
             ),
         )),
     };
@@ -452,13 +452,7 @@ pub fn generate(
             let gql_typename = &concrete.name;
             Named::Type.check(gql_typename, &self_ty)?;
             let params = &concrete.params.0;
-            let ty = {
-                let s = quote!(#self_ty).to_string();
-                match s.rfind('<') {
-                    Some(pos) => syn::parse_str(&s[..pos]).unwrap(),
-                    None => self_ty.clone(),
-                }
-            };
+            let ty = without_parameters(self_ty);
             let concrete_type = quote! { #ty<#(#params),*> };
 
             let def_bounds = if !concrete.bounds.0.is_empty() {

@@ -139,8 +139,13 @@ wire_names! {
     OperationResolutionFailure = "OPERATION_RESOLUTION_FAILURE",
     /// The schema or the transport has no operations of this type.
     OperationNotSupported = "OPERATION_NOT_SUPPORTED",
-    /// What came over HTTP is not a GraphQL request.
+    /// What came over HTTP can be read, but is not a GraphQL request.
     BadRequest = "BAD_REQUEST",
+    /// The body of a request, or the variables or the extensions in its URL, are not
+    /// JSON. The extensions have the `line` and the `column`, if they are known.
+    InvalidJson = "INVALID_JSON",
+    /// The body of a request did not arrive as a whole.
+    BodyNotReceived = "BODY_NOT_RECEIVED",
     /// The server is at fault, not the request.
     InternalServerError = "INTERNAL_SERVER_ERROR",
     /// The fields are nested deeper than `limit_depth` allows. The extensions
@@ -176,13 +181,18 @@ wire_names! {
     /// `limit_response_bytes` allows. The extensions have the `limit`.
     TooManyLookaheadSelections = "TOO_MANY_LOOKAHEAD_SELECTIONS",
     /// The arguments of a request take more values than `limit_input_values`
-    /// allows, or its JSON has more than `max_json_values` does. The extensions have
-    /// the `limit`.
+    /// allows. The extensions have the `limit`.
     TooManyInputValues = "TOO_MANY_INPUT_VALUES",
+    /// The JSON of a request has more values than `max_json_values` allows. The
+    /// extensions have the `limit`.
+    TooManyJsonValues = "TOO_MANY_JSON_VALUES",
     /// A client opens more operations over one connection than `max_operations` of
     /// a WebSocket allows, or larger ones than `max_operations_size` does. The
     /// extensions have the `limit`, and for the size the `unit`, `BYTES`.
     TooManyOperations = "TOO_MANY_OPERATIONS",
+    /// A client opens an operation over a WebSocket of a server that stops. It can open
+    /// one on another connection.
+    ServerShuttingDown = "SERVER_SHUTTING_DOWN",
     /// There are more aliases than `limit_aliases` allows. The extensions have
     /// the `limit`.
     AliasLimitExceeded = "ALIAS_LIMIT_EXCEEDED",
@@ -369,7 +379,11 @@ impl ErrorCode {
             | Self::OperationResolutionFailure
             | Self::OperationNotSupported
             | Self::BadRequest
+            | Self::InvalidJson
+            | Self::BodyNotReceived
+            | Self::TooManyJsonValues
             | Self::InternalServerError
+            | Self::ServerShuttingDown
             | Self::TooManyOperations
             | Self::BatchTooLarge
             | Self::BatchNotSupported
@@ -410,8 +424,16 @@ impl ErrorCode {
 pub(crate) const fn status_for(code: Option<ErrorCode>, negotiated: ResponseFormat) -> StatusCode {
     match (negotiated, code) {
         (ResponseFormat::LegacyJson, _) => StatusCode::OK,
-        (_, Some(code)) => code.refusal_status(),
-        (_, None) => StatusCode::BAD_REQUEST,
+        (_, code) => status_of(code),
+    }
+}
+
+/// The status of what is refused with `code`, or without one.
+#[cfg(feature = "resolvers")]
+pub(crate) const fn status_of(code: Option<ErrorCode>) -> StatusCode {
+    match code {
+        Some(code) => code.refusal_status(),
+        None => StatusCode::BAD_REQUEST,
     }
 }
 
@@ -429,10 +451,17 @@ impl ErrorCode {
         )
     }
 
-    const fn refusal_status(self) -> StatusCode {
+    /// The status of a request that is refused with this code, by the transport or by
+    /// GraphQL. No other place has one.
+    ///
+    /// What is too large as it was sent has 413. What GraphQL makes of it, or the text
+    /// of the document, has 422 if it is past a limit.
+    pub(crate) const fn refusal_status(self) -> StatusCode {
         match self {
             Self::PersistedQueryNotFound | Self::PersistedQueryNotSupported => StatusCode::OK,
             Self::ParseFailed
+            | Self::InvalidJson
+            | Self::BodyNotReceived
             | Self::InvalidBodyEncoding
             | Self::PersistedQueryHashMismatch
             | Self::PersistedQueryInvalid => StatusCode::BAD_REQUEST,
@@ -476,18 +505,20 @@ impl ErrorCode {
                 StatusCode::INTERNAL_SERVER_ERROR
             }
             Self::SchemaOnly => StatusCode::NOT_IMPLEMENTED,
+            Self::ServerShuttingDown => StatusCode::SERVICE_UNAVAILABLE,
             Self::MethodNotAllowed => StatusCode::METHOD_NOT_ALLOWED,
             Self::UnsupportedMediaType | Self::UnsupportedContentEncoding => {
                 StatusCode::UNSUPPORTED_MEDIA_TYPE
             }
             Self::NotAcceptable => StatusCode::NOT_ACCEPTABLE,
-            Self::PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
+            Self::PayloadTooLarge | Self::TooManyJsonValues | Self::UploadLimitExceeded => {
+                StatusCode::PAYLOAD_TOO_LARGE
+            }
             Self::PreflightRequired
             | Self::UploadMalformed
             | Self::UploadMissingFile
             | Self::UploadUnmappedFile
             | Self::UploadDuplicatePart
-            | Self::UploadLimitExceeded
             | Self::UploadEncodingNotSupported => StatusCode::BAD_REQUEST,
         }
     }

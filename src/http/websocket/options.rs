@@ -8,8 +8,8 @@ use std::{fmt, future::Future, sync::Arc, time::Duration};
 use futures_util::future::BoxFuture;
 
 use super::{
-    DEFAULT_CONNECTION_INIT_TIMEOUT, DEFAULT_KEEPALIVE_INTERVAL, DEFAULT_MAX_OPERATIONS,
-    DEFAULT_MAX_OPERATIONS_SIZE, Protocols,
+    DEFAULT_CONNECTION_INIT_TIMEOUT, DEFAULT_KEEPALIVE_INTERVAL, DEFAULT_MAX_OPERATIONS_SIZE,
+    Protocols, WebSocketShutdown,
 };
 use crate::{
     Data, Result, Value,
@@ -21,6 +21,9 @@ use crate::{
 
 /// How many bytes one frame of a client has at most if nothing else is set: 1 MiB.
 pub const DEFAULT_MAX_FRAME_SIZE: usize = 1024 * 1024;
+
+/// How long a client can take nothing of a message if nothing else is set.
+pub const DEFAULT_WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Most messages of a client fit in here.
 const DEFAULT_READ_BUFFER_SIZE: usize = 4 * 1024;
@@ -56,11 +59,13 @@ pub(super) struct Settings {
     pub(super) on_ping: Option<OnPing>,
     pub(super) keepalive_interval: Option<Duration>,
     pub(super) connection_init_timeout: Option<Duration>,
-    pub(super) max_operations: usize,
+    pub(super) write_timeout: Option<Duration>,
+    pub(super) max_operations: Option<usize>,
     pub(super) max_operations_size: usize,
     max_frame_size: usize,
     read_buffer_size: usize,
     origin_policy: OriginPolicy,
+    pub(super) shutdown: Option<WebSocketShutdown>,
 }
 
 impl Default for WebSocketOptions {
@@ -70,11 +75,13 @@ impl Default for WebSocketOptions {
             on_ping: None,
             keepalive_interval: Some(DEFAULT_KEEPALIVE_INTERVAL),
             connection_init_timeout: Some(DEFAULT_CONNECTION_INIT_TIMEOUT),
-            max_operations: DEFAULT_MAX_OPERATIONS,
+            write_timeout: Some(DEFAULT_WRITE_TIMEOUT),
+            max_operations: None,
             max_operations_size: DEFAULT_MAX_OPERATIONS_SIZE,
             max_frame_size: DEFAULT_MAX_FRAME_SIZE,
             read_buffer_size: DEFAULT_READ_BUFFER_SIZE,
             origin_policy: OriginPolicy::default(),
+            shutdown: None,
         }))
     }
 }
@@ -156,12 +163,30 @@ impl WebSocketOptions {
         self
     }
 
+    /// Sets how long a client can take nothing of what is sent to it. The default is
+    /// [`DEFAULT_WRITE_TIMEOUT`], and `None` waits without an end.
+    ///
+    /// The connection ends then, with all of its operations. No close frame can pass the
+    /// message that waits, so the client sees an end without a code. A client that takes
+    /// some of a message stays, however long the whole of it takes. When such a one stops,
+    /// it is noticed after at most twice this time.
+    #[must_use]
+    pub fn write_timeout(mut self, timeout: impl Into<Option<Duration>>) -> Self {
+        let timeout = timeout.into();
+        self.settings_mut().write_timeout = timeout;
+        self
+    }
+
     /// Sets how many operations a connection has at once. The default is
-    /// [`DEFAULT_MAX_OPERATIONS`], and one more is answered with an `error`
-    /// message.
+    /// [`DEFAULT_MAX_OPERATIONS`](crate::http::DEFAULT_MAX_OPERATIONS), and one more is
+    /// answered with an `error` message.
+    ///
+    /// A connection with [`LimitMode::SafeMax`](crate::LimitMode::SafeMax) has the larger
+    /// of this and 10,000. The mode is that in the data of the connection, or else that of
+    /// the schema.
     #[must_use]
     pub fn max_operations(mut self, max: usize) -> Self {
-        self.settings_mut().max_operations = max;
+        self.settings_mut().max_operations = Some(max);
         self
     }
 
@@ -215,6 +240,15 @@ impl WebSocketOptions {
         self
     }
 
+    /// Lets the server close its connections when it stops, with
+    /// [`WebSocketShutdown::close`]. Without this they end when their tasks do, and the
+    /// client gets no close frame.
+    #[must_use]
+    pub fn shutdown(mut self, shutdown: &WebSocketShutdown) -> Self {
+        self.settings_mut().shutdown = Some(shutdown.clone());
+        self
+    }
+
     /// How many bytes one frame of a client may have, for an integration to tell the
     /// server.
     #[must_use]
@@ -233,8 +267,8 @@ impl WebSocketOptions {
     ///
     /// # Errors
     ///
-    /// If the page is not one of the [`origin_policy`](Self::origin_policy), or if the
-    /// client knows neither protocol.
+    /// If the page is not one of the [`origin_policy`](Self::origin_policy), if the client
+    /// knows neither protocol, or if the server stops.
     pub fn accept(
         &self,
         head: &RequestHead<'_, impl RequestHeaders>,
@@ -243,6 +277,9 @@ impl WebSocketOptions {
             .origin_policy
             .check(head.headers.iter(), head.authority)
             .map_err(WebSocketRefusal::Origin)?;
+        if (self.0.shutdown.as_ref()).is_some_and(WebSocketShutdown::is_closing) {
+            return Err(WebSocketRefusal::ShuttingDown);
+        }
         Protocols::negotiate(&head.headers).ok_or(WebSocketRefusal::Protocol)
     }
 }
@@ -255,6 +292,8 @@ pub enum WebSocketRefusal {
     /// The header `Sec-WebSocket-Protocol` has none of
     /// [`ALL_WEBSOCKET_PROTOCOLS`](crate::http::ALL_WEBSOCKET_PROTOCOLS).
     Protocol,
+    /// The server stops, by [`WebSocketShutdown::close`].
+    ShuttingDown,
 }
 
 impl WebSocketRefusal {
@@ -264,6 +303,7 @@ impl WebSocketRefusal {
         match self {
             Self::Origin(_) => StatusCode::FORBIDDEN,
             Self::Protocol => StatusCode::BAD_REQUEST,
+            Self::ShuttingDown => StatusCode::SERVICE_UNAVAILABLE,
         }
     }
 
@@ -287,6 +327,7 @@ impl fmt::Display for WebSocketRefusal {
             Self::Protocol => f.write_str(
                 "`Sec-WebSocket-Protocol` has to be `graphql-transport-ws` or `graphql-ws`",
             ),
+            Self::ShuttingDown => f.write_str("The server is shutting down"),
         }
     }
 }

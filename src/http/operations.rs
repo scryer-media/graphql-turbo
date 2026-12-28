@@ -610,5 +610,6 @@ mod tests {
         }
         drop(operations);
         assert_eq!(connection.now(), (0, 0, false));
+        assert_eq!(connection.held(), 0);
     }
 }

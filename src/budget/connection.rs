@@ -21,18 +21,25 @@ use std::{
     task::{Context, Poll},
 };
 
-use crate::{budget::Meter, validation::Limits};
+use super::{Meter, held::PART};
+use crate::validation::Limits;
 
 /// How many fields and items of an operation may wait at least, whatever the others have.
 /// It is less for a connection that may have so many operations that this would be more
 /// than the limit for all of them.
 const LEAST_WAITING: usize = 16;
 
+/// How much the objects of an operation may hold at least before they do with less, in parts.
+/// It is less for a connection of many operations too.
+const LEAST_HELD: usize = 1024 * 1024 / PART;
+
 /// What the operations of a connection have together.
 #[derive(Debug, Default)]
 pub(crate) struct Connection {
     /// How many of their fields and items wait.
     waiting: AtomicUsize,
+    /// What the objects among them hold, in parts, see `Requested::hold`.
+    held: AtomicUsize,
     /// How long the answers are that are not done, so far.
     bytes: AtomicUsize,
     /// The number of the operation that took the bytes to the limit. Only this one goes on
@@ -55,6 +62,7 @@ pub(crate) struct Operation {
 #[derive(Debug, Default)]
 struct Held {
     waiting: usize,
+    held: usize,
     bytes: usize,
     /// The connection has no such operation any more, so it takes nothing, also if the
     /// executor still runs it.
@@ -96,11 +104,30 @@ impl Operation {
     /// How much of the limit for those that wait is not for this operation, which has `own`
     /// of them itself.
     fn not_for_it(&self, own: usize, limits: &Limits) -> u32 {
-        let limit = limits.waiting;
         let all = self.connection.waiting.load(Ordering::Relaxed);
-        let least = (limit / self.max_operations.max(1)).clamp(1, LEAST_WAITING);
+        self.of_others(all, own, limits.waiting, LEAST_WAITING)
+    }
+
+    /// The same for what the objects hold.
+    fn held_by_others(&self, own: usize, limits: &Limits) -> u32 {
+        let all = self.connection.held.load(Ordering::Relaxed);
+        self.of_others(all, own, limits.held / PART, LEAST_HELD)
+    }
+
+    /// What there is of `all` without `own`, but so that `least` of the limit is left. If all
+    /// operations take their least, that is no more than the limit once more.
+    fn of_others(&self, all: usize, own: usize, limit: usize, least: usize) -> u32 {
+        let least = (limit / self.max_operations.max(1)).clamp(1, least);
         let most = limit.saturating_sub(least);
         u32::try_from(all.saturating_sub(own).min(most)).unwrap_or(u32::MAX)
+    }
+
+    /// Notes what its objects hold now.
+    fn holds(&self, parts: usize) {
+        let mut held = self.held();
+        if !held.has_ended {
+            change(&self.connection.held, &mut held.held, parts);
+        }
     }
 
     /// Notes what it has now, instead of what it had. `most_bytes` is the limit for the
@@ -132,6 +159,7 @@ impl Operation {
     fn has_none(&self, mut held: MutexGuard<'_, Held>) {
         let connection = &*self.connection;
         change(&connection.waiting, &mut held.waiting, 0);
+        change(&connection.held, &mut held.held, 0);
         change(&connection.bytes, &mut held.bytes, 0);
         let _ = connection.goes_on.compare_exchange(
             self.number,
@@ -172,8 +200,12 @@ pub(crate) struct Answering<'a> {
     limits: &'a Limits,
     /// How many wait, as they were noted last.
     waiting: usize,
+    /// What its objects hold, as that was noted last.
+    held: usize,
     /// How many of the others the request counts with its own, while it runs.
     others: u32,
+    /// And what those hold.
+    held_by_others: u32,
     /// Whether anything was noted.
     is_noted: bool,
 }
@@ -190,7 +222,9 @@ impl<'a> Answering<'a> {
             meter,
             limits,
             waiting: 0,
+            held: 0,
             others: 0,
+            held_by_others: 0,
             is_noted: false,
         }
     }
@@ -214,8 +248,10 @@ impl<'a> Answering<'a> {
     ) -> Poll<F::Output> {
         // With them among those of the request, its levels need not know of a connection.
         self.others = operation.not_for_it(self.waiting, self.limits);
-        let pending = &self.meter.requested.pending;
-        pending.fetch_add(self.others, Ordering::Relaxed);
+        self.held_by_others = operation.held_by_others(self.held, self.limits);
+        let requested = self.meter.requested;
+        requested.pending.fetch_add(self.others, Ordering::Relaxed);
+        requested.hold_others(self.held_by_others);
         let polled = answer.poll(cx);
         self.leave_others();
         if polled.is_pending() {
@@ -226,16 +262,19 @@ impl<'a> Answering<'a> {
 
     fn leave_others(&mut self) {
         let others = std::mem::take(&mut self.others);
-        let pending = &self.meter.requested.pending;
-        pending.fetch_sub(others, Ordering::Relaxed);
+        let requested = self.meter.requested;
+        requested.pending.fetch_sub(others, Ordering::Relaxed);
+        requested.let_go_others(std::mem::take(&mut self.held_by_others));
     }
 
     #[inline(never)]
     fn note(&mut self, operation: &Operation) {
         self.waiting = self.meter.requested.pending.load(Ordering::Relaxed) as usize;
+        self.held = self.meter.requested.held() as usize;
         self.is_noted = true;
         let bytes = self.meter.counters.bytes();
         operation.has(self.waiting, bytes, self.limits.response_bytes);
+        operation.holds(self.held);
     }
 }
 
@@ -243,7 +282,7 @@ impl Drop for Answering<'_> {
     #[inline]
     fn drop(&mut self) {
         // After a panic they are still there.
-        if self.others > 0 {
+        if self.others > 0 || self.held_by_others > 0 {
             self.leave_others();
         }
         if self.is_noted
@@ -256,6 +295,10 @@ impl Drop for Answering<'_> {
 
 #[cfg(test)]
 impl Connection {
+    pub(crate) fn held(&self) -> usize {
+        self.held.load(Ordering::Relaxed)
+    }
+
     /// How many wait, how many bytes there are, and whether one operation goes on alone.
     pub(crate) fn now(&self) -> (usize, usize, bool) {
         (
@@ -299,6 +342,28 @@ mod tests {
         let connection = Arc::default();
         let operations = [(); N].map(|()| Operation::new(&connection, max));
         (connection, operations)
+    }
+
+    /// What the objects hold is given back as the rest is, and each operation has room for some.
+    #[test]
+    fn what_objects_hold_is_shared() {
+        const LIMITS: Limits = Limits {
+            held: 100 * PART,
+            ..Limits::DEFAULT
+        };
+        let (connection, [first, second]) = operations(5);
+        first.holds(100);
+        assert_eq!(first.held_by_others(100, &LIMITS), 0);
+        // A fifth of the limit is for each of the five.
+        assert_eq!(second.held_by_others(0, &LIMITS), 80);
+        second.holds(20);
+        assert_eq!(connection.held(), 120);
+        first.holds(30);
+        assert_eq!(second.held_by_others(20, &LIMITS), 30);
+        first.end();
+        first.holds(30);
+        second.has_none(second.held());
+        assert_eq!(connection.held(), 0);
     }
 
     /// One that has all of the limit leaves the others the least, and gets no less itself.

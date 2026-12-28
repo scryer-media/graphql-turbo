@@ -105,7 +105,7 @@ impl Object {
     impl_directive!();
     impl_set_cache_control!();
 
-    /// Add an field to the object
+    /// Add a field to the object
     #[inline]
     pub fn field(mut self, field: Field) -> Self {
         let name = field.name.clone();
@@ -225,10 +225,8 @@ impl Object {
             meta.set_tags(take(&mut field.tags));
             meta.set_override_from(field.override_from.take());
             meta.set_requires_scopes(take(&mut field.requires_scopes));
-            meta.set_dynamic_complexity(compute_complexity(
-                field.complexity.as_ref(),
-                &field.arguments,
-            ));
+            let complexity = compute_complexity(field.complexity.as_ref(), &self.name, &name);
+            meta.set_complexity(complexity);
             meta.set_directive_invocations(to_meta_directive_invocation(take(
                 &mut field.directives,
             )));

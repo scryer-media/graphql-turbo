@@ -47,7 +47,7 @@ let options = RequestOptions::default()
 | 400 | 正文不是 JSON 或无法解码，或者文档无法解析。 |
 | 422 | GraphQL 请求无效、找不到操作、变量无效、未通过校验或超出[模式限制](limits.md)。 |
 | 405、406、415 | 不支持请求的方法、`Accept` 头、内容类型或压缩方式。 |
-| 413 | JSON 或某个文件超过了限制。 |
+| 413 | JSON 或某个文件超过了限制，或者值、文件、部分或头过多。 |
 
 集成拒绝请求时，响应体仍是 GraphQL 错误响应。即使状态码不是 200，也请读取 `errors[].extensions.code`。[错误码](error_codes.md)列出了各项库错误的状态码。
 
@@ -67,7 +67,7 @@ Resolver 用 [`Context::insert_http_header`](context.md#响应头) 设置头。`
 
 ## 请求有变化的内容
 
-启用特性 `persisted-queries` 后，`conditional_get(true)` 使 `GET` 请求的响应带有 `ETag`。客户端发回这个标签时，如果响应仍然相同，就会得到没有正文的 `304 Not Modified`。详见[缓存控制](cache_control.md#条件请求)。
+`conditional_get(true)` 使 `GET` 请求的响应带有 `ETag`。客户端发回这个标签时，如果响应仍然相同，就会得到没有正文的 `304 Not Modified`。详见[缓存控制](cache_control.md#条件请求)。
 
 ## 压缩
 

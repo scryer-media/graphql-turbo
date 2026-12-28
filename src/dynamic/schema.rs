@@ -9,7 +9,7 @@ use futures_util::{future::BoxFuture, stream::BoxStream};
 use crate::persisted_queries::{LoadError, PersistedQueryManifest};
 use crate::{
     AnyExecutor, BatchRequest, BatchResponse, CustomDirectiveFactory, Data, Executor, ID,
-    InputValueError, Request, Response, SDLExportOptions, TypeDirective, ValidationMode, Value,
+    InputValueError, LimitMode, Request, Response, SDLExportOptions, TypeDirective, Value,
     dynamic::{
         DynamicRequest, FieldFuture, ResolverContext, Scalar, SchemaError, TypeRef, Union,
         field::BoxResolverFn,
@@ -20,7 +20,7 @@ use crate::{
     hash::{HashMap, HashSet, IndexMap},
     registry::{
         MetaType, Registry, RootNames, ScalarCheckFn, SchemaCoordinate, SchemaCoordinateError,
-        SchemaElement, Text, scalar_check,
+        SchemaElement, Text, federation, scalar_check,
     },
     schema::{Kind, SchemaInner, Settings, shared_setters},
 };
@@ -153,23 +153,24 @@ impl SchemaBuilder {
             .env
             .registry
             .types
-            .get("_Entity")
+            .get(federation::ENTITY)
             .and_then(MetaType::possible_types)
         {
-            let entity = entities.iter().fold(Union::new("_Entity"), |entity, name| {
-                entity.possible_type(name.as_ref())
-            });
+            let entity = entities
+                .iter()
+                .fold(Union::new(federation::ENTITY), |entity, name| {
+                    entity.possible_type(name.as_ref())
+                });
             self.types
-                .insert(Text::Borrowed("_Entity"), Type::Union(entity));
+                .insert(Text::Borrowed(federation::ENTITY), Type::Union(entity));
         }
 
         finished.env.types = Types {
             by_name: self.types,
             entities: self.entity_resolver.map(|resolver_fn| EntityResolver {
                 resolver_fn,
-                ty: TypeRef::named_list_nn("_Entity"),
+                ty: TypeRef::named_list_nn(federation::ENTITY),
             }),
-            is_validated: matches!(finished.checks.validation_mode, ValidationMode::Strict),
         };
         Ok(Schema(SchemaInner::new(Kind::Dynamic, finished)))
     }
@@ -304,6 +305,10 @@ impl Executor for Schema {
         self.0
             .clone()
             .start_stream(request, session_data.unwrap_or_default())
+    }
+
+    fn limit_mode(&self) -> LimitMode {
+        self.0.checks.limit_mode
     }
 
     fn into_any(self) -> AnyExecutor {

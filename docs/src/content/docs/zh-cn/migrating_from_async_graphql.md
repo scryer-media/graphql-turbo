@@ -2476,7 +2476,7 @@ subscription Tick { tick { __typename } }
 
 `limit_depth`、`limit_complexity`、`limit_recursive_depth`、`limit_nested_selections`、`limit_directives`、`limit_nested_directives` 和 `limit_aliases` 只计算要执行的操作及其片段，文档中的其他操作不计算在内。这些限制最先检查，所以超过限制的请求只有这一个错误。`limit_directives` 适用于每个可以写指令的位置：字段、片段、片段展开、变量和操作本身，而不仅是字段；不设置时为 32。关于限制的错误在扩展中带有 `limit`。
 
-`limit_recursive_depth` 只计算字段。内联片段和展开的片段不计入其中，而是与字段一起受 `limit_nested_selections` 限制；它不设置时为 128，也不能更大。
+`limit_recursive_depth` 只计算字段。内联片段和展开的片段不计入其中，而是与字段一起受 `limit_nested_selections` 限制；它不设置时为 128。不启用特性 [`grow-stack`](limits.md#更深的请求) 时，两者都不能大于默认值，其中字段的默认值为 32。
 
 有些限制现在带有默认值，见[限制](limits.md)。
 
@@ -2554,10 +2554,11 @@ let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
 # struct Query;
 # #[Object]
 # impl Query { async fn version(&self) -> &str { "1.0" } }
-use graphql_turbo::extensions::Tracing;
+use graphql_turbo::extensions::{TellOptions, Tracing};
 
+let options = TellOptions::new().with_document(true).with_error_messages(true);
 let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
-    .extension(Tracing::config().with_document(true).with_error_messages(true))
+    .extension(Tracing::with_options(options))
     .finish()
     .unwrap();
 ```
@@ -2575,10 +2576,12 @@ OpenTelemetry::new(tracer)
 现在，同样的效果：
 
 ```rust,ignore
-OpenTelemetry::new(tracer)
-    .with_document(true)
-    .with_variables(true)
-    .with_error_messages(true)
+OpenTelemetry::new(tracer).with_options(
+    TellOptions::new()
+        .with_document(true)
+        .with_variables(true)
+        .with_error_messages(true),
+)
 ```
 
 ### 联邦
@@ -2993,7 +2996,7 @@ let app = App::new()
 | 422 | 文档、变量或操作名称不符合要求，超过了某个限制，或 JSON 不是 GraphQL 请求 |
 | 405 | 用 `GET` 发送变更或订阅，或使用 `GET` 和 `POST` 以外的方法 |
 | 406 | 客户端既不接受 `application/json`，也不接受 `application/graphql-response+json` |
-| 413 | JSON 或文件超过限制 |
+| 413 | JSON 或文件超过限制，或者值、文件、部分或头过多 |
 | 415 | 内容类型不是 JSON，或者是 `multipart/form-data` 但没有启用相应特性，或请求体经过编码 |
 
 - `POST` 需要内容类型 `application/json`。以前任何内容类型，甚至没有内容类型，都会当作 JSON 读取。
@@ -3073,7 +3076,8 @@ axum 的 `DefaultBodyLimit` 对处理函数和提取器不起作用。如果你�
 
 - 在两个集成和两种协议中，等待 `connection_init` 的时间都是 3 秒。用 `WebSocketOptions::connection_init_timeout` 更改。
 - 被拒绝的操作以一条 `error` 消息结束，不再是一条 `next` 和一条 `complete`。
-- 一个连接最多同时有 10,000 个操作，用 `max_operations` 更改。超出的操作以一条代码为 `TOO_MANY_OPERATIONS` 的 `error` 消息结束。
+- 如果客户端在 30 秒内没有接收消息的任何内容，连接会结束，其所有操作也随之结束。用 `WebSocketOptions::write_timeout` 更改，`None` 关闭这项检查。以前服务端会无限期地等待。
+- 一个连接最多同时有 200 个操作，用 `max_operations` 更改；使用 `LimitMode::SafeMax` 时为 10,000 个。超出的操作以一条代码为 `TOO_MANY_OPERATIONS` 的 `error` 消息结束。
 - 这些操作的请求合计最多占用约 64 MiB，用 `max_operations_size` 更改。超出的操作以同样的方式结束，其错误的 `unit` 为 `BYTES`。查询的每个字节按 40 字节计算，因为它的文档会保留到操作结束。
 - 使用 `GraphQLSubscription` 时，一条消息最多为 `RequestOptions` 的 `max_json_size`，即 16 MiB。在 axum 中原来是 64 MiB。用一个帧发送的消息最多 1 MiB，在 axum 中原来是 16 MiB。[`WebSocketOptions::max_frame_size`](websockets.md#消息的大小) 可以提高它。
 - 主机或端口与请求不同的网页以状态 403 被拒绝。如果[你的页面在别处](websockets.md#其他网站的页面)，请设置 `WebSocketOptions::origin_policy`。以前没有检查。

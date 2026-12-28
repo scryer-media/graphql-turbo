@@ -11,13 +11,13 @@ use std::{
 
 use futures_util::{Future, FutureExt, future::BoxFuture};
 
-use super::{Directive, checks::Guards, insert};
+use super::{Directive, Type, checks::Guards, insert, read::arguments_for_complexity};
 use crate::{
     CacheControl, Context, Error, ErrorCode, Result, Value,
     dynamic::{InputValue, ObjectAccessor, TypeRef},
     hash::IndexMap,
     registry::Text,
-    registry::{Deprecation, DynamicComplexityFn},
+    registry::{Complexity, Deprecation},
 };
 
 /// A value returned from the resolver function
@@ -342,23 +342,30 @@ pub(crate) type BoxComplexityFn = Arc<dyn Fn(&ObjectAccessor<'_>, usize) -> usiz
 /// What the check of the limits calls for the complexity of a field.
 pub(crate) fn compute_complexity(
     complexity: Option<&BoxComplexityFn>,
-    arguments: &IndexMap<Text, InputValue>,
-) -> Option<DynamicComplexityFn> {
-    let complexity = complexity?.clone();
-    let arguments: Vec<_> = arguments
-        .values()
-        .map(|it| (it.key(), it.default_value.clone()))
-        .collect();
-    Some(Arc::new(move |ctx, variables, field, child| {
-        let mut values = IndexMap::default();
-        for (name, default) in &arguments {
-            let value = ctx.argument_value(variables, field, name)?;
-            if let Some(value) = value.or_else(|| default.as_ref().map(Cow::Borrowed)) {
-                values.insert(name.clone(), value);
-            }
-        }
-        Ok(complexity(&ObjectAccessor::arguments(values), child))
-    }))
+    parent: &Text,
+    name: &Text,
+) -> Option<Complexity> {
+    let (complexity, parent, name) = (complexity?.clone(), parent.clone(), name.clone());
+    Some(Complexity::Dynamic(Arc::new(
+        move |ctx, variables, field, child| {
+            // The definitions are those that the resolver has.
+            let found = ctx.types.and_then(|types| {
+                let arguments = match types.by_name.get(&parent)? {
+                    Type::Object(object) => &object.fields.get(&name)?.arguments,
+                    Type::Subscription(object) => &object.fields.get(&name)?.arguments,
+                    _ => return None,
+                };
+                Some((types, arguments))
+            });
+            let values = match found {
+                Some((types, arguments)) => {
+                    arguments_for_complexity(ctx, types, variables, field, arguments)?
+                }
+                None => ObjectAccessor::arguments(IndexMap::default()),
+            };
+            Ok(complexity(&values, child))
+        },
+    )))
 }
 
 /// A GraphQL field

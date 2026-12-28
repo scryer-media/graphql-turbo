@@ -50,8 +50,14 @@ fn test_recursion_limit_of_the_caller() {
     assert_eq!(parse(5, 5), Ok(()));
     assert_eq!(parse(6, 5), Err(too_many_nested(13)));
     // No more than there is stack for.
-    assert_eq!(parse(128, usize::MAX), Ok(()));
-    assert_eq!(parse(129, usize::MAX), Err(too_many_nested(259)));
+    let most = if cfg!(feature = "grow-stack") {
+        512
+    } else {
+        128
+    };
+    assert_eq!(parse(most, usize::MAX), Ok(()));
+    let refused = too_many_nested(2 * most + 3);
+    assert_eq!(parse(most + 1, usize::MAX), Err(refused));
 }
 
 fn nested_value(depth: usize, open: &str, close: &str) -> String {

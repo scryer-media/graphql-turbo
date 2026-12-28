@@ -86,6 +86,12 @@ impl Node {
         1
     }
 
+    /// The same as `node`, but not at once.
+    async fn soon(&self) -> Node {
+        tokio::task::yield_now().await;
+        Node
+    }
+
     async fn nodes(&self, n: usize) -> Vec<Node> {
         (0..n).map(|_| Node).collect()
     }
@@ -145,6 +151,12 @@ fn of_names(selections: Option<usize>) -> dynamic::Schema {
             FieldFuture::new(async {
                 tokio::task::yield_now().await;
                 Ok(Some(FieldValue::value(1)))
+            })
+        }))
+        .field(Field::new("soon", TypeRef::named_nn("Node"), |_| {
+            FieldFuture::new(async {
+                tokio::task::yield_now().await;
+                Ok(Some(FieldValue::owned_any(Node)))
             })
         }))
         .field(
@@ -308,5 +320,35 @@ fn plans_for_many_types_take_no_more_than_there_may_be() {
         let lists = asked() - before;
         assert!(lists >= schemas, "none was begun");
         assert!(lists <= schemas * 5, "{lists} lists");
+    }
+}
+
+/// Each of these rows waits for one field, which is far inside of it. That counts once, and
+/// what the objects around it take counts as well.
+#[test]
+fn rows_with_many_fields_inside_of_each_other_take_little() {
+    const ROWS: usize = 1500;
+    const LEVELS: usize = 28;
+    let fields = repeated(100, |at| format!("a{at}: id "));
+    for (inner, last) in [("node", "later"), ("soon", "id")] {
+        let open = repeated(LEVELS, |_| format!("{inner} {{ {fields} "));
+        let close = "}".repeat(LEVELS);
+        let query = format!("{{ nodes(n: {ROWS}) {{ {open} {last} {close} }} }}");
+        run_each(None, &query, |schema, ran| {
+            println!("{schema} {inner}: {} of {} MB", ran.peak / MB, ran.len / MB);
+            assert_eq!(ran.codes, [], "{schema} {inner}");
+            let values = (0..100)
+                .map(|at| format!("\"a{at}\":1,").len())
+                .sum::<usize>();
+            let level = values + format!("\"{inner}\":{{}}").len();
+            let row = LEVELS * level + format!("{{\"{last}\":1}},").len();
+            // The last one of a list has no comma.
+            assert_eq!(ran.len, "{\"data\":{\"nodes\":[]}}".len() + ROWS * row - 1);
+            assert!(
+                ran.peak < 256 * MB,
+                "{schema} {inner}: {} MB",
+                ran.peak / MB
+            );
+        });
     }
 }

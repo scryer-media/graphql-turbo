@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
+#![cfg(feature = "resolvers")]
+
 //! What the responses over HTTP are with every integration, on a server that is only in
 //! memory.
 
@@ -356,7 +358,7 @@ fn status_and_type_follow_accept() {
                 422,
                 Some("OPERATION_RESOLUTION_FAILURE"),
             ),
-            ("POST", SENT, "{", 400, Some("BAD_REQUEST")),
+            ("POST", SENT, "{", 400, Some("INVALID_JSON")),
             ("POST", SENT, "{}", 422, Some("BAD_REQUEST")),
             ("POST", SENT, r#"{"query":1}"#, 422, Some("BAD_REQUEST")),
             ("POST", SENT, "[]", 422, Some("BAD_REQUEST")),
@@ -418,7 +420,7 @@ fn a_server_can_keep_the_old_status() {
             "GRAPHQL_VALIDATION_FAILED",
         ),
         // These are no GraphQL requests.
-        (SENT, "{", 400, "BAD_REQUEST"),
+        (SENT, "{", 400, "INVALID_JSON"),
         (SENT, "{}", 422, "BAD_REQUEST"),
         (
             SENT,
@@ -462,7 +464,7 @@ fn the_limits_of_a_body_are_the_same_in_each_mode() {
             (
                 format!(r#"{{"query":"{{ value }}","variables":{{"n":[{values}]}}}}"#),
                 413,
-                "TOO_MANY_INPUT_VALUES",
+                "TOO_MANY_JSON_VALUES",
             ),
             (format!("[{batch}]"), 422, "BATCH_TOO_LARGE"),
         ] {
@@ -479,9 +481,33 @@ fn the_limits_of_a_body_are_the_same_in_each_mode() {
     }
 }
 
+/// The JSON in a URL has as many values as that in a body.
+#[test]
+fn the_values_in_a_url_are_counted() {
+    let server = server().options(RequestOptions::default().max_json_values(2));
+    let get = |parameter: &str| {
+        let uri = format!("/?query=%7Bvalue%7D&{parameter}");
+        let request = Request::get(uri).header("x-graphql-turbo-preflight", "1");
+        server.answer(request, "")
+    };
+    for name in ["variables", "extensions"] {
+        let (status, _) = read(get(&format!("{name}=%7B%22b%22:1%7D")));
+        assert_eq!(status, 200, "{name}");
+        let (status, body) = read(get(&format!("{name}=%7B%22b%22:%5B1%5D%7D")));
+        assert_eq!(status, 413, "{name}");
+        assert!(body.contains("TOO_MANY_JSON_VALUES"), "{body}");
+    }
+}
+
 #[test]
 fn a_compressed_body_that_nothing_decodes_is_refused() {
-    for content_type in [JSON, MULTIPART] {
+    // A body in parts is read only with the feature for it.
+    let content_types: &[&str] = if cfg!(feature = "multipart") {
+        &[JSON, MULTIPART]
+    } else {
+        &[JSON]
+    };
+    for &content_type in content_types {
         for encoding in ["gzip", "br", "zstd", "deflate", "identity, gzip"] {
             let response = send(content_type, Some(encoding), "compressed");
             assert_eq!(response.headers()["accept-encoding"], "identity");

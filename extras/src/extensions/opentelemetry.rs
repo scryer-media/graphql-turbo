@@ -1,17 +1,15 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
-use std::{
-    fmt::Write,
-    sync::{Arc, Mutex, PoisonError},
-};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use futures_util::{FutureExt as _, StreamExt, TryFutureExt, stream::BoxStream};
 use graphql_turbo::{
-    PathSegment, Response, ServerError, ServerResult, ValidationResult, Value,
+    Response, ServerError, ServerResult, ValidationResult, Value,
     extensions::{
         BoxFuture, Extension, ExtensionContext, ExtensionFactory, FieldInfo, NextExecute,
         NextParseQuery, NextRequest, NextResolve, NextSubscribe, NextValidation, ResolveInfo,
+        TellOptions,
     },
     json,
 };
@@ -32,15 +30,6 @@ const KEY_ERROR_PATH: Key = Key::from_static_str("graphql.error.path");
 const KEY_COMPLEXITY: Key = Key::from_static_str("graphql.complexity");
 const KEY_DEPTH: Key = Key::from_static_str("graphql.depth");
 
-/// What the extension tells about a request.
-#[derive(Clone, Copy, Default)]
-struct Config {
-    scalars: bool,
-    document: bool,
-    variables: bool,
-    error_messages: bool,
-}
-
 /// OpenTelemetry extension
 ///
 /// A request has the span `request` or `subscribe`, and in it `parse`, `validation`
@@ -50,10 +39,7 @@ struct Config {
 /// `graphql.error.path`. An error of a field with a span is one of that span too.
 ///
 /// Nothing in them is a value that the client sent, or one that a resolver returned.
-/// [`with_document`](OpenTelemetry::with_document),
-/// [`with_variables`](OpenTelemetry::with_variables) and
-/// [`with_error_messages`](OpenTelemetry::with_error_messages) add what can have such
-/// values.
+/// [`with_options`](OpenTelemetry::with_options) adds what can have such values.
 ///
 /// If the span of a request does not record, as with a tracer that does nothing or a
 /// request that is not sampled, the request has no other spans, and no field is told
@@ -73,7 +59,7 @@ struct Config {
 #[cfg_attr(docsrs, doc(cfg(feature = "opentelemetry")))]
 pub struct OpenTelemetry<T> {
     tracer: Arc<T>,
-    config: Config,
+    options: TellOptions,
 }
 
 impl<T> OpenTelemetry<T> {
@@ -85,41 +71,16 @@ impl<T> OpenTelemetry<T> {
     {
         Self {
             tracer: Arc::new(tracer),
-            config: Config::default(),
+            options: TellOptions::new(),
         }
     }
 
-    /// Set whether a field that returns a scalar or an enum has a span. It has none by
-    /// default, as a request can have very many of them.
+    /// Also tells what `options` allow. The span `parse` then has the text of the document
+    /// as `graphql.source` and the variables as `graphql.variables`, and the event of an
+    /// error has its message as `graphql.error`.
     #[must_use]
-    pub fn with_trace_scalars(mut self, trace_scalars: bool) -> Self {
-        self.config.scalars = trace_scalars;
-        self
-    }
-
-    /// Set whether the span `parse` has the text of the document as `graphql.source`. It
-    /// is not there by default, as it has the arguments and the variables with their
-    /// values, which can be personal data. Those that are `secret` are left out.
-    #[must_use]
-    pub fn with_document(mut self, document: bool) -> Self {
-        self.config.document = document;
-        self
-    }
-
-    /// Set whether the span `parse` has the variables of the request as
-    /// `graphql.variables`. They are not there by default, as they can be personal data.
-    /// They are as the client sent them, also those for an argument that is `secret`.
-    #[must_use]
-    pub fn with_variables(mut self, variables: bool) -> Self {
-        self.config.variables = variables;
-        self
-    }
-
-    /// Set whether the event of an error has its message as `graphql.error`. It is not
-    /// there by default, as the message of a resolver can have personal data.
-    #[must_use]
-    pub fn with_error_messages(mut self, error_messages: bool) -> Self {
-        self.config.error_messages = error_messages;
+    pub fn with_options(mut self, options: TellOptions) -> Self {
+        self.options = options;
         self
     }
 }
@@ -135,7 +96,7 @@ where
         let span = start(&*self.tracer, "request");
         Arc::new(OpenTelemetryExtension {
             tracer: self.tracer.clone(),
-            config: self.config,
+            options: self.options,
             records: span.is_recording(),
             span: Mutex::new(Some(span)),
         })
@@ -149,7 +110,7 @@ fn start<T: Tracer>(tracer: &T, name: &'static str) -> T::Span {
 
 struct OpenTelemetryExtension<T: Tracer> {
     tracer: Arc<T>,
-    config: Config,
+    options: TellOptions,
     /// Whether the span of the request does something with what it is told.
     records: bool,
     /// The span of the request, until this starts.
@@ -179,38 +140,25 @@ where
     }
 }
 
-impl Config {
-    fn tell_error(self, err: &ServerError) {
-        let code = err
-            .code
-            .map(|code| KeyValue::new(KEY_ERROR_CODE, code.as_str()));
-        let message = self
-            .error_messages
-            .then(|| KeyValue::new(KEY_ERROR, err.message.clone()));
-        let path = (!err.path().is_empty()).then(|| KeyValue::new(KEY_ERROR_PATH, path_of(err)));
-        let attributes = code.into_iter().chain(path).chain(message).collect();
-        let current = OpenTelemetryContext::current();
-        current.span().add_event("error", attributes);
-    }
-
-    fn tell_errors(self, response: &Response) {
-        for err in &response.errors {
-            self.tell_error(err);
-        }
-    }
+fn tell_error(options: TellOptions, err: &ServerError) {
+    let code = err
+        .code
+        .map(|code| KeyValue::new(KEY_ERROR_CODE, code.as_str()));
+    let message = options
+        .error_messages
+        .then(|| KeyValue::new(KEY_ERROR, err.message.clone()));
+    let path = err
+        .path_text()
+        .map(|path| KeyValue::new(KEY_ERROR_PATH, path));
+    let attributes = code.into_iter().chain(path).chain(message).collect();
+    let current = OpenTelemetryContext::current();
+    current.span().add_event("error", attributes);
 }
 
-/// The path of an error as the name of the span of a field is written.
-fn path_of(err: &ServerError) -> String {
-    let mut path = String::new();
-    for (idx, segment) in err.path().iter().enumerate() {
-        let dot = if idx == 0 { "" } else { "." };
-        let _ = match segment {
-            PathSegment::Field(name) => write!(path, "{dot}{name}"),
-            PathSegment::Index(at) => write!(path, "{dot}{at}"),
-        };
+fn tell_errors(options: TellOptions, response: &Response) {
+    for err in &response.errors {
+        tell_error(options, err);
     }
-    path
 }
 
 impl<T> Extension for OpenTelemetryExtension<T>
@@ -223,10 +171,10 @@ where
         ctx: &'a ExtensionContext<'_>,
         next: NextRequest<'a>,
     ) -> BoxFuture<'a, Response> {
-        let (config, records) = (self.config, self.records);
+        let (options, records) = (self.options, self.records);
         let answer = next.run(ctx).inspect(move |response| {
             if records {
-                config.tell_errors(response);
+                tell_errors(options, response);
             }
         });
         Box::pin(answer.with_context(self.root("request")))
@@ -238,10 +186,10 @@ where
         stream: BoxStream<'s, Response>,
         next: NextSubscribe<'_>,
     ) -> BoxStream<'s, Response> {
-        let (config, records) = (self.config, self.records);
+        let (options, records) = (self.options, self.records);
         let answers = next.run(ctx, stream).inspect(move |response| {
             if records {
-                config.tell_errors(response);
+                tell_errors(options, response);
             }
         });
         Box::pin(answers.with_context(self.root("subscribe")))
@@ -260,12 +208,12 @@ where
         }
         let of_span = self.child("parse");
         let told = of_span.clone();
-        if self.config.variables {
+        if self.options.variables {
             let variables = json::to_string(variables).unwrap_or_default();
             let variables = KeyValue::new(KEY_VARIABLES, variables);
             told.span().set_attribute(variables);
         }
-        let document = self.config.document;
+        let document = self.options.document;
         let tell = move |doc: &Arc<ExecutableDocument>| {
             if document {
                 let source = ctx.stringify_execute_doc(doc, variables);
@@ -326,14 +274,14 @@ where
             .with_kind(SpanKind::Server)
             .with_attributes(attributes)
             .start(&*self.tracer);
-        let config = self.config;
+        let options = self.options;
         let resolve = next.run(ctx, info);
-        let resolve = resolve.inspect_err(move |err| config.tell_error(err));
+        let resolve = resolve.inspect_err(move |err| tell_error(options, err));
         Box::pin(resolve.with_context(OpenTelemetryContext::current_with_span(span)))
     }
 
     fn wants(&self, field: &FieldInfo<'_>) -> bool {
-        !field.is_for_introspection && (self.config.scalars || !field.is_leaf())
+        !field.is_for_introspection && (self.options.scalars || !field.is_leaf())
     }
 
     fn has_resolve(&self) -> bool {

@@ -16,15 +16,17 @@ use std::{
 use futures_util::StreamExt;
 use graphql_turbo::{
     Any, CacheControl, Context, CustomDirective, Directive as CustomDirectiveMacro, Error,
-    ErrorCode, InputValueError, PathSegment, Pos, ResolveFut, Response, ServerResult, Value,
+    ErrorCode, InputValueError, PathSegment, Pos, ResolveFut, Response, ServerError, ServerResult,
+    ValidationResult, Value,
     dynamic::{
         Directive, DirectiveDefinition, DirectiveLocation, Enum, EnumItem, Field, FieldFuture,
-        FieldValue, InputObject, InputValue, Interface, InterfaceField, Object, Schema,
-        SchemaBuilder, SchemaError, Subscription, SubscriptionField, SubscriptionFieldFuture,
-        TypeRef,
+        FieldValue, InputObject, InputValue, Interface, InterfaceField, Object, ObjectAccessor,
+        Schema, SchemaBuilder, SchemaError, Subscription, SubscriptionField,
+        SubscriptionFieldFuture, TypeRef,
     },
     extensions::{
-        BoxFuture, Extension, ExtensionContext, ExtensionFactory, NextResolve, ResolveInfo,
+        BoxFuture, Extension, ExtensionContext, ExtensionFactory, NextResolve, NextValidation,
+        ResolveInfo,
     },
     validators::{max_items, max_length, maximum},
     value,
@@ -628,4 +630,91 @@ async fn directives_and_extensions_are_around_the_fields_of_every_query() {
         *told.0.lock().unwrap(),
         ["_service: _Service!", "__type: __Type", "__type: __Type"]
     );
+}
+
+/// Answers for the rules without asking them.
+struct Unchecked;
+
+impl Extension for Unchecked {
+    fn validation<'a>(
+        &'a self,
+        _: &'a ExtensionContext<'_>,
+        _: NextValidation<'a>,
+    ) -> BoxFuture<'a, Result<ValidationResult, Vec<ServerError>>> {
+        Box::pin(async { Ok(ValidationResult::default()) })
+    }
+}
+
+impl ExtensionFactory for Unchecked {
+    fn create(&self) -> Arc<dyn Extension> {
+        Arc::new(Unchecked)
+    }
+}
+
+/// The values of a document that the rules did not see are checked where they are read, as
+/// those of a static schema always are.
+#[tokio::test]
+async fn an_extension_that_skips_the_rules_lets_no_wrong_value_in() {
+    let color = || Enum::new("Color").item(EnumItem::new("RED"));
+    for (ty, wrong, right) in [
+        ("Color", "BLUE", "RED"),
+        ("Boolean", "\"yes\"", "true"),
+        ("Int", "\"1\"", "1"),
+    ] {
+        let schema = build(echo(InputValue::new("value", TypeRef::named(ty))))
+            .register(color())
+            .extension(Unchecked)
+            .finish()
+            .unwrap();
+        let response = schema.execute(format!("{{ echo(value: {wrong}) }}")).await;
+        let error = only_error(&response);
+        assert_eq!(error.code, Some(ErrorCode::BadUserInput), "{ty}");
+        assert_eq!(error.path(), [PathSegment::Field("echo".to_string())]);
+        let response = schema.execute(format!("{{ echo(value: {right}) }}")).await;
+        assert!(response.is_ok(), "{ty}: {:?}", response.errors);
+    }
+}
+
+/// The complexity is that of what the resolver gets, and not of what the client wrote.
+#[tokio::test]
+async fn the_complexity_has_the_arguments_of_the_resolver() {
+    type Seen = Arc<Mutex<Vec<Value>>>;
+    let (of_complexity, of_resolver) = (Seen::default(), Seen::default());
+    let note = |seen: &Seen, args: &ObjectAccessor<'_>| {
+        let args = args
+            .iter()
+            .map(|(name, it)| (name.clone(), it.as_value().clone()));
+        seen.lock().unwrap().push(Value::Object(args.collect()));
+    };
+    let (complexity, resolver) = (of_complexity.clone(), of_resolver.clone());
+    let find = Field::new("find", TypeRef::named(TypeRef::INT), move |ctx| {
+        note(&resolver, &ctx.args);
+        FieldFuture::from_value(None)
+    })
+    .argument(InputValue::new("ids", TypeRef::named_nn_list(TypeRef::ID)))
+    .argument(InputValue::new("by", TypeRef::named("By")))
+    .complexity(move |args, _| {
+        note(&complexity, args);
+        1
+    });
+    let by = InputObject::new("By")
+        .field(InputValue::new("first", TypeRef::named(TypeRef::INT)).default_value(10))
+        .field(InputValue::new(
+            "tags",
+            TypeRef::named_list(TypeRef::STRING),
+        ));
+    let schema = build(find).register(by).finish().unwrap();
+
+    let variables = value!({ "ids": 7, "by": { "tags": "a" } });
+    let request = graphql_turbo::Request::new(
+        "query($ids: [ID!], $by: By) { a: find(ids: 7, by: { tags: \"a\" }) b: find(ids: $ids, by: $by) }",
+    )
+    .variables(graphql_turbo::Variables::from_value(variables));
+    let response = schema.execute(request).await;
+    assert!(response.is_ok(), "{:?}", response.errors);
+
+    let read = value!({ "ids": ["7"], "by": { "first": 10, "tags": ["a"] } });
+    let expected = [read.clone(), read];
+    assert_eq!(*of_resolver.lock().unwrap(), expected);
+    assert_eq!(*of_complexity.lock().unwrap(), expected);
 }

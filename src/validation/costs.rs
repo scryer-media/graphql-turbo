@@ -8,16 +8,19 @@
 //! every fragment on the way, so to go every way takes exponential time.
 
 use crate::{
-    CacheControl, ErrorCode, LimitKind, Pos, Positioned, ServerError, ServerResult,
+    CacheControl, ErrorCode, Pos, Positioned, ServerError, ServerResult,
     budget::Steps,
     hash::HashMap,
-    parser::types::{
-        Directive, Field, FragmentDefinition, OperationDefinition, Selection, SelectionSet,
-        TypeCondition,
+    parser::{
+        types::{
+            Directive, Field, FragmentDefinition, OperationDefinition, Selection, SelectionSet,
+            TypeCondition,
+        },
+        with_stack,
     },
     registry::{MetaField, MetaType},
     validation::{
-        Limits, ValidationResult, too_many_steps,
+        Limits, ValidationResult,
         visitor::{RuleError, VisitorContext},
     },
 };
@@ -36,15 +39,14 @@ impl Limits {
             && is_exact
             && costs.complexity > limit
         {
-            let err = ServerError::coded(ErrorCode::QueryTooComplex, "Query is too complex.", None);
-            return Err(err.with_limit(LimitKind::Complexity, self, Some(costs.complexity)));
+            let (code, actual) = (ErrorCode::QueryTooComplex, Some(costs.complexity));
+            return Err(self.refuse(code, "Query is too complex.", None, actual));
         }
         if let Some(limit) = self.depth
             && costs.depth > limit
         {
-            let err =
-                ServerError::coded(ErrorCode::QueryTooDeep, "Query is nested too deep.", None);
-            return Err(err.with_limit(LimitKind::Depth, self, Some(costs.depth)));
+            let (code, actual) = (ErrorCode::QueryTooDeep, Some(costs.depth));
+            return Err(self.refuse(code, "Query is nested too deep.", None, actual));
         }
         Ok(())
     }
@@ -121,12 +123,28 @@ pub(super) fn calculate<'a>(
         is_entity: false,
     };
     let measure = walk.selection_set(&operation.node.selection_set, place, Level::default())?;
-    if let Some(err) = walk
-        .refused_directives
-        .or(walk.refused_nested)
-        .or(walk.refused_aliases)
-    {
+    if let Some(err) = walk.refused_directives {
         return Err(err);
+    }
+    if let Some(pos) = walk.refused_nested {
+        let limit = limits.nested_directives;
+        return Err(limits.refuse(
+            ErrorCode::TooManyNestedDirectives,
+            format!(
+                "The number of directives on fields inside of each other cannot be greater than \
+                 `{limit}`"
+            ),
+            Some(pos),
+            Some(measure.directives),
+        ));
+    }
+    if let (Some(pos), Some(limit)) = (walk.refused_aliases, limits.aliases) {
+        return Err(limits.refuse(
+            ErrorCode::AliasLimitExceeded,
+            format!("The amount of aliases of the query cannot be greater than `{limit}`"),
+            Some(pos),
+            Some(measure.aliases),
+        ));
     }
 
     if ctx.registry.uses_cache_control && !walk.cache_control.has_max_age() {
@@ -231,8 +249,10 @@ struct Walk<'a, 'w> {
     /// How many directives there are in the place with the most of them.
     most_directives: usize,
     refused_directives: Option<ServerError>,
-    refused_nested: Option<ServerError>,
-    refused_aliases: Option<ServerError>,
+    /// Where there are more directives inside of each other than the limit.
+    refused_nested: Option<Pos>,
+    /// Where there are more aliases than the limit.
+    refused_aliases: Option<Pos>,
     /// The lowest max age, and the scope, that were met.
     cache_control: CacheControl,
     computed: bool,
@@ -248,12 +268,12 @@ struct Walk<'a, 'w> {
 #[cold]
 pub(crate) fn too_many_nested_selections(limits: &Limits, pos: Pos) -> ServerError {
     let limit = limits.nested_selections;
-    ServerError::coded(
+    limits.refuse(
         ErrorCode::TooManyNestedSelections,
         format!("The selection sets of the query cannot be nested deeper than `{limit}`"),
         Some(pos),
+        None,
     )
-    .with_limit(LimitKind::NestedSelections, limits, None)
 }
 
 /// The complexity of a field that has no other.
@@ -271,12 +291,12 @@ impl<'a> Walk<'a, '_> {
     ) -> ServerResult<Measure> {
         let max_level = self.limits.recursive_depth;
         if level.fields > max_level {
-            return Err(ServerError::coded(
+            return Err(self.limits.refuse(
                 ErrorCode::RecursionLimitExceeded,
                 format!("The recursion depth of the query cannot be greater than `{max_level}`"),
                 Some(selection_set.pos),
-            )
-            .with_limit(LimitKind::RecursiveDepth, self.limits, None));
+                None,
+            ));
         }
         if level.all > self.limits.nested_selections {
             return Err(too_many_nested_selections(self.limits, selection_set.pos));
@@ -304,8 +324,11 @@ impl<'a> Walk<'a, '_> {
                         Some(condition) => self.narrow(place, &condition.node),
                         None => place,
                     };
-                    let mut measure =
-                        self.selection_set(&fragment.selection_set, place, level.in_fragment())?;
+                    let mut measure = with_stack!(self.selection_set(
+                        &fragment.selection_set,
+                        place,
+                        level.in_fragment()
+                    ))?;
                     measure.inside = measure.inside.in_fragment();
                     measure
                 }
@@ -332,20 +355,10 @@ impl<'a> Walk<'a, '_> {
             // Fragments that spread others more than once double it with each.
             sum.complexity = sum.complexity.saturating_add(measure.complexity);
 
-            if let Some(max_aliases) = self.limits.aliases
-                && self.aliases > max_aliases
-                && self.refused_aliases.is_none()
+            if self.refused_aliases.is_none()
+                && self.limits.aliases.is_some_and(|max| self.aliases > max)
             {
-                self.refused_aliases = Some(
-                    ServerError::coded(
-                        ErrorCode::AliasLimitExceeded,
-                        format!(
-                            "The amount of aliases of the query cannot be greater than `{max_aliases}`"
-                        ),
-                        Some(selection_set.pos),
-                    )
-                    .with_limit(LimitKind::Aliases, self.limits, None),
-                );
+                self.refused_aliases = Some(selection_set.pos);
             }
         }
         sum.aliases = self.aliases - aliases_before;
@@ -381,7 +394,7 @@ impl<'a> Walk<'a, '_> {
         }
         // One that spreads itself is never done, and ends at the limit.
         let mut measure =
-            self.selection_set(&fragment.selection_set, place, level.in_fragment())?;
+            with_stack!(self.selection_set(&fragment.selection_set, place, level.in_fragment()))?;
         measure.inside = measure.inside.in_fragment();
         self.fragments.insert(key, measure);
         Ok(measure)
@@ -397,21 +410,15 @@ impl<'a> Walk<'a, '_> {
         self.most_directives = self.most_directives.max(directives.len());
         let max_directives = self.limits.directives;
         if directives.len() > max_directives && self.refused_directives.is_none() {
-            self.refused_directives = Some(
-                ServerError::coded(
-                    ErrorCode::DirectiveLimitExceeded,
-                    format!(
-                        "The number of directives on {} cannot be greater than `{max_directives}`",
-                        place()
-                    ),
-                    Some(pos),
-                )
-                .with_limit(
-                    LimitKind::Directives,
-                    self.limits,
-                    Some(directives.len()),
+            self.refused_directives = Some(self.limits.refuse(
+                ErrorCode::DirectiveLimitExceeded,
+                format!(
+                    "The number of directives on {} cannot be greater than `{max_directives}`",
+                    place()
                 ),
-            );
+                Some(pos),
+                Some(directives.len()),
+            ));
         }
     }
 
@@ -425,19 +432,8 @@ impl<'a> Walk<'a, '_> {
             .filter(|it| !matches!(it.node.name.node.as_str(), "include" | "skip"))
             .count();
         let count = inside.saturating_add(own);
-        let limit = self.limits.nested_directives;
-        if count > limit && self.refused_nested.is_none() {
-            self.refused_nested = Some(
-                ServerError::coded(
-                    ErrorCode::TooManyNestedDirectives,
-                    format!(
-                        "The number of directives on fields inside of each other cannot be greater \
-                         than `{limit}`"
-                    ),
-                    Some(field.pos),
-                )
-                .with_limit(LimitKind::NestedDirectives, self.limits, None),
-            );
+        if count > self.limits.nested_directives && self.refused_nested.is_none() {
+            self.refused_nested = Some(field.pos);
         }
         count
     }
@@ -448,12 +444,12 @@ impl<'a> Walk<'a, '_> {
         if self.selections <= limit {
             return Ok(());
         }
-        Err(ServerError::coded(
+        Err(self.limits.refuse(
             ErrorCode::TooManySelections,
             format!("The query has more than `{limit}` selections with its fragments written out"),
             Some(pos),
-        )
-        .with_limit(LimitKind::Selections, self.limits, None))
+            None,
+        ))
     }
 
     /// Counts the lists that lead from a type of the schema to others, and so back
@@ -475,12 +471,12 @@ impl<'a> Walk<'a, '_> {
         if inside < limit {
             return Ok(inside + 1);
         }
-        Err(ServerError::coded(
+        Err(self.limits.refuse(
             ErrorCode::IntrospectionTooDeep,
             format!("The lists of an introspection query cannot be nested deeper than `{limit}`"),
             Some(field.pos),
-        )
-        .with_limit(LimitKind::IntrospectionDepth, self.limits, None))
+            None,
+        ))
     }
 
     fn field(
@@ -521,7 +517,8 @@ impl<'a> Walk<'a, '_> {
                 ty,
                 is_entity: ty.is_some_and(MetaType::is_entity_union),
             };
-            measure = self.selection_set(&node.selection_set, inside, level.in_field())?;
+            measure =
+                with_stack!(self.selection_set(&node.selection_set, inside, level.in_field()))?;
             measure.inside = measure.inside.in_field();
             measure.introspection_lists =
                 self.introspection_lists(field, place, measure.introspection_lists)?;
@@ -584,10 +581,11 @@ impl<'a> Walk<'a, '_> {
         for (at, meta_field) in fields.enumerate() {
             // The first one is what a field of an object takes as well.
             if at > 0 && self.steps.take(1).is_none() {
-                return Err(too_many_steps(
-                    self.limits,
+                return Err(self.limits.refuse(
                     ErrorCode::TooManyComplexityCalculations,
                     "Too many objects calculate the complexity of the fields of interfaces.",
+                    None,
+                    None,
                 ));
             }
             match self.compute(meta_field, node, child) {
@@ -608,14 +606,8 @@ impl<'a> Walk<'a, '_> {
     ) -> Option<ServerResult<usize>> {
         let variables = &self.operation.variable_definitions;
         let child = child.min(MOST_FOR_EXPRESSION);
-        if let Some(compute) = meta_field.compute_complexity() {
-            return Some(compute(self.ctx, variables, node, child));
-        }
-        #[cfg(feature = "dynamic-schema")]
-        if let Some(compute) = meta_field.dynamic_complexity() {
-            return Some(compute(self.ctx, variables, node, child));
-        }
-        None
+        let complexity = meta_field.complexity()?;
+        Some(complexity.compute(self.ctx, variables, node, child))
     }
 
     /// The place under a type condition. An object stays what it is under that of
@@ -781,6 +773,7 @@ mod tests {
         directives: usize::MAX,
         nested_directives: usize::MAX,
         waiting: usize::MAX,
+        held: usize::MAX,
         ahead: usize::MAX,
         looked_at: u32::MAX,
         walk_least: usize::MAX,

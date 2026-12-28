@@ -2,7 +2,6 @@
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
 use proc_macro2::{Ident, Span};
-use quote::quote;
 use syn::{Error, GenericArgument, PathArguments, Result, Type};
 
 pub enum OutputType<'a> {
@@ -12,43 +11,26 @@ pub enum OutputType<'a> {
 
 impl<'a> OutputType<'a> {
     pub fn parse(input: &'a Type) -> Result<Self> {
-        let ty = if let Type::Path(p) = input {
-            if p.path.segments.last().unwrap().ident == "Result" {
-                if let PathArguments::AngleBracketed(args) =
-                    &p.path.segments.last().unwrap().arguments
-                {
-                    if args.args.is_empty() {
-                        return Err(Error::new_spanned(input, "Invalid type"));
-                    }
-                    let mut res = None;
-                    for arg in &args.args {
-                        if let GenericArgument::Type(value_ty) = arg {
-                            res = Some(OutputType::Result(value_ty));
-                            break;
-                        }
-                    }
-                    if res.is_none() {
-                        return Err(Error::new_spanned(input, "Invalid type"));
-                    }
-                    res.unwrap()
-                } else {
-                    return Err(Error::new_spanned(input, "Invalid type"));
-                }
-            } else {
-                OutputType::Value(input)
-            }
-        } else {
-            OutputType::Value(input)
+        let Type::Path(path) = input else {
+            return Ok(Self::Value(input));
         };
-        Ok(ty)
+        let arguments = match path.path.segments.last() {
+            Some(last) if last.ident == "Result" => &last.arguments,
+            _ => return Ok(Self::Value(input)),
+        };
+        let value = match arguments {
+            PathArguments::AngleBracketed(args) => args.args.iter().find_map(|arg| match arg {
+                GenericArgument::Type(ty) => Some(Self::Result(ty)),
+                _ => None,
+            }),
+            _ => None,
+        };
+        value.ok_or_else(|| Error::new_spanned(input, "Invalid type"))
     }
 
     pub fn value_type(&self) -> Type {
-        let tokens = match self {
-            OutputType::Value(ty) => quote! {#ty},
-            OutputType::Result(ty) => quote! {#ty},
-        };
-        let mut ty = syn::parse2::<syn::Type>(tokens).unwrap();
+        let (Self::Value(ty) | Self::Result(ty)) = *self;
+        let mut ty = ty.clone();
         Self::remove_lifecycle(&mut ty);
         ty
     }

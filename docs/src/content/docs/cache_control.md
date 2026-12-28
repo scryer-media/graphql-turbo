@@ -87,7 +87,7 @@ There is no header if nothing in the schema says anything about caches. A respon
 <div class="wire back"><span>Server · 304 · reuse stored body</span></div>
 </figure>
 
-`"v1"` represents an opaque tag. If the response changes, the server returns a new body and tag. To enable conditional requests, turn on the `persisted-queries` feature and opt in with `RequestOptions::conditional_get`.
+`"v1"` represents an opaque tag. If the response changes, the server returns a new body and tag. To enable conditional requests, opt in with `RequestOptions::conditional_get`.
 
 ```rust
 # extern crate graphql_turbo;
