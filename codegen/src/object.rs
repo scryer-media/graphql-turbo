@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
-use proc_macro2::TokenStream;
+use proc_macro2::{Span, TokenStream};
 use quote::{ToTokens, quote};
-use syn::{Attribute, Error, ImplItem, ItemImpl, Type, ext::IdentExt};
+use syn::{Attribute, Error, Ident, ImplItem, ItemImpl, Type, ext::IdentExt};
 
 use crate::{
     Mode,
@@ -104,7 +104,7 @@ pub fn generate(
                 let entity_type = ty.value_type();
                 let mut key_names = Vec::new();
                 let mut use_keys = Vec::new();
-                let mut get_federation_key = Vec::new();
+                let mut entity_params = Vec::new();
                 let mut getters = Vec::new();
                 let all_key = args.iter().all(|(_, _, arg)| !arg.key);
 
@@ -129,10 +129,32 @@ pub fn generate(
                     let is_key = all_key || arg.key;
                     let name = arg_name(ident, arg, object_args.rename_args);
 
+                    // What is no key is not in the schema.
+                    let type_name = Ident::new(
+                        if is_key {
+                            "create_type_info"
+                        } else {
+                            "qualified_type_name"
+                        },
+                        Span::call_site(),
+                    );
+                    let registry = is_key.then(|| quote!(registry));
+                    let is_secret = if arg.secret {
+                        quote!(true)
+                    } else {
+                        quote!(<#ty as #crate_name::InputType>::TYPE_REF.is_secret())
+                    };
+                    entity_params.push(
+                        code! {[name, ty, crate_name, type_name, registry, is_key, is_secret]
+                            #crate_name::registry::EntityParam {
+                                name: #name,
+                                ty: <#ty as #crate_name::InputType>::#type_name(#registry),
+                                is_key: #is_key,
+                                is_secret: #is_secret,
+                            }
+                        },
+                    );
                     if is_key {
-                        get_federation_key.push(code! {[name, ty, crate_name]
-                            (#name, <#ty as #crate_name::InputType>::create_type_info(registry))
-                        });
                         key_names.push(name.clone());
                     }
                     let argument = &ident.ident;
@@ -191,9 +213,9 @@ pub fn generate(
                     use_keys.push(argument);
                 }
 
-                add_keys.push(code! {[entity_type, crate_name; get_federation_key]
-                    let keys = [ #(#get_federation_key),* ];
-                    registry.add_entity_keys(&<#entity_type as #crate_name::OutputType>::type_name(), &keys);
+                add_keys.push(code! {[entity_type, crate_name; entity_params]
+                    let params = [ #(#entity_params),* ];
+                    registry.add_entity_params(&<#entity_type as #crate_name::OutputType>::type_name(), &params);
                 });
                 create_entity_types.push(
                     code! {[entity_type, crate_name] <#entity_type as #crate_name::OutputType>::create_type_info(registry); },

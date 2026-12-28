@@ -1417,6 +1417,16 @@ pub struct MetaDirective {
     pub composable: Option<Text>,
 }
 
+/// An argument of a resolver for an entity.
+#[doc(hidden)]
+pub struct EntityParam {
+    pub name: &'static str,
+    /// The qualified name of its type, which is in the schema if this is a key.
+    pub ty: Text,
+    pub is_key: bool,
+    pub is_secret: bool,
+}
+
 /// A type registry for build schemas
 #[derive(Default)]
 pub struct Registry {
@@ -1442,6 +1452,9 @@ pub struct Registry {
     pub federation_subscription: bool,
     pub ignore_name_conflicts: HashSet<Text>,
     pub enable_suggestions: bool,
+    /// What the resolvers for entities take, by the name of the type. It is not in the
+    /// schema, but what is secret among it must not be in a log either.
+    pub(crate) entity_params: HashMap<Text, IndexMap<Text, MetaInputValue>>,
     /// The first thing that went wrong while the registry was made.
     pub(crate) error: Option<SchemaError>,
     /// A name that two fields have of the type that is being made.
@@ -2178,15 +2191,38 @@ impl Registry {
         }
     }
 
-    /// Adds a key that an entity resolver takes: its arguments' names and
-    /// qualified type names. An input object names its fields too.
+    /// Adds what an entity resolver takes. Its keys are a key of the type, where an
+    /// input object names its fields too.
     #[doc(hidden)]
-    pub fn add_entity_keys(&mut self, ty: &str, args: &[(&str, Text)]) {
+    pub fn add_entity_params(&mut self, ty: &Text, params: &[EntityParam]) {
         let mut keys = String::new();
-        for (name, arg_ty) in args {
-            self.write_key(&mut keys, name, arg_ty, &mut Vec::new());
+        for param in params.iter().filter(|param| param.is_key) {
+            self.write_key(&mut keys, param.name, &param.ty, &mut Vec::new());
         }
         self.add_keys(ty, keys);
+
+        let mut known = self.entity_params.remove(ty).unwrap_or_default();
+        for param in params {
+            let mut value = MetaInputValue::new(param.name, param.ty.clone());
+            value.is_secret = param.is_secret;
+            // Two resolvers for one type may take the same one. A representation does
+            // not say which of them it is for.
+            if let Some(other) = known.get(param.name) {
+                value.is_secret |= other.is_secret || !self.is_alike(&other.ty, &value.ty);
+            }
+            known.insert(value.name.clone(), value);
+        }
+        self.entity_params.insert(ty.clone(), known);
+    }
+
+    /// Whether values of both types have the same secrets in them.
+    fn is_alike(&self, a: &str, b: &str) -> bool {
+        let has_none = |ty| {
+            let ty = self.concrete_type_by_name(ty);
+            ty.is_some_and(|ty| !matches!(ty, MetaType::InputObject { .. }))
+        };
+        MetaTypeName::concrete_typename(a) == MetaTypeName::concrete_typename(b)
+            || has_none(a) && has_none(b)
     }
 
     /// Checks the pattern of an argument that is not in the schema: that of a

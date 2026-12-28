@@ -134,6 +134,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   beside a `batch` field. They ran side by side there.
 - The `batch` resolvers of a `serial` object are called once for a list. They were called
   for each object.
+- `ExtensionContext::stringify_execute_doc`, which the logger, tracing and
+  OpenTelemetry extensions record, has `<secret>` for what an entity resolver marks
+  with `#[graphql(secret)]`, in the representations of `_entities`. A representation
+  without a known `__typename` is `<secret>` as a whole, and so is an argument that is
+  no key and whose type is not in the schema.
 
 ### Added
 
