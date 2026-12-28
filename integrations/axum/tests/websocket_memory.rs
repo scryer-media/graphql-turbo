@@ -1,0 +1,147 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
+//! What a connection takes while nothing happens on it.
+
+#![cfg(feature = "ws")]
+
+use axum::{Router, serve::Listener};
+use graphql_turbo::{EmptyMutation, EmptySubscription, Object, Schema, http::RequestOptions};
+use graphql_turbo_axum::{GraphQLOptions, GraphQLSubscription};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt, DuplexStream, duplex},
+    sync::mpsc,
+};
+
+#[path = "../../../tests/support/counting.rs"]
+#[allow(dead_code)]
+mod counting;
+
+struct Query;
+
+#[Object]
+impl Query {
+    async fn length(&self, of: String) -> usize {
+        of.len()
+    }
+}
+
+fn service() -> GraphQLSubscription {
+    GraphQLSubscription::new(Schema::new(Query, EmptyMutation, EmptySubscription).unwrap())
+}
+
+/// Connections in memory, so that the memory of a connection is all that is counted.
+struct InMemory(mpsc::UnboundedReceiver<DuplexStream>);
+
+impl Listener for InMemory {
+    type Io = DuplexStream;
+    type Addr = ();
+
+    async fn accept(&mut self) -> (DuplexStream, ()) {
+        match self.0.recv().await {
+            Some(stream) => (stream, ()),
+            None => std::future::pending().await,
+        }
+    }
+
+    fn local_addr(&self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Serves the service to each stream that is sent.
+fn serve(
+    service: GraphQLSubscription,
+    max_json_size: usize,
+) -> mpsc::UnboundedSender<DuplexStream> {
+    let options = RequestOptions::default().max_json_size(max_json_size);
+    let app = Router::new()
+        .route_service("/ws", service)
+        .layer(GraphQLOptions(options));
+    let (streams, received) = mpsc::unbounded_channel();
+    tokio::spawn(async move { axum::serve(InMemory(received), app).await.unwrap() });
+    streams
+}
+
+async fn send(client: &mut DuplexStream, message: &str) {
+    let length = (message.len() as u64).to_be_bytes();
+    // The mask is of zeros, which changes nothing.
+    let head = [&[0x81, 0x80 | 127], &length[..], &[0; 4]].concat();
+    client.write_all(&head).await.unwrap();
+    client.write_all(message.as_bytes()).await.unwrap();
+}
+
+/// The next message, which is a short one.
+async fn receive(client: &mut DuplexStream) -> String {
+    assert_eq!(client.read_u8().await.unwrap(), 0x81);
+    let length = client.read_u8().await.unwrap();
+    assert!(length < 126);
+    let mut text = vec![0; usize::from(length)];
+    client.read_exact(&mut text).await.unwrap();
+    String::from_utf8(text).unwrap()
+}
+
+/// Opens a connection, which the server has accepted then.
+async fn connect(server: &mpsc::UnboundedSender<DuplexStream>) -> DuplexStream {
+    let (mut client, stream) = duplex(64 * 1024);
+    server.send(stream).unwrap();
+    let head = "GET /ws HTTP/1.1\r\nhost: localhost\r\nconnection: upgrade\r\n\
+        upgrade: websocket\r\nsec-websocket-version: 13\r\n\
+        sec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
+        sec-websocket-protocol: graphql-transport-ws\r\n\r\n";
+    client.write_all(head.as_bytes()).await.unwrap();
+    let mut answer = Vec::new();
+    while !answer.ends_with(b"\r\n\r\n") {
+        answer.push(client.read_u8().await.unwrap());
+    }
+    assert!(answer.starts_with(b"HTTP/1.1 101"));
+    send(&mut client, r#"{"type":"connection_init"}"#).await;
+    assert_eq!(receive(&mut client).await, r#"{"type":"connection_ack"}"#);
+    client
+}
+
+/// A site has many connections on which nothing happens most of the time.
+#[tokio::test]
+async fn an_idle_connection_takes_little_memory() {
+    const CONNECTIONS: usize = 100;
+    let server = serve(service(), 16 * 1024 * 1024);
+    // What is made once is there after the first one.
+    let _first = connect(&server).await;
+    let mut clients = Vec::with_capacity(CONNECTIONS);
+    let start = counting::Start::now();
+    for _ in 0..CONNECTIONS {
+        clients.push(connect(&server).await);
+    }
+    let each = start.cost().kept / CONNECTIONS as i64;
+    assert!(each < 8 * 1024, "{each} bytes for each connection");
+}
+
+/// How much is read at once does not bound how long a message is.
+#[tokio::test]
+async fn a_message_longer_than_the_buffer_arrives_whole() {
+    const MAX: usize = 1024 * 1024;
+    let message = |length: usize| {
+        let text = "a".repeat(length);
+        let query = r#"query($of: String!) { length(of: $of) }"#;
+        format!(
+            r#"{{"type":"subscribe","id":"1","payload":{{"query":"{query}","variables":{{"of":"{text}"}}}}}}"#
+        )
+    };
+    let length = MAX - message(0).len();
+    for service in [
+        service(),
+        service().read_buffer_size(0),
+        service().read_buffer_size(64 * 1024),
+    ] {
+        let server = serve(service, MAX);
+        let mut client = connect(&server).await;
+        send(&mut client, &message(length)).await;
+        let expected =
+            format!(r#"{{"type":"next","id":"1","payload":{{"data":{{"length":{length}}}}}}}"#);
+        assert_eq!(receive(&mut client).await, expected);
+        assert_eq!(
+            receive(&mut client).await,
+            r#"{"type":"complete","id":"1"}"#
+        );
+    }
+}
