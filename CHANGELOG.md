@@ -9,6 +9,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Limits have lower defaults, chosen to keep what the library holds for one request near
+  256 MiB. A request that was within the old ones may be refused. Set the old number where
+  your clients need it:
+
+  | Limit | Before | Now | To restore it |
+  | --- | --- | --- | --- |
+  | Length of a response | 256 MiB | 64 MiB | `SchemaBuilder::limit_response_bytes(256 * 1024 * 1024)` |
+  | Input values that a request reads | 10,000,000 | 250,000 | `SchemaBuilder::limit_input_values(10_000_000)` |
+  | Selections of an operation | 250,000 | 50,000 | `SchemaBuilder::limit_selections(250_000)` |
+  | Errors of fields in a response | 100,000 | 10,000 | `SchemaBuilder::limit_execution_errors(100_000)` |
+  | Values in the JSON of a request or a message, and in the `map` of an upload | 1,000,000 | 250,000 | `RequestOptions::max_json_values(1_000_000)` |
+
+  The setters are the same for a dynamic schema. Three limits are new: for nested
+  selections, for the items of a document and for what waits at once. They are described
+  below.
+- `limit_recursive_depth` counts fields only: one in a fragment is as deep as with the
+  fragment written out. The default is still 32. Fragments counted as a level each, so a
+  client with a fragment for each of its components was refused with far fewer fields. The
+  new `limit_nested_selections` of both schema builders is for the selection sets of fields
+  and of fragments together. It is 128 by default, and `finish` returns the new
+  `SchemaError::LimitTooLarge` for more. The code is the new `TOO_MANY_NESTED_SELECTIONS`,
+  and `LimitKind::NestedSelections` is in the report of `LimitReport`.
+- The parser reads selection sets that are nested 128 levels deep in one definition, and
+  lists and objects of a value 127 deep, as in JSON. Both were 64. A document that is nested
+  deeper has the code `TOO_MANY_NESTED_SELECTIONS`, or `RECURSION_LIMIT_EXCEEDED` for a
+  value or a type, and the status 422. The code was `GRAPHQL_PARSE_FAILED`, with 400. In
+  `graphql-turbo-parser` the error for selection sets is
+  `Error::TooManyNestedSelections`, and `RecursionLimitExceeded` is for values and types. Its
+  `parse_query_within` takes the most levels of selection sets as a third argument.
 - A name that no schema can have is an error of the compiler where a macro sees it: that of
   a type, a field, an argument, a directive or an enum item, given with `name` or made from
   the one in Rust. It was `SchemaError::InvalidName` or `ReservedName` from `finish`, which
@@ -99,7 +128,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   keys, `__typename`, enums, nulls and what is around lists and objects.
   Those were not counted for the objects of a list, so a list with many `__typename` had
   no limit. A response that was above your limit without being refused is refused now.
-- Dynamic schemas: no further field or item of a request is begun while 16,384 of them
+- Dynamic schemas: no further field or item of a request is begun while 2,048 of them
   wait. All of them were begun at once, each with a future of its own, whatever the size
   of the list. The order and the results are the same. A `DataLoader` that is asked by
   more fields than that gets the keys in several batches.
@@ -132,7 +161,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the value stays as it is. The same goes for a `Leaf` or a `scalar!` that writes `null`,
   and for `View::value(Value::Null)` in an `Output` of your own: use `View::null()`, or
   `nullable()`.
-- A document may have 250,000 items: its definitions, selections, variables, arguments and
+- A document may have 50,000 items: its definitions, selections, variables, arguments and
   directives, the items of lists, the fields of input objects, and the lists of a type. One
   with more is refused while it is parsed, with the code
   `ErrorCode::TooManyDocumentItems` (`TOO_MANY_DOCUMENT_ITEMS`). There was no limit but
@@ -193,7 +222,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     name of its enum and a value that is no object for an input object are errors. They went
     to the resolver. A field that the input object does not have is left out. An argument that is missing is `Expected input type "Int", found null.`,
     and what a scalar refuses begins with `Failed to parse "Even": `.
-- No further item of a list, or field of an object, is begun while 16,384 fields and items
+- No further item of a list, or field of an object, is begun while 2,048 fields and items
   of a request, or of a batch of requests, wait, and one of them is of that list or
   object. The next ones are begun as some of these are done. The response is the same. A
   `DataLoader` that is asked by more of them than that gets the keys in several batches,
@@ -454,8 +483,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that a fragment is used in had a copy of the names in it, so one long alias could take
   many times the size of the request.
 - A list or an object that is read from JSON, or that a `Json` argument keeps, has no room
-  for more than it has. A list of one item took the memory of four, so 10,000,000 input
-  values, the default of `limit_input_values`, could take more than 2 GiB.
+  for more than it has. A list of one item took the memory of four, so the values
+  that `limit_input_values` allows could take that much more.
 - `limit_response_bytes` counts what a request keeps while other fields are waited for:
   the text of an object up to a field that waits, with the key of that field, and the
   values that are there before those that go first. They were counted once they were a part
@@ -512,7 +541,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   open a WebSocket: `OriginPolicy::same_host()`, the default, `listed(..)` or `any()`.
   `InvalidOrigin::index` says which entry of a list is no origin.
 - `limit_waiting` of both schema builders says how many fields and items of a request, or
-  of a batch, wait at once. The default is 16,384, as many as without it. It refuses no
+  of a batch, wait at once. The default is 2,048, with either `LimitMode`. It refuses no
   request: what comes after them is begun as some are done. A lower number takes less
   memory for lists whose items wait, and gives a `DataLoader` smaller batches.
 - `LimitKind`, an enum of the limits of a schema that a request can go beyond, and
@@ -520,8 +549,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   as before.
 - `LimitMode`, an enum of the limits that a request can be held to. With `Strict`, the
   default, they are those of the schema, as before. With `SafeMax` each is the larger of
-  what its setter says and a safe maximum: as much as one request can use without a panic,
-  a stack overflow or much more than 2 GiB of memory. `SchemaBuilder::limit_mode` of both
+  what its setter says and a safe maximum: meant as the most that one request can use without a
+  panic or a stack overflow, with much more memory than the defaults. `SchemaBuilder::limit_mode` of both
   schema builders sets it for a schema, and `Request::limit_mode`,
   `BatchRequest::limit_mode` or a `LimitMode` in the data of a request or its session for
   a request. One `Strict` request of a batch makes all of it `Strict`. The limits of

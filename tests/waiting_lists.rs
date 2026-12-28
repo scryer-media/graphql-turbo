@@ -440,9 +440,9 @@ impl Size {
     /// That of a schema that says nothing.
     const DEFAULT: Self = Self {
         limit: None,
-        at_once: 16 * 1024,
-        items: 40_000,
-        fields: 20_000,
+        at_once: 2 * 1024,
+        items: 5_000,
+        fields: 2_500,
     };
 
     /// Miri would take hours for the futures of the default, and has the same code to run

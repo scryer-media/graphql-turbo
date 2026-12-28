@@ -2031,7 +2031,7 @@ impl CustomDirective for Upper {
 | [HTTP 订阅的每个部分都有 `payload`](integrations_to_axum.md#订阅) | 自己读取 `multipart/mixed` 的客户端 | 从 `payload` 读取结果 |
 | [更多守卫会被执行](#守卫) | 联邦和扁平化的对象 | 检查这些守卫 |
 | [限制只计算要执行的操作](#查询的限制) | 含有多个操作的文档 | 无需处理 |
-| [查询和响应有限制](#查询的限制) | 使用很深的内省查询的工具、超过 256 MiB 的响应 | 设置 `SchemaBuilder` 的限制 |
+| [查询和响应有限制](#查询的限制) | 使用很深的内省查询的工具、超过 64 MiB 的响应、很长的输入列表 | 设置 `SchemaBuilder` 的限制 |
 | [加载器不再等待一段时间](#dataloader-的延迟) | 在加载之前等待的解析函数，以及解析函数中的 `block_on` | 设置延迟 |
 | [`HashMapCache` 有上限](#dataloader-的缓存) | 保存超过 10,000 个条目的加载器 | 设置 `max_entries` |
 | [span 不含个人数据](#tracing-扩展) | 从 `Tracing` 或 `OpenTelemetry` 读取文档或消息的监控 | 重新开启，或使用错误码 |
@@ -2474,7 +2474,9 @@ subscription Tick { tick { __typename } }
 
 ### 查询的限制
 
-`limit_depth`、`limit_complexity`、`limit_recursive_depth`、`limit_directives`、`limit_nested_directives` 和 `limit_aliases` 只计算要执行的操作及其片段，文档中的其他操作不计算在内。这些限制最先检查，所以超过限制的请求只有这一个错误。`limit_directives` 适用于每个可以写指令的位置：字段、片段、片段展开、变量和操作本身，而不仅是字段；不设置时为 32。关于限制的错误在扩展中带有 `limit`。
+`limit_depth`、`limit_complexity`、`limit_recursive_depth`、`limit_nested_selections`、`limit_directives`、`limit_nested_directives` 和 `limit_aliases` 只计算要执行的操作及其片段，文档中的其他操作不计算在内。这些限制最先检查，所以超过限制的请求只有这一个错误。`limit_directives` 适用于每个可以写指令的位置：字段、片段、片段展开、变量和操作本身，而不仅是字段；不设置时为 32。关于限制的错误在扩展中带有 `limit`。
+
+`limit_recursive_depth` 只计算字段。内联片段和展开的片段不计入其中，而是与字段一起受 `limit_nested_selections` 限制；它不设置时为 128，也不能更大。
 
 有些限制现在带有默认值，见[限制](limits.md)。
 
@@ -3030,7 +3032,7 @@ curl https://example.com/graphql \
 | 限制 | 默认值 | 设置方法 |
 | --- | --- | --- |
 | 请求的 JSON，以及上传的 `operations` 和 `map` | 16 MiB | `RequestOptions::max_json_size` |
-| 该 JSON 中的值的数量 | 1,000,000 | `RequestOptions::max_json_values` |
+| 该 JSON 中的值的数量 | 250,000 | `RequestOptions::max_json_values` |
 | 一个批次中的请求数 | 1,000 | `RequestOptions::max_batch_size`、`RequestOptions::allow_batch` |
 | 一个上传的文件 | 256 MiB | `MultipartOptions::max_file_size` |
 | 一个请求的文件数 | 64 | `MultipartOptions::max_num_files` |
@@ -3109,7 +3111,7 @@ async fn serve(stream: WebSocket, schema: impl Executor, protocol: GraphQLProtoc
 | 以前 | 现在 |
 | --- | --- |
 | `Error::Syntax { message, start, end }` | `Error::Syntax { kind, pos }`。文字由 `kind` 给出 |
-| `Error::RecursionLimitExceeded` | 带有 `pos` |
+| `Error::RecursionLimitExceeded` | 带有 `pos`，只用于值和类型。选择集使用 `Error::TooManyNestedSelections` |
 | `Pos { line: usize, column: usize }` | 两者都是 `u32` |
 | 指令、参数和选择使用 `Vec` | 使用 `Shared`，读取方式与切片一样。`Shared::to_mut` 给出可修改的 `Vec` |
 | 片段和操作使用 `HashMap` | 使用按文档顺序的 `IndexMap`，参见[映射](#映射) |

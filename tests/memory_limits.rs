@@ -284,11 +284,11 @@ fn a_request_with_too_many_is_refused_each_time() {
 #[test]
 fn plans_for_many_types_take_no_more_than_there_may_be() {
     let fields = repeated(248, |at| format!("a{at}: id "));
-    let places = repeated(900, |at| {
+    let places = repeated(180, |at| {
         format!("p{at}: things(types: 50) {{ ...F z: id }} ")
     });
     let spread = format!("{{ {places} }} fragment F on Thing {{ {fields} }}");
-    let places = repeated(450, |at| {
+    let places = repeated(90, |at| {
         format!("p{at}: things(types: 50) {{ ...F ...G }} ")
     });
     let [one, other] =
@@ -300,13 +300,13 @@ fn plans_for_many_types_take_no_more_than_there_may_be() {
         run_each(None, &query, |schema, ran| {
             println!("{schema}: {} MB", ran.peak / MB);
             assert_eq!(ran.codes, TOO_MANY, "{schema}");
-            assert!(ran.peak < 256 * MB, "{schema}: {} MB", ran.peak / MB);
+            assert!(ran.peak < 64 * MB, "{schema}: {} MB", ran.peak / MB);
             assert!(ran.len < 1000, "{schema}: {} bytes", ran.len);
         });
         // Each of them has 12,000 or more, so the others are not begun.
         let schemas = 1 + usize::from(cfg!(feature = "dynamic-schema"));
         let lists = asked() - before;
         assert!(lists >= schemas, "none was begun");
-        assert!(lists <= schemas * 25, "{lists} lists");
+        assert!(lists <= schemas * 5, "{lists} lists");
     }
 }

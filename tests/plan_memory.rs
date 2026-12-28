@@ -162,6 +162,8 @@ async fn run(requests: impl Iterator<Item = Request>) -> (usize, usize) {
             entries: 64,
             ..Default::default()
         })
+        .limit_selections(250_000)
+        .limit_input_values(10_000_000)
         .finish()
         .unwrap();
     // What the first request sets up is not about the query.

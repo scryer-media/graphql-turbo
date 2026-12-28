@@ -184,6 +184,7 @@ async fn test_file_limits() {
 fn test_default_limits() {
     let options = RequestOptions::default();
     assert_eq!(options.max_json_size, 16 << 20);
+    assert_eq!(options.max_json_values, 250_000);
     let options = options.multipart;
     assert_eq!(options.max_file_size, Some(256 << 20));
     assert_eq!(options.max_num_files, Some(64));

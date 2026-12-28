@@ -61,7 +61,8 @@ All but `TOO_MANY_FRAGMENT_VISITS` have the `limit` in their extensions. [Limits
 | --- | --- | --- |
 | `QUERY_TOO_DEEP` | 422 | `limit_depth` |
 | `QUERY_TOO_COMPLEX` | 422 | `limit_complexity` |
-| `RECURSION_LIMIT_EXCEEDED` | 422 | `limit_recursive_depth` |
+| `RECURSION_LIMIT_EXCEEDED` | 422 | `limit_recursive_depth`. Also a value or a type in the document that is [nested deeper](limits.md#fixed-limits) than the parser reads, without a `limit` |
+| `TOO_MANY_NESTED_SELECTIONS` | 422 | `limit_nested_selections` |
 | `ALIAS_LIMIT_EXCEEDED` | 422 | `limit_aliases` |
 | `DIRECTIVE_LIMIT_EXCEEDED` | 422 | `limit_directives` |
 | `TOO_MANY_NESTED_DIRECTIVES` | 422 | `limit_nested_directives` |

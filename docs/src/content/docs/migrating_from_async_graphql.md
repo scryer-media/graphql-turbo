@@ -2031,7 +2031,7 @@ Nothing warns you about these. "Who" says where the difference shows.
 | [Each part of a subscription over HTTP has a `payload`](integrations_to_axum.md#subscriptions) | Clients that read `multipart/mixed` themselves | Read the result from `payload` |
 | [More guards are asked](#guards) | Federation and flattened objects | Check these guards |
 | [Limits count the operation that runs](#limits-on-queries) | Documents with several operations | Nothing |
-| [Queries and responses have limits](#limits-on-queries) | Introspection by tools with deep queries, responses over 256 MiB | Set the limits of `SchemaBuilder` |
+| [Queries and responses have limits](#limits-on-queries) | Introspection by tools with deep queries, responses over 64 MiB, long lists of input | Set the limits of `SchemaBuilder` |
 | [Loaders wait for no time](#dataloader-delay) | Resolvers that wait before they load, and `block_on` in a resolver | Set a delay |
 | [`HashMapCache` has a limit](#dataloader-cache) | Loaders that keep over 10,000 entries | Set `max_entries` |
 | [Spans have no personal data](#the-extension-tracing) | Dashboards that read the document or messages in `Tracing` or `OpenTelemetry` | Turn them on, or use the codes |
@@ -2474,7 +2474,9 @@ subscription Tick { tick { __typename } }
 
 ### Limits on queries
 
-`limit_depth`, `limit_complexity`, `limit_recursive_depth`, `limit_directives`, `limit_nested_directives` and `limit_aliases` count the operation that runs, with its fragments. The other operations of the document do not count. These limits are checked first, so a request that passes one has that error only. `limit_directives` is for each place that can have directives: a field, a fragment, a spread of one, a variable and the operation, and not only a field, and is 32 unless you set it. An error about a limit has the `limit` in its extensions.
+`limit_depth`, `limit_complexity`, `limit_recursive_depth`, `limit_nested_selections`, `limit_directives`, `limit_nested_directives` and `limit_aliases` count the operation that runs, with its fragments. The other operations of the document do not count. These limits are checked first, so a request that passes one has that error only. `limit_directives` is for each place that can have directives: a field, a fragment, a spread of one, a variable and the operation, and not only a field, and is 32 unless you set it. An error about a limit has the `limit` in its extensions.
+
+`limit_recursive_depth` counts fields only. Inline fragments and fragments that are spread do not count, but have a limit together with the fields, `limit_nested_selections`, which is 128 unless you set it and can be no more.
 
 Some limits have a default now, see [Limits](limits.md).
 
@@ -3030,7 +3032,7 @@ These had no limit unless you set one:
 | Limit | Default | Setter |
 | --- | --- | --- |
 | JSON of a request, and the `operations` and the `map` of an upload | 16 MiB | `RequestOptions::max_json_size` |
-| Values in that JSON | 1,000,000 | `RequestOptions::max_json_values` |
+| Values in that JSON | 250,000 | `RequestOptions::max_json_values` |
 | Requests in a batch | 1,000 | `RequestOptions::max_batch_size`, `RequestOptions::allow_batch` |
 | One uploaded file | 256 MiB | `MultipartOptions::max_file_size` |
 | Files of a request | 64 | `MultipartOptions::max_num_files` |
@@ -3109,7 +3111,7 @@ This is for code that uses `graphql-turbo-parser` itself, or `graphql_turbo::par
 | Before | Now |
 | --- | --- |
 | `Error::Syntax { message, start, end }` | `Error::Syntax { kind, pos }`. The text is that of `kind` |
-| `Error::RecursionLimitExceeded` | It has a `pos` |
+| `Error::RecursionLimitExceeded` | It has a `pos`, and is for values and types. Selection sets have `Error::TooManyNestedSelections` |
 | `Pos { line: usize, column: usize }` | Both are `u32` |
 | A `Vec` for directives, arguments and selections | A `Shared`, which reads like a slice. `Shared::to_mut` gives the `Vec` to change |
 | `HashMap` for fragments and operations | An `IndexMap` in the order of the document, see [Maps](#maps) |
