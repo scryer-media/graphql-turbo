@@ -26,9 +26,9 @@ use crate::{
     static_desc::{self, Column},
     table::{Arg, Method, Table},
     utils::{
-        GeneratorResult, InputArg, Names, Text, allow_async, default_text, extract_input_args,
-        gen_complexity, gen_directive_calls, generate_default, get_cfg_attrs, get_rustdoc,
-        parse_graphql_attrs, quiet, schema_type,
+        GeneratorResult, InputArg, Names, Text, allow_async, converted_number, default_text,
+        extract_input_args, gen_complexity, gen_directive_calls, generate_default, get_cfg_attrs,
+        get_rustdoc, parse_graphql_attrs, quiet, schema_type,
     },
     wait,
 };
@@ -134,6 +134,7 @@ impl<'a> InputValue<'a> {
             name,
             default: generate_default(&arg.default, &arg.default_with, ty)?,
             default_text: default_text(&arg.default, ty),
+            number: converted_number(&arg.default, ty),
             deprecation: &arg.deprecation,
             visible: &arg.visible,
             inaccessible: arg.inaccessible,

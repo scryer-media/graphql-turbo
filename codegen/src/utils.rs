@@ -350,16 +350,12 @@ fn generate_default_value(lit: &Lit, ty: &Type) -> GeneratorResult<TokenStream> 
                     Ok(Literal::f64_unsuffixed(number as f64).into_token_stream())
                 }
                 // What the type is made from tells. It is `i32` if there is a choice.
-                _ => Ok(quote_spanned!(at(value.span())=> {
-                    ::std::convert::TryInto::try_into(#literal).unwrap_or_default()
-                })),
+                _ => Ok(converted(value.span(), &literal)),
             }
         }
         Lit::Float(value) => {
             let number = value.base10_parse::<f64>()?;
-            Ok(quote_spanned!(at(value.span())=> {
-                ::std::convert::TryInto::try_into(#number).unwrap_or_default()
-            }))
+            Ok(converted(value.span(), &number))
         }
         Lit::Bool(value) => {
             let answer = value.value;
@@ -369,6 +365,41 @@ fn generate_default_value(lit: &Lit, ty: &Type) -> GeneratorResult<TokenStream> 
             lit,
             "The default value type only be string, integer, float and boolean, other types should use default_with",
         ).into()),
+    }
+}
+
+/// A number as a type that only the compiler knows. The schema has none for which this
+/// fails: see [`converted_number`].
+fn converted(span: Span, number: &impl ToTokens) -> TokenStream {
+    quote_spanned!(at(span)=> {
+        ::std::convert::TryInto::try_into(#number).unwrap_or_default()
+    })
+}
+
+/// The number of a default that [`generate_default`] converts, for the schema to do the
+/// same and to refuse one that the type cannot have.
+pub fn converted_number(default: &Option<args::DefaultValue>, ty: &Type) -> Option<TokenStream> {
+    let Some(args::DefaultValue::Value(lit)) = default else {
+        return None;
+    };
+    let known = simple_name(ty);
+    match lit {
+        Lit::Int(value) => match known.as_deref() {
+            Some(
+                "i8" | "i16" | "i32" | "i64" | "isize" | "u8" | "u16" | "u32" | "u64" | "usize"
+                | "f32" | "f64",
+            ) => None,
+            _ => {
+                let mut literal = Literal::i128_unsuffixed(value.base10_parse().ok()?);
+                literal.set_span(value.span());
+                Some(literal.into_token_stream())
+            }
+        },
+        Lit::Float(value) if known.as_deref() != Some("f64") => {
+            let number = value.base10_parse::<f64>().ok()?;
+            Some(quote_spanned!(at(value.span())=> #number))
+        }
+        _ => None,
     }
 }
 

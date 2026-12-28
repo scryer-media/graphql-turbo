@@ -142,6 +142,7 @@ fn expand(
                 name: &field_name,
                 default: None,
                 default_text: None,
+                number: None,
                 deprecation: &variant.deprecation,
                 visible: &variant.visible,
                 inaccessible: variant.inaccessible,

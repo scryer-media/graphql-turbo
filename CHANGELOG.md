@@ -82,6 +82,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   their paths are written the same: two types in two functions of a module, or
   types of a path as in `#[Object] impl a::Item`. The first one was used for both.
   Give one of them another name with `#[graphql(name = "..")]`.
+- A number in `#[graphql(default = ..)]` that does not fit the type is the error
+  `InvalidDefault` of the schema also when the macro cannot tell what the type is,
+  as with an alias of `u8` or a scalar that is `TryFrom<i32>`. The default was the
+  `Default` of the type, such as 0. Write a number that the type has.
 
 ### Fixed
 

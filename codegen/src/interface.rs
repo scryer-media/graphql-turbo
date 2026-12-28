@@ -17,9 +17,9 @@ use crate::{
     output_type::OutputType,
     static_desc,
     utils::{
-        GeneratorResult, Names, at, default_text, description, gen_directive_calls,
-        generate_default, get_crate_path, schema_type, texts, type_name_of, visible_fn,
-        without_lifetimes,
+        GeneratorResult, Names, at, converted_number, default_text, description,
+        gen_directive_calls, generate_default, get_crate_path, schema_type, texts, type_name_of,
+        visible_fn, without_lifetimes,
     },
 };
 
@@ -234,6 +234,7 @@ fn expand(interface_args: &args::Interface, mode: Mode) -> GeneratorResult<Token
                 name: &name,
                 default: generate_default(&arg.default, &arg.default_with, ty)?,
                 default_text: default_text(&arg.default, ty),
+                number: converted_number(&arg.default, ty),
                 deprecation: &arg.deprecation,
                 visible: &arg.visible,
                 inaccessible: arg.inaccessible,

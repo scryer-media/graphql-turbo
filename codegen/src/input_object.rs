@@ -16,9 +16,9 @@ use crate::{
     static_desc::{self, FieldTable},
     table::{allow_unsafe, fields_impl, made_places, places, slot, where_self},
     utils::{
-        GeneratorResult, Names, default_text, gen_directive_calls, generate_default,
-        get_crate_path, get_rustdoc, plain_default, quiet, some_text, texts, type_name_of,
-        visible_fn,
+        GeneratorResult, Names, converted_number, default_text, gen_directive_calls,
+        generate_default, get_crate_path, get_rustdoc, plain_default, quiet, some_text, texts,
+        type_name_of, visible_fn,
     },
     validators::Check,
 };
@@ -135,6 +135,7 @@ fn expand(
                 name: &name,
                 default: default.transpose()?.flatten(),
                 default_text: ty.and_then(|ty| default_text(&field.default, ty)),
+                number: ty.and_then(|ty| converted_number(&field.default, ty)),
                 deprecation: &field.deprecation,
                 visible: &field.visible,
                 inaccessible: field.inaccessible,

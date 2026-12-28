@@ -19,7 +19,7 @@
 //! type's reference. Every other type keeps a function pointer to its own
 //! `create_type_info`.
 
-use std::{any::TypeId, marker::PhantomData};
+use std::{any::TypeId, fmt::Display, marker::PhantomData};
 
 use crate::{
     InputType, OutputType,
@@ -696,6 +696,20 @@ pub enum DefaultValue {
 #[doc(hidden)]
 pub fn default_text<T: InputType>(value: &T) -> Text {
     default_of(value.to_value())
+}
+
+/// The same for a number that `T` is made from. One that does not fit is what
+/// [`default_of`] says of a value that there is not.
+#[doc(hidden)]
+pub fn number_text<T: InputType, N: TryInto<T> + Display + Copy>(number: N) -> Text {
+    match number.try_into() {
+        Ok(value) => default_text::<T>(&value),
+        Err(_) => refused_number(&number),
+    }
+}
+
+fn refused_number(number: &dyn Display) -> Text {
+    Text::Owned(format!("({number})"))
 }
 
 fn default_of(value: crate::Result<crate::Value>) -> Text {

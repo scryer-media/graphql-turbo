@@ -309,3 +309,129 @@ pub async fn test_literal_default_in_schema() {
         expected
     );
 }
+
+/// A default that the type cannot have is an error of the schema, also where only the
+/// compiler knows what the type is.
+#[tokio::test]
+async fn defaults_that_do_not_fit() {
+    type Byte = u8;
+    mod aliases {
+        pub type Small = i8;
+    }
+
+    /// Takes even numbers.
+    struct Even(i32);
+
+    #[Scalar]
+    impl ScalarType for Even {
+        fn parse(value: Value) -> InputValueResult<Self> {
+            <i32 as ScalarType>::parse(value)
+                .map(Self)
+                .map_err(InputValueError::propagate)
+        }
+
+        fn to_value(&self) -> Value {
+            self.0.into()
+        }
+    }
+
+    impl TryFrom<i32> for Even {
+        type Error = String;
+
+        fn try_from(n: i32) -> Result<Self, String> {
+            match n % 2 {
+                0 => Ok(Self(n)),
+                _ => Err("odd".to_owned()),
+            }
+        }
+    }
+
+    impl Default for Even {
+        fn default() -> Self {
+            Self(0)
+        }
+    }
+
+    struct Fits;
+
+    #[Object(name = "Query")]
+    impl Fits {
+        async fn high(&self, #[graphql(default = 255)] n: Byte) -> i32 {
+            n.into()
+        }
+
+        async fn low(&self, #[graphql(default = -128)] n: aliases::Small) -> i32 {
+            n.into()
+        }
+
+        async fn path(&self, #[graphql(default = 7)] n: std::primitive::u16) -> i32 {
+            n.into()
+        }
+
+        async fn even(&self, #[graphql(default = 4)] n: Even) -> i32 {
+            n.0
+        }
+    }
+
+    let schema = Schema::new(Fits, EmptyMutation, EmptySubscription).unwrap();
+    assert_eq!(
+        schema.execute("{ high low path even }").await.data,
+        value!({ "high": 255, "low": -128, "path": 7, "even": 4 })
+    );
+    let sdl = schema.sdl();
+    for text in [
+        "n: Int! = 255",
+        "n: Int! = -128",
+        "n: Int! = 7",
+        "n: Even! = 4",
+    ] {
+        assert!(sdl.contains(text), "{sdl}");
+    }
+
+    macro_rules! refused {
+        ($ty:ty, $default:literal) => {{
+            struct Argument;
+
+            #[Object(name = "Query")]
+            impl Argument {
+                async fn a(&self, #[graphql(default = $default)] n: $ty) -> bool {
+                    let _ = n;
+                    true
+                }
+            }
+
+            #[derive(InputObject)]
+            struct Input {
+                #[graphql(default = $default)]
+                n: $ty,
+            }
+
+            struct Field;
+
+            #[Object(name = "Query")]
+            impl Field {
+                async fn a(&self, input: Input) -> bool {
+                    let _ = input.n;
+                    true
+                }
+            }
+
+            [
+                Schema::new(Argument, EmptyMutation, EmptySubscription).map(|_| ()),
+                Schema::new(Field, EmptyMutation, EmptySubscription).map(|_| ()),
+            ]
+            .map(Result::unwrap_err)
+        }};
+    }
+    let invalid = |value: &str| {
+        ["Query.a(n:)", "Input.n"].map(|at| SchemaError::InvalidDefault {
+            at: at.into(),
+            value: value.into(),
+        })
+    };
+    assert_eq!(refused!(Byte, 256), invalid("(256)"));
+    assert_eq!(refused!(Byte, -1), invalid("(-1)"));
+    assert_eq!(refused!(aliases::Small, 128), invalid("(128)"));
+    assert_eq!(refused!(std::primitive::u16, 65536), invalid("(65536)"));
+    assert_eq!(refused!(Even, 3), invalid("(3)"));
+}

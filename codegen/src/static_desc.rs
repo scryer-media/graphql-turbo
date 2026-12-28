@@ -357,20 +357,21 @@ pub struct InputParts {
 /// its type.
 pub fn input_parts(
     crate_name: &syn::Path,
-    value: &InputValue<'_>,
+    this: &InputValue<'_>,
     ty: &TokenStream,
 ) -> Option<InputParts> {
     let InputValue {
         name: _,
         default,
         default_text,
+        number: _,
         deprecation: dep,
         visible: vis,
         inaccessible,
         tags,
         secret,
         pattern,
-    } = value;
+    } = this;
     let default_value = match default {
         Some(value) => {
             if mentions_self(value) {
@@ -379,10 +380,9 @@ pub fn input_parts(
             Some(if let Some(text) = default_text {
                 code!([crate_name, text] ::std::option::Option::Some(#crate_name::registry::DefaultValue::Text(#text)))
             } else {
-                code! {[crate_name, ty, value]
-                    ::std::option::Option::Some(#crate_name::registry::DefaultValue::Code(
-                        || #crate_name::registry::default_text::<#ty>(&#value)
-                    ))
+                let text = this.computed_text(crate_name, ty)?;
+                code! {[crate_name, text]
+                    ::std::option::Option::Some(#crate_name::registry::DefaultValue::Code(|| #text))
                 }
             })
         }

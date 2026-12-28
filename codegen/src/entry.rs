@@ -92,6 +92,8 @@ pub struct InputValue<'a> {
     pub default: Option<TokenStream>,
     /// The same as the schema has it, if that is known here.
     pub default_text: Option<String>,
+    /// The number that it is made from, if that may not fit.
+    pub number: Option<TokenStream>,
     pub deprecation: &'a Deprecation,
     pub visible: &'a Option<Visible>,
     pub inaccessible: bool,
@@ -102,6 +104,19 @@ pub struct InputValue<'a> {
 }
 
 impl InputValue<'_> {
+    /// The call that gives the default as the schema has it.
+    pub fn computed_text(&self, crate_name: &syn::Path, ty: &TokenStream) -> Option<TokenStream> {
+        let value = self.default.as_ref()?;
+        Some(match &self.number {
+            Some(number) => {
+                code!([crate_name, ty, number] #crate_name::registry::number_text::<#ty, _>(#number))
+            }
+            None => {
+                code!([crate_name, ty, value] #crate_name::registry::default_text::<#ty>(&#value))
+            }
+        })
+    }
+
     /// The statement that puts it in the registry. `directives` are the values
     /// of its directive invocations.
     pub fn register(
@@ -114,11 +129,9 @@ impl InputValue<'_> {
     ) -> TokenStream {
         let name = self.name;
         let ty = ty.to_token_stream();
-        let default = self.default.as_ref().map(|value| {
-            code! {[crate_name, ty, value]
-                ::std::option::Option::Some(#crate_name::registry::default_text::<#ty>(&#value))
-            }
-        });
+        let default = self
+            .computed_text(crate_name, &ty)
+            .map(|text| code!([text] ::std::option::Option::Some(#text)));
         let map = match map {
             InputMap::Field => quote!(field.args),
             InputMap::Directive => quote!(args),
