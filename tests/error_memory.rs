@@ -81,3 +81,22 @@ fn the_errors_are_not_copied_to_the_response() {
     let more = (cost.peak - cost.kept) / ERRORS as i64;
     assert!(more < size_of::<ServerError>() as i64, "{more}");
 }
+
+#[test]
+fn the_path_of_an_error_is_allocated_once() {
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+    let allocations = |query: &str| {
+        let start = Start::now();
+        let response = schema.execute(query).now_or_never().unwrap();
+        let allocations = start.cost().allocations;
+        assert_eq!(response.errors.len(), ERRORS);
+        allocations as f64 / ERRORS as f64
+    };
+    // Each of the two more segments has its name.
+    let (short, long) = (
+        allocations("{ rows { fails } }"),
+        allocations("{ rows { next { next { fails } } } }"),
+    );
+    assert!((long - short - 2.0).abs() < 0.1, "{short} {long}");
+    assert!(short < 7.5, "{short}");
+}
