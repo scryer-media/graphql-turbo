@@ -228,13 +228,15 @@ mod tests {
 
     /// Every kernel that this processor can run.
     fn kernels() -> Vec<(&'static str, Find)> {
-        let mut kernels: Vec<(&'static str, Find)> =
-            vec![("chosen", find), ("scalar", scalar_find)];
-        #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-        kernels.push(("neon", neon::find));
-        #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-        kernels.push(("sse2", sse2::find));
-        kernels
+        let kernels: &[(&'static str, Find)] = &[
+            ("chosen", find),
+            ("scalar", scalar_find),
+            #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+            ("neon", neon::find),
+            #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+            ("sse2", sse2::find),
+        ];
+        kernels.to_vec()
     }
 
     /// Bodies that make as many places as possible look like a match.
