@@ -322,21 +322,14 @@ pub(crate) fn write_raw(out: &mut Vec<u8>, json: &[u8]) {
 pub(crate) fn write_int(out: &mut Vec<u8>, value: i64) {
     match u64::try_from(value) {
         Ok(value) => write_uint(out, value),
-        Err(_) => escape::append(out, itoa::Buffer::new().format(value).as_bytes()),
+        Err(_) => escape::append_negative(out, value),
     }
 }
 
 /// Writes an integer without a sign.
 #[doc(hidden)]
 pub fn write_uint(out: &mut Vec<u8>, value: u64) {
-    if value < 10 {
-        out.push(b'0' + value as u8);
-    } else if value < 10_000 {
-        let (text, len) = few_digits(value as u32);
-        escape::append_start(out, &text, len);
-    } else {
-        escape::append(out, itoa::Buffer::new().format(value).as_bytes());
-    }
+    escape::append_uint(out, value);
 }
 
 /// The text of a number between 10 and 9,999, and how much of it counts.

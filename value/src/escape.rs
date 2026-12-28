@@ -10,6 +10,8 @@
 //!
 //! The text is what `serde_json` writes.
 //!
+//! Numbers are written here as well, straight to where they go.
+//!
 //! On x86-64, SSE2 is the baseline and AVX2 is used from 33 bytes on. Measured on
 //! a Xeon Platinum 8488C, in GB/s:
 //!
@@ -478,31 +480,24 @@ impl Spot for NarrowSpot {
     fn int(self, value: i64) -> Put {
         match u64::try_from(value) {
             Ok(value) => self.uint(value),
-            // SAFETY: there is room for `NARROW` bytes, and `put_text` tells how many it
-            // wrote.
-            Err(_) => unsafe {
-                let len = put_text(itoa::Buffer::new().format(value), self.to);
-                Put::Narrow(self.to.add(len))
-            },
+            // SAFETY: there is room for `NARROW` bytes, which are more than `INTEGER`.
+            Err(_) => unsafe { Put::Narrow(put_negative(value, self.to)) },
         }
     }
 
     #[inline(always)]
     fn uint(self, value: u64) -> Put {
-        // SAFETY: there is room for `NARROW` bytes, and neither one nor four are more. All
-        // that count are written.
+        const { assert!(INTEGER <= NARROW) };
+        // SAFETY: there is room for `NARROW` bytes, which are more than any of these write.
         unsafe {
-            let len = if value < 10 {
+            Put::Narrow(if value < 10 {
                 self.to.write(b'0' + value as u8);
-                1
-            } else if value < 10_000 {
-                let (text, len) = crate::json::few_digits(value as u32);
-                self.to.cast::<[u8; 4]>().write(text);
-                len
+                self.to.add(1)
+            } else if value < EIGHT_DIGITS {
+                put_first(value as u32, self.to)
             } else {
-                put_text(itoa::Buffer::new().format(value), self.to)
-            };
-            Put::Narrow(self.to.add(len))
+                put_long(value, self.to)
+            })
         }
     }
 
@@ -511,7 +506,7 @@ impl Spot for NarrowSpot {
         if !value.is_finite() {
             return Put::None;
         }
-        // SAFETY: as in `int`.
+        // SAFETY: there is room for `NARROW` bytes.
         unsafe { Put::Narrow(put_float(value, self.to)) }
     }
 
@@ -736,6 +731,219 @@ pub(crate) fn append_mixed<'r, const N: usize>(
     done
 }
 
+/// No integer has a text longer than this: 20 digits, or 19 with a sign.
+const INTEGER: usize = 20;
+
+/// The least number that has more than eight digits.
+const EIGHT_DIGITS: u64 = 100_000_000;
+
+/// The eight digits of a number below [`EIGHT_DIGITS`], with the zeros before it. The first
+/// one is in the lowest byte, and each is from 0 to 9.
+///
+/// The number is taken apart into two of four digits, these into four of two, and these
+/// into eight. Each time the parts are next to each other in the 64 bits, and the first of
+/// two is taken off the second one as often as that has it, all in one multiplication.
+#[inline(always)]
+const fn eight_digits(value: u32) -> u64 {
+    let first = (value / 10_000) as u64;
+    let fours = ((value as u64) << 32).wrapping_sub(first * ((10_000 << 32) - 1));
+    // What is divided is below 10,000, and then below 100, for which these are exact.
+    let first = ((fours * 10_486) >> 20) & 0x0000_007f_0000_007f;
+    let twos = (fours << 16).wrapping_sub(first * ((100 << 16) - 1));
+    let first = ((twos * 103) >> 10) & 0x000f_000f_000f_000f;
+    (twos << 8).wrapping_sub(first * ((10 << 8) - 1))
+}
+
+/// For the place of the highest bit of a number, what is to be added to the number so that
+/// the upper half of the sum is how many digits it has.
+///
+/// If a power of ten is among the numbers with that bit, the sum gets there from this one on.
+static LENGTHS: [u64; 32] = {
+    let mut lengths = [0; 32];
+    let mut bit = 0;
+    while bit < 32 {
+        let (mut len, mut next) = (1, 10_u64);
+        while next <= 1 << bit {
+            len += 1;
+            next *= 10;
+        }
+        lengths[bit] = if next < 2 << bit {
+            ((len + 1) << 32) - next
+        } else {
+            len << 32
+        };
+        bit += 1;
+    }
+    lengths
+};
+
+/// How many digits a number has. Where the next text goes waits for this, so it does not
+/// come from the digits, which take longer to make.
+#[inline(always)]
+fn length(value: u32) -> u32 {
+    ((u64::from(value) + LENGTHS[(value | 1).ilog2() as usize]) >> 32) as u32
+}
+
+/// What makes the text of eight digits.
+const ZEROS: u64 = u64::from_le_bytes([b'0'; 8]);
+
+/// Writes a number below [`EIGHT_DIGITS`], and returns where its text ends.
+///
+/// # Safety
+///
+/// Eight bytes must be writable at `to`. Not all of them may count.
+#[inline(always)]
+unsafe fn put_first(value: u32, to: *mut u8) -> *mut u8 {
+    let len = length(value);
+    // The zeros before the first digit that counts are shifted out.
+    let text = (eight_digits(value) | ZEROS).wrapping_shr(64 - 8 * len);
+    // SAFETY: that of the caller. No more than eight bytes count.
+    unsafe {
+        to.cast::<[u8; 8]>().write(text.to_le_bytes());
+        to.add(len as usize)
+    }
+}
+
+/// Writes a number of [`EIGHT_DIGITS`] or more, and returns where its text ends.
+///
+/// # Safety
+///
+/// As many bytes as the number has digits, and at least 16, must be writable at `to`.
+#[inline(never)]
+unsafe fn put_long(value: u64, to: *mut u8) -> *mut u8 {
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    ))]
+    // SAFETY: that of the caller.
+    unsafe {
+        neon::put_long(value, to)
+    }
+    #[cfg(not(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    )))]
+    // SAFETY: that of the caller.
+    unsafe {
+        put_eights(value, to)
+    }
+}
+
+/// The same, eight digits at a time.
+///
+/// # Safety
+///
+/// As above.
+#[cfg(any(
+    test,
+    not(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    ))
+))]
+#[inline(always)]
+unsafe fn put_eights(value: u64, to: *mut u8) -> *mut u8 {
+    let (high, last) = (value / EIGHT_DIGITS, value % EIGHT_DIGITS);
+    // SAFETY: that of the caller. `put_first` writes eight bytes, of which at least one
+    // counts, and at least eight digits come after these. So nothing is written after the
+    // last digit.
+    unsafe {
+        let mut to = to;
+        if high < EIGHT_DIGITS {
+            to = put_first(high as u32, to);
+        } else {
+            to = put_first((high / EIGHT_DIGITS) as u32, to);
+            to = put_eight((high % EIGHT_DIGITS) as u32, to);
+        }
+        put_eight(last as u32, to)
+    }
+}
+
+/// Writes all eight digits of a number below [`EIGHT_DIGITS`], and returns where they end.
+///
+/// # Safety
+///
+/// Eight bytes must be writable at `to`.
+#[cfg(any(
+    test,
+    not(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    ))
+))]
+#[inline(always)]
+unsafe fn put_eight(value: u32, to: *mut u8) -> *mut u8 {
+    // SAFETY: that of the caller.
+    unsafe {
+        to.cast::<[u8; 8]>()
+            .write((eight_digits(value) | ZEROS).to_le_bytes());
+        to.add(8)
+    }
+}
+
+/// Writes a number below zero, and returns where its text ends.
+///
+/// # Safety
+///
+/// [`INTEGER`] bytes must be writable at `to`.
+#[inline(never)]
+unsafe fn put_negative(value: i64, to: *mut u8) -> *mut u8 {
+    // There is one for each number, also for the lowest one.
+    let value = value.unsigned_abs();
+    // SAFETY: that of the caller. After the sign there are 19 bytes, and the number has no
+    // more digits than that.
+    unsafe {
+        to.write(b'-');
+        let to = to.add(1);
+        if value < EIGHT_DIGITS {
+            put_first(value as u32, to)
+        } else {
+            put_long(value, to)
+        }
+    }
+}
+
+/// Appends an integer.
+#[inline]
+pub(crate) fn append_uint(out: &mut Vec<u8>, value: u64) {
+    if value < 10 {
+        out.push(b'0' + value as u8);
+        return;
+    }
+    if value < 10_000 {
+        let (text, len) = crate::json::few_digits(value as u32);
+        append_start(out, &text, len);
+        return;
+    }
+    let is_long = value >= EIGHT_DIGITS;
+    out.reserve(if is_long { INTEGER } else { 8 });
+    // SAFETY: there is room for what each of them writes, and what is before the end that
+    // it returns is written.
+    unsafe {
+        let to = out.as_mut_ptr().add(out.len());
+        let end = if is_long {
+            put_long(value, to)
+        } else {
+            put_first(value as u32, to)
+        };
+        out.set_len(end.offset_from_unsigned(out.as_ptr()));
+    }
+}
+
+/// Appends an integer below zero.
+pub(crate) fn append_negative(out: &mut Vec<u8>, value: i64) {
+    out.reserve(INTEGER);
+    // SAFETY: there is room for it, and what is before the end is written.
+    unsafe {
+        let end = put_negative(value, out.as_mut_ptr().add(out.len()));
+        out.set_len(end.offset_from_unsigned(out.as_ptr()));
+    }
+}
+
 /// Copies the text of a number, and says how long it is.
 ///
 /// # Safety
@@ -937,9 +1145,16 @@ macro_rules! write_long {
 ))]
 mod neon {
     use core::arch::aarch64::{
-        uint8x16_t, vceqq_u8, vcltq_u8, vcombine_u8, vcreate_u8, vdupq_n_u8, vget_lane_u64,
-        vld1q_u8, vorrq_u8, vreinterpret_u64_u8, vreinterpretq_u16_u8, vshrn_n_u16, vst1q_u8,
+        uint8x16_t, uint32x2_t, uint32x4_t, vceqq_u8, vcltq_u8, vcombine_u8, vcombine_u32,
+        vcreate_u8, vcreate_u32, vdupq_n_u8, vdupq_n_u16, vdupq_n_u32, vget_lane_u64, vld1q_u8,
+        vmls_n_u32, vmlsq_u16, vmlsq_u32, vmull_n_u32, vmulq_n_u16, vorrq_u8, vqdmulhq_n_s16,
+        vqtbl1q_u8, vreinterpret_u64_u8, vreinterpretq_s16_u32, vreinterpretq_u8_u16,
+        vreinterpretq_u16_u8, vreinterpretq_u16_u32, vreinterpretq_u32_s16, vshlq_n_u16,
+        vshlq_n_u32, vshr_n_u32, vshrn_n_u16, vshrn_n_u64, vshrq_n_u16, vshrq_n_u32, vst1q_u8,
+        vzip1_u32, vzip2_u32,
     };
+
+    use super::{EIGHT_DIGITS, length, put_first};
 
     pub(super) const WIDTH: usize = 16;
 
@@ -976,6 +1191,87 @@ mod neon {
         unsafe {
             let found = vshrn_n_u16::<4>(vreinterpretq_u16_u8(found));
             vget_lane_u64::<0>(vreinterpret_u64_u8(found)) & 0x1111_1111_1111_1111
+        }
+    }
+
+    /// From one of these on, 16 of them take the bytes from that one on to the start of a
+    /// vector.
+    static FROM: [u8; 32] = {
+        let mut from = [0xff; 32];
+        let mut at = 0;
+        while at < 16 {
+            from[at] = at as u8;
+            at += 1;
+        }
+        from
+    };
+
+    /// The digits of numbers below 10,000, four of each, as `eight_digits` has them.
+    #[inline(always)]
+    fn digits_of_fours(fours: uint32x4_t) -> uint8x16_t {
+        // SAFETY: as for `found`.
+        unsafe {
+            // Twice the product is what this has the upper half of, so it is a shift by 19.
+            let first = vqdmulhq_n_s16(vreinterpretq_s16_u32(fours), 5_243);
+            let first = vshrq_n_u32::<4>(vreinterpretq_u32_s16(first));
+            let twos = vmlsq_u32(
+                vshlq_n_u32::<16>(fours),
+                first,
+                vdupq_n_u32((100 << 16) - 1),
+            );
+            let twos = vreinterpretq_u16_u32(twos);
+            let first = vshrq_n_u16::<10>(vmulq_n_u16(twos, 103));
+            let digits = vmlsq_u16(vshlq_n_u16::<8>(twos), first, vdupq_n_u16((10 << 8) - 1));
+            vreinterpretq_u8_u16(digits)
+        }
+    }
+
+    /// Two numbers below [`EIGHT_DIGITS`], each as two below 10,000.
+    #[inline(always)]
+    fn fours_of(values: uint32x2_t) -> uint32x4_t {
+        // SAFETY: as for `found`.
+        unsafe {
+            // The division by 10,000 that is exact for each of 32 bits.
+            let first = vshrn_n_u64::<32>(vmull_n_u32(values, 0xd1b7_1759));
+            let first = vshr_n_u32::<13>(first);
+            let last = vmls_n_u32(values, first, 10_000);
+            vcombine_u32(vzip1_u32(first, last), vzip2_u32(first, last))
+        }
+    }
+
+    /// Writes a number of [`EIGHT_DIGITS`] or more, 16 digits at once, and returns where its
+    /// text ends.
+    ///
+    /// # Safety
+    ///
+    /// As many bytes as the number has digits, and at least 16, must be writable at `to`.
+    #[inline(always)]
+    pub(super) unsafe fn put_long(value: u64, to: *mut u8) -> *mut u8 {
+        const ALL: u64 = EIGHT_DIGITS * EIGHT_DIGITS;
+
+        // SAFETY: that of the caller. If there are more than 16 digits, `put_first` writes
+        // eight bytes, of which at least one counts, and 16 digits come after these.
+        // Otherwise there are 16 bytes to write, and of `FROM` no more than eight are
+        // skipped.
+        unsafe {
+            let (mut to, mut rest) = (to, value);
+            let all = value >= ALL;
+            if all {
+                to = put_first((value / ALL) as u32, to);
+                rest = value % ALL;
+            }
+            let two = rest / EIGHT_DIGITS | (rest % EIGHT_DIGITS) << 32;
+            let digits = digits_of_fours(fours_of(vcreate_u32(two)));
+            let text = vorrq_u8(digits, vdupq_n_u8(b'0'));
+            if all {
+                vst1q_u8(to, text);
+                return to.add(16);
+            }
+            // Of the first eight digits, as there are more than these.
+            let zeros = 8 - length((rest / EIGHT_DIGITS) as u32) as usize;
+            let text = vqtbl1q_u8(text, vld1q_u8(FROM.as_ptr().add(zeros)));
+            vst1q_u8(to, text);
+            to.add(16 - zeros)
         }
     }
 }
@@ -1290,6 +1586,128 @@ mod tests {
             let done = append_mixed(&mut out, values.len(), &mut Values(&values));
             assert_eq!(done > 0, has_room);
             assert_eq!(String::from_utf8(out).unwrap(), json[..done].concat());
+        }
+    }
+
+    /// The text of an integer, from what writes the long ones here, and from the one that they
+    /// are held against. Both are given the room that they ask for, with something after it.
+    fn long_texts(value: u64) -> [String; 2] {
+        let write = |put: unsafe fn(u64, *mut u8) -> *mut u8| {
+            let mut out = [b'-'; INTEGER + 8];
+            // SAFETY: there is room for `INTEGER` bytes, and no number has more digits.
+            let len = unsafe {
+                let to = out.as_mut_ptr();
+                put(value, to).offset_from_unsigned(to)
+            };
+            assert_eq!(out[INTEGER..], [b'-'; 8], "{value}");
+            std::str::from_utf8(&out[..len]).unwrap().to_owned()
+        };
+        if value < EIGHT_DIGITS {
+            let first = |value, to| {
+                // SAFETY: there are more than eight bytes.
+                unsafe { put_first(value as u32, to) }
+            };
+            return [write(first), write(first)];
+        }
+        [write(put_long), write(put_eights)]
+    }
+
+    #[track_caller]
+    fn check_integer(value: u64, text: &str) {
+        for written in long_texts(value) {
+            assert_eq!(written, text);
+        }
+        let mut out = Vec::new();
+        append_uint(&mut out, value);
+        assert_eq!(out, text.as_bytes());
+
+        let check = |value: Value<'_>, text: &str| {
+            let mut out = Vec::with_capacity(8 + NARROW);
+            assert_eq!(append_narrow(&mut out, 1, &mut Values(&[value])), 1);
+            assert_eq!(out, format!(",k:{text}").as_bytes());
+        };
+        check(Value::UInt(value), text);
+        if let Ok(value) = i64::try_from(value) {
+            check(Value::Int(value), text);
+        }
+        if value > 0
+            && let Some(value) = 0_i64.checked_sub_unsigned(value)
+        {
+            let text = format!("-{text}");
+            check(Value::Int(value), &text);
+            let mut out = Vec::new();
+            append_negative(&mut out, value);
+            assert_eq!(out, text.as_bytes());
+        }
+    }
+
+    #[test]
+    fn integers_at_the_bounds() {
+        for (value, text) in [
+            (0, "0"),
+            (1, "1"),
+            (9, "9"),
+            (10, "10"),
+            (99, "99"),
+            (100, "100"),
+            (999, "999"),
+            (1_000, "1000"),
+            (9_999, "9999"),
+            (10_000, "10000"),
+            (99_999, "99999"),
+            (100_000, "100000"),
+            (99_999_999, "99999999"),
+            (100_000_000, "100000000"),
+            (4_294_967_295, "4294967295"),
+            (4_294_967_296, "4294967296"),
+            (9_999_999_999_999_999, "9999999999999999"),
+            (10_000_000_000_000_000, "10000000000000000"),
+            (i64::MAX as u64, "9223372036854775807"),
+            // Below zero, that of the lowest one.
+            (1 << 63, "9223372036854775808"),
+            (10_000_000_000_000_000_000, "10000000000000000000"),
+            (u64::MAX, "18446744073709551615"),
+        ] {
+            check_integer(value, text);
+        }
+    }
+
+    /// The standard library says what the text is. Nothing here writes integers with it.
+    #[test]
+    fn integers_of_each_length() {
+        for power in 0..20 {
+            let least = 10_u64.pow(power);
+            for value in [
+                least - 1,
+                least,
+                least + 1,
+                // Each digit is another one, and there are zeros after the first one.
+                12_345_678_901_234_567_890 / 10_u64.pow(19 - power),
+                least + least / 100,
+            ] {
+                check_integer(value, &value.to_string());
+            }
+        }
+        for bit in 0..64 {
+            for value in [(1 << bit) - 1, 1 << bit] {
+                check_integer(value, &value.to_string());
+            }
+        }
+    }
+
+    /// All that four digits can be, in each four of the digits.
+    #[test]
+    fn integers_with_all_fours() {
+        for four in (0..10_000).step_by(if cfg!(miri) { 997 } else { 1 }) {
+            let other = 9_999 - four;
+            for value in [
+                four * 10_000 + other,
+                (four * 10_000 + other) * EIGHT_DIGITS + other * 10_000 + four,
+                (1_000 * EIGHT_DIGITS + four * 10_000 + other) * EIGHT_DIGITS + other,
+            ] {
+                let text = value.to_string();
+                assert_eq!(long_texts(value), [text.clone(), text]);
+            }
         }
     }
 

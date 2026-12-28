@@ -115,6 +115,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the length of the response is looked at before each 16 fields of such an object, and not
   before each one, so the text may get longer than the limit by up to 16 fields before it
   is refused with `RESPONSE_TOO_LARGE`. NUMBERS
+- Integers of five digits or more, and negative ones, are written straight into the
+  response, and not elsewhere first. The text is the same. Lists and objects of ids, times
+  and other long integers take 13% to 23% fewer instructions, and about a fifth to a third
+  less time on Apple silicon.
 - A struct larger than 4 GB with fields that it holds no longer compiles as an object. Put
   what makes it that large in a `Box` or a `Vec`.
 
