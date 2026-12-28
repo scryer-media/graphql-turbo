@@ -3,7 +3,7 @@
 
 //! Without the feature `resolvers` there is no request whose values are counted.
 
-use crate::Value;
+use crate::{Pos, ServerError, Value};
 
 #[derive(Copy, Clone)]
 pub(crate) struct Values<'a>(std::marker::PhantomData<&'a ()>);
@@ -13,6 +13,12 @@ impl Values<'_> {
 
     pub(crate) const fn add(self, _count: usize) -> bool {
         true
+    }
+
+    /// There is never one, as nothing is refused.
+    #[cold]
+    pub(crate) fn error(self, _pos: Option<Pos>) -> ServerError {
+        crate::schema_only::schema_only_error()
     }
 }
 

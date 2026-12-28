@@ -159,6 +159,19 @@ impl<'a> ContextBase<'a, &'a Positioned<Directive>> {
     }
 }
 
+/// Finds the value of a variable. No request has any here.
+pub(crate) type FindVariable<'a, 'v> =
+    dyn Fn(&str, Pos) -> Result<Option<&'v Value>, Box<ServerError>> + 'a;
+
+/// Only a request has a literal with variables to resolve.
+pub(crate) const fn resolve_input_value(
+    _value: &InputValue,
+    _pos: Pos,
+    _variable: &FindVariable<'_, '_>,
+) -> Result<Option<Value>, Box<ServerError>> {
+    Ok(None)
+}
+
 /// Values that are written in a query are read with it. There is never one.
 #[allow(unreachable_pub)]
 pub enum QueryEnv {}
