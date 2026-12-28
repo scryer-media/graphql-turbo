@@ -146,3 +146,18 @@ fn rows_that_wait_take_a_few_times_their_text() {
         assert!(2 * peak <= 13 * len, "{query}: {} KB", peak / KB);
     }
 }
+
+/// When all rows wait at once, there is a future for each, with what its fields borrow. It
+/// has nothing twice.
+#[test]
+fn a_row_that_waits_takes_little_memory() {
+    const ROWS: usize = 10_000;
+    for query in [
+        "{ rows(len: 10000, turns: ONE) { b } }",
+        "{ rows(len: 10000, turns: ONE) { __typename turns b } }",
+    ] {
+        let (_, peak) = run(16 * KB, query);
+        println!("{query}: {} bytes for each row", peak / ROWS);
+        assert!(peak <= 640 * ROWS, "{query}: {} bytes", peak / ROWS);
+    }
+}

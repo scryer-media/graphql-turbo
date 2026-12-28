@@ -305,15 +305,11 @@ impl MessageField<'_> {
             result => result,
         };
         let key = &field.node.response_key().node;
-        let (mut response, noted) = match result {
-            Ok(value) => {
-                let value = value.unwrap_or_default();
-                let noted = K::noted(&value);
-                (Response::new(object(key, value)), noted)
-            }
-            Err(err) => (Response::from_errors(vec![err]), 0),
+        let mut response = match result {
+            Ok(value) => Response::new(object(key, value.unwrap_or_default())),
+            Err(err) => Response::from_errors(vec![err]),
         };
-        let uncounted = response.data.take_uncharged().saturating_sub(noted);
+        let uncounted = response.data.take_uncharged();
         env.finish(&mut response, uncounted);
         response
     }

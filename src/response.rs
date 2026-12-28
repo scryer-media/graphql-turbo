@@ -41,7 +41,7 @@ pub struct Response {
     pub http_headers: http::HeaderMap,
 
     outcome: Outcome,
-    format: ResponseFormat,
+    pub(crate) format: ResponseFormat,
     /// The one of the request.
     pub(crate) condition: Condition,
 }

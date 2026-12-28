@@ -12,7 +12,7 @@ use crate::{
     CustomDirectiveFactory,
     context::Data,
     registry::{Registry, SchemaError, Text},
-    schema::{Checks, ErrorMapper, IntrospectionMode, SchemaEnv, SchemaEnvInner},
+    schema::{Checks, ErrorMapper, IntrospectionMode, SchemaEnvInner},
     validation::Limits,
 };
 
@@ -99,14 +99,16 @@ impl Settings {
 
         let custom_directives = self.custom_directives.into_iter();
         Ok(Finished {
-            env: SchemaEnv(Arc::new(SchemaEnvInner {
+            env: SchemaEnvInner {
                 registry,
                 data: self.data,
                 custom_directives: custom_directives
                     .map(|directive| (directive.name().into_owned(), directive))
                     .collect(),
                 limits: self.limits.by_mode().map(Arc::new),
-            })),
+                #[cfg(feature = "dynamic-schema")]
+                types: Default::default(),
+            },
             checks: self.checks,
             error_mapper: self.error_mapper,
             #[cfg(feature = "resolvers")]
@@ -117,7 +119,7 @@ impl Settings {
 
 /// What both kinds of schema have of their [`Settings`] and their registry.
 pub(crate) struct Finished {
-    pub(crate) env: SchemaEnv,
+    pub(crate) env: SchemaEnvInner,
     pub(crate) checks: Checks,
     pub(crate) error_mapper: Option<ErrorMapper>,
     #[cfg(feature = "resolvers")]

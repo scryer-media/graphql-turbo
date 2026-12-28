@@ -36,6 +36,102 @@ use neon as baseline;
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 use sse2 as baseline;
 
+/// Goes through bytes once, and finds out on the way whether they are UTF-8: only those
+/// that are not all ASCII are looked at again for that.
+pub(crate) struct Utf8<'a> {
+    bytes: &'a [u8],
+    /// How many are done.
+    at: usize,
+    /// Where those start that still have to be checked, of the ones that are done. What is
+    /// before them is UTF-8, unless `is_text` says that something was not.
+    unchecked: Option<usize>,
+    is_text: bool,
+}
+
+impl<'a> Utf8<'a> {
+    pub(crate) fn new(bytes: &'a [u8]) -> Self {
+        Self {
+            bytes,
+            at: 0,
+            unchecked: None,
+            is_text: true,
+        }
+    }
+
+    /// For bytes that nobody asks this about, or that are known to be UTF-8. There is no
+    /// text at the end.
+    pub(crate) fn unasked(bytes: &'a [u8]) -> Self {
+        Self {
+            is_text: false,
+            ..Self::new(bytes)
+        }
+    }
+
+    pub(crate) fn rest(&self) -> &'a [u8] {
+        self.bytes.get(self.at..).unwrap_or_default()
+    }
+
+    /// The next `N` bytes, the ones after each of them, and whether one of the `N` is a
+    /// mark. `None` if there are not more than `N`.
+    #[inline(always)]
+    pub(crate) fn block<const N: usize>(
+        &mut self,
+        is_mark: impl Fn(u8) -> bool,
+    ) -> Option<(&'a [u8; N], &'a [u8; N], bool)> {
+        let rest = self.rest();
+        let next = rest.get(1..)?.first_chunk()?;
+        let block = rest.first_chunk()?;
+        let (marks, all) = block.iter().fold((0, 0), |(marks, all), byte| {
+            (marks | u8::from(is_mark(*byte)), all | *byte)
+        });
+        self.pass(N, all.is_ascii());
+        Some((block, next, marks != 0))
+    }
+
+    /// Goes on to the first quote, backslash or control character, and says how many bytes
+    /// that were.
+    pub(crate) fn skip(&mut self) -> usize {
+        let skipped = skip(self.rest());
+        self.pass(skipped.len, skipped.is_ascii);
+        skipped.len
+    }
+
+    /// `is_ascii` has to be true only if the next `len` bytes are.
+    #[inline(always)]
+    fn pass(&mut self, len: usize, is_ascii: bool) {
+        if !is_ascii {
+            self.unchecked.get_or_insert(self.at);
+        } else if self.unchecked.is_some() {
+            self.check();
+        }
+        self.at += len;
+    }
+
+    /// Checks those that have to be. ASCII comes after them, so no character goes on there.
+    #[cold]
+    #[inline(never)]
+    fn check(&mut self) {
+        if let Some(start) = self.unchecked.take() {
+            let bytes = self.bytes.get(start..self.at).unwrap_or_default();
+            self.is_text = self.is_text && std::str::from_utf8(bytes).is_ok();
+        }
+    }
+
+    /// All of the bytes, if they are UTF-8.
+    pub(crate) fn finish(self) -> Option<&'a str> {
+        let start = self.unchecked.unwrap_or(self.at);
+        let rest = self.bytes.get(start..).unwrap_or_default();
+        if !self.is_text || std::str::from_utf8(rest).is_err() {
+            return None;
+        }
+        // SAFETY: the bytes before `start` are pieces that are each UTF-8: `pass` was told
+        // that they are ASCII, by the methods of this type, which looked at each byte, or
+        // `check` found that they are. The rest was checked here. Such pieces one after
+        // the other are UTF-8.
+        Some(unsafe { std::str::from_utf8_unchecked(self.bytes) })
+    }
+}
+
 /// Writes a string, with quotes and escapes.
 #[inline]
 pub(crate) fn write_string(out: &mut Vec<u8>, value: &str) {
@@ -78,6 +174,54 @@ pub(crate) fn write_string(out: &mut Vec<u8>, value: &str) {
         all(target_arch = "x86_64", target_feature = "sse2"),
     )))]
     scalar::write(out, value);
+}
+
+/// The bytes before the first quote, backslash or control character: what is in a string
+/// of JSON up to its end or to an escape.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Skipped {
+    pub(crate) len: usize,
+    is_ascii: bool,
+}
+
+/// Skips what is in a string of JSON, see [`Skipped`].
+#[inline]
+pub(crate) fn skip(bytes: &[u8]) -> Skipped {
+    #[cfg(any(
+        all(
+            target_arch = "aarch64",
+            target_feature = "neon",
+            target_endian = "little"
+        ),
+        all(target_arch = "x86_64", target_feature = "sse2"),
+    ))]
+    if bytes.len() >= baseline::WIDTH {
+        #[cfg(target_arch = "x86_64")]
+        if bytes.len() >= avx2::WIDTH && std::arch::is_x86_feature_detected!("avx2") {
+            // SAFETY: the processor has AVX2, which is all that the function asks.
+            return unsafe { avx2::skip(bytes) };
+        }
+        return baseline::skip(bytes);
+    }
+    skip_each(bytes)
+}
+
+/// [`skip`] one byte at a time: what the vectors are held against, and for what is shorter
+/// than one.
+#[inline]
+fn skip_each(bytes: &[u8]) -> Skipped {
+    let mut all = 0;
+    let stop = bytes.iter().position(|byte| {
+        let stops = matches!(byte, b'"' | b'\\' | ..0x20);
+        if !stops {
+            all |= *byte;
+        }
+        stops
+    });
+    Skipped {
+        len: stop.unwrap_or(bytes.len()),
+        is_ascii: all.is_ascii(),
+    }
 }
 
 /// What stands for each byte, up to six bytes from the lowest one of the number
@@ -1038,6 +1182,108 @@ pub(crate) fn append_start<const N: usize>(out: &mut Vec<u8>, bytes: &[u8; N], l
     }
 }
 
+/// Defines `skip`, for at least one vector, from the same as `write_long`, and `$stops`,
+/// which finds the same as `$found` and the bytes that are not ASCII.
+///
+/// Up to the first of those there is nothing to remember of the bytes, and from there on
+/// nothing more to find out about them.
+#[cfg(any(
+    all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    ),
+    all(target_arch = "x86_64", target_feature = "sse2"),
+))]
+macro_rules! skip_long {
+    ({ $($attr:tt)* } $width:expr, $bits:expr, $load:path,
+     $stops:path, $found:path, $or:path, $mask:path) => {
+        $($attr)*
+        pub(super) fn skip(bytes: &[u8]) -> super::Skipped {
+            let len = first_stop(bytes);
+            if bytes.get(len).is_none_or(u8::is_ascii) {
+                return super::Skipped { len, is_ascii: true };
+            }
+            super::Skipped { len: first_found(bytes, len), is_ascii: false }
+        }
+
+        $($attr)*
+        #[inline]
+        fn first_stop(bytes: &[u8]) -> usize {
+            first!(bytes, 0, $width, $bits, $load, $stops, $or, $mask)
+        }
+
+        $($attr)*
+        #[inline(never)]
+        fn first_found(bytes: &[u8], from: usize) -> usize {
+            first!(bytes, from, $width, $bits, $load, $found, $or, $mask)
+        }
+    };
+}
+
+/// Where the first byte is from `$at` on that `$found` finds, or the end.
+#[cfg(any(
+    all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    ),
+    all(target_arch = "x86_64", target_feature = "sse2"),
+))]
+macro_rules! first {
+    ($bytes:ident, $at:expr, $width:expr, $bits:expr, $load:path, $found:path, $or:path,
+     $mask:path) => {{
+        let (len, mut at) = ($bytes.len(), $at);
+        assert!(len >= $width && at <= len);
+        let from = $bytes.as_ptr();
+        // SAFETY: `at` is at most `len`. A vector is read from `at` on where that many
+        // bytes are left, or four of them, and otherwise the last one of `$bytes`, which
+        // has at least one.
+        unsafe {
+            // Most strings end in the first one.
+            if len - at >= $width {
+                let mask = $mask($found($load(from.add(at))));
+                if mask != 0 {
+                    return at + mask.trailing_zeros() as usize / $bits;
+                }
+                at += $width;
+            }
+            while len - at >= 4 * $width {
+                let found = $or(
+                    $or(
+                        $found($load(from.add(at))),
+                        $found($load(from.add(at + $width))),
+                    ),
+                    $or(
+                        $found($load(from.add(at + 2 * $width))),
+                        $found($load(from.add(at + 3 * $width))),
+                    ),
+                );
+                if $mask(found) != 0 {
+                    break;
+                }
+                at += 4 * $width;
+            }
+            while len - at >= $width {
+                let mask = $mask($found($load(from.add(at))));
+                if mask != 0 {
+                    return at + mask.trailing_zeros() as usize / $bits;
+                }
+                at += $width;
+            }
+            if at < len {
+                // The bytes before `at` are in it again, and do not count.
+                let again = at - (len - $width);
+                let mask = $mask($found($load(from.add(len - $width)))) >> (again * $bits);
+                if mask != 0 {
+                    return at + mask.trailing_zeros() as usize / $bits;
+                }
+            }
+        }
+        len
+    }};
+}
+
 /// Defines `write_two`, for a string of one or two vectors, from the same as
 /// `write_long`, which it is used with.
 #[cfg(any(
@@ -1210,17 +1456,18 @@ macro_rules! write_long {
 ))]
 mod neon {
     use core::arch::aarch64::{
-        uint8x16_t, uint32x2_t, uint32x4_t, vabsq_s64, vaddq_u32, vceqq_u8, vcgeq_u32, vcltq_u8,
-        vcombine_u8, vcombine_u32, vcreate_u8, vcreate_u32, vdup_n_u8, vdupq_n_u8, vdupq_n_u16,
-        vdupq_n_u32, vget_high_u8, vget_high_u32, vget_lane_u64, vget_low_u8, vget_low_u32,
-        vgetq_lane_u32, vld1q_s64, vld1q_u8, vmaxq_u32, vmaxvq_u32, vmls_n_u32, vmlsq_n_u32,
-        vmlsq_u16, vmlsq_u32, vmull_high_n_u32, vmull_n_u32, vmulq_n_u16, vmulq_n_u32, vnegq_s32,
-        vorrq_u8, vreinterpret_u64_u8, vreinterpretq_s16_u32, vreinterpretq_s32_u32,
-        vreinterpretq_u8_u16, vreinterpretq_u8_u64, vreinterpretq_u16_u8, vreinterpretq_u16_u32,
-        vreinterpretq_u32_s16, vreinterpretq_u32_u64, vreinterpretq_u64_s32, vreinterpretq_u64_s64,
-        vreinterpretq_u64_u8, vreinterpretq_u64_u32, vshlq_n_u16, vshlq_n_u32, vshlq_n_u64,
-        vshr_n_u32, vshrn_n_u16, vshrn_n_u64, vshrq_n_u16, vshrq_n_u32, vsraq_n_u64, vst1q_u8,
-        vuzp2q_u32, vzip1_u32, vzip1q_u32, vzip1q_u64, vzip2_u32, vzip2q_u32, vzip2q_u64,
+        uint8x16_t, uint32x2_t, uint32x4_t, vabsq_s64, vaddq_u32, vceqq_u8, vcgeq_u32, vcleq_s8,
+        vcltq_u8, vcombine_u8, vcombine_u32, vcreate_u8, vcreate_u32, vdup_n_u8, vdupq_n_s8,
+        vdupq_n_u8, vdupq_n_u16, vdupq_n_u32, veorq_u8, vget_high_u8, vget_high_u32, vget_lane_u64,
+        vget_low_u8, vget_low_u32, vgetq_lane_u32, vld1q_s64, vld1q_u8, vmaxq_u32, vmaxvq_u32,
+        vmls_n_u32, vmlsq_n_u32, vmlsq_u16, vmlsq_u32, vmull_high_n_u32, vmull_n_u32, vmulq_n_u16,
+        vmulq_n_u32, vnegq_s32, vorrq_u8, vreinterpret_u64_u8, vreinterpretq_s8_u8,
+        vreinterpretq_s16_u32, vreinterpretq_s32_u32, vreinterpretq_u8_u16, vreinterpretq_u8_u64,
+        vreinterpretq_u16_u8, vreinterpretq_u16_u32, vreinterpretq_u32_s16, vreinterpretq_u32_u64,
+        vreinterpretq_u64_s32, vreinterpretq_u64_s64, vreinterpretq_u64_u8, vreinterpretq_u64_u32,
+        vshlq_n_u16, vshlq_n_u32, vshlq_n_u64, vshr_n_u32, vshrn_n_u16, vshrn_n_u64, vshrq_n_u16,
+        vshrq_n_u32, vsraq_n_u64, vst1q_u8, vuzp2q_u32, vzip1_u32, vzip1q_u32, vzip1q_u64,
+        vzip2_u32, vzip2q_u32, vzip2q_u64,
     };
 
     #[cfg(not(miri))]
@@ -1235,6 +1482,23 @@ mod neon {
     write_long!({} WIDTH, 4, vld1q_u8, vst1q_u8, found, vorrq_u8, mask);
 
     write_two!(WIDTH, vld1q_u8, vst1q_u8, found, vorrq_u8, mask);
+
+    skip_long!({} WIDTH, 4, vld1q_u8, stops, found, vorrq_u8, mask);
+
+    /// What `found` finds, and the bytes that are not ASCII.
+    #[inline(always)]
+    fn stops(bytes: uint8x16_t) -> uint8x16_t {
+        // SAFETY: as for `found`.
+        unsafe {
+            // Only the control characters and the quote are at most a space then, and
+            // what is not ASCII is less than zero.
+            let flipped = vreinterpretq_s8_u8(veorq_u8(bytes, vdupq_n_u8(2)));
+            vorrq_u8(
+                vcleq_s8(flipped, vdupq_n_s8(0x20)),
+                vceqq_u8(bytes, vdupq_n_u8(b'\\')),
+            )
+        }
+    }
 
     #[inline(always)]
     fn found(bytes: uint8x16_t) -> uint8x16_t {
@@ -1553,8 +1817,8 @@ mod neon {
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 mod sse2 {
     use core::arch::x86_64::{
-        __m128i, _mm_cmpeq_epi8, _mm_loadu_si128, _mm_min_epu8, _mm_movemask_epi8, _mm_or_si128,
-        _mm_set_epi64x, _mm_set1_epi8, _mm_storeu_si128,
+        __m128i, _mm_cmpeq_epi8, _mm_cmplt_epi8, _mm_loadu_si128, _mm_min_epu8, _mm_movemask_epi8,
+        _mm_or_si128, _mm_set_epi64x, _mm_set1_epi8, _mm_storeu_si128, _mm_xor_si128,
     };
 
     pub(super) const WIDTH: usize = 16;
@@ -1562,6 +1826,22 @@ mod sse2 {
     write_long!({} WIDTH, 1, load, store, found, _mm_or_si128, mask);
 
     write_two!(WIDTH, load, store, found, _mm_or_si128, mask);
+
+    skip_long!({} WIDTH, 1, load, stops, found, _mm_or_si128, mask);
+
+    /// What `found` finds, and the bytes that are not ASCII.
+    #[inline(always)]
+    fn stops(bytes: __m128i) -> __m128i {
+        // SAFETY: as for `load`.
+        unsafe {
+            // Only the control characters and the quote are at most a space then, and
+            // what is not ASCII is less than zero.
+            _mm_or_si128(
+                _mm_cmplt_epi8(_mm_xor_si128(bytes, _mm_set1_epi8(2)), _mm_set1_epi8(0x21)),
+                _mm_cmpeq_epi8(bytes, _mm_set1_epi8(b'\\' as i8)),
+            )
+        }
+    }
 
     /// # Safety
     ///
@@ -1615,13 +1895,31 @@ mod sse2 {
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 mod avx2 {
     use core::arch::x86_64::{
-        __m256i, _mm256_cmpeq_epi8, _mm256_loadu_si256, _mm256_min_epu8, _mm256_movemask_epi8,
-        _mm256_or_si256, _mm256_set1_epi8, _mm256_storeu_si256,
+        __m256i, _mm256_cmpeq_epi8, _mm256_cmpgt_epi8, _mm256_loadu_si256, _mm256_min_epu8,
+        _mm256_movemask_epi8, _mm256_or_si256, _mm256_set1_epi8, _mm256_storeu_si256,
+        _mm256_xor_si256,
     };
 
     pub(super) const WIDTH: usize = 32;
 
     write_long!({ #[target_feature(enable = "avx2")] } WIDTH, 1, load, store, found, _mm256_or_si256, mask);
+
+    skip_long!({ #[target_feature(enable = "avx2")] } WIDTH, 1, load, stops, found, _mm256_or_si256, mask);
+
+    /// What `found` finds, and the bytes that are not ASCII.
+    #[inline]
+    #[target_feature(enable = "avx2")]
+    fn stops(bytes: __m256i) -> __m256i {
+        // Only the control characters and the quote are at most a space then, and what is
+        // not ASCII is less than zero.
+        _mm256_or_si256(
+            _mm256_cmpgt_epi8(
+                _mm256_set1_epi8(0x21),
+                _mm256_xor_si256(bytes, _mm256_set1_epi8(2)),
+            ),
+            _mm256_cmpeq_epi8(bytes, _mm256_set1_epi8(b'\\' as i8)),
+        )
+    }
 
     /// # Safety
     ///
@@ -1990,11 +2288,14 @@ mod tests {
     /// One of any length at each place, among others of any kind.
     #[test]
     fn lists_of_integers_with_one_of_each_length() {
-        for power in (0..19).filter(|power| !cfg!(miri) || [1, 4, 8, 10, 18].contains(power)) {
+        for power in (0..19).filter(|power| !cfg!(miri) || [1, 4, 8, 18].contains(power)) {
             let least = 10_i64.pow(power);
             for value in [least - 1, least, -least, 1 - least] {
-                for others in [0, 7, 42, 9_999, -3, 10_000, 123_456_789, i64::MAX] {
-                    for place in (0..INTEGERS).step_by(if cfg!(miri) { 3 } else { 1 }) {
+                for others in [7, -3, 123_456_789, 0, 42, 9_999, 10_000, i64::MAX]
+                    .into_iter()
+                    .take(if cfg!(miri) { 3 } else { 8 })
+                {
+                    for place in (0..INTEGERS).step_by(if cfg!(miri) { 7 } else { 1 }) {
                         let mut values = [others; INTEGERS];
                         values[place] = value;
                         check_integers(values);
@@ -2149,6 +2450,48 @@ mod tests {
     }
 
     #[test]
+    fn text_is_what_is_utf_8() {
+        const N: usize = 16;
+
+        let of = |bytes: &[u8]| {
+            let (mut utf8, mut blocks) = (Utf8::new(bytes), 0);
+            while let Some((block, next, has_mark)) = utf8.block::<N>(|byte| byte == b'!') {
+                let at = blocks * N;
+                assert_eq!(block, &bytes[at..at + N]);
+                assert_eq!(next, &bytes[at + 1..at + 1 + N]);
+                assert_eq!(has_mark, block.contains(&b'!'));
+                blocks += 1;
+            }
+            assert_eq!(utf8.rest(), &bytes[blocks * N..]);
+            let text = utf8.finish();
+            assert_eq!(text, std::str::from_utf8(bytes).ok(), "{bytes:?}");
+        };
+        for len in (0..=4 * N + 3).step_by(EACH.min(7)) {
+            let clean = vec![b'a'; len];
+            of(&clean);
+            for at in (0..len).step_by(EACH.min(5)) {
+                for char in ["!", "é", "€", "😀"] {
+                    // All of it, and each part of it that is no character.
+                    for from in 0..char.len() {
+                        for to in from + 1..=char.len() {
+                            let mut bytes = clean.clone();
+                            let there = &char.as_bytes()[from..to];
+                            let end = len.min(at + there.len());
+                            bytes[at..end].copy_from_slice(&there[..end - at]);
+                            of(&bytes);
+                            // With others that are right in another block.
+                            bytes.extend("aaaé".repeat(N).bytes());
+                            of(&bytes);
+                        }
+                    }
+                }
+            }
+        }
+        // There is none for bytes that nobody asked it about.
+        assert_eq!(Utf8::unasked(b"text").finish(), None);
+    }
+
+    #[test]
     fn a_short_string_asks_for_what_it_takes() {
         for len in 0..=32 {
             let value = "a".repeat(len);
@@ -2188,6 +2531,114 @@ mod tests {
         chars.push('\u{10000}');
         chars.extend((0x1..0x5).filter_map(|lead| char::from_u32(lead << 18)));
         chars
+    }
+
+    type Skip = (&'static str, fn(&[u8]) -> Skipped);
+
+    /// Those that this processor can run, also in Miri, the reference first.
+    fn skips() -> Vec<Skip> {
+        #[allow(unused_mut)]
+        let mut skips: Vec<Skip> = vec![("each", skip_each), ("chosen", skip)];
+        #[cfg(any(
+            all(
+                target_arch = "aarch64",
+                target_feature = "neon",
+                target_endian = "little"
+            ),
+            all(target_arch = "x86_64", target_feature = "sse2"),
+        ))]
+        skips.push(("baseline", |bytes| match bytes.len() {
+            0..baseline::WIDTH => skip_each(bytes),
+            _ => baseline::skip(bytes),
+        }));
+        #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+        {
+            if std::arch::is_x86_feature_detected!("avx2") {
+                skips.push(("avx2", |bytes| match bytes.len() {
+                    0..avx2::WIDTH => skip(bytes),
+                    // SAFETY: the processor has AVX2.
+                    _ => unsafe { avx2::skip(bytes) },
+                }));
+            } else {
+                eprintln!("no AVX2 here, so its kernel is not tested");
+            }
+        }
+        skips
+    }
+
+    #[track_caller]
+    fn check_skip(skips: &[Skip], bytes: &[u8], len: usize, is_ascii: bool) {
+        for (name, skip) in skips {
+            let expected = Skipped { len, is_ascii };
+            assert_eq!(skip(bytes), expected, "{name}: {}", bytes.escape_ascii());
+        }
+    }
+
+    #[test]
+    fn a_string_is_skipped_at_every_length() {
+        let skips = skips();
+        // Those that are next to one that stops, or are one but for the high bit.
+        let clean = [b'a', b' ', b'!', b'#', b'[', b']', 0x7f, b'\'', b'|'];
+        let high = [0x80, 0x82, 0x9f, 0xa0, 0xa2, 0xdc, 0xff];
+        for len in (0..=200).step_by(EACH) {
+            for byte in clean {
+                check_skip(&skips, &vec![byte; len], len, true);
+            }
+            for byte in high {
+                check_skip(&skips, &vec![byte; len], len, len == 0);
+            }
+            for byte in (0..0x20).chain([b'"', b'\\']) {
+                check_skip(&skips, &vec![byte; len], 0, true);
+            }
+        }
+    }
+
+    #[test]
+    fn a_string_is_skipped_up_to_every_byte_at_every_place() {
+        let skips = skips();
+        let lens = [1, 15, 16, 17, 31, 32, 33, 64, 80, 95, 129, 200];
+        for len in lens.into_iter().step_by(EACH.min(5)) {
+            for at in (0..len).step_by(EACH.min(7)) {
+                for byte in (0..=u8::MAX).step_by(EACH.min(3)) {
+                    let mut bytes = vec![b'a'; len];
+                    bytes[at] = byte;
+                    let stops = byte < 0x20 || byte == b'"' || byte == b'\\';
+                    let skipped = if stops { at } else { len };
+                    check_skip(&skips, &bytes, skipped, byte < 0x80);
+                    // One that is not ASCII before it, and one after it.
+                    for other in [0, at.saturating_sub(17), at + 1, len - 1] {
+                        if other == at || other >= len {
+                            continue;
+                        }
+                        bytes[other] = 0xa2;
+                        let is_ascii = byte < 0x80 && other >= skipped;
+                        check_skip(&skips, &bytes, skipped, is_ascii);
+                        bytes[other] = b'a';
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn text_goes_on_after_what_is_skipped() {
+        for pieces in [
+            ["abc", "é", "\"", "€"],
+            ["é", "\n", "abcdefghijklmnopqrstuvwxyz", "\\é"],
+            ["", "", "", ""],
+        ] {
+            let bytes = pieces.concat().into_bytes();
+            let mut utf8 = Utf8::new(&bytes);
+            let len = utf8.skip();
+            assert_eq!(len, skip_each(&bytes).len);
+            assert_eq!(utf8.rest(), &bytes[len..]);
+            assert!(utf8.finish().is_some());
+        }
+        for bytes in [&b"ab\xc3\"\xa9"[..], b"\xff\"", b"\"\xa9"] {
+            let mut utf8 = Utf8::new(bytes);
+            utf8.skip();
+            assert_eq!(utf8.finish(), None);
+        }
     }
 
     /// Miri takes long for each, so it is given one of so many.
@@ -2356,6 +2807,43 @@ mod tests {
             let mut out = Vec::new();
             write(&mut out, &escaped);
             assert!(out.capacity() < 2 * escaped.len() + 128, "{name}");
+        }
+    }
+
+    /// Prints bytes per second, the best of several runs, for strings one after the other.
+    #[test]
+    #[ignore = "measures time, which only means something in a release build"]
+    fn speed_of_skip() {
+        use std::{
+            hint::black_box,
+            time::{Duration, Instant},
+        };
+
+        let skips = skips();
+        for lens in [1..=7, 8..=32, 40..=100, 256..=256, 1 << 20..=1 << 20] {
+            let mut bytes = Vec::new();
+            let mut state = 1_u32;
+            while bytes.len() < 1 << 20 {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let len = lens.start() + (state >> 16) as usize % lens.clone().count();
+                bytes.resize(bytes.len() + len, b'a');
+                bytes.push(b'"');
+            }
+            let mut best = vec![Duration::MAX; skips.len()];
+            for _ in 0..40 {
+                for ((_, skip), best) in skips.iter().zip(&mut best) {
+                    let start = Instant::now();
+                    let mut rest = black_box(&bytes[..]);
+                    while !rest.is_empty() {
+                        rest = &rest[skip(rest).len + 1..];
+                    }
+                    *best = start.elapsed().min(*best);
+                }
+            }
+            for ((name, _), best) in skips.iter().zip(best) {
+                let speed = bytes.len() as f64 / best.as_secs_f64() / 1e9;
+                println!("{lens:?} | {name:>8} | {speed:7.2} GB/s");
+            }
         }
     }
 

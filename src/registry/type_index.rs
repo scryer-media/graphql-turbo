@@ -113,9 +113,7 @@ impl Registry {
             walk.add(self.index_of(root));
         }
         for (at, ty) in self.types.values().enumerate() {
-            if let MetaType::Object { keys, .. } | MetaType::Interface { keys, .. } = ty
-                && keys.as_ref().is_some_and(|keys| !keys.is_empty())
-            {
+            if !ty.keys().is_empty() {
                 walk.add(TypeIndex::of(at));
             }
         }

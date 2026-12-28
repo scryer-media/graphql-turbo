@@ -9,6 +9,7 @@
 use serde_core::de::Visitor;
 
 use super::{Error, ErrorKind, MAX_DEPTH, Result, check, check_len};
+use crate::escape::Utf8;
 
 /// A text of JSON that is within the limits. It may still not be JSON.
 #[derive(Clone, Copy)]
@@ -31,7 +32,9 @@ impl<'a> Limited<'a> {
     ///
     /// When the text is past a limit.
     pub fn new(text: &'a str, max_values: usize) -> Result<Self, Refused> {
-        check_text(text.as_bytes(), max_values)?;
+        let mut bytes = Utf8::unasked(text.as_bytes());
+        let marks = Marks::of(&mut bytes, max_values).ok_or(Refused::TooManyValues)?;
+        marks.check(text.as_bytes()).map_err(Refused::Json)?;
         Ok(Self(text))
     }
 
@@ -41,11 +44,13 @@ impl<'a> Limited<'a> {
     ///
     /// Those of [`Limited::new`], and when the bytes are not UTF-8.
     pub fn from_slice(json: &'a [u8], max_values: usize) -> Result<Self, Refused> {
-        match std::str::from_utf8(json) {
-            Ok(text) => Self::new(text, max_values),
-            Err(_) if has_more_values(json, max_values) => Err(Refused::TooManyValues),
-            Err(_) => Err(Refused::Json(Error::refused(json, 0, 0))),
-        }
+        let mut bytes = Utf8::new(json);
+        let marks = Marks::of(&mut bytes, max_values).ok_or(Refused::TooManyValues)?;
+        let Some(text) = bytes.finish() else {
+            return Err(Refused::Json(Error::refused(json, 0, 0)));
+        };
+        marks.check(json).map_err(Refused::Json)?;
+        Ok(Self(text))
     }
 
     /// [`Limited::from_slice`] for a text that may have any number of values.
@@ -54,9 +59,15 @@ impl<'a> Limited<'a> {
     ///
     /// When the bytes are not UTF-8, or past a limit.
     pub fn with_any_values(json: &'a [u8]) -> Result<Self> {
-        let text = std::str::from_utf8(json).map_err(|_| Error::refused(json, 0, 0))?;
-        check_limits(json)?;
-        Ok(Self(text))
+        Self::from_slice(json, usize::MAX).map_err(|refused| match refused {
+            // No text has that many.
+            Refused::TooManyValues => Error::refused(json, 0, 0),
+            Refused::Json(err) => err,
+        })
+    }
+
+    pub(super) fn text(self) -> &'a str {
+        self.0
     }
 
     /// Reads a JSON object or list with a visitor.
@@ -71,26 +82,11 @@ impl<'a> Limited<'a> {
 
 /// Refuses what one library would read and the other would not.
 pub(super) fn check_limits(json: &[u8]) -> Result<()> {
-    match check_text(json, usize::MAX) {
-        // No text has that many.
-        Ok(()) | Err(Refused::TooManyValues) => Ok(()),
-        Err(Refused::Json(err)) => Err(err),
+    // No text has that many values.
+    match Marks::of(&mut Utf8::unasked(json), usize::MAX) {
+        Some(marks) => marks.check(json),
+        None => Ok(()),
     }
-}
-
-fn check_text(json: &[u8], max_values: usize) -> Result<(), Refused> {
-    let marks = Marks::of(json, max_values).ok_or(Refused::TooManyValues)?;
-    check_len(json.len()).map_err(Refused::Json)?;
-    let kind = if marks.opens > MAX_DEPTH && check::is_too_deep(json) {
-        ErrorKind::TooDeep
-    } else if marks.has_unicode_escape && has_bad_escape(json) {
-        ErrorKind::Syntax
-    } else {
-        return Ok(());
-    };
-    // What comes first is what is wrong.
-    let err = check(json).err();
-    Err(Refused::Json(err.unwrap_or_else(|| Error::new(kind))))
 }
 
 /// In what nothing reads, `sonic-rs` takes any four bytes for the digits.
@@ -111,7 +107,7 @@ fn has_bad_escape(json: &[u8]) -> bool {
 #[must_use]
 pub fn has_more_values(json: &[u8], max: usize) -> bool {
     // One byte for each, and one between two of them.
-    json.len() / 2 >= max && Marks::of(json, max).is_none()
+    json.len() / 2 >= max && Marks::of(&mut Utf8::unasked(json), max).is_none()
 }
 
 /// The bytes that a limit may be about, also those in strings.
@@ -126,10 +122,14 @@ struct Marks {
 /// How many bytes are counted in the lanes of a vector: a count of them fits in a byte.
 const BLOCK: usize = 192;
 
+/// How many blocks a text has at least of which each is looked at for a string.
+const FEW: usize = 4;
+
 impl Marks {
     /// `None` if there are more than `max_values` values, as soon as that is known.
-    fn of(json: &[u8], max_values: usize) -> Option<Self> {
+    fn of(bytes: &mut Utf8<'_>, max_values: usize) -> Option<Self> {
         const { assert!(BLOCK <= u8::MAX as usize) }
+        let json = bytes.rest();
         // One byte for each value, and one between two of them.
         let mut enough = match json.len() / 2 < max_values {
             true => usize::MAX,
@@ -137,19 +137,18 @@ impl Marks {
         };
         let mut marks = Self::default();
         // Each byte is seen with the one after it, so the last one is left.
-        let after = json.get(1..).unwrap_or_default();
-        let (blocks, _) = after.as_chunks::<BLOCK>();
-        let mut rest = json;
-        for next in blocks {
-            let Some((block, others)) = rest.split_first_chunk::<BLOCK>() else {
-                break;
-            };
-            rest = others;
+        let mut blocks = 0;
+        while let Some((block, next, has_mark)) = bytes.block::<BLOCK>(is_mark) {
             // Most of a long string has none, and this is less work than to count.
-            if !has_mark(block) {
-                continue;
+            if has_mark {
+                marks.add(block, next);
             }
-            marks.add(block, next);
+            // The rest of a long string is no matter to a limit. Whether this is one takes
+            // longer than to count what few blocks have.
+            blocks += 1;
+            if (!has_mark || blocks > FEW) && bytes.rest().first_chunk().is_some_and(is_in_string) {
+                bytes.skip();
+            }
             // A value comes after each of them, except in what is empty.
             if marks.opens + marks.commas >= enough {
                 if count(json, max_values) > max_values {
@@ -159,6 +158,7 @@ impl Marks {
             }
         }
         // The rest is shorter than a block, and has one byte that none comes after.
+        let rest = bytes.rest();
         marks.add(rest, rest.get(1..).unwrap_or_default());
         if let Some(last) = rest.last() {
             marks.opens += usize::from(is_open(*last));
@@ -166,6 +166,22 @@ impl Marks {
         }
         let is_past = marks.opens + marks.commas >= enough && count(json, max_values) > max_values;
         (!is_past).then_some(marks)
+    }
+
+    /// Whether the text that these are of is within the limits.
+    #[inline]
+    fn check(&self, json: &[u8]) -> Result<()> {
+        check_len(json.len())?;
+        let kind = if self.opens > MAX_DEPTH && check::is_too_deep(json) {
+            ErrorKind::TooDeep
+        } else if self.has_unicode_escape && has_bad_escape(json) {
+            ErrorKind::Syntax
+        } else {
+            return Ok(());
+        };
+        // What comes first is what is wrong.
+        let err = check(json).err();
+        Err(err.unwrap_or_else(|| Error::new(kind)))
     }
 
     /// `next` has the byte after each one of the block, of which there are at most
@@ -184,14 +200,26 @@ impl Marks {
     }
 }
 
-/// Whether there is a comma, one of `[{` or, as it costs nothing more, one of `\|`.
+/// Whether it is a comma, one of `[{` or, as it costs nothing more, one of `\|`.
 #[inline(always)]
-fn has_mark(block: &[u8; BLOCK]) -> bool {
-    let marks = block.iter().fold(0, |marks, byte| {
-        let is_open_or_next = (*byte | 0x20).wrapping_sub(b'{') <= 1;
-        marks | u8::from(is_open_or_next) | u8::from(*byte == b',')
+fn is_mark(byte: u8) -> bool {
+    let is_open_or_next = (byte | 0x20).wrapping_sub(b'{') <= 1;
+    is_open_or_next | (byte == b',')
+}
+
+/// Whether bytes of JSON are all in a string. For what is not JSON this may be true as
+/// well, and then a library stops before the end of them.
+///
+/// Outside of a string there is a comma between two words, of which `false` is the
+/// longest one, and a number has one letter at most.
+#[inline]
+fn is_in_string(bytes: &[u8; 16]) -> bool {
+    let (letters, others) = bytes.iter().fold((0_u8, 0_u8), |(letters, others), byte| {
+        let is_letter = (*byte | 0x20).wrapping_sub(b'a') < 26 || !byte.is_ascii();
+        let ends = matches!(byte, b'"' | ..0x20) || is_mark(*byte);
+        (letters + u8::from(is_letter), others | u8::from(ends))
     });
-    marks != 0
+    letters > 5 && others == 0
 }
 
 /// Whether it is `[` or `{`.
@@ -203,10 +231,11 @@ fn is_open(byte: u8) -> bool {
 /// How many values there are, or more than `max`.
 fn count(json: &[u8], max: usize) -> usize {
     let mut values = 1;
-    let mut bytes = json.iter();
+    let mut rest = json;
     // A list or object was just opened, which may have nothing in it.
     let mut is_open = false;
-    while let Some(byte) = bytes.next() {
+    while let Some((byte, after)) = rest.split_first() {
+        rest = after;
         match byte {
             b' ' | b'\n' | b'\r' | b'\t' => continue,
             b']' | b'}' => is_open = false,
@@ -216,17 +245,7 @@ fn count(json: &[u8], max: usize) -> usize {
         match byte {
             b'[' | b'{' => is_open = true,
             b',' => values += 1,
-            b'"' => {
-                while let Some(byte) = bytes.next() {
-                    match byte {
-                        b'"' => break,
-                        b'\\' => {
-                            bytes.next();
-                        }
-                        _ => {}
-                    }
-                }
-            }
+            b'"' => rest = check::after_string(rest),
             _ => {}
         }
         if values > max {
@@ -252,7 +271,7 @@ mod tests {
     #[test]
     fn every_mark_is_counted_wherever_it_is() {
         let of = |json: &[u8]| {
-            let marks = Marks::of(json, usize::MAX).unwrap();
+            let marks = Marks::of(&mut Utf8::new(json), usize::MAX).unwrap();
             (marks.opens, marks.commas, marks.has_unicode_escape)
         };
         for len in 0..=2 * BLOCK + 35 {
@@ -309,6 +328,43 @@ mod tests {
             Limited::from_slice(b"[1,\xff]", 3),
             Err(Refused::Json(err)) if err.kind() == ErrorKind::Syntax
         ));
+    }
+
+    /// What a long string is skipped for: nothing in it counts, and all after it does.
+    #[test]
+    fn a_long_string_has_no_marks() {
+        let of = |json: &str| {
+            let mut bytes = Utf8::new(json.as_bytes());
+            let marks = Marks::of(&mut bytes, usize::MAX).unwrap();
+            assert_eq!(bytes.finish(), Some(json));
+            (marks.opens, marks.commas, marks.has_unicode_escape)
+        };
+        let word = "abcdefghijklmnop";
+        for letters in ["a", "é", "€"] {
+            let long = letters.repeat(3 * BLOCK);
+            // The second block has no mark, so the rest of the string is skipped.
+            let string = format!("[\"{long}{}", ",[".repeat(9));
+            assert_eq!(of(&format!("{string}\"")), (1, 0, false));
+            // It ends at the quote, and an escape is seen.
+            let after = ",[".repeat(BLOCK);
+            let (opens, commas, _) = of(&format!("{string}\"{after}"));
+            assert_eq!((opens, commas), (1 + BLOCK, BLOCK), "{letters}");
+            assert!(of(&format!("{string}\\u0041{long}\"")).2);
+            let kept = of(&format!("{string}\\\"{word}{}\"", ",[".repeat(BLOCK)));
+            assert!(!kept.2);
+        }
+        // Words, but not in a string: all of them count.
+        let words = "[true,null,false,1e5],".repeat(BLOCK);
+        assert_eq!(of(&words), (BLOCK, 4 * BLOCK, false));
+        let spaces = format!("{}true", " ".repeat(15));
+        let lists = format!("[{spaces}],").repeat(BLOCK);
+        assert_eq!(of(&lists), (BLOCK, BLOCK, false));
+        // What is no JSON is not read any further than to where it is wrong.
+        let wrong = format!("[{}{}", "a".repeat(2 * BLOCK), "[".repeat(1000));
+        let err = Limited::with_any_values(wrong.as_bytes()).err();
+        assert!(err.is_none_or(|err| err.kind() == ErrorKind::Syntax));
+        let err = super::super::from_str::<crate::ConstValue>(&wrong).unwrap_err();
+        assert_eq!((err.kind(), err.column()), (ErrorKind::Syntax, 2));
     }
 
     #[test]

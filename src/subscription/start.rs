@@ -45,9 +45,6 @@ pub(crate) trait EventKind: 'static {
         field: &'a Positioned<Field>,
         told: &'a Told<'_>,
     ) -> impl Future<Output = ServerResult<Value>> + Send + 'a;
-
-    /// How much of the text of a value was noted when it was made.
-    fn noted(value: &Value) -> usize;
 }
 
 /// The events of a schema of Rust types, which know how to resolve themselves.
@@ -64,11 +61,6 @@ impl EventKind for Typed {
         told: &'a Told<'_>,
     ) -> impl Future<Output = ServerResult<Value>> + Send + 'a {
         resolve_returned(event, ctx, field, Some(told))
-    }
-
-    #[inline]
-    fn noted(_: &Value) -> usize {
-        0
     }
 }
 

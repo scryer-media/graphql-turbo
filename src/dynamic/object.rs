@@ -3,14 +3,14 @@
 
 use super::{
     Directive, directive::to_meta_directive_invocation, field::compute_complexity,
-    input_value::move_meta_arguments, insert,
+    input_value::move_meta_arguments, insert, seam::ObjectKey,
 };
 use crate::hash::{IndexMap, IndexSet, map_for};
 use crate::{
     CacheControl,
     dynamic::{Field, SchemaError},
     registry::Text,
-    registry::{MetaField, MetaType, Registry, SchemaCoordinate},
+    registry::{MetaField, ObjectBuilder, Registry, SchemaCoordinate},
 };
 use std::mem::take;
 
@@ -47,6 +47,8 @@ use std::mem::take;
 #[derive(Debug)]
 pub struct Object {
     pub(crate) visible: Option<fn(&crate::Context<'_>) -> bool>,
+    /// Stands for the type in the plans of a query.
+    pub(super) key: ObjectKey,
     pub(crate) name: Text,
     pub(crate) description: Option<Text>,
     pub(crate) fields: IndexMap<Text, Field>,
@@ -73,6 +75,7 @@ impl Object {
     pub fn new(name: impl Into<String>) -> Self {
         Self {
             visible: None,
+            key: ObjectKey::next(),
             name: Text::Owned(name.into()),
             description: None,
             fields: Default::default(),
@@ -187,6 +190,12 @@ impl Object {
                 interface: interface.to_string(),
             });
         }
+        // They are numbered.
+        if u16::try_from(self.fields.len()).is_err() {
+            return Err(SchemaError::TooManyFields {
+                at: self.name.to_string(),
+            });
+        }
         let mut fields = map_for(self.fields.len());
 
         for field in self.fields.values_mut() {
@@ -228,28 +237,20 @@ impl Object {
 
         registry.types.insert(
             self.name.clone(),
-            MetaType::Object {
-                name: self.name.clone(),
-                description: self.description.take(),
-                fields,
-                cache_control: self.cache_control,
-                extends: self.extends,
-                shareable: self.shareable,
-                resolvable: self.resolvable,
-                keys: if !self.keys.is_empty() {
-                    Some(take(&mut self.keys))
-                } else {
-                    None
-                },
-                visible: self.visible,
-                inaccessible: self.inaccessible,
-                interface_object: self.interface_object,
-                tags: take(&mut self.tags),
-                is_subscription: false,
-                rust_typename: None,
-                directive_invocations: to_meta_directive_invocation(take(&mut self.directives)),
-                requires_scopes: take(&mut self.requires_scopes),
-            },
+            ObjectBuilder::new(self.name.clone(), fields)
+                .description(self.description.take())
+                .cache_control(self.cache_control)
+                .extends(self.extends)
+                .shareable(self.shareable)
+                .resolvable(self.resolvable)
+                .keys(take(&mut self.keys))
+                .visible(self.visible)
+                .inaccessible(self.inaccessible)
+                .interface_object(self.interface_object)
+                .tags(take(&mut self.tags))
+                .directive_invocations(to_meta_directive_invocation(take(&mut self.directives)))
+                .requires_scopes(take(&mut self.requires_scopes))
+                .build(),
         );
 
         for interface in &self.implements {

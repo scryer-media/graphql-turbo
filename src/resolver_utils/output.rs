@@ -9,6 +9,8 @@
 
 use std::{future::Future, pin::Pin, task::Poll};
 
+#[cfg(feature = "dynamic-schema")]
+use crate::dynamic::NamedObject;
 use crate::{
     Context, Error, ErrorCode, Guard, InputType, JsonWriter, Name, Number, OutputType, ScalarType,
     ServerError, ServerResult, Value,
@@ -16,6 +18,7 @@ use crate::{
     context::Argument,
     resolver_utils::{
         ContainerType, HeldObject, ObjectRef,
+        container::RustObject,
         layout::{Shows, Slice},
         list::Items,
         not_finite,
@@ -139,6 +142,37 @@ pub(super) enum Kind<'a> {
     /// Another view, kept elsewhere.
     Borrowed(&'a View<'a>),
     Error(Box<Error>),
+}
+
+impl Kind<'_> {
+    /// Whether there is something in it to drop.
+    #[inline(always)]
+    const fn owns(&self) -> bool {
+        match self {
+            Self::Null
+            | Self::Bool(_)
+            | Self::Int(_)
+            | Self::UInt(_)
+            | Self::WideInt(_)
+            | Self::WideUInt(_)
+            | Self::Float(_)
+            | Self::Str(_)
+            | Self::Enum(_)
+            | Self::Leaf(_)
+            | Self::Short(_)
+            | Self::Object(_)
+            | Self::List(..)
+            | Self::Slice(_)
+            | Self::Borrowed(_) => false,
+            Self::Text(_)
+            | Self::Number(_)
+            | Self::Value(_)
+            | Self::OwnedObject(_)
+            | Self::Items(_)
+            | Self::Owned(_)
+            | Self::Error(_) => true,
+        }
+    }
 }
 
 // Where a pointer has 32 bits it is smaller.
@@ -282,14 +316,14 @@ impl<'a> View<'a> {
     #[doc(hidden)]
     #[must_use]
     pub fn object(value: &'a dyn ContainerType) -> Self {
-        Self::of(Kind::Object(ObjectRef::Dyn(value)))
+        Self::of(Kind::Object(ObjectRef::Rust(RustObject::Dyn(value))))
     }
 
     /// An object that only holds its fields.
     #[doc(hidden)]
     #[must_use]
     pub fn plain(value: HeldObject<'a>) -> Self {
-        Self::of(Kind::Object(ObjectRef::Plain(value)))
+        Self::of(Kind::Object(ObjectRef::Rust(RustObject::Plain(value))))
     }
 
     /// An object behind a reference to a trait object, which cannot be turned
@@ -311,6 +345,36 @@ impl<'a> View<'a> {
     #[must_use]
     pub fn slice<T: Output>(items: &'a [T]) -> Self {
         Self::of(Kind::Slice(Slice::new(items)))
+    }
+
+    /// An object of a dynamic schema.
+    #[cfg(feature = "dynamic-schema")]
+    pub(crate) const fn named(value: NamedObject<'a>) -> Self {
+        Self::of(Kind::Object(ObjectRef::Named(value)))
+    }
+
+    /// What `value` is, which is made for this view and gone with it.
+    #[cfg(feature = "dynamic-schema")]
+    pub(crate) fn kept(value: impl Output + 'a) -> Self {
+        keep(value).0
+    }
+
+    /// What has to be kept of the value that this shows, once the view is gone.
+    #[cfg(feature = "dynamic-schema")]
+    pub(crate) fn into_kept<'b>(self) -> ToKeep<'b> {
+        let nullable = self.nullable;
+        let kind = match self.kind {
+            Kind::Null => Kind::Null,
+            Kind::Bool(value) => Kind::Bool(value),
+            Kind::Int(value) => Kind::Int(value),
+            Kind::UInt(value) => Kind::UInt(value),
+            Kind::Number(value) => Kind::Number(value),
+            Kind::Text(text) => Kind::Text(text),
+            Kind::Error(err) => Kind::Error(err),
+            Kind::Str(_) => return ToKeep::Text { nullable },
+            _ => return ToKeep::All,
+        };
+        ToKeep::Nothing(View { kind, nullable })
     }
 
     pub(super) const fn items_at(items: Slice<'a>) -> Self {
@@ -408,11 +472,23 @@ impl<'a> View<'a> {
     pub(crate) fn as_object(&self) -> Option<ObjectRef<'_>> {
         match &self.kind {
             Kind::Object(object) => Some(*object),
-            Kind::OwnedObject(object) => Some(ObjectRef::Dyn(&**object)),
+            Kind::OwnedObject(object) => Some(ObjectRef::Rust(RustObject::Dyn(&**object))),
             Kind::Borrowed(view) => view.as_object(),
             _ => None,
         }
     }
+}
+
+/// See [`View::into_kept`].
+#[cfg(feature = "dynamic-schema")]
+pub(crate) enum ToKeep<'a> {
+    /// All there is to it is in the view.
+    Nothing(View<'a>),
+    /// It is a string.
+    Text {
+        nullable: bool,
+    },
+    All,
 }
 
 /// Whether an `Int` can be the number.
@@ -506,7 +582,7 @@ impl<'a> Returned<'a> {
 }
 
 /// What a resolver returned, or why there is nothing.
-type Outcome<'a> = Result<Returned<'a>, Error>;
+pub(crate) type Outcome<'a> = Result<Returned<'a>, Error>;
 
 /// A future whose result has a type of its own, and is given without it.
 ///
@@ -516,17 +592,17 @@ type Outcome<'a> = Result<Returned<'a>, Error>;
 /// That it is `Send` is proven once for all resolvers of an object, and not here:
 /// the compiler would go through all that is in the future again for every use of an
 /// implementation.
-pub(super) trait Wait<'a, Kind> {
+pub(crate) trait Wait<'a, Kind> {
     fn poll_returned(self: Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> Poll<Outcome<'a>>;
 }
 
 /// Such a future. Who makes one knows that it is `Send`.
-pub(super) type Waiter<'a, Kind> = dyn Wait<'a, Kind> + Send + 'a;
+pub(crate) type Waiter<'a, Kind> = dyn Wait<'a, Kind> + Send + 'a;
 
 /// It gives a value.
 pub(super) enum Sure {}
 /// It gives a value or an error.
-pub(super) enum Fallible {}
+pub(crate) enum Fallible {}
 
 impl<'a, T, F> Wait<'a, Sure> for F
 where
@@ -601,8 +677,14 @@ impl<'a> Call<'a> {
     }
 
     #[inline]
-    pub(super) fn waits_fallible(future: Pinned<Waiter<'a, Fallible>>) -> Self {
+    pub(crate) fn waits_fallible(future: Pinned<Waiter<'a, Fallible>>) -> Self {
         Self(Called::Later(Waiting(Waits::Fallible(future))))
+    }
+
+    /// What is to be in the response is there.
+    #[cfg(feature = "dynamic-schema")]
+    pub(crate) const fn returned_now(outcome: Outcome<'a>) -> Self {
+        Self(Called::Now(outcome))
     }
 
     /// An argument could not be read.
@@ -668,6 +750,21 @@ impl<'a> Call<'a> {
         }
     }
 
+    /// Drops it once what it gave is written. What the compiler makes for that is code for
+    /// everything that may be in it, which it calls or repeats as it likes. Nearly always
+    /// there is nothing to drop.
+    #[inline(always)]
+    pub(super) fn done(self) {
+        #[cold]
+        #[inline(never)]
+        fn drop_other(_: Called<'_>) {}
+
+        match self.0 {
+            Called::Now(Ok(Returned(view))) if !view.kind.owns() => std::mem::forget(view),
+            other => drop_other(other),
+        }
+    }
+
     /// What there is to wait for.
     pub(super) fn start(self, ctx: &Context<'_>) -> ServerResult<Started<'a>> {
         match self.0 {
@@ -678,7 +775,7 @@ impl<'a> Call<'a> {
     }
 
     /// Waits for the resolver.
-    pub(super) async fn wait(self, ctx: &Context<'_>) -> ServerResult<Returned<'a>> {
+    pub(crate) async fn wait(self, ctx: &Context<'_>) -> ServerResult<Returned<'a>> {
         let result = match self.start(ctx)? {
             Started::Returned(result) => result,
             Started::Waits(future) => future.await,

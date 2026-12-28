@@ -6,7 +6,7 @@ use crate::hash::{IndexMap, map_for};
 use crate::{
     dynamic::SchemaError,
     registry::Text,
-    registry::{Deprecation, MetaEnumValue, MetaType, Registry, SchemaCoordinate},
+    registry::{Deprecation, EnumBuilder, MetaEnumValue, Registry, SchemaCoordinate},
 };
 use std::mem::take;
 
@@ -137,17 +137,14 @@ impl Enum {
 
         registry.types.insert(
             self.name.clone(),
-            MetaType::Enum {
-                name: self.name.clone(),
-                description: self.description.take(),
-                enum_values,
-                visible: self.visible,
-                inaccessible: self.inaccessible,
-                tags: take(&mut self.tags),
-                rust_typename: None,
-                directive_invocations: to_meta_directive_invocation(take(&mut self.directives)),
-                requires_scopes: take(&mut self.requires_scopes),
-            },
+            EnumBuilder::new(self.name.clone(), enum_values)
+                .description(self.description.take())
+                .visible(self.visible)
+                .inaccessible(self.inaccessible)
+                .tags(take(&mut self.tags))
+                .directive_invocations(to_meta_directive_invocation(take(&mut self.directives)))
+                .requires_scopes(take(&mut self.requires_scopes))
+                .build(),
         );
 
         Ok(())

@@ -7,8 +7,9 @@
 use std::{
     borrow::Cow,
     fmt,
+    ops::Deref,
     sync::{
-        OnceLock,
+        Arc, OnceLock,
         atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering},
     },
 };
@@ -27,8 +28,29 @@ pub struct Plans {
 }
 
 struct Node {
-    plan: Plan,
+    /// [`Plan::table`], to pass by the others without a look at them.
+    table: usize,
+    plan: Made,
     next: OnceLock<Box<Node>>,
+}
+
+/// A plan, and who has it.
+pub enum Made {
+    /// The one selection set.
+    Here(Plan),
+    /// All places that only spread the same fragment.
+    Shared(Arc<Plan>),
+}
+
+impl Deref for Made {
+    type Target = Plan;
+
+    fn deref(&self) -> &Plan {
+        match self {
+            Self::Here(plan) => plan,
+            Self::Shared(plan) => plan,
+        }
+    }
 }
 
 /// How a selection set runs on objects of one type: its fields in order, with
@@ -46,6 +68,8 @@ pub struct Plan {
     pub immediate: AtomicU8,
     /// Whether the length of the response is looked at after each field.
     pub is_checked: bool,
+    /// How many bytes the keys of the fields take.
+    pub keys: usize,
     /// How many bytes to make room for: about what the last objects took.
     pub size: AtomicUsize,
     /// The same for the futures of its resolvers, if more than one had to wait.
@@ -334,9 +358,12 @@ impl QueryField {
 }
 
 impl Plans {
+    /// How many bytes each plan takes here beside itself.
+    pub const PLACE: usize = size_of::<Node>();
+
     fn iter(&self) -> impl Iterator<Item = &Plan> {
         let first = self.first.get();
-        std::iter::successors(first, |node| node.next.get()).map(|node| &node.plan)
+        std::iter::successors(first, |node| node.next.get()).map(|node| &*node.plan)
     }
 
     /// The plan made for a table.
@@ -346,7 +373,7 @@ impl Plans {
         let mut slot = &self.first;
         loop {
             let node = slot.get()?;
-            if node.plan.table == table {
+            if node.table == table {
                 return Some(&node.plan);
             }
             slot = &node.next;
@@ -362,15 +389,15 @@ impl Plans {
     pub fn get_or_build<E>(
         &self,
         table: usize,
-        build: impl FnOnce() -> Result<Plan, E>,
-    ) -> Result<&Plan, E> {
+        build: impl FnOnce() -> Result<Made, E>,
+    ) -> Result<&Made, E> {
         let mut slot = &self.first;
         let mut build = Some(build);
         let mut made = None;
         loop {
             if let Some(node) = slot.get() {
                 // Two Rust types may share a name, but then not their table.
-                if node.plan.table == table {
+                if node.table == table {
                     return Ok(&node.plan);
                 }
                 slot = &node.next;
@@ -378,6 +405,7 @@ impl Plans {
             }
             if let Some(build) = build.take() {
                 made = Some(Box::new(Node {
+                    table,
                     plan: build()?,
                     next: OnceLock::new(),
                 }));
@@ -415,6 +443,7 @@ mod tests {
             fields: Vec::new(),
             immediate: AtomicU8::new(IMMEDIATE),
             is_checked: false,
+            keys: 0,
             size: AtomicUsize::new(0),
             futures: AtomicUsize::new(0),
             beside: AtomicUsize::new(0),
@@ -428,11 +457,15 @@ mod tests {
         })
     }
 
+    fn here(plan: Result<Plan, ()>) -> Result<Made, ()> {
+        plan.map(Made::Here)
+    }
+
     #[test]
     fn a_plan_is_made_once_per_type() {
         let plans = Plans::default();
-        let first = plans.get_or_build(0, || plan("A", 0)).unwrap();
-        plans.get_or_build(1, || plan("B", 1)).unwrap();
+        let first = plans.get_or_build(0, || here(plan("A", 0))).unwrap();
+        plans.get_or_build(1, || here(plan("B", 1))).unwrap();
         let again = plans.get_or_build(0, || Err(())).unwrap();
         assert!(std::ptr::eq(first, again));
         assert!(plans.get_or_build(1, || Err(())).is_ok());
@@ -494,14 +527,14 @@ mod tests {
         assert_eq!(outer.settled(), None);
         let plans = inside(&outer.fields[0]);
         plans
-            .get_or_build(0, || with("A", 0, vec![field(Source::Quick(0), 0)]))
+            .get_or_build(0, || here(with("A", 0, vec![field(Source::Quick(0), 0)])))
             .unwrap();
         // Another Rust type of the same name does not count.
-        plans.get_or_build(1, || plan("A", 1)).unwrap();
+        plans.get_or_build(1, || here(plan("A", 1))).unwrap();
         assert_eq!(outer.settled(), None);
         // It is not looked for the third time.
         assert_eq!(outer.settled(), None);
-        plans.get_or_build(2, || plan("B", 2)).unwrap();
+        plans.get_or_build(2, || here(plan("B", 2))).unwrap();
         assert_eq!(outer.settled(), Some(true));
     }
 
@@ -535,7 +568,7 @@ mod tests {
     fn put(outer: &Plan, inner: Plan) -> &Plan {
         let table = inner.table;
         inside(&outer.fields[0])
-            .get_or_build(table, || Ok::<_, ()>(inner))
+            .get_or_build(table, || here(Ok(inner)))
             .unwrap()
     }
 
@@ -558,7 +591,7 @@ mod tests {
     fn one_type_that_waits_is_enough() {
         let outer = with("Query", 9, vec![field(Source::Nested(0), 2)]).unwrap();
         inside(&outer.fields[0])
-            .get_or_build(0, || with("A", 0, vec![field(Source::Call(0), 0)]))
+            .get_or_build(0, || here(with("A", 0, vec![field(Source::Call(0), 0)])))
             .unwrap();
         assert_eq!(outer.settled(), Some(false));
     }
@@ -572,8 +605,11 @@ mod tests {
                     let plans = &plans;
                     scope.spawn(move || {
                         let other = format!("T{number}");
-                        plans.get_or_build(number, || plan(&other, number)).unwrap();
-                        std::ptr::from_ref(plans.get_or_build(0, || plan("A", 0)).unwrap()) as usize
+                        plans
+                            .get_or_build(number, || here(plan(&other, number)))
+                            .unwrap();
+                        std::ptr::from_ref(plans.get_or_build(0, || here(plan("A", 0))).unwrap())
+                            as usize
                     })
                 })
                 .collect();

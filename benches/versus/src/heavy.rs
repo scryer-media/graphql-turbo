@@ -484,19 +484,37 @@ fn limit_cases(cases: &mut Cases) {
             Ask::Heavy(body(query, &format!(r#"{{"list":{numbers}}}"#)))
         },
     );
-    for only_read in [false, true] {
-        let name = if only_read { ", only read" } else { "" };
-        let name = format!("limit of the JSON, 16 MiB, one string{name}");
-        cases.add(&name, [4, 16], move |size| {
-            let text = "0123456789abcdef".repeat(65_000 * size);
-            let query = "query($list: [String!]!) { strings(list: $list) }";
-            let body = body(query, &format!(r#"{{"list":["{text}"]}}"#));
-            if only_read {
-                Ask::ReadOnly(body)
-            } else {
-                Ask::Heavy(body)
-            }
-        });
+    // About a million bytes of each.
+    let texts: [(&str, fn(usize) -> String); 4] = [
+        ("one string", |size| "0123456789abcdef".repeat(65_000 * size)),
+        ("one string, not ASCII", |size| {
+            "Zażółć gęślą jaźń ".repeat(38_000 * size)
+        }),
+        ("one string, sentences", |size| {
+            "A list, a map [1] and more, {so to say}. ".repeat(25_000 * size)
+        }),
+        ("strings of 8 to 32 bytes", |size| {
+            let text = "one, two and three, four and five";
+            let texts = many(40_000 * size, |at| {
+                format!("{}\",\"", &text[..8 + at * 7 % 25])
+            });
+            texts.trim_end_matches("\",\"").to_owned()
+        }),
+    ];
+    for (kind, text) in texts {
+        for only_read in [false, true] {
+            let name = if only_read { ", only read" } else { "" };
+            let name = format!("limit of the JSON, 16 MiB, {kind}{name}");
+            cases.add(&name, [4, 16], move |size| {
+                let query = "query($list: [String!]!) { strings(list: $list) }";
+                let body = body(query, &format!(r#"{{"list":["{}"]}}"#, text(size)));
+                if only_read {
+                    Ask::ReadOnly(body)
+                } else {
+                    Ask::Heavy(body)
+                }
+            });
+        }
     }
     cases.query("one string of 10 MB, literal", 16, |size| {
         let text = "0123456789abcdef".repeat(40_000 * size);

@@ -20,8 +20,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `field.set_tags(tags)`, and `field.args.insert(..)` is `field.args_mut().insert(..)`. A
   text is a `&str`, and a list a slice. A custom directive changes the types of the
   registry in `register` as before.
+- `registry::MetaType` is made with the builder of its kind and read with functions:
+  `ScalarBuilder`, `InterfaceBuilder` and `UnionBuilder` are new beside `ObjectBuilder`,
+  `EnumBuilder` and `InputObjectBuilder`. A variant still has what is of its kind alone, as
+  `fields`, `possible_types`, `enum_values` and `input_fields`. What any type has is no
+  longer in it: `MetaType::Object { name, tags, .. }` is `ty.name()` and `ty.tags()`, and
+  `directive_invocations.push(..)` is `ty.set_directive_invocations(..)`. The keys of an
+  entity are a list, which is empty if there are none, and `ObjectBuilder::keys` takes a
+  `Vec`. `MetaType::scalar` is `ScalarBuilder`.
 - A field, an argument, an input field and an enum value take less in the registry: 96, 112
-  and 64 bytes, from 336, 208 and 136. What few of them have takes memory only for those.
+  and 64 bytes, from 336, 208 and 136, and a type takes 152. What few of them have takes
+  memory only for those.
 - axum, actix-web: each part of a `multipart/mixed` response has its result as the
   `payload`, as the protocol `subscriptionSpec=1.0` says: `{"payload":{"data":…}}`, and
   not `{"data":…}`. This is so for results with errors and for the one part of a query
@@ -60,8 +69,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An `OpaqueCursor` that a client sends is refused if its JSON has more than 10,000 values,
   before it is read. Reading one had no limit but the length of its text. The error is the
   new `connection::OpaqueCursorError`, also for what is not base64, where it was a text.
-- Dynamic schemas: `limit_response_bytes` counts everything that a response has, before
-  it is made: the keys, `__typename`, enums, nulls and what is around lists and objects.
+- Dynamic schemas: `limit_response_bytes` counts everything that a response has: the
+  keys, `__typename`, enums, nulls and what is around lists and objects.
   Those were not counted for the objects of a list, so a list with many `__typename` had
   no limit. A response that was above your limit without being refused is refused now.
 - Dynamic schemas: no further field or item of a request is begun while 16,384 of them
@@ -193,9 +202,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   50% less time on Apple silicon. Not measured on x86-64, which has no vector code for it.
 - A struct larger than 4 GB with fields that it holds no longer compiles as an object. Put
   what makes it that large in a `Box` or a `Vec`.
+- Dynamic schemas run on the same executor as schemas of Rust types. What changes for you:
+  - `Response::data` is a `Value::Rendered`, the JSON text of the response, as it is for a
+    schema of Rust types, and no longer a tree with a `Value::Object`. It equals the same
+    values as before, and serializes as before. Call `into_tree()` on it to match on its
+    fields.
+  - `limit_response_bytes` counts the text that is written. A string with quotes, line
+    breaks or other characters that JSON escapes counted with fewer bytes than it took, so
+    a response may be refused that was not.
+  - What no resolver is called for, such as `__typename`, counts when it is written, and not
+    before the fields beside it are called. More resolvers may run before a response that is
+    too long is refused; `limit_waiting` says how many at once.
+  - With `ValidationMode::Fast`, a field that its object does not have is `null` in the
+    response. It was left out.
+  - An object with more than 65,535 fields is the new error `SchemaError::TooManyFields` of
+    `finish`.
 
 ### Fixed
 
+- The lists of a dynamic schema take no more memory than their items and the text of the
+  response. A list of integers took about 300 bytes for each item beside them.
+- A fragment that is used in many places, each of which selects nothing else, is worked out
+  once for each type and not once for each place. 200,000 fields through such a fragment
+  took 46 MB, and take 5 MB.
+- A row of a list that waits takes a third less memory: 10,000 rows, each with one field
+  that waits, took 882 bytes for each row, and take 607.
+- The keys of an object whose fields all wait count for `limit_response_bytes` before the
+  next object begins, if they are long.
+- A request for many fields of a type that has many takes time for each field that it asks
+  for, and no longer for each of these times those of the type.
 - A method or an argument can have more than one `#[graphql(...)]` in `#[Object]`,
   `#[ComplexObject]`, `#[Subscription]` and directives, as fields of the derive macros can.
   Only the first was read, and the second was an attribute that does not exist.
@@ -213,6 +248,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   errors is refused with the code `TOO_MANY_FRAGMENT_VISITS`. It has no `limit`, as what is
   allowed grows with the document. The refusal of a document whose operations all use the
   same fragments had `GRAPHQL_VALIDATION_FAILED`.
+- Keys that a `DataLoader` is asked for after a batch was full wait for their own
+  `delay`. The timer of the full batch loaded them early, without the keys that came
+  later. This is from upstream pull request 1856.
 - `Float` has double precision for an `f64`: a number beyond the range of an `f32`
   was refused in every argument, input field and variable. A number that is too
   large for an `f32` argument is an error of the field that has the argument, and no
@@ -407,6 +445,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The check of an argument takes less of the stack for each level of its value: 320 bytes
   with optimizations for an object in a list of another one, which took about 3 KiB, and
   1.1 KiB without them, which took 14 KiB. The errors are the same.
+- What is in a long string of a JSON request does not count towards what the limits are
+  checked for, so commas and brackets in it do not cost a second pass, and a request that
+  is ASCII is not read once more for being UTF-8. A string of 16 MiB with sentences took
+  six times the instructions that it takes now. Strings are skipped 16 bytes at a time
+  with NEON and SSE2, and 32 with AVX2; those for x86-64 have not been measured.
 
 ### Added
 

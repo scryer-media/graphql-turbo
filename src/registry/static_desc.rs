@@ -30,9 +30,10 @@ use crate::{
 };
 
 use super::{
-    CacheControl, ComputeComplexityFn, Deprecation, EnumValueDef, Identity, MetaEnumValue,
-    MetaField, MetaInputValue, MetaType, MetaTypeId, MetaVisibleFn, Registry, Text, add_field,
-    add_input_value, enum_value, enum_values, list_name,
+    CacheControl, ComputeComplexityFn, Deprecation, EnumBuilder, EnumValueDef, Identity,
+    InputObjectBuilder, MetaEnumValue, MetaField, MetaInputValue, MetaType, MetaTypeId,
+    MetaVisibleFn, ObjectBuilder, Registry, Text, UnionBuilder, add_field, add_input_value,
+    enum_value, enum_values, list_name,
 };
 
 use crate::hash::{IndexMap, IndexSet};
@@ -1186,7 +1187,7 @@ impl Registry {
             EMPTY => Some(Text::Borrowed("")),
             description => text(description).map(Text::Borrowed),
         };
-        let rust_typename = Some(table.rust_typename);
+        let rust_typename = table.rust_typename;
         match table.kind {
             // These have code, which is what makes them.
             TypeKind::Code | TypeKind::CodeObject | TypeKind::OneOf(_) => unreachable!(),
@@ -1209,24 +1210,21 @@ impl Registry {
                     let more = complex.build(self);
                     self.join_fields(&mut fields, more);
                 }
-                MetaType::Object {
-                    name,
-                    description,
-                    fields,
-                    cache_control,
-                    extends: object.extends,
-                    shareable: object.shareable,
-                    resolvable: !object.not_resolvable,
-                    keys: object.keys.map(|keys| vec![Text::Borrowed(keys)]),
-                    visible: object.visible,
-                    inaccessible: object.inaccessible,
-                    interface_object: object.interface_object,
-                    tags: strings(object.tags),
-                    is_subscription: object.subscription,
-                    rust_typename,
-                    directive_invocations: Vec::new(),
-                    requires_scopes: strings(object.requires_scopes),
-                }
+                ObjectBuilder::new(name, fields)
+                    .description(description)
+                    .cache_control(cache_control)
+                    .extends(object.extends)
+                    .shareable(object.shareable)
+                    .resolvable(!object.not_resolvable)
+                    .keys(object.keys.into_iter().map(Text::Borrowed).collect())
+                    .visible(object.visible)
+                    .inaccessible(object.inaccessible)
+                    .interface_object(object.interface_object)
+                    .tags(strings(object.tags))
+                    .is_subscription(object.subscription)
+                    .rust_typename(rust_typename)
+                    .requires_scopes(strings(object.requires_scopes))
+                    .build()
             }
             TypeKind::InputObject(_, input) | TypeKind::InputObjectOf(_, input) => {
                 let fields = match *table.kind {
@@ -1237,42 +1235,35 @@ impl Registry {
                     _ => InputFields::Described(Columns::NONE),
                 };
                 let input_fields = self.described_inputs(fields);
-                MetaType::InputObject {
-                    name,
-                    description,
-                    input_fields,
-                    visible: input.visible,
-                    inaccessible: input.inaccessible,
-                    tags: strings(input.tags),
-                    rust_typename,
-                    oneof: input.oneof,
-                    directive_invocations: Vec::new(),
-                }
+                InputObjectBuilder::new(name, input_fields)
+                    .description(description)
+                    .visible(input.visible)
+                    .inaccessible(input.inaccessible)
+                    .tags(strings(input.tags))
+                    .rust_typename(rust_typename)
+                    .oneof(input.oneof)
+                    .build()
             }
             TypeKind::Enum(values, e, _) => {
                 let enum_values: IndexMap<Text, MetaEnumValue> = values.register();
-                MetaType::Enum {
-                    name,
-                    description,
-                    enum_values,
-                    visible: e.visible,
-                    inaccessible: e.inaccessible,
-                    tags: strings(e.tags),
-                    rust_typename,
-                    directive_invocations: Vec::new(),
-                    requires_scopes: strings(e.requires_scopes),
-                }
+                EnumBuilder::new(name, enum_values)
+                    .description(description)
+                    .visible(e.visible)
+                    .inaccessible(e.inaccessible)
+                    .tags(strings(e.tags))
+                    .rust_typename(rust_typename)
+                    .requires_scopes(strings(e.requires_scopes))
+                    .build()
             }
-            TypeKind::Union(union) => MetaType::Union {
-                name,
-                description,
-                possible_types: self.create_members(union.possible_types),
-                visible: union.visible,
-                inaccessible: union.inaccessible,
-                tags: strings(union.tags),
-                rust_typename,
-                directive_invocations: Vec::new(),
-            },
+            TypeKind::Union(union) => {
+                UnionBuilder::new(name, self.create_members(union.possible_types))
+                    .description(description)
+                    .visible(union.visible)
+                    .inaccessible(union.inaccessible)
+                    .tags(strings(union.tags))
+                    .rust_typename(rust_typename)
+                    .build()
+            }
         }
     }
 

@@ -180,6 +180,7 @@ async fn run(requests: impl Iterator<Item = Request>) -> (usize, usize) {
 async fn memory_stays_small() {
     many_plans_share_one_allowance().await;
     plans_take_little_memory().await;
+    places_of_a_fragment_share_a_plan().await;
     a_huge_object_does_not_make_the_next_ones_huge().await;
     huge_objects_do_not_make_the_next_ones_huge().await;
     huge_and_tiny_ones_in_turn().await;
@@ -230,7 +231,7 @@ async fn rows_that_do_not_fit_are_not_begun() {
     assert!(peak < 2000 * KB, "{} KB", peak / KB);
 }
 
-/// Each selection of a fragment has a plan of its own, with the names in it.
+/// The names of the fields in a fragment are kept once, wherever it is used.
 async fn plans_share_the_names_of_fields() {
     let name = "n".repeat(100 * KB);
     let places = (0..64).map(|n| format!("p{n}: node {{ ...Long }} "));
@@ -461,6 +462,29 @@ async fn many_plans_share_one_allowance() {
             first / KB
         );
     }
+}
+
+/// A plan has more than 200 bytes for each field. The response has 9 for each here.
+async fn places_of_a_fragment_share_a_plan() {
+    let query = |uses: usize| {
+        let uses = (0..uses).map(|n| format!("a{n}: node {{ ...F }} "));
+        let fields = (0..500).map(|n| format!("b{n}: __typename "));
+        format!(
+            "{{ {} }} fragment F on Node {{ {} }}",
+            uses.collect::<String>(),
+            fields.collect::<String>()
+        )
+    };
+    let (one, _) = run(std::iter::once_with(|| Request::new(query(1)))).await;
+    let (peak, kept) = run(std::iter::once_with(|| Request::new(query(400)))).await;
+    println!(
+        "200,000 fields: {} KB, {} KB kept, {} KB for 500",
+        peak / KB,
+        kept / KB,
+        one / KB
+    );
+    assert!(peak < 10_000 * KB, "{} KB", peak / KB);
+    assert!(kept < 2_000 * KB, "{} KB", kept / KB);
 }
 
 async fn plans_take_little_memory() {

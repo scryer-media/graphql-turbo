@@ -4906,7 +4906,11 @@ mod tests {
     };
 
     use super::{super::output::Kind, *};
-    use crate::{Enum, InputObject, SimpleObject, resolver_utils::ObjectRef, value};
+    use crate::{
+        Enum, InputObject, SimpleObject,
+        resolver_utils::{ObjectRef, container::RustObject},
+        value,
+    };
 
     #[derive(Enum, Copy, Clone, Debug, Eq, PartialEq)]
     #[graphql(internal)]
@@ -5075,7 +5079,7 @@ mod tests {
             shared_str: "shared".into(),
         };
         let view = each.view();
-        let Kind::Object(ObjectRef::Plain(object)) = view.kind else {
+        let Kind::Object(ObjectRef::Rust(RustObject::Plain(object))) = view.kind else {
             panic!("no object");
         };
         let texts = |long| {
@@ -5151,7 +5155,7 @@ mod tests {
         assert_eq!(list.len(), 2);
         for index in 0..2 {
             let view = list.at(index);
-            let Kind::Object(ObjectRef::Plain(object)) = view.kind else {
+            let Kind::Object(ObjectRef::Rust(RustObject::Plain(object))) = view.kind else {
                 panic!("no object");
             };
             let names: Vec<_> = object.table().fields.names().collect();
@@ -5162,7 +5166,7 @@ mod tests {
             assert_eq!(text(&object.held(1)), "outer");
             assert!(matches!(object.held(0).kind, Kind::Bool(true)));
             let next = object.held(3);
-            let Kind::Object(ObjectRef::Plain(next)) = next.kind else {
+            let Kind::Object(ObjectRef::Rust(RustObject::Plain(next))) = next.kind else {
                 panic!("no object");
             };
             assert_eq!(text(&next.held(1)), "inner");

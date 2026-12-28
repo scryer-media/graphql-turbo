@@ -276,22 +276,18 @@ impl InputType for Upload {
     }
 
     fn create_type_info(registry: &mut registry::Registry) -> registry::Text {
-        registry.create_input_type::<Self, _>(MetaTypeId::Scalar, |_| registry::MetaType::Scalar {
-            name: Self::type_name(),
-            description: Some("A multipart file upload".into()),
-            check: Some(Arc::new(|value| match index(value) {
-                Some(_) => Ok(()),
-                None => Err(InputValueError::refused(&"no file was sent for it")),
-            })),
-            visible: None,
-            inaccessible: false,
-            tags: Default::default(),
-            specified_by_url: Some(
-                "https://github.com/jaydenseric/graphql-multipart-request-spec".into(),
-            ),
-            directive_invocations: Default::default(),
-            requires_scopes: Default::default(),
-            rust_typename: Some(std::any::type_name::<Self>()),
+        registry.create_input_type::<Self, _>(MetaTypeId::Scalar, |_| {
+            registry::ScalarBuilder::new(Self::type_name())
+                .description(Some("A multipart file upload".into()))
+                .check(Some(Arc::new(|value| match index(value) {
+                    Some(_) => Ok(()),
+                    None => Err(InputValueError::refused(&"no file was sent for it")),
+                })))
+                .specified_by_url(Some(
+                    "https://github.com/jaydenseric/graphql-multipart-request-spec".into(),
+                ))
+                .rust_typename(std::any::type_name::<Self>())
+                .build()
         })
     }
 

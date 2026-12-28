@@ -16,19 +16,15 @@ use super::{
 };
 use crate::{
     Context, ContextSelectionSet, Positioned, Result, ServerResult, Value,
-    apart::boxed,
     dynamic::{
         FieldValue, InputValue, ObjectAccessor, ResolverContext, SchemaError, Type, TypeRef, Types,
-        input_value::move_meta_arguments,
-        read::read_arguments,
-        request::root_value,
-        resolve::{Groups, resolve},
+        input_value::move_meta_arguments, read::read_arguments, request::root_value, seam::Typed,
     },
     hash::{IndexMap, map_for},
     parser::types::Field,
     registry::Text,
-    registry::{Deprecation, MetaField, MetaType, Registry, SchemaCoordinate},
-    resolver_utils::Told,
+    registry::{Deprecation, MetaField, ObjectBuilder, Registry, SchemaCoordinate},
+    resolver_utils::{Told, resolve_output},
     schema::no_object,
     subscription::{EventKind, Message, Messages, NotStarted, RootSubscription, Start},
 };
@@ -220,24 +216,12 @@ impl Subscription {
 
         registry.types.insert(
             self.name.clone(),
-            MetaType::Object {
-                name: self.name.clone(),
-                description: self.description.take(),
-                fields,
-                cache_control: Default::default(),
-                extends: false,
-                shareable: false,
-                resolvable: true,
-                keys: None,
-                visible: self.visible,
-                inaccessible: false,
-                interface_object: false,
-                tags: vec![],
-                is_subscription: true,
-                rust_typename: None,
-                directive_invocations: to_meta_directive_invocation(take(&mut self.directives)),
-                requires_scopes: vec![],
-            },
+            ObjectBuilder::new(self.name.clone(), fields)
+                .description(self.description.take())
+                .visible(self.visible)
+                .is_subscription(true)
+                .directive_invocations(to_meta_directive_invocation(take(&mut self.directives)))
+                .build(),
         );
 
         Ok(())
@@ -266,7 +250,7 @@ impl SubscriptionField {
         let ty = &self.ty;
         Ok(Box::pin(stream.map(move |value| Message {
             is_last: value.is_err(),
-            value: NamedEvent { types, ty, value },
+            value: NamedEvent { ty, value },
         })))
     }
 }
@@ -291,7 +275,6 @@ impl RootSubscription<Named> for Types {
 pub(crate) enum Named {}
 
 pub(crate) struct NamedEvent<'a> {
-    types: &'a Types,
     ty: &'a TypeRef,
     value: Result<FieldValue<'a>>,
 }
@@ -305,45 +288,33 @@ impl EventKind for Named {
         field: &'a Positioned<Field>,
         told: &'a Told<'_>,
     ) -> impl Future<Output = ServerResult<Value>> + Send + 'a {
-        event.resolve(ctx, field, told.unwanted)
-    }
-
-    /// All that is in it was noted, but a null is not.
-    fn noted(value: &Value) -> usize {
-        match value {
-            Value::Null => 0,
-            value => value.uncharged(),
-        }
+        event.resolve(ctx, field, told)
     }
 }
 
 impl NamedEvent<'_> {
-    /// Resolves it with the selection set of its field. The `unwanted` extensions are not
-    /// told of the items in it.
-    fn resolve<'a>(
-        &'a self,
-        ctx: &'a ContextSelectionSet<'_>,
-        field: &'a Positioned<Field>,
-        unwanted: u32,
-    ) -> BoxFuture<'a, ServerResult<Value>> {
-        boxed(move || async move {
-            let value = match &self.value {
-                Ok(value) => value,
-                Err(err) => {
-                    let err = err.clone().into_server_error(field.pos);
-                    return Err(ctx.set_error_path(err));
-                }
-            };
-            let env = ctx.query_env;
-            let ctx = env.create_context(ctx.schema_env, ctx.path_node, field, ctx.execute_data);
-            let groups = Groups::default();
-            // A null is no event of an object without a value, as it would be for the
-            // resolver of a query, but null.
-            let is_null = value.as_value() == Some(&Value::Null);
-            let value = (!is_null).then_some(value);
-            let value = resolve(self.types, &ctx, &groups, self.ty, value, unwanted).await?;
-            Ok(value.unwrap_or_default())
-        })
+    /// Resolves it with the selection set of its field. The extensions that `told` names
+    /// are not told of the items in it.
+    async fn resolve(
+        &self,
+        ctx: &ContextSelectionSet<'_>,
+        field: &Positioned<Field>,
+        told: &Told<'_>,
+    ) -> ServerResult<Value> {
+        let value = match &self.value {
+            Ok(value) => value,
+            Err(err) => {
+                let err = err.clone().into_server_error(field.pos);
+                return Err(ctx.set_error_path(err));
+            }
+        };
+        // An event that is null is that, whatever type it says it is of.
+        let value = match value.as_value() {
+            Some(Value::Null) => &FieldValue::NULL,
+            _ => value,
+        };
+        let value = Typed::lent(ctx.schema_env, self.ty, value);
+        resolve_output(&value, ctx, field, Some(told)).await
     }
 }
 

@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize},
+};
 
 use graphql_turbo_value::{Key, Rendered};
 
@@ -15,13 +18,13 @@ use crate::{
     parser::types::{
         Field, Selection, SelectionSet, TypeCondition,
         plan::{
-            Difference, IMMEDIATE, IMMEDIATE_CHECKED, IMMEDIATE_MIXED, IMMEDIATE_NUMBERS,
-            NOT_IMMEDIATE, Plan, PlannedField, Settled, Source,
+            Difference, IMMEDIATE, IMMEDIATE_CHECKED, IMMEDIATE_MIXED, IMMEDIATE_NUMBERS, Made,
+            NOT_IMMEDIATE, Plan, PlannedField, Plans, Settled, Source,
         },
     },
     registry::{MetaField, MetaType, MetaTypeName},
     resolver_utils::{
-        container::{Found, Located, ObjectRef, locate},
+        container::{Form, Found, Located, ObjectRef, Places, RustObject, locate},
         layout::Shape,
     },
     validation::{Limits, UniqueNames},
@@ -34,7 +37,7 @@ const FEW_FIELDS: usize = 4;
 /// [`IMMEDIATE_NUMBERS`] or [`IMMEDIATE_MIXED`]. The object has to hold all of them, and at
 /// least half of them have to be read without a view: a list or an object ends a row.
 fn in_rows(object: ObjectRef<'_>, fields: &[PlannedField]) -> Option<u8> {
-    let ObjectRef::Plain(object) = object else {
+    let ObjectRef::Rust(RustObject::Plain(object)) = object else {
         return None;
     };
     if fields.len() < FEW_FIELDS {
@@ -216,17 +219,27 @@ impl<'a> WriteScope<'a> {
 
     /// How a selection set runs on an object.
     #[inline]
-    pub(super) fn plan<'s>(
+    pub(super) fn plan<'s, F: Form>(
         &self,
         selection_set: &'s SelectionSet,
-        object: ObjectRef<'_>,
+        object: F::Object<'_>,
+    ) -> ServerResult<&'s Plan> {
+        self.plan_of(selection_set, F::key(object), || F::any(object))
+    }
+
+    /// The same for an object of any form, with its [`ObjectRef::key`].
+    #[inline]
+    pub(super) fn plan_of<'s, 'o>(
+        &self,
+        selection_set: &'s SelectionSet,
+        key: usize,
+        object: impl FnOnce() -> ObjectRef<'o>,
     ) -> ServerResult<&'s Plan> {
         // A table has the name of its type, or the code that tells it, so the
         // name is only asked for once per table.
-        let table = object.table();
-        match selection_set.plans.of_table(table.address()) {
+        match selection_set.plans.of_table(key) {
             Some(plan) => Ok(plan),
-            None => self.first_plan(selection_set, object),
+            None => self.first_plan(selection_set, object()),
         }
     }
 
@@ -239,17 +252,49 @@ impl<'a> WriteScope<'a> {
         selection_set: &'s SelectionSet,
         object: ObjectRef<'_>,
     ) -> ServerResult<&'s Plan> {
-        let table = object.table();
-        selection_set.plans.get_or_build(table.address(), || {
-            let name = table.type_name();
+        let table = object.key();
+        let plan = selection_set.plans.get_or_build(table, || {
+            let name = object.type_name();
             // Only the root that stands in for the query has none.
             let name = if name.is_empty() {
                 &self.schema_env.registry.query_type
             } else {
                 &*name
             };
-            self.build(selection_set, name, object)
-        })
+            self.query_env.prepared.grew(Plans::PLACE);
+            if let Some(of_all) = self.only_fragment(selection_set, name) {
+                let plan = of_all.plans.get_or_build(table, || {
+                    self.query_env.prepared.grew(Plans::PLACE);
+                    let plan = self.build(of_all, name, object);
+                    plan.map(|plan| Made::Shared(Arc::new(plan)))
+                })?;
+                if let Made::Shared(plan) = plan {
+                    return Ok(Made::Shared(plan.clone()));
+                }
+            }
+            self.build(selection_set, name, object).map(Made::Here)
+        });
+        plan.map(|plan| &**plan)
+    }
+
+    /// The selection set of a fragment if another one is nothing but that. It has the
+    /// plans for all places where this is so: each would have a copy of all its fields.
+    fn only_fragment(
+        &self,
+        selection_set: &SelectionSet,
+        type_name: &str,
+    ) -> Option<&'a SelectionSet> {
+        let [only] = &*selection_set.items else {
+            return None;
+        };
+        let Selection::FragmentSpread(spread) = &only.node else {
+            return None;
+        };
+        // An unknown one is an error of the place.
+        let fragments = &self.query_env.prepared.fragments;
+        let fragment = &fragments.get(&spread.node.fragment_name.node)?.node;
+        let applies = self.applies(Some(&fragment.type_condition), type_name);
+        applies.then_some(&fragment.selection_set.node)
     }
 
     /// Kept out of line: it runs once per type and selection set.
@@ -266,10 +311,11 @@ impl<'a> WriteScope<'a> {
         let registry = &self.schema_env.registry;
         let is_query = type_name == registry.query_type;
         let add = |fields: &mut Vec<PlannedField>,
+                   places: Option<&Places>,
                    field: Positioned<Field>,
                    conflict: Option<Difference>| {
             let key = Key::new(&field.node.response_key().node, fields.is_empty());
-            let mut planned = plan_field(object, key, field);
+            let mut planned = plan_field(object, places, key, field);
             // These come before what the object has by the name.
             if is_query && let Some(field) = registry.query_field(&planned.field.node.name.node) {
                 planned.source = Source::OfQuery(field);
@@ -287,7 +333,7 @@ impl<'a> WriteScope<'a> {
         let mut fields;
         if only_fields(selection_set) {
             fields = Vec::with_capacity(selection_set.items.len());
-            fields_of(selection_set).for_each(|field| add(&mut fields, field.clone(), None));
+            fields_of(selection_set).for_each(|field| add(&mut fields, None, field.clone(), None));
         } else {
             let mut selected = Selected {
                 fields: Vec::with_capacity(room_for(selection_set).max(Selected::FEW)),
@@ -301,9 +347,10 @@ impl<'a> WriteScope<'a> {
             )?;
             // It is kept for as long as the document is, so there is no room to spare.
             fields = Vec::with_capacity(selected.fields.len());
+            let places = Places::for_many(object, selected.fields.len());
             for field in selected.fields {
                 let conflict = field.conflict;
-                add(&mut fields, field.into_field(), conflict);
+                add(&mut fields, places.as_ref(), field.into_field(), conflict);
             }
         }
         self.query_env
@@ -325,20 +372,20 @@ impl<'a> WriteScope<'a> {
             (true, None, false) => IMMEDIATE,
             (true, None, true) => IMMEDIATE_CHECKED,
         };
-        // The first object has to do with a guess.
-        let size = |field: &PlannedField| field.key.json_len() + 8;
-        let size = fields.iter().map(size).sum();
+        let keys = fields.iter().map(|field| field.key.json_len()).sum();
         Ok(Plan {
             type_name: known_name
                 .cloned()
                 .unwrap_or_else(|| type_name.to_owned().into()),
-            table: object.table().address(),
+            table: object.key(),
             immediate: AtomicU8::new(immediate),
             is_checked,
             batches: any(&|source| matches!(source, Source::Batch(_))),
             calls,
             settled: Settled::default(),
-            size: AtomicUsize::new(size),
+            keys,
+            // The first object has to do with a guess.
+            size: AtomicUsize::new(keys + 8 * fields.len()),
             futures: AtomicUsize::new(0),
             beside: AtomicUsize::new(0),
             slots: fields
@@ -570,12 +617,17 @@ pub(super) fn field_path<'a>(
 }
 
 /// Works out how an object's field is had.
-fn plan_field(object: ObjectRef<'_>, key: Key, field: Positioned<Field>) -> PlannedField {
+fn plan_field(
+    object: ObjectRef<'_>,
+    places: Option<&Places>,
+    key: Key,
+    field: Positioned<Field>,
+) -> PlannedField {
     let mut planned = PlannedField {
         key,
         source: Source::Typename,
         parts: Box::default(),
-        table: object.table().address(),
+        table: object.key(),
         guard: false,
         guard_once: false,
         nullable: false,
@@ -588,7 +640,8 @@ fn plan_field(object: ObjectRef<'_>, key: Key, field: Positioned<Field>) -> Plan
     if field.name.node.as_str() == "__typename" {
         return planned;
     }
-    let place = match locate(object, field.name.node.as_str()) {
+    let name = field.name.node.as_str();
+    let place = match places.map_or_else(|| locate(object, name), |places| places.locate(name)) {
         Located::Here(place) => place,
         Located::Later => {
             planned.source = Source::Flattened;

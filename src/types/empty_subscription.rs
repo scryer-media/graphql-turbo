@@ -22,23 +22,11 @@ impl SubscriptionType for EmptySubscription {
     }
 
     fn create_type_info(registry: &mut registry::Registry) -> registry::Text {
-        registry.create_subscription_type::<Self, _>(|_| registry::MetaType::Object {
-            name: "EmptySubscription".into(),
-            description: None,
-            fields: Default::default(),
-            cache_control: Default::default(),
-            extends: false,
-            shareable: false,
-            resolvable: true,
-            keys: None,
-            visible: None,
-            inaccessible: false,
-            interface_object: false,
-            tags: Default::default(),
-            is_subscription: true,
-            rust_typename: Some(std::any::type_name::<Self>()),
-            directive_invocations: Default::default(),
-            requires_scopes: Default::default(),
+        registry.create_subscription_type::<Self, _>(|_| {
+            registry::ObjectBuilder::new("EmptySubscription", Default::default())
+                .is_subscription(true)
+                .rust_typename(std::any::type_name::<Self>())
+                .build()
         })
     }
 

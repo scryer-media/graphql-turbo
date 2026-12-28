@@ -19,10 +19,10 @@ use crate::{
     schema_only, static_desc,
     table::{Sent, check, located, read_args, sent_pair_alone},
     utils::{
-        GeneratorResult, Named, Names, allow_async, allow_signatures, description,
+        GeneratorResult, Named, Names, allow_async, allow_signatures, description_if_any,
         extract_input_args, gen_complexity, gen_directive_calls, get_cfg_attrs, get_crate_path,
         get_rustdoc, get_type_path_and_name, mentions, parse_graphql_attrs, remove_graphql_attrs,
-        some_text, type_name_of, visible_fn, without_lifetimes,
+        some_text, type_name_of, without_lifetimes,
     },
 };
 
@@ -55,11 +55,11 @@ pub fn generate(
     )?;
 
     let desc = if subscription_args.use_type_description {
-        some_text(Some(
+        Some(some_text(Some(
             &quote!(<Self as #crate_name::Description>::description()),
-        ))
+        )))
     } else {
-        description(&Docs::of(&item_impl.attrs))?
+        description_if_any(&Docs::of(&item_impl.attrs))?
     };
 
     let mut subscribes = Vec::new();
@@ -280,7 +280,6 @@ pub fn generate(
         .into());
     }
 
-    let visible = visible_fn(&subscription_args.visible);
     let field_count = schema_fields.len();
 
     let subscribe = match mode {
@@ -297,6 +296,7 @@ pub fn generate(
         Mode::SchemaOnly => quote!(#crate_name::resolver_utils::Subscribed::none()),
     };
 
+    let object = Object::subscription(extends, &subscription_args.visible);
     let table = entries.and_then(|entries| {
         static_desc::object(
             &crate_name,
@@ -304,36 +304,25 @@ pub fn generate(
             static_desc::doc_literal(&Docs::of(&item_impl.attrs))
                 .ok()?
                 .as_deref(),
-            &Object::subscription(extends, &subscription_args.visible),
+            &object,
             &static_desc::described(&crate_name, &entries),
             None,
         )
     });
+    let object_builder = object.build(&crate_name, desc, &directives);
     let type_info = static_desc::type_info(&gql_typename, table, || {
-        code! {[crate_name, gql_typename, desc, field_count, extends, visible; schema_fields, directives]
+        code! {[crate_name, gql_typename, field_count, object_builder; schema_fields]
                 fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
-                    registry.create_subscription_type::<Self, _>(|registry| #crate_name::registry::MetaType::Object {
-                        name: #gql_typename,
-                        description: #desc,
-                        fields: {
+                    registry.create_subscription_type::<Self, _>(|registry| #crate_name::registry::ObjectBuilder::new(
+                        #gql_typename,
+                        {
                             let mut fields = #crate_name::hash::map_for(#field_count);
                             #(#schema_fields)*
                             fields
                         },
-                        cache_control: ::std::default::Default::default(),
-                        extends: #extends,
-                        keys: ::std::option::Option::None,
-                        visible: #visible,
-                        shareable: false,
-                        resolvable: true,
-                        inaccessible: false,
-                        interface_object: false,
-                        tags: ::std::default::Default::default(),
-                        is_subscription: true,
-                        rust_typename: ::std::option::Option::Some(::std::any::type_name::<Self>()),
-                        directive_invocations: ::std::vec![ #(#directives),* ],
-                        requires_scopes: ::std::vec![],
-                    })
+                    )
+                    #object_builder
+                    .build())
                 }
 
         }

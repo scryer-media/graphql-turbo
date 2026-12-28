@@ -31,7 +31,7 @@ fn text_option(value: Option<&str>) -> Option<TokenStream> {
     value.map(|value| some_text(Some(&value)))
 }
 
-fn text_list(values: &[String]) -> Option<TokenStream> {
+pub fn text_list(values: &[String]) -> Option<TokenStream> {
     list(&texts(values))
 }
 
@@ -42,7 +42,7 @@ fn list(values: &[TokenStream]) -> Option<TokenStream> {
     )
 }
 
-fn yes(value: bool) -> Option<TokenStream> {
+pub fn yes(value: bool) -> Option<TokenStream> {
     when(value, || quote!(true))
 }
 
@@ -292,12 +292,11 @@ impl<'a> Object<'a> {
         description: Option<TokenStream>,
         directives: &[TokenStream],
     ) -> TokenStream {
-        let keys = self.keys.as_ref().map(|keys| {
-            code!([keys] ::std::option::Option::Some(
-                ::std::vec![ ::std::borrow::Cow::Borrowed(#keys) ]
-            ))
-        });
-        let parts = [
+        let keys = self
+            .keys
+            .as_ref()
+            .map(|keys| code!([keys] ::std::vec![ ::std::borrow::Cow::Borrowed(#keys) ]));
+        calls([
             (
                 "rust_typename",
                 Some(quote!(::std::any::type_name::<Self>())),
@@ -314,18 +313,49 @@ impl<'a> Object<'a> {
             ("visible", visible(self.visible)),
             ("inaccessible", yes(self.inaccessible)),
             ("interface_object", yes(self.interface_object)),
+            ("is_subscription", yes(self.subscription)),
             ("tags", text_list(self.tags)),
             ("directive_invocations", list(directives)),
             ("requires_scopes", text_list(self.requires_scopes)),
-        ];
-        parts
-            .into_iter()
-            .filter_map(|(part, value)| {
-                let part = Ident::new(part, Span::call_site());
-                value.map(|value| quote!(.#part(#value)))
-            })
-            .collect()
+        ])
     }
+}
+
+/// What is known about an interface, a union or an input object beside its members.
+pub struct About<'a> {
+    pub description: Option<TokenStream>,
+    pub visible: &'a Option<Visible>,
+    pub inaccessible: bool,
+    pub tags: &'a [String],
+    pub directives: &'a [TokenStream],
+}
+
+impl About<'_> {
+    /// The calls on its builder that say it, with a leading dot each.
+    pub fn build(&self) -> TokenStream {
+        calls([
+            (
+                "rust_typename",
+                Some(quote!(::std::any::type_name::<Self>())),
+            ),
+            ("description", self.description.clone()),
+            ("visible", visible(self.visible)),
+            ("inaccessible", yes(self.inaccessible)),
+            ("tags", text_list(self.tags)),
+            ("directive_invocations", list(self.directives)),
+        ])
+    }
+}
+
+/// The calls on a builder that set what there is of `parts`.
+pub fn calls<const N: usize>(parts: [(&str, Option<TokenStream>); N]) -> TokenStream {
+    parts
+        .into_iter()
+        .filter_map(|(part, value)| {
+            let part = Ident::new(part, Span::call_site());
+            value.map(|value| quote!(.#part(#value)))
+        })
+        .collect()
 }
 
 /// What is known about an input object beside its fields.

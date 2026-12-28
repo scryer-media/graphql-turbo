@@ -13,13 +13,13 @@ use crate::{
     args::{self, InterfaceField, RenameRuleExt, RenameTarget, TypeDirectiveLocation},
     assertion::{Also, Derived, TypeKind, assert_kind},
     code::code,
-    entry::{Field, FieldCode, InputMap, InputValue},
+    entry::{About, Field, FieldCode, InputMap, InputValue, calls, text_list, yes},
     output_type::OutputType,
     static_desc,
     utils::{
-        GeneratorResult, Named, Names, at, converted_number, default_text, description,
-        gen_directive_calls, generate_default, get_crate_path, schema_type, texts, type_name_of,
-        visible_fn, without_lifetimes,
+        GeneratorResult, Named, Names, at, converted_number, default_text, description_if_any,
+        gen_directive_calls, generate_default, get_crate_path, schema_type, type_name_of,
+        without_lifetimes,
     },
 };
 
@@ -87,13 +87,9 @@ fn expand(interface_args: &args::Interface, mode: Mode) -> GeneratorResult<Token
             );
         }
     };
-    let extends = interface_args.extends;
     let mut enum_names = Vec::new();
     let mut enum_items = HashSet::new();
     let mut type_into_impls = Vec::new();
-    let inaccessible = interface_args.inaccessible;
-    let tags = texts(&interface_args.tags);
-    let requires_scopes = texts(&interface_args.requires_scopes);
 
     let directives = gen_directive_calls(
         &crate_name,
@@ -112,7 +108,7 @@ fn expand(interface_args: &args::Interface, mode: Mode) -> GeneratorResult<Token
         ident,
     )?;
 
-    let desc = description(&interface_args.attrs)?;
+    let desc = description_if_any(&interface_args.attrs)?;
 
     let mut members = Vec::new();
     let mut views = Vec::new();
@@ -327,7 +323,21 @@ fn expand(interface_args: &args::Interface, mode: Mode) -> GeneratorResult<Token
         ));
     }
 
-    let visible = visible_fn(&interface_args.visible);
+    let mut about = About {
+        description: desc,
+        visible: &interface_args.visible,
+        inaccessible: interface_args.inaccessible,
+        tags: &interface_args.tags,
+        directives: &directives,
+    }
+    .build();
+    about.extend(calls([
+        ("extends", yes(interface_args.extends)),
+        (
+            "requires_scopes",
+            text_list(&interface_args.requires_scopes),
+        ),
+    ]));
     let field_count = schema_fields.len();
     // Without resolvers no value is made or looked at.
     let view = (mode == Mode::Full).then(|| {
@@ -348,7 +358,7 @@ fn expand(interface_args: &args::Interface, mode: Mode) -> GeneratorResult<Token
         }
     });
     let type_ref = static_desc::one_of_ref(&crate_name, &members);
-    let expanded = code! {[methods, impl_generics, crate_name, ident, ty_generics, where_clause, view, type_ref, gql_typename, desc, field_count, extends, visible, inaccessible; type_into_impls, schema_fields, tags, directives, requires_scopes]
+    let expanded = code! {[methods, impl_generics, crate_name, ident, ty_generics, where_clause, view, type_ref, gql_typename, field_count, about; type_into_impls, schema_fields]
         #(#type_into_impls)*
 
         #methods
@@ -370,24 +380,17 @@ fn expand(interface_args: &args::Interface, mode: Mode) -> GeneratorResult<Token
                         const { <Self as #crate_name::OutputType>::TYPE_REF },
                         #gql_typename,
                     );
-                    #crate_name::registry::MetaType::Interface {
-                        name: #gql_typename,
-                        description: #desc,
-                        fields: {
+                    #crate_name::registry::InterfaceBuilder::new(
+                        #gql_typename,
+                        {
                             let mut fields = #crate_name::hash::map_for(#field_count);
                             #(#schema_fields)*
                             fields
                         },
-                        possible_types,
-                        extends: #extends,
-                        keys: ::std::option::Option::None,
-                        visible: #visible,
-                        inaccessible: #inaccessible,
-                        tags: ::std::vec![ #(#tags),* ],
-                        rust_typename: ::std::option::Option::Some(::std::any::type_name::<Self>()),
-                        directive_invocations: ::std::vec![ #(#directives),* ],
-                        requires_scopes: ::std::vec![ #(#requires_scopes),* ],
-                    }
+                    )
+                    .possible_types(possible_types)
+                    #about
+                    .build()
                 })
             }
         }

@@ -289,6 +289,11 @@ pub enum SchemaError {
         /// The directive.
         directive: String,
     },
+    /// An object of a dynamic schema has more than 65535 fields.
+    TooManyFields {
+        /// The object.
+        at: String,
+    },
     /// A directive that can be nowhere.
     NoLocations {
         /// The directive.
@@ -477,6 +482,7 @@ impl Display for SchemaError {
                 f,
                 "\"{at}\" has \"{directive}\" twice, which is not repeatable"
             ),
+            Self::TooManyFields { at } => write!(f, "\"{at}\" has more than 65535 fields"),
             Self::NoLocations { at } => write!(f, "\"{at}\" has no locations"),
         }
     }
@@ -997,7 +1003,7 @@ impl Registry {
                 return None;
             }
             match field.concrete_type(self) {
-                Some(MetaType::InputObject { name, .. }) => Some(name.as_ref()),
+                Some(ty @ MetaType::InputObject { .. }) => Some(ty.name()),
                 _ => None,
             }
         };

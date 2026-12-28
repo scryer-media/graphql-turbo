@@ -188,8 +188,7 @@ mod engine {
 pub fn from_slice<'a, T: Deserialize<'a>>(json: &'a [u8]) -> Result<T> {
     // Once for all of it, and not again for each string. A library may not look
     // at strings that nothing reads.
-    let text = std::str::from_utf8(json).map_err(|_| Error::refused(json, 0, 0))?;
-    from_str(text)
+    read_text(Limited::with_any_values(json)?.text())
 }
 
 /// Reads a value from a JSON text.
@@ -199,6 +198,11 @@ pub fn from_slice<'a, T: Deserialize<'a>>(json: &'a [u8]) -> Result<T> {
 /// When the text is not JSON or not a `T`.
 pub fn from_str<'a, T: Deserialize<'a>>(json: &'a str) -> Result<T> {
     check_limits(json.as_bytes())?;
+    read_text(json)
+}
+
+/// [`from_str`] for what is within the limits.
+fn read_text<'a, T: Deserialize<'a>>(json: &'a str) -> Result<T> {
     engine::from_str(json).map_err(|err| read_error(&err, json.as_bytes()))
 }
 
@@ -208,10 +212,7 @@ pub fn from_str<'a, T: Deserialize<'a>>(json: &'a str) -> Result<T> {
 ///
 /// Those of [`from_str_with`], and when the bytes are not UTF-8.
 pub fn from_slice_with<'a, V: Visitor<'a>>(json: &'a [u8], visitor: V) -> Result<V::Value> {
-    from_str_with(
-        std::str::from_utf8(json).map_err(|_| Error::refused(json, 0, 0))?,
-        visitor,
-    )
+    Limited::with_any_values(json)?.read(visitor)
 }
 
 /// Reads a JSON object or list with a visitor, for a value that is read by what is
@@ -529,6 +530,78 @@ mod tests {
                     "{name}"
                 );
                 assert!(!format!("{err:?} {err}").contains("secret"), "{name}");
+            }
+        }
+    }
+
+    /// Wherever it is in the blocks that are looked at at once.
+    #[test]
+    fn what_is_not_utf_8_is_found_at_every_place() {
+        // What is there, and which of its bytes is wrong: the first of a character that
+        // is not one.
+        let bad: [(&[u8], usize); 16] = [
+            // Each byte of a character left out or another one.
+            (b"\xc3", 0),
+            (b"\xc3(", 0),
+            (b"\xe2\x82", 0),
+            (b"\xe2(\xac", 0),
+            (b"\xe2\x82(", 0),
+            (b"\xf0\x9f\x98", 0),
+            (b"\xf0(\x98\x80", 0),
+            (b"\xf0\x9f(\x80", 0),
+            (b"\xf0\x9f\x98(", 0),
+            // One that nothing begins, after one that is right.
+            ("é".as_bytes(), usize::MAX),
+            (b"\xc3\xa9\xa9", 2),
+            // More bytes than it needs, a surrogate, and past the last character.
+            (b"\xc1\x81", 0),
+            (b"\xe0\x80\xaf", 0),
+            (b"\xf0\x80\x80\xaf", 0),
+            (b"\xed\xb0\x80", 0),
+            (b"\xf4\x90\x80\x80", 0),
+        ];
+        let edges = [0, 16, 32, 64, 192, 384].map(|edge: usize| edge.saturating_sub(16)..edge + 4);
+        for before in edges.into_iter().flatten() {
+            for (bytes, wrong) in bad {
+                let long = "b".repeat(200);
+                let (pad, space) = ("a".repeat(before), " ".repeat(before));
+                // In a string, in a key and between two tokens.
+                let texts = [
+                    (format!("[\"{pad}"), format!("{long}\"]")),
+                    (format!("{{\"{pad}"), format!("{long}\":1}}")),
+                    (format!("[1{space}"), format!(",\"{long}\"]")),
+                ];
+                for (at, (start, end)) in texts.iter().enumerate() {
+                    let json = [start.as_bytes(), bytes, end.as_bytes()].concat();
+                    let name = json.escape_ascii();
+                    let expected = match (wrong, at) {
+                        (usize::MAX, 0 | 1) => None,
+                        // Nothing but a token can be there.
+                        (_, 2) => Some(start.len() + 1),
+                        _ => Some(start.len() + wrong + 1),
+                    };
+                    for err in [
+                        from_slice::<ConstValue>(&json).err(),
+                        Limited::with_any_values(&json).err(),
+                        match Limited::from_slice(&json, 100) {
+                            Ok(text) => {
+                                assert_eq!(text.text().as_bytes(), json);
+                                None
+                            }
+                            Err(Refused::Json(err)) => Some(err),
+                            Err(Refused::TooManyValues) => panic!("{name}"),
+                        },
+                    ] {
+                        if bytes == "é".as_bytes() && at == 2 {
+                            // It is text, so only who reads it finds that it is no JSON.
+                            assert!(err.is_none_or(|err| err.column == start.len() + 1));
+                            continue;
+                        }
+                        let found = err.map(|err| (err.kind, err.line, err.column));
+                        let expected = expected.map(|column| (ErrorKind::Syntax, 1, column));
+                        assert_eq!(found, expected, "{name}");
+                    }
+                }
             }
         }
     }
