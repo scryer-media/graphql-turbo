@@ -32,6 +32,26 @@ fn next_key<'de, A: MapAccess<'de>>(map: &mut A) -> Result<Option<Key>, A::Error
     }
 }
 
+/// The most items that a list or a map has room for before one is read. What gives them may
+/// say any number.
+const STATED: usize = 16;
+
+/// Reads a list. A request may have lots of lists with one item each, which stay as they
+/// are, so none has room for more than it has.
+fn list<'de, T: Deserialize<'de>, A: SeqAccess<'de>>(mut from: A) -> Result<Vec<T>, A::Error> {
+    let mut items = Vec::with_capacity(from.size_hint().map_or(0, |stated| stated.min(STATED)));
+    while let Some(item) = from.next_element()? {
+        items.push(item);
+    }
+    items.shrink_to_fit();
+    Ok(items)
+}
+
+fn new_map<'de, T, A: MapAccess<'de>>(from: &A) -> IndexMap<Name, T> {
+    let room = from.size_hint().map_or(0, |stated| stated.min(STATED));
+    IndexMap::with_capacity_and_hasher(room, Default::default())
+}
+
 impl Serialize for ConstValue {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         match self {
@@ -151,22 +171,18 @@ impl<'de> Deserialize<'de> for ConstValue {
                 Ok(ConstValue::Null)
             }
 
-            fn visit_seq<A>(self, mut visitor: A) -> Result<Self::Value, A::Error>
+            fn visit_seq<A>(self, visitor: A) -> Result<Self::Value, A::Error>
             where
                 A: SeqAccess<'de>,
             {
-                let mut vec = Vec::new();
-                while let Some(elem) = visitor.next_element()? {
-                    vec.push(elem);
-                }
-                Ok(ConstValue::List(vec))
+                list(visitor).map(ConstValue::List)
             }
 
             fn visit_map<A>(self, mut visitor: A) -> Result<Self::Value, A::Error>
             where
                 A: MapAccess<'de>,
             {
-                let mut map = IndexMap::default();
+                let mut map = new_map(&visitor);
                 #[cfg(feature = "serde_json")]
                 let mut is_number = false;
                 while let Some(key) = next_key(&mut visitor)? {
@@ -188,6 +204,7 @@ impl<'de> Deserialize<'de> for ConstValue {
                         .map_err(DeError::custom);
                 }
 
+                map.shrink_to_fit();
                 Ok(ConstValue::Object(map))
             }
         }
@@ -325,22 +342,18 @@ impl<'de> Deserialize<'de> for Value {
                 Ok(Value::Null)
             }
 
-            fn visit_seq<A>(self, mut visitor: A) -> Result<Self::Value, A::Error>
+            fn visit_seq<A>(self, visitor: A) -> Result<Self::Value, A::Error>
             where
                 A: SeqAccess<'de>,
             {
-                let mut vec = Vec::new();
-                while let Some(elem) = visitor.next_element()? {
-                    vec.push(elem);
-                }
-                Ok(Value::List(vec))
+                list(visitor).map(Value::List)
             }
 
             fn visit_map<A>(self, mut visitor: A) -> Result<Self::Value, A::Error>
             where
                 A: MapAccess<'de>,
             {
-                let mut map = IndexMap::default();
+                let mut map = new_map(&visitor);
                 #[cfg(feature = "serde_json")]
                 let mut is_number = false;
                 while let Some(key) = next_key(&mut visitor)? {
@@ -369,6 +382,7 @@ impl<'de> Deserialize<'de> for Value {
                         .map_err(DeError::custom);
                 }
 
+                map.shrink_to_fit();
                 Ok(Value::Object(map))
             }
         }

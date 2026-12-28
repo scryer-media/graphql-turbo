@@ -306,6 +306,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The plans of a request share the long names of its fields with the document. Each place
   that a fragment is used in had a copy of the names in it, so one long alias could take
   many times the size of the request.
+- A list or an object that is read from JSON, or that a `Json` argument keeps, has no room
+  for more than it has. A list of one item took the memory of four, so 10,000,000 input
+  values, the default of `limit_input_values`, could take more than 2 GiB.
 - `limit_response_bytes` counts what a request keeps while other fields are waited for:
   the text of an object up to a field that waits, with the key of that field, and the
   values that are there before those that go first. They were counted once they were a part
