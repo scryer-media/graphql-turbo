@@ -141,6 +141,37 @@ pub(super) enum Kind<'a> {
     Error(Box<Error>),
 }
 
+impl Kind<'_> {
+    /// Whether there is something in it to drop.
+    #[inline(always)]
+    const fn owns(&self) -> bool {
+        match self {
+            Self::Null
+            | Self::Bool(_)
+            | Self::Int(_)
+            | Self::UInt(_)
+            | Self::WideInt(_)
+            | Self::WideUInt(_)
+            | Self::Float(_)
+            | Self::Str(_)
+            | Self::Enum(_)
+            | Self::Leaf(_)
+            | Self::Short(_)
+            | Self::Object(_)
+            | Self::List(..)
+            | Self::Slice(_)
+            | Self::Borrowed(_) => false,
+            Self::Text(_)
+            | Self::Number(_)
+            | Self::Value(_)
+            | Self::OwnedObject(_)
+            | Self::Items(_)
+            | Self::Owned(_)
+            | Self::Error(_) => true,
+        }
+    }
+}
+
 // Where a pointer has 32 bits it is smaller.
 const _: () = assert!(size_of::<View<'_>>() <= 40);
 
@@ -665,6 +696,22 @@ impl<'a> Call<'a> {
         match self.0 {
             Called::Later(future) => Some(future),
             _ => None,
+        }
+    }
+
+    /// Drops it once what it gave is written. What the compiler makes for that is code for
+    /// everything that may be in it, which it calls or repeats as it likes. This is only the
+    /// part for a future, and for a value that has nothing to drop.
+    #[inline(always)]
+    pub(super) fn done(self) {
+        #[cold]
+        #[inline(never)]
+        fn drop_other(_: Called<'_>) {}
+
+        match self.0 {
+            Called::Later(future) => drop(future),
+            Called::Now(Ok(Returned(view))) if !view.kind.owns() => std::mem::forget(view),
+            other => drop_other(other),
         }
     }
 
