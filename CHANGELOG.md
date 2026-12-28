@@ -80,6 +80,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `max_json_size`, as one in several frames.
 - `GET` requests: an empty `variables`, `extensions` or `operationName` is as good as
   none. It was an error.
+- A client that wants `application/graphql-response+json`, or any type by a range such as
+  `*/*`, more than `multipart/mixed` gets JSON. Only `application/json` was compared.
 
 ### Added
 

@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use super::{RequestOptions, ResponseFormat, multipart_subscribe::MixedOrJson};
+use super::{RequestOptions, ResponseFormat};
 use crate::{ParseRequestError, Response};
 
 /// Decides from the header `Accept` which content type the response has.
@@ -33,26 +33,20 @@ fn decide(
     accept: &mut dyn Iterator<Item = &str>,
     opts: &RequestOptions,
 ) -> Result<ResponseFormat, ParseRequestError> {
-    let mut graphql = Weight::default();
-    let mut json = Weight::default();
-    let mut any = false;
-    let mut mixed = MixedOrJson::default();
-    for value in accept {
-        mixed.read(value);
-        for range in split(value, b',') {
-            any = true;
-            if let Some((range, weight)) = parse_range(range) {
-                graphql.read(range, "application", "graphql-response+json", weight);
-                json.read(range, "application", "json", weight);
-            }
-        }
-    }
-    if !any {
+    let mut wanted = Wanted::default();
+    accept.for_each(|value| wanted.read(value));
+    let Wanted {
+        mut graphql,
+        mut json,
+        mixed,
+        ranges,
+    } = wanted;
+    if ranges == 0 {
         graphql.weight = 1;
         json.weight = 1;
     }
     if graphql.weight == 0 && json.weight == 0 {
-        return if mixed.is_mixed() || !opts.accept_check {
+        return if mixed.weight > 0 || !opts.accept_check {
             Ok(ResponseFormat::GraphqlResponse)
         } else {
             Err(ParseRequestError::NotAcceptable)
@@ -72,6 +66,54 @@ fn decide(
     )
 }
 
+/// How much a client wants each of the types that a response can have. It reads the
+/// values of the header `Accept`, one after the other.
+#[derive(Debug, Default)]
+pub(super) struct Wanted {
+    graphql: Weight,
+    json: Weight,
+    /// The parts of a `multipart/mixed` body.
+    mixed: Weight,
+    /// How many ranges there were.
+    ranges: usize,
+}
+
+impl Wanted {
+    pub(super) fn read(&mut self, accept: &str) {
+        for range in split(accept, b',') {
+            let place = self.ranges;
+            self.ranges += 1;
+            let Some(Range {
+                name,
+                weight,
+                is_events,
+            }) = parse_range(range)
+            else {
+                continue;
+            };
+            self.graphql
+                .read(name, "application", "graphql-response+json", weight, place);
+            self.json.read(name, "application", "json", weight, place);
+            // A client that takes anything does not say that it knows these.
+            if is_events && name.0 != "*" && name.1 != "*" {
+                self.mixed.read(name, "multipart", "mixed", weight, place);
+            }
+        }
+    }
+
+    /// Whether parts are wanted more than any type of JSON, or as much and are named
+    /// first.
+    pub(super) fn is_mixed(&self) -> bool {
+        let mixed = &self.mixed;
+        mixed.weight > 0
+            && [&self.graphql, &self.json].into_iter().all(|json| {
+                mixed.weight > json.weight
+                    || (mixed.weight == json.weight
+                        && (json.specificity < Specificity::Named || mixed.place < json.place))
+            })
+    }
+}
+
 /// How exactly a range names a type. A later one goes before an earlier one.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Specificity {
@@ -88,10 +130,12 @@ struct Weight {
     specificity: Specificity,
     /// In thousandths.
     weight: u16,
+    /// Which one of the ranges gave it.
+    place: usize,
 }
 
 impl Weight {
-    fn read(&mut self, range: (&str, &str), kind: &str, subtype: &str, weight: u16) {
+    fn read(&mut self, range: (&str, &str), kind: &str, subtype: &str, weight: u16, place: usize) {
         let specificity = match range {
             ("*", "*") => Specificity::AnyType,
             (range, "*") if range.eq_ignore_ascii_case(kind) => Specificity::AnySubtype,
@@ -102,23 +146,33 @@ impl Weight {
             }
             _ => return,
         };
-        if specificity > self.specificity {
+        // Of ranges that are as exact, the first one with the highest weight counts.
+        if (specificity, weight) > (self.specificity, self.weight) {
             *self = Self {
                 specificity,
                 weight,
+                place,
             };
-        } else if specificity == self.specificity {
-            self.weight = self.weight.max(weight);
         }
     }
 }
 
-/// Reads a range such as `application/*;q=0.5`. `None` if it is malformed or asks
-/// for another charset than UTF-8.
-fn parse_range(range: &str) -> Option<((&str, &str), u16)> {
+/// A range such as `application/*;q=0.5`.
+struct Range<'a> {
+    name: (&'a str, &'a str),
+    /// In thousandths.
+    weight: u16,
+    /// Whether it has the parameters of the protocol for subscriptions in parts.
+    is_events: bool,
+}
+
+/// `None` if the range is malformed or asks for another charset than UTF-8.
+fn parse_range(range: &str) -> Option<Range<'_>> {
     let mut parts = split(range, b';');
-    let (kind, subtype) = parts.next()?.split_once('/')?;
+    let name = parts.next()?.split_once('/')?;
     let mut weight = 1_000;
+    let mut has_boundary = false;
+    let mut has_version = false;
     for parameter in parts {
         let (name, value) = parameter.split_once('=')?;
         let value = value.trim_matches('"');
@@ -126,13 +180,21 @@ fn parse_range(range: &str) -> Option<((&str, &str), u16)> {
             weight = parse_weight(value)?;
         } else if name.eq_ignore_ascii_case("charset") && !value.eq_ignore_ascii_case("utf-8") {
             return None;
+        } else if name.eq_ignore_ascii_case("boundary") {
+            has_boundary = value == "graphql";
+        } else if name.eq_ignore_ascii_case("subscriptionSpec") {
+            has_version = value == "1.0";
         }
     }
-    Some(((kind, subtype), weight))
+    Some(Range {
+        name,
+        weight,
+        is_events: has_boundary && has_version,
+    })
 }
 
 /// Reads a weight from 0 to 1 with up to three decimals, in thousandths.
-pub(super) fn parse_weight(value: &str) -> Option<u16> {
+fn parse_weight(value: &str) -> Option<u16> {
     let (whole, decimals) = value.split_once('.').unwrap_or((value, ""));
     if decimals.len() > 3 || !decimals.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
@@ -147,13 +209,13 @@ pub(super) fn parse_weight(value: &str) -> Option<u16> {
 }
 
 /// Whether the byte is in the text. It goes over all of it, many bytes at once.
-pub(super) fn has(text: &str, byte: u8) -> bool {
+fn has(text: &str, byte: u8) -> bool {
     text.bytes().fold(false, |has, it| has | (it == byte))
 }
 
 /// The trimmed parts between the separators that are not in quotes, without the
 /// empty ones.
-pub(super) fn split(text: &str, separator: u8) -> impl Iterator<Item = &str> {
+fn split(text: &str, separator: u8) -> impl Iterator<Item = &str> {
     let mut rest = Some(text);
     let quotes = has(text, b'"');
     std::iter::from_fn(move || {

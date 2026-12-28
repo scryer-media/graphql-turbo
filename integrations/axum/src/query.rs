@@ -407,6 +407,14 @@ mod tests {
                 ["application/json;q=0.05", &less],
                 "multipart/mixed; boundary=graphql",
             ),
+            (
+                ["application/graphql-response+json", &less],
+                "application/graphql-response+json; charset=utf-8",
+            ),
+            (
+                ["application/graphql-response+json;q=0", &less],
+                "multipart/mixed; boundary=graphql",
+            ),
         ] {
             let schema = Schema::new(Query, Mutation, EmptySubscription).unwrap();
             let request = HttpRequest::post("/")

@@ -685,6 +685,7 @@ async fn parts_have_the_headers_of_the_json() {
 #[actix_rt::test]
 async fn the_headers_accept_count_together() {
     const JSON: &str = "application/json; charset=utf-8";
+    const RESPONSE: &str = "application/graphql-response+json; charset=utf-8";
     const PARTS: &str = "multipart/mixed; boundary=graphql";
     let less = format!("{MIXED};q=0.1");
     let post = || {
@@ -697,6 +698,8 @@ async fn the_headers_accept_count_together() {
         ([&less, "application/json"], JSON),
         (["text/html", MIXED], PARTS),
         (["application/json;q=0.05", &less], PARTS),
+        (["application/graphql-response+json", &less], RESPONSE),
+        (["application/graphql-response+json;q=0", &less], PARTS),
     ] {
         let request = post()
             .append_header(("accept", accept[0]))

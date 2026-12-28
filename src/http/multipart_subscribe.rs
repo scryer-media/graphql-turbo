@@ -9,9 +9,8 @@ use futures_util::{
     future::{BoxFuture, Either, ready, select},
     stream::{self, BoxStream},
 };
-use mime::Mime;
 
-use super::accept::{has, parse_weight, split};
+use super::accept::Wanted;
 use crate::{Response, runtime::Timer};
 
 static PART_HEADER: Bytes =
@@ -74,82 +73,19 @@ fn mixed_stream<'a>(
         .boxed()
 }
 
-/// How much a type of an `Accept` header is wanted, in thousandths. `None` if that
-/// is malformed.
-fn quality(mime: &Mime) -> Option<u16> {
-    mime.get_param("q")
-        .map_or(Some(MOST), |value| parse_weight(value.as_str()))
-}
-
-/// The highest quality.
-const MOST: u16 = 1_000;
-
-/// Whether the type asks for a stream of parts. `None` if it is no answer.
-fn is_mixed(mime: &Mime) -> Option<bool> {
-    if mime.type_() == mime::APPLICATION && mime.subtype() == mime::JSON {
-        return Some(false);
-    }
-    let has = |name: &str, wanted: &str| {
-        mime.get_param(name)
-            .is_some_and(|value| value.as_str() == wanted)
-    };
-    let is_mixed = mime.type_() == mime::MULTIPART
-        && mime.subtype() == "mixed"
-        && has("boundary", "graphql")
-        && has("subscriptionSpec", "1.0");
-    is_mixed.then_some(true)
-}
-
-/// Which of the two a client wants most: a stream of parts or JSON. It reads the
-/// values of the header `Accept`, one after the other.
-#[derive(Default)]
-pub(super) struct MixedOrJson(Option<(u16, bool)>);
-
-impl MixedOrJson {
-    pub(super) fn read(&mut self, accept: &str) {
-        // Of those that are wanted as much, the first one counts, so nothing goes
-        // before this one.
-        if self.0.is_some_and(|(most, _)| most == MOST) {
-            return;
-        }
-        // Parts have parameters. Most clients name types without any, and then
-        // nothing needs to be parsed.
-        if !has(accept, b';') {
-            if split(accept, b',').any(|range| range.eq_ignore_ascii_case("application/json")) {
-                self.0 = Some((MOST, false));
-            }
-            return;
-        }
-        for item in split(accept, b',') {
-            let Ok(mime) = item.parse::<Mime>() else {
-                continue;
-            };
-            // What has the weight 0 is not accepted.
-            if let Some(is_mixed) = is_mixed(&mime)
-                && let Some(quality) = quality(&mime)
-                && quality > self.0.map_or(0, |(most, _)| most)
-            {
-                self.0 = Some((quality, is_mixed));
-            }
-        }
-    }
-
-    pub(super) fn is_mixed(&self) -> bool {
-        self.0.is_some_and(|(_, is_mixed)| is_mixed)
-    }
-}
-
 /// Whether a client wants the responses as the parts of a `multipart/mixed` body.
 ///
 /// `accept` has the values of the header `Accept`, one for each time that it is
 /// there. They count as if they were one value with commas between them. See
 /// [`is_accept_multipart_mixed`] for the type.
 ///
-/// The client gets parts if it wants them more than `application/json`, or as much
-/// and names them first. A type with the weight 0 is not accepted, and one with a
-/// malformed weight is left out.
+/// The client gets parts if it wants them more than `application/json` and
+/// `application/graphql-response+json`, or as much and names them first. A range such
+/// as `*/*` gives a weight to the two types of JSON, but is no name, and does not ask
+/// for parts. A type with the weight 0 is not accepted, and one with a malformed
+/// weight is left out.
 pub fn accepts_multipart_mixed<'a>(accept: impl IntoIterator<Item = &'a str>) -> bool {
-    let mut wanted = MixedOrJson::default();
+    let mut wanted = Wanted::default();
     accept.into_iter().for_each(|value| wanted.read(value));
     wanted.is_mixed()
 }
@@ -196,6 +132,8 @@ mod tests {
         }
     }
 
+    const RESPONSE: &str = "application/graphql-response+json";
+
     #[test]
     fn the_type_that_is_wanted_most_counts() {
         const MIXED: &str = r#"multipart/mixed; boundary="graphql"; subscriptionSpec="1.0""#;
@@ -222,6 +160,29 @@ mod tests {
             (format!("{MIXED};q=2, application/json;q=0.1"), false),
             (format!("application/json;q=inf, {MIXED};q=0.1"), true),
             (format!("application/json;q=nan, {MIXED};q=0.1"), true),
+            // The newer type of JSON has a place as well.
+            (format!("{RESPONSE}, {MIXED};q=0.1"), false),
+            (format!("{MIXED};q=0.1, {RESPONSE}"), false),
+            (format!("{RESPONSE};q=0.1, {MIXED};q=0.2"), true),
+            (format!("{RESPONSE}, {MIXED}"), false),
+            (format!("{MIXED}, {RESPONSE}"), true),
+            (format!("{RESPONSE};q=0, {MIXED};q=0.1"), true),
+            (format!("{MIXED};q=0, {RESPONSE};q=0.1"), false),
+            (format!("{MIXED}, {RESPONSE}, application/json"), true),
+            (
+                format!("application/json;q=0.2, {MIXED};q=0.5, {RESPONSE}"),
+                false,
+            ),
+            // A range is for both types of JSON, but parts have to be named.
+            (format!("*/*, {MIXED}"), true),
+            (format!("*/*, {MIXED};q=0.1"), false),
+            (format!("{MIXED};q=0.1, application/*;q=0.2"), false),
+            (format!("*/*;q=0.1, {MIXED};q=0.2"), true),
+            (
+                format!("*/*, application/json;q=0, {RESPONSE};q=0, {MIXED};q=0.1"),
+                true,
+            ),
+            ("*/*".to_string(), false),
             ("multipart/mixed; boundary=graphql".to_string(), false),
             ("text/html; q=0.5".to_string(), false),
         ] {
@@ -249,6 +210,10 @@ mod tests {
             (&["application/json;q=0.5", MIXED], true),
             (&[&not, MIXED], true),
             (&[&not, "text/html"], false),
+            (&[RESPONSE, &less], false),
+            (&[&less, RESPONSE], false),
+            (&[MIXED, RESPONSE], true),
+            (&["application/graphql-response+json;q=0", &less], true),
         ] {
             assert_eq!(
                 accepts_multipart_mixed(accept.iter().copied()),
