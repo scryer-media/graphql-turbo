@@ -2,7 +2,7 @@
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
 use super::{Directive, directive::to_meta_directive_invocation, insert};
-use crate::hash::IndexMap;
+use crate::hash::{IndexMap, map_for};
 use crate::{
     dynamic::SchemaError,
     registry::Text,
@@ -119,7 +119,7 @@ impl Enum {
                 at: SchemaCoordinate::Type(&self.name).member(name).to_string(),
             });
         }
-        let mut enum_values = IndexMap::default();
+        let mut enum_values = map_for(self.enum_values.len());
 
         for item in self.enum_values.values() {
             enum_values.insert(

@@ -4,7 +4,7 @@
 use super::{
     Directive, directive::to_meta_directive_invocation, field::compute_complexity, insert,
 };
-use crate::hash::{IndexMap, IndexSet};
+use crate::hash::{IndexMap, IndexSet, map_for};
 use crate::{
     CacheControl,
     dynamic::{Field, SchemaError},
@@ -185,7 +185,7 @@ impl Object {
                 interface: interface.to_string(),
             });
         }
-        let mut fields = IndexMap::default();
+        let mut fields = map_for(self.fields.len());
 
         for field in self.fields.values() {
             if let Some(argument) = &field.duplicate {
@@ -196,7 +196,7 @@ impl Object {
                         .to_string(),
                 });
             }
-            let mut args = IndexMap::default();
+            let mut args = map_for(field.arguments.len());
 
             for argument in field.arguments.values() {
                 args.insert(argument.name.clone(), argument.to_meta_input_value());

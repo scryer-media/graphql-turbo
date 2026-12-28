@@ -2,7 +2,7 @@
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
 use super::{Directive, checks::Steps, directive::to_meta_directive_invocation, insert};
-use crate::hash::IndexMap;
+use crate::hash::{IndexMap, map_for};
 use crate::{
     CustomValidator, InputType,
     dynamic::InputValue,
@@ -134,7 +134,7 @@ impl InputObject {
                 at: SchemaCoordinate::Type(&self.name).member(name).to_string(),
             });
         }
-        let mut input_fields = IndexMap::default();
+        let mut input_fields = map_for(self.fields.len());
 
         for field in self.fields.values() {
             input_fields.insert(field.name.clone(), field.to_meta_input_value());

@@ -99,6 +99,8 @@ impl SchemaBuilder {
             subscription: self.subscription_type,
         };
         let mut registry = Registry::new(roots, HashSet::default());
+        // With those of the library, which are fewer than this.
+        registry.types.reserve_exact(self.types.len() + 32);
 
         for ty in self.types.values() {
             ty.register(&mut registry)?;

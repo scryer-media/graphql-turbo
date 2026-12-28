@@ -32,7 +32,7 @@ use crate::{
         resolve::{Groups, Merged, collect_fields, resolve},
     },
     extensions::ResolveInfo,
-    hash::{HashSet, IndexMap},
+    hash::{HashSet, IndexMap, map_for},
     merged_fields::differing_root,
     parser::types::Field,
     registry::Text,
@@ -197,7 +197,7 @@ impl Subscription {
                 at: SchemaCoordinate::Type(&self.name).member(name).to_string(),
             });
         }
-        let mut fields = IndexMap::default();
+        let mut fields = map_for(self.fields.len());
 
         for field in self.fields.values() {
             if let Some(argument) = &field.duplicate {
@@ -208,7 +208,7 @@ impl Subscription {
                         .to_string(),
                 });
             }
-            let mut args = IndexMap::default();
+            let mut args = map_for(field.arguments.len());
 
             for argument in field.arguments.values() {
                 args.insert(argument.name.clone(), argument.to_meta_input_value());

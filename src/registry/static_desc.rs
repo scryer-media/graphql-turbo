@@ -1265,6 +1265,9 @@ impl Registry {
         field.type_index = self.recent.last;
         field.name_is_checked = true;
         field.sure = ty.is_sure();
+        if !args.1.is_empty() {
+            field.args.reserve_exact(args.1.len());
+        }
         self.add_desc_inputs(&mut field.args, args);
         field.description = text(description).map(Text::Borrowed);
         if let Some(extra) = extra {

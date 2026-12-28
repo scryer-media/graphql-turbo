@@ -2857,6 +2857,7 @@ impl Registry {
         }
 
         if let Some(MetaType::Object { fields, .. }) = self.types.get_mut(&self.query_type) {
+            fields.reserve_exact(2);
             fields.insert(
                 Text::Borrowed("__schema"),
                 MetaField {

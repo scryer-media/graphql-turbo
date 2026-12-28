@@ -176,6 +176,7 @@ impl Registry {
     /// Returns the first rule that the schema breaks.
     pub(crate) fn finish(&mut self) -> Result<(), SchemaError> {
         self.recent = Default::default();
+        self.types.shrink_to_fit();
         self.sort_types();
         self.index_types();
         self.check()?;

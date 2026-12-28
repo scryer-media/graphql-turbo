@@ -761,6 +761,7 @@ What a crate that implements the traits of the library itself has to change:
 - A merged object takes the fields of its members, which are copied only for a member that
   something else in the schema leads to.
 - The types of a schema are sorted once, with those of introspection among them.
+- The maps of a schema have room for what is in them from the start.
 - `cargo xtask run-bench` counts the instructions of requests with the default codegen
   units and with one, and the book has a page on the settings of the release profile.
 - Fields whose resolvers do not wait, and fields without a resolver, are written
