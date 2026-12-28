@@ -12,6 +12,7 @@ use std::{
     cell::{Cell, RefCell},
     pin::Pin,
     task::{Context, Poll},
+    thread::AccessError,
 };
 
 use futures_util::Stream;
@@ -25,6 +26,24 @@ thread_local! {
             context: Cell::new(None),
         }
     };
+}
+
+/// Reads what the thread has.
+// `LocalKey::with` is no inline function, so it depends on what else is compiled whether it is
+// part of who calls it, and that is for each event. It panics in the same case: a destructor
+// of the thread polls a stream, after what is here is gone.
+#[inline]
+fn with_sent<R>(read: impl FnOnce(&Sent) -> R) -> R {
+    match SENT.try_with(read) {
+        Ok(read) => read,
+        Err(err) => is_gone(err),
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn is_gone(err: AccessError) -> ! {
+    panic!("a stream of responses is polled while its thread ends: {err}")
 }
 
 /// What there is for the innermost stream that this thread polls.
@@ -68,9 +87,10 @@ impl<F: Future<Output = ()>> ResponseStream<F> {
 impl<F: Future<Output = ()>> Stream for ResponseStream<F> {
     type Item = Response;
 
+    #[inline]
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Response>> {
         let mut this = self.project();
-        SENT.with(|sent| {
+        with_sent(|sent| {
             let Some(future) = this.future.as_mut().as_pin_mut() else {
                 return Poll::Ready(None);
             };
@@ -160,27 +180,38 @@ pub(crate) struct Sending(Option<Response>);
 impl Future for Sending {
     type Output = ();
 
+    // Each event polls it twice, and the second time there is nothing to do.
+    #[inline]
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
         if self.0.is_none() {
             return Poll::Ready(());
         }
-        SENT.with(|sent| {
-            let context = sent.context.get();
-            debug_assert!(context.is_some(), "a response is sent, but not in a stream");
-            // If another one was sent in this poll, this one is for the next.
-            if let response @ None = &mut *sent.response.borrow_mut() {
-                *response = self.0.take();
-            }
-            // The stream is polled for the next item, and its future with it. What that
-            // polls with a waker of its own has to be woken, or it is not polled again.
-            // Such is what is in a `FuturesUnordered`. That takes a context of its own,
-            // while the one of the stream is still borrowed, so the two addresses differ.
-            if context != Some(address(cx)) {
-                cx.waker().wake_by_ref();
-            }
-        });
+        leave_with_thread(&mut self.0, cx);
         Poll::Pending
     }
+}
+
+/// Takes the response, unless another one was sent in this poll. Then this one is for the
+/// next.
+// Once, whoever sends: then looking up what the thread has is part of it, and no call for
+// each event.
+#[inline(never)]
+fn leave_with_thread(sending: &mut Option<Response>, cx: &Context<'_>) {
+    with_sent(|sent| {
+        let context = sent.context.get();
+        debug_assert!(context.is_some(), "a response is sent, but not in a stream");
+        if let response @ None = &mut *sent.response.borrow_mut() {
+            // It is large, and this moves it once.
+            std::mem::swap(response, sending);
+        }
+        // The stream is polled for the next item, and its future with it. What that
+        // polls with a waker of its own has to be woken, or it is not polled again.
+        // Such is what is in a `FuturesUnordered`. That takes a context of its own,
+        // while the one of the stream is still borrowed, so the two addresses differ.
+        if context != Some(address(cx)) {
+            cx.waker().wake_by_ref();
+        }
+    });
 }
 
 #[cfg(test)]
