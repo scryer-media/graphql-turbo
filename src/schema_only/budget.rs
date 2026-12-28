@@ -28,6 +28,10 @@ impl Charged {
 impl Values<'_> {
     pub(crate) const UNCOUNTED: Self = Self(std::marker::PhantomData);
 
+    pub(crate) const fn are_counted(&self) -> bool {
+        false
+    }
+
     pub(crate) const fn add(&self, _count: usize) -> Option<Charged> {
         Some(Charged(()))
     }

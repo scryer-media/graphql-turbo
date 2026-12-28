@@ -52,7 +52,7 @@ fn input_fields<'a, 'v>(
 impl InputFields<'_, '_> {
     /// Whether this is the only field of the object.
     pub fn only(&self, name: &str) -> bool {
-        self.value.is_only(name)
+        self.value.only() == Some(name)
     }
 
     /// Leaves what a validator says of a field.
@@ -60,20 +60,11 @@ impl InputFields<'_, '_> {
         self.set_error(error.parts, T::type_name);
     }
 
-    /// Leaves that the object does not have one of its fields alone. Some of them are
-    /// secret, so what it has instead is not said.
-    pub fn hide_object(&mut self) {
-        if self.error.is_none() {
-            let mut error = self.take_error();
-            error.hide_value();
-            self.error = Some(error);
-        }
-    }
-
     fn take_error(&mut self) -> Box<InputErrorParts> {
         match self.error.take() {
             Some(error) => error,
-            None => self.value.unexpected((self.type_name)()),
+            // Only one that is to have one field ends without an error.
+            None => self.value.not_one_field(&(self.type_name)()),
         }
     }
 

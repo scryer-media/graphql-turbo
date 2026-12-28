@@ -501,7 +501,7 @@ async fn values_of_correct_type() {
         ("{ takes(int: 1, float: 1.5, string: \"a\", boolean: true, id: \"a\") }", &[]),
         ("{ takes(int: -2147483648, float: 1, id: 1) }", &[]),
         ("{ takes(int: null, command: null, ints: null, find: null, by: null) }", &[]),
-        ("{ takes(int: 1.0) }", &["1:9 Invalid value for argument \"int\", expected type \"Int\""]),
+        ("{ takes(int: 1.0) }", &["1:9 Invalid value for argument \"int\", expected type \"Int\": Only integers of up to 64 bits are accepted."]),
         ("{ takes(int: \"1\") }", &["1:9 Invalid value for argument \"int\", expected type \"Int\""]),
         ("{ takes(int: ONE) }", &["1:9 Invalid value for argument \"int\", expected type \"Int\""]),
         ("{ takes(int: [1]) }", &["1:9 Invalid value for argument \"int\", expected type \"Int\""]),

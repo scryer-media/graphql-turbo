@@ -370,7 +370,14 @@ impl<'a> VisitorContext<'a> {
     ) -> ServerResult<T> {
         let mut argument = Argument::default();
         let value = self.argument(variable_definitions, field, name, &mut argument);
-        argument.parse(value, default).map(|(_, value)| value)
+        let read = match &value {
+            // There may be values of variables in a list and an object, and these are lent.
+            Ok(value) if value.items_or_fields_are_owned() => {
+                argument.parse(Ok(value.lend()), default)
+            }
+            _ => argument.parse(value, default),
+        };
+        read.map(|(_, value)| value)
     }
 
     /// What the values in the document, and those of its variables, are checked against.

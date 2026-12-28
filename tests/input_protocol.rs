@@ -131,6 +131,12 @@ impl Query {
         text(of)
     }
 
+    /// Its cost is calculated from the argument, before that is read for the field.
+    #[graphql(complexity = "usize::from(of.is_some()) + child_complexity")]
+    async fn costly(&self, of: Option<Filter>) -> String {
+        text(of)
+    }
+
     async fn side(&self, of: Option<Side>) -> String {
         text(of)
     }
@@ -196,6 +202,10 @@ fn made_at_run_time() -> dynamic::SchemaBuilder {
         .field(field("id", of(named(TypeRef::ID))))
         .field(field("flag", of(named(TypeRef::BOOLEAN))))
         .field(field("name", of(named(TypeRef::STRING))))
+        .field(
+            field("costly", of(named("Filter")))
+                .complexity(|args, child| usize::from(args.get("of").is_some()) + child),
+        )
         .field(field("side", of(named("Side"))))
         .field(field("even", of(named("Even"))))
         .field(field("ints", of(TypeRef::named_nn_list(TypeRef::INT))))
@@ -377,12 +387,12 @@ fn what_the_field_finds_is_said_the_same() {
     same(
         "query($v: Int!) { int(of: $v) }",
         value!({"v": 2147483648_i64}),
-        r#"BAD_USER_INPUT 1:7 [] Invalid value for variable "v", expected type "Int", which is from -2147483648 to 2147483647 at []"#,
+        r#"BAD_USER_INPUT 1:7 [] Invalid value for variable "v", expected type "Int": Only integers from -2147483648 to 2147483647 are accepted. at []"#,
     );
     same(
         "query($v: Int!) { int(of: $v) }",
         value!({"v": 0.0}),
-        r#"BAD_USER_INPUT 1:7 [] Invalid value for variable "v", expected type "Int" at []"#,
+        r#"BAD_USER_INPUT 1:7 [] Invalid value for variable "v", expected type "Int": Only integers of up to 64 bits are accepted. at []"#,
     );
     same(
         "query($v: Side) { side(of: $v) }",
@@ -500,14 +510,14 @@ fn what_the_validation_finds_is_said_the_same() {
     found_first(
         "{ int(of: 2147483648) }",
         none(),
-        r#"BAD_USER_INPUT 1:7 [] Invalid value for argument "of", expected type "Int", which is from -2147483648 to 2147483647"#,
+        r#"BAD_USER_INPUT 1:7 [] Invalid value for argument "of", expected type "Int": Only integers from -2147483648 to 2147483647 are accepted."#,
         r#"BAD_USER_INPUT 1:11 ["int"] Failed to parse "Int": Only integers from -2147483648 to 2147483647 are accepted."#,
     );
     found_first(
         "{ int(of: 1.5) }",
         none(),
-        r#"BAD_USER_INPUT 1:7 [] Invalid value for argument "of", expected type "Int""#,
-        r#"BAD_USER_INPUT 1:11 ["int"] Failed to parse "Int": Invalid number"#,
+        r#"BAD_USER_INPUT 1:7 [] Invalid value for argument "of", expected type "Int": Only integers of up to 64 bits are accepted."#,
+        r#"BAD_USER_INPUT 1:11 ["int"] Failed to parse "Int": Only integers of up to 64 bits are accepted."#,
     );
     found_first(
         r#"{ int(of: "1") }"#,
@@ -561,7 +571,7 @@ fn what_the_validation_finds_is_said_the_same() {
         "{ side(of: UP) }",
         none(),
         r#"BAD_USER_INPUT 1:8 [] Invalid value for argument "of", enumeration type "Side" does not contain the value "UP""#,
-        r#"BAD_USER_INPUT 1:12 ["side"] Failed to parse "Side": Enumeration type does not contain value "UP"."#,
+        r#"BAD_USER_INPUT 1:12 ["side"] Failed to parse "Side": enumeration type "Side" does not contain the value "UP""#,
     );
     found_first(
         "{ side(of: 1) }",
@@ -645,7 +655,7 @@ fn what_the_validation_finds_is_said_the_same() {
         "{ filter(of: {n: 1, side: UP}) }",
         none(),
         r#"BAD_USER_INPUT 1:10 [] Invalid value for argument "of.side", enumeration type "Side" does not contain the value "UP""#,
-        r#"BAD_USER_INPUT 1:14 ["filter"] Failed to parse "Side": Enumeration type does not contain value "UP". (occurred while parsing "Filter") at ["side"]"#,
+        r#"BAD_USER_INPUT 1:14 ["filter"] Failed to parse "Side": enumeration type "Side" does not contain the value "UP" (occurred while parsing "Filter") at ["side"]"#,
     );
     found_first(
         "{ filter(of: {n: 1, even: 3}) }",
@@ -669,13 +679,13 @@ fn what_the_validation_finds_is_said_the_same() {
         "{ by(of: {}) }",
         none(),
         r#"BAD_USER_INPUT 1:6 [] Invalid value for argument "of", Oneof input objects require exactly one field"#,
-        r#"BAD_USER_INPUT 1:10 ["by"] Expected input type "By", found {}."#,
+        r#"BAD_USER_INPUT 1:10 ["by"] Failed to parse "By": Oneof input objects require exactly one field"#,
     );
     found_first(
         r#"{ by(of: {id: 1, name: "a"}) }"#,
         none(),
         r#"BAD_USER_INPUT 1:6 [] Invalid value for argument "of", Oneof input objects require exactly one field"#,
-        r#"BAD_USER_INPUT 1:10 ["by"] Expected input type "By", found {id: 1, name: "a"}."#,
+        r#"BAD_USER_INPUT 1:10 ["by"] Failed to parse "By": Oneof input objects require exactly one field"#,
     );
     found_first(
         "{ by(of: {id: null}) }",
@@ -687,7 +697,7 @@ fn what_the_validation_finds_is_said_the_same() {
         "{ by(of: {more: 1}) }",
         none(),
         r#"BAD_USER_INPUT 1:6 [] Invalid value for argument "of", unknown field "more" of type "By""#,
-        r#"BAD_USER_INPUT 1:10 ["by"] Expected input type "By", found {more: 1}."#,
+        r#"BAD_USER_INPUT 1:10 ["by"] Failed to parse "By": unknown field "more" of type "By""#,
     );
     found_first(
         "{ by(of: {name: 1}) }",
@@ -699,13 +709,13 @@ fn what_the_validation_finds_is_said_the_same() {
         "query($v: Int) { by(of: {id: $v}) }",
         none(),
         r#"GRAPHQL_VALIDATION_FAILED 1:7,1:18 [] Variable "v" of type "Int" must be non-nullable to be used for OneOf Input Object "By""#,
-        r#"BAD_USER_INPUT 1:25 ["by"] Expected input type "By", found {}."#,
+        r#"BAD_USER_INPUT 1:25 ["by"] Failed to parse "By": Oneof input objects require exactly one field"#,
     );
     found_first(
         r#"query($v: Int) { by(of: {id: 1, name: "a"}) }"#,
         none(),
         r#"BAD_USER_INPUT 1:21 [] Invalid value for argument "of", Oneof input objects require exactly one field & GRAPHQL_VALIDATION_FAILED 1:7 [] Variable "$v" is not used"#,
-        r#"BAD_USER_INPUT 1:25 ["by"] Expected input type "By", found {id: 1, name: "a"}."#,
+        r#"BAD_USER_INPUT 1:25 ["by"] Failed to parse "By": Oneof input objects require exactly one field"#,
     );
     found_first(
         r#"{ key(of: {pin: "4321"}) }"#,
@@ -717,7 +727,7 @@ fn what_the_validation_finds_is_said_the_same() {
         r#"{ key(of: {pin: 4321, name: "a"}) }"#,
         none(),
         r#"BAD_USER_INPUT 1:7 [] Invalid value for argument "of", Oneof input objects require exactly one field"#,
-        r#"BAD_USER_INPUT 1:11 ["key"] Expected input type "Key", found <secret>."#,
+        r#"BAD_USER_INPUT 1:11 ["key"] Failed to parse "Key": Oneof input objects require exactly one field"#,
     );
     found_first(
         "{ key(of: 1) }",
@@ -742,6 +752,57 @@ fn what_the_validation_finds_is_said_the_same() {
         none(),
         r#"GRAPHQL_VALIDATION_FAILED 1:7 [] Variable "$v" is not defined"#,
         r#"BAD_USER_INPUT 1:11 ["int"] Variable v is not defined."#,
+    );
+}
+
+#[test]
+fn a_string_in_a_query_is_no_enum_value() {
+    found_first(
+        r#"{ side(of: "LEFT") }"#,
+        none(),
+        r#"BAD_USER_INPUT 1:8 [] Invalid value for argument "of", expected type "Side""#,
+        r#"BAD_USER_INPUT 1:12 ["side"] Expected input type "Side", found "LEFT"."#,
+    );
+    found_first(
+        r#"{ filter(of: {n: 1, side: "LEFT"}) }"#,
+        none(),
+        r#"BAD_USER_INPUT 1:10 [] Invalid value for argument "of.side", expected type "Side""#,
+        r#"BAD_USER_INPUT 1:14 ["filter"] Expected input type "Side", found "LEFT". (occurred while parsing "Filter") at ["side"]"#,
+    );
+    found_first(
+        r#"{ filter(of: {n: 1, and: [{n: 1, side: "LEFT"}]}) }"#,
+        none(),
+        r#"BAD_USER_INPUT 1:10 [] Invalid value for argument "of.and.0.side", expected type "Side""#,
+        r#"BAD_USER_INPUT 1:14 ["filter"] Expected input type "Side", found "LEFT". (occurred while parsing "Filter") (occurred while parsing "[Filter!]") (occurred while parsing "Filter") at ["and", 0, "side"]"#,
+    );
+
+    // JSON has no other text for it, wherever the variable is.
+    let shown = r#"= {inner: {list: [1, 2], size: 7}, n: 1, side: "LEFT"}"#;
+    same("{ filter(of: {n: 1, side: LEFT}) }", none(), shown);
+    same(
+        "query($v: Side) { filter(of: {n: 1, side: $v}) }",
+        value!({"v": "LEFT"}),
+        shown,
+    );
+    same(
+        "query($v: Filter) { filter(of: $v) }",
+        value!({"v": {"n": 1, "side": "LEFT"}}),
+        shown,
+    );
+    same(
+        "query($v: Side) { filter(of: {n: 1, and: [{n: 1, side: $v}]}) }",
+        value!({"v": "LEFT"}),
+        r#"= {and: [{inner: {list: [1, 2], size: 7}, n: 1, side: "LEFT"}], inner: {list: [1, 2], size: 7}, n: 1}"#,
+    );
+    same(
+        "query($v: Side) { costly(of: {n: 1, side: $v}) }",
+        value!({"v": "LEFT"}),
+        shown,
+    );
+    same(
+        "query($v: Side = LEFT) { side(of: $v) }",
+        none(),
+        r#"= "LEFT""#,
     );
 }
 

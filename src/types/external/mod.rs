@@ -42,8 +42,6 @@ mod url;
 #[cfg(feature = "uuid")]
 mod uuid;
 
-#[cfg(feature = "dynamic-schema")]
-pub(crate) use integers::not_within;
 pub(crate) use integers::{As, Bounds, check_whole, parse_whole, plain_whole};
 
 /// Text that a format may have failed to make, which is an error at the field.

@@ -4,6 +4,7 @@
 use crate::{
     InputType, InputValueError, InputValueResult, IntWidth, JsonWriter, Number, Scalar, ScalarType,
     Value,
+    misfit::{Misfit, integer},
     resolver_utils::{Returned, Shown, View},
 };
 
@@ -30,21 +31,16 @@ impl As {
     }
 }
 
-fn whole(number: &Number) -> Option<i128> {
-    let signed = number.as_i64().map(i128::from);
-    signed.or_else(|| number.as_u64().map(i128::from))
-}
-
 enum Refused {
     Type,
-    Message(String),
+    Misfit(Misfit<'static>),
 }
 
 impl Refused {
     fn of<T: InputType>(self, value: &Value) -> InputValueError<T> {
         match self {
             Self::Type => InputValueError::expected_type(value.clone()),
-            Self::Message(message) => InputValueError::custom(message),
+            Self::Misfit(misfit) => InputValueError::custom(misfit.text().0),
         }
     }
 }
@@ -54,16 +50,10 @@ fn read(value: &Value, (min, max): Bounds, zero: bool) -> Result<i128, Refused> 
     let Value::Number(number) = value else {
         return Err(Refused::Type);
     };
-    match whole(number) {
-        None => Err(Refused::Message("Invalid number".to_owned())),
-        Some(0) if !zero => Err(Refused::Message("Only non zero are accepted.".to_owned())),
-        Some(number) if number < min || number > max => Err(Refused::Message(not_within(min, max))),
-        Some(number) => Ok(number),
+    match integer(number, (min, max)) {
+        Ok(0) if !zero => Err(Refused::Misfit(Misfit::Zero)),
+        read => read.map_err(Refused::Misfit),
     }
-}
-
-pub(crate) fn not_within(min: i128, max: i128) -> String {
-    format!("Only integers from {min} to {max} are accepted.")
 }
 
 /// The number, if it is within the bounds and `make` can make the type of it.

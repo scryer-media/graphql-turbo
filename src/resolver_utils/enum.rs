@@ -7,6 +7,7 @@ use super::Supplied;
 use crate::{
     InputType, InputValueResult, Name, Value,
     error::InputErrorParts,
+    misfit::Misfit,
     registry::{EnumDesc, EnumValueDef, EnumValues, TypeKind, TypeRef, TypeTable},
     resolver_utils::layout::whole_name,
 };
@@ -263,7 +264,7 @@ pub(super) fn find_name(
     type_name: &dyn Fn() -> Cow<'static, str>,
     index: &mut usize,
 ) -> Option<Box<InputErrorParts>> {
-    let Some(name) = name_of(value.get()) else {
+    let Some(name) = value.enum_name() else {
         return Some(value.unexpected(type_name()));
     };
     match names.iter().take(len).position(|other| *other == name) {
@@ -271,32 +272,14 @@ pub(super) fn find_name(
             *index = found;
             None
         }
-        None => Some(unknown_name(type_name, name)),
+        None => Some(InputErrorParts::misfit(
+            type_name,
+            &Misfit::EnumValue {
+                type_name: &type_name(),
+                name,
+            },
+        )),
     }
-}
-
-/// The name that stands for a value of an enum. JSON has no other text for it than a string.
-#[inline]
-pub(crate) fn name_of(value: &Value) -> Option<&str> {
-    match value {
-        Value::Enum(name) => Some(name.as_str()),
-        Value::String(name) => Some(name.as_str()),
-        _ => None,
-    }
-}
-
-/// That an enum does not have the name.
-#[cold]
-pub(crate) fn unknown_name(
-    type_name: &dyn Fn() -> Cow<'static, str>,
-    name: &str,
-) -> Box<InputErrorParts> {
-    InputErrorParts::about(
-        type_name,
-        &"Enumeration type does not contain value \"",
-        &crate::echo(&name),
-        &"\".",
-    )
 }
 
 /// The name at `index`, which every enum shares.
