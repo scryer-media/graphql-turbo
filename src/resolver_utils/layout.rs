@@ -5314,6 +5314,45 @@ mod tests {
         assert_eq!(text(&more.at(1)), "text");
     }
 
+    struct Pages;
+
+    #[crate::Object(internal)]
+    impl Pages {
+        async fn page(&self) -> Connection<String, Borrowed<'static>> {
+            let mut page = Connection::new(false, true);
+            for text in ["one", "two"] {
+                let node = Borrowed {
+                    text,
+                    more: vec![text],
+                };
+                page.edges.push(Edge::new(format!("at {text}"), node));
+            }
+            page
+        }
+    }
+
+    /// The edges, the nodes in them and the cursors are looked at where they are.
+    #[test]
+    fn a_connection_in_a_response() {
+        use futures_util::FutureExt;
+
+        let schema = crate::Schema::new(Pages, crate::EmptyMutation, crate::EmptySubscription);
+        let query = "{ page { pageInfo { hasNextPage startCursor endCursor } \
+                     edges { cursor node { text more } } nodes { text } } }";
+        let response = schema.unwrap().execute(query).now_or_never().unwrap();
+        assert_eq!(
+            response.into_result().unwrap().data,
+            value!({ "page": {
+                "pageInfo": { "hasNextPage": true, "startCursor": "at one", "endCursor": "at two" },
+                "edges": [
+                    { "cursor": "at one", "node": { "text": "one", "more": ["one"] } },
+                    { "cursor": "at two", "node": { "text": "two", "more": ["two"] } },
+                ],
+                "nodes": [{ "text": "one" }, { "text": "two" }],
+            } })
+        );
+    }
+
     struct Unit;
 
     impl Output for Unit {
