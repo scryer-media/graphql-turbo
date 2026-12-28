@@ -112,7 +112,9 @@ struct Asked<'a> {
 }
 
 impl<'a> Asked<'a> {
-    #[inline]
+    // For each object, and only in two places. With less it depends on what else is compiled
+    // whether it is a part of them.
+    #[inline(always)]
     fn of<F: Form>(
         ctx: &'a ContextSelectionSet<'a>,
         object: F::Object<'a>,

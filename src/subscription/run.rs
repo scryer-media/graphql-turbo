@@ -19,7 +19,7 @@ use crate::{
     merged_fields::{difference, differing_root},
     parser::types::{Field, Selection, SelectionSet},
     resolver_utils::{Told, pin, resolve_event_with_hooks},
-    response_stream::{ResponseStream, send},
+    response_stream::{ResponseStream, has_sent, send},
 };
 
 impl<'a, K: EventKind> Start<'a, K> {
@@ -66,15 +66,8 @@ pub(crate) fn run_subscription<'a, K: EventKind>(
         _ => None,
     };
     match single {
-        Some(field) if env.room().is_none() => {
-            Either::Left(run_field::<K, false>(schema_env, env, root, field))
-        }
-        Some(field) => Either::Right(Either::Left(run_field::<K, true>(
-            schema_env, env, root, field,
-        ))),
-        None => Either::Right(Either::Right(pin(run_together(
-            schema_env, env, root, fields,
-        )))),
+        Some(field) => Either::Left(run_field(schema_env, env, root, field)),
+        None => Either::Right(pin(run_together(schema_env, env, root, fields))),
     }
 }
 
@@ -91,24 +84,22 @@ async fn run_together<K: EventKind>(
             return send(response).await;
         }
     };
-    let mut responses = select_all(fields.into_iter().map(|field| {
-        Box::pin(ResponseStream::new(run_field::<K, true>(
-            schema_env, env, root, field,
-        )))
-    }));
+    let mut responses = select_all(
+        fields
+            .into_iter()
+            .map(|field| Box::pin(ResponseStream::new(run_field(schema_env, env, root, field)))),
+    );
     while let Some(response) = responses.next().await {
         send(response).await;
     }
 }
 
-/// `COUNTS` is whether the events may be of a WebSocket connection, and count for that. It
-/// is known before the first one, so the others do not ask.
 // Not an `async fn`, which has its arguments twice: as they came, and as variables.
 #[expect(
     clippy::manual_async_fn,
     reason = "an `async fn` holds its arguments twice"
 )]
-fn run_field<'a, K: EventKind, const COUNTS: bool>(
+fn run_field<'a, K: EventKind>(
     schema_env: &'a SchemaEnv,
     env: &'a QueryEnv,
     root: &'a dyn RootSubscription<K>,
@@ -134,6 +125,7 @@ fn run_field<'a, K: EventKind, const COUNTS: bool>(
                 }
             }
         };
+        let of_connection = env.room().is_some();
         let mut env = env.clone();
         let told = told_of(&ctx, root_name(schema_env));
         loop {
@@ -143,8 +135,13 @@ fn run_field<'a, K: EventKind, const COUNTS: bool>(
                 };
                 env.start_event();
                 let (ctx, env) = (&ctx, &env);
+                let field = MessageField { ctx, env, told };
                 // In memory that the thread uses again, for the time of one response.
-                let respond = pin(MessageField { ctx, env, told }.respond::<K, COUNTS>(value));
+                let respond = if of_connection {
+                    pin(count_for_connection(env, pin(field.respond::<K>(value))))
+                } else {
+                    pin(field.respond::<K>(value))
+                };
                 (is_last, respond)
             };
             respond.await;
@@ -153,6 +150,14 @@ fn run_field<'a, K: EventKind, const COUNTS: bool>(
             }
         }
     }
+}
+
+/// Runs what makes the response to an event of a WebSocket connection, and sends it.
+async fn count_for_connection(env: &QueryEnv, respond: impl Future<Output = ()>) {
+    let mut answering = env.answering();
+    let respond = pin!(respond);
+    // It is still there while the response is on its way, but has nothing any more.
+    answering.run_until(respond, has_sent).await;
 }
 
 /// A field of the operation, or what several with one name in the response make
@@ -269,26 +274,19 @@ struct MessageField<'a> {
 
 impl MessageField<'_> {
     /// The response to a message, which is executed like a query of its own.
-    async fn respond<K: EventKind, const COUNTS: bool>(self, message: K::Event<'_>) {
+    async fn respond<K: EventKind>(self, message: K::Event<'_>) {
         let extensions = &self.env.extensions;
         let response = if extensions.is_empty() {
             // Without a future of its own for each message.
-            if COUNTS {
-                let mut answering = self.env.answering();
-                let response = pin!(self.execute::<K>(&message, None));
-                answering.run(response).await
-            } else {
-                self.execute::<K>(&message, None).await
-            }
+            self.execute::<K>(&message, None).await
         } else {
             let (field, message) = (&self, &message);
             let run = |data: Option<Data>| async move {
                 field.execute::<K>(message, data.as_ref()).await
             };
-            let mut answering = self.env.answering();
-            let name = self.env.prepared.name.as_deref();
-            let response = pin!(extensions.execute(name, run));
-            answering.run(response).await
+            extensions
+                .execute(self.env.prepared.name.as_deref(), run)
+                .await
         };
         send(response).await;
     }
