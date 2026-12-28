@@ -1,32 +1,34 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
-//! Resolves the fields of an object, or the items of a list, side by side.
+//! Resolves values side by side that are not written as text at once: what a dynamic
+//! object or list has, and the entities of `_entities`.
 
 use std::task::{Context, Poll};
 
 use futures_util::future::{BoxFuture, poll_fn};
 
+use super::turns::Turns;
 use crate::{
     ServerError, ServerResult, Value,
-    resolver_utils::turns::Turns,
     spent::{Spent, Waits},
 };
 
 /// A field or an item that was begun.
-pub(super) enum Child<'a> {
+pub(crate) enum Child<'a> {
     /// The response has nothing for it.
+    #[cfg(feature = "dynamic-schema")]
     Nothing,
     Done(Value),
     Waits(BoxFuture<'a, ServerResult<Value>>),
 }
 
 /// Begins the one at an index.
-pub(super) type Begin<'b, 'a> = &'b mut (dyn FnMut(usize) -> ServerResult<Child<'a>> + Send + 'b);
+pub(crate) type Begin<'b, 'a> = &'b mut (dyn FnMut(usize) -> ServerResult<Child<'a>> + Send + 'b);
 
 /// The values of `len` fields or items in their order, or the first error there is. They
 /// are begun in order as well, and no more than may wait at once.
-pub(super) async fn side_by_side(
+pub(crate) async fn side_by_side(
     spent: &Spent,
     len: usize,
     begin: Begin<'_, '_>,
@@ -45,7 +47,8 @@ pub(super) async fn side_by_side(
 }
 
 /// The same for fields that are resolved one after the other.
-pub(super) async fn one_by_one(
+#[cfg(feature = "dynamic-schema")]
+pub(crate) async fn one_by_one(
     len: usize,
     begin: Begin<'_, '_>,
 ) -> ServerResult<Vec<Option<Value>>> {
@@ -62,7 +65,9 @@ pub(super) async fn one_by_one(
 fn value_of(child: Child<'_>) -> Option<Value> {
     match child {
         Child::Done(value) => Some(value),
-        Child::Nothing | Child::Waits(_) => None,
+        Child::Waits(_) => None,
+        #[cfg(feature = "dynamic-schema")]
+        Child::Nothing => None,
     }
 }
 

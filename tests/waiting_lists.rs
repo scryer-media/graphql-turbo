@@ -466,3 +466,85 @@ fn a_list_that_fails_leaves_none_that_waits() {
         );
     }
 }
+
+struct Entities;
+
+#[Object(name = "Query")]
+impl Entities {
+    #[graphql(entity)]
+    async fn find_item(&self, id: usize) -> Item {
+        Item {
+            id,
+            name: format!("n{id}"),
+        }
+    }
+}
+
+/// The same entities as those of [`Entities`].
+#[cfg(feature = "dynamic-schema")]
+fn dynamic_entities() -> AnyExecutor {
+    use graphql_turbo::dynamic::{Field, FieldFuture, FieldValue, Object, Schema, TypeRef};
+
+    let late = Field::new("late", TypeRef::named_nn(TypeRef::STRING), |ctx| {
+        FieldFuture::new(async move {
+            let id = *ctx.parent_value.try_downcast_ref::<u64>()?;
+            let held = Held::new(ctx.ctx);
+            held.log.wait().await;
+            Ok(Some(Value::from(format!("late n{id} {id} {}", held.value))))
+        })
+    });
+    let id = Field::new("id", TypeRef::named_nn(TypeRef::INT), |ctx| {
+        let id = ctx.parent_value.try_downcast_ref::<u64>();
+        FieldFuture::from_value(id.ok().map(|id| Value::from(*id)))
+    });
+    let none = Field::new("none", TypeRef::named(TypeRef::INT), |_| {
+        FieldFuture::from_value(None)
+    });
+    Schema::build("Query", None, None)
+        .register(Object::new("Item").field(id).field(late).key("id"))
+        .register(Object::new("Query").field(none))
+        .entity_resolver(|ctx| {
+            FieldFuture::new(async move {
+                let mut items = Vec::new();
+                for item in ctx.args.try_get("representations")?.list()?.iter() {
+                    let id = item.object()?.try_get("id")?.u64()?;
+                    items.push(FieldValue::owned_any(id).with_type("Item"));
+                }
+                Ok(Some(FieldValue::list(items)))
+            })
+        })
+        .finish()
+        .unwrap()
+        .into_any()
+}
+
+/// They are a list as any other.
+#[test]
+fn the_entities_go_on_as_some_are_done() {
+    const LEN: usize = 40_000;
+    let schemas = [
+        Schema::new(Entities, EmptyMutation, EmptySubscription)
+            .unwrap()
+            .into_any(),
+        #[cfg(feature = "dynamic-schema")]
+        dynamic_entities(),
+    ];
+    let given = |id: usize| value!({ "__typename": "Item", "id": id });
+    let given = Value::List((0..LEN).map(given).collect());
+    let items = |id| format!(r#"{{"id":{id},"late":"late n{id} {id} 7"}}"#);
+    let items: Vec<_> = (0..LEN).map(items).collect();
+    let expected = format!(r#"{{"data":{{"_entities":[{}]}}}}"#, items.join(","));
+    for schema in schemas {
+        let log = Arc::new(Log::default());
+        log.waits_once.store(true, SeqCst);
+        let query =
+            "query($r: [_Any!]!) { _entities(representations: $r) { ... on Item { id late } } }";
+        let request = Request::new(query)
+            .variables(Variables::from_value(value!({ "r": (given.clone()) })))
+            .data(log.clone());
+        let mut answer: Answer = Box::pin(async move { schema.execute(request).await });
+        let (waits, text) = finish(&mut answer, &log, AT_ONCE + 1);
+        assert!(text == expected, "{}", &text[..200]);
+        assert!(waits >= LEN / AT_ONCE, "{waits}");
+    }
+}

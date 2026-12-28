@@ -107,6 +107,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   batch of requests, wait, and one of them is of that list. The next ones are begun as
   some of these are done. The response is the same. A `DataLoader` that is asked by more
   items than that gets the keys in several batches, also with a larger `max_batch_size`.
+  The representations of `_entities` are such a list.
 
 ### Fixed
 

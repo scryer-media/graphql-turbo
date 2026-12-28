@@ -17,7 +17,6 @@ use crate::{
         FieldFuture, FieldValue, Object, ObjectAccessor, ResolverContext, Schema, Type, TypeRef,
         field::FieldValueInner,
         input_value::{coerce_arguments, given_arguments},
-        side_by_side::{Child, one_by_one, side_by_side},
     },
     extensions::ResolveInfo,
     hash::{HashSet, IndexMap},
@@ -27,7 +26,10 @@ use crate::{
         Selection,
         plan::{Difference, QueryField},
     },
-    resolver_utils::{INT_TOO_WIDE, WriteScope, resolve_field_with_hooks},
+    resolver_utils::{
+        INT_TOO_WIDE, WriteScope, resolve_field_with_hooks,
+        side_by_side::{Child, one_by_one, side_by_side},
+    },
     spent::Noted,
     types::{
         check_introspection, introspection_only, resolve_schema, resolve_service, resolve_type,

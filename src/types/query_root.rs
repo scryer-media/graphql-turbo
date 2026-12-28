@@ -8,7 +8,10 @@ use crate::{
     model::{__Schema, __Type},
     parser::types::plan::QueryField,
     registry::SDLExportOptions,
-    resolver_utils::{ObjectRef, find_entity_params, resolve_entity, resolve_output},
+    resolver_utils::{
+        ObjectRef, find_entity_params, resolve_entity, resolve_output,
+        side_by_side::{Child, side_by_side},
+    },
     schema::IntrospectionMode,
 };
 
@@ -134,10 +137,21 @@ pub(crate) async fn resolve_query_field(
         QueryField::Service => resolve_service(ctx).await,
         QueryField::Entities => {
             let (_, representations) = ctx.param_value::<Vec<Any>>("representations", None)?;
-            let find = representations.iter().enumerate();
-            let find = find.map(|(idx, item)| find_entity(root, ctx.with_index(idx), &item.0));
-            let entities = futures_util::future::try_join_all(find).await?;
-            Ok(Value::List(entities))
+            let find = &mut |at: usize| {
+                let Some(item) = representations.get(at) else {
+                    return Ok(Child::Done(Value::Null));
+                };
+                let entity = find_entity(root, ctx.with_index(at), &item.0);
+                Ok(Child::Waits(Box::pin(entity)))
+            };
+            let spent = ctx.query_env.spent();
+            let entities = side_by_side(spent, representations.len(), find).await?;
+            Ok(Value::List(
+                entities
+                    .into_iter()
+                    .map(Option::unwrap_or_default)
+                    .collect(),
+            ))
         }
     }
 }

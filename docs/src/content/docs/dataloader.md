@@ -179,7 +179,7 @@ let loader = DataLoader::new(UserNames, TokioSpawner::current(), TokioTimer::def
 
 A batch has at most 1,000 keys. `max_batch_size` changes that.
 
-A request, or an HTTP batch, begins no further item of a list while 16,384 fields and items wait and one of them is of that list. A dynamic schema treats the fields of an object in the same way. The items after them are begun as some of these are done, so what they load is in later batches, also with a larger `max_batch_size`. The response is the same.
+A request, or an HTTP batch, begins no further item of a list while 16,384 fields and items wait and one of them is of that list. The representations of `_entities` are such a list. A dynamic schema treats the fields of an object in the same way. The items after them are begun as some of these are done, so what they load is in later batches, also with a larger `max_batch_size`. The response is the same.
 
 Always `.await` the load. Blocking the executor thread with `block_on` can prevent the request from yielding, leaving the loader waiting indefinitely.
 
