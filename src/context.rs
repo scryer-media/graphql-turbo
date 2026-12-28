@@ -565,13 +565,8 @@ pub(crate) struct Argument {
 impl Drop for Argument {
     #[inline]
     fn drop(&mut self) {
-        #[inline(never)]
-        fn leave(before: InputRules) {
-            before.enter();
-        }
-
         if let Some(before) = self.before {
-            leave(before);
+            before.enter();
         }
     }
 }
@@ -589,14 +584,8 @@ impl Argument {
     /// variable of a thread.
     #[inline]
     pub(crate) fn enter(&mut self, rules: InputRules) {
-        // Out of line, so that nothing of it is done for the default ones.
-        #[inline(never)]
-        fn enter(rules: InputRules) -> InputRules {
-            rules.enter()
-        }
-
         if rules != InputRules::DEFAULT {
-            self.before = Some(enter(rules));
+            self.before = Some(rules.enter());
         }
     }
 
@@ -611,15 +600,17 @@ impl Argument {
         values: &'v Values<'v>,
         rules: InputRules,
     ) -> Result<Supplied<'v>, Box<ServerError>> {
+        self.enter(rules);
         let mut supplied = Supplied::absent(values);
-        match self.find_into(value, env, variable, rules, &mut supplied) {
+        match self.find_into(value, env, variable, &mut supplied) {
             None => Ok(supplied),
             Some(err) => Err(err),
         }
     }
 
     /// The same, but the value is put where it is read, into one that is absent. To hand it
-    /// over takes about as much as to read a number.
+    /// over takes about as much as to read a number. The rules are those of the schema
+    /// already: they are the same for all arguments.
     // For what reads the arguments of a lot of objects. It is in there as a whole.
     #[inline(always)]
     fn find_into<'v>(
@@ -627,11 +618,10 @@ impl Argument {
         value: Option<&'v Positioned<InputValue>>,
         env: Option<&'v QueryEnv>,
         variable: &FindVariable<'_, 'v>,
-        rules: InputRules,
         into: &mut Supplied<'v>,
     ) -> Option<Box<ServerError>> {
-        self.enter(rules);
         let Some(value) = value else {
+            self.pos = Pos::default();
             self.is_absent = true;
             return None;
         };
@@ -704,8 +694,9 @@ impl QueryEnv {
         rules: InputRules,
         argument: &mut Argument,
     ) -> Result<Supplied<'v>, Box<ServerError>> {
+        argument.enter(rules);
         let mut supplied = Supplied::absent(values);
-        match self.argument_into(arguments, name, rules, argument, &mut supplied) {
+        match self.argument_into(arguments, name, argument, &mut supplied) {
             None => Ok(supplied),
             Some(err) => Err(err),
         }
@@ -717,17 +708,20 @@ impl QueryEnv {
         &'v self,
         arguments: &'v Arguments,
         name: &str,
-        rules: InputRules,
         argument: &mut Argument,
         into: &mut Supplied<'v>,
     ) -> Option<Box<ServerError>> {
-        let value = arguments
-            .iter()
-            .find(|(it, _)| is_same_name(it.node.as_str(), name))
-            .map(|(_, value)| value);
+        // Not `find`, which the compiler makes a function of its own.
+        let mut value = None;
+        for (it, written) in arguments {
+            if is_same_name(it.node.as_str(), name) {
+                value = Some(written);
+                break;
+            }
+        }
         let values = into.values();
         let variable = |name: &str, pos| self.var_value(values, name, pos);
-        argument.find_into(value, Some(self), &variable, rules, into)
+        argument.find_into(value, Some(self), &variable, into)
     }
 
     /// The value of a variable, without looking whether there is to be one.
@@ -1000,7 +994,8 @@ impl<'a> ContextBase<'a, &'a Positioned<Field>> {
             .argument(values, &self.item.node.arguments, name, rules, argument)
     }
 
-    /// The same, but the value is put into one that is absent.
+    /// The same, but the value is put into one that is absent. The `argument` has entered
+    /// the rules of the schema, and can be used for one after the other.
     // Only for code that is there once.
     #[inline(always)]
     pub(crate) fn argument_into<'v>(
@@ -1009,10 +1004,9 @@ impl<'a> ContextBase<'a, &'a Positioned<Field>> {
         argument: &mut Argument,
         into: &mut Supplied<'v>,
     ) -> Option<Box<ServerError>> {
-        let rules = self.schema_env.registry.input;
         let arguments = &self.item.node.arguments;
         self.query_env
-            .argument_into(arguments, name, rules, argument, into)
+            .argument_into(arguments, name, argument, into)
     }
 
     /// What is wrong with the value of an argument.

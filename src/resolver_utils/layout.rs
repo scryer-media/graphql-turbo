@@ -3310,8 +3310,9 @@ pub(super) unsafe fn read_args(
 
     let values = ctx.values();
     let mut read = Read { of: &[], at: to };
+    let mut argument = Argument::default();
+    argument.enter(ctx.schema_env.registry.input);
     for (index, ArgPlace(ops, offset)) in of.iter().enumerate() {
-        let mut argument = Argument::default();
         let name = names.get(index).copied().unwrap_or_default();
         let mut value = Supplied::absent(&values);
         let err = match ctx.argument_into(name, &mut argument, &mut value) {
