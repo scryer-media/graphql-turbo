@@ -230,9 +230,14 @@ impl Spent {
     ///
     /// The variables are only counted for a batch. Otherwise the [`Values`] have them,
     /// as hardly any request gets as far as the limit without them.
+    // Without a batch it is one addition, which takes less than a call.
+    #[inline]
     pub(crate) fn add_own_values(&self, query_bytes: u32, batched: Option<&Variables>) {
         // A value takes at least one byte there.
-        let own = (query_bytes as usize).saturating_add(batched.map_or(0, weight_of_all));
+        let mut own = query_bytes as usize;
+        if let Some(variables) = batched {
+            own = own.saturating_add(weight_of_all(variables));
+        }
         self.own_values.fetch_add(own, Ordering::Relaxed);
     }
 }
@@ -561,6 +566,7 @@ pub(crate) const fn weight_of_text(bytes: usize) -> usize {
     1 + bytes / TEXT_PER_VALUE
 }
 
+#[inline(never)]
 fn weight_of_all(variables: &Variables) -> usize {
     variables.values().map(weight).sum()
 }

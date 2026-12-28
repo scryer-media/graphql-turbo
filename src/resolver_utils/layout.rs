@@ -3313,14 +3313,15 @@ pub(super) unsafe fn read_args(
     for (index, ArgPlace(ops, offset)) in of.iter().enumerate() {
         let mut argument = Argument::default();
         let name = names.get(index).copied().unwrap_or_default();
-        let err = match ctx.argument(&values, name, &mut argument) {
-            Ok(mut value) => {
+        let mut value = Supplied::absent(&values);
+        let err = match ctx.argument_into(name, &mut argument, &mut value) {
+            None => {
                 // SAFETY: `of` is right, so there is room for it.
                 let error = unsafe { read_one(ops.get(), to.add(*offset), &mut value) };
                 value.discard();
                 error.map(|error| argument.refused(error))
             }
-            Err(err) => Some(err),
+            err => err,
         };
         if err.is_some() {
             // Before the error is returned: it would stay in memory if one of them panics

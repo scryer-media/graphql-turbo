@@ -3,7 +3,11 @@
 
 //! Runs requests against a schema.
 
-use std::sync::Arc;
+use std::{
+    pin::Pin,
+    sync::Arc,
+    task::{Context, Poll, ready},
+};
 
 use futures_util::{
     future::{BoxFuture, FutureExt},
@@ -235,7 +239,7 @@ impl SchemaInner {
                 .unwrap_or_else(|| Extensions::new(&[], self.env.clone(), Default::default()));
             prepare_request(extensions, &mut request, &self.env.registry, &self.checks).await
         };
-        prepare.then(move |prepared| async move {
+        InTurn::new(prepare, move |prepared| async move {
             let (env, cache_control) = match prepared {
                 Ok(prepared) => prepared,
                 Err(refusal) => return refusal.into_response(),
@@ -325,6 +329,65 @@ impl SchemaInner {
             )
         };
         Responses::Beginning(Box::pin(begin)).boxed()
+    }
+}
+
+pin_project_lite::pin_project! {
+    /// Two futures, the second of which is made from what the first one gives, and takes
+    /// its place.
+    ///
+    /// It is made there, once the first one is gone. With the futures of a library for each
+    /// step, it is up to how a program is compiled whether it is moved there instead, which
+    /// is more than some requests take for a field.
+    #[project = InTurnProject]
+    enum InTurn<A, B, F> {
+        First {
+            #[pin]
+            future: A,
+            next: F,
+        },
+        Second {
+            #[pin]
+            future: B,
+        },
+        Between,
+    }
+}
+
+impl<A, B, F> InTurn<A, B, F>
+where
+    A: Future,
+    F: Fn(A::Output) -> B + Copy,
+{
+    fn new(future: A, next: F) -> Self {
+        Self::First { future, next }
+    }
+}
+
+impl<A, B, F> Future for InTurn<A, B, F>
+where
+    A: Future,
+    B: Future,
+    F: Fn(A::Output) -> B + Copy,
+{
+    type Output = B::Output;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<B::Output> {
+        if let InTurnProject::First { future, next } = self.as_mut().project() {
+            let output = ready!(future.poll(cx));
+            let next = *next;
+            self.set(Self::Between);
+            self.set(Self::Second {
+                future: next(output),
+            });
+        }
+        match self.project() {
+            InTurnProject::Second { future } => future.poll(cx),
+            // Only after a panic, where a future is not polled any more.
+            InTurnProject::First { .. } | InTurnProject::Between => {
+                panic!("the request ended with a panic")
+            }
+        }
     }
 }
 

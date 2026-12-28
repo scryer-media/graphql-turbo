@@ -117,6 +117,18 @@ impl<'a> Supplied<'a> {
         }
     }
 
+    /// One that is left out, until it is put in here. There is nothing to count for it.
+    #[inline]
+    pub(crate) const fn absent(values: &'a Values<'a>) -> Self {
+        Self::new(Source::Absent, values, Charged::ELSEWHERE)
+    }
+
+    /// Takes the receipt for the value that was put in here.
+    #[inline]
+    pub(crate) const fn charge(&mut self, charged: Charged) {
+        self.charged = charged;
+    }
+
     /// Something that is part of this, so it counted with it.
     #[inline]
     pub(crate) const fn part<'p>(&self, from: Source<'p>) -> Supplied<'p>

@@ -39,7 +39,7 @@ use crate::{
     },
     resolver_utils::{Source, Supplied},
     schema::{IntrospectionMode, SchemaEnv},
-    spent::{Answer, Batch, Charged, Spent, Values},
+    spent::{Answer, Batch, Charged, Spent, Values, text_weight},
     validation::Limits,
 };
 
@@ -565,8 +565,13 @@ pub(crate) struct Argument {
 impl Drop for Argument {
     #[inline]
     fn drop(&mut self) {
-        if let Some(before) = self.before {
+        #[inline(never)]
+        fn leave(before: InputRules) {
             before.enter();
+        }
+
+        if let Some(before) = self.before {
+            leave(before);
         }
     }
 }
@@ -582,9 +587,16 @@ impl Argument {
     /// Makes the rules of the schema those of this thread, until this is dropped.
     /// The default ones are there already, and asking for them takes less than the
     /// variable of a thread.
+    #[inline]
     pub(crate) fn enter(&mut self, rules: InputRules) {
+        // Out of line, so that nothing of it is done for the default ones.
+        #[inline(never)]
+        fn enter(rules: InputRules) -> InputRules {
+            rules.enter()
+        }
+
         if rules != InputRules::DEFAULT {
-            self.before = Some(rules.enter());
+            self.before = Some(enter(rules));
         }
     }
 
@@ -599,16 +611,48 @@ impl Argument {
         values: &'v Values<'v>,
         rules: InputRules,
     ) -> Result<Supplied<'v>, Box<ServerError>> {
+        let mut supplied = Supplied::absent(values);
+        match self.find_into(value, env, variable, rules, &mut supplied) {
+            None => Ok(supplied),
+            Some(err) => Err(err),
+        }
+    }
+
+    /// The same, but the value is put where it is read, into one that is absent. To hand it
+    /// over takes about as much as to read a number.
+    // For what reads the arguments of a lot of objects. It is in there as a whole.
+    #[inline(always)]
+    fn find_into<'v>(
+        &mut self,
+        value: Option<&'v Positioned<InputValue>>,
+        env: Option<&'v QueryEnv>,
+        variable: &FindVariable<'_, 'v>,
+        rules: InputRules,
+        into: &mut Supplied<'v>,
+    ) -> Option<Box<ServerError>> {
         self.enter(rules);
         let Some(value) = value else {
             self.is_absent = true;
-            // There is nothing to count.
-            return Ok(Supplied::new(Source::Absent, values, Charged::ELSEWHERE));
+            return None;
         };
         self.pos = value.pos;
-        let (value, charged) = read_input_value(&value.node, value.pos, env, *values, variable)?;
-        self.is_absent = matches!(value, Source::Absent);
-        Ok(Supplied::new(value, values, charged))
+        let values = into.values();
+        let read = read_input_value(
+            &value.node,
+            value.pos,
+            env,
+            values,
+            variable,
+            &mut into.from,
+        );
+        match read {
+            Ok(charged) => {
+                into.charge(charged);
+                self.is_absent = matches!(into.from, Source::Absent);
+                None
+            }
+            Err(err) => Some(err),
+        }
     }
 
     #[inline]
@@ -660,12 +704,30 @@ impl QueryEnv {
         rules: InputRules,
         argument: &mut Argument,
     ) -> Result<Supplied<'v>, Box<ServerError>> {
+        let mut supplied = Supplied::absent(values);
+        match self.argument_into(arguments, name, rules, argument, &mut supplied) {
+            None => Ok(supplied),
+            Some(err) => Err(err),
+        }
+    }
+
+    /// See [`Argument::find_into`].
+    #[inline(always)]
+    fn argument_into<'v>(
+        &'v self,
+        arguments: &'v Arguments,
+        name: &str,
+        rules: InputRules,
+        argument: &mut Argument,
+        into: &mut Supplied<'v>,
+    ) -> Option<Box<ServerError>> {
         let value = arguments
             .iter()
             .find(|(it, _)| is_same_name(it.node.as_str(), name))
             .map(|(_, value)| value);
-        let variable = |name: &str, pos| self.var_value(*values, name, pos);
-        argument.find(value, Some(self), &variable, values, rules)
+        let values = into.values();
+        let variable = |name: &str, pos| self.var_value(values, name, pos);
+        argument.find_into(value, Some(self), &variable, rules, into)
     }
 
     /// The value of a variable, without looking whether there is to be one.
@@ -698,7 +760,7 @@ impl QueryEnv {
     /// The value of a variable, `None` if the request leaves it out.
     fn var_value(
         &self,
-        values: Values<'_>,
+        values: &Values<'_>,
         name: &str,
         pos: Pos,
     ) -> Result<Option<(&Value, Charged)>, Box<ServerError>> {
@@ -727,9 +789,13 @@ impl QueryEnv {
 
     #[inline]
     pub(crate) fn values(&self, limits: &Limits) -> Values<'_> {
-        // Those of a batch are counted when it starts.
-        let variables = (self.1.is_some() || self.0.batch.is_none()).then_some(&self.variables);
-        Values::new(self.spent(), limits.input_values, variables)
+        let (spent, variables) = match (&self.1, &self.0.batch) {
+            (Some(answer), _) => (&answer.spent, Some(&self.variables)),
+            // Those of a batch are counted when it starts.
+            (None, Some(batch)) => (&batch.spent, None),
+            (None, None) => (&self.0.answer.spent, Some(&self.variables)),
+        };
+        Values::new(spent, limits.input_values, variables)
     }
 
     fn resolve_input_value(
@@ -750,9 +816,10 @@ impl QueryEnv {
         pos: Pos,
     ) -> Result<(Source<'v>, Charged), Box<ServerError>> {
         let values = self.values(limits);
-        read_input_value(value, pos, None, values, &|name, pos| {
-            self.var_value(values, name, pos)
-        })
+        let variable = |name: &str, pos| self.var_value(&values, name, pos);
+        let mut from = Source::Absent;
+        let charged = read_input_value(value, pos, None, &values, &variable, &mut from)?;
+        Ok((from, charged))
     }
 }
 
@@ -760,41 +827,75 @@ impl QueryEnv {
 pub(crate) type FindVariable<'a, 'v> =
     dyn Fn(&str, Pos) -> Result<Option<(&'v Value, Charged)>, Box<ServerError>> + 'a;
 
-/// Counts what is written in a value, and copies it. A variable is lent, and with an
-/// `env` a list or an object is not copied either.
+/// Counts what is written in a value, and copies it, `into` one that is absent. A variable
+/// is lent, and with an `env` a list or an object is not copied either.
+// Most arguments are one of those in here, and are read for each of a lot of objects. So
+// it is part of whoever reads them, which the compiler leaves out if it is not told, and
+// looks once at what the value is.
+#[inline(always)]
 fn read_input_value<'v>(
+    value: &'v InputValue,
+    pos: Pos,
+    env: Option<&'v QueryEnv>,
+    values: &Values<'v>,
+    variable: &FindVariable<'_, 'v>,
+    into: &mut Source<'v>,
+) -> Result<Charged, Box<ServerError>> {
+    let counted = |weight| match values.add(weight) {
+        Some(charged) => Ok(charged),
+        None => Err(Box::new(values.error(Some(pos)))),
+    };
+    match value {
+        // It counts what it reads.
+        InputValue::Variable(name) => Ok(match variable(name, pos)? {
+            Some((value, charged)) => {
+                *into = Source::Lent(value);
+                charged
+            }
+            // There is nothing to count.
+            None => Charged::ELSEWHERE,
+        }),
+        InputValue::Number(number) => {
+            let charged = counted(1)?;
+            *into = Source::Owned(Value::Number(*number));
+            Ok(charged)
+        }
+        InputValue::Boolean(value) => {
+            let charged = counted(1)?;
+            *into = Source::Owned(Value::Boolean(*value));
+            Ok(charged)
+        }
+        InputValue::String(text) => {
+            let charged = counted(text_weight(text))?;
+            *into = Source::Owned(Value::String(text.clone()));
+            Ok(charged)
+        }
+        _ => read_other_value(value, pos, env, *values, variable, into),
+    }
+}
+
+/// The same for the other kinds of values.
+#[inline(never)]
+fn read_other_value<'v>(
     value: &'v InputValue,
     pos: Pos,
     env: Option<&'v QueryEnv>,
     values: Values<'v>,
     variable: &FindVariable<'_, 'v>,
-) -> Result<(Source<'v>, Charged), Box<ServerError>> {
-    // It counts what it reads.
-    if let InputValue::Variable(name) = value {
-        return Ok(match variable(name, pos)? {
-            Some((value, charged)) => (Source::Lent(value), charged),
-            // There is nothing to count.
-            None => (Source::Absent, Charged::ELSEWHERE),
-        });
-    }
+    into: &mut Source<'v>,
+) -> Result<Charged, Box<ServerError>> {
     let Some(charged) = values.spend_literal(value) else {
         return Err(Box::new(values.error(Some(pos))));
     };
-    let owned = |value| Ok((Source::Owned(value), charged));
-    // Most are one of the first three, for which this is all.
-    match value {
-        InputValue::Number(number) => return owned(Value::Number(*number)),
-        InputValue::Boolean(value) => return owned(Value::Boolean(*value)),
-        InputValue::String(text) => return owned(Value::String(text.clone())),
-        InputValue::List(_) | InputValue::Object(_) => {
-            if let Some(env) = env {
-                check_variables(value, pos, variable)?;
-                return Ok((Source::written(value, env), charged));
-            }
-        }
-        _ => {}
+    if let InputValue::List(_) | InputValue::Object(_) = value
+        && let Some(env) = env
+    {
+        check_variables(value, pos, variable)?;
+        *into = Source::written(value, env);
+    } else {
+        *into = Source::from(resolve_input_value(value, pos, variable, charged)?);
     }
-    resolve_input_value(value, pos, variable, charged).map(|value| (Source::from(value), charged))
+    Ok(charged)
 }
 
 /// Counts the variables in a value, each as often as it is there. It is an error if
@@ -897,6 +998,21 @@ impl<'a> ContextBase<'a, &'a Positioned<Field>> {
         let rules = self.schema_env.registry.input;
         self.query_env
             .argument(values, &self.item.node.arguments, name, rules, argument)
+    }
+
+    /// The same, but the value is put into one that is absent.
+    // Only for code that is there once.
+    #[inline(always)]
+    pub(crate) fn argument_into<'v>(
+        &'v self,
+        name: &str,
+        argument: &mut Argument,
+        into: &mut Supplied<'v>,
+    ) -> Option<Box<ServerError>> {
+        let rules = self.schema_env.registry.input;
+        let arguments = &self.item.node.arguments;
+        self.query_env
+            .argument_into(arguments, name, rules, argument, into)
     }
 
     /// What is wrong with the value of an argument.

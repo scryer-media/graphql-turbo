@@ -1511,8 +1511,9 @@ pub struct Registry {
 #[derive(Default)]
 pub(crate) struct Recent {
     places: Vec<Option<RegisteredType>>,
-    /// Which Rust type each one is.
-    identities: HashMap<Text, Identity>,
+    /// Which Rust type each one is, by where it is in [`Registry::types`]. `None` for one
+    /// that is put there in another way.
+    identities: Vec<Option<Identity>>,
 }
 
 #[derive(Clone, Copy)]
@@ -1536,6 +1537,22 @@ pub(crate) enum Identity {
 }
 
 impl Recent {
+    /// Whether the type at this place is known to be another one.
+    fn is_other(&self, at: usize, identity: Identity) -> bool {
+        let known = self.identities.get(at).copied().flatten();
+        known.is_some_and(|known| known != identity)
+    }
+
+    fn identify(&mut self, at: usize, identity: Identity) {
+        if self.identities.is_empty() {
+            self.identities.reserve(Self::PLACES);
+        }
+        if self.identities.len() <= at {
+            self.identities.resize(at + 1, None);
+        }
+        self.identities[at] = Some(identity);
+    }
+
     /// Each type has one place, which it may lose to another.
     const PLACES: usize = 64;
 
@@ -1803,8 +1820,8 @@ impl Registry {
         {
             return;
         }
-        match self.types.get(&name) {
-            Some(ty) => {
+        match self.types.get_full(&name) {
+            Some((at, _, ty)) => {
                 if let Some(prev_typename) = ty.rust_typename() {
                     if prev_typename == "__fake_type__" {
                         return;
@@ -1816,8 +1833,7 @@ impl Registry {
                             generic_name(rust_typename) != generic_name(prev_typename)
                         }
                         _ => {
-                            let other = self.recent.identities.get(&name);
-                            other.is_some_and(|other| *other != identity)
+                            self.recent.is_other(at, identity)
                                 // Most often it is the same text in the same place.
                                 || !std::ptr::eq(rust_typename, prev_typename)
                                     && rust_typename != prev_typename
@@ -1835,9 +1851,9 @@ impl Registry {
             None => {
                 // Inserting a fake type before calling the function allows recursive types to
                 // exist.
-                self.types
-                    .insert(name.clone(), type_id.create_fake_type(rust_typename));
-                self.recent.identities.insert(name.clone(), identity);
+                let fake = type_id.create_fake_type(rust_typename);
+                let (at, _) = self.types.insert_full(name.clone(), fake);
+                self.recent.identify(at, identity);
                 // The type may be made while another one is.
                 let outer = self.clash.take();
                 let ty = f(self);

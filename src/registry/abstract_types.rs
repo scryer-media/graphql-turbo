@@ -111,6 +111,10 @@ impl Registry {
 
     fn look_at_objects(&self, ty: &MetaType) -> AbstractType {
         let mut of_type = AbstractType::default();
+        // Hardly any schema has one of these, and then there is nothing to look up.
+        if !self.uses_cache_control && !self.calculates_complexity(ty) {
+            return of_type;
+        }
         for name in ty.possible_types().into_iter().flatten() {
             let Some((at, _, object)) = self.types.get_full(name) else {
                 continue;
@@ -140,6 +144,16 @@ impl Registry {
         }
         of_type.fields.retain(|_, field| field.says_something());
         of_type
+    }
+
+    /// Whether one of the objects of an interface does so for one of its fields.
+    fn calculates_complexity(&self, ty: &MetaType) -> bool {
+        // What is selected on a union is `__typename`.
+        ty.fields().is_some()
+            && ty.possible_types().into_iter().flatten().any(|name| {
+                let fields = self.types.get(name).and_then(MetaType::fields);
+                fields.is_some_and(|fields| fields.values().any(MetaField::calculates_complexity))
+            })
     }
 
     /// Marks the arguments of an interface as secret that are so for one of the types
