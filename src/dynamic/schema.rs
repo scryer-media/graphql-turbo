@@ -17,9 +17,9 @@ use graphql_turbo_parser::types::OperationType;
 #[cfg(feature = "persisted-queries")]
 use crate::persisted_queries::{LoadError, PersistedQueryManifest};
 use crate::{
-    AnyExecutor, CustomDirectiveFactory, Data, ErrorCode, Executor, ID, InputValueError,
-    IntrospectionMode, QueryEnv, Request, Response, SDLExportOptions, SchemaEnv, ServerError,
-    ServerResult, SharedData, TypeDirective, Value,
+    AnyExecutor, CustomDirectiveFactory, Data, ErrorCode, Executor, ID, InputValueError, QueryEnv,
+    Request, Response, SDLExportOptions, SchemaEnv, ServerError, ServerResult, SharedData,
+    TypeDirective, Value,
     dynamic::{
         DynamicRequest, FieldFuture, FieldValue, Object, ResolverContext, Scalar, SchemaError,
         Subscription, TypeRef, Union,
@@ -163,16 +163,6 @@ impl SchemaBuilder {
             scalar.validator = validator;
             self.types
                 .insert(Text::Borrowed(name), Type::Scalar(scalar));
-        }
-
-        // create introspection types
-        if matches!(
-            self.settings.introspection_mode,
-            IntrospectionMode::Enabled | IntrospectionMode::IntrospectionOnly
-        ) {
-            registry.create_introspection_types();
-        } else {
-            registry.refuse_introspection_names();
         }
 
         let finished = self.settings.finish(registry)?;
@@ -1294,7 +1284,6 @@ mod tests {
         assert_eq!(response.data, Value::Null);
         assert_eq!(response.errors[0].message, "Introspection is disabled.");
 
-        // The query object has no such fields.
         let schema = build()
             .disable_introspection()
             .enable_federation()

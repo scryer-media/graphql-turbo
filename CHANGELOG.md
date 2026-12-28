@@ -55,6 +55,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   wait. All of them were begun at once, each with a future of its own, whatever the size
   of the list. The order and the results are the same. A `DataLoader` that is asked by
   more fields than that gets the keys in several batches.
+- Dynamic schemas: with `SchemaBuilder::disable_introspection`, `__schema` and `__type` are
+  errors of these fields, "Introspection is disabled.", as in a schema of Rust types and
+  as with `Request::disable_introspection`. `__type` is null and the other fields of the
+  request are answered. The whole request was refused, with "Unknown field". The code is
+  `INTROSPECTION_DISABLED` as before. The types of introspection are in
+  `Schema::registry` and `Schema::names` then as well.
+- `SchemaBuilder::with_sorted_fields` and `with_sorted_enums` sort all types, also those
+  that are registered after them.
 - A value of a type that is not nullable, such as `JSON!`, is an error if it is `null`: at
   the field, with the code `INTERNAL_SERVER_ERROR`, and the nearest parent that may be null
   is null. `Json(None)`, `Json(Value::Null)` and `serde_json::Value::Null` gave `null`

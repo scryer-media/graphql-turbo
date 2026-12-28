@@ -13,7 +13,6 @@ use std::{
 use crate::persisted_queries::PersistedQueries;
 use crate::{
     InputType, ObjectType, OutputType, ServerError, SubscriptionType,
-    by_name::sort_map,
     context::Data,
     custom_directive::CustomDirectiveFactory,
     hash::{HashMap, HashSet},
@@ -171,31 +170,13 @@ impl<Query, Mutation, Subscription> SchemaBuilder<Query, Mutation, Subscription>
 
     /// Make all fields sorted on introspection queries.
     pub fn with_sorted_fields(mut self) -> Self {
-        use crate::registry::MetaType;
-        for ty in self.parts.registry.types.values_mut() {
-            match ty {
-                MetaType::Object { fields, .. } | MetaType::Interface { fields, .. } => {
-                    sort_map(fields);
-                }
-                MetaType::InputObject { input_fields, .. } => {
-                    sort_map(input_fields);
-                }
-                MetaType::Scalar { .. } | MetaType::Enum { .. } | MetaType::Union { .. } => {
-                    // have no fields
-                }
-            }
-        }
+        self.parts.settings.sorted_fields = true;
         self
     }
 
     /// Make all enum variants sorted on introspection queries.
     pub fn with_sorted_enums(mut self) -> Self {
-        use crate::registry::MetaType;
-        for ty in &mut self.parts.registry.types.values_mut() {
-            if let MetaType::Enum { enum_values, .. } = ty {
-                sort_map(enum_values);
-            }
-        }
+        self.parts.settings.sorted_enums = true;
         self
     }
 
@@ -475,7 +456,6 @@ fn create_registry(
     let mut registry = Registry::new(names, ignore_name_conflicts);
 
     (roots.query.create)(&mut registry);
-    registry.create_introspection_types();
     for root in [mutation, subscription].into_iter().flatten() {
         (root.create)(&mut registry);
     }

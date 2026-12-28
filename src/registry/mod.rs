@@ -37,6 +37,7 @@ use crate::parser::types::plan::QueryField;
 use crate::{
     Any, Context, CustomDirectiveFactory, ID, InputType, InputValueError, InputValueResult,
     IntWidth, OutputType, Positioned, ScalarType, ServerResult, SubscriptionType, Value,
+    by_name::sort_map,
     hash::{HashMap, HashSet, IndexMap, IndexSet},
     int_width::InputRules,
     model::__Schema,
@@ -2641,7 +2642,7 @@ impl Registry {
 
     /// What introspection adds must not be there: it would take its place, or have it
     /// replaced.
-    pub(crate) fn refuse_introspection_names(&mut self) {
+    fn refuse_introspection_names(&mut self) {
         let mut is_there = INTROSPECTION_TYPES
             .iter()
             .filter(|name| self.types.contains_key(**name))
@@ -2853,6 +2854,28 @@ impl Registry {
             Some(MetaType::Enum { description, .. }) => *description = Some(desc),
             Some(MetaType::InputObject { description, .. }) => *description = Some(desc),
             None => {}
+        }
+    }
+
+    /// Puts the fields of all types in the order of their names.
+    pub(crate) fn sort_fields(&mut self) {
+        for ty in self.types.values_mut() {
+            match ty {
+                MetaType::Object { fields, .. } | MetaType::Interface { fields, .. } => {
+                    sort_map(fields);
+                }
+                MetaType::InputObject { input_fields, .. } => sort_map(input_fields),
+                MetaType::Scalar { .. } | MetaType::Enum { .. } | MetaType::Union { .. } => {}
+            }
+        }
+    }
+
+    /// Puts the values of all enums in the order of their names.
+    pub(crate) fn sort_enum_values(&mut self) {
+        for ty in self.types.values_mut() {
+            if let MetaType::Enum { enum_values, .. } = ty {
+                sort_map(enum_values);
+            }
         }
     }
 

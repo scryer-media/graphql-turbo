@@ -25,6 +25,8 @@ pub(crate) struct Settings {
     pub(crate) enable_suggestions: bool,
     pub(crate) enable_federation: bool,
     pub(crate) federation_subscription: bool,
+    pub(crate) sorted_fields: bool,
+    pub(crate) sorted_enums: bool,
     pub(crate) checks: Checks,
     pub(crate) data: Data,
     pub(crate) error_mapper: Option<ErrorMapper>,
@@ -44,6 +46,8 @@ impl Default for Settings {
             enable_suggestions: true,
             enable_federation: false,
             federation_subscription: false,
+            sorted_fields: false,
+            sorted_enums: false,
             checks: Checks::default(),
             data: Data::default(),
             error_mapper: None,
@@ -75,6 +79,15 @@ impl Settings {
         registry.enable_suggestions = self.enable_suggestions;
         registry.federation_subscription = self.federation_subscription;
         registry.enable_federation = self.enable_federation || registry.has_entities();
+        // They are there if introspection is disabled as well: it is refused where it is
+        // asked for.
+        registry.create_introspection_types();
+        if self.sorted_fields {
+            registry.sort_fields();
+        }
+        if self.sorted_enums {
+            registry.sort_enum_values();
+        }
         if registry.enable_federation {
             // The entities are in the order of this.
             registry.sort_types();
