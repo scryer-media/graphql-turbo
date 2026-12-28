@@ -23,7 +23,7 @@ use crate::{
     AnyExecutor, BatchRequest, BatchResponse, CacheControl, ContextBase, ErrorCode,
     ErrorExtensionValues, Executor, ObjectType, QueryEnv, QueryPathSegment, Request, Response,
     ServerError, ServerResult, SubscriptionType, Value, Variables,
-    budget::{Answer, Batch, Counters, Meter, Requested, Values},
+    budget::{Answer, Batch, Counters, Meter, Requested, ValueMeter, Values},
     context::{Data, QueryEnvInner, QueryPathNode, Seldom, SharedData},
     document_cache::{Passed, Prepared, PreparedOperation, selected_operation},
     executor::DynExecutor,
@@ -653,9 +653,12 @@ impl Request {
     ) -> T {
         let own = (Counters::default(), Requested::default());
         let batch = self.batch();
-        let meter = batch.map_or(Meter::new(&own.0, &own.1), |batch| batch.meter(&own.0));
+        let (meter, values) = match batch {
+            Some(batch) => (batch.meter(), batch.value_meter(&own.0)),
+            None => (Meter::new(&own.0, &own.1), ValueMeter::new(&own.0, &own.1)),
+        };
         meter.add_own_values(query_bytes, &self.variables);
-        step(meter.step_values(limits.input_values, &self.variables))
+        step(values.step_values(limits.input_values, &self.variables))
     }
 }
 
@@ -921,9 +924,7 @@ async fn prepare_request(
 
     let (answer, requested) = (Answer::default(), Requested::default());
     let batch = request.batch();
-    let meter = batch.map_or(Meter::new(&answer.counters, &requested), |batch| {
-        batch.meter(&answer.counters)
-    });
+    let meter = batch.map_or(Meter::new(&answer.counters, &requested), Batch::meter);
     meter.add_own_values(query_bytes, &request.variables);
     #[cfg(feature = "dynamic-schema")]
     let is_unchecked = !is_checked && !schema_env.types.is_empty();

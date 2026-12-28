@@ -8,7 +8,7 @@ use std::sync::atomic::Ordering;
 use graphql_turbo_value::{Value as InputValue, Variables};
 
 use super::{
-    BatchValues, Counters, Meter, Requested,
+    BatchValues, Counters, Meter, Requested, ValueMeter,
     weight::{literal_weight, literal_weight_of_items, weight, weight_of_items},
 };
 use crate::{ErrorCode, Pos, ServerError, Value, error::InputErrorParts};
@@ -27,7 +27,7 @@ impl<'a> Meter<'a> {
         let own = query_bytes as usize;
         let own_values = &self.requested.own_values;
         let fit = |own| u32::try_from(own).unwrap_or(u32::MAX);
-        if self.batch.is_some() {
+        if self.is_shared {
             let own = fit(own.saturating_add(weight_of_all(variables)));
             let add = |others: u32| Some(others.saturating_add(own));
             // It never fails.
@@ -36,7 +36,9 @@ impl<'a> Meter<'a> {
             own_values.store(fit(own), Ordering::Relaxed);
         }
     }
+}
 
+impl<'a> ValueMeter<'a> {
     /// Counts the input values that the fields of a request with these `variables` hold.
     #[inline]
     pub(crate) fn values(self, limit: usize, variables: &'a Variables) -> Values<'a> {
@@ -45,7 +47,7 @@ impl<'a> Meter<'a> {
             limit,
             of: match self.batch {
                 None => Of::Fields(variables),
-                Some(batch) => Of::BatchFields(&batch.values),
+                Some(batch) => Of::BatchFields(batch),
             },
         }
     }
@@ -60,7 +62,7 @@ impl<'a> Meter<'a> {
                 self.own.sure_values.store(limit, Ordering::Relaxed);
                 Of::Step(variables)
             }
-            Some(batch) => Of::BatchStep(&batch.values),
+            Some(batch) => Of::BatchStep(batch),
         };
         Values {
             of,

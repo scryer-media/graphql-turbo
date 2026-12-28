@@ -365,29 +365,42 @@ pub fn arg_or<T: InputType>(ctx: &Context<'_>, _name: &str) -> Result<Option<T>,
     ctx.never()
 }
 
-#[doc(hidden)]
-pub fn text<'a>(ctx: &Context<'a>, _name: &str) -> Result<&'a str, Box<ServerError>> {
-    ctx.never()
+macro_rules! readers {
+    ($text:ident, $text_or:ident, $text_opt:ident, $text_opt_or:ident) => {
+        #[doc(hidden)]
+        pub fn $text<'a>(ctx: &Context<'a>, _name: &str) -> Result<&'a str, Box<ServerError>> {
+            ctx.never()
+        }
+
+        #[doc(hidden)]
+        pub fn $text_or<'a>(
+            ctx: &Context<'a>,
+            _name: &str,
+        ) -> Result<Option<&'a str>, Box<ServerError>> {
+            ctx.never()
+        }
+
+        #[doc(hidden)]
+        pub fn $text_opt<'a>(
+            ctx: &Context<'a>,
+            _name: &str,
+        ) -> Result<Option<&'a str>, Box<ServerError>> {
+            ctx.never()
+        }
+
+        #[doc(hidden)]
+        #[allow(clippy::option_option)]
+        pub fn $text_opt_or<'a>(
+            ctx: &Context<'a>,
+            _name: &str,
+        ) -> Result<Option<Option<&'a str>>, Box<ServerError>> {
+            ctx.never()
+        }
+    };
 }
 
-#[doc(hidden)]
-pub fn text_or<'a>(ctx: &Context<'a>, _name: &str) -> Result<Option<&'a str>, Box<ServerError>> {
-    ctx.never()
-}
-
-#[doc(hidden)]
-pub fn text_opt<'a>(ctx: &Context<'a>, _name: &str) -> Result<Option<&'a str>, Box<ServerError>> {
-    ctx.never()
-}
-
-#[doc(hidden)]
-#[allow(clippy::option_option)]
-pub fn text_opt_or<'a>(
-    ctx: &Context<'a>,
-    _name: &str,
-) -> Result<Option<Option<&'a str>>, Box<ServerError>> {
-    ctx.never()
-}
+readers!(first_text, first_text_or, first_text_opt, first_text_opt_or);
+readers!(text, text_or, text_opt, text_opt_or);
 
 /// What the validators of such an argument look at.
 #[doc(hidden)]

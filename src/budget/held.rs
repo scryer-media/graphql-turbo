@@ -86,10 +86,16 @@ impl Counters {
 
     /// Counts some that are read, if as many were there before. Otherwise nothing is counted,
     /// and [`Values::add`](super::Values::add) says whether there may be as many. That is so
-    /// for each of a batch.
+    /// for each of a batch. The first that a resolver reads count on from what the others
+    /// hold, as after [`Counters::begin_values`].
     #[inline]
-    pub(crate) fn add_as_before(&self, count: usize) -> bool {
-        let values = self.values.load(Ordering::Relaxed).saturating_add(count);
+    pub(crate) fn add_as_before<const FIRST: bool>(&self, count: usize) -> bool {
+        let before = if FIRST {
+            &self.held_values
+        } else {
+            &self.values
+        };
+        let values = before.load(Ordering::Relaxed).saturating_add(count);
         let is_sure = values <= self.sure_values.load(Ordering::Relaxed);
         if is_sure {
             self.values.store(values, Ordering::Relaxed);
@@ -246,6 +252,15 @@ mod value_tests {
             of.len()
         }
 
+        async fn lent(&self, ctx: &Context<'_>, #[graphql(default)] text: &str) -> Option<usize> {
+            turn().await;
+            // The most is what each of the ten holds with a list and a text, and the text of
+            // the last one.
+            let held = ctx.query_env.held_values()[0];
+            assert!(held <= 10 * 5, "{held}");
+            Some(text.len())
+        }
+
         /// Ends the object, and all that waits in it.
         async fn ends(&self) -> Result<usize> {
             turn().await;
@@ -373,6 +388,9 @@ mod value_tests {
             "guarded(of: $of)",
             // This is dropped while it waits.
             "never(of: $of) ends",
+            // What the one before read is not of the text after it.
+            "now(of: $of) lent",
+            "now(of: $of) lent(text: \"a\") later(of: $of)",
             "a: later(of: $of) b: later(of: $of) now(of: $of)",
         ] {
             left(&schema, field, 10).await;

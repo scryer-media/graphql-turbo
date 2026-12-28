@@ -5870,7 +5870,7 @@ mod tests {
     fn a_validated_object_with_defaults() {
         use crate::{
             Variables,
-            budget::{Counters, Meter, Requested},
+            budget::{Counters, Requested, ValueMeter},
         };
 
         let _all = ALL.lock().unwrap();
@@ -5885,7 +5885,7 @@ mod tests {
             MADE.store(0, Ordering::Relaxed);
             let (counters, requested) = (Counters::default(), Requested::default());
             let variables = Variables::default();
-            let values = Meter::new(&counters, &requested).values(limit, &variables);
+            let values = ValueMeter::new(&counters, &requested).values(limit, &variables);
             let mut value = Supplied::absent(&values);
             value.from = Source::Lent(&right);
             let read = Defaults::read_value(&mut value).ok();

@@ -50,8 +50,14 @@ impl Arg<'_> {
         self.process_with.is_some() || self.validator.is_some()
     }
 
-    /// The value of an argument, or a return from the function around it.
-    fn value(&self, crate_name: &syn::Path, outcome: &Ident) -> TokenStream {
+    /// Whether the resolver borrows it from the request.
+    fn is_lent(&self) -> bool {
+        Text::of(self.ty).is_some()
+    }
+
+    /// The value of an argument, or a return from the function around it. For one that
+    /// is lent and `is_first`, the reader does what `begin_args` does for others.
+    fn value(&self, crate_name: &syn::Path, outcome: &Ident, is_first: bool) -> TokenStream {
         let Self {
             name,
             default,
@@ -70,11 +76,15 @@ impl Arg<'_> {
             code!([stop] ::std::result::Result::Err(__err) => #stop,)
         };
         let borrowed = |text: Text| {
-            let name = match (text.is_optional, default.is_some()) {
-                (false, false) => "text",
-                (false, true) => "text_or",
-                (true, false) => "text_opt",
-                (true, true) => "text_opt_or",
+            let name = match (text.is_optional, default.is_some(), is_first) {
+                (false, false, false) => "text",
+                (false, false, true) => "first_text",
+                (false, true, false) => "text_or",
+                (false, true, true) => "first_text_or",
+                (true, false, false) => "text_opt",
+                (true, false, true) => "first_text_opt",
+                (true, true, false) => "text_opt_or",
+                (true, true, true) => "first_text_opt_or",
             };
             let value = match (text.is_optional, text.is_cow) {
                 (_, false) => quote!(value),
@@ -150,7 +160,7 @@ impl Arg<'_> {
         let read = if is_read {
             mutable.map(|mutable| quote!(#odd let #mutable #ident = #ident;))
         } else {
-            let value = self.value(crate_name, outcome);
+            let value = self.value(crate_name, outcome, false);
             Some(quote!(#odd let #mutable #ident: #written = #value;))
         };
         let process = process_with
@@ -290,10 +300,12 @@ impl Method<'_> {
         {
             // A variable for it would be code to drop it, for a call that it is moved
             // into at once.
-            let value = arg.value(crate_name, &outcome);
+            let begin =
+                (!arg.is_lent()).then(|| quote!(#crate_name::resolver_utils::begin_args(__ctx);));
+            let value = arg.value(crate_name, &outcome, true);
             let call = quote_spanned!(self.at=> self.#ident(__ctx, #value));
-            return code! {[crate_name, constructor, sent, call] {
-                #crate_name::resolver_utils::begin_args(__ctx);
+            return code! {[crate_name, constructor, sent, call, begin] {
+                #begin
                 #crate_name::resolver_utils::#constructor(#sent #call)
             }};
         }

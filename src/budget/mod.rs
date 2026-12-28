@@ -137,11 +137,19 @@ pub(crate) struct Requested {
 #[derive(Clone, Copy)]
 pub(crate) struct Meter<'a> {
     pub(crate) counters: &'a Counters,
-    /// The one for the input values, which is of the request itself also in a batch.
-    own: &'a Counters,
     pub(crate) requested: &'a Requested,
-    /// What it has together with others if it is in a batch.
-    batch: Option<&'a Batch>,
+    /// Whether other requests count there at the same time.
+    // The rest for the input values is in a `ValueMeter`: this is at hand for each field.
+    is_shared: bool,
+}
+
+/// Where a request counts its input values, which it does for itself also in a batch.
+#[derive(Clone, Copy)]
+pub(crate) struct ValueMeter<'a> {
+    own: &'a Counters,
+    requested: &'a Requested,
+    /// Those of all requests of its batch if it is in one.
+    batch: Option<&'a BatchValues>,
 }
 
 impl<'a> Meter<'a> {
@@ -150,7 +158,18 @@ impl<'a> Meter<'a> {
     pub(crate) const fn new(counters: &'a Counters, requested: &'a Requested) -> Self {
         Self {
             counters,
-            own: counters,
+            requested,
+            is_shared: false,
+        }
+    }
+}
+
+impl<'a> ValueMeter<'a> {
+    /// For a request alone, or an event.
+    #[inline]
+    pub(crate) const fn new(own: &'a Counters, requested: &'a Requested) -> Self {
+        Self {
+            own,
             requested,
             batch: None,
         }
@@ -165,14 +184,23 @@ impl Batch {
         }
     }
 
-    /// Where one of its requests counts, which has these for itself.
+    /// Where its requests count.
     #[inline]
-    pub(crate) const fn meter<'a>(&'a self, own: &'a Counters) -> Meter<'a> {
+    pub(crate) const fn meter(&self) -> Meter<'_> {
         Meter {
             counters: &self.counters,
+            requested: &self.requested,
+            is_shared: true,
+        }
+    }
+
+    /// Where one of its requests counts its input values, which has these for itself.
+    #[inline]
+    pub(crate) const fn value_meter<'a>(&'a self, own: &'a Counters) -> ValueMeter<'a> {
+        ValueMeter {
             own,
             requested: &self.requested,
-            batch: Some(self),
+            batch: Some(&self.values),
         }
     }
 
@@ -239,13 +267,13 @@ mod tests {
 
         let list = value!([1, 2, 3, 4, 5]);
         let (own, none) = (Counters::default(), Variables::default());
-        let values = || batch.meter(&own).values(10, &none);
+        let values = || batch.value_meter(&own).values(10, &none);
         assert!(values().spend(&list).is_some());
         assert!(values().spend(&list).is_none());
 
-        batch.meter(&own).add_bytes(6);
+        batch.meter().add_bytes(6);
         assert!(batch.counters.noted(&limits).is_ok());
-        batch.meter(&own).add_bytes(6);
+        batch.meter().add_bytes(6);
         let err = batch.counters.noted(&limits).unwrap_err();
         assert_eq!(err.code, Some(ErrorCode::ResponseTooLarge));
     }
@@ -258,7 +286,7 @@ mod tests {
         let first = Counters::default();
         Meter::new(&first, &requested).add_own_values(5, &variables);
         for counters in [first, Counters::default(), Counters::default()] {
-            let values = Meter::new(&counters, &requested).values(10, &variables);
+            let values = ValueMeter::new(&counters, &requested).values(10, &variables);
             assert!(values.add(10 + 5 + 4).is_some());
             assert!(values.add(1).is_none());
         }
@@ -270,9 +298,9 @@ mod tests {
         let (batch, own) = (Batch::default(), Counters::default());
         let variables = Variables::from_value(value!({ "list": [1, 2, 3] }));
         for _ in 0..2 {
-            batch.meter(&own).add_own_values(5, &variables);
+            batch.meter().add_own_values(5, &variables);
         }
-        let values = || batch.meter(&own).values(10, &variables);
+        let values = || batch.value_meter(&own).values(10, &variables);
         assert!(values().add(10 + 5 + 4).is_some());
         assert!(values().add(5 + 4).is_some());
         assert!(values().add(1).is_none());

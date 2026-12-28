@@ -28,7 +28,7 @@ use crate::{
     Error, ErrorCode, InputType, InputValueError, Lookahead, Name, OneofObjectType, OutputType,
     PathSegment, Pos, Positioned, Response, Result, ServerError, ServerResult, UploadValue, Value,
     budget::{
-        Answer, Batch, Charged, Counters, HeldValues, Meter, Peers, Requested, Values,
+        Answer, Batch, Charged, Counters, HeldValues, Meter, Peers, Requested, ValueMeter, Values,
         connection::Answering, text_weight,
     },
     document_cache::Prepared,
@@ -207,7 +207,7 @@ impl QueryEnv {
             return Meter::new(&event.counters, &self.0.requested);
         }
         match self.0.peers.as_deref().and_then(Peers::batch) {
-            Some(batch) => batch.meter(&self.0.answer.counters),
+            Some(batch) => batch.meter(),
             None => Meter::new(&self.0.answer.counters, &self.0.requested),
         }
     }
@@ -224,18 +224,21 @@ impl QueryEnv {
         self.answer().counters.begin_values();
     }
 
-    /// Counts a text that is lent to a resolver, or null in its place. `false` if there may
-    /// not be as many values.
+    /// Counts a value of that weight, which is lent to a resolver. `false` if there may not
+    /// be as many values. With `FIRST` the resolver holds no others.
     #[inline]
-    pub(crate) fn lend_text(&self, limits: &Limits, text: Option<&str>) -> bool {
-        let count = text.map_or(1, text_weight);
-        self.answer().counters.add_as_before(count) || self.add_values(limits, count)
+    pub(crate) fn lend<const FIRST: bool>(&self, weight: usize) -> bool {
+        let counters = &self.answer().counters;
+        counters.add_as_before::<FIRST>(weight) || self.add_values(weight, FIRST)
     }
 
     #[cold]
     #[inline(never)]
-    fn add_values(&self, limits: &Limits, count: usize) -> bool {
-        self.values(limits).add(count).is_some()
+    fn add_values(&self, count: usize, is_first: bool) -> bool {
+        if is_first {
+            self.begin_values();
+        }
+        self.values(&self.limits).add(count).is_some()
     }
 
     /// What resolvers hold of the request, and of its batch if it is in one.
@@ -295,7 +298,7 @@ impl QueryEnv {
     #[inline(never)]
     fn tell_limits_used(&self, used: &LimitsUsed) {
         let meter = self.meter();
-        let values = meter.values(self.limits.input_values, &self.variables);
+        let values = self.values(&self.limits);
         let batch = self.0.peers.as_deref().and_then(Peers::batch);
         let batch = batch.map(Batch::document_totals);
         let (selections, items) = batch.unwrap_or_default();
@@ -892,7 +895,14 @@ impl QueryEnv {
 
     #[inline]
     pub(crate) fn values(&self, limits: &Limits) -> Values<'_> {
-        self.meter().values(limits.input_values, &self.variables)
+        let requested = &self.0.requested;
+        let counters = &self.answer().counters;
+        let batch = self.0.peers.as_deref().and_then(Peers::batch);
+        let meter = match batch {
+            Some(batch) => batch.value_meter(counters),
+            None => ValueMeter::new(counters, requested),
+        };
+        meter.values(limits.input_values, &self.variables)
     }
 
     fn resolve_input_value(

@@ -101,7 +101,10 @@ pub use sent::{
     sent_11, sent_12, sent_13, sent_14, sent_15, sent_16,
 };
 #[doc(hidden)]
-pub use text::{BorrowedText, text, text_opt, text_opt_or, text_or};
+pub use text::{
+    BorrowedText, first_text, first_text_opt, first_text_opt_or, first_text_or, text, text_opt,
+    text_opt_or, text_or,
+};
 #[cfg(feature = "dynamic-schema")]
 pub(crate) use value::INT_TOO_WIDE;
 #[cfg(feature = "resolvers")]

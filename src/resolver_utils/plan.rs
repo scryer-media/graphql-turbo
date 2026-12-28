@@ -13,7 +13,7 @@ use crate::{
     QueryPathSegment, SchemaEnv, ServerError, ServerResult, Value,
     budget::{CHARGED_ALONE, CHARGED_AT_ONCE, Counters, Kept, KeptText, Requested, Selected},
     context::{QueryEnv, is_same_name},
-    hash::{HashMap, IndexSet},
+    hash::HashMap,
     merged_fields::difference,
     parser::{
         types::{
@@ -504,7 +504,7 @@ impl<'a> WriteScope<'a> {
     /// How many types of objects there may be in a field. Zero if there is no
     /// telling: if the objects may be of others, or if a name may stand for
     /// several Rust types.
-    fn types_in(self, field: &MetaField) -> usize {
+    fn types_in(self, field: &MetaField) -> u32 {
         let registry = &self.schema_env.registry;
         let name = MetaTypeName::concrete_typename(field.ty());
         let shared = &registry.ignore_name_conflicts;
@@ -516,7 +516,8 @@ impl<'a> WriteScope<'a> {
             Some(ty) => ty
                 .possible_types()
                 .filter(|types| !types.iter().any(|name| shared.contains(name)))
-                .map_or(0, IndexSet::len),
+                .and_then(|types| u32::try_from(types.len()).ok())
+                .unwrap_or(0),
             None => 0,
         }
     }
