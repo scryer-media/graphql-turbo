@@ -990,3 +990,81 @@ async fn fields_of_many_parts_take_turns() {
         format!(r#"{{"data":{{"outer":[{},{}]}}}}"#, row(0), row(10))
     );
 }
+
+/// Each field is that of its own member, however deep that is and whatever is not compiled
+/// in before it.
+#[tokio::test]
+pub async fn test_merged_subscription_in_another() {
+    struct Of(i32);
+
+    #[Subscription(name = "First")]
+    impl Of {
+        async fn first(&self) -> impl Stream<Item = i32> {
+            futures_util::stream::iter([self.0])
+        }
+
+        #[cfg(any())]
+        async fn never(&self) -> impl Stream<Item = i32> {
+            futures_util::stream::iter([0])
+        }
+
+        async fn plus(&self, more: i32) -> impl Stream<Item = i32> {
+            futures_util::stream::iter([self.0 + more])
+        }
+    }
+
+    struct Last;
+
+    #[Subscription]
+    impl Last {
+        async fn last(&self) -> Result<impl Stream<Item = String>> {
+            Ok(futures_util::stream::iter(["z".to_string()]))
+        }
+    }
+
+    struct Middle;
+
+    #[Subscription]
+    impl Middle {
+        #[graphql(name = "between")]
+        async fn middle(&self) -> impl Stream<Item = bool> {
+            futures_util::stream::iter([true])
+        }
+    }
+
+    #[derive(MergedSubscription)]
+    struct Inner(Of, Middle);
+
+    #[derive(MergedSubscription)]
+    struct Outer {
+        last: Last,
+        inner: Inner,
+    }
+
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn value(&self) -> i32 {
+            10
+        }
+    }
+
+    let outer = Outer {
+        last: Last,
+        inner: Inner(Of(5), Middle),
+    };
+    let schema = Schema::new(Query, EmptyMutation, outer).unwrap();
+    for (query, data) in [
+        ("subscription { last }", value!({ "last": "z" })),
+        ("subscription { first }", value!({ "first": 5 })),
+        ("subscription { plus(more: 2) }", value!({ "plus": 7 })),
+        ("subscription { a: between }", value!({ "a": true })),
+    ] {
+        let responses: Vec<_> = schema.execute_stream(query).collect().await;
+        let data_of = responses
+            .into_iter()
+            .map(|it| it.into_result().unwrap().data);
+        assert_eq!(data_of.collect::<Vec<_>>(), [data], "{query}");
+    }
+}

@@ -80,3 +80,84 @@ fn an_error_of_it_is_that_of_the_schema() {
         "{error}"
     );
 }
+
+fn trim(text: &mut String) {
+    text.truncate(text.trim_end().len());
+}
+
+struct NotRoot;
+
+impl CustomValidator<String> for NotRoot {
+    fn check(&self, value: &String) -> Result<(), InputValueError<String>> {
+        if value == "root" {
+            return Err(InputValueError::custom("Not this one"));
+        }
+        Ok(())
+    }
+}
+
+#[TypeDirective(location = "FieldDefinition")]
+fn owner(
+    #[graphql(process_with = "trim", validator(max_length = 4, custom = "NotRoot"))] name: String,
+    #[graphql(name = "at", validator(list, maximum = 9))] levels: Option<Vec<i32>>,
+) {
+}
+
+#[cfg(feature = "regex")]
+#[TypeDirective(location = "FieldDefinition")]
+fn keyed(#[graphql(secret, validator(regex = "^[a-z]+$"))] key: String) {}
+
+/// The argument that is refused, and why.
+fn refused_argument(
+    applied: Result<registry::MetaDirectiveInvocation, SchemaError>,
+) -> (String, String) {
+    match applied {
+        Err(SchemaError::InvalidDirectiveArgument { at, message }) => (at, message),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_type_directive_changes_its_arguments() {
+    #[derive(SimpleObject)]
+    struct Query {
+        #[graphql(directive = owner::apply("ann   ".to_owned(), Some(vec![1, 9])))]
+        a: i32,
+        #[graphql(directive = owner::apply("bob".to_owned(), None))]
+        b: i32,
+    }
+
+    let schema = Schema::new(Query { a: 1, b: 2 }, EmptyMutation, EmptySubscription).unwrap();
+    let sdl = schema.sdl();
+    assert!(
+        sdl.contains("a: Int! @owner(name: \"ann\", at: [1, 9])\n"),
+        "{sdl}"
+    );
+    assert!(sdl.contains("b: Int! @owner(name: \"bob\")\n"), "{sdl}");
+}
+
+#[test]
+fn a_type_directive_checks_its_arguments() {
+    let (at, message) = refused_argument(owner::apply("annabel".to_owned(), None));
+    assert_eq!(at, "@owner(name:)");
+    assert!(
+        message.contains("must be less than or equal to 4"),
+        "{message}"
+    );
+
+    let (at, message) = refused_argument(owner::apply("root ".to_owned(), None));
+    assert_eq!(at, "@owner(name:)");
+    assert!(message.contains("Not this one"), "{message}");
+
+    let (at, _) = refused_argument(owner::apply("ann".to_owned(), Some(vec![1, 10])));
+    assert_eq!(at, "@owner(at:)");
+}
+
+#[cfg(feature = "regex")]
+#[test]
+fn an_error_does_not_tell_a_secret_argument() {
+    assert!(keyed::apply("abc".to_owned()).is_ok());
+    let (at, message) = refused_argument(keyed::apply("HUNTER2".to_owned()));
+    assert_eq!(at, "@keyed(key:)");
+    assert!(!message.contains("HUNTER2"), "{message}");
+}

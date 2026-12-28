@@ -2,7 +2,7 @@
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
 use crate::attrs::Data;
-use proc_macro2::TokenStream;
+use proc_macro2::{Literal, TokenStream};
 use syn::Error;
 
 use crate::{
@@ -49,12 +49,35 @@ pub fn generate(
 
     let types: Vec<_> = s.fields.iter().map(|field| &field.ty).collect();
 
-    let members: Vec<_> = match mode {
-        Mode::Full => (s.fields.iter().enumerate())
-            .map(|(number, field)| member(&field.ident, number))
-            .collect(),
-        Mode::SchemaOnly => Vec::new(),
-    };
+    // The fields of the members follow one another, and so do their slots.
+    let subscribe = (mode == Mode::Full).then(|| {
+        let subscribes: Vec<_> = (s.fields.iter().enumerate())
+            .map(|(number, field)| {
+                let member = member(&field.ident, number);
+                let number = Literal::usize_unsuffixed(number);
+                code!([number, crate_name, member]
+                    #number => #crate_name::SubscriptionType::subscribe(&self.#member, slot, ctx),)
+            })
+            .collect();
+        code! {[crate_name; types, subscribes]
+            const FIELDS: #crate_name::resolver_utils::SubscriptionTable =
+                #crate_name::resolver_utils::SubscriptionTable::merged(&[
+                    #(<#types as #crate_name::SubscriptionType>::FIELDS),*
+                ]);
+
+            fn subscribe<'__gql>(
+                &'__gql self,
+                slot: ::std::primitive::u16,
+                ctx: &'__gql #crate_name::Context<'__gql>,
+            ) -> #crate_name::resolver_utils::Subscribed<'__gql> {
+                let (member, slot) = <Self as #crate_name::SubscriptionType>::FIELDS.member(slot);
+                match member {
+                    #(#subscribes)*
+                    _ => #crate_name::resolver_utils::Subscribed::none(),
+                }
+            }
+        }
+    });
 
     let object = Object::subscription(extends, &object_args.visible);
     let table = (object_args.generics.params.is_empty() && !object_args.name_type)
@@ -88,22 +111,11 @@ pub fn generate(
 
         }
     });
-    let expanded = code! {[impl_generics, crate_name, ident, ty_generics, where_clause, type_info; members]
+    let expanded = code! {[impl_generics, crate_name, ident, ty_generics, where_clause, type_info, subscribe]
         impl #impl_generics #crate_name::SubscriptionType for #ident #ty_generics #where_clause {
             #type_info
 
-            fn subscribe<'__gql>(
-                &'__gql self,
-                ctx: &'__gql #crate_name::Context<'__gql>,
-            ) -> #crate_name::resolver_utils::Subscribed<'__gql> {
-                #(
-                    let subscribed = #crate_name::SubscriptionType::subscribe(&self.#members, ctx);
-                    if !subscribed.is_none() {
-                        return subscribed;
-                    }
-                )*
-                #crate_name::resolver_utils::Subscribed::none()
-            }
+            #subscribe
         }
     };
     Ok(expanded)

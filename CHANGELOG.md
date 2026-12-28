@@ -23,6 +23,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   require exactly one field".
 - `registry::Registry::create_fake_output_type` and `create_fake_input_type` return an
   `Option`, and `create_fake_subscription_type` is gone.
+- An interface or a subscription of a dynamic schema with more than 65,535 fields is the
+  error `SchemaError::TooManyFields`, as an object is.
+- `process_with` and `validator` on an argument of a `#[TypeDirective]` do what they say, and
+  did nothing before. A value that a validator refuses is the error
+  `SchemaError::InvalidDirectiveArgument` where the directive is applied, and with `secret`
+  the error does not show the value.
+- Two arguments of one name, and `key` on an argument, are compile errors for `#[Directive]`
+  and `#[TypeDirective]`, as they are for a resolver.
 - `registry::MetaType::scalar` is gone. `registry::ScalarParts { .. }.build()` makes the
   same, with a name for each part.
 - The extensions `Logger`, `Tracing` and `OpenTelemetry` have one type for what they tell,
@@ -616,6 +624,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   place of the field. It was line 0 and column 0.
 - With `ValidationMode::Fast`, the error for a `OneofObject` that does not have exactly one
   field has `<secret>` for the value if a variant is marked `secret`.
+- A deep query takes less of the stack. For an object in an object it is some 500 bytes less
+  for each level in a release build, of 3,100 before, and 2,500 less with an extension that
+  has `resolve`, of 7,100.
+- An argument of a dynamic schema takes some 600 bytes less of the stack for each level of its
+  value in a release build, of 1,700 before.
 - The check of an argument takes less of the stack for each level of its value: 320 bytes
   with optimizations for an object in a list of another one, which took about 3 KiB, and
   1.1 KiB without them, which took 14 KiB. The errors are the same.
@@ -627,6 +640,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Dynamic schemas: `requires_scopes` of `Object`, `Interface`, `Enum`, `Scalar`, `Field` and
+  `InterfaceField`, and `DirectiveDefinition::composable`, which write `@requiresScopes` and
+  `@composeDirective` for Apollo Federation as the attributes of the macros do.
 - `ServerError::path_text` has the path of an error as text, as in `users.0.name`.
 - The feature `grow-stack`, off by default, for requests that are nested deeper than the
   stack of a thread has room for. With it `limit_recursive_depth` can be up to 256 and
@@ -950,7 +966,9 @@ What a crate that implements the traits of the library itself has to change:
 - `Connection` and `Edge` have no methods for their fields any more, such as
   `edges()` and `page_info()`. Read the fields of the structs.
 - `SubscriptionType::create_field_stream` is replaced by `subscribe`, which only
-  calls the resolver. The library makes the responses.
+  calls the resolver of the field with the number that it is given. The library finds the
+  number and makes the responses. `subscribe` is hidden in the documentation: a type that
+  has the trait by hand uses `#[Subscription]` or `MergedSubscription` instead.
 - `resolver_utils::EnumType` has the tables `NAMES` and `VALUES` in place of
   `items`, and a `name`. `EnumItem` and `enum_name_of` are removed.
 

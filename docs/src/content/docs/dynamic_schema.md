@@ -61,6 +61,8 @@ assert_eq!(
 
 `Object`, `InputObject`, `Enum`, `Interface`, `Union`, `Scalar` and `Subscription` are builders, and `register` adds each to the schema. The names of the operation types go to `Schema::build`. `finish` checks the whole, and returns a `SchemaError` that says what is wrong.
 
+Every type that you register is in the schema, also one that nothing leads to: the SDL and introspection have it. A [schema of Rust types](define_schema.md) finds its types itself, so it has only those that its roots lead to, those with a federation key, and those you register by hand.
+
 `TypeRef` names a type, with or without `null` and lists:
 
 | | |
@@ -89,3 +91,5 @@ A resolver returns a `FieldValue`:
 ## What is the same
 
 [Extensions](extensions.md), [limits](limits.md), [persisted queries](persisted_queries.md), [uploads](query_and_mutation.md#file-uploads) and the integrations take a dynamic schema like any other. `Schema::execute` takes a request, and `Request::root_value` gives the fields of the operation type a parent.
+
+The builders have setters for [Apollo Federation](apollo_federation.md) with the names of the attributes, such as `key`, `shareable` and `requires_scopes`. `DirectiveDefinition::composable` keeps a directive in the supergraph.

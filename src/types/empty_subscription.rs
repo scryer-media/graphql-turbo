@@ -3,11 +3,7 @@
 
 use std::borrow::Cow;
 
-#[cfg(not(feature = "resolvers"))]
-use crate::resolver_utils::Subscribed;
-#[cfg(feature = "resolvers")]
-use crate::subscription::Subscribed;
-use crate::{Context, SubscriptionType, registry};
+use crate::{SubscriptionType, registry};
 
 /// Empty subscription
 ///
@@ -32,9 +28,5 @@ impl SubscriptionType for EmptySubscription {
 
     fn is_empty() -> bool {
         true
-    }
-
-    fn subscribe<'a>(&'a self, _ctx: &'a Context<'a>) -> Subscribed<'a> {
-        Subscribed::none()
     }
 }

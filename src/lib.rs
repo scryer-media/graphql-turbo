@@ -91,6 +91,10 @@
 //! | **`uuid`**                     | Integrate with the [`uuid` crate](https://crates.io/crates/uuid).                                                                                                                             |
 //! | **`url`**                      | Integrate with the [`url` crate](https://crates.io/crates/url).                                                                                                                               |
 //!
+//! With `grow-stack`, a request panics if the system cannot give another stack segment.
+//! Where it commits memory strictly, or limits the address space of the process tightly,
+//! allow for 8 MiB per worker thread.
+//!
 //! ### Writing the schema to a file
 //!
 //! A program that writes [`Schema::sdl`] to a file needs no resolvers. They are not

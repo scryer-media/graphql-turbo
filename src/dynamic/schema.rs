@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
-use std::{any::Any, fmt::Debug, sync::Arc};
+use std::{fmt::Debug, sync::Arc};
 
 use futures_util::{future::BoxFuture, stream::BoxStream};
 
-#[cfg(feature = "persisted-queries")]
-use crate::persisted_queries::{LoadError, PersistedQueryManifest};
 use crate::{
-    AnyExecutor, BatchRequest, BatchResponse, CustomDirectiveFactory, Data, Executor, ID,
-    InputValueError, LimitMode, Request, Response, SDLExportOptions, TypeDirective, Value,
+    CustomDirectiveFactory, Data, Executor, ID, InputValueError, Response, TypeDirective, Value,
     dynamic::{
         DynamicRequest, FieldFuture, ResolverContext, Scalar, SchemaError, TypeRef, Union,
         field::BoxResolverFn,
@@ -19,10 +16,10 @@ use crate::{
     },
     hash::{HashMap, HashSet, IndexMap},
     registry::{
-        MetaType, Registry, RootNames, ScalarCheckFn, SchemaCoordinate, SchemaCoordinateError,
-        SchemaElement, Text, federation, scalar_check,
+        MetaType, Registry, RootNames, ScalarCheckFn, SchemaCoordinate, Text, federation,
+        scalar_check,
     },
-    schema::{Kind, SchemaInner, Settings, shared_setters},
+    schema::{Kind, SchemaInner, Settings, executor_methods, shared_methods, shared_setters},
 };
 
 /// Dynamic schema builder
@@ -189,17 +186,6 @@ impl Debug for Schema {
 }
 
 impl Schema {
-    /// Get all names in this schema, such as for a dictionary that compresses
-    /// them in a protocol of your own.
-    pub fn names(&self) -> Vec<String> {
-        self.0.env.registry.names()
-    }
-
-    /// Access global data stored in the Schema
-    pub fn data<D: Any + Send + Sync>(&self) -> Option<&D> {
-        self.0.data()
-    }
-
     /// Create a schema builder
     pub fn build(query: &str, mutation: Option<&str>, subscription: Option<&str>) -> SchemaBuilder {
         SchemaBuilder {
@@ -214,34 +200,7 @@ impl Schema {
         }
     }
 
-    /// Returns SDL(Schema Definition Language) of this schema.
-    pub fn sdl(&self) -> String {
-        self.0.env.registry.export_sdl(Default::default())
-    }
-
-    /// Returns SDL(Schema Definition Language) of this schema with options.
-    pub fn sdl_with_options(&self, options: SDLExportOptions) -> String {
-        self.0.env.registry.export_sdl(options)
-    }
-
-    /// Replace the queries that a schema with
-    /// [`PersistedQueries::Allowlist`] runs. Requests that run already go on.
-    ///
-    /// Each query is parsed and checked against the schema here, and not again
-    /// when it runs.
-    ///
-    /// # Errors
-    ///
-    /// Fails if one of the operations is not valid, and names all of these. Then
-    /// the queries of the call before are still the ones that run.
-    #[cfg(feature = "persisted-queries")]
-    #[cfg_attr(docsrs, doc(cfg(feature = "persisted-queries")))]
-    pub fn load_persisted_queries(
-        &self,
-        manifest: PersistedQueryManifest,
-    ) -> Result<(), LoadError> {
-        self.0.load_persisted_queries(manifest)
-    }
+    shared_methods!();
 
     /// Execute a GraphQL query.
     pub fn execute(&self, request: impl Into<DynamicRequest>) -> BoxFuture<'_, Response> {
@@ -266,19 +225,6 @@ impl Schema {
         self.execute_stream_with_session_data(request, Default::default())
     }
 
-    /// What a coordinate such as `Type.field` names, or `None` if the type is there
-    /// and the field is not.
-    ///
-    /// # Errors
-    ///
-    /// If what the element would be in is not there, or cannot have it.
-    pub fn resolve_coordinate(
-        &self,
-        coordinate: SchemaCoordinate<'_>,
-    ) -> Result<Option<SchemaElement<'_>>, SchemaCoordinateError> {
-        self.registry().resolve_coordinate(coordinate)
-    }
-
     /// Returns the registry of this schema.
     pub fn registry(&self) -> &Registry {
         &self.0.env.registry
@@ -286,34 +232,7 @@ impl Schema {
 }
 
 impl Executor for Schema {
-    fn execute(&self, request: Request) -> impl Future<Output = Response> + Send {
-        self.0.execute(request)
-    }
-
-    fn execute_batch(
-        &self,
-        batch_request: BatchRequest,
-    ) -> impl Future<Output = BatchResponse> + Send {
-        self.0.execute_batch(batch_request)
-    }
-
-    fn execute_stream(
-        &self,
-        request: Request,
-        session_data: Option<Arc<Data>>,
-    ) -> BoxStream<'static, Response> {
-        self.0
-            .clone()
-            .start_stream(request, session_data.unwrap_or_default())
-    }
-
-    fn limit_mode(&self) -> LimitMode {
-        self.0.checks.limit_mode
-    }
-
-    fn into_any(self) -> AnyExecutor {
-        AnyExecutor(self.0)
-    }
+    executor_methods!();
 }
 
 /// Adds the scalars of the library that something in the registry has, and that are not
