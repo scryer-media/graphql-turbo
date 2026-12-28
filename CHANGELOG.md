@@ -64,6 +64,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - What the errors for unknown fields and arguments suggest takes a bounded amount of
   work for each document, and is found once for each name. After that, the errors come
   without suggestions.
+- A scalar that is written in a document with variables in it, such as
+  `even: { n: $n }`, is checked before anything is executed with the values that the
+  field will have: with the default of a variable that is not given, and without one
+  that is left out. Such a mutation ran its first fields before the error. The error is
+  now one of the request, without `data`.
+- The values of variables are only checked in the fragments that the selected operation
+  leads to. An operation was refused for a fragment that only another operation of the
+  document spreads.
 
 ### Added
 

@@ -339,6 +339,31 @@ impl<'a> VisitorContext<'a> {
         self.fragments.get(name)
     }
 
+    /// The value that a variable has in an operation with these definitions, `None`
+    /// if it is left out. It is an error if the operation does not have it.
+    pub(crate) fn variable<'v>(
+        &'v self,
+        definitions: &'v [Positioned<VariableDefinition>],
+        name: &str,
+        pos: Pos,
+    ) -> Result<Option<&'v crate::Value>, Box<ServerError>> {
+        let def = self
+            .definitions
+            .borrow_mut()
+            .find(definitions, name)
+            .ok_or_else(|| {
+                Box::new(ServerError::coded(
+                    ErrorCode::BadUserInput,
+                    format!("Variable {} is not defined.", crate::echo(&name)),
+                    Some(pos),
+                ))
+            })?;
+        Ok(self
+            .variables
+            .and_then(|variables| variables.get(&def.node.name.node))
+            .or_else(|| def.node.default_value.as_ref().map(|value| &value.node)))
+    }
+
     #[doc(hidden)]
     pub fn param_value<T: InputType>(
         &self,
@@ -373,21 +398,7 @@ impl<'a> VisitorContext<'a> {
         argument: &mut Argument,
     ) -> Result<Supplied<'v>, Box<ServerError>> {
         let variable = |name: &str, pos| {
-            let def = self
-                .definitions
-                .borrow_mut()
-                .find(variable_definitions, name)
-                .ok_or_else(|| {
-                    Box::new(ServerError::coded(
-                        ErrorCode::BadUserInput,
-                        format!("Variable {} is not defined.", crate::echo(&name)),
-                        Some(pos),
-                    ))
-                })?;
-            let value = self
-                .variables
-                .and_then(|variables| variables.get(&def.node.name.node))
-                .or_else(|| def.node.default_value.as_ref().map(|value| &value.node));
+            let value = self.variable(variable_definitions, name, pos)?;
             if let Some(value) = value
                 && !self.values.spend(value)
             {

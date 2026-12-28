@@ -5,7 +5,13 @@ use graphql_turbo_value::Value;
 
 use crate::{
     Name, Positioned, QueryPathSegment,
-    context::QueryPathNode,
+    context::{FindVariable, QueryPathNode},
+    document_cache::selected_operation,
+    hash::HashSet,
+    parser::types::{
+        DocumentOperations, ExecutableDocument, FragmentDefinition, OperationDefinition, Selection,
+        VariableDefinition,
+    },
     validation::{
         utils::{Input, is_valid_input_value},
         visitor::{Visitor, VisitorContext},
@@ -13,24 +19,88 @@ use crate::{
 };
 
 #[derive(Default)]
-pub struct ArgumentsOfCorrectType {
-    in_unselected_operation: bool,
+pub struct ArgumentsOfCorrectType<'a> {
+    /// The operation that the variables are for.
+    selected: Option<&'a Positioned<OperationDefinition>>,
+    /// The fragments that it leads to. `None` if that are all of them.
+    reached: Option<HashSet<&'a str>>,
+    /// What the variables are that have a value in what is visited, if they have one.
+    definitions: Option<&'a [Positioned<VariableDefinition>]>,
 }
 
-impl<'a> Visitor<'a> for ArgumentsOfCorrectType {
+/// The names of the fragments that an operation leads to.
+fn fragments_of<'a>(
+    doc: &'a ExecutableDocument,
+    operation: &'a OperationDefinition,
+) -> HashSet<&'a str> {
+    let mut reached = HashSet::default();
+    let mut left = vec![&operation.selection_set.node];
+    while let Some(selection_set) = left.pop() {
+        for selection in &selection_set.items {
+            match &selection.node {
+                Selection::Field(field) => left.push(&field.node.selection_set.node),
+                Selection::InlineFragment(fragment) => {
+                    left.push(&fragment.node.selection_set.node);
+                }
+                Selection::FragmentSpread(spread) => {
+                    let name = spread.node.fragment_name.node.as_str();
+                    if let Some(fragment) = doc.fragments.get(name)
+                        && reached.insert(name)
+                    {
+                        left.push(&fragment.node.selection_set.node);
+                    }
+                }
+            }
+        }
+    }
+    reached
+}
+
+impl<'a> ArgumentsOfCorrectType<'a> {
+    fn enter_definition(&mut self, ctx: &VisitorContext<'a>, is_reached: bool) {
+        self.definitions = self
+            .selected
+            .filter(|_| is_reached && ctx.variables.is_some())
+            .map(|operation| &*operation.node.variable_definitions);
+    }
+}
+
+impl<'a> Visitor<'a> for ArgumentsOfCorrectType<'a> {
+    fn enter_document(&mut self, ctx: &mut VisitorContext<'a>, doc: &'a ExecutableDocument) {
+        self.selected = selected_operation(doc, ctx.operation_name);
+        if ctx.variables.is_some()
+            && !doc.fragments.is_empty()
+            && let Some(selected) = self.selected
+            && let DocumentOperations::Multiple(operations) = &doc.operations
+            && operations.len() > 1
+        {
+            self.reached = Some(fragments_of(doc, &selected.node));
+        }
+    }
+
     fn enter_operation_definition(
         &mut self,
         ctx: &mut VisitorContext<'a>,
-        name: Option<&'a Name>,
-        _operation_definition: &'a Positioned<graphql_turbo_parser::types::OperationDefinition>,
+        _name: Option<&'a Name>,
+        operation: &'a Positioned<OperationDefinition>,
     ) {
-        self.in_unselected_operation =
-            ctx.operation_name
-                .zip(name)
-                .is_some_and(|(selected_operation, current_operation)| {
-                    selected_operation != current_operation.as_str()
-                })
+        let is_selected = self
+            .selected
+            .is_some_and(|selected| std::ptr::eq(selected, operation));
+        self.enter_definition(ctx, is_selected);
     }
+
+    fn enter_fragment_definition(
+        &mut self,
+        ctx: &mut VisitorContext<'a>,
+        name: &'a Name,
+        _fragment: &'a Positioned<FragmentDefinition>,
+    ) {
+        let reached = self.reached.as_ref();
+        let is_reached = reached.is_none_or(|reached| reached.contains(name.as_str()));
+        self.enter_definition(ctx, is_reached);
+    }
+
     fn enter_argument(
         &mut self,
         ctx: &mut VisitorContext<'a>,
@@ -38,8 +108,15 @@ impl<'a> Visitor<'a> for ArgumentsOfCorrectType {
         value: &'a Positioned<Value>,
     ) {
         if let Some(arg) = ctx.argument {
-            // The variables are for the operation that is selected.
-            let variables = ctx.variables.filter(|_| !self.in_unselected_operation);
+            let find;
+            let variables: Option<&FindVariable<'_, '_>> = match self.definitions {
+                Some(definitions) => {
+                    let ctx = &*ctx;
+                    find = move |name: &str, pos| ctx.variable(definitions, name, pos);
+                    Some(&find)
+                }
+                None => None,
+            };
             if let Some(mut invalid) = is_valid_input_value(
                 ctx.registry,
                 variables,
@@ -65,7 +142,7 @@ impl<'a> Visitor<'a> for ArgumentsOfCorrectType {
 mod tests {
     use super::*;
 
-    pub fn factory() -> ArgumentsOfCorrectType {
+    pub fn factory<'a>() -> ArgumentsOfCorrectType<'a> {
         ArgumentsOfCorrectType::default()
     }
 

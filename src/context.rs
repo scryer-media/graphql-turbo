@@ -745,7 +745,9 @@ impl QueryEnv {
 }
 
 /// Gives the value of a variable, `None` if the request leaves it out.
-type FindVariable<'a, 'v> = dyn Fn(&str, Pos) -> Result<Option<&'v Value>, Box<ServerError>> + 'a;
+/// Finds the value of a variable, `None` for one that is left out.
+pub(crate) type FindVariable<'a, 'v> =
+    dyn Fn(&str, Pos) -> Result<Option<&'v Value>, Box<ServerError>> + 'a;
 
 /// Whether it is not worth counting whatever it is, without its variables.
 fn is_one_value(value: &InputValue) -> bool {
@@ -817,7 +819,7 @@ pub(crate) fn copy_of_written(value: &InputValue, env: &QueryEnv) -> Option<Valu
 }
 
 /// A copy of the value, with those of the variables in it.
-fn resolve_input_value(
+pub(crate) fn resolve_input_value(
     value: &InputValue,
     pos: Pos,
     variable: &FindVariable<'_, '_>,

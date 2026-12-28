@@ -3,11 +3,11 @@
 
 use std::fmt::{self, Display, Formatter};
 
-use graphql_turbo_value::{ConstValue, Name, Number, Value, Variables};
+use graphql_turbo_value::{ConstValue, Name, Number, Value};
 
 use crate::{
-    ErrorExtensionValues, QueryPathSegment,
-    context::{QueryPathNode, find_field},
+    ErrorExtensionValues, Pos, QueryPathSegment,
+    context::{FindVariable, QueryPathNode, find_field, resolve_input_value},
     error::{Reason, Shown, hide_value},
     hash::{HashSet, IndexMap},
     registry::{MetaInputValue, MetaType, MetaTypeName, Registry},
@@ -217,13 +217,14 @@ pub(crate) fn invalid_default(
 /// Nothing is said about the place of a variable. Its value is checked against the
 /// type of the variable, and that one fits the place. Only null may still not, which
 /// is an error of the field. `variables` is for those in the literal of a scalar,
-/// which have no type there.
+/// which have no type there. The literal is not checked without it, or if it does not
+/// have one of them.
 ///
 /// Nothing is said about a type that the schema does not have either, or once
 /// `values` are used up.
 pub(crate) fn is_valid_input_value(
     registry: &Registry,
-    variables: Option<&Variables>,
+    variables: Option<&FindVariable<'_, '_>>,
     values: Values<'_>,
     type_name: &str,
     ty: Option<&MetaType>,
@@ -304,14 +305,21 @@ pub(crate) fn is_valid_input_value(
                             if !values.add(literal_weight(value)) {
                                 return None;
                             }
-                            let value = value.clone().into_const_with(|name| {
-                                variables
-                                    .and_then(|variables| variables.get(&name))
-                                    .filter(|value| values.add(weight(value)))
-                                    .cloned()
-                                    .ok_or(())
-                            });
-                            check(&value.ok()?)
+                            let value = match variables {
+                                // As the field will have it.
+                                Some(variables) => {
+                                    let counted: &FindVariable<'_, '_> = &|name, pos| {
+                                        let value = variables(name, pos)?;
+                                        match value.is_none_or(|value| values.add(weight(value))) {
+                                            true => Ok(value),
+                                            false => Err(Box::new(values.error(Some(pos)))),
+                                        }
+                                    };
+                                    resolve_input_value(value, Pos::default(), counted).ok()??
+                                }
+                                None => value.clone().into_const()?,
+                            };
+                            check(&value)
                         }
                     };
                     let (reason, extensions) = checked.err()?.parts.into_reason();
