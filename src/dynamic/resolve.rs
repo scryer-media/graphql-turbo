@@ -676,7 +676,7 @@ fn complete<'a>(
         (Type::Scalar(scalar), FieldValueInner::Value(Value::Number(number)))
             if scalar.name == TypeRef::INT
                 && !number.is_f64()
-                && !schema.0.env.registry.int_width.fits(number) =>
+                && !ctx.schema_env.registry.input.int_width.fits(number) =>
         {
             Err(internal(ctx, INT_TOO_WIDE))
         }

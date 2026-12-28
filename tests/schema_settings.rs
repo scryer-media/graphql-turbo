@@ -311,6 +311,18 @@ async fn introspection_is_disabled() {
             assert_eq!(error.code, Some(ErrorCode::IntrospectionDisabled));
             assert_eq!(error.path(), [PathSegment::Field(field.into())]);
         }
+        // The query object has the fields that are refused. On another one they are as
+        // unknown as any.
+        let request = Request::new("{ __schema { __type } }");
+        let response = schema.execute(request).await;
+        assert_eq!(response.data, Value::Null);
+        assert_eq!(response.errors.len(), 1);
+        let error = &response.errors[0];
+        assert_eq!(
+            error.message,
+            "Unknown field \"__type\" on type \"__Schema\"."
+        );
+        assert_eq!(error.code, Some(ErrorCode::ValidationFailed));
     }
     for schema in both!(.introspection_only()) {
         let response = schema

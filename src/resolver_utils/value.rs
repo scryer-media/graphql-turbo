@@ -137,7 +137,7 @@ pub(super) fn plain_value(
             .leaf()
             .value()
             .map_err(|err| ctx.set_error_path(err.into_server_error(field.pos))),
-        kind if let Some(err) = out_of_range(kind, ctx.schema_env.registry.int_width) => {
+        kind if let Some(err) = out_of_range(kind, ctx.schema_env.registry.input.int_width) => {
             Err(failed(err))
         }
         kind => simple(kind).map_err(failed),

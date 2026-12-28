@@ -282,7 +282,7 @@ pub(crate) fn is_valid_input_value(
                 // Whichever Rust type is behind it.
                 MetaType::Scalar { .. } if type_name == "Int" => {
                     let number = value.number();
-                    if number.is_some_and(|number| registry.int_width.fits(number)) {
+                    if number.is_some_and(|number| registry.input.int_width.fits(number)) {
                         None
                     } else if number.is_some_and(|number| !number.is_f64()) {
                         Some(valid_error(
