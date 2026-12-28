@@ -22,7 +22,8 @@ use serde_core::{
 #[cfg(feature = "resolvers")]
 use crate::members::read_members;
 use crate::{
-    DeserializerError, ErrorCode, InputType, Pos, UploadError, Value, members::transparent, parser,
+    DeserializerError, ErrorCode, InputType, LimitKind, Pos, UploadError, Value,
+    members::transparent, parser, validation::Limits,
 };
 
 #[cfg(feature = "resolvers")]
@@ -484,14 +485,20 @@ impl ServerError {
         hide_value(&mut self.message, &mut shown, extensions.unwrap_or(none));
     }
 
-    /// Sets the `limit` that something is past, and the `actual` value where it
-    /// is known.
-    pub(crate) fn with_limit(self, limit: usize, actual: Option<usize>) -> Self {
-        let err = self.with_extension("limit", limit);
-        match actual {
-            Some(actual) => err.with_extension("actual", actual),
-            None => err,
+    /// Sets the `limit` that something is past, which is that of this kind in the `limits`
+    /// in force, and the `actual` value where it is known.
+    pub(crate) fn with_limit(
+        mut self,
+        kind: LimitKind,
+        limits: &Limits,
+        actual: Option<usize>,
+    ) -> Self {
+        for (name, number) in [("limit", limits.of(kind)), ("actual", actual)] {
+            if let Some(number) = number {
+                self = self.with_extension(name, number);
+            }
         }
+        self
     }
 
     /// Get the source of the error.

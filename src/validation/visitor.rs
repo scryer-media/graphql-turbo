@@ -26,7 +26,7 @@ use crate::{
     validation::suggestion::Suggestions,
     validation::usage::{Definition, DefinitionIndex, Reached, Usage, VariablePosition},
     validation::utils::InvalidValue,
-    validation::{Limits, MAX_COMPARISONS},
+    validation::{InputCheck, Limits, MAX_COMPARISONS},
 };
 
 /// The field that every object, interface and union has without a definition.
@@ -379,6 +379,15 @@ impl<'a> VisitorContext<'a> {
             .map_err(|err| *err)
     }
 
+    /// What the values in the document, and those of its variables, are checked against.
+    pub(crate) fn input_check(&self) -> InputCheck<'a> {
+        InputCheck {
+            registry: self.registry,
+            rules: self.limits.input,
+            values: self.values,
+        }
+    }
+
     fn argument<'v>(
         &'v self,
         variable_definitions: &'v [Positioned<VariableDefinition>],
@@ -395,7 +404,7 @@ impl<'a> VisitorContext<'a> {
             None,
             &variable,
             &self.values,
-            self.registry.input,
+            self.limits.input,
         )
     }
 }

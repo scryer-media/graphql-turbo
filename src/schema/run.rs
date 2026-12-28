@@ -14,7 +14,7 @@ use futures_util::{
     stream::{BoxStream, FuturesOrdered, StreamExt},
 };
 
-use super::{Checks, ErrorMapper, Kind, Schema, SchemaInner};
+use super::{Checks, ErrorMapper, IntrospectionMode, Kind, Schema, SchemaEnvInner, SchemaInner};
 #[cfg(feature = "persisted-queries")]
 use crate::persisted_queries::{LoadError, PersistedQueryManifest};
 use crate::{
@@ -25,21 +25,24 @@ use crate::{
     context::{Data, QueryEnvInner, QueryPathNode, Seldom, SharedData},
     document_cache::{Passed, Prepared, PreparedOperation, selected_operation},
     executor::DynExecutor,
-    extensions::Extensions,
+    extensions::{Extensions, LimitsUsed},
     http::ResponseFormat,
-    int_width::{OwnRules, OwnRulesStream},
+    int_width::{InputRules, OwnRules, OwnRulesStream},
     parser::{
         Positioned,
         types::{BaseType, ExecutableDocument, OperationType, VariableDefinition},
     },
     persisted_queries::{Lookup, Origin, PersistedQueryError},
     registry::Registry,
-    request::{parse_document, share_limits},
+    request::{parse_document, parsed_before, share_limits},
     resolver_utils::{Root, resolve_object},
     response_stream::ResponseStream,
     subscription::{Begun, Responses, run_subscription},
     types::introspection_only,
-    validation::{Definitions, Input, check_rules, is_valid_input_value},
+    validation::{
+        Asked, Definitions, InForce, Input, InputCheck, LimitMode, Limits, Misfits, check_rules,
+        is_valid_input_value,
+    },
 };
 #[cfg(feature = "dynamic-schema")]
 use crate::{
@@ -155,7 +158,9 @@ impl SchemaInner {
         manifest: PersistedQueryManifest,
     ) -> Result<(), LoadError> {
         let checks = &self.checks;
-        checks.persisted.load(manifest, &self.env.registry, checks)
+        // No request marks a list, so it is held to what the schema says.
+        let in_force = checks.in_force(&self.env, None);
+        checks.persisted.load(manifest, &self.env, in_force)
     }
 
     fn create_extensions(&self, session_data: SharedData) -> Extensions {
@@ -207,7 +212,7 @@ impl SchemaInner {
             #[cfg(feature = "dynamic-schema")]
             Kind::Dynamic(_) => 0,
         };
-        env.finish(&self.env, &mut resp, uncounted);
+        env.finish(&mut resp, uncounted);
         resp
     }
 
@@ -259,7 +264,7 @@ impl SchemaInner {
             // None of the schema's are asked: there is none that is enabled.
             let extensions = extensions
                 .unwrap_or_else(|| Extensions::new(&[], self.env.clone(), Default::default()));
-            prepare_request(extensions, &mut request, &self.env.registry, &self.checks).await
+            prepare_request(extensions, &mut request, &self.env, &self.checks).await
         };
         Steps::new(prepare, move |prepared| self.execute_prepared(prepared))
     }
@@ -332,8 +337,7 @@ impl SchemaInner {
         mut request: Request,
     ) -> BoxStream<'static, Response> {
         let begin = async move {
-            let prepared =
-                prepare_request(extensions, &mut request, &self.env.registry, &self.checks);
+            let prepared = prepare_request(extensions, &mut request, &self.env, &self.checks);
             let env = match prepared.await {
                 Ok((env, _)) if env.prepared.operation.node.ty == OperationType::Subscription => {
                     env
@@ -518,6 +522,7 @@ impl From<ServerError> for Refusal {
 /// its value again.
 fn check_variables(
     registry: &Registry,
+    rules: InputRules,
     document: &ExecutableDocument,
     definitions: &[Positioned<VariableDefinition>],
     variables: &Variables,
@@ -578,7 +583,12 @@ fn check_variables(
                     segment: QueryPathSegment::Name(name),
                 };
                 let input = Input::Variable(value);
-                match is_valid_input_value(registry, None, values, ty, Some(named), input, root) {
+                let check = InputCheck {
+                    registry,
+                    rules,
+                    values,
+                };
+                match is_valid_input_value(&check, None, ty, Some(named), input, root) {
                     Some(mut invalid) => {
                         if registry.is_secret_variable(document, name) {
                             invalid.hide_value();
@@ -606,14 +616,32 @@ fn check_variables(
 
 impl Request {
     /// Has a step count the input values it reads, with those of the batch if the
-    /// request is in one.
-    fn count_values<T>(&self, checks: &Checks, step: impl FnOnce(Values<'_>) -> T) -> T {
+    /// request is in one. `query_bytes` is how long the query is.
+    ///
+    /// Inlined, as each step has one caller, which LLVM does not see when the two are in
+    /// different codegen units.
+    #[inline]
+    fn count_values<T>(
+        &self,
+        query_bytes: u32,
+        limits: &Limits,
+        step: impl FnOnce(Values<'_>) -> T,
+    ) -> T {
         let own = (Counters::default(), Requested::default());
         let batch = self.batch.as_deref();
         let meter = batch.map_or(Meter::new(&own.0, &own.1), Batch::meter);
-        meter.add_own_values(self.query_bytes, &self.variables);
-        step(meter.values(checks.limits.input_values, &self.variables))
+        meter.add_own_values(query_bytes, &self.variables);
+        step(meter.values(limits.input_values, &self.variables))
     }
+}
+
+/// How a request says which limits it is held to, if it does: itself, or in its data, or
+/// else in that of its session. For a batch it is settled by [`share_limits`] already.
+fn marked(request: &Request, extensions: &Extensions) -> Option<LimitMode> {
+    if request.batch.is_some() {
+        return request.limit_mode;
+    }
+    request.limit_mode.or_else(|| extensions.limit_mode())
 }
 
 /// See [`QueryEnvInner::has_many_fields`]. Fewer than these are no more than that
@@ -628,19 +656,39 @@ fn call<T>(f: impl FnOnce() -> T) -> T {
     f()
 }
 
+/// A document that was parsed for this request, and what the rules found in it once they ran.
+struct Parsed {
+    document: Arc<ExecutableDocument>,
+    items: usize,
+    found: Option<(Misfits, usize)>,
+}
+
 /// The future of a request has room for this one in it, so it holds little: there is
 /// only a pointer to what an extension or a store does.
 async fn prepare_request(
     mut extensions: Extensions,
     request: &mut Request,
-    registry: &Registry,
+    schema_env: &SchemaEnvInner,
     checks: &Checks,
 ) -> PreparedRequest {
     if !extensions.is_empty() {
+        // The requests of a batch use up the limits together. So an extension can hold one
+        // of them to those of the schema, and not free it of them.
+        let settled = request
+            .batch
+            .is_some()
+            .then(|| request.limit_mode.unwrap_or(checks.limit_mode));
         extensions.prepare_request(request).await?;
+        if let Some(settled) = settled {
+            request.limit_mode = Some(if request.is_marked_strict() {
+                LimitMode::Strict
+            } else {
+                settled
+            });
+        }
     }
     // Later the cache may have the text.
-    request.query_bytes = u32::try_from(request.query.len()).unwrap_or(u32::MAX);
+    let query_bytes = u32::try_from(request.query.len()).unwrap_or(u32::MAX);
     let origin = match checks.persisted.origin(
         request,
         // Taken again below, as it would stay in the future otherwise.
@@ -661,6 +709,16 @@ async fn prepare_request(
         return Err(err.into());
     }
     extensions.attach_query_data(SharedData::from(std::mem::take(&mut request.data)));
+    // Nothing changes it from here on, also not while a subscription goes on. It is the mode
+    // alone, as this future has room for all that is there while it waits.
+    let mode = checks
+        .in_force(schema_env, marked(request, &extensions))
+        .mode;
+
+    // Boxed, as hardly any request has it.
+    let mut used = extensions
+        .want_limits_used()
+        .then(|| Box::new(LimitsUsed::new(mode)));
 
     // A document that is there already says nothing about the query text.
     let documents = checks
@@ -674,25 +732,30 @@ async fn prepare_request(
         #[cfg(feature = "persisted-queries")]
         Origin::New { .. } => None,
     };
-    // What to remember if this one turns out valid.
-    let mut parsed = None;
+    // What to remember if this one turns out valid. Boxed, as only a few requests with a
+    // cache of documents have it.
+    let mut parsed: Option<Box<Parsed>> = None;
 
     let parsed_query = request.parsed_query.take();
     let was_parsed = parsed_query.is_some();
     let parse = || {
+        let limits = InForce::new(schema_env, mode).limits;
         if let Some(known) = &known {
-            return Ok(known.document.clone());
+            let text = matches!(origin, Origin::Text).then_some(&*request.query);
+            return parsed_before(known, limits, text);
         }
-        let document = match parsed_query {
-            Some(document) => document,
-            None => {
-                let limit = checks.limits.document_items;
-                let batch = request.batch.as_deref();
-                Arc::new(parse_document(&request.query, limit, batch)?)
-            }
-        };
-        if documents.is_some() {
-            parsed = Some(document.clone());
+        if let Some(document) = parsed_query {
+            return Ok(document);
+        }
+        let batch = request.batch.as_deref();
+        let (document, items) = parse_document(&request.query, limits, batch)?;
+        let document = Arc::new(document);
+        if documents.is_some() || used.is_some() {
+            parsed = Some(Box::new(Parsed {
+                document: document.clone(),
+                items,
+                found: None,
+            }));
         }
         Ok(document)
     };
@@ -707,38 +770,61 @@ async fn prepare_request(
     // An extension may have put another document in its place. That one says
     // nothing about the query text, and nothing is known about it.
     let known = known.filter(|known| Arc::ptr_eq(&known.document, &document));
-    let parsed = parsed.filter(|parsed| Arc::ptr_eq(parsed, &document));
+    let mut parsed = parsed.filter(|parsed| Arc::ptr_eq(&parsed.document, &document));
+    if let Some(used) = &mut used {
+        let known = known.as_ref().map(|known| known.items);
+        used.items = known.or(parsed.as_ref().map(|parsed| parsed.items));
+        if documents.is_none() {
+            parsed = None;
+        }
+    }
 
     // Boxed, as most requests have no such error.
     let variables_checked = call(|| {
         let operation = selected_operation(&document, request.operation_name.as_deref());
         let definitions =
             operation.map_or(&[][..], |operation| &operation.node.variable_definitions);
+        let limits = InForce::new(schema_env, mode).limits;
         request
-            .count_values(checks, |values| {
-                check_variables(registry, &document, definitions, &request.variables, values)
+            .count_values(query_bytes, limits, |values| {
+                if definitions.is_empty() {
+                    return Ok(());
+                }
+                let (registry, rules) = (&schema_env.registry, limits.input);
+                let variables = &request.variables;
+                let checked =
+                    check_variables(registry, rules, &document, definitions, variables, values);
+                if let Some(used) = &mut used {
+                    used.note(values);
+                }
+                checked
             })
             .map_err(Box::new)
     });
 
     // check rules
-    // What to look for in the variables of one that passed.
-    let mut passed = None;
     let validate = || {
-        let result = request.count_values(checks, |values| {
-            check_rules(
-                registry,
-                &document,
+        let in_force = InForce::new(schema_env, mode);
+        let result = request.count_values(query_bytes, in_force.limits, |values| {
+            let asked = Asked {
+                document: &document,
+                operation_name: request.operation_name.as_deref(),
                 // Wrong ones say nothing about the document, whose errors go first.
-                variables_checked.is_ok().then_some(&request.variables),
-                request.operation_name.as_deref(),
-                checks,
-                known.as_deref(),
-                values,
-            )
+                variables: variables_checked.is_ok().then_some(&request.variables),
+                known: known.as_deref(),
+            };
+            let measured = used.as_mut().map(|used| &mut used.measured);
+            let result = check_rules(in_force, asked, checks, values, measured);
+            if let Some(used) = &mut used {
+                used.note(values);
+            }
+            result
         });
-        passed = result.as_ref().ok().map(|checked| checked.misfits);
-        if passed.is_some()
+        if let Some(parsed) = &mut parsed {
+            let checked = result.as_ref().ok();
+            parsed.found = checked.map(|checked| (checked.misfits, checked.compared));
+        }
+        if result.is_ok()
             && let Err(err) = &variables_checked
         {
             return Err(vec![(**err).clone()]);
@@ -751,9 +837,12 @@ async fn prepare_request(
         extensions.validation(validate).await
     }?;
     if let Some(batch) = &request.batch {
-        batch.add_selections(costs.selections, checks.limits.selections)?;
+        batch.add_selections(costs.selections, InForce::new(schema_env, mode).limits)?;
     }
     let cache_control = costs.cache_control;
+    if let Some(used) = &mut used {
+        used.costs = costs;
+    }
     let has_many_fields = costs.selections > MANY_FIELDS;
     // Only of a document that is known to be the one of the text.
     let is_text = matches!(origin, Origin::Text)
@@ -761,7 +850,7 @@ async fn prepare_request(
         && (known.is_some() || parsed.is_some() || extensions.is_empty());
     let known_schema = if is_text {
         let (query, last) = (&request.query, &checks.introspection);
-        call(|| last.find(query, &document, registry))
+        call(|| last.find(query, &document, &schema_env.registry))
     } else {
         None
     };
@@ -770,12 +859,15 @@ async fn prepare_request(
             && let Some(documents) = documents
             && let Some(parsed) = parsed
             // An extension may also have answered without running the rules.
-            && let Some(misfits) = passed
+            && let Some((misfits, compared)) = parsed.found
     {
         let query = std::mem::take(&mut request.query);
         let passed = Passed {
-            document: parsed,
+            document: parsed.document,
             misfits,
+            mode,
+            items: parsed.items,
+            compared,
         };
         let (known, store) =
             checks
@@ -808,15 +900,29 @@ async fn prepare_request(
     let (answer, requested) = (Answer::default(), Requested::default());
     let batch = request.batch.as_deref();
     let meter = batch.map_or(Meter::new(&answer.counters, &requested), Batch::meter);
-    meter.add_own_values(request.query_bytes, &request.variables);
+    meter.add_own_values(query_bytes, &request.variables);
+    // Looked at first, so that a request without any of it does not make one.
+    let has_seldom = known_schema.is_some()
+        || !request.uploads.is_empty()
+        || request.introspection_mode != IntrospectionMode::default()
+        || has_many_fields
+        || used.is_some();
+    let seldom = has_seldom.then(|| {
+        Box::new(Seldom {
+            known_schema,
+            uploads: std::mem::take(&mut request.uploads),
+            introspection_mode: request.introspection_mode,
+            has_many_fields,
+            limits_used: used,
+        })
+    });
     let env = QueryEnvInner {
         extensions,
         variables: std::mem::take(&mut request.variables),
         prepared,
-        seldom: Seldom::new(known_schema, std::mem::take(&mut request.uploads)),
+        seldom,
         http_headers: Default::default(),
-        introspection_mode: request.introspection_mode,
-        has_many_fields,
+        limits: schema_env.limits_of(mode).clone(),
         answer,
         requested,
         batch: request.batch.take(),

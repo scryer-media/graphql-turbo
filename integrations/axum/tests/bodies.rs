@@ -22,7 +22,7 @@ use axum::{
 use flate2::{Compression, read::GzDecoder, write::GzEncoder};
 use futures_util::{Stream, StreamExt, stream};
 use graphql_turbo::{
-    EmptyMutation, Object, Schema, Subscription,
+    EmptyMutation, LimitMode, Object, Schema, Subscription,
     http::{MultipartOptions, RequestOptions},
 };
 use graphql_turbo_axum::{GraphQL, GraphQLOptions, GraphQLRequest, GraphQLResponse};
@@ -88,6 +88,35 @@ fn gzip(body: &[u8]) -> Vec<u8> {
     let mut encoder = GzEncoder::new(Vec::new(), Compression::best());
     encoder.write_all(body).unwrap();
     encoder.finish().unwrap()
+}
+
+/// These are held to before there is a request that could have a mode.
+#[tokio::test]
+async fn the_limits_of_a_body_are_the_same_in_each_mode() {
+    let values = "1,".repeat(99) + "1";
+    let batch = r#"{"query":"{ value }"},"#.repeat(2) + r#"{"query":"{ value }"}"#;
+    for mode in [LimitMode::Strict, LimitMode::SafeMax] {
+        for (body, status, code) in [
+            (" ".repeat(LIMIT + 1), 413, "PAYLOAD_TOO_LARGE"),
+            (
+                format!(r#"{{"query":"{{ value }}","variables":{{"n":[{values}]}}}}"#),
+                413,
+                "TOO_MANY_INPUT_VALUES",
+            ),
+            (format!("[{batch}]"), 422, "BATCH_TOO_LARGE"),
+        ] {
+            let schema = Schema::build(Query, EmptyMutation, Numbers).limit_mode(mode);
+            let options = options().max_json_values(50).max_batch_size(2);
+            let mut service = GraphQL::new(schema.finish().unwrap()).options(options);
+            let request = Request::post("/")
+                .header("accept", ACCEPT_NEW)
+                .header("content-type", JSON);
+            let response = service.call(request.body(Body::from(body)).unwrap()).await;
+            let (sent, body) = read(response.unwrap()).await;
+            assert_eq!(sent, status, "{mode:?}: {body}");
+            assert!(body.contains(code), "{mode:?}: {body}");
+        }
+    }
 }
 
 /// What a layer that decompresses puts in place of the body: it decodes a piece
