@@ -381,6 +381,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The check of an argument takes less of the stack for each level of its value: 320 bytes
   with optimizations for an object in a list of another one, which took about 3 KiB, and
   1.1 KiB without them, which took 14 KiB. The errors are the same.
+- What is in a long string of a JSON request does not count towards what the limits are
+  checked for, so commas and brackets in it do not cost a second pass, and a request that
+  is ASCII is not read once more for being UTF-8. A string of 16 MiB with sentences took
+  six times the instructions that it takes now. Strings are skipped 16 bytes at a time
+  with NEON and SSE2, and 32 with AVX2; those for x86-64 have not been measured.
 
 ### Added
 
