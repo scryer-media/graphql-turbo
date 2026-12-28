@@ -5,8 +5,8 @@ use std::{
     collections::VecDeque,
     future::poll_fn,
     ops::Range,
-    pin::Pin,
-    task::{Context, Poll},
+    pin::{Pin, pin},
+    task::{Context, Poll, ready},
 };
 
 use graphql_turbo_value::Mark;
@@ -16,19 +16,19 @@ use crate::resolver_utils::container::OfNames;
 use crate::{
     ContextSelectionSet, JsonWriter, Positioned, QueryPathNode, QueryPathSegment, ServerError,
     ServerResult, Value,
-    apart::apart,
     budget::{
         Kept,
         side_by_side::{
             Begun, Children, Next, Order, Siblings, SideBySide, Turn, has_room_for_entries,
         },
     },
+    custom_directive::BoxFuture,
     extensions::ResolveInfo,
     parser::types::Field,
     resolver_utils::{
         ObjectRef, WriteScope,
         container::OfRust,
-        fields::{Owner, resolve_form},
+        fields::{Owner, resolve_form, resolve_object},
         layout::Slice,
         output::{Kind, List, View},
         pinned::{Batch, Lender},
@@ -71,21 +71,69 @@ impl<'a> Items<'a> {
     }
 }
 
-/// What extensions are told of the items of a list.
+/// What extensions are told of a value of a field.
 #[derive(Clone, Copy)]
 pub(crate) struct Told<'a> {
-    /// The type of the list, as the schema has it.
+    /// The type of the value, as the schema has it.
     pub ty: &'a str,
     /// Which of the extensions are not told.
     pub unwanted: u32,
 }
 
-impl Told<'_> {
-    pub(super) fn of_item(self) -> Self {
+/// What extensions are told of the items of a list.
+struct ToldItems<'a> {
+    /// The type of the list.
+    list: &'a str,
+    of_item: Told<'a>,
+}
+
+impl<'a> ToldItems<'a> {
+    fn of(told: Told<'a>) -> Self {
         Self {
-            ty: item_of(self.ty),
-            ..self
+            list: told.ty,
+            of_item: Told {
+                ty: item_of(told.ty),
+                ..told
+            },
         }
+    }
+
+    /// Lets the extensions resolve an item: `work` is what they are given to go on with.
+    fn around<'b>(
+        &'b self,
+        ctx: &'b ContextSelectionSet<'b>,
+        field: &'b Positioned<Field>,
+        mut work: Pin<&'b mut (dyn Future<Output = ServerResult<Value>> + Send + 'b)>,
+    ) -> BoxFuture<'b, ServerResult<Value>> {
+        Box::pin(async move {
+            let mut work = poll_fn(move |cx| {
+                let result = ready!(work.as_mut().poll(cx));
+                Poll::Ready(result.map(Some).map_err(|err| ctx.complete_error_path(err)))
+            });
+            let Some(path_node) = &ctx.path_node else {
+                return work.await.map(Option::unwrap_or_default);
+            };
+            let (field, told) = (&field.node, &self.of_item);
+            let info = ResolveInfo {
+                path_node,
+                parent_type: self.list.strip_suffix('!').unwrap_or(self.list),
+                return_type: told.ty,
+                name: field.name.node.as_str(),
+                alias: field.alias.as_ref().map(|alias| alias.node.as_str()),
+                is_for_introspection: ctx.is_for_introspection,
+                field,
+            };
+            let extensions = &ctx.query_env.extensions;
+            let of_schema = extensions.create_context();
+            let result = extensions
+                .resolve(&of_schema, told.unwanted, info, &mut work)
+                .await
+                .map(Option::unwrap_or_default)
+                .map_err(|err| ctx.complete_error_path(err));
+            // An error of the item itself is null by now if it may be that. This is one
+            // of an extension.
+            or_null(result, !told.ty.ends_with('!'), ctx)
+        })
     }
 }
 
@@ -129,7 +177,7 @@ struct ItemTexts<'a> {
     all: Items<'a>,
     ctx: &'a ContextSelectionSet<'a>,
     field: &'a Positioned<Field>,
-    told: Option<&'a Told<'a>>,
+    told: Option<&'a ToldItems<'a>>,
     /// Whether extensions are told of the items, or of what is in them.
     hooks: bool,
     scope: WriteScope<'a>,
@@ -503,11 +551,12 @@ pub(super) async fn resolve_items<'a>(
     told: Option<&'a Told<'a>>,
 ) -> ServerResult<Value> {
     let extensions = &ctx.query_env.extensions;
-    let mut told = told;
+    let mut items_told = None;
     // Whether extensions are told of the items, or of what is in them.
     let hooks = extensions.has_resolve_hooks() && {
-        told = told.filter(|told| extensions.tells(told.unwanted));
-        told.is_some() || !field.node.selection_set.node.items.is_empty()
+        let told = told.filter(|told| extensions.tells(told.unwanted));
+        items_told = told.map(|told| Box::new(ToldItems::of(*told)));
+        items_told.is_some() || !field.node.selection_set.node.items.is_empty()
     };
     let scope = WriteScope::new(ctx);
     if begun.is_none() && !hooks && may_batch(items, &scope, field) {
@@ -538,7 +587,7 @@ pub(super) async fn resolve_items<'a>(
         all: items,
         ctx,
         field,
-        told,
+        told: items_told.as_deref(),
         hooks,
         scope,
         first: begun.items,
@@ -576,14 +625,21 @@ fn box_item<'a>(
     item: View<'a>,
     ctx: ContextSelectionSet<'a>,
     field: &'a Positioned<Field>,
-    told: Option<&'a Told<'a>>,
+    told: Option<&'a ToldItems<'a>>,
     batch: &mut Batch,
     left: usize,
 ) -> BoxValue<'a> {
+    let object = object_of(&item);
     if let Some(told) = told {
-        return batch.pin(left, resolve_item_with_hooks(item, ctx, field, told));
+        return match object {
+            Some((object, nullable)) => batch.pin(
+                left,
+                resolve_told_object(object, nullable, ctx, field, told),
+            ),
+            None => batch.pin(left, resolve_told_item(item, ctx, field, told)),
+        };
     }
-    let Some((object, nullable)) = object_of(&item) else {
+    let Some((object, nullable)) = object else {
         return batch.pin(left, resolve_item(item, ctx, field));
     };
     let row = RowOf { ctx, nullable };
@@ -627,66 +683,36 @@ fn resolve_item<'a>(
     }
 }
 
-/// What extensions resolve an item with. This is apart so that nothing it makes is on
-/// the stack below the item.
-fn item_in_hooks<'a>(
-    item: View<'a>,
-    ctx: &'a ContextSelectionSet<'a>,
+/// An item that is an object and that extensions are told of. They are called around what
+/// resolves it, so that a row they are not told of has no room for them.
+#[allow(clippy::manual_async_fn)] // See above.
+fn resolve_told_object<'a>(
+    object: ObjectRef<'a>,
+    nullable: bool,
+    ctx: ContextSelectionSet<'a>,
     field: &'a Positioned<Field>,
-    told: &'a Told<'a>,
-) -> Pin<Box<impl Future<Output = ServerResult<Option<Value>>> + Send + 'a>> {
-    Box::pin(async move {
-        with_path(
-            resolve_inside!(apart: &item, ctx, field, Some(told)),
-            ctx,
-            Some,
-        )
-    })
-}
-
-/// What an item came to. This is a function so that no frame on the way down has room
-/// for the steps.
-#[inline]
-fn with_path<T, U>(
-    result: ServerResult<T>,
-    ctx: &ContextSelectionSet<'_>,
-    value: impl FnOnce(T) -> U,
-) -> ServerResult<U> {
-    match result {
-        Ok(of) => Ok(value(of)),
-        Err(err) => Err(ctx.complete_error_path(err)),
+    told: &'a ToldItems<'a>,
+) -> impl Future<Output = ServerResult<Value>> + Send + 'a {
+    async move {
+        let ctx = &ctx;
+        let work = pin!(async move {
+            let result = pin!(resolve_object(ctx, object, None)).await;
+            or_null(result, nullable, ctx)
+        });
+        told.around(ctx, field, work).await
     }
 }
 
-/// Runs a list item through the request's extensions.
-async fn resolve_item_with_hooks<'a>(
+/// Any other item that extensions are told of.
+#[allow(clippy::manual_async_fn)] // See above.
+fn resolve_told_item<'a>(
     item: View<'a>,
     ctx: ContextSelectionSet<'a>,
     field: &'a Positioned<Field>,
-    told: &'a Told<'a>,
-) -> ServerResult<Value> {
-    let of_item = &told.of_item();
-    let mut future = item_in_hooks(item, &ctx, field, of_item);
-    let Some(path_node) = &ctx.path_node else {
-        return future.await.map(Option::unwrap_or_default);
-    };
-    let resolve_info = || ResolveInfo {
-        path_node,
-        parent_type: told.ty.strip_suffix('!').unwrap_or(told.ty),
-        return_type: of_item.ty,
-        name: field.node.name.node.as_str(),
-        alias: field.node.alias.as_ref().map(|alias| alias.node.as_str()),
-        is_for_introspection: ctx.is_for_introspection,
-        field: &field.node,
-    };
-    let extensions = &ctx.query_env.extensions;
-    let resolve = apart(|| extensions.resolve(told.unwanted, resolve_info(), &mut future));
-    let result = std::pin::pin!(resolve).await;
-    // An error of the item itself is null by now if it may be that. This is one of an
-    // extension.
-    or_null(
-        with_path(result, &ctx, Option::unwrap_or_default),
-        !of_item.ty.ends_with('!'),
-        &ctx,
-    )
+    told: &'a ToldItems<'a>,
+) -> impl Future<Output = ServerResult<Value>> + Send + 'a {
+    async move {
+        let work = pin!(async { resolve_inside!(here: &item, &ctx, field, Some(&told.of_item)) });
+        told.around(&ctx, field, work).await
+    }
 }

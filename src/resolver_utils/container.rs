@@ -925,8 +925,8 @@ pub(super) fn resolve_field<'a>(
         return pin(async move {
             let told = tells.then(|| told_of(&ctx, planned, way)).flatten();
             let mut future = Box::pin(run_field(object, planned, way, &ctx, told.as_ref()));
-            let type_name = Cow::Borrowed(way.type_name);
-            let hooks = resolve_field_with_hooks(&ctx, type_name, &planned.unwanted, &mut future);
+            let hooks =
+                resolve_field_with_hooks(&ctx, way.type_name, &planned.unwanted, &mut future);
             std::pin::pin!(hooks)
                 .await
                 .or_else(|err| failed(&ctx, planned.nullable, err).map(Some))
@@ -1167,36 +1167,40 @@ pub(crate) fn resolve_output<'a>(
 /// the field.
 async fn resolve_field_with_hooks(
     ctx_field: &Context<'_>,
-    type_name: Cow<'_, str>,
+    type_name: &str,
     known: &AtomicU64,
     resolve_fut: ResolveFut<'_>,
 ) -> ServerResult<Option<Value>> {
     let field = ctx_field.item;
     let extensions = &ctx_field.query_env.extensions;
     let registry = &ctx_field.schema_env.registry;
-    let ty = registry.types.get(type_name.as_ref());
+    let ty = registry.types.get(type_name);
     let meta = ty.and_then(|ty| ty.field_by_name(field.node.name.node.as_str()));
     let Some(meta) = meta else {
-        return Err(unknown_field(ctx_field, &type_name));
+        return Err(unknown_field(ctx_field, type_name));
     };
     let is_for_introspection = ctx_field.is_for_introspection;
-    let unwanted = extensions.unwanted(known, &type_name, meta.name(), is_for_introspection);
+    let unwanted = extensions.unwanted(known, type_name, meta.name(), is_for_introspection);
     let resolve_info = ResolveInfo {
         path_node: ctx_field.path_node.as_ref().unwrap(),
-        parent_type: &type_name,
+        parent_type: type_name,
         return_type: meta.ty(),
         name: field.node.name.node.as_str(),
         alias: field.node.alias.as_ref().map(|alias| alias.node.as_str()),
         is_for_introspection,
         field: &field.node,
     };
-
-    if field.node.directives.is_empty() {
-        return std::pin::pin!(extensions.resolve(unwanted, resolve_info, resolve_fut)).await;
-    }
-
-    let mut resolve_fut = in_directives(ctx_field, resolve_fut)?;
-    std::pin::pin!(extensions.resolve(unwanted, resolve_info, &mut resolve_fut)).await
+    let told = extensions.create_context();
+    let mut inside;
+    let resolve_fut: ResolveFut<'_> = if field.node.directives.is_empty() {
+        resolve_fut
+    } else {
+        inside = in_directives(ctx_field, resolve_fut)?;
+        &mut inside
+    };
+    extensions
+        .resolve(&told, unwanted, resolve_info, resolve_fut)
+        .await
 }
 
 /// Runs an event of a subscription through the request's extensions and the custom
@@ -1209,11 +1213,12 @@ pub(crate) async fn resolve_event_with_hooks(
     resolve_fut: ResolveFut<'_>,
 ) -> ServerResult<Option<Value>> {
     let extensions = &ctx_field.query_env.extensions;
+    let told = extensions.create_context();
     let result = if ctx_field.item.node.directives.is_empty() {
-        extensions.resolve(unwanted, info, resolve_fut).await
+        extensions.resolve(&told, unwanted, info, resolve_fut).await
     } else {
         match in_directives(ctx_field, resolve_fut) {
-            Ok(mut resolve_fut) => extensions.resolve(unwanted, info, &mut resolve_fut).await,
+            Ok(mut inside) => extensions.resolve(&told, unwanted, info, &mut inside).await,
             Err(err) => Err(err),
         }
     };

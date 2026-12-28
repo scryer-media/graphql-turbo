@@ -229,6 +229,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   part of it that they are in was looked up for each of them.
 - A row of a list that waits takes a third less memory: 10,000 rows, each with one field
   that waits, took 882 bytes for each row, and take 607.
+- With an extension that is told of the fields and of the items of lists, a row that waits
+  takes less memory.
 - The keys of an object whose fields all wait count for `limit_response_bytes` before the
   next object begins, if they are long.
 - A request for many fields of a type that has many takes time for each field that it asks
