@@ -19,7 +19,7 @@ use crate::{
     Context, ContextSelectionSet, Error, ErrorCode, JsonWriter, Positioned, QueryPathNode,
     ServerError, ServerResult, Value,
     budget::{
-        Ahead, CHARGED_ALONE, Kept,
+        Ahead, CHARGED_ALONE, Held, Kept,
         side_by_side::{Begun, Children, Next, Order, Siblings, SideBySide, Turn},
     },
     parser::types::{
@@ -206,7 +206,7 @@ pub(super) fn resolve_form<'a, F: Form, O: Owner + 'a>(
                 poll_fn(move |cx| {
                     let set = asked.set::<F>(ctx, F::near(*object));
                     match &mut open {
-                        None => write_at_once(cx, &set, contexts, &mut open),
+                        None => write_at_once(cx, &set, asked.order, contexts, &mut open),
                         Some(open) => open.poll(cx, &set, contexts),
                     }
                 })
@@ -218,6 +218,16 @@ pub(super) fn resolve_form<'a, F: Form, O: Owner + 'a>(
     }
 }
 
+/// Whether an object of which so many fields had to wait is begun without slots: its
+/// fields are written once, and those that have to wait get a place in the text. That is
+/// so if none is expected to, and for an object with a lot of fields if few are. A slot
+/// takes more memory than most values.
+#[inline]
+const fn goes_straight(plan: &Plan, waits: usize) -> bool {
+    const MANY: usize = 32;
+    waits == 0 || (plan.slots >= MANY && waits.saturating_mul(4) <= plan.slots)
+}
+
 /// The contexts of an object, and room for those of its fields that wait if some are
 /// expected to. These borrow the contexts, so they are not there for as long.
 #[inline]
@@ -227,15 +237,20 @@ fn begin<'a: 'o, 'o>(
 ) -> (Contexts<'a>, Option<Open<'o>>) {
     let plan = asked.plan;
     let scope = WriteScope::new(ctx);
-    let straight = !asked.each() && !plan.waits.load(Ordering::Relaxed);
-    let plain = if asked.each() { 0 } else { plan.plain };
+    let waits = plan.waits.load(Ordering::Relaxed) as usize;
+    // Once the others have as much memory as they may, it has no more than its text and
+    // what waits. One of which nothing is expected to wait has no use for what is below.
+    let least = (waits != 0 || asked.each()) && scope.requested().holds_enough(scope.limits());
+    let straight = least || (!asked.each() && goes_straight(plan, waits));
+    let plain = if least || asked.each() { 0 } else { plan.plain };
     let rows = Row::<Context<'a>>::bytes(if plain == 1 { 0 } else { plain });
-    let mut together = if straight {
-        Together::beside(rows, Ahead::NONE)
+    let (bytes, room) = if straight {
+        (rows, Ahead::NONE)
     } else {
         let slots = Row::<Slot<'o>>::bytes(slots_of(plan, asked.each()));
-        Together::beside(rows + slots, room_of(&plan.futures, &scope))
+        (rows + slots, room_of(&plan.futures, &scope))
     };
+    let mut together = Together::beside(bytes, room);
     let parent = ctx.path_node.as_ref();
     let mut all = plan
         .fields
@@ -252,7 +267,7 @@ fn begin<'a: 'o, 'o>(
         }
     };
     let open = (!straight).then(|| {
-        let mut open = Open::new(&scope, asked.order);
+        let mut open = Open::new(&scope, asked.order, bytes);
         open.fields.together = together;
         open
     });
@@ -665,6 +680,8 @@ struct Fields<'a> {
     /// Whether the text is not to go on before all of the slots have a value: the
     /// next field is one that the object holds, and something in it has to wait.
     stopped: bool,
+    /// What the request counts for the object.
+    memory: Held,
     /// The text, once there is something in it that had to be resolved.
     out: Option<JsonWriter>,
     /// The fields that were there at once, next to some that have to wait.
@@ -676,8 +693,9 @@ struct Fields<'a> {
 }
 
 impl<'a> Fields<'a> {
-    const fn new() -> Self {
+    const fn new(memory: Held) -> Self {
         Fields {
+            memory,
             step: Step::Start,
             begun: 0,
             passed: 0,
@@ -1420,10 +1438,19 @@ impl<'a> Left<'a> {
             if plan.is_checked {
                 scope.check(out).map_err(|err| *err)?;
             }
-            if let Some(resolver) = set.write_or_start(planned, &mut self.contexts, out)?
+            let resolver = if set.each {
+                set.start_apart(planned, &mut self.contexts, out)?
+            } else {
+                set.write_or_start(planned, &mut self.contexts, out)?
+            };
+            if let Some(resolver) = resolver
                 && start_late(waker, set, resolver, out, late)?
             {
-                plan.waits.store(true, Ordering::Relaxed);
+                // Another object may do this too, and then it is one of the two.
+                let waits = u32::try_from(late.len()).unwrap_or(u32::MAX);
+                if waits > plan.waits.load(Ordering::Relaxed) {
+                    plan.waits.store(waits, Ordering::Relaxed);
+                }
                 return Ok(Begun::Waits);
             }
         }
@@ -1472,12 +1499,21 @@ struct Open<'a> {
     level: SideBySide<'a>,
 }
 
-impl<'a> Open<'a> {
+impl Drop for Open<'_> {
     #[inline]
-    fn new(scope: &WriteScope<'a>, order: Order) -> Self {
+    fn drop(&mut self) {
+        self.level.requested().let_go(&mut self.fields.memory);
+    }
+}
+
+impl<'a> Open<'a> {
+    /// For one that has so many `bytes` next to this.
+    #[inline]
+    fn new(scope: &WriteScope<'a>, order: Order, bytes: usize) -> Self {
+        let requested = scope.requested();
         Self {
-            fields: Fields::new(),
-            level: SideBySide::new(scope.requested(), Siblings::Fields, order),
+            fields: Fields::new(requested.hold(size_of::<Self>() + bytes)),
+            level: SideBySide::new(requested, Siblings::Fields, order),
         }
     }
 
@@ -1499,6 +1535,7 @@ impl<'a> Open<'a> {
 fn write_at_once<'a, F: Form>(
     cx: &mut std::task::Context<'_>,
     set: &Set<'a, F>,
+    order: Order,
     contexts: &'a [Context<'a>],
     open: &mut Option<Open<'a>>,
 ) -> Poll<ServerResult<Value>> {
@@ -1510,7 +1547,10 @@ fn write_at_once<'a, F: Form>(
     let mut late = Vec::new();
     match left.write(cx.waker(), set, &mut out, &mut late)? {
         Begun::All => Poll::Ready(set.scope.finish(out)),
-        Begun::Waits => open_at(cx, set, contexts, open, out, late, &left),
+        Begun::Waits => {
+            let open = open.insert(Open::new(&set.scope, order, size_of_val(contexts)));
+            open_at(cx, set, contexts, open, out, late, &left)
+        }
     }
 }
 
@@ -1520,13 +1560,12 @@ fn open_at<'a, F: Form>(
     cx: &mut std::task::Context<'_>,
     set: &Set<'a, F>,
     contexts: &'a [Context<'a>],
-    open: &mut Option<Open<'a>>,
+    open: &mut Open<'a>,
     out: JsonWriter,
     late: Vec<Option<LateField<'a>>>,
     left: &Left<'a>,
 ) -> Poll<ServerResult<Value>> {
-    // Fields that are resolved in turn go through slots.
-    let Open { fields, level } = open.insert(Open::new(&set.scope, Order::Together));
+    let Open { fields, level } = open;
     fields.step = Step::Straight;
     fields.out = Some(out);
     fields.late = late;
@@ -1649,6 +1688,23 @@ impl<'a, F: Form> Set<'a, F> {
             }
             _ => Ok(Some(self.begin(planned, contexts))),
         }
+    }
+
+    /// The same for an object of which some fields go through their resolvers although it
+    /// holds them. It is only written like this once a request has a lot that waits.
+    #[cold]
+    #[inline(never)]
+    fn start_apart(
+        &self,
+        planned: &'a PlannedField,
+        contexts: &mut std::slice::Iter<'a, Context<'a>>,
+        out: &mut JsonWriter,
+    ) -> ServerResult<Option<Begin<'a, F>>> {
+        if planned.source == Source::Typename || !self.apart(planned) {
+            return self.write_or_start(planned, contexts, out);
+        }
+        begin_field(planned, out);
+        Ok(Some(Begin::Whole(self.resolve(planned))))
     }
 
     /// The future that does all there is to do for a field.
@@ -2306,5 +2362,148 @@ fn write_error(
             Ok(())
         }
         Err(err) => Err(Box::new(err)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use futures_util::future::BoxFuture;
+
+    use crate::{
+        EmptySubscription, Object, Schema, ServerResult, Value,
+        extensions::{Extension, ExtensionContext, ExtensionFactory, NextResolve, ResolveInfo},
+    };
+
+    type Log = Arc<Mutex<Vec<i32>>>;
+
+    struct Things {
+        log: Log,
+    }
+
+    impl Things {
+        async fn note(&self, id: i32) -> i32 {
+            self.log.lock().unwrap().push(id);
+            tokio::task::yield_now().await;
+            self.log.lock().unwrap().push(-id);
+            id
+        }
+    }
+
+    #[Object(internal)]
+    impl Things {
+        fn held(&self) -> i32 {
+            7
+        }
+
+        async fn now(&self) -> &str {
+            "now"
+        }
+
+        async fn later(&self, id: i32) -> i32 {
+            self.note(id).await
+        }
+
+        async fn fails(&self) -> crate::Result<Option<i32>> {
+            tokio::task::yield_now().await;
+            Err("no".into())
+        }
+
+        async fn inner(&self) -> Things {
+            Things {
+                log: self.log.clone(),
+            }
+        }
+
+        async fn all(&self) -> Vec<Things> {
+            let one = || Things {
+                log: self.log.clone(),
+            };
+            vec![one(), one()]
+        }
+    }
+
+    /// Its fields are resolved one after the other.
+    struct Change(Things);
+
+    #[Object(internal)]
+    impl Change {
+        fn held(&self) -> i32 {
+            8
+        }
+
+        async fn later(&self, id: i32) -> i32 {
+            self.0.note(id).await
+        }
+
+        async fn inner(&self) -> &Things {
+            &self.0
+        }
+    }
+
+    /// Told of every field.
+    struct Told;
+
+    impl ExtensionFactory for Told {
+        fn create(&self) -> Arc<dyn Extension> {
+            Arc::new(Self)
+        }
+    }
+
+    impl Extension for Told {
+        fn resolve<'a>(
+            &'a self,
+            ctx: &'a ExtensionContext<'_>,
+            info: ResolveInfo<'a>,
+            next: NextResolve<'a>,
+        ) -> BoxFuture<'a, ServerResult<Option<Value>>> {
+            Box::pin(next.run(ctx, info))
+        }
+    }
+
+    /// The response, and in which order the resolvers began and ended.
+    async fn run(held: Option<usize>, is_told: bool, query: &str) -> (String, Vec<i32>) {
+        let log = Log::default();
+        let things = || Things { log: log.clone() };
+        let mut schema = Schema::build(things(), Change(things()), EmptySubscription);
+        if let Some(held) = held {
+            schema = schema.limit_held(held);
+        }
+        if is_told {
+            schema = schema.extension(Told);
+        }
+        let response = schema.finish().unwrap().execute(query).await;
+        let errors: Vec<_> = response.errors.iter().map(|err| &err.message).collect();
+        let text = format!("{} {errors:?}", response.data);
+        let log = log.lock().unwrap().clone();
+        (text, log)
+    }
+
+    /// An object that is begun when the others have as much memory as they may has the
+    /// same in the response. It does not begin a field next to one that waits.
+    #[tokio::test]
+    async fn an_object_that_does_with_less_is_the_same() {
+        let fields = "held a: later(id: 1) now __typename fails b: later(id: 2) \
+                      inner { c: later(id: 3) held } all { now d: later(id: 4) }";
+        let text = "{held: 7, a: 1, now: \"now\", __typename: \"Things\", fails: null, b: 2, \
+                    inner: {c: 3, held: 7}, all: [{now: \"now\", d: 4}, {now: \"now\", d: 4}]} \
+                    [\"no\"]";
+        let in_turn = [1, -1, 2, -2, 3, -3, 4, -4, 4, -4];
+        for is_told in [false, true] {
+            for held in [None, Some(0)] {
+                let (response, log) = run(held, is_told, &format!("{{ {fields} }}")).await;
+                assert_eq!(response, text, "{held:?} {is_told}");
+                assert_eq!(
+                    log == in_turn,
+                    held.is_some(),
+                    "{held:?} {is_told}: {log:?}"
+                );
+                let query = "mutation { a: later(id: 1) held b: later(id: 2) inner { held } }";
+                let (response, log) = run(held, is_told, query).await;
+                assert_eq!(response, "{a: 1, held: 8, b: 2, inner: {held: 7}} []");
+                assert_eq!(log, in_turn[..4], "{held:?} {is_told}");
+            }
+        }
     }
 }

@@ -26,7 +26,7 @@ title: 限制
 | `limit_input_values` | 10,000,000 | 10,000,000 | `TOO_MANY_INPUT_VALUES` | 操作或批量请求读取的、不是写在它自身之中的输入值：变量每使用一次就读取一次，参数则为每个带有该参数的字段所在的对象读取一次。为单个值补上的列表也计算在内，输入对象省略的字段所用的默认值同样计算在内。带指数的 `BigDecimal` 按展开后的位数计算。 |
 | `limit_execution_errors` | 100,000 | 500,000 | `TOO_MANY_EXECUTION_ERRORS` | 一个响应中字段的错误，或者一个批量请求的所有响应中的总数。 |
 | `limit_response_bytes` | 256 MiB | 256 MiB | `RESPONSE_TOO_LARGE` | 响应连同其错误的长度，或者一个批量请求的所有响应的总长度。Resolver [查看](context.md#选择集和-lookahead)的选择也计入其中：一个请求的前 1,048,576 个不计，之后每个计一个字节。响应本身未超限、加上这些选择才超限时，错误码为 `TOO_MANY_LOOKAHEAD_SELECTIONS`。 |
-| `limit_waiting` | 16,384 | 16,384 | 无 | 一个请求（或一个批量请求）中同时等待的字段和列表项。它不会拒绝任何请求：达到该数量时，只是推迟开始对象的下一个字段或列表的下一项，响应不变。它也会限制 [`DataLoader` 的批次](dataloader.md#何时加载)大小。 |
+| `limit_waiting` | 16,384 | 16,384 | 无 | 一个请求（或一个批量请求）中同时等待的字段和列表项。它不会拒绝任何请求：达到该数量时，只是推迟开始对象的下一个字段或列表的下一项，响应不变。其中的对象共占用 128 MiB 内存时也是如此。它也会限制 [`DataLoader` 的批次](dataloader.md#何时加载)大小。 |
 | `limit_decoded_bytes` | 16 MiB | 4 GiB | `BAD_USER_INPUT` | 一个 [`Bytes`](custom_scalars.md#字节) 的文本所代表的字节。 |
 | `limit_big_number_digits` | 4,096 | 1,000,000 | `BAD_USER_INPUT` | 一个 [`BigInt` 或 `BigDecimal`](custom_scalars.md#任意大小的数字) 的位数。 |
 

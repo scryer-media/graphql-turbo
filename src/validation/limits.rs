@@ -117,6 +117,11 @@ const MAX_INPUT_VALUES: usize = 10_000_000;
 /// even so, or it would not go on.
 const MAX_WAITING: usize = 16 * 1024;
 
+/// How much memory the objects that wait have before no others are begun next to them, and
+/// those that go on do with less. An object with twenty fields takes about 2 KiB until all
+/// of them are there, so this is for as many as may wait and some that these are in.
+const MAX_HELD: usize = 128 * 1024 * 1024;
+
 /// The most memory that a request takes for no other reason than that others like it took
 /// as much, beyond what it has in its response so far. There is no more than a little
 /// for each object of a query, but a short query can have thousands of them.
@@ -148,6 +153,7 @@ pub(crate) struct Limits {
     pub(crate) directives: usize,
     pub(crate) nested_directives: usize,
     pub(crate) waiting: usize,
+    pub(crate) held: usize,
     pub(crate) ahead: usize,
     pub(crate) looked_at: u32,
     pub(crate) walk_least: usize,
@@ -160,6 +166,9 @@ pub(crate) struct Limits {
 }
 
 impl Limits {
+    /// The most that a response may be told to have. No text in memory is longer.
+    pub(crate) const MOST_BYTES: usize = usize::MAX / 2;
+
     /// Those of a schema without any of the setters.
     pub(crate) const DEFAULT: Self = Self {
         errors: MAX_ERRORS,
@@ -174,6 +183,7 @@ impl Limits {
         directives: MAX_DIRECTIVES,
         nested_directives: MAX_NESTED_DIRECTIVES,
         waiting: MAX_WAITING,
+        held: MAX_HELD,
         ahead: MAX_AHEAD,
         looked_at: MAX_LOOKED_AT,
         walk_least: MIN_WALKED,
@@ -220,6 +230,7 @@ impl Limits {
         nested_directives: MAX_NESTED_DIRECTIVES,
         // These have no setter, or refuse nothing.
         waiting: MAX_WAITING,
+        held: MAX_HELD,
         ahead: MAX_AHEAD,
         looked_at: MAX_LOOKED_AT,
         walk_least: MIN_WALKED,
@@ -255,6 +266,7 @@ impl Limits {
             directives,
             nested_directives,
             waiting,
+            held,
             ahead,
             looked_at,
             walk_least,
@@ -279,6 +291,7 @@ impl Limits {
             directives: larger(directives, safe.directives),
             nested_directives: larger(nested_directives, safe.nested_directives),
             waiting,
+            held,
             ahead,
             looked_at,
             walk_least,

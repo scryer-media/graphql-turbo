@@ -235,6 +235,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that waits, took 882 bytes for each row, and take 607.
 - With an extension that is told of the fields and of the items of lists, a row that waits
   takes less memory.
+- The memory that objects take while they wait is counted for the request. While they have
+  128 MiB, no further item of a list or field of an object is begun next to one that
+  waits, and those that go on take as little as they can. The response is the same.
+- An object with 32 fields or more, of which few have to wait, writes the others into the
+  response at once and keeps nothing else for them. A list of 16,000 such objects with 100
+  fields took 136 MB while one field of each waited, and takes 32 MB, of which most is the
+  response. On a dynamic schema these were 238 MB and 154 MB.
 - The keys of an object whose fields all wait count for `limit_response_bytes` before the
   next object begins, if they are long.
 - A request for many fields of a type that has many takes time for each field that it asks

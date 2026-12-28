@@ -133,12 +133,13 @@ impl Values<'_> {
         let variables = self.variables.map_or(0, |variables| {
             let known = requested.variables.load(Ordering::Relaxed);
             if known != 0 {
-                return known;
+                return known as usize;
             }
             // Whoever else counts them gets the same number.
             let count = weight_of_all(variables);
-            requested.variables.store(count, Ordering::Relaxed);
-            count
+            let known = u32::try_from(count).unwrap_or(u32::MAX);
+            requested.variables.store(known, Ordering::Relaxed);
+            known as usize
         });
         let own = requested.own_values.load(Ordering::Relaxed) as usize;
         values > self.limit.saturating_add(own).saturating_add(variables)

@@ -3,7 +3,7 @@
 
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize},
+    atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize},
 };
 
 use graphql_turbo_value::{Key, Rendered};
@@ -412,7 +412,7 @@ impl<'a> WriteScope<'a> {
                 .count(),
             plain: fields.iter().filter(|field| field.is_plain()).count(),
             nested_waits: AtomicBool::new(false),
-            waits: AtomicBool::new(false),
+            waits: AtomicU32::new(0),
             fields,
         })
     }
