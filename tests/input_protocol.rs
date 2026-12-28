@@ -745,13 +745,20 @@ fn what_the_validation_finds_is_said_the_same() {
     );
 }
 
-/// The query reads this many values beyond its own, on both schemas.
+/// The query reads this many values beyond its own, on both schemas. The static one makes
+/// this many filters of them, which count for the memory they take.
 #[track_caller]
-fn takes(values: usize, query: &str, variables: Value) {
-    for answer in both(ValidationMode::Strict, values, query, &variables) {
+fn takes(values: usize, filters: usize, query: &str, variables: Value) {
+    let room = filters * ((size_of::<Filter>() - 1) / 64);
+    let run = |spare: usize| {
+        let [built, _] = both(ValidationMode::Strict, spare + room, query, &variables);
+        let [_, made] = both(ValidationMode::Strict, spare, query, &variables);
+        [built, made]
+    };
+    for answer in run(values) {
         assert!(answer.errors.is_empty(), "{query}: {:?}", answer.errors);
     }
-    let [built, made] = both(ValidationMode::Strict, values - 1, query, &variables).map(|answer| {
+    let [built, made] = run(values - 1).map(|answer| {
         assert_eq!(answer.errors.len(), 1, "{query}");
         assert_eq!(answer.errors[0].code, Some(ErrorCode::TooManyInputValues));
         said(&answer)
@@ -766,22 +773,24 @@ fn values_count_the_same() {
     // What a request reads once of what it gives is free.
     takes(
         148,
+        0,
         "query($v: [Int!]) { a: ints(of: $v) b: ints(of: $v) }",
         ints.clone(),
     );
     // Each number has a list made around it.
-    takes(162, "query($v: [[Int!]!]) { lists(of: $v) }", ints);
+    takes(162, 0, "query($v: [[Int!]!]) { lists(of: $v) }", ints);
     // Each filter has the default of `inner`: an object with two names, a number, and a
     // list of two.
     let filters = value!({ "v": { "n": 1, "and": (many(value!({ "n": 1 }))) } });
-    takes(1371, "query($v: Filter) { filter(of: $v) }", filters);
+    takes(1371, 201, "query($v: Filter) { filter(of: $v) }", filters);
     // And here only the defaults in it.
     let filters = value!({ "v": { "n": 1, "and": (many(value!({ "n": 1, "inner": {} }))) } });
-    takes(771, "query($v: Filter) { filter(of: $v) }", filters);
+    takes(771, 201, "query($v: Filter) { filter(of: $v) }", filters);
     // A long text counts by its length.
     let text = value!({ "v": ("x".repeat(6400)) });
     takes(
         133,
+        0,
         "query($v: String) { a: name(of: $v) b: name(of: $v) c: name(of: $v) }",
         text,
     );

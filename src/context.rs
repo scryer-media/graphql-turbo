@@ -714,10 +714,15 @@ impl Argument {
             return Ok((self.pos, default()));
         }
         match value {
-            Ok(mut value) => match T::read_value(&mut value) {
-                Ok(value) => Ok((self.pos, value)),
-                Err(err) => Err(*self.refused(err)),
-            },
+            Ok(mut value) => {
+                if let Some(err) = value.spend_argument(size_of::<T>()) {
+                    return Err(*self.refused(err));
+                }
+                match T::read_value(&mut value) {
+                    Ok(value) => Ok((self.pos, value)),
+                    Err(err) => Err(*self.refused(err)),
+                }
+            }
             Err(err) => Err(*err),
         }
     }

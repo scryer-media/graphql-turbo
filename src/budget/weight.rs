@@ -7,8 +7,27 @@ use graphql_turbo_value::Value as InputValue;
 
 use crate::Value;
 
-/// Longer text counts more.
-const TEXT_PER_VALUE: usize = 64;
+/// How much memory a value stands for. A longer text counts more, and so does what is
+/// read into a Rust type that takes more.
+const BYTES_PER_VALUE: usize = 64;
+
+/// The most bytes of a Rust type that counts for nothing beyond the value that it is read
+/// from: it takes no more than that value does itself, which some features make larger.
+pub(crate) const SMALL_ROOM: usize = if size_of::<Value>() > BYTES_PER_VALUE {
+    size_of::<Value>()
+} else {
+    BYTES_PER_VALUE
+};
+
+/// How much `count` values of a Rust type of this size count beyond the one that each of
+/// them does as the value that it is read from.
+#[inline]
+pub(crate) const fn room_weight(size: usize, count: usize) -> usize {
+    if size <= SMALL_ROOM {
+        return 0;
+    }
+    ((size - 1) / BYTES_PER_VALUE).saturating_mul(count)
+}
 
 #[inline]
 pub(crate) const fn text_weight(text: &str) -> usize {
@@ -18,7 +37,7 @@ pub(crate) const fn text_weight(text: &str) -> usize {
 /// The weight of a text with so many bytes.
 #[inline]
 pub(crate) const fn weight_of_text(bytes: usize) -> usize {
-    1 + bytes / TEXT_PER_VALUE
+    1 + bytes / BYTES_PER_VALUE
 }
 
 // Always, here and below: otherwise it is up to the compiler which of the two that call each

@@ -840,6 +840,9 @@ pub fn arg_or<T: InputType>(ctx: &Context<'_>, name: &str) -> Result<Option<T>, 
     if argument.is_absent() {
         return Ok(None);
     }
+    if let Some(err) = value.spend_argument(size_of::<T>()) {
+        return Err(argument.refused(err));
+    }
     match T::read_value(&mut value) {
         Ok(value) => Ok(Some(value)),
         Err(err) => Err(argument.refused(err)),

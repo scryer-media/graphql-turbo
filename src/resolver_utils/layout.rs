@@ -35,7 +35,7 @@ use crate::{
 };
 use crate::{
     ID, InputType, InputValueError, InputValueResult, Name, Output, OutputType, ScalarType, Value,
-    budget::{text_weight, weight},
+    budget::{SMALL_ROOM, room_weight, text_weight, weight},
     error::InputErrorParts,
     hash::IndexMap,
     registry::{
@@ -3654,7 +3654,8 @@ impl Room {
         /// longer one, whoever sent it has to send what is right first.
         const FIRST: usize = 1024;
 
-        // Then they take no more than the values that they are read from, which are there.
+        // Then they take no more than the values that they are read from, which are there. The
+        // others have counted before, see `Supplied::spend_room`.
         let small = self.ops.size <= size_of::<Value>();
         let room = self
             .room
@@ -3958,7 +3959,10 @@ unsafe fn read_behind(
         _ => return Some(value.unexpected(ops.name())),
     };
     let mut room = Room::new(inner.get());
-    let error = room.read(1, value);
+    let error = match value.spend_room(room.ops.size, 1) {
+        None => room.read(1, value),
+        refused => refused,
+    };
     if error.is_some() {
         // As in `read_all`.
         drop(room);
@@ -3991,6 +3995,12 @@ unsafe fn read_list(
         return Some(value.unexpected(ops.name()));
     };
     let mut items = Room::new(inner.get());
+    // For all of them at once, as they may take a lot more than what they are read from.
+    if items.ops.size > SMALL_ROOM
+        && let Some(error) = value.spend_room(items.ops.size, value.items())
+    {
+        return Some(error);
+    }
     let all = match &value.from {
         Source::Lent(Value::List(values)) => Some(items.start_with(values)),
         Source::Owned(Value::List(values)) => Some(items.start_with(values)),
@@ -4124,15 +4134,27 @@ unsafe fn weight_at(ops: &'static ReadOps, at: *const u8) -> usize {
                 }
                 weight_at(inner.get(), at)
             }
-            How::Boxed(inner) => weight_at(inner.get(), at.cast::<*const u8>().read()),
-            How::Shared { inner, step, .. } => weight_at(inner.get(), step(at)),
+            How::Boxed(inner) => weight_behind(inner.get(), at.cast::<*const u8>().read()),
+            How::Shared { inner, step, .. } => weight_behind(inner.get(), step(at)),
             How::List { inner, items, .. } => {
                 let (inner, items) = (inner.get(), items(at));
-                let of_item = |index| weight_at(inner, items.cast::<u8>().add(index * inner.size));
+                let of_item =
+                    |index| weight_behind(inner, items.cast::<u8>().add(index * inner.size));
                 1 + (0..items.len()).map(of_item).sum::<usize>()
             }
         }
     }
+}
+
+/// The same for one that has memory of its own: no less than that takes, as all fields of it
+/// have counted already.
+///
+/// # Safety
+///
+/// As for [`write_from`].
+unsafe fn weight_behind(ops: &'static ReadOps, at: *const u8) -> usize {
+    // SAFETY: as above.
+    unsafe { weight_at(ops, at) }.max(1 + room_weight(ops.size, 1))
 }
 
 /// Reads a value whose type has a [`Reads`].
@@ -4156,7 +4178,19 @@ pub(crate) fn read<T: InputType>(value: &mut Supplied<'_>) -> Result<T, Box<Inpu
 #[diagnostic::on_unimplemented(message = "the types of these arguments are not all input types")]
 pub unsafe trait Args: Sized {
     const OF: &'static [ArgPlace];
+    /// What reads them.
+    #[cfg(feature = "resolvers")]
+    const READ: ReadArgs;
 }
+
+/// Reads arguments of these names into the room for a tuple of them. Without an error all of
+/// them are there, and with one none is.
+///
+/// Whoever calls it says that there is the room, and that the places are right about it.
+#[cfg(feature = "resolvers")]
+#[doc(hidden)]
+pub type ReadArgs =
+    unsafe fn(&Context<'_>, &[&str], &'static [ArgPlace], *mut u8) -> Option<Box<ServerError>>;
 
 /// Where an argument is in the tuple of all of them.
 #[doc(hidden)]
@@ -4176,6 +4210,13 @@ macro_rules! args {
                 $(ArgPlace(Known::<$done>::OPS, offset_of!(Self, $at)),)*
                 ArgPlace(Known::<$name>::OPS, offset_of!(Self, $index)),
             ];
+            const READ: ReadArgs = if $(size_of::<$done>() > SMALL_ROOM ||)*
+                size_of::<$name>() > SMALL_ROOM
+            {
+                read_large_args
+            } else {
+                read_small_args
+            };
         }
         args!(@ [$($done $at)* $name $index] $($rest)*);
     };
@@ -4189,25 +4230,59 @@ args!(A 0 B 1 C 2 D 3 E 4 F 5 G 6 H 7 I 8 J 9 K 10 L 11);
 pub fn args<T: Args>(ctx: &Context<'_>, names: &[&str]) -> Result<T, Box<ServerError>> {
     let mut all = MaybeUninit::<T>::uninit();
     // SAFETY: `T::OF` is right about `T`, and there is room for one.
-    match unsafe { read_args(ctx, names, T::OF, all.as_mut_ptr().cast()) } {
+    match unsafe { T::READ(ctx, names, T::OF, all.as_mut_ptr().cast()) } {
         // SAFETY: there was no error, so all of them are there.
         None => Ok(unsafe { all.assume_init() }),
         Some(err) => Err(err),
     }
 }
 
-#[cfg(feature = "resolvers")]
-/// Reads the arguments into `to`. Without an error all of them are there, and with one
-/// none is.
+/// The one for arguments that take no more than the values that they are read from, as nearly
+/// all do: there is nothing to look at for each of them.
 ///
 /// # Safety
 ///
-/// There is room at `to` for a tuple that `of` is right about.
-pub(super) unsafe fn read_args(
+/// As [`ReadArgs`] says.
+#[cfg(feature = "resolvers")]
+unsafe fn read_small_args(
     ctx: &Context<'_>,
     names: &[&str],
     of: &'static [ArgPlace],
     to: *mut u8,
+) -> Option<Box<ServerError>> {
+    // SAFETY: as above.
+    unsafe { read_args(ctx, names, of, to, false) }
+}
+
+/// The one for arguments of which one takes more, which counts.
+///
+/// # Safety
+///
+/// As [`ReadArgs`] says.
+#[cfg(feature = "resolvers")]
+unsafe fn read_large_args(
+    ctx: &Context<'_>,
+    names: &[&str],
+    of: &'static [ArgPlace],
+    to: *mut u8,
+) -> Option<Box<ServerError>> {
+    // SAFETY: as above.
+    unsafe { read_args(ctx, names, of, to, true) }
+}
+
+/// Reads the arguments into `to`, of which one is `large` or not.
+///
+/// # Safety
+///
+/// As [`ReadArgs`] says.
+#[cfg(feature = "resolvers")]
+#[inline(always)]
+unsafe fn read_args(
+    ctx: &Context<'_>,
+    names: &[&str],
+    of: &'static [ArgPlace],
+    to: *mut u8,
+    large: bool,
 ) -> Option<Box<ServerError>> {
     /// Those that are read already.
     struct Read {
@@ -4235,6 +4310,9 @@ pub(super) unsafe fn read_args(
         let name = names.get(index).copied().unwrap_or_default();
         let mut value = Supplied::absent(&values);
         let err = match ctx.argument_into(name, &mut argument, &mut value) {
+            None if large && let Some(error) = value.spend_argument(ops.get().size) => {
+                Some(argument.refused(error))
+            }
             None => {
                 // SAFETY: `of` is right, so there is room for it.
                 let error = unsafe { read_one(ops.get(), to.add(*offset), &mut value) };

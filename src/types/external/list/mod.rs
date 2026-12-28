@@ -54,7 +54,7 @@ fn read_list<T: InputType, L: InputType>(
         }
         Err(error) => Some(error),
     };
-    match for_each_item(value, L::type_name, T::type_name, &mut each) {
+    match for_each_item(value, size_of::<T>(), L::type_name, T::type_name, &mut each) {
         None => Ok(()),
         Some(error) => Err(error),
     }
@@ -72,10 +72,16 @@ fn list_value<'a, T: InputType + 'a>(
 #[inline(never)]
 fn for_each_item(
     value: &mut Supplied<'_>,
+    item_size: usize,
     list_name: fn() -> Cow<'static, str>,
     item_name: fn() -> Cow<'static, str>,
     read: &mut dyn FnMut(&mut Supplied<'_>) -> Option<Box<InputErrorParts>>,
 ) -> Option<Box<InputErrorParts>> {
+    // Whatever kind of list it is, it takes at least that.
+    let error = value.spend_room(item_size, value.items());
+    if error.is_some() {
+        return error;
+    }
     let mut read = |index, value: &mut Supplied<'_>| {
         read(value).map(|error| error.in_list(index, item_name(), list_name()))
     };
