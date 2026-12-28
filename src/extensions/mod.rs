@@ -829,7 +829,7 @@ impl Extensions {
     }
 
     #[inline]
-    fn create_context(&self) -> ExtensionContext<'_> {
+    pub(crate) fn create_context(&self) -> ExtensionContext<'_> {
         ExtensionContext {
             schema_env: &self.schema_env,
             session_data: &self.session_data,
@@ -1046,21 +1046,11 @@ impl Extensions {
         })
     }
 
-    /// Resolves a field through the extensions but the `unwanted` ones.
-    pub(crate) async fn resolve(
-        &self,
-        unwanted: u32,
-        info: ResolveInfo<'_>,
-        resolve_fut: ResolveFut<'_>,
-    ) -> ServerResult<Option<Value>> {
-        let ctx = self.create_context();
-        self.start_resolve(&ctx, unwanted, info, resolve_fut).await
-    }
-
-    /// Calls the first extension. This is no part of the above so that what it makes is
-    /// not on the stack below the resolver.
+    /// Resolves a field through the extensions but the `unwanted` ones. No `async fn`: who
+    /// awaits this, once for each field and item, has no room for `info`, and what is made
+    /// here is not on the stack below the resolver.
     #[cfg_attr(unoptimized, inline(never))]
-    fn start_resolve<'a>(
+    pub(crate) fn resolve<'a>(
         &'a self,
         ctx: &'a ExtensionContext<'_>,
         unwanted: u32,

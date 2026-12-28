@@ -7,11 +7,16 @@
 #![cfg(feature = "resolvers")]
 
 use std::{
+    future::poll_fn,
     pin::pin,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
     task::{Context as Task, Poll, Waker},
 };
 
-use graphql_turbo::*;
+use graphql_turbo::{extensions::*, *};
 
 #[allow(dead_code, unsafe_code)] // Only the peak is looked at.
 #[path = "support/counting.rs"]
@@ -42,6 +47,21 @@ impl Row {
             tokio::task::yield_now().await;
         }
         1
+    }
+
+    /// Waits one turn, and counts how often it is looked at.
+    async fn counted(&self, ctx: &Context<'_>) -> u8 {
+        let polls = ctx.data_unchecked::<Arc<AtomicUsize>>();
+        let mut waited = false;
+        poll_fn(|cx| {
+            polls.fetch_add(1, Ordering::Relaxed);
+            if std::mem::replace(&mut waited, true) {
+                return Poll::Ready(1);
+            }
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        })
+        .await
     }
 
     #[graphql(batch)]
@@ -86,12 +106,41 @@ impl Query {
     }
 }
 
+/// Is told of every field and of every item.
+struct Told;
+
+impl ExtensionFactory for Told {
+    fn create(&self) -> Arc<dyn Extension> {
+        Arc::new(Self)
+    }
+}
+
+impl Extension for Told {
+    fn resolve<'a>(
+        &'a self,
+        ctx: &'a ExtensionContext<'_>,
+        info: ResolveInfo<'a>,
+        next: NextResolve<'a>,
+    ) -> BoxFuture<'a, ServerResult<Option<Value>>> {
+        Box::pin(next.run(ctx, info))
+    }
+}
+
 /// How long the response is, and the most memory it took.
 fn run(waiting: usize, query: &str) -> (usize, usize) {
-    let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
-        .limit_waiting(waiting)
-        .finish()
-        .unwrap();
+    peak_of(
+        &Schema::build(Query, EmptyMutation, EmptySubscription)
+            .limit_waiting(waiting)
+            .finish()
+            .unwrap(),
+        query,
+    )
+}
+
+fn peak_of(
+    schema: &Schema<Query, EmptyMutation, EmptySubscription>,
+    query: &str,
+) -> (usize, usize) {
     let start = counting::Start::now();
     let response = {
         let mut answer = pin!(schema.execute(query));
@@ -159,5 +208,40 @@ fn a_row_that_waits_takes_little_memory() {
         let (_, peak) = run(16 * KB, query);
         println!("{query}: {} bytes for each row", peak / ROWS);
         assert!(peak <= 640 * ROWS, "{query}: {} bytes", peak / ROWS);
+    }
+}
+
+/// The same rows when an extension is told of each of them, and of the fields in them.
+#[test]
+fn a_row_that_an_extension_is_told_of_takes_little_memory() {
+    const ROWS: usize = 10_000;
+    let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+        .extension(Told)
+        .limit_waiting(16 * KB)
+        .finish()
+        .unwrap();
+    let (_, peak) = peak_of(&schema, "{ rows(len: 10000, turns: ONE) { b } }");
+    println!("{} bytes for each row", peak / ROWS);
+    assert!(peak <= 2240 * ROWS, "{} bytes", peak / ROWS);
+}
+
+/// A row that waits once is resolved in two turns, whether or not extensions are told.
+#[test]
+fn a_row_is_polled_once_for_each_turn() {
+    const ROWS: usize = 100;
+    for told in [false, true] {
+        let polls = Arc::new(AtomicUsize::new(0));
+        let mut schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+            .data(polls.clone())
+            .limit_waiting(ROWS);
+        if told {
+            schema = schema.extension(Told);
+        }
+        let schema = schema.finish().unwrap();
+        // The second time the schema knows that the field waits.
+        for time in 1..=2 {
+            peak_of(&schema, "{ rows(len: 100, turns: ONE) { counted } }");
+            assert_eq!(polls.load(Ordering::Relaxed), time * 2 * ROWS, "{told}");
+        }
     }
 }
