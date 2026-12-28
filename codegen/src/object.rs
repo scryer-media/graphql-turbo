@@ -24,6 +24,14 @@ use crate::{
     validators::Check,
 };
 
+/// Statements that are there if a method with these `cfg` attributes is.
+fn where_compiled(cfg_attrs: &[Attribute], statements: TokenStream) -> TokenStream {
+    if cfg_attrs.is_empty() {
+        return statements;
+    }
+    code!([statements; cfg_attrs] #(#cfg_attrs)* { #statements })
+}
+
 pub fn generate(
     object_args: &args::Object,
     item_impl: &mut ItemImpl,
@@ -185,7 +193,8 @@ pub fn generate(
                     let hide = arg.secret.then(|| quote!(__err.hide_value();));
                     if let Some(pattern) = crate::validators::pattern(&arg.validator) {
                         let method = method.sig.ident.unraw().to_string();
-                        create_entity_types.push(
+                        create_entity_types.push(where_compiled(
+                            &cfg_attrs,
                             code! {[entity_type, crate_name, method, name, pattern]
                                 registry.check_entity_pattern(
                                     &<#entity_type as #crate_name::OutputType>::type_name(),
@@ -194,7 +203,7 @@ pub fn generate(
                                     #pattern,
                                 );
                             },
-                        );
+                        ));
                     }
                     let odd = odd_name(&ident);
                     getters.push(code! {[odd, mutable, ident, ty, crate_name, name, mutable_err, hide, process, validators, named]
@@ -213,13 +222,15 @@ pub fn generate(
                     use_keys.push(argument);
                 }
 
-                add_keys.push(code! {[entity_type, crate_name; entity_params]
+                let keys = code! {[entity_type, crate_name; entity_params]
                     let params = [ #(#entity_params),* ];
                     registry.add_entity_params(&<#entity_type as #crate_name::OutputType>::type_name(), &params);
-                });
-                create_entity_types.push(
+                };
+                add_keys.push(where_compiled(&cfg_attrs, keys));
+                create_entity_types.push(where_compiled(
+                    &cfg_attrs,
                     code! {[entity_type, crate_name] <#entity_type as #crate_name::OutputType>::create_type_info(registry); },
-                );
+                ));
 
                 let field_ident = &method.sig.ident;
                 let call = Method {

@@ -1653,3 +1653,67 @@ fn test_scalar_named_any() {
     assert_eq!(sdl.matches("scalar Any\n").count(), 1, "{sdl}");
     assert!(!sdl.contains("scalar _Any"), "{sdl}");
 }
+
+/// An entity that `cfg` takes away is not in the schema, and neither is what only it has.
+#[tokio::test]
+async fn entities_that_are_not_compiled() {
+    #[derive(SimpleObject)]
+    struct User {
+        id: ID,
+    }
+
+    #[derive(SimpleObject)]
+    struct Product {
+        id: ID,
+        name: String,
+    }
+
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn product(&self, id: ID) -> Product {
+            Product {
+                id,
+                name: String::new(),
+            }
+        }
+
+        #[cfg(all())]
+        #[graphql(entity)]
+        async fn user(&self, id: ID) -> User {
+            User { id }
+        }
+
+        #[cfg(any())]
+        #[graphql(entity)]
+        async fn product_by_id(
+            &self,
+            #[graphql(validator(regex = "^[a-z]+$"))] id: String,
+        ) -> Product {
+            Product {
+                id: id.into(),
+                name: String::new(),
+            }
+        }
+
+        // Its types are not there either.
+        #[cfg(any())]
+        #[graphql(entity)]
+        async fn gone(&self, id: Missing) -> Gone {
+            Gone { id }
+        }
+    }
+
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+    let sdl = schema.sdl_with_options(SDLExportOptions::new().federation());
+    assert!(sdl.contains("type User @key(fields: \"id\")"), "{sdl}");
+    assert!(sdl.contains("type Product {"), "{sdl}");
+    let query = r#"{ _entities(representations: [{ __typename: "User", id: "1" }]) {
+        ... on User { id }
+    } }"#;
+    assert_eq!(
+        schema.execute(query).await.into_result().unwrap().data,
+        value!({ "_entities": [{ "id": "1" }] })
+    );
+}

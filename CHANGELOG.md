@@ -265,6 +265,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   remembered for an operation no longer depends on the conditions of the others either.
 - A scalar of the library that only an argument of a directive has is in a dynamic
   schema. The schema was refused with `UnknownType`.
+- An `#[graphql(entity)]` method that a `cfg` attribute takes away adds nothing to the
+  schema. Its type and keys were still in the SDL of federation, and a type that was
+  taken away with it did not compile.
 
 ### Added
 

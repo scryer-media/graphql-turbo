@@ -519,3 +519,36 @@ fn a_schema_alone_has_streams() {
         assert!(schema.contains(instead), "{returns}: {schema}");
     }
 }
+
+/// All that an entity resolver adds is there only if the method is, in a schema too.
+#[test]
+fn an_entity_is_compiled_with_its_method() {
+    let item = |cfg: &str| {
+        format!(
+            "impl Query {{
+                {cfg} #[graphql(entity)]
+                async fn find(
+                    &self,
+                    #[graphql(validator(regex = \"a\"))] id: String,
+                ) -> Item {{ Item }}
+            }}"
+        )
+    };
+    let gated = item("#[cfg(on)]");
+    for mode in [Mode::Full, Mode::SchemaOnly] {
+        let expanded = text_in(mode, MacroKind::Object, &gated);
+        for registered in [
+            "{ registry . check_entity_pattern (",
+            "{ let params = [",
+            "{ < Item as :: graphql_turbo :: OutputType > :: create_type_info (",
+        ] {
+            let gated = format!("# [cfg (on)] {registered}");
+            assert_eq!(expanded.matches(registered).count(), 1, "{expanded}");
+            assert!(expanded.contains(&gated), "{registered}: {expanded}");
+        }
+        // Without the attribute there is nothing around them.
+        let plain = text_in(mode, MacroKind::Object, &item(""));
+        assert!(!plain.contains("{ let params = ["), "{plain}");
+    }
+}
+
