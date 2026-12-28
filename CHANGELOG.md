@@ -1090,6 +1090,8 @@ What a crate that implements the traits of the library itself has to change:
   one when a resolver returns them, and none in a field without a resolver.
 - What a query run keeps to run again is stored at its size, and all of it counts
   toward the limit of one document.
+- A query that asks for more than 16 fields of a type is planned with an index of the
+  fields that it asks for, not of all that the type has.
 - What a cached document remembers of the objects before is a hint for how much memory
   the next one gets, and has a limit: 16 KiB for a text and 4 KiB for the futures of an
   object. Of many objects that wait, each that begins leaves the next one half of it,
