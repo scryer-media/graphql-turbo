@@ -14,9 +14,9 @@ use super::{Checks, ErrorMapper, Schema, SchemaInner};
 #[cfg(feature = "persisted-queries")]
 use crate::persisted_queries::{LoadError, PersistedQueryManifest};
 use crate::{
-    AnyExecutor, BatchRequest, BatchResponse, CacheControl, ContextBase, EmptyMutation, ErrorCode,
-    ErrorExtensionValues, Executor, IntrospectionMode, ObjectType, QueryEnv, QueryPathSegment,
-    Request, Response, ServerError, ServerResult, SubscriptionType, Value, Variables,
+    AnyExecutor, BatchRequest, BatchResponse, CacheControl, ContextBase, ErrorCode,
+    ErrorExtensionValues, Executor, ObjectType, QueryEnv, QueryPathSegment, Request, Response,
+    ServerError, ServerResult, SubscriptionType, Value, Variables,
     context::{Data, QueryEnvInner, QueryPathNode, Seldom, SharedData},
     document_cache::{Passed, Prepared, PreparedOperation, selected_operation},
     executor::DynExecutor,
@@ -34,6 +34,7 @@ use crate::{
     response_stream::ResponseStream,
     spent::{Answer, Spent, Values},
     subscription::{Begun, Responses, run_subscription},
+    types::introspection_only,
     validation::{Definitions, Input, check_rules, is_valid_input_value},
 };
 
@@ -147,11 +148,6 @@ impl SchemaInner {
         Extensions::new(&self.extensions, self.env.clone(), session_data)
     }
 
-    fn introspection_only(&self, env: &QueryEnv) -> bool {
-        self.env.registry.introspection_mode == IntrospectionMode::IntrospectionOnly
-            || env.introspection_mode == IntrospectionMode::IntrospectionOnly
-    }
-
     async fn execute_once(&self, env: &QueryEnv, execute_data: Option<&Data>) -> Response {
         // execute
         let ctx = ContextBase {
@@ -165,9 +161,6 @@ impl SchemaInner {
 
         let (root, which): (&dyn Viewed, _) = match &env.prepared.operation.node.ty {
             OperationType::Query => (&*self.objects.query, Root::Query),
-            OperationType::Mutation if self.introspection_only(env) => {
-                (&EmptyMutation, Root::Mutation)
-            }
             OperationType::Mutation => (&*self.objects.mutation, Root::Mutation),
             OperationType::Subscription => return no_stream(),
         };
@@ -320,13 +313,8 @@ impl SchemaInner {
                 return Begun::Answered(response.await.cache_control(cache_control));
             }
 
-            if self.introspection_only(&env) || self.objects.subscription.is_empty() {
-                let err = ServerError::coded(
-                    ErrorCode::OperationNotSupported,
-                    "Schema is not configured for subscription.",
-                    None,
-                );
-                return Begun::Answered(Response::from_request_errors(vec![err]));
+            if introspection_only(&self.env, &env) || self.objects.subscription.is_empty() {
+                return Begun::Answered(no_subscription());
             }
             Begun::Subscribed(
                 ResponseStream::new(async move {
@@ -337,6 +325,15 @@ impl SchemaInner {
         };
         Responses::Beginning(Box::pin(begin)).boxed()
     }
+}
+
+/// The response to a subscription that the schema, or the request, has none for.
+pub(crate) fn no_subscription() -> Response {
+    Response::from_request_errors(vec![ServerError::coded(
+        ErrorCode::OperationNotSupported,
+        "Schema is not configured for subscription.",
+        None,
+    )])
 }
 
 /// The response to a subscription where there can only be one response.

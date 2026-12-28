@@ -629,6 +629,7 @@ async fn resolve_objects<'a>(
         type_name: &plan.type_name,
         hooks: false,
         query_root: false,
+        closed: false,
     };
     let objects_at: Vec<_> = first.iter().map(|row| place.paths[*row as usize]).collect();
     let others: Vec<_> = plan

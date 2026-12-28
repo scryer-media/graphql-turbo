@@ -97,6 +97,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   none. It was an error.
 - A client that wants `application/graphql-response+json`, or any type by a range such as
   `*/*`, more than `multipart/mixed` gets JSON. Only `application/json` was compared.
+- `introspection_only`, of a schema as of a request, runs nothing of the application. A
+  dynamic schema started subscriptions and called its entity resolver, and a directive
+  that answers without the resolver gave its value to the client. Every field but
+  `__schema`, `__type` and `__typename` is null, before directives and
+  `Extension::resolve` are called. `__typename` of a mutation is the name of the
+  schema's type, and no longer `EmptyMutation`.
 
 ### Added
 

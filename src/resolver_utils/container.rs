@@ -23,7 +23,7 @@ use crate::{
         rows::single_batch_value,
         value::{resolve_inside, resolve_view},
     },
-    types::{introspection_only, resolve_meta_field},
+    types::resolve_meta_field,
 };
 
 /// A GraphQL object, without its type.
@@ -481,9 +481,18 @@ pub(super) struct Way<'a> {
     /// Whether the object is the query root, which has more fields than those
     /// in its table.
     pub query_root: bool,
+    /// Whether the request may only ask for the schema. Then every other field is null,
+    /// and nothing that could give it a value runs: no resolver, no directive and no
+    /// extension.
+    pub closed: bool,
 }
 
 impl Way<'_> {
+    fn asks_for_schema(self, planned: &PlannedField) -> bool {
+        let name = planned.field.node.name.node.as_str();
+        self.query_root && matches!(name, "__schema" | "__type")
+    }
+
     #[inline(never)]
     fn unwanted(self, ctx: &Context<'_>, planned: &PlannedField) -> u32 {
         ctx.query_env.extensions.unwanted(
@@ -542,6 +551,9 @@ pub(super) fn resolve_field<'a>(
     way: Way<'a>,
     ctx: Context<'a>,
 ) -> FieldFuture<'a> {
+    if way.closed && !way.asks_for_schema(planned) {
+        return pin(async { Ok(None) });
+    }
     let tells = way.tells(&ctx, planned);
     if tells || !planned.field.node.directives.is_empty() {
         return pin(async move {
@@ -622,9 +634,6 @@ async fn call_field<'a>(
             && let Some(value) = Box::pin(resolve_meta_field(object, ctx)).await?
         {
             return Ok(Called::Done(Some(value)));
-        }
-        if introspection_only(ctx) {
-            return Ok(Called::Done(None));
         }
     }
     let (found, slot) = match planned.source {

@@ -38,7 +38,7 @@ use crate::{
 mod run;
 
 #[cfg(feature = "dynamic-schema")]
-pub(crate) use run::{complete, no_stream, prepare_request};
+pub(crate) use run::{complete, no_stream, no_subscription, prepare_request};
 
 /// Introspection mode
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Default)]

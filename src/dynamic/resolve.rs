@@ -10,7 +10,7 @@ use futures_util::{
 use graphql_turbo_parser::{Positioned, types::Field};
 
 use crate::{
-    Context, ContextSelectionSet, Error, ErrorCode, IntrospectionMode, Name, SDLExportOptions,
+    Context, ContextSelectionSet, Error, ErrorCode, Name, SDLExportOptions,
     ServerError, ServerResult, SimpleObject, Value,
     apart::{apart, boxed},
     dynamic::{
@@ -23,7 +23,7 @@ use crate::{
     int_width::InputRules,
     parser::types::Selection,
     resolver_utils::{INT_TOO_WIDE, WriteScope, create_value_object, resolve_field_with_hooks},
-    types::{check_introspection, resolve_schema},
+    types::{check_introspection, introspection_only, resolve_schema},
 };
 
 /// Federation service
@@ -317,6 +317,7 @@ fn field_futures<'a>(
 ) -> Vec<BoxFieldFuture<'a>> {
     let mut fields = Vec::with_capacity(grouped_fields.len());
     let into = &mut fields;
+    let closed = introspection_only(ctx.schema_env, ctx.query_env);
     for field in grouped_fields.values() {
         if field.node.name.node == "__typename" {
             collect_typename_field(into, object, field);
@@ -331,7 +332,19 @@ fn field_futures<'a>(
             } else if field.node.name.node == "__type" {
                 collect_type_field(into, ctx, field);
                 continue;
-            } else if ctx.schema_env.registry.enable_federation
+            }
+        }
+
+        // Before anything that could give the field a value.
+        if closed {
+            into.push(
+                async move { Ok((field.node.response_key().node.clone(), Value::Null)) }.boxed(),
+            );
+            continue;
+        }
+
+        if object.name == schema.0.env.registry.query_type {
+            if ctx.schema_env.registry.enable_federation
                 && field.node.name.node == "_service"
             {
                 collect_service_field(into, ctx, field);
@@ -342,15 +355,6 @@ fn field_futures<'a>(
                 collect_entities_field(into, schema, ctx, parent_value, field);
                 continue;
             }
-        }
-
-        if ctx.schema_env.registry.introspection_mode == IntrospectionMode::IntrospectionOnly
-            || ctx.query_env.introspection_mode == IntrospectionMode::IntrospectionOnly
-        {
-            into.push(
-                async move { Ok((field.node.response_key().node.clone(), Value::Null)) }.boxed(),
-            );
-            continue;
         }
 
         if let Some(field_def) = object.fields.get(field.node.name.node.as_str()) {

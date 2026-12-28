@@ -2,7 +2,8 @@
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
 use crate::{
-    Any, Context, ContextBase, ErrorCode, ServerError, ServerResult, SimpleObject, Value,
+    Any, Context, ErrorCode, SchemaEnv, ServerError, ServerResult, SimpleObject, Value,
+    context::QueryEnv,
     introspection::KnownSchema,
     model::{__Schema, __Type},
     registry::SDLExportOptions,
@@ -17,9 +18,11 @@ struct Service {
     sdl: String,
 }
 
-pub(crate) fn introspection_only<T>(ctx: &ContextBase<'_, T>) -> bool {
-    ctx.schema_env.registry.introspection_mode == IntrospectionMode::IntrospectionOnly
-        || ctx.query_env.introspection_mode == IntrospectionMode::IntrospectionOnly
+/// Whether a request may only ask for the schema, so that nothing of the application
+/// runs for it.
+pub(crate) fn introspection_only(schema: &SchemaEnv, request: &QueryEnv) -> bool {
+    schema.registry.introspection_mode == IntrospectionMode::IntrospectionOnly
+        || request.introspection_mode == IntrospectionMode::IntrospectionOnly
 }
 
 /// The error of a field that asks for the schema, if that is not allowed.
@@ -118,10 +121,6 @@ pub(crate) async fn resolve_meta_field(
         .await
         .map(Some);
     } else if !matches!(ctx.item.node.name.node.as_str(), "_entities" | "_service") {
-        return Ok(None);
-    }
-
-    if introspection_only(ctx) {
         return Ok(None);
     }
 

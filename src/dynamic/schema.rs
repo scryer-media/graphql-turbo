@@ -34,8 +34,11 @@ use crate::{
         Text, scalar_check,
     },
     response_stream::ResponseStream,
-    schema::{Checks, ErrorMapper, SchemaEnvInner, complete, no_stream, prepare_request},
+    schema::{
+        Checks, ErrorMapper, SchemaEnvInner, complete, no_stream, no_subscription, prepare_request,
+    },
     subscription::{Begun, Responses},
+    types::introspection_only,
 };
 
 /// Dynamic schema builder
@@ -862,6 +865,9 @@ impl Schema {
                     return Begun::Answered(response.await);
                 }
 
+                if introspection_only(&schema.0.env, &env) {
+                    return Begun::Answered(no_subscription());
+                }
                 if let Err(err) = schema.subscription_root() {
                     return Begun::Answered(Response::from_request_errors(vec![err]));
                 }

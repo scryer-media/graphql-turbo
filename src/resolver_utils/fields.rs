@@ -32,6 +32,7 @@ use crate::{
         value::{Wrote, write_leaf, write_now, write_view},
     },
     spent::Spent,
+    types::introspection_only,
 };
 
 /// Which object of an operation is resolved.
@@ -61,12 +62,14 @@ pub(crate) async fn resolve_object<'a>(
     };
     let plan = WriteScope::new(ctx).plan(&ctx.item.node, object)?;
     let hooks = ctx.query_env.extensions.has_resolve_hooks() && has_told(ctx, plan);
-    let every = !parallel || (query_root && crate::types::introspection_only(ctx));
+    let closed = root.is_some() && introspection_only(ctx.schema_env, ctx.query_env);
+    let every = !parallel || closed;
     let set = Set {
         way: Way {
             type_name: &plan.type_name,
             hooks,
             query_root,
+            closed,
         },
         each: every || hooks,
         every,
