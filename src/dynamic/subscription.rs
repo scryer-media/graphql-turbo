@@ -13,8 +13,6 @@ use futures_util::{
     stream::{BoxStream, select_all},
 };
 
-use graphql_turbo_value::{key_len, object_len};
-
 use super::{
     Directive,
     checks::Guards,
@@ -23,23 +21,20 @@ use super::{
     insert,
 };
 use crate::{
-    Context, Data, Error, Positioned, QueryEnv, QueryPathNode, QueryPathSegment, Response, Result,
-    SchemaEnv, ServerError, ServerResult, Value,
+    Context, Data, Error, QueryEnv, QueryPathNode, QueryPathSegment, Response, Result, SchemaEnv,
+    ServerError, ServerResult, Value,
     dynamic::{
-        FieldValue, InputValue, ObjectAccessor, ResolverContext, SchemaError, Type, TypeRef, Types,
-        read::read_arguments,
-        request::root_value,
-        resolve::{Groups, Merged, collect_fields, resolve},
+        FieldValue, InputValue, ObjectAccessor, ResolverContext, SchemaError, Type, TypeRef,
+        read::read_arguments, request::root_value, seam::Typed,
     },
     extensions::ResolveInfo,
-    hash::{HashSet, IndexMap},
-    merged_fields::differing_root,
-    parser::types::Field,
+    hash::IndexMap,
     registry::Text,
     registry::{Deprecation, MetaField, MetaType, Registry, SchemaCoordinate},
-    resolver_utils::{pin, resolve_event_with_hooks},
+    resolver_utils::{Told, pin, resolve_event_with_hooks, resolve_output},
     response_stream::{ResponseStream, send},
     schema::no_object,
+    subscription::{RootField, object, root_fields},
 };
 
 type BoxResolveFut<'a> = BoxFuture<'a, Result<BoxStream<'a, Result<FieldValue<'a>>>>>;
@@ -272,11 +267,10 @@ impl Subscription {
     /// What a subscription needs until it ends.
     fn run<'a>(
         &'a self,
-        types: &'a Types,
         schema_env: &'a SchemaEnv,
         env: &'a QueryEnv,
     ) -> impl Future<Output = ()> + Send + 'a {
-        let mut fields = self.root_fields(schema_env, env);
+        let mut fields = self.root_fields(env);
         // An operation that passed the checks has one field.
         let single = match &mut fields {
             Ok(fields) if fields.len() == 1 => fields.pop(),
@@ -284,51 +278,35 @@ impl Subscription {
         };
         match single {
             Some((definition, field)) => {
-                Either::Left(run_field(types, schema_env, env, definition, field))
+                Either::Left(run_field(schema_env, env, definition, field))
             }
-            None => Either::Right(pin(run_together(types, schema_env, env, fields))),
+            None => Either::Right(pin(run_together(schema_env, env, fields))),
         }
     }
 
-    fn root_fields(&self, schema_env: &SchemaEnv, env: &QueryEnv) -> ServerResult<RootFields<'_>> {
-        let selection_set = &env.prepared.operation.node.selection_set;
-        let ctx = env.create_context(schema_env, None, selection_set, None);
-        let mut grouped = IndexMap::default();
-        collect_fields(&mut grouped, &self.name, &ctx, &mut HashSet::default())?;
-        for Merged {
-            field, conflict, ..
-        } in grouped.values()
-        {
-            if let Some(difference) = *conflict {
-                return Err(differing_root(field, difference));
-            }
-        }
-        let fields = grouped.into_values().filter_map(|Merged { field, .. }| {
+    fn root_fields<'a>(&'a self, env: &'a QueryEnv) -> ServerResult<RootFields<'a>> {
+        let fields = root_fields(env, &self.name)?.into_iter();
+        let known = fields.filter_map(|field| {
             let definition = self.fields.get(field.node.name.node.as_str())?;
-            Some((definition, Box::new(field)))
+            Some((definition, field))
         });
-        Ok(fields.collect())
+        Ok(known.collect())
     }
 }
 
 /// Has `send` take the responses of a subscription until it ends.
-pub(crate) async fn run_dynamic_subscription(
-    types: &Types,
-    schema_env: &SchemaEnv,
-    env: &QueryEnv,
-) {
+pub(crate) async fn run_dynamic_subscription(schema_env: &SchemaEnv, env: &QueryEnv) {
     let name = schema_env.registry.subscription_type.as_ref();
-    let root = name.and_then(|name| types.by_name.get(name));
+    let root = name.and_then(|name| schema_env.types.by_name.get(name));
     match root.and_then(Type::as_subscription) {
-        Some(root) => root.run(types, schema_env, env).await,
+        Some(root) => root.run(schema_env, env).await,
         None => send(Response::from_request_errors(vec![no_object()])).await,
     }
 }
 
-type RootFields<'a> = Vec<(&'a SubscriptionField, Box<Positioned<Field>>)>;
+type RootFields<'a> = Vec<(&'a SubscriptionField, RootField<'a>)>;
 
 async fn run_together(
-    types: &Types,
     schema_env: &SchemaEnv,
     env: &QueryEnv,
     fields: ServerResult<RootFields<'_>>,
@@ -342,7 +320,7 @@ async fn run_together(
     };
     let mut responses = select_all(fields.into_iter().map(|(definition, field)| {
         Box::pin(ResponseStream::new(run_field(
-            types, schema_env, env, definition, field,
+            schema_env, env, definition, field,
         )))
     }));
     while let Some(response) = responses.next().await {
@@ -358,11 +336,10 @@ async fn run_together(
     reason = "an `async fn` holds its arguments twice"
 )]
 fn run_field<'a>(
-    types: &'a Types,
     schema_env: &'a SchemaEnv,
     env: &'a QueryEnv,
     definition: &'a SubscriptionField,
-    field: Box<Positioned<Field>>,
+    field: RootField<'a>,
 ) -> impl Future<Output = ()> + Send + 'a {
     async move {
         let path = QueryPathNode {
@@ -371,7 +348,7 @@ fn run_field<'a>(
         };
         let ctx = env.create_context(schema_env, Some(path), &*field, None);
         let mut messages = {
-            let started = pin(start(types, definition, &ctx)).await;
+            let started = pin(start(definition, &ctx)).await;
             match started {
                 Ok(messages) => messages,
                 Err(err) => {
@@ -393,11 +370,7 @@ fn run_field<'a>(
                 let is_last = value.is_err();
                 let value = value.map_err(|err| place(&ctx, err));
                 let ctx = &ctx;
-                let field = MessageField {
-                    types,
-                    ctx,
-                    definition,
-                };
+                let field = MessageField { ctx, definition };
                 (is_last, pin(field.respond(value)))
             };
             respond.await;
@@ -414,13 +387,12 @@ fn place(ctx: &Context<'_>, err: Error) -> ServerError {
 
 /// Waits for the resolver to return its stream.
 async fn start<'a>(
-    types: &'a Types,
     definition: &'a SubscriptionField,
     ctx: &'a Context<'a>,
 ) -> ServerResult<BoxStream<'a, Result<FieldValue<'a>>>> {
     let guards = &definition.guards;
     guards.check(ctx).await.map_err(|err| place(ctx, err))?;
-    let args = read_arguments(types, ctx, &definition.arguments)?;
+    let args = read_arguments(&ctx.schema_env.types, ctx, &definition.arguments)?;
     let started = (definition.resolver_fn)(ResolverContext {
         ctx,
         args,
@@ -431,7 +403,6 @@ async fn start<'a>(
 
 /// A field of the root whose messages have a response each.
 struct MessageField<'a> {
-    types: &'a Types,
     ctx: &'a Context<'a>,
     definition: &'a SubscriptionField,
 }
@@ -480,13 +451,22 @@ impl<'a> MessageField<'a> {
         let unwanted =
             env.extensions
                 .unwanted(&AtomicU64::new(0), info.parent_type, info.name, false);
-        // An event's explicit null is absent output, not the object placeholder
-        // supported by query resolvers.
-        let groups = Groups::default();
+        let told = Told {
+            ty: info.return_type,
+            unwanted,
+        };
+        let inside = ctx.with_selection_set(&field.node.selection_set);
         let mut resolve = std::pin::pin!(async {
             let value = message.as_ref().map_err(Clone::clone)?;
-            let value = (value.as_value() != Some(&Value::Null)).then_some(value);
-            resolve(self.types, &ctx, &groups, ty, value, unwanted).await
+            // An event that is null is that, whatever type it says it is of.
+            let value = match value.as_value() {
+                Some(Value::Null) => &FieldValue::NULL,
+                _ => value,
+            };
+            let value = Typed::lent(self.ctx.schema_env, ty, value);
+            resolve_output(&value, &inside, field, Some(&told))
+                .await
+                .map(Some)
         });
         let result = resolve_event_with_hooks(&ctx, unwanted, info, &mut resolve).await;
         let result = match result {
@@ -497,22 +477,11 @@ impl<'a> MessageField<'a> {
             result => result,
         };
 
-        // All that is in the value was noted when it was made.
-        let (mut response, uncounted) = match result {
-            Ok(value) => {
-                let value = value.unwrap_or_default();
-                let len = if matches!(value, Value::Null) {
-                    Value::Null.json_len()
-                } else {
-                    0
-                };
-                let mut map = IndexMap::default();
-                map.insert(key.clone(), value);
-                let around = object_len(1) + key_len(key);
-                (Response::new(Value::Object(map)), around + len)
-            }
-            Err(err) => (Response::from_errors(vec![err]), 0),
+        let mut response = match result {
+            Ok(value) => Response::new(object(key, value.unwrap_or_default())),
+            Err(err) => Response::from_errors(vec![err]),
         };
+        let uncounted = response.data.take_uncharged();
         env.finish(self.ctx.schema_env, &mut response, uncounted);
         response
     }

@@ -32,6 +32,16 @@ pub(crate) const NATIVE: &[(&str, fn() -> Scalar)] = &[
     (TypeRef::BIG_DECIMAL, Scalar::native::<crate::BigDecimal>),
 ];
 
+/// The scalars that every schema has.
+#[derive(Clone, Copy)]
+pub(super) enum BuiltIn {
+    Int,
+    Float,
+    Boolean,
+    String,
+    Id,
+}
+
 /// A GraphQL scalar type
 ///
 /// # Examples
@@ -71,6 +81,8 @@ pub struct Scalar {
     pub(crate) description: Option<Text>,
     pub(crate) specified_by_url: Option<Text>,
     pub(crate) validator: Option<ScalarCheckFn>,
+    /// Which one it is of those that every schema has.
+    pub(super) built_in: Option<BuiltIn>,
     inaccessible: bool,
     tags: Vec<Text>,
     pub(crate) directives: Vec<Directive>,
@@ -100,6 +112,7 @@ impl Scalar {
             description: None,
             specified_by_url: None,
             validator: None,
+            built_in: None,
             inaccessible: false,
             tags: Vec::new(),
             directives: Vec::new(),

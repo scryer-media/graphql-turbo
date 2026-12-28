@@ -234,7 +234,7 @@ fn find_objects<'a>(items: Items<'a>, which: Option<&[u32]>, count: usize) -> Fo
         };
         if objects
             .first()
-            .is_some_and(|first| first.table().address() != object.table().address())
+            .is_some_and(|first| first.key() != object.key())
         {
             return Found::Others;
         }
@@ -368,18 +368,9 @@ fn item_batches(
         Kind::Borrowed(view) => item_batches(view, scope, field),
         _ => Some(item.as_object().is_some_and(|object| {
             // Most types have no such resolver, and need no plan yet.
-            has_batches(object) && selects_batch(object, scope, field)
+            object.has_batches() && selects_batch(object, scope, field)
         })),
     }
-}
-
-fn has_batches(object: ObjectRef<'_>) -> bool {
-    let table = object.table();
-    table.has_batches()
-        || (0..table.parts).any(|part| {
-            let part = object.part(part).into_object();
-            part.is_ok_and(|part| part.is_some_and(has_batches))
-        })
 }
 
 /// What became of one value.
@@ -1093,7 +1084,7 @@ async fn resolve_objects<'a>(
         hooks: false,
         closed: false,
     };
-    let serial = first.table().serial;
+    let serial = first.is_serial();
     let distinct = Distinct::of(objects);
     let mut objects_at = InRows {
         paths: place.paths,

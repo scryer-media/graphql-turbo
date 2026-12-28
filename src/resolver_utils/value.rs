@@ -57,19 +57,29 @@ impl<'a> Inside<'a> {
 /// Values are in one another as deep as a query is, and all that is between two of
 /// them is on the stack once for each. So this is no function, and what is not for the
 /// way down is in functions of its own: without optimizations the frame of one has room
-/// for each value that it ever moves.
+/// for each value that it ever moves. With `apart` it has none for the futures either, see
+/// [`apart`](crate::apart::apart()).
 macro_rules! resolve_inside {
-    ($view:expr, $ctx:expr, $field:expr, $told:expr) => {{
+    // Awaited where they are: `await` would copy them, each time in the frame.
+    (@future here $future:expr) => {
+        std::pin::pin!($future)
+    };
+    (@future apart $future:expr) => {
+        std::pin::pin!($crate::apart::apart(|| $future))
+    };
+    ($how:ident: $view:expr, $ctx:expr, $field:expr, $told:expr) => {{
         use $crate::resolver_utils::{container, fields, list, value};
         let (view, ctx, field, told) = ($view, $ctx, $field, $told);
         let (inside, nullable) = value::Inside::of(view);
         let result = match inside {
-            // Awaited where they are: `await` would copy them, each time in the frame.
             value::Inside::Object(object) => {
-                std::pin::pin!(fields::resolve_object(ctx, object, None)).await
+                value::resolve_inside!(@future $how fields::resolve_object(ctx, object, None)).await
             }
             value::Inside::Items(items) => {
-                std::pin::pin!(list::resolve_items(items, None, ctx, field, told)).await
+                let items = value::resolve_inside!(
+                    @future $how list::resolve_items(items, None, ctx, field, told)
+                );
+                items.await
             }
             value::Inside::Output(output) => {
                 container::resolve_output(output, ctx, field, told).await
@@ -88,7 +98,7 @@ pub(super) async fn resolve_view<'a>(
     field: &'a Positioned<Field>,
     told: Option<&'a Told<'a>>,
 ) -> ServerResult<Value> {
-    resolve_inside!(view, ctx, field, told)
+    resolve_inside!(apart: view, ctx, field, told)
 }
 
 /// `null` for an error in a value that may be that.

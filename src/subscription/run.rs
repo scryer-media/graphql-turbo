@@ -51,7 +51,7 @@ pub(crate) fn run_subscription<'a>(
     env: &'a QueryEnv,
     root: &'a dyn RootSubscription,
 ) -> impl Future<Output = ()> + Send + 'a {
-    let mut fields = root_fields(env, root);
+    let mut fields = root_fields(env, &root.type_name());
     // An operation that passed the checks has one field.
     let single = match &mut fields {
         Ok(fields) if fields.len() == 1 => fields.pop(),
@@ -155,7 +155,7 @@ async fn start<'a>(
 
 /// A field of the operation, or what several with one name in the response make
 /// together.
-enum RootField<'a> {
+pub(crate) enum RootField<'a> {
     Written(&'a Positioned<Field>),
     Merged(Box<Positioned<Field>>),
 }
@@ -183,14 +183,14 @@ impl RootField<'_> {
     }
 }
 
-fn root_fields<'a>(
+pub(crate) fn root_fields<'a>(
     env: &'a QueryEnv,
-    root: &dyn RootSubscription,
+    type_name: &str,
 ) -> ServerResult<Vec<RootField<'a>>> {
     let mut fields = IndexMap::default();
     collect_root_fields(
         env,
-        &root.type_name(),
+        type_name,
         &env.prepared.operation.node.selection_set.node,
         &mut HashSet::default(),
         &mut fields,
@@ -357,7 +357,7 @@ impl<'a> MessageField<'a> {
 }
 
 /// An object with one field, as text.
-fn object(key: &Name, value: Value) -> Value {
+pub(crate) fn object(key: &Name, value: Value) -> Value {
     let mut out = JsonWriter::with_capacity(value.json_size_hint().max(16) + key.len() + 5);
     out.raw("{\"");
     out.raw(key);

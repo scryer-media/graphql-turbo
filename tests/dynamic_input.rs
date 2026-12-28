@@ -241,7 +241,8 @@ async fn a_variable_is_lent_unless_it_changes() {
         let response = schema
             .execute(Request::new(query).variables(variables))
             .await;
-        let Value::Object(data) = response.into_result().unwrap().data else {
+        let data = response.into_result().unwrap().data;
+        let Value::Object(data) = data.into_tree().unwrap() else {
             panic!("the data is an object");
         };
         let read = |name: &str| {

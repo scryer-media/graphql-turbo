@@ -14,6 +14,7 @@ use graphql_turbo_value::Mark;
 use crate::{
     ContextSelectionSet, JsonWriter, Positioned, QueryPathNode, QueryPathSegment, ServerError,
     ServerResult, Value,
+    apart::apart,
     budget::{
         Kept,
         side_by_side::{
@@ -556,10 +557,10 @@ pub(super) async fn resolve_items<'a>(
     scope.finish(texts.out)
 }
 
-/// Whether these are objects with the same table.
+/// Whether these are objects of the same type.
 fn is_same_type(one: &View<'_>, other: &View<'_>) -> bool {
     match (&one.kind, &other.kind) {
-        (Kind::Object(one), Kind::Object(other)) => std::ptr::eq(one.table(), other.table()),
+        (Kind::Object(one), Kind::Object(other)) => one.key() == other.key(),
         _ => false,
     }
 }
@@ -586,7 +587,7 @@ async fn resolve_item<'a>(
     field: &'a Positioned<Field>,
     told: Option<&'a Told<'a>>,
 ) -> ServerResult<Value> {
-    resolve_inside!(&item, &ctx, field, told).map_err(|err| ctx.complete_error_path(err))
+    resolve_inside!(here: &item, &ctx, field, told).map_err(|err| ctx.complete_error_path(err))
 }
 
 /// What extensions resolve an item with. This is apart so that nothing it makes is on
@@ -598,7 +599,7 @@ fn item_in_hooks<'a>(
     told: &'a Told<'a>,
 ) -> Pin<Box<impl Future<Output = ServerResult<Option<Value>>> + Send + 'a>> {
     Box::pin(async move {
-        resolve_inside!(&item, ctx, field, Some(told))
+        resolve_inside!(apart: &item, ctx, field, Some(told))
             .map(Some)
             .map_err(|err| ctx.complete_error_path(err))
     })
@@ -616,7 +617,7 @@ async fn resolve_item_with_hooks<'a>(
     let Some(path_node) = &ctx.path_node else {
         return future.await.map(Option::unwrap_or_default);
     };
-    let resolve_info = ResolveInfo {
+    let resolve_info = || ResolveInfo {
         path_node,
         parent_type: told.ty.strip_suffix('!').unwrap_or(told.ty),
         return_type: of_item.ty,
@@ -626,7 +627,8 @@ async fn resolve_item_with_hooks<'a>(
         field: &field.node,
     };
     let extensions = &ctx.query_env.extensions;
-    let result = std::pin::pin!(extensions.resolve(told.unwanted, resolve_info, &mut future)).await;
+    let resolve = apart(|| extensions.resolve(told.unwanted, resolve_info(), &mut future));
+    let result = std::pin::pin!(resolve).await;
     // An error of the item itself is null by now if it may be that. This is one of an
     // extension.
     or_null(

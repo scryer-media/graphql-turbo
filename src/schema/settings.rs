@@ -4,8 +4,6 @@
 //! What is set on a schema in the same way, whether its types are of Rust or made at run
 //! time.
 
-use std::sync::Arc;
-
 #[cfg(feature = "resolvers")]
 use crate::extensions::ExtensionFactory;
 use crate::{
@@ -13,7 +11,7 @@ use crate::{
     context::Data,
     int_width::InputRules,
     registry::{Registry, SchemaError, Text},
-    schema::{Checks, ErrorMapper, IntrospectionMode, SchemaEnv, SchemaEnvInner},
+    schema::{Checks, ErrorMapper, IntrospectionMode, SchemaEnvInner},
 };
 
 /// What both builders hold.
@@ -97,14 +95,16 @@ impl Settings {
 
         let custom_directives = self.custom_directives.into_iter();
         Ok(Finished {
-            env: SchemaEnv(Arc::new(SchemaEnvInner {
+            env: SchemaEnvInner {
                 registry,
                 data: self.data,
                 custom_directives: custom_directives
                     .map(|directive| (directive.name().into_owned(), directive))
                     .collect(),
                 limits: self.checks.limits,
-            })),
+                #[cfg(feature = "dynamic-schema")]
+                types: Default::default(),
+            },
             checks: self.checks,
             error_mapper: self.error_mapper,
             #[cfg(feature = "resolvers")]
@@ -115,7 +115,7 @@ impl Settings {
 
 /// What both kinds of schema have of their [`Settings`] and their registry.
 pub(crate) struct Finished {
-    pub(crate) env: SchemaEnv,
+    pub(crate) env: SchemaEnvInner,
     pub(crate) checks: Checks,
     pub(crate) error_mapper: Option<ErrorMapper>,
     #[cfg(feature = "resolvers")]

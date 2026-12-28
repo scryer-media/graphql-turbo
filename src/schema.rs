@@ -202,6 +202,9 @@ pub struct SchemaEnvInner {
     pub data: Data,
     pub custom_directives: HashMap<String, Box<dyn CustomDirectiveFactory>>,
     pub(crate) limits: Limits,
+    /// Those that were made at run time.
+    #[cfg(feature = "dynamic-schema")]
+    pub(crate) types: Types,
 }
 
 #[doc(hidden)]
@@ -220,9 +223,10 @@ impl Deref for SchemaEnv {
 pub(crate) enum Kind {
     /// They are types of Rust, and the roots know the others.
     Rust(RootObjects),
-    /// They were made at run time, and go by their names.
+    /// They were made at run time, and the [environment](SchemaEnvInner) has them by their
+    /// names.
     #[cfg(feature = "dynamic-schema")]
-    Dynamic(Types),
+    Dynamic,
 }
 
 /// What a schema holds, whether it is a [`Schema`] or a dynamic one. Like [`Parts`], it
@@ -245,7 +249,7 @@ impl SchemaInner {
             error_mapper: finished.error_mapper,
             #[cfg(feature = "resolvers")]
             extensions: finished.extensions,
-            env: finished.env,
+            env: SchemaEnv(Arc::new(finished.env)),
         })
     }
 

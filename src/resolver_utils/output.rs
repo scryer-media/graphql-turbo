@@ -9,6 +9,8 @@
 
 use std::{future::Future, pin::Pin, task::Poll};
 
+#[cfg(feature = "dynamic-schema")]
+use crate::dynamic::NamedObject;
 use crate::{
     Context, Error, ErrorCode, Guard, InputType, JsonWriter, Name, Number, OutputType, ScalarType,
     ServerError, ServerResult, Value,
@@ -313,6 +315,36 @@ impl<'a> View<'a> {
         Self::of(Kind::Slice(Slice::new(items)))
     }
 
+    /// An object of a dynamic schema.
+    #[cfg(feature = "dynamic-schema")]
+    pub(crate) const fn named(value: NamedObject<'a>) -> Self {
+        Self::of(Kind::Object(ObjectRef::Named(value)))
+    }
+
+    /// What `value` is, which is made for this view and gone with it.
+    #[cfg(feature = "dynamic-schema")]
+    pub(crate) fn kept(value: impl Output + 'a) -> Self {
+        keep(value).0
+    }
+
+    /// What has to be kept of the value that this shows, once the view is gone.
+    #[cfg(feature = "dynamic-schema")]
+    pub(crate) fn into_kept<'b>(self) -> ToKeep<'b> {
+        let nullable = self.nullable;
+        let kind = match self.kind {
+            Kind::Null => Kind::Null,
+            Kind::Bool(value) => Kind::Bool(value),
+            Kind::Int(value) => Kind::Int(value),
+            Kind::UInt(value) => Kind::UInt(value),
+            Kind::Number(value) => Kind::Number(value),
+            Kind::Text(text) => Kind::Text(text),
+            Kind::Error(err) => Kind::Error(err),
+            Kind::Str(_) => return ToKeep::Text { nullable },
+            _ => return ToKeep::All,
+        };
+        ToKeep::Nothing(View { kind, nullable })
+    }
+
     pub(super) const fn items_at(items: Slice<'a>) -> Self {
         Self::of(Kind::Slice(items))
     }
@@ -415,6 +447,18 @@ impl<'a> View<'a> {
     }
 }
 
+/// See [`View::into_kept`].
+#[cfg(feature = "dynamic-schema")]
+pub(crate) enum ToKeep<'a> {
+    /// All there is to it is in the view.
+    Nothing(View<'a>),
+    /// It is a string.
+    Text {
+        nullable: bool,
+    },
+    All,
+}
+
 /// Whether an `Int` can be the number.
 #[inline]
 pub(super) const fn signed_fits(value: i64) -> bool {
@@ -506,7 +550,7 @@ impl<'a> Returned<'a> {
 }
 
 /// What a resolver returned, or why there is nothing.
-type Outcome<'a> = Result<Returned<'a>, Error>;
+pub(crate) type Outcome<'a> = Result<Returned<'a>, Error>;
 
 /// A future whose result has a type of its own, and is given without it.
 ///
@@ -516,17 +560,17 @@ type Outcome<'a> = Result<Returned<'a>, Error>;
 /// That it is `Send` is proven once for all resolvers of an object, and not here:
 /// the compiler would go through all that is in the future again for every use of an
 /// implementation.
-pub(super) trait Wait<'a, Kind> {
+pub(crate) trait Wait<'a, Kind> {
     fn poll_returned(self: Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> Poll<Outcome<'a>>;
 }
 
 /// Such a future. Who makes one knows that it is `Send`.
-pub(super) type Waiter<'a, Kind> = dyn Wait<'a, Kind> + Send + 'a;
+pub(crate) type Waiter<'a, Kind> = dyn Wait<'a, Kind> + Send + 'a;
 
 /// It gives a value.
 pub(super) enum Sure {}
 /// It gives a value or an error.
-pub(super) enum Fallible {}
+pub(crate) enum Fallible {}
 
 impl<'a, T, F> Wait<'a, Sure> for F
 where
@@ -601,8 +645,14 @@ impl<'a> Call<'a> {
     }
 
     #[inline]
-    pub(super) fn waits_fallible(future: Pinned<Waiter<'a, Fallible>>) -> Self {
+    pub(crate) fn waits_fallible(future: Pinned<Waiter<'a, Fallible>>) -> Self {
         Self(Called::Later(Waiting(Waits::Fallible(future))))
+    }
+
+    /// What is to be in the response is there.
+    #[cfg(feature = "dynamic-schema")]
+    pub(crate) const fn returned_now(outcome: Outcome<'a>) -> Self {
+        Self(Called::Now(outcome))
     }
 
     /// An argument could not be read.
@@ -678,7 +728,7 @@ impl<'a> Call<'a> {
     }
 
     /// Waits for the resolver.
-    pub(super) async fn wait(self, ctx: &Context<'_>) -> ServerResult<Returned<'a>> {
+    pub(crate) async fn wait(self, ctx: &Context<'_>) -> ServerResult<Returned<'a>> {
         let result = match self.start(ctx)? {
             Started::Returned(result) => result,
             Started::Waits(future) => future.await,

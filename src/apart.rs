@@ -50,10 +50,3 @@ impl<F: Future> Future for Apart<F> {
         self.project().made.as_mut().poll(cx)
     }
 }
-
-/// `Box::pin` of the future that `make` gives, for the same reason.
-#[cfg_attr(unoptimized, inline(never))]
-#[cfg_attr(not(unoptimized), inline(always))]
-pub(crate) fn boxed<F: Future>(make: impl FnOnce() -> F) -> std::pin::Pin<Box<F>> {
-    Box::pin(make())
-}

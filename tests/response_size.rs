@@ -581,6 +581,11 @@ mod dynamic {
             .field(of("no", TypeRef::named(TypeRef::BOOLEAN), value!(false)))
             .field(of("yes", TypeRef::named_nn(TypeRef::BOOLEAN), value!(true)))
             .field(of("id", TypeRef::named_nn(TypeRef::ID), value!(123_456)))
+            .field(of(
+                "quoted",
+                TypeRef::named_nn(TypeRef::STRING),
+                value!("\"\n\u{1}"),
+            ))
             .field(of("null", TypeRef::named(TypeRef::INT), Value::Null))
             .field(of(
                 "color",
@@ -645,6 +650,9 @@ mod dynamic {
             "{ items(count: 100) { text starts broken: null } }",
             "{ items(count: 3) { whole part no yes id null color colors none matrix } }",
             "{ items(count: 3) { any { __typename ... on Item { a: id items(count: 2) { color } } } } }",
+            // As long as it is written.
+            "{ items(count: 3) { quoted } }",
+            "subscription { items { quoted } }",
             // What is there before a field that waits.
             "{ items(count: 1) { starts text } }",
             "{ items(count: 50) { starts text whole color matrix a: starts items(count: 2) { starts id } } }",
@@ -672,10 +680,12 @@ mod dynamic {
         }
     }
 
-    /// Everything counts when it is made, also what no resolver is called for.
+    /// Everything counts where it is written, also what no resolver is called for. Until
+    /// then only so many fields wait.
     #[tokio::test]
     async fn names_of_types_end_it() {
-        let schema = build().limit_response_bytes(1024).finish().unwrap();
+        let schema = build().limit_response_bytes(1024).limit_waiting(50);
+        let schema = schema.finish().unwrap();
         let calls = Calls::default();
         for fields in [
             MANY_NAMES.to_owned(),
@@ -690,7 +700,8 @@ mod dynamic {
             let request = Request::new(&query).data(calls.clone());
             assert_too_large(&schema.execute(request).await, 1024);
             let count = calls.take();
-            assert!(count <= 60, "{query}: {count}");
+            // As one is there, the next one begins.
+            assert!(count <= 2 * 50, "{query}: {count}");
         }
 
         let query = format!("subscription {{ items {{ {MANY_NAMES} e: __typename }} }}");
@@ -728,7 +739,7 @@ mod dynamic {
             assert_eq!(response.errors, []);
             let most = gate.most.load(Ordering::Relaxed);
             assert!(most <= MOST, "{items} * {fields}: {most}");
-            let Value::Object(data) = &response.data else {
+            let Value::Object(data) = response.data.into_tree().unwrap() else {
                 panic!("an object");
             };
             let Some(Value::List(all)) = data.get("items") else {

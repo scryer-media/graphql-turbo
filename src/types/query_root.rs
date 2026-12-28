@@ -2,7 +2,7 @@
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
 #[cfg(feature = "dynamic-schema")]
-use crate::dynamic::AllEntities;
+use crate::resolver_utils::finish;
 use crate::{
     Any, Context, ErrorCode, SchemaEnv, ServerError, ServerResult, SimpleObject, Value,
     budget::side_by_side::{Child, Order, Siblings, SideBySide, resolve_values},
@@ -11,7 +11,7 @@ use crate::{
     model::{__Schema, __Type},
     parser::types::plan::QueryField,
     registry::SDLExportOptions,
-    resolver_utils::{ObjectRef, find_entity_params, resolve_entity, resolve_output},
+    resolver_utils::{ObjectRef, Told, find_entity_params, resolve_entity, resolve_output},
     schema::IntrospectionMode,
 };
 
@@ -42,16 +42,6 @@ fn check_introspection(ctx: &Context<'_>) -> ServerResult<()> {
         return Err(ctx.set_error_path(error));
     }
     Ok(())
-}
-
-/// What resolves the entities of the query object, which is all that schemas differ in
-/// for the fields that every one has.
-pub(crate) enum Entities<'a> {
-    /// The resolvers of an object of Rust, each of them for one entity.
-    Each(ObjectRef<'a>),
-    /// The one resolver of a dynamic schema, for all of them at once.
-    #[cfg(feature = "dynamic-schema")]
-    All(AllEntities<'a>),
 }
 
 /// Finds the entity of a representation, or gives null and an error for it. The
@@ -135,30 +125,27 @@ async fn resolve_service(ctx: &Context<'_>) -> ServerResult<Value> {
     resolve_output(&service, &ctx_obj, ctx.item, None).await
 }
 
-/// Resolves one of the fields that every query object has.
+/// Resolves one of the fields that every query object has, of which `root` is one. `told`
+/// is what extensions are told of the items.
 pub(crate) async fn resolve_query_field<'a>(
-    entities: Entities<'a>,
+    root: ObjectRef<'a>,
     ctx: &'a Context<'a>,
     field: QueryField,
+    told: Option<&'a Told<'a>>,
 ) -> ServerResult<Value> {
     match field {
         QueryField::Schema => resolve_schema(ctx).await,
         QueryField::Type => resolve_type(ctx).await,
         QueryField::Service => resolve_service(ctx).await,
         QueryField::Entities => {
+            // Only a dynamic schema has a resolver whose answer has items to tell of.
+            #[cfg(not(feature = "dynamic-schema"))]
+            let _ = told;
             let (_, representations) = ctx.param_value::<Vec<Any>>("representations", None)?;
-            // Without dynamic schemas there is one way only, and the `match` has one arm.
-            #[cfg_attr(
-                not(feature = "dynamic-schema"),
-                expect(
-                    clippy::infallible_destructuring_match,
-                    reason = "the other arm is of a feature"
-                )
-            )]
-            let root = match entities {
-                Entities::Each(root) => root,
-                #[cfg(feature = "dynamic-schema")]
-                Entities::All(all) => return Box::pin(all.resolve(ctx, representations)).await,
+            #[cfg(feature = "dynamic-schema")]
+            let representations = match root.find_entities(ctx, representations) {
+                Ok(call) => return finish(call.wait(ctx).await?, ctx, told).await,
+                Err(representations) => representations,
             };
             let find = &mut |at: usize| {
                 let Some(item) = representations.get(at) else {

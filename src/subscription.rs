@@ -14,6 +14,8 @@ mod start;
 
 #[cfg(feature = "resolvers")]
 pub(crate) use run::run_subscription;
+#[cfg(feature = "dynamic-schema")]
+pub(crate) use run::{RootField, object, root_fields};
 #[cfg(feature = "resolvers")]
 pub(crate) use start::{Begun, Responses, RootSubscription};
 #[cfg(feature = "resolvers")]

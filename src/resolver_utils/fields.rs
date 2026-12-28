@@ -25,8 +25,8 @@ use crate::{
     resolver_utils::{
         WriteScope,
         container::{
-            ContainerType, FieldFuture, ObjectRef, Way, failed, finish, finish_field, finish_list,
-            part_of, resolve_field,
+            FieldFuture, ObjectRef, Way, failed, finish, finish_field, finish_list, part_of,
+            resolve_field,
         },
         list::{FirstItems, begin_items},
         output::{Call, Kind, Returned, Started, View, Waiting, resolver_error},
@@ -58,7 +58,7 @@ pub(crate) async fn resolve_object<'a>(
     object: ObjectRef<'a>,
     root: Option<Root>,
 ) -> ServerResult<Value> {
-    let order = if root == Some(Root::Mutation) || object.table().serial {
+    let order = if root == Some(Root::Mutation) || object.is_serial() {
         Order::InTurn
     } else {
         Order::Together
@@ -169,8 +169,8 @@ struct Plain<'a> {
 /// How far the resolver of a field is.
 enum Resolver<'a> {
     /// It is called once it is polled. There is no guard, and nothing else that
-    /// comes before it. An object that only holds its fields has none.
-    Plain(&'a dyn ContainerType, u16, Plain<'a>),
+    /// comes before it.
+    Plain(ObjectRef<'a>, u16, Plain<'a>),
     /// It was called, and has not returned.
     Called(Waiting<'a>, Plain<'a>),
     /// All there is to do for the field.
@@ -252,7 +252,7 @@ impl<'a> Resolver<'a> {
 /// has to wait.
 #[inline(always)]
 fn call_plain<'a>(
-    object: &'a dyn ContainerType,
+    object: ObjectRef<'a>,
     slot: u16,
     plain: Plain<'a>,
     cx: &mut std::task::Context<'_>,
@@ -371,7 +371,7 @@ impl<'a> Came<'a> {
 /// The same as [`Resolver::start`] for a field that has nothing but a resolver.
 #[inline]
 fn start_plain<'a>(
-    object: &'a dyn ContainerType,
+    object: ObjectRef<'a>,
     slot: u16,
     plain: Plain<'a>,
     cx: &mut std::task::Context<'_>,
@@ -1475,7 +1475,7 @@ impl<'a> Set<'a> {
         if let Source::Call(slot) | Source::Ready(slot) = planned.source
             && planned.is_plain()
             && let Some(ctx) = contexts.next()
-            && let Some(ObjectRef::Dyn(part)) = part_of(self.object, planned)
+            && let Some(part) = part_of(self.object, planned)
         {
             let nullable = planned.nullable;
             return Resolver::Plain(part, slot, Plain { ctx, nullable });

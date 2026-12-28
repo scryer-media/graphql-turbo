@@ -47,8 +47,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An `OpaqueCursor` that a client sends is refused if its JSON has more than 10,000 values,
   before it is read. Reading one had no limit but the length of its text. The error is the
   new `connection::OpaqueCursorError`, also for what is not base64, where it was a text.
-- Dynamic schemas: `limit_response_bytes` counts everything that a response has, before
-  it is made: the keys, `__typename`, enums, nulls and what is around lists and objects.
+- Dynamic schemas: `limit_response_bytes` counts everything that a response has: the
+  keys, `__typename`, enums, nulls and what is around lists and objects.
   Those were not counted for the objects of a list, so a list with many `__typename` had
   no limit. A response that was above your limit without being refused is refused now.
 - Dynamic schemas: no further field or item of a request is begun while 16,384 of them
@@ -150,8 +150,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Fields with a `batch` resolver, and fields beside them, count as well: each is one field
   for all objects of the list. A list began all of them at once.
 
+- Dynamic schemas run on the same executor as schemas of Rust types. What changes for you:
+  - `Response::data` is a `Value::Rendered`, the JSON text of the response, as it is for a
+    schema of Rust types, and no longer a tree with a `Value::Object`. It equals the same
+    values as before, and serializes as before. Call `into_tree()` on it to match on its
+    fields.
+  - `limit_response_bytes` counts the text that is written. A string with quotes, line
+    breaks or other characters that JSON escapes counted with fewer bytes than it took, so
+    a response may be refused that was not.
+  - What no resolver is called for, such as `__typename`, counts when it is written, and not
+    before the fields beside it are called. More resolvers may run before a response that is
+    too long is refused; `limit_waiting` says how many at once.
+  - With `ValidationMode::Fast`, a field that its object does not have is `null` in the
+    response. It was left out.
+  - An object with more than 65,535 fields is the new error `SchemaError::TooManyFields` of
+    `finish`.
+
 ### Fixed
 
+- The lists of a dynamic schema take no more memory than their items and the text of the
+  response. A list of integers took about 300 bytes for each item beside them.
 - `finish` of a dynamic schema with `enable_federation`, and without the query object that
   it names, returns `SchemaError::UnknownType`. It was a panic.
 - A list whose items have a `batch` field keeps no path for each field of each item, and

@@ -16,7 +16,7 @@ use futures_util::{
 
 use super::{Checks, ErrorMapper, Kind, Schema, SchemaInner};
 #[cfg(feature = "dynamic-schema")]
-use crate::dynamic::{resolve_root, run_dynamic_subscription};
+use crate::dynamic::{root_value, run_dynamic_subscription};
 #[cfg(feature = "persisted-queries")]
 use crate::persisted_queries::{LoadError, PersistedQueryManifest};
 use crate::{
@@ -177,19 +177,26 @@ impl SchemaInner {
             execute_data,
         };
 
-        let res = match &self.kind {
-            Kind::Rust(objects) => {
-                let view = match root {
-                    Root::Query => objects.query.viewed(),
-                    Root::Mutation => objects.mutation.viewed(),
-                };
-                match view.as_object() {
-                    Some(object) => resolve_object(&ctx, object, Some(root)).await,
-                    None => Err(no_object()),
-                }
-            }
+        let view = match &self.kind {
+            Kind::Rust(objects) => match root {
+                Root::Query => objects.query.viewed(),
+                Root::Mutation => objects.mutation.viewed(),
+            },
             #[cfg(feature = "dynamic-schema")]
-            Kind::Dynamic(types) => resolve_root(types, &ctx, root).await,
+            Kind::Dynamic => {
+                use crate::resolver_utils::View;
+
+                let name = match root {
+                    Root::Query => Some(&registry.query_type),
+                    Root::Mutation => registry.mutation_type.as_ref(),
+                };
+                let object = self.env.types.root(name, root_value(env));
+                object.map_or(View::null(), View::named)
+            }
+        };
+        let res = match view.as_object() {
+            Some(object) => resolve_object(&ctx, object, Some(root)).await,
+            None => Err(no_object()),
         };
 
         let mut resp = match res {
@@ -198,12 +205,7 @@ impl SchemaInner {
         }
         .http_headers(env.take_http_headers());
 
-        let uncounted = match &self.kind {
-            Kind::Rust(_) => resp.data.take_uncharged(),
-            // All of the data was noted when it was made.
-            #[cfg(feature = "dynamic-schema")]
-            Kind::Dynamic(_) => 0,
-        };
+        let uncounted = resp.data.take_uncharged();
         env.finish(&self.env, &mut resp, uncounted);
         resp
     }
@@ -362,7 +364,7 @@ impl SchemaInner {
                     run_subscription(&self.env, &env, &*objects.subscription).await;
                 }
                 #[cfg(feature = "dynamic-schema")]
-                Kind::Dynamic(types) => run_dynamic_subscription(types, &self.env, &env).await,
+                Kind::Dynamic => run_dynamic_subscription(&self.env, &env).await,
             }
         }
     }

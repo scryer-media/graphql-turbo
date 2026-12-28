@@ -3,6 +3,8 @@
 
 use std::{any::Any, borrow::Cow, future::Future, pin::Pin, sync::atomic::AtomicU64};
 
+#[cfg(feature = "dynamic-schema")]
+use crate::dynamic::NamedObject;
 use crate::{
     Context, ContextBase, ContextSelectionSet, ErrorCode, Name, Positioned, ServerError,
     ServerResult, Value,
@@ -21,7 +23,7 @@ use crate::{
         rows::single_batch_value,
         value::{resolve_inside, resolve_view},
     },
-    types::{Entities, resolve_query_field},
+    types::resolve_query_field,
 };
 
 /// A GraphQL object, without its type.
@@ -156,15 +158,58 @@ impl<T: ContainerType + ?Sized> ContainerType for &T {
 pub enum ObjectRef<'a> {
     Plain(HeldObject<'a>),
     Dyn(&'a dyn ContainerType),
+    /// One of a dynamic schema, whose fields are known by their names.
+    #[cfg(feature = "dynamic-schema")]
+    Named(NamedObject<'a>),
 }
 
 impl<'a> ObjectRef<'a> {
+    /// What the macros say of the fields. Of an object without them there is nothing to
+    /// say here, see [`locate_in`].
     #[inline]
-    pub(super) fn table(self) -> &'static ObjectTable {
+    fn table(self) -> &'static ObjectTable {
         match self {
             Self::Plain(object) => object.table(),
             Self::Dyn(object) => object.table(),
+            #[cfg(feature = "dynamic-schema")]
+            Self::Named(_) => const { &ObjectTable::EMPTY },
         }
+    }
+
+    /// Tells types of objects apart, and stands for the slots of one in a plan. One type
+    /// that is there twice may have two, and two that have the same fields may have one:
+    /// neither matters.
+    #[inline]
+    pub(super) fn key(self) -> usize {
+        match self {
+            #[cfg(feature = "dynamic-schema")]
+            Self::Named(object) => object.key(),
+            object => object.table().address(),
+        }
+    }
+
+    /// The name of its type. Only the root that stands in for the query has none.
+    pub(super) fn type_name(self) -> Cow<'a, str> {
+        match self {
+            #[cfg(feature = "dynamic-schema")]
+            Self::Named(object) => Cow::Borrowed(object.type_name()),
+            object => object.table().name.get(),
+        }
+    }
+
+    /// Whether a field may only be resolved once the one before it has.
+    pub(super) fn is_serial(self) -> bool {
+        self.table().serial
+    }
+
+    /// Whether it, or a part of it, has a resolver that takes many objects at once.
+    pub(super) fn has_batches(self) -> bool {
+        let table = self.table();
+        table.has_batches()
+            || (0..table.parts).any(|part| {
+                let part = self.part(part).into_object();
+                part.is_ok_and(|part| part.is_some_and(Self::has_batches))
+            })
     }
 
     #[inline]
@@ -172,6 +217,8 @@ impl<'a> ObjectRef<'a> {
         match self {
             Self::Plain(object) => object.held(slot),
             Self::Dyn(object) => object.held(slot),
+            #[cfg(feature = "dynamic-schema")]
+            Self::Named(_) => View::null(),
         }
     }
 
@@ -180,6 +227,8 @@ impl<'a> ObjectRef<'a> {
         match self {
             Self::Plain(_) => Call::none(),
             Self::Dyn(object) => object.call(slot, ctx),
+            #[cfg(feature = "dynamic-schema")]
+            Self::Named(object) => object.call(slot, ctx),
         }
     }
 
@@ -187,6 +236,8 @@ impl<'a> ObjectRef<'a> {
         match self {
             Self::Plain(_) => Call::refuse(ctx),
             Self::Dyn(object) => object.guard(slot, ctx),
+            #[cfg(feature = "dynamic-schema")]
+            Self::Named(object) => object.guard(slot, ctx),
         }
     }
 
@@ -199,6 +250,8 @@ impl<'a> ObjectRef<'a> {
         match self {
             Self::Plain(_) => Call::none(),
             Self::Dyn(object) => object.batch(slot, objects, ctx),
+            #[cfg(feature = "dynamic-schema")]
+            Self::Named(_) => Call::none(),
         }
     }
 
@@ -206,6 +259,8 @@ impl<'a> ObjectRef<'a> {
         match self {
             Self::Plain(_) => None,
             Self::Dyn(object) => object.as_any(),
+            #[cfg(feature = "dynamic-schema")]
+            Self::Named(_) => None,
         }
     }
 
@@ -213,6 +268,8 @@ impl<'a> ObjectRef<'a> {
         match self {
             Self::Plain(_) => View::null(),
             Self::Dyn(object) => object.part(number),
+            #[cfg(feature = "dynamic-schema")]
+            Self::Named(_) => View::null(),
         }
     }
 
@@ -220,6 +277,21 @@ impl<'a> ObjectRef<'a> {
         match self {
             Self::Plain(_) => Call::none(),
             Self::Dyn(object) => object.flattened(number, ctx),
+            #[cfg(feature = "dynamic-schema")]
+            Self::Named(_) => Call::none(),
+        }
+    }
+
+    /// Asks for all entities at once, if that is how they are found.
+    #[cfg(feature = "dynamic-schema")]
+    pub(crate) fn find_entities(
+        self,
+        ctx: &'a Context<'a>,
+        representations: Vec<crate::Any>,
+    ) -> Result<Call<'a>, Vec<crate::Any>> {
+        match self {
+            Self::Named(object) => Ok(object.entities(representations, ctx)),
+            Self::Plain(_) | Self::Dyn(_) => Err(representations),
         }
     }
 
@@ -232,17 +304,21 @@ impl<'a> ObjectRef<'a> {
         match self {
             Self::Plain(_) => None,
             Self::Dyn(object) => object.find_entity(ctx, typename, params),
+            #[cfg(feature = "dynamic-schema")]
+            Self::Named(_) => None,
         }
     }
 
     /// Where the object is. Nothing for one without a size, which may be in the
-    /// same place as others.
+    /// same place as others, or for one that no resolver takes with others.
     pub(super) fn address(self) -> Option<usize> {
         match self {
             Self::Plain(object) => Some(object.address()),
             Self::Dyn(object) => {
                 (size_of_val(object) > 0).then(|| std::ptr::from_ref(object).cast::<()>() as usize)
             }
+            #[cfg(feature = "dynamic-schema")]
+            Self::Named(_) => None,
         }
     }
 }
@@ -318,10 +394,6 @@ impl ObjectTable {
         complex: None,
     };
 
-    pub(crate) fn type_name(&self) -> Cow<'static, str> {
-        self.name.get()
-    }
-
     /// How many fields the object holds.
     const fn held(&self) -> usize {
         self.held.len() + self.fields.len()
@@ -333,17 +405,15 @@ impl ObjectTable {
         self.held() + self.calls.len() + self.batches.len()
     }
 
-    /// Tells tables apart. One that is there twice may have two addresses, and
-    /// two that are the same may have one: neither matters.
-    pub(super) fn address(&self) -> usize {
+    fn address(&self) -> usize {
         std::ptr::from_ref(self) as usize
     }
 
-    pub(super) fn has_batches(&self) -> bool {
+    fn has_batches(&self) -> bool {
         !self.batches.is_empty() || self.complex.is_some_and(Self::has_batches)
     }
 
-    pub(super) fn all_flattened(&self) -> u16 {
+    fn all_flattened(&self) -> u16 {
         self.flattened + self.complex.map_or(0, Self::all_flattened)
     }
 
@@ -415,6 +485,18 @@ fn locate_in(
     parts: &mut Vec<u16>,
     later: &mut bool,
 ) -> Option<Place> {
+    #[cfg(feature = "dynamic-schema")]
+    if let ObjectRef::Named(object) = object {
+        let (slot, guard) = object.find(name)?;
+        return Some(Place {
+            parts: Vec::new(),
+            table: object.key(),
+            found: Found::Call,
+            slot,
+            guard,
+            guard_once: false,
+        });
+    }
     let table = object.table();
     let place = |(found, slot), from: usize, of: &ObjectTable, parts: &[u16]| {
         Some(Place {
@@ -469,7 +551,7 @@ fn inner_part<'a>(mut object: ObjectRef<'a>, planned: &PlannedField) -> Option<O
         };
         object = part;
     }
-    (object.table().address() == planned.table).then_some(object)
+    (object.key() == planned.table).then_some(object)
 }
 
 #[doc(hidden)]
@@ -528,7 +610,7 @@ macro_rules! resolve_called {
                     Ok(one) => {
                         let view = one.as_ref().unwrap_or(&all);
                         let inside = ctx.with_selection_set(&ctx.item.node.selection_set);
-                        resolve_inside!(view, &inside, ctx.item, told)
+                        resolve_inside!(apart: view, &inside, ctx.item, told)
                     }
                     Err(err) => Err(err),
                 }
@@ -636,7 +718,7 @@ async fn call_field<'a>(
         Source::Unknown => return Ok(Called::Done(None)),
         Source::Conflict(difference) => return Err(differing(&planned.field, difference)),
         Source::OfQuery(field) => {
-            let value = Box::pin(resolve_query_field(Entities::Each(object), ctx, field)).await?;
+            let value = Box::pin(resolve_query_field(object, ctx, field, told)).await?;
             return Ok(Called::Done(Some(value)));
         }
         Source::Typename => return Ok(Called::Done(Some(Value::from(way.type_name)))),
@@ -672,7 +754,7 @@ async fn call_slot<'a>(
 }
 
 /// Resolves what a resolver returned.
-pub(super) async fn finish(
+pub(crate) async fn finish(
     returned: Returned<'_>,
     ctx: &Context<'_>,
     told: Option<&Told<'_>>,
@@ -802,7 +884,7 @@ pub(crate) fn resolve_output<'a>(
 /// Runs a field's resolver through the request's extensions and the field's
 /// custom directives. `known` is where it is kept which extensions do not want
 /// the field.
-pub(crate) async fn resolve_field_with_hooks(
+async fn resolve_field_with_hooks(
     ctx_field: &Context<'_>,
     type_name: Cow<'_, str>,
     known: &AtomicU64,

@@ -184,8 +184,7 @@ impl<'a> WriteScope<'a> {
     ) -> ServerResult<&'s Plan> {
         // A table has the name of its type, or the code that tells it, so the
         // name is only asked for once per table.
-        let table = object.table();
-        match selection_set.plans.of_table(table.address()) {
+        match selection_set.plans.of_table(object.key()) {
             Some(plan) => Ok(plan),
             None => self.first_plan(selection_set, object),
         }
@@ -200,9 +199,8 @@ impl<'a> WriteScope<'a> {
         selection_set: &'s SelectionSet,
         object: ObjectRef<'_>,
     ) -> ServerResult<&'s Plan> {
-        let table = object.table();
-        selection_set.plans.get_or_build(table.address(), || {
-            let name = table.type_name();
+        selection_set.plans.get_or_build(object.key(), || {
+            let name = object.type_name();
             // Only the root that stands in for the query has none.
             let name = if name.is_empty() {
                 &self.schema_env.registry.query_type
@@ -287,7 +285,7 @@ impl<'a> WriteScope<'a> {
             type_name: known_name
                 .cloned()
                 .unwrap_or_else(|| type_name.to_owned().into()),
-            table: object.table().address(),
+            table: object.key(),
             immediate: AtomicU8::new(match (immediate, is_checked) {
                 (false, _) => NOT_IMMEDIATE,
                 (true, false) => IMMEDIATE,
@@ -534,7 +532,7 @@ fn plan_field(object: ObjectRef<'_>, key: Key, field: Positioned<Field>) -> Plan
         key,
         source: Source::Typename,
         parts: Box::default(),
-        table: object.table().address(),
+        table: object.key(),
         guard: false,
         guard_once: false,
         nullable: false,
