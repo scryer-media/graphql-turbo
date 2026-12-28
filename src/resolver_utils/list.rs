@@ -23,7 +23,7 @@ use crate::{
         },
     },
     custom_directive::BoxFuture,
-    extensions::ResolveInfo,
+    extensions::{ExtensionContext, NextFuture, ResolveFut, ResolveInfo},
     parser::types::Field,
     resolver_utils::{
         ObjectRef, WriteScope,
@@ -113,27 +113,50 @@ impl<'a> ToldItems<'a> {
             let Some(path_node) = &ctx.path_node else {
                 return work.await.map(Option::unwrap_or_default);
             };
-            let (field, told) = (&field.node, &self.of_item);
-            let info = ResolveInfo {
-                path_node,
-                parent_type: self.list.strip_suffix('!').unwrap_or(self.list),
-                return_type: told.ty,
-                name: field.name.node.as_str(),
-                alias: field.alias.as_ref().map(|alias| alias.node.as_str()),
-                is_for_introspection: ctx.is_for_introspection,
-                field,
-            };
-            let extensions = &ctx.query_env.extensions;
-            let of_schema = extensions.create_context();
-            let result = extensions
-                .resolve(&of_schema, told.unwanted, info, &mut work)
-                .await
-                .map(Option::unwrap_or_default)
-                .map_err(|err| ctx.complete_error_path(err));
-            // An error of the item itself is null by now if it may be that. This is one
-            // of an extension.
-            or_null(result, !told.ty.ends_with('!'), ctx)
+            let of_schema = ctx.query_env.extensions.create_context();
+            let result = self.through_extensions(ctx, path_node, field, &of_schema, &mut work);
+            self.end(result.await, ctx)
         })
+    }
+
+    /// Has the extensions resolve an item. What they are told of it is made here, so that it
+    /// is not on the stack below the item.
+    #[inline(never)]
+    fn through_extensions<'b>(
+        &'b self,
+        ctx: &'b ContextSelectionSet<'b>,
+        path_node: &'b QueryPathNode<'b>,
+        field: &'b Positioned<Field>,
+        of_schema: &'b ExtensionContext<'b>,
+        work: ResolveFut<'b>,
+    ) -> NextFuture<'b, ServerResult<Option<Value>>> {
+        let (field, told) = (&field.node, &self.of_item);
+        let info = ResolveInfo {
+            path_node,
+            parent_type: self.list.strip_suffix('!').unwrap_or(self.list),
+            return_type: told.ty,
+            name: field.name.node.as_str(),
+            alias: field.alias.as_ref().map(|alias| alias.node.as_str()),
+            is_for_introspection: ctx.is_for_introspection,
+            field,
+        };
+        let extensions = &ctx.query_env.extensions;
+        extensions.resolve(of_schema, told.unwanted, info, work)
+    }
+
+    /// What becomes of an item once the extensions are done.
+    #[inline(never)]
+    fn end(
+        &self,
+        result: ServerResult<Option<Value>>,
+        ctx: &ContextSelectionSet<'_>,
+    ) -> ServerResult<Value> {
+        let result = result
+            .map(Option::unwrap_or_default)
+            .map_err(|err| ctx.complete_error_path(err));
+        // An error of the item itself is null by now if it may be that. This is one
+        // of an extension.
+        or_null(result, !self.of_item.ty.ends_with('!'), ctx)
     }
 }
 

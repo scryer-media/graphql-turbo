@@ -15,7 +15,7 @@ use crate::dynamic::NamedObject;
 use crate::{
     Context, ContextBase, ContextSelectionSet, ErrorCode, Name, Positioned, ServerError,
     ServerResult, Value,
-    extensions::{ResolveFut, ResolveInfo},
+    extensions::{ExtensionContext, NextFuture, ResolveFut, ResolveInfo},
     hash::{HashMap, IndexMap},
     merged_fields::differing,
     parser::types::{
@@ -1229,15 +1229,6 @@ async fn resolve_field_with_hooks(
     };
     let is_for_introspection = ctx_field.is_for_introspection;
     let unwanted = extensions.unwanted(known, type_name, meta.name(), is_for_introspection);
-    let resolve_info = ResolveInfo {
-        path_node: ctx_field.path_node.as_ref().unwrap(),
-        parent_type: type_name,
-        return_type: meta.ty(),
-        name: field.node.name.node.as_str(),
-        alias: field.node.alias.as_ref().map(|alias| alias.node.as_str()),
-        is_for_introspection,
-        field: &field.node,
-    };
     let told = extensions.create_context();
     let mut inside;
     let resolve_fut: ResolveFut<'_> = if field.node.directives.is_empty() {
@@ -1246,9 +1237,40 @@ async fn resolve_field_with_hooks(
         inside = in_directives(ctx_field, resolve_fut)?;
         &mut inside
     };
-    extensions
-        .resolve(&told, unwanted, resolve_info, resolve_fut)
-        .await
+    through_extensions(
+        ctx_field,
+        type_name,
+        meta.ty(),
+        &told,
+        unwanted,
+        resolve_fut,
+    )
+    .await
+}
+
+/// Has the extensions resolve a field. What they are told of it is made here, so that it is
+/// not on the stack below the field.
+#[inline(never)]
+fn through_extensions<'a>(
+    ctx_field: &'a Context<'a>,
+    parent_type: &'a str,
+    return_type: &'a str,
+    told: &'a ExtensionContext<'a>,
+    unwanted: u32,
+    resolve_fut: ResolveFut<'a>,
+) -> NextFuture<'a, ServerResult<Option<Value>>> {
+    let field = &ctx_field.item.node;
+    let info = ResolveInfo {
+        path_node: ctx_field.path_node.as_ref().unwrap(),
+        parent_type,
+        return_type,
+        name: field.name.node.as_str(),
+        alias: field.alias.as_ref().map(|alias| alias.node.as_str()),
+        is_for_introspection: ctx_field.is_for_introspection,
+        field,
+    };
+    let extensions = &ctx_field.query_env.extensions;
+    extensions.resolve(told, unwanted, info, resolve_fut)
 }
 
 /// Runs an event of a subscription through the request's extensions and the custom
