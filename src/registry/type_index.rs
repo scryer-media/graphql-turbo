@@ -230,7 +230,9 @@ impl Registry {
                 MetaType::Object { fields, .. } | MetaType::Interface { fields, .. } => {
                     for field in fields.values_mut() {
                         call(&mut field.type_index);
-                        each_input(field.args_mut(), call);
+                        if let Some(args) = field.args_if_any_mut() {
+                            each_input(args, call);
+                        }
                     }
                 }
                 MetaType::Scalar { .. } | MetaType::Union { .. } | MetaType::Enum { .. } => {}

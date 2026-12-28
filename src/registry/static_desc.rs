@@ -1290,8 +1290,8 @@ impl Registry {
         field.sure = ty.is_sure();
         if !args.1.is_empty() {
             field.args_mut().reserve_exact(args.1.len());
+            self.add_desc_inputs(field.args_mut(), args);
         }
-        self.add_desc_inputs(field.args_mut(), args);
         field.set_description(text(description).map(Text::Borrowed));
         if let Some(extra) = extra {
             field.set_deprecation(deprecation(extra.deprecation));
