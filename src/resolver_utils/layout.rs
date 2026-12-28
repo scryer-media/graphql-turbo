@@ -5010,6 +5010,155 @@ mod tests {
         assert_eq!(read.number, 3);
     }
 
+    static OWN: AtomicUsize = AtomicUsize::new(0);
+
+    fn refuse_own(object: &Own) -> Result<(), &'static str> {
+        match object.a.0.as_str() {
+            "refused" => Err("not this one"),
+            "panic later" => panic!("asked for"),
+            _ => Ok(()),
+        }
+    }
+
+    #[derive(InputObject)]
+    #[graphql(internal, validator = "refuse_own")]
+    struct Own {
+        a: Tracked,
+        #[allow(dead_code)]
+        b: Tracked,
+    }
+
+    impl Drop for Own {
+        fn drop(&mut self) {
+            OWN.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Its own drop runs for an object that was complete, and for no other.
+    #[test]
+    fn a_validated_object_with_its_own_drop() {
+        fn check<T: InputType>(value: &Value, made: usize, is_there: bool, dropped: usize) {
+            OWN.store(0, Ordering::Relaxed);
+            check_drops::<T>(value.clone(), made, is_there);
+            assert_eq!(OWN.load(Ordering::Relaxed), dropped, "{value}");
+        }
+
+        let _all = ALL.lock().unwrap();
+        let right = value!({"a": "", "b": ""});
+        for (value, made, is_there, dropped) in [
+            (right.clone(), 2, true, 1),
+            (value!({"a": "", "b": 1}), 1, false, 0),
+            (value!({"a": "", "b": "panic"}), 1, false, 0),
+            (value!({"a": "refused", "b": ""}), 2, false, 1),
+            (value!({"a": "panic later", "b": ""}), 2, false, 1),
+        ] {
+            check::<Own>(&value, made, is_there, dropped);
+            check::<Option<Box<Own>>>(&value, made, is_there, dropped);
+            check::<Arc<Own>>(&value, made, is_there, dropped);
+            let list = Value::List(vec![right.clone(), value]);
+            check::<Vec<Own>>(&list, 2 + made, is_there, 1 + dropped);
+        }
+    }
+
+    #[derive(InputObject)]
+    #[graphql(internal)]
+    #[allow(dead_code)]
+    struct OuterChecked {
+        one: Tracked,
+        #[graphql(flatten)]
+        inner: Checked,
+        last: Tracked,
+    }
+
+    #[test]
+    fn a_flattened_object_with_a_validator() {
+        let _all = ALL.lock().unwrap();
+        let right = value!({"one": "", "two": "", "last": ""});
+        for (value, made, is_there) in [
+            (right.clone(), 4, true),
+            (
+                value!({"one": "refused whole", "two": "", "last": ""}),
+                3,
+                false,
+            ),
+            (
+                value!({"one": "panic whole", "two": "", "last": ""}),
+                3,
+                false,
+            ),
+            (value!({"one": "", "two": "", "last": 1}), 3, false),
+            (value!({"one": "", "two": "", "last": "panic"}), 3, false),
+        ] {
+            check_drops_in_all::<OuterChecked>(&value, made, is_there, (&right, 4));
+        }
+    }
+
+    fn refuse_one(object: &Defaults) -> Result<(), &'static str> {
+        if object.c == 1 {
+            return Err("not this one");
+        }
+        Ok(())
+    }
+
+    #[derive(InputObject)]
+    #[graphql(internal, validator = "refuse_one")]
+    #[allow(dead_code)]
+    struct Defaults {
+        a: Tracked,
+        #[graphql(default_with = "vec![Tracked::new(\"\"), Tracked::new(\"\")]")]
+        b: Vec<Tracked>,
+        c: i32,
+    }
+
+    #[test]
+    fn a_validated_object_with_defaults() {
+        use crate::{
+            Variables,
+            budget::{Counters, Meter, Requested},
+        };
+
+        let _all = ALL.lock().unwrap();
+        let right = value!({"a": "", "c": 2});
+        let first = (&right, 3);
+        check_drops_in_all::<Defaults>(&right, 3, true, first);
+        check_drops_in_all::<Defaults>(&value!({"a": "", "c": "x"}), 3, false, first);
+        check_drops_in_all::<Defaults>(&value!({"a": "", "c": 1}), 3, false, first);
+
+        // The default counts for three: one before it is made, and the rest once it is there.
+        for (limit, made, is_there) in [(0, 1, false), (1, 3, false), (2, 3, false), (3, 3, true)] {
+            MADE.store(0, Ordering::Relaxed);
+            let (counters, requested) = (Counters::default(), Requested::default());
+            let variables = Variables::default();
+            let values = Meter::new(&counters, &requested).values(limit, &variables);
+            let mut value = Supplied::absent(&values);
+            value.from = Source::Lent(&right);
+            let read = Defaults::read_value(&mut value).ok();
+            assert_eq!(read.is_some(), is_there, "{limit}");
+            assert_eq!(MADE.load(Ordering::Relaxed), made, "{limit}");
+            drop(read);
+            assert_eq!(LIVE.load(Ordering::Relaxed), 0, "{limit}");
+        }
+    }
+
+    #[test]
+    fn an_owned_list_that_leaves_the_quick_way() {
+        fn read<T: InputType>(value: Value) -> Option<T> {
+            T::read_value(&mut Supplied::from(Some(value))).ok()
+        }
+
+        assert_eq!(read(value!([1, 2, 255])), Some(vec![1_u8, 2, 255]));
+        let most = 1_i64 << 40;
+        assert_eq!(read::<Vec<u64>>(value!([1, 2, most])), None);
+        for wrong in [value!([1, 2, 256]), value!([1, 2, "x"]), value!([1, null])] {
+            assert_eq!(read::<Vec<u8>>(wrong), None);
+        }
+        let some = Some(vec![Some(1_u8), None, Some(255)]);
+        assert_eq!(read(value!([1, null, 255])), some);
+        for wrong in [value!([1, 2, 256]), value!([1, 2, "x"])] {
+            assert_eq!(read::<Vec<Option<u8>>>(wrong), None);
+        }
+    }
+
     // Miri takes minutes for the sizes that fill a stack, and has no use for them: what it
     // looks for is a write beyond a place or to one that is not there. For that, a field
     // that is larger than any register and a list and a box in each other a few times do.
