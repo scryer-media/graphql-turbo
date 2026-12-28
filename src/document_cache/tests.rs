@@ -9,7 +9,7 @@ use super::*;
 use crate::{
     EmptyMutation, EmptySubscription, Object, Request, Response, Schema, SchemaBuilder,
     parser::parse_query,
-    validation::{IN_FORCE, InForce, Limits},
+    validation::{Limits, limit_tests::within},
     value,
 };
 
@@ -32,15 +32,6 @@ impl Query {
 
 fn build() -> SchemaBuilder<Query, EmptyMutation, EmptySubscription> {
     Schema::build(Query, EmptyMutation, EmptySubscription).document_cache(Default::default())
-}
-
-/// Runs a step where a mode with these limits is in force.
-fn within<T>(mode: LimitMode, limits: Limits, step: impl FnOnce() -> T) -> T {
-    let limits = &*Box::leak(Box::new(limits));
-    IN_FORCE.set(Some(InForce { mode, limits }));
-    let done = step();
-    IN_FORCE.set(None);
-    done
 }
 
 /// The code and the `limit` of each error of a request.

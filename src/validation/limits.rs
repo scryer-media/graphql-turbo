@@ -87,7 +87,8 @@ const MAX_DIRECTIVES: usize = 32;
 /// schema says otherwise. Each polls what it is around, so they are on the stack
 /// together. Without optimizations 32 levels of nested lists, with an extension that is
 /// told of each and with 64 of these that do nothing, take about 0.9 MiB on a static
-/// schema, of the 2 MiB of a thread. `tests/stack_size.rs` and `tests/stack_depth.rs`
+/// schema, of the 2 MiB of a thread. An argument as deep as JSON can be takes up to
+/// 1.6 MiB, whatever the limits are. `tests/stack_size.rs` and `tests/stack_depth.rs`
 /// hold the limits.
 const MAX_NESTED_DIRECTIVES: usize = 64;
 
@@ -150,6 +151,108 @@ pub(crate) struct Limits {
 }
 
 impl Limits {
+    /// The largest with which no single request ends the process, or the default of those
+    /// that would be less than it. Each keeps a request within about 2 GiB if it alone is
+    /// used up, by what the worst document that was tried for it takes with optimizations
+    /// on a 64-bit target.
+    #[cfg_attr(not(test), expect(dead_code, reason = "no request asks for them yet"))]
+    pub(crate) const SAFE_MAX: Self = Self {
+        // An error takes up to 3 KiB with what it is about: 0.3 GiB.
+        errors: 100_000,
+        // What is remembered of 10,000,000 steps takes less than 0.1 GiB, and they take
+        // some tenths of a second.
+        comparisons: 10_000_000,
+        // The default. Each level takes up to 28 KiB of the stack without optimizations, and
+        // 32 of them with all directives half of the 2 MiB of a thread.
+        recursive_depth: 32,
+        // How a selection is resolved takes up to 450 bytes for each type of the objects
+        // that it is on: 1.7 GiB for eight types.
+        selections: 500_000,
+        // An item takes up to 500 bytes in the document and to check it: 0.5 GiB.
+        document_items: 1_000_000,
+        // Only the response gets longer, and `response_bytes` ends that. The levels are
+        // some of `recursive_depth`.
+        introspection_depth: usize::MAX,
+        // One with a path of 32 levels takes up to 2.9 KiB: 1.4 GiB.
+        execution_errors: 500_000,
+        // The default. A value takes up to 180 bytes in a list of short JSON lists: 1.7 GiB.
+        // It is 290 in lists that have nothing but another list, for 2.7 GiB.
+        input_values: MAX_INPUT_VALUES,
+        // The default. A list of objects that have nothing but a field that waits takes ten
+        // times its text: 2.6 GiB. Others take up to three times theirs.
+        response_bytes: MAX_RESPONSE_BYTES,
+        // They are some of `document_items`, and checked in one pass. `nested_directives`
+        // is for those that run inside of each other.
+        directives: usize::MAX,
+        // The default. They are on the stack together with the levels.
+        nested_directives: MAX_NESTED_DIRECTIVES,
+        // These have no setter, or refuse nothing.
+        waiting: MAX_WAITING,
+        ahead: MAX_AHEAD,
+        looked_at: MAX_LOOKED_AT,
+        walk_least: MIN_WALKED,
+        walk_per_entry: WALKED_PER_ENTRY,
+        // These bound what a request asks for, not what it takes: that is what the others
+        // are for.
+        aliases: None,
+        complexity: None,
+        depth: None,
+    };
+
+    /// The larger of each limit and [`Self::SAFE_MAX`]. What only says how a request is
+    /// worked on stays as it is.
+    #[cfg_attr(not(test), expect(dead_code, reason = "no request asks for them yet"))]
+    pub(crate) const fn or_safe_max(self) -> Self {
+        const fn larger(one: usize, other: usize) -> usize {
+            if one > other { one } else { other }
+        }
+
+        let Self {
+            errors,
+            comparisons,
+            recursive_depth,
+            selections,
+            document_items,
+            introspection_depth,
+            execution_errors,
+            input_values,
+            response_bytes,
+            directives,
+            nested_directives,
+            waiting,
+            ahead,
+            looked_at,
+            walk_least,
+            walk_per_entry,
+            // No number is larger than none.
+            aliases: _,
+            complexity: _,
+            depth: _,
+        } = self;
+        let safe = Self::SAFE_MAX;
+        Self {
+            errors: larger(errors, safe.errors),
+            comparisons: larger(comparisons, safe.comparisons),
+            recursive_depth: larger(recursive_depth, safe.recursive_depth),
+            selections: larger(selections, safe.selections),
+            document_items: larger(document_items, safe.document_items),
+            introspection_depth: larger(introspection_depth, safe.introspection_depth),
+            execution_errors: larger(execution_errors, safe.execution_errors),
+            input_values: larger(input_values, safe.input_values),
+            response_bytes: larger(response_bytes, safe.response_bytes),
+            directives: larger(directives, safe.directives),
+            nested_directives: larger(nested_directives, safe.nested_directives),
+            waiting,
+            ahead,
+            looked_at,
+            walk_least,
+            walk_per_entry,
+            aliases: safe.aliases,
+            complexity: safe.complexity,
+            depth: safe.depth,
+        }
+    }
+
     /// The number for one of the limits, or `None` if there is no such limit.
     pub(crate) const fn of(&self, kind: LimitKind) -> Option<usize> {
         Some(match kind {

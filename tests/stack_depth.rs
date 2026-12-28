@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
-//! How much stack a query takes that is as deep as is allowed by default, with as many
-//! directives and with an extension that is told of every field. Mostly of interest
-//! without optimizations.
+//! How much stack a query takes that is as deep as is safe, with as many directives and
+//! with an extension that is told of every field. The defaults are as many. Mostly of
+//! interest without optimizations.
 
 #![cfg(feature = "dynamic-schema")]
 
@@ -22,7 +22,9 @@ use graphql_turbo::{
 /// What a thread has unless its program says otherwise, and tokio's too.
 const STACK: usize = 2 << 20;
 
+/// The most levels that are safe, and directives inside of each other.
 const LEVELS: usize = 32;
+const DIRECTIVES: usize = 64;
 
 thread_local!(static DEEPEST: Cell<usize> = const { Cell::new(0) });
 
@@ -72,12 +74,12 @@ impl Extension for Told {
     }
 }
 
-/// A query as deep as is allowed, with the 64 directives on every level or on the last.
+/// A query as deep as is allowed, with all directives on every level or on the last.
 fn query(field: &str, all_last: bool) -> String {
     let directives = |level| match (all_last, level) {
-        (true, LEVELS) => "@around ".repeat(32),
-        (true, level) if level == LEVELS - 1 => "@around ".repeat(32),
-        (false, 1..) => "@around ".repeat(2),
+        (true, LEVELS) => "@around ".repeat(DIRECTIVES / 2),
+        (true, level) if level == LEVELS - 1 => "@around ".repeat(DIRECTIVES / 2),
+        (false, 1..) => "@around ".repeat(DIRECTIVES / LEVELS),
         _ => String::new(),
     };
     (0..LEVELS).rev().fold(
@@ -132,6 +134,8 @@ fn a_dynamic_schema_takes_half_of_the_stack_at_most() {
         .register(query)
         .directive(around)
         .extension(Told)
+        .limit_recursive_depth(LEVELS)
+        .limit_nested_directives(DIRECTIVES)
         .finish()
         .unwrap();
     check(STACK / 2, move |query| {

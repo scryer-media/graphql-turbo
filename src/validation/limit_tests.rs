@@ -3,7 +3,7 @@
 
 use futures_util::FutureExt;
 
-use super::limits::*;
+use super::{IN_FORCE, InForce, limits::*};
 use crate::{
     BatchRequest, Context, EmptyMutation, EmptySubscription, Error, ErrorCode, Interface,
     LimitKind, Object, Request, Result, Schema, SchemaBuilder, ServerError,
@@ -72,6 +72,15 @@ impl Query {
 
 fn build() -> SchemaBuilder<Query, EmptyMutation, EmptySubscription> {
     Schema::build(Query, EmptyMutation, EmptySubscription)
+}
+
+/// Runs a step where a mode with these limits is in force.
+pub(crate) fn within<T>(mode: LimitMode, limits: Limits, step: impl FnOnce() -> T) -> T {
+    let limits = &*Box::leak(Box::new(limits));
+    IN_FORCE.set(Some(InForce { mode, limits }));
+    let done = step();
+    IN_FORCE.set(None);
+    done
 }
 
 /// The codes and the extensions of all errors that a request has.
@@ -258,4 +267,152 @@ fn the_errors_of_a_batch_have_the_limit_of_their_kind() {
         assert_eq!(second.errors[0].code, Some(code));
         assert_eq!(wire(&second.errors[0]), expected);
     }
+}
+
+/// Each limit by its kind: a new one does not compile without a number here.
+#[test]
+fn the_safe_max_of_each_limit() {
+    for kind in LimitKind::ALL {
+        let expected = match kind {
+            LimitKind::Complexity | LimitKind::Depth | LimitKind::Aliases => None,
+            LimitKind::RecursiveDepth => Some(32),
+            LimitKind::Selections => Some(500_000),
+            LimitKind::DocumentItems => Some(1_000_000),
+            LimitKind::Directives | LimitKind::IntrospectionDepth => Some(usize::MAX),
+            LimitKind::NestedDirectives => Some(64),
+            LimitKind::FieldComparisons => Some(10_000_000),
+            LimitKind::ValidationErrors => Some(100_000),
+            LimitKind::InputValues => Some(10_000_000),
+            LimitKind::ExecutionErrors => Some(500_000),
+            LimitKind::ResponseBytes => Some(256 * 1024 * 1024),
+        };
+        assert_eq!(Limits::SAFE_MAX.of(*kind), expected, "{kind:?}");
+        // None is less than its default.
+        let of_defaults = Limits::default().or_safe_max().of(*kind);
+        assert_eq!(of_defaults, expected, "{kind:?}");
+    }
+}
+
+/// Limits that are the same number for all, also for what is not a limit of a request.
+fn all(number: u32) -> Limits {
+    let size = number as usize;
+    Limits {
+        errors: size,
+        comparisons: size,
+        recursive_depth: size,
+        selections: size,
+        document_items: size,
+        introspection_depth: size,
+        execution_errors: size,
+        input_values: size,
+        response_bytes: size,
+        directives: size,
+        nested_directives: size,
+        waiting: size,
+        ahead: size,
+        looked_at: number,
+        walk_least: size,
+        walk_per_entry: size,
+        aliases: Some(size),
+        complexity: Some(size),
+        depth: Some(size),
+    }
+}
+
+#[test]
+fn the_larger_of_a_limit_and_its_safe_max_holds() {
+    const MOST: u32 = u32::MAX;
+    for number in [0, 1, MOST] {
+        let limits = all(number).or_safe_max();
+        for kind in LimitKind::ALL {
+            let expected = match kind {
+                LimitKind::Complexity | LimitKind::Depth | LimitKind::Aliases => None,
+                LimitKind::Directives | LimitKind::IntrospectionDepth => Some(usize::MAX),
+                _ if number == MOST => Some(MOST as usize),
+                _ => Limits::SAFE_MAX.of(*kind),
+            };
+            assert_eq!(limits.of(*kind), expected, "{kind:?} {number}");
+        }
+        // These are not limits that a request is refused for.
+        let size = number as usize;
+        assert_eq!(limits.waiting, size);
+        assert_eq!(limits.ahead, size);
+        assert_eq!(limits.looked_at, number);
+        assert_eq!(limits.walk_least, size);
+        assert_eq!(limits.walk_per_entry, size);
+    }
+}
+
+/// The codes and messages of the errors with the largest safe limits.
+fn at_the_safe_max(query: &str) -> Vec<(Option<ErrorCode>, String)> {
+    let schema = build().finish().unwrap();
+    let limits = Limits::default().or_safe_max();
+    let response = within(LimitMode::SafeMax, limits, || {
+        schema.execute(query).now_or_never().unwrap()
+    });
+    let errors = response.errors.into_iter();
+    errors.map(|err| (err.code, err.message)).collect()
+}
+
+fn levels(count: usize) -> String {
+    format!(
+        "{}{{ value }}{}",
+        "{ nested ".repeat(count),
+        " }".repeat(count)
+    )
+}
+
+#[test]
+fn what_is_on_the_stack_is_refused_beyond_the_safe_max() {
+    let refused = |code, message: &str| vec![(Some(code), message.to_owned())];
+
+    assert_eq!(at_the_safe_max(&levels(32)), []);
+    let too_deep = refused(
+        ErrorCode::RecursionLimitExceeded,
+        "The recursion depth of the query cannot be greater than `32`",
+    );
+    assert_eq!(at_the_safe_max(&levels(33)), too_deep);
+    // The parser has a limit of its own.
+    assert_eq!(at_the_safe_max(&levels(64)), too_deep);
+    let not_parsed = refused(ErrorCode::ParseFailed, "recursion limit exceeded.");
+    assert_eq!(at_the_safe_max(&levels(65)), not_parsed);
+    assert_eq!(at_the_safe_max(&levels(10_000)), not_parsed);
+
+    // No schema has this directive, which is what the error is for if there are not too
+    // many.
+    let around = |count: usize| {
+        let codes = at_the_safe_max(&format!(
+            "{{ nested {} {{ value {} }} }}",
+            "@a ".repeat(32),
+            "@a ".repeat(count - 32)
+        ));
+        codes.into_iter().map(|(code, _)| code).collect::<Vec<_>>()
+    };
+    assert_eq!(around(64), [Some(ErrorCode::ValidationFailed); 64]);
+    assert_eq!(around(65), [Some(ErrorCode::TooManyNestedDirectives)]);
+}
+
+#[test]
+fn a_fragment_that_spreads_itself_has_its_error_at_the_safe_max() {
+    let cycle = "Cannot spread fragment \"F\"".to_owned();
+    assert_eq!(
+        at_the_safe_max("{ ...F } fragment F on Query { nested { ...F } }"),
+        [(Some(ErrorCode::ValidationFailed), cycle)]
+    );
+}
+
+/// No limit of a schema is for what a request is read from.
+#[test]
+fn json_is_as_deep_as_before_at_the_safe_max() {
+    let read = |levels: usize| {
+        let text = format!("{{\"v\":{}{}}}", "[".repeat(levels), "]".repeat(levels));
+        within(LimitMode::SafeMax, Limits::SAFE_MAX, || {
+            crate::json::from_str::<Request>(&format!("{{\"query\":\"\",\"variables\":{text}}}"))
+                .map_err(|err| err.to_string())
+        })
+    };
+    // The request and the variables are two more.
+    assert!(read(125).is_ok());
+    let err = read(126).unwrap_err();
+    assert!(err.starts_with("JSON is nested too deep"), "{err}");
 }
