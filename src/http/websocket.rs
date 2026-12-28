@@ -36,7 +36,9 @@ mod options;
 mod serve;
 
 pub use close::WsCloseCode;
-pub use options::{DEFAULT_MAX_FRAME_SIZE, WebSocketOptions, WebSocketRefusal};
+pub use options::{
+    DEFAULT_MAX_FRAME_SIZE, DEFAULT_WRITE_TIMEOUT, WebSocketOptions, WebSocketRefusal,
+};
 pub use serve::{ServeWebSocket, WebSocketConnection, WsClosed, WsFrame, WsTransport};
 
 /// How many operations a connection has at once if nothing else is set. An idle

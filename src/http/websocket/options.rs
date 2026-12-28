@@ -22,6 +22,9 @@ use crate::{
 /// How many bytes one frame of a client has at most if nothing else is set: 1 MiB.
 pub const DEFAULT_MAX_FRAME_SIZE: usize = 1024 * 1024;
 
+/// How long a client can take nothing of a message if nothing else is set.
+pub const DEFAULT_WRITE_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// Most messages of a client fit in here.
 const DEFAULT_READ_BUFFER_SIZE: usize = 4 * 1024;
 
@@ -56,6 +59,7 @@ pub(super) struct Settings {
     pub(super) on_ping: Option<OnPing>,
     pub(super) keepalive_interval: Option<Duration>,
     pub(super) connection_init_timeout: Option<Duration>,
+    pub(super) write_timeout: Option<Duration>,
     pub(super) max_operations: usize,
     pub(super) max_operations_size: usize,
     max_frame_size: usize,
@@ -70,6 +74,7 @@ impl Default for WebSocketOptions {
             on_ping: None,
             keepalive_interval: Some(DEFAULT_KEEPALIVE_INTERVAL),
             connection_init_timeout: Some(DEFAULT_CONNECTION_INIT_TIMEOUT),
+            write_timeout: Some(DEFAULT_WRITE_TIMEOUT),
             max_operations: DEFAULT_MAX_OPERATIONS,
             max_operations_size: DEFAULT_MAX_OPERATIONS_SIZE,
             max_frame_size: DEFAULT_MAX_FRAME_SIZE,
@@ -153,6 +158,20 @@ impl WebSocketOptions {
     pub fn keepalive_interval(mut self, interval: impl Into<Option<Duration>>) -> Self {
         let interval = interval.into();
         self.settings_mut().keepalive_interval = interval;
+        self
+    }
+
+    /// Sets how long a client can take nothing of what is sent to it. The default is
+    /// [`DEFAULT_WRITE_TIMEOUT`], and `None` waits without an end.
+    ///
+    /// The connection ends then, with all of its operations. No close frame can pass the
+    /// message that waits, so the client sees an end without a code. A client that takes
+    /// some of a message stays, however long the whole of it takes. When such a one stops,
+    /// it is noticed after at most twice this time.
+    #[must_use]
+    pub fn write_timeout(mut self, timeout: impl Into<Option<Duration>>) -> Self {
+        let timeout = timeout.into();
+        self.settings_mut().write_timeout = timeout;
         self
     }
 

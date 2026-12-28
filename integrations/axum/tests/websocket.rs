@@ -5,15 +5,19 @@
 
 #![cfg(feature = "ws")]
 
+use std::time::Duration;
+
 use axum::{Router, serve::Listener};
+use futures_util::{Stream, StreamExt, stream};
 use graphql_turbo::{
-    EmptyMutation, EmptySubscription, Object, Schema,
-    http::{RequestOptions, WebSocketOptions},
+    EmptyMutation, EmptySubscription, Object, Schema, Subscription,
+    http::{DEFAULT_WRITE_TIMEOUT, RequestOptions, WebSocketOptions},
 };
 use graphql_turbo_axum::{GraphQLOptions, GraphQLSubscription};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt, DuplexStream, duplex},
     sync::mpsc,
+    time::Instant,
 };
 
 #[path = "../../../tests/support/counting.rs"]
@@ -208,4 +212,70 @@ async fn a_frame_and_a_message_have_a_limit() {
     let mut sent = Vec::new();
     client.read_to_end(&mut sent).await.unwrap();
     assert_eq!(sent[..4], [0x88, 2 + 24, 0x03, 0xf1]);
+}
+
+/// Says on the channel when it ends.
+struct Ending(mpsc::UnboundedSender<()>);
+
+#[Subscription]
+impl Ending {
+    async fn silent(&self) -> impl Stream<Item = i32> + use<> {
+        let ended = OnDrop(self.0.clone());
+        stream::pending().map(move |value: i32| {
+            let _ = &ended;
+            value
+        })
+    }
+
+    async fn long(&self, length: usize) -> impl Stream<Item = String> + use<> {
+        stream::iter(["a".repeat(length)])
+    }
+}
+
+struct OnDrop(mpsc::UnboundedSender<()>);
+
+impl Drop for OnDrop {
+    fn drop(&mut self) {
+        let _ = self.0.send(());
+    }
+}
+
+/// A client that takes nothing is let go, and one that is slow is not.
+#[tokio::test(start_paused = true)]
+async fn a_client_has_to_take_what_it_is_sent() {
+    const LENGTH: usize = 1024 * 1024;
+    const STEP: usize = 64 * 1024;
+    let (ended, mut has_ended) = mpsc::unbounded_channel();
+    let schema = Schema::new(Query, EmptyMutation, Ending(ended)).unwrap();
+    let server = serve(GraphQLSubscription::new(schema), 1024);
+    for is_slow in [false, true] {
+        let mut client = connect(&server).await;
+        for (id, query) in [(1, "silent"), (2, &*format!("long(length: {LENGTH})"))] {
+            let query = format!("subscription {{ {query} }}");
+            let ask =
+                format!(r#"{{"type":"subscribe","id":"{id}","payload":{{"query":"{query}"}}}}"#);
+            send(&mut client, &ask).await;
+        }
+        let start = Instant::now();
+        if is_slow {
+            let mut part = vec![0; STEP];
+            for _ in 0..LENGTH / STEP {
+                tokio::time::sleep(DEFAULT_WRITE_TIMEOUT * 9 / 10).await;
+                client.read_exact(&mut part).await.unwrap();
+                assert!(has_ended.try_recv().is_err());
+            }
+            client.shutdown().await.unwrap();
+            client.read_to_end(&mut Vec::new()).await.unwrap();
+            has_ended.recv().await.unwrap();
+        } else {
+            has_ended.recv().await.unwrap();
+            // The socket has room for the first part, which may count as taken.
+            let elapsed = start.elapsed();
+            assert!((DEFAULT_WRITE_TIMEOUT..=DEFAULT_WRITE_TIMEOUT * 2).contains(&elapsed));
+            let mut sent = Vec::new();
+            client.read_to_end(&mut sent).await.unwrap();
+            assert!(sent.len() < LENGTH);
+        }
+        assert_eq!(start.elapsed() < Duration::from_secs(61), !is_slow);
+    }
 }

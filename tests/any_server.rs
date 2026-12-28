@@ -17,10 +17,10 @@ use futures_util::{Stream, StreamExt, stream, task::AtomicWaker};
 use graphql_turbo::{
     Data, EmptyMutation, EmptySubscription, Object, ParseRequestError, Schema, Subscription, Value,
     http::{
-        DEFAULT_CONNECTION_INIT_TIMEOUT, DEFAULT_KEEPALIVE_INTERVAL, HttpResponse, IncomingRequest,
-        OriginPolicy, RequestHead, RequestOptions, ResponseBody, WebSocketConnection,
-        WebSocketOptions, WebSocketProtocols, WsCloseCode, WsClosed, WsFrame, WsMessage,
-        WsTransport,
+        DEFAULT_CONNECTION_INIT_TIMEOUT, DEFAULT_KEEPALIVE_INTERVAL, DEFAULT_WRITE_TIMEOUT,
+        HttpResponse, IncomingRequest, OriginPolicy, RequestHead, RequestOptions, ResponseBody,
+        WebSocketConnection, WebSocketOptions, WebSocketProtocols, WsCloseCode, WsClosed, WsFrame,
+        WsMessage, WsTransport,
     },
     runtime::TokioTimer,
 };
@@ -92,6 +92,11 @@ struct Gate {
 impl Gate {
     fn shut(&self) {
         self.is_shut.store(true, Ordering::SeqCst);
+    }
+
+    /// The client takes some of the message, and not all of it.
+    fn take_some(&self) {
+        self.waker.wake();
     }
 
     fn open(&self) {
@@ -300,7 +305,9 @@ async fn many_messages_at_once_are_read_without_a_pause() {
 /// A client that takes no answers cannot send more either.
 #[tokio::test(start_paused = true)]
 async fn nothing_is_read_while_a_message_waits() {
-    let options = WebSocketOptions::default().keepalive_interval(None);
+    let options = WebSocketOptions::default()
+        .keepalive_interval(None)
+        .write_timeout(None);
     for protocol in PROTOCOLS {
         let connection = WebSocketConnection::new(schema(), protocol).options(&options);
         let mut client = Client::connect(connection);
@@ -336,6 +343,79 @@ async fn a_connection_ends_when_the_client_takes_no_message() {
         client.send(&subscribe(protocol, 2, "{ value }"));
         client.server.await.unwrap();
         assert_eq!(running.load(Ordering::SeqCst), 0);
+    }
+}
+
+/// What the client sends meanwhile does not keep the connection.
+#[tokio::test(start_paused = true)]
+async fn a_connection_ends_when_a_message_waits_for_too_long() {
+    let running = Arc::new(AtomicUsize::new(0));
+    let schema = Schema::new(Query, EmptyMutation, Silent(running.clone())).unwrap();
+    for set in [None, Some(Duration::from_secs(5))] {
+        let timeout = set.unwrap_or(DEFAULT_WRITE_TIMEOUT);
+        let options = WebSocketOptions::default().keepalive_interval(None);
+        let options = match set {
+            Some(set) => options.write_timeout(set),
+            None => options,
+        };
+        for protocol in PROTOCOLS {
+            let connection = WebSocketConnection::new(schema.clone(), protocol).options(&options);
+            let mut client = Client::connect(connection);
+            client.send(INIT);
+            assert_eq!(client.text().await, ACK);
+            client.send(&subscribe(protocol, 1, "subscription { silent }"));
+            client.send(&subscribe(protocol, 2, "{ value }"));
+            assert!(client.text().await.contains(r#""data":{"value":1}"#));
+            assert_eq!(running.load(Ordering::SeqCst), 1);
+            // Time only passes when nothing is left to do, so nothing waits now.
+            tokio::time::sleep(timeout * 10).await;
+            assert!(!client.server.is_finished());
+
+            client.gate.shut();
+            let start = Instant::now();
+            client.send(&subscribe(protocol, 3, "{ value }"));
+            for _ in 0..4 {
+                tokio::time::sleep(timeout / 5).await;
+                client.send(&subscribe(protocol, 4, "{ value }"));
+                assert!(!client.server.is_finished());
+            }
+            client.server.await.unwrap();
+            assert_eq!(start.elapsed(), timeout);
+            assert_eq!(running.load(Ordering::SeqCst), 0);
+        }
+    }
+}
+
+/// A slow client is not one that is gone, also if it said nothing in that time.
+#[tokio::test(start_paused = true)]
+async fn a_client_that_takes_a_message_slowly_stays() {
+    let timeout = DEFAULT_WRITE_TIMEOUT;
+    for protocol in PROTOCOLS {
+        let mut client = Client::connect(WebSocketConnection::new(schema(), protocol));
+        client.gate.shut();
+        client.send(INIT);
+        for _ in 0..100 {
+            tokio::time::sleep(timeout * 9 / 10).await;
+            client.gate.take_some();
+        }
+        tokio::task::yield_now().await;
+        assert!(!client.server.is_finished());
+        client.gate.open();
+        assert_eq!(client.text().await, ACK);
+        client.send(&subscribe(protocol, 1, "{ value }"));
+        // The server may ask first whether the client is there.
+        while !(client.next().await.into_text())
+            .is_some_and(|text| text.contains(r#""data":{"value":1}"#))
+        {}
+
+        // It takes some of the next one, and then no more.
+        client.gate.shut();
+        client.send(&subscribe(protocol, 2, "{ value }"));
+        tokio::time::sleep(timeout / 2).await;
+        client.gate.take_some();
+        let start = Instant::now();
+        client.server.await.unwrap();
+        assert!((timeout..timeout * 2).contains(&start.elapsed()));
     }
 }
 
