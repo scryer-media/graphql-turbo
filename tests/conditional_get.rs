@@ -3,6 +3,8 @@
 
 //! `ETag`, `If-None-Match`, `Cache-Control` and `Vary` of a response.
 
+#![cfg(feature = "resolvers")]
+
 use graphql_turbo::{http::RequestOptions, *};
 
 struct Query;
