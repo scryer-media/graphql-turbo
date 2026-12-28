@@ -264,6 +264,48 @@ async fn many_messages_at_once_are_read_without_a_pause() {
     }
 }
 
+/// The limit is that of the options, and not one that each frame has of its own.
+#[actix_rt::test]
+async fn a_long_message_can_be_one_frame() {
+    const MIB: usize = 1024 * 1024;
+    let handler = GraphQLSubscription::new(schema());
+    let max = RequestOptions::default().max_json_size;
+    let half = max / 2;
+    let init = |length: usize| {
+        let mut init = br#"{"type":"connection_init"}"#.to_vec();
+        init.resize(length, b' ');
+        init
+    };
+    let in_two = |length: usize| {
+        let init = init(length);
+        let (first, last) = init.split_at(half);
+        [frame(TEXT, first), frame(LAST | CONTINUATION, last)].concat()
+    };
+    let in_one = |length: usize| frame(LAST | TEXT, &init(length));
+    for (sent, is_taken) in [
+        (in_one(MIB - 1), true),
+        (in_one(MIB + 1), true),
+        (in_one(max), true),
+        (in_one(max + 1), false),
+        (in_two(max), true),
+        (in_two(max + 1), false),
+    ] {
+        let length = sent.len();
+        let options = RequestOptions::default();
+        let mut server = connect(options, &handler, Data::default(), sent).await;
+        let first = server.next().await;
+        if is_taken {
+            let ack = r#"{"type":"connection_ack"}"#.to_string();
+            assert_eq!(first, Some((TEXT, ack)), "{length}");
+            continue;
+        }
+        let (kind, reason) = first.expect("closed without a reason");
+        assert_eq!(kind, CLOSE, "{length}");
+        assert_eq!(reason, "\u{3}\u{fffd}The message is too large");
+        assert_eq!(server.next().await, None, "the connection goes on");
+    }
+}
+
 /// A page of another site cannot open a connection with the cookies of a user.
 #[actix_rt::test]
 async fn a_page_of_another_host_is_refused() {

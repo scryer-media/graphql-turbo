@@ -67,7 +67,7 @@ An operation of the client has an `id` of at most 1,024 bytes. A message has the
 
 | `graphql-transport-ws` | `graphql-ws` | Cause |
 | --- | --- | --- |
-| 1009 | 1009 | A message has more values than allowed. |
+| 1009 | 1009 | A message has more values than allowed or, with actix-web, more bytes. |
 | 1002 | — | `on_ping` returned an error. |
 | 3008 | — | Nothing came for the `keepalive_timeout`. |
 | 4400 | 1002 | The message is not one of the protocol, or the `id` in it is too long. |

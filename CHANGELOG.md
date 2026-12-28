@@ -324,7 +324,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - actix-web: a client that sends many messages over a WebSocket at once does not wait up
   to 5 seconds for the server to read on.
 - actix-web: a message over a WebSocket that comes in one frame has the limit
-  `max_json_size`, as one in several frames.
+  `max_json_size`, as one in several frames. A frame of more than 1 MiB ended the
+  connection without a close code. The code is 1009 now, for a message above the limit.
 - `GET` requests: an empty `variables`, `extensions` or `operationName` is as good as
   none. It was an error.
 - A client that wants `application/graphql-response+json`, or any type by a range such as

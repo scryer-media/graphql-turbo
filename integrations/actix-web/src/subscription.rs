@@ -377,7 +377,8 @@ fn serve(
             HEARTBEAT_INTERVAL,
         );
 
-        let mut msg_stream = Box::pin(msg_stream);
+        // A frame has a limit of its own, which is lower.
+        let mut msg_stream = Box::pin(msg_stream.max_frame_size(max_message_size));
 
         loop {
             tokio::select! {
@@ -435,6 +436,10 @@ fn serve(
                             }
                         }
                         Some(Ok(actix_ws::Message::Close(_))) | None => break,
+                        Some(Err(actix_ws::ProtocolError::Overflow)) => {
+                            let _ = session.close(Some(too_large())).await;
+                            break;
+                        }
                         Some(Err(_)) => break,
                         _ => {}
                     }

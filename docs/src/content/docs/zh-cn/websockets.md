@@ -67,7 +67,7 @@ axum 的 `GraphQLSubscription` 还有 `read_buffer_size`，默认 4 KiB：一次
 
 | `graphql-transport-ws` | `graphql-ws` | 原因 |
 | --- | --- | --- |
-| 1009 | 1009 | 消息中的值超过了允许的数量。 |
+| 1009 | 1009 | 消息中的值超过了允许的数量；使用 actix-web 时，也可能是字节数超过了限制。 |
 | 1002 | — | `on_ping` 返回了错误。 |
 | 3008 | — | 在 `keepalive_timeout` 内没有收到任何内容。 |
 | 4400 | 1002 | 消息不是协议中的消息，或者其中的 `id` 太长。 |
