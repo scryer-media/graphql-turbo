@@ -355,16 +355,13 @@ fn expand(
 
     let visible = visible_fn(&object_args.visible);
 
-    let read_object = quote!(#crate_name::resolver_utils::read_object(value));
-    let read_object = match &object_args.validator {
-        Some(expr) => code! {[read_object, crate_name, expr]
-            let object: Self = #read_object?;
-            match #crate_name::CustomValidator::check(&#expr, &object) {
-                ::std::result::Result::Ok(()) => ::std::result::Result::Ok(object),
-                ::std::result::Result::Err(error) => #crate_name::resolver_utils::rejected(error),
-            }
+    let check = match &object_args.validator {
+        Some(expr) => code! {[crate_name, expr]
+            ::std::option::Option::Some(|object: &Self| {
+                #crate_name::resolver_utils::rejected(#crate_name::CustomValidator::check(&#expr, object))
+            })
         },
-        None => read_object,
+        None => quote!(::std::option::Option::None),
     };
     let entries = {
         let all = read_fields.len();
@@ -398,7 +395,9 @@ fn expand(
         && object_args.generics.params.is_empty()
         && !static_desc::mentions_self(&entries);
     let read = (mode == Mode::Full).then(|| {
-        code! {[crate_name, read_object, lazily]
+        code! {[crate_name, check, lazily]
+            const READS: #crate_name::resolver_utils::Reads<Self> = #crate_name::resolver_utils::Reads::fields(#check);
+
             #[inline]
             fn parse(value: ::std::option::Option<#crate_name::Value>) -> #crate_name::InputValueResult<Self> {
                 #crate_name::resolver_utils::from_read(Self::read_value(&mut ::std::convert::From::from(value)))
@@ -407,7 +406,7 @@ fn expand(
             fn read_value(
                 value: &mut #crate_name::resolver_utils::Supplied<'_>,
             ) -> ::std::result::Result<Self, ::std::boxed::Box<#crate_name::resolver_utils::InputErrorParts>> {
-                #read_object
+                #crate_name::resolver_utils::read_object(value)
             }
 
             #lazily

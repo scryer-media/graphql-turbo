@@ -885,6 +885,9 @@ What a crate that implements the traits of the library itself has to change:
   types, which is 2.5 MB of SDL, takes 2.3 ms and not 8.5 ms. The text is the same.
 - Counting the values of a list for `limit_input_values` looks into its strings, lists
   and objects only. The count is the same.
+- A list of integers in an argument is read in one loop, without a call for each number.
+  9,900 resolvers that each read a list of 1,000 numbers from the same variable take a
+  quarter of the instructions.
 
 ### Memory
 
@@ -957,6 +960,11 @@ What a crate that implements the traits of the library itself has to change:
   32 objects in one another, lists of lists of them and an extension with `resolve`,
   that was 2,500 KiB, more than the 2 MiB that a thread most often has, and is 860 KiB.
   Without an extension it was 1,240 KiB, and is 510 KiB.
+- An input object is read into its place in the one around it, also with a validator, and
+  not returned from level to level, so the size of its struct does not add to the stack
+  for each level. In a build without optimizations a level takes 1.8 KiB to read in place
+  of 2.6, and 2.4 KiB in place of 3.3 with a list around the objects.
+  `resolver_utils::rejected`, which generated code calls, returns the error alone.
 - The buffers that the text of objects and lists is written to are used again also
   when the object waited, or was kept beside the text around it. A thread keeps 256
   of them at most, with 512 KiB in all. A string of less than 16 bytes with nothing
