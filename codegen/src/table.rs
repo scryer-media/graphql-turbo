@@ -127,8 +127,8 @@ impl Arg<'_> {
     }
 
     /// Reads the argument into a variable of its name, or returns from a
-    /// function that gives an `outcome`: a `Call`, or a `Subscribed`. If `is_read`
-    /// it is in its variable already.
+    /// function that gives an `outcome`: a `Call`, a `Subscribed` or a
+    /// `NotStarted`. If `is_read` it is in its variable already.
     fn read(&self, crate_name: &syn::Path, outcome: &Ident, is_read: bool) -> TokenStream {
         let Self {
             ident,
