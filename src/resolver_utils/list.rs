@@ -12,7 +12,7 @@ use graphql_turbo_value::Mark;
 use crate::{
     ContextSelectionSet, JsonWriter, Positioned, QueryPathNode, QueryPathSegment, ServerError,
     ServerResult, Value,
-    budget::{Kept, Noted, Waits},
+    budget::{Kept, Noted, Waits, turns::Turns},
     extensions::ResolveInfo,
     parser::types::Field,
     resolver_utils::{
@@ -21,7 +21,6 @@ use crate::{
         output::{Kind, List, View},
         pinned::{Batch, Lender},
         rows::{may_batch, resolve_list_rows},
-        turns::Turns,
         value::{
             BoxValue, FEW, Room, Wrote, or_null, resolve_inside, write_in, write_inner, write_leaf,
             write_view,

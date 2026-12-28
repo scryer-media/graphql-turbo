@@ -3,15 +3,13 @@
 
 use crate::{
     Any, Context, ErrorCode, SchemaEnv, ServerError, ServerResult, SimpleObject, Value,
+    budget::side_by_side::{Child, side_by_side},
     context::QueryEnv,
     introspection::KnownSchema,
     model::{__Schema, __Type},
     parser::types::plan::QueryField,
     registry::SDLExportOptions,
-    resolver_utils::{
-        ObjectRef, find_entity_params, resolve_entity, resolve_output,
-        side_by_side::{Child, side_by_side},
-    },
+    resolver_utils::{ObjectRef, find_entity_params, resolve_entity, resolve_output},
     schema::IntrospectionMode,
 };
 

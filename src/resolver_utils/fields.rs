@@ -13,7 +13,10 @@ use graphql_turbo_value::{Key, Mark};
 use crate::{
     Context, ContextSelectionSet, Error, ErrorCode, JsonWriter, Positioned, QueryPathNode,
     ServerError, ServerResult, Value,
-    budget::{Ahead, Kept, Noted, Spent},
+    budget::{
+        Ahead, Kept, Noted, Spent,
+        turns::{BLOCK, Turns},
+    },
     parser::types::{
         Field,
         plan::{IMMEDIATE, IMMEDIATE_CHECKED, NOT_IMMEDIATE, Plan, PlannedField, Source},
@@ -29,7 +32,6 @@ use crate::{
         pinned::{Lender, Row, TOGETHER_ALL, Together},
         plan::field_path,
         rows::may_batch,
-        turns::{BLOCK, Turns},
         value::{Wrote, write_leaf, write_now, write_view},
     },
     types::introspection_only,

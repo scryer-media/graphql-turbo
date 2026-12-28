@@ -22,10 +22,8 @@ mod rows;
 mod scalar;
 #[allow(unsafe_code)]
 pub(crate) mod sent;
-pub(crate) mod side_by_side;
 mod supplied;
 mod text;
-pub(crate) mod turns;
 mod value;
 
 #[cfg(feature = "dynamic-schema")]

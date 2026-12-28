@@ -13,7 +13,10 @@ use graphql_turbo_value::{key_len, list_len, object_len};
 use crate::{
     Context, ContextSelectionSet, Error, ErrorCode, Name, ServerError, ServerResult, Value,
     apart::{apart, boxed},
-    budget::Noted,
+    budget::{
+        Noted,
+        side_by_side::{Child, one_by_one, side_by_side},
+    },
     dynamic::{
         FieldFuture, FieldValue, Object, ObjectAccessor, ResolverContext, Schema, Type, TypeRef,
         field::FieldValueInner,
@@ -27,10 +30,7 @@ use crate::{
         Selection,
         plan::{Difference, QueryField},
     },
-    resolver_utils::{
-        INT_TOO_WIDE, WriteScope, resolve_field_with_hooks,
-        side_by_side::{Child, one_by_one, side_by_side},
-    },
+    resolver_utils::{INT_TOO_WIDE, WriteScope, resolve_field_with_hooks},
     types::{
         check_introspection, introspection_only, resolve_schema, resolve_service, resolve_type,
     },
