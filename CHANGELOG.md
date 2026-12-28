@@ -111,6 +111,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `__schema`, `__type`, `_entities` and `_service` are answered in every object of the
   query type, also in one that a field returns. There they were null without an error,
   other than in a dynamic schema.
+- Executable directives on the field of a subscription run for each event, in the same
+  order as for a field of a query. They were ignored, so one that refuses a field did
+  not keep its events back.
 
 ### Added
 

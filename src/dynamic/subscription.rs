@@ -33,7 +33,7 @@ use crate::{
     parser::types::Field,
     registry::Text,
     registry::{Deprecation, MetaField, MetaType, Registry, SchemaCoordinate},
-    resolver_utils::pin,
+    resolver_utils::{pin, resolve_event_with_hooks},
     response_stream::{ResponseStream, send},
 };
 
@@ -455,7 +455,8 @@ impl<'a> MessageField<'a> {
             let value = (value.as_value() != Some(&Value::Null)).then_some(value);
             resolve(self.schema, &ctx, ty, value, unwanted).await
         });
-        let result = match env.extensions.resolve(unwanted, info, &mut resolve).await {
+        let result = resolve_event_with_hooks(&ctx, unwanted, info, &mut resolve).await;
+        let result = match result {
             Err(err) if ty.is_nullable() => {
                 ctx.add_error(err);
                 Ok(None)

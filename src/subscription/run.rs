@@ -17,7 +17,7 @@ use crate::{
     extensions::ResolveInfo,
     hash::{HashSet, IndexMap},
     parser::types::{Field, Selection, SelectionSet},
-    resolver_utils::{Returned, Told, pin, resolve_returned},
+    resolver_utils::{Returned, Told, pin, resolve_event_with_hooks, resolve_returned},
     response_stream::{ResponseStream, send},
 };
 
@@ -281,7 +281,7 @@ impl<'a> MessageField<'a> {
             execute_data,
         );
         let return_type = self.told.ty;
-        let result = if env.extensions.is_empty() {
+        let result = if env.extensions.is_empty() && field.node.directives.is_empty() {
             resolve_returned(message, &ctx, field, Some(&self.told))
                 .await
                 .map(Some)
@@ -330,10 +330,13 @@ impl<'a> MessageField<'a> {
                 .await
                 .map(Some)
         });
-        self.env
-            .extensions
-            .resolve(told.unwanted, info, &mut resolve)
-            .await
+        let ctx_field = self.env.create_context(
+            self.ctx.schema_env,
+            self.ctx.path_node,
+            field,
+            ctx.execute_data,
+        );
+        resolve_event_with_hooks(&ctx_field, told.unwanted, info, &mut resolve).await
     }
 }
 

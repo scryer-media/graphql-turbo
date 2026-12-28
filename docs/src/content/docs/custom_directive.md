@@ -10,6 +10,8 @@ Apply `#[Directive]` to a function whose parameters define the directive argumen
 
 The only location is `Field`.
 
+On the field of a subscription, a directive runs for each event. The resolver that returns the stream has been called by then, so use a [guard](field_guard.md) to keep a subscription from starting.
+
 ```rust
 # extern crate graphql_turbo;
 # use graphql_turbo::*;

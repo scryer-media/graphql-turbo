@@ -38,7 +38,8 @@ pub trait TypeDirective {
 /// Represents a custom directive.
 #[allow(unused_variables)]
 pub trait CustomDirective: Sync + Send + 'static {
-    /// Called at resolve field.
+    /// Called at resolve field. For the field of a subscription this is each event, and
+    /// not the resolver that returns the stream, which was called before.
     fn resolve_field<'a>(
         &'a self,
         ctx: &'a Context<'_>,

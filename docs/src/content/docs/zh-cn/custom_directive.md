@@ -10,6 +10,8 @@ title: 自定义指令
 
 唯一的位置是 `Field`。
 
+用在订阅字段上时，指令对每个事件各执行一次。此时返回流的 Resolver 已经被调用，因此要阻止订阅启动，请使用[守卫](field_guard.md)。
+
 ```rust
 # extern crate graphql_turbo;
 # use graphql_turbo::*;

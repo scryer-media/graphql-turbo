@@ -862,6 +862,27 @@ pub(crate) async fn resolve_field_with_hooks(
     std::pin::pin!(extensions.resolve(unwanted, resolve_info, &mut resolve_fut)).await
 }
 
+/// Runs an event of a subscription through the request's extensions and the custom
+/// directives of its field, as [`resolve_field_with_hooks`] does a field. An error in
+/// it has the path of the field.
+pub(crate) async fn resolve_event_with_hooks(
+    ctx_field: &Context<'_>,
+    unwanted: u32,
+    info: ResolveInfo<'_>,
+    resolve_fut: ResolveFut<'_>,
+) -> ServerResult<Option<Value>> {
+    let extensions = &ctx_field.query_env.extensions;
+    let result = if ctx_field.item.node.directives.is_empty() {
+        extensions.resolve(unwanted, info, resolve_fut).await
+    } else {
+        match in_directives(ctx_field, resolve_fut) {
+            Ok(mut resolve_fut) => extensions.resolve(unwanted, info, &mut resolve_fut).await,
+            Err(err) => Err(err),
+        }
+    };
+    result.map_err(|err| ctx_field.complete_error_path(err))
+}
+
 /// Puts the custom directives of a field around its future. This is apart so that
 /// nothing it makes is on the stack below the field.
 fn in_directives<'a>(
