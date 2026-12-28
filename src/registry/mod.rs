@@ -419,6 +419,15 @@ pub fn add_input<'a, T: InputType>(
 }
 
 impl MetaField {
+    /// Whether the schema has a way to calculate the complexity of the field.
+    pub(crate) fn calculates_complexity(&self) -> bool {
+        #[cfg(feature = "dynamic-schema")]
+        if self.dynamic_complexity.is_some() {
+            return true;
+        }
+        self.compute_complexity.is_some()
+    }
+
     pub fn new(name: impl Into<Text>, ty: impl Into<Text>) -> Self {
         Self {
             name: name.into(),

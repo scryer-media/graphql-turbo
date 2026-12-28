@@ -20,7 +20,7 @@ These are methods of `SchemaBuilder`, for static and dynamic schemas alike:
 | `limit_directives` | 32 | `DIRECTIVE_LIMIT_EXCEEDED` | The directives in one place: on a field, a fragment, a spread of one, a variable or the operation. |
 | `limit_nested_directives` | 64 | `TOO_MANY_NESTED_DIRECTIVES` | Custom directives along a field path. Excludes `@include` and `@skip`. |
 | `limit_introspection_depth` | 2 | `INTROSPECTION_TOO_DEEP` | Nested occurrences of `fields`, `interfaces`, `possibleTypes` and `inputFields` in an introspection query. |
-| `limit_field_comparisons` | 1,000,000 | `TOO_MANY_FIELD_COMPARISONS` | Fields compared during validation because they share a response name, the values of their arguments, and the fragments that lead to them. |
+| `limit_field_comparisons` | 1,000,000 | `TOO_MANY_FIELD_COMPARISONS` | Fields compared during validation because they share a response name, the values of their arguments, and the fragments that lead to them. A field that is selected on an interface counts one for each further object that [calculates its complexity](depth_and_complexity.md#the-complexity-of-a-field). |
 | `limit_validation_errors` | 100 | `TOO_MANY_VALIDATION_ERRORS` | The validation errors in a response. |
 | `limit_input_values` | 10,000,000 | `TOO_MANY_INPUT_VALUES` | The input values that the operation, or the batch, reads and does not have itself: a variable is read wherever it is used, and an argument for each object whose field has it. |
 | `limit_execution_errors` | 100,000 | `TOO_MANY_EXECUTION_ERRORS` | The errors of fields in a response, or in the responses of a batch together. |

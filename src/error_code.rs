@@ -86,7 +86,8 @@ error_codes! {
     /// not checked. The extensions have the `limit`.
     TooManyValidationErrors = "TOO_MANY_VALIDATION_ERRORS",
     /// The selections of fields with one name are merged in more combinations than
-    /// `limit_field_comparisons` allows. The extensions have the `limit`.
+    /// `limit_field_comparisons` allows, or too many objects calculate the complexity of
+    /// fields that are selected on interfaces. The extensions have the `limit`.
     TooManyFieldComparisons = "TOO_MANY_FIELD_COMPARISONS",
     /// An argument or a variable has a value that its type or a validator of your
     /// own does not allow. The validators of the library have codes of their own.

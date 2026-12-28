@@ -4,7 +4,7 @@
 //! What the objects of an interface say, for those who only see the interface.
 
 use super::{CacheControl, MetaField, MetaType, Registry, Text};
-use crate::hash::HashMap;
+use crate::hash::{HashMap, IndexMap};
 
 /// What counts for a selection on an interface or a union, as it may be on each of the
 /// objects that this can be.
@@ -16,9 +16,21 @@ pub(crate) struct AbstractType {
     fields: HashMap<Text, AbstractField>,
 }
 
+#[derive(Default)]
 struct AbstractField {
     /// How long the field may be cached, with the object that it is of.
     cache_control: CacheControl,
+    /// Where the fields are that calculate their complexity: the type in
+    /// [`Registry::types`], and the field in that.
+    costs: Vec<(usize, usize)>,
+    /// Whether an object leaves the complexity of the field as it is by default.
+    has_default_cost: bool,
+}
+
+impl AbstractField {
+    fn says_something(&self) -> bool {
+        self.cache_control != CacheControl::default() || !self.costs.is_empty()
+    }
 }
 
 impl Registry {
@@ -37,6 +49,30 @@ impl Registry {
         }
         let field = ty.fields.get(field);
         field.map_or_else(CacheControl::default, |field| field.cache_control)
+    }
+
+    /// The fields of the objects that calculate a complexity, for a field that is
+    /// selected on this interface, and whether there are others that do not. It is
+    /// `None` if none of them does.
+    pub(crate) fn costs_of_objects<'a>(
+        &'a self,
+        ty: &MetaType,
+        field: &str,
+    ) -> Option<(impl Iterator<Item = &'a MetaField>, bool)> {
+        // Most schemas have none of these.
+        if self.abstract_types.is_empty() {
+            return None;
+        }
+        let of_field = self.abstract_types.get(ty.name())?.fields.get(field)?;
+        if of_field.costs.is_empty() {
+            return None;
+        }
+        let fields = of_field.costs.iter().filter_map(|(ty, field)| {
+            let (_, ty) = self.types.get_index(*ty)?;
+            let (_, field) = ty.fields()?.get_index(*field)?;
+            Some(field)
+        });
+        Some((fields, of_field.has_default_cost))
     }
 
     /// How long a field of an object or an interface may be cached, without what the
@@ -62,7 +98,7 @@ impl Registry {
         let mut found = HashMap::default();
         for (name, ty) in &self.types {
             // A request names the entities itself, which are what it asks for.
-            if !self.uses_cache_control || !ty.is_abstract() || ty.is_entity_union() {
+            if !ty.is_abstract() || ty.is_entity_union() {
                 continue;
             }
             let of_type = self.look_at_objects(ty);
@@ -74,38 +110,36 @@ impl Registry {
     }
 
     fn look_at_objects(&self, ty: &MetaType) -> AbstractType {
-        let names = ty.possible_types().into_iter().flatten();
-        let objects: Vec<_> = names
-            .filter_map(|name| match self.types.get(name) {
-                Some(object @ MetaType::Object { cache_control, .. }) => {
-                    Some((object, *cache_control))
+        let mut of_type = AbstractType::default();
+        for name in ty.possible_types().into_iter().flatten() {
+            let Some((at, _, object)) = self.types.get_full(name) else {
+                continue;
+            };
+            let MetaType::Object { cache_control, .. } = object else {
+                continue;
+            };
+            if self.uses_cache_control {
+                of_type.cache_control = of_type.cache_control.merge(cache_control);
+            }
+            for name in ty.fields().into_iter().flat_map(IndexMap::keys) {
+                let found = object.fields().and_then(|fields| fields.get_full(name));
+                let Some((field_at, _, field)) = found else {
+                    continue;
+                };
+                let of_field = of_type.fields.entry(name.clone()).or_default();
+                if self.uses_cache_control {
+                    let policy = self.field_cache_control(object, field).merge(cache_control);
+                    of_field.cache_control = of_field.cache_control.merge(&policy);
                 }
-                _ => None,
-            })
-            .collect();
-        let all = |of: &dyn Fn(&MetaType) -> CacheControl| {
-            objects
-                .iter()
-                .fold(CacheControl::default(), |all, (object, own)| {
-                    all.merge(own).merge(&of(object))
-                })
-        };
-        let mut fields = HashMap::default();
-        for name in ty.fields().into_iter().flat_map(|fields| fields.keys()) {
-            let cache_control = all(&|object| {
-                let field = object.field_by_name(name);
-                field.map_or_else(CacheControl::default, |field| {
-                    self.field_cache_control(object, field)
-                })
-            });
-            if cache_control != CacheControl::default() {
-                fields.insert(name.clone(), AbstractField { cache_control });
+                if field.calculates_complexity() {
+                    of_field.costs.push((at, field_at));
+                } else {
+                    of_field.has_default_cost = true;
+                }
             }
         }
-        AbstractType {
-            cache_control: all(&|_| CacheControl::default()),
-            fields,
-        }
+        of_type.fields.retain(|_, field| field.says_something());
+        of_type
     }
 
     /// Marks the arguments of an interface as secret that are so for one of the types

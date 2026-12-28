@@ -33,6 +33,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `__typename` on an interface or a union. Only what the field said that has the
   interface counted, so a response with something private could be sent as public. Such
   responses may have a stricter `Cache-Control` than before.
+- The complexity of a field that is selected on an interface is the greatest that it has
+  for one of the objects that implement it, with the arguments and the selections that
+  are given. It was 1 and that of the selections, whatever `complexity` the objects have,
+  so that `limit_complexity` could be passed by a selection on the interface. An
+  operation that was below your limit may be above it now. Each further object that
+  calculates the complexity of such a field takes one step of `limit_field_comparisons`.
 
 ### Fixed
 

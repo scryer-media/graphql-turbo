@@ -16,7 +16,7 @@ use crate::{
     },
     registry::{MetaField, MetaType},
     validation::{
-        Limits, ValidationResult,
+        Limits, ValidationResult, too_many_comparisons,
         visitor::{RuleError, VisitorContext},
     },
 };
@@ -48,6 +48,8 @@ pub(super) struct Costs {
     pub(super) result: ValidationResult,
     /// Whether a field computed its complexity, which may read variables.
     pub(super) computed: bool,
+    /// What it took of [`Limits::comparisons`].
+    pub(super) steps: usize,
     /// What kept fields from computing their complexity.
     pub(super) errors: Vec<RuleError>,
     /// How many selections were visited.
@@ -78,6 +80,7 @@ pub(super) fn calculate<'a>(
         refused_aliases: None,
         cache_control: CacheControl::default(),
         computed: false,
+        steps: 0,
         errors: Vec::new(),
         #[cfg(test)]
         visited: 0,
@@ -114,6 +117,7 @@ pub(super) fn calculate<'a>(
             selections: measure.selections,
         },
         computed: walk.computed,
+        steps: walk.steps,
         errors: walk.errors,
         #[cfg(test)]
         visited: walk.visited,
@@ -163,9 +167,16 @@ struct Walk<'a, 'w> {
     /// The lowest max age, and the scope, that were met.
     cache_control: CacheControl,
     computed: bool,
+    /// How many complexities were calculated for further objects of an interface.
+    steps: usize,
     errors: Vec<RuleError>,
     #[cfg(test)]
     visited: usize,
+}
+
+/// The complexity of a field that has no other.
+fn default_complexity(child: usize) -> usize {
+    child.saturating_add(1)
 }
 
 impl<'a> Walk<'a, '_> {
@@ -429,10 +440,15 @@ impl<'a> Walk<'a, '_> {
             return Ok(measure);
         }
         measure.depth += 1;
-        let computed = meta_field
-            .filter(|_| matches!(place.ty, Some(MetaType::Object { .. })))
-            // Leaves the expression of the schema room to calculate.
-            .and_then(|field| self.compute(field, node, measure.complexity.min(u32::MAX as usize)));
+        let computed = match (place.ty, meta_field) {
+            (Some(MetaType::Object { .. }), Some(meta_field)) => {
+                self.compute(meta_field, node, measure.complexity)
+            }
+            (Some(ty @ MetaType::Interface { .. }), Some(_)) => {
+                self.compute_of_objects(ty, node, measure.complexity)?
+            }
+            _ => None,
+        };
         measure.complexity = match computed {
             Some(computed) => {
                 self.computed = true;
@@ -447,9 +463,47 @@ impl<'a> Walk<'a, '_> {
                     0
                 })
             }
-            _ => measure.complexity.saturating_add(1),
+            _ => default_complexity(measure.complexity),
         };
         Ok(measure)
+    }
+
+    /// The complexity of a field that is selected on an interface: the greatest that it
+    /// has for one of the objects, if one of them has a way to calculate it.
+    fn compute_of_objects(
+        &mut self,
+        interface: &MetaType,
+        node: &Field,
+        child: usize,
+    ) -> ServerResult<Option<ServerResult<usize>>> {
+        let registry = self.ctx.registry;
+        let name = &node.name.node;
+        let Some((fields, has_default)) = registry.costs_of_objects(interface, name) else {
+            return Ok(None);
+        };
+        let mut greatest = if has_default {
+            default_complexity(child)
+        } else {
+            0
+        };
+        for (at, meta_field) in fields.enumerate() {
+            // The first one is what a field of an object takes as well.
+            if at > 0 {
+                self.steps += 1;
+                if self.steps > self.ctx.max_comparisons {
+                    return Err(too_many_comparisons(
+                        self.limits,
+                        "Too many objects calculate the complexity of the fields of interfaces.",
+                    ));
+                }
+            }
+            match self.compute(meta_field, node, child) {
+                Some(Ok(complexity)) => greatest = greatest.max(complexity),
+                Some(Err(err)) => return Ok(Some(Err(err))),
+                None => {}
+            }
+        }
+        Ok(Some(Ok(greatest)))
     }
 
     /// The complexity of a field that the schema has a way to calculate it for.
@@ -460,6 +514,8 @@ impl<'a> Walk<'a, '_> {
         child: usize,
     ) -> Option<ServerResult<usize>> {
         let variables = &self.operation.variable_definitions;
+        // Leaves the expression of the schema room to calculate.
+        let child = child.min(u32::MAX as usize);
         if let Some(compute) = meta_field.compute_complexity {
             return Some(compute(self.ctx, variables, node, child));
         }

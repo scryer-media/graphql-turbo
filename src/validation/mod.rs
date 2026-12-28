@@ -108,6 +108,7 @@ pub(crate) fn check_rules(
             {
                 known.set_costs(operation, costs.result);
             }
+            ctx.max_comparisons = ctx.max_comparisons.saturating_sub(costs.steps);
             let is_exact = variables.is_some() || !costs.computed;
             (costs.result, is_exact, costs.errors)
         }
@@ -157,9 +158,13 @@ pub(crate) fn check_document(
     ctx.max_errors = limits.errors;
     ctx.max_comparisons = limits.comparisons;
     for (_, operation) in doc.operations.iter() {
-        let costs = costs::calculate(&ctx, operation, &limits);
-        if let Err(err) = costs.and_then(|costs| limits.check(&costs.result, false)) {
-            return Err(refused(ctx, doc, err));
+        let checked = costs::calculate(&ctx, operation, &limits).and_then(|costs| {
+            limits.check(&costs.result, false)?;
+            Ok(costs.steps)
+        });
+        match checked {
+            Ok(steps) => ctx.max_comparisons = ctx.max_comparisons.saturating_sub(steps),
+            Err(err) => return Err(refused(ctx, doc, err)),
         }
     }
     visit_all_rules(&mut ctx, doc);
@@ -211,6 +216,12 @@ fn visit_all_rules<'a>(ctx: &mut VisitorContext<'a>, doc: &'a ExecutableDocument
     visit(&mut visitor, ctx, doc);
 }
 
+#[cold]
+fn too_many_comparisons(limits: &Limits, message: &'static str) -> ServerError {
+    ServerError::coded(ErrorCode::TooManyFieldComparisons, message, None)
+        .with_limit(limits.comparisons, None)
+}
+
 /// What the rules found.
 fn outcome(ctx: VisitorContext<'_>, limits: &Limits) -> Result<Misfits, Vec<ServerError>> {
     if ctx.reached.is_exhausted {
@@ -221,14 +232,10 @@ fn outcome(ctx: VisitorContext<'_>, limits: &Limits) -> Result<Misfits, Vec<Serv
         )]);
     }
     if ctx.too_many_comparisons {
-        return Err(vec![
-            ServerError::coded(
-                ErrorCode::TooManyFieldComparisons,
-                "Too many combinations of fields that are merged with each other.",
-                None,
-            )
-            .with_limit(limits.comparisons, None),
-        ]);
+        return Err(vec![too_many_comparisons(
+            limits,
+            "Too many combinations of fields that are merged with each other.",
+        )]);
     }
     if ctx.values.is_used_up() {
         return Err(vec![ctx.values.error(None)]);

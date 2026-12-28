@@ -321,8 +321,9 @@ impl SchemaBuilder {
     /// Fields with one name in the response have to be the same, also those of
     /// different fragments. That takes a few steps for each selection and one for
     /// each value of the arguments that are compared, but there are documents that
-    /// merge ever new combinations of them. Validation refuses
-    /// what takes more steps than this, with the code
+    /// merge ever new combinations of them. A field that is selected on an interface
+    /// takes one for each further object that calculates its complexity. Validation
+    /// refuses what takes more steps than this, with the code
     /// [`ErrorCode::TooManyFieldComparisons`](crate::ErrorCode::TooManyFieldComparisons).
     #[must_use]
     pub fn limit_field_comparisons(mut self, max_comparisons: usize) -> Self {
