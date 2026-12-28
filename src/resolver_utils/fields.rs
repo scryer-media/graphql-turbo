@@ -180,6 +180,8 @@ enum Resolver<'a> {
 impl<'a> Resolver<'a> {
     /// Polls it for the first time, and writes the value if it is there. Gives what
     /// is left if it has to wait. [`poll_left`] is to be called for that.
+    // It has one caller, which is out of line itself.
+    #[cfg_attr(not(unoptimized), inline(always))]
     fn start(
         mut self,
         cx: &mut std::task::Context<'_>,
@@ -702,31 +704,20 @@ impl<'a> Fields<'a> {
             contexts: after(contexts, self.passed),
         };
         let mut out = self.out.take().unwrap_or_default();
-        let late = left.write(next.waker(self.late.len()), set, &mut out)?;
+        let waker = next.waker(self.late.len());
+        let begun = left.write(waker, set, &mut out, &mut self.late)?;
         self.out = Some(out);
-        Ok(match late {
-            Some(late) => {
-                self.wait_for(late, &left, set, contexts);
-                Begun::Waits
-            }
-            None => {
-                self.step = Step::WaitLate;
-                Begun::All
-            }
-        })
+        match begun {
+            Begun::Waits => self.go_on_at(&left, set, contexts),
+            Begun::All => self.step = Step::WaitLate,
+        }
+        Ok(begun)
     }
 
-    /// Notes a field of the text that has to wait, and what comes after it.
-    fn wait_for(
-        &mut self,
-        late: LateField<'a>,
-        left: &Left<'a>,
-        set: &Set<'a>,
-        contexts: &'a [Context<'a>],
-    ) {
+    /// Notes what comes after a field of the text that has to wait.
+    fn go_on_at(&mut self, left: &Left<'a>, set: &Set<'a>, contexts: &'a [Context<'a>]) {
         self.begun = before(&set.plan.fields, &left.fields);
         self.passed = before(contexts, &left.contexts);
-        self.late.push(Some(late));
     }
 
     /// Polls a field that has a place in the text, and fills it.
@@ -1178,11 +1169,11 @@ impl<'a> Fields<'a> {
                 plan.nested_waits.store(true, Ordering::Relaxed);
             }
             let resolver = Resolver::Whole(set.resolve(planned));
-            let late = start_late(next.waker(self.late.len()), set, resolver, &mut out)?;
+            let waker = next.waker(self.late.len());
+            let waits = start_late(waker, set, resolver, &mut out, &mut self.late)?;
             self.next += u32::from(Self::has_slot(set, planned));
             self.written += 1;
-            if let Some(late) = late {
-                self.late.push(Some(late));
+            if waits {
                 self.out = Some(out);
                 return Ok(Begun::Waits);
             }
@@ -1292,17 +1283,18 @@ impl<'a> Left<'a> {
         waker: &Waker,
         set: &Set<'a>,
         out: &mut JsonWriter,
-    ) -> ServerResult<Option<LateField<'a>>> {
+        late: &mut Vec<Option<LateField<'a>>>,
+    ) -> ServerResult<Begun> {
         let (plan, scope) = (set.plan, &set.scope);
         while let Some(planned) = self.fields.next() {
             if plan.is_checked {
                 scope.check(out).map_err(|err| *err)?;
             }
             if let Some(resolver) = set.write_or_start(planned, &mut self.contexts, out)?
-                && let Some(late) = start_late(waker, set, resolver, out)?
+                && start_late(waker, set, resolver, out, late)?
             {
                 plan.waits.store(true, Ordering::Relaxed);
-                return Ok(Some(late));
+                return Ok(Begun::Waits);
             }
         }
         end_object(plan, out);
@@ -1312,27 +1304,30 @@ impl<'a> Left<'a> {
             0
         };
         note_size(plan, out.len() + around);
-        Ok(None)
+        Ok(Begun::All)
     }
 }
 
-/// Writes what a resolver returns. If it has to wait there is a place for it instead.
-#[inline]
+/// Writes what a resolver returns, or leaves a place for it. Says whether it did that.
+// What waits is not returned: the caller would copy it before it asks if there is any.
 fn start_late<'a>(
     waker: &Waker,
     set: &Set<'a>,
     resolver: Resolver<'a>,
     out: &mut JsonWriter,
-) -> ServerResult<Option<LateField<'a>>> {
+    late: &mut Vec<Option<LateField<'a>>>,
+) -> ServerResult<bool> {
     let mut cx = std::task::Context::from_waker(waker);
     let left = resolver.start(&mut cx, &set.scope, out)?;
     if left.is_none() {
-        return Ok(None);
+        return Ok(false);
     }
-    Ok(poll_left(left, &mut cx, out)?.map(|resolver| LateField {
-        hole: out.hole(),
-        resolver,
-    }))
+    let Some(resolver) = poll_left(left, &mut cx, out)? else {
+        return Ok(false);
+    };
+    let hole = out.hole();
+    late.push(Some(LateField { hole, resolver }));
+    Ok(true)
 }
 
 /// An object with fields that wait, or may have to.
@@ -1377,9 +1372,10 @@ fn write_at_once<'a>(
         contexts: contexts.iter(),
     };
     let mut out = text_of(set.plan, &set.scope);
-    match left.write(cx.waker(), set, &mut out)? {
-        None => Poll::Ready(set.scope.finish(out)),
-        Some(late) => open_at(cx, set, contexts, open, out, late, &left),
+    let mut late = Vec::new();
+    match left.write(cx.waker(), set, &mut out, &mut late)? {
+        Begun::All => Poll::Ready(set.scope.finish(out)),
+        Begun::Waits => open_at(cx, set, contexts, open, out, late, &left),
     }
 }
 
@@ -1391,14 +1387,15 @@ fn open_at<'a>(
     contexts: &'a [Context<'a>],
     open: &mut Option<Open<'a>>,
     out: JsonWriter,
-    late: LateField<'a>,
+    late: Vec<Option<LateField<'a>>>,
     left: &Left<'a>,
 ) -> Poll<ServerResult<Value>> {
     // Fields that are resolved in turn go through slots.
     let Open { fields, level } = open.insert(Open::new(set, Order::Together));
     fields.step = Step::Straight;
     fields.out = Some(out);
-    fields.wait_for(late, left, set, contexts);
+    fields.late = late;
+    fields.go_on_at(left, set, contexts);
     let mut places = Places {
         fields,
         set,
