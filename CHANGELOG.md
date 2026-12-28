@@ -194,6 +194,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   defaults inside of defaults, and the default of an argument if such a field is missing in
   it. A few input objects with two such fields of the next type could make millions of
   objects from `{}`.
+- A `BigDecimal` argument with an exponent counts towards `limit_input_values` with the
+  digits that it stands for, before they are written out. `"1e4095"` counted as a text of 6
+  bytes and took 4,096. It counts 65 now.
 
 ### Added
 

@@ -196,3 +196,42 @@ async fn a_field_that_is_left_out_without_a_default_does_not_count() {
     assert_eq!(response.errors, []);
     assert_eq!(response.data, value!({ "optional": true }));
 }
+
+/// The digits that an exponent stands for are there once the number is read.
+#[cfg(feature = "big-numbers")]
+#[tokio::test]
+async fn the_digits_of_an_exponent_count() {
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn digits(&self, of: Vec<BigDecimal>) -> usize {
+            of.iter().map(|it| it.as_str().len()).sum()
+        }
+    }
+
+    let query = "query($it: [BigDecimal!]!) { digits(of: $it) }";
+    let run = async |limit, number: &str| {
+        let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+            .limit_input_values(limit)
+            .finish()
+            .unwrap();
+        let numbers = Value::List(vec![number.into(); 100]);
+        let variables = Variables::from_value(value!({ "it": numbers }));
+        schema
+            .execute(Request::new(query).variables(variables))
+            .await
+    };
+    // 4,096 digits count for 64 more than a short text, and so do as many after the point.
+    let spare = 6_400 - query.len();
+    for (number, digits) in [("1e4095", 409_600), ("1E-4095", 409_700)] {
+        let response = run(spare, number).await;
+        assert_eq!(response.errors, [], "{number}");
+        assert_eq!(response.data, value!({ "digits": digits }), "{number}");
+        let response = run(spare - 1, number).await;
+        assert_eq!(response.errors.len(), 1, "{number}");
+        assert_eq!(response.errors[0].code, Some(ErrorCode::TooManyInputValues));
+    }
+    // One that takes no more room than its text counts for that alone.
+    assert_eq!(run(0, "1.5e3").await.errors, []);
+}

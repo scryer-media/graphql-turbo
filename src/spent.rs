@@ -280,7 +280,13 @@ const TEXT_PER_VALUE: usize = 64;
 
 #[inline]
 pub(crate) const fn text_weight(text: &str) -> usize {
-    1 + text.len() / TEXT_PER_VALUE
+    weight_of_text(text.len())
+}
+
+/// The weight of a text with so many bytes.
+#[inline]
+pub(crate) const fn weight_of_text(bytes: usize) -> usize {
+    1 + bytes / TEXT_PER_VALUE
 }
 
 fn weight_of_all(variables: &Variables) -> usize {

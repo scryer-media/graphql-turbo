@@ -6,7 +6,7 @@
 use std::{any::type_name, borrow::Cow, fmt::Display};
 
 #[cfg(feature = "resolvers")]
-use crate::resolver_utils::Leaf;
+use crate::resolver_utils::{Leaf, Supplied};
 use crate::{
     InputType, InputValueError, InputValueResult, OutputType, ScalarType, Value,
     error::InputErrorParts,
@@ -22,6 +22,13 @@ pub(crate) trait NativeScalar: ScalarType + InputType + OutputType + 'static {
     const SPECIFIED_BY_URL: Option<&'static str>;
     /// What is said to be expected, for a value that cannot be read.
     const EXPECTED: &'static str;
+
+    /// Counts what is made of the value beyond what it has itself, before it is made.
+    #[cfg(feature = "resolvers")]
+    #[inline]
+    fn count_more(_value: &mut Supplied<'_>) -> Option<Box<InputErrorParts>> {
+        None
+    }
 }
 
 pub(crate) fn meta_type<N: NativeScalar>() -> MetaType {
@@ -118,6 +125,9 @@ macro_rules! native_scalar {
             fn read_value(
                 value: &mut $crate::resolver_utils::Supplied<'_>,
             ) -> Result<Self, Box<$crate::resolver_utils::InputErrorParts>> {
+                if let Some(error) = <$native as $crate::types::NativeScalar>::count_more(value) {
+                    return Err(error);
+                }
                 $crate::resolver_utils::read_scalar(value)
             }
 

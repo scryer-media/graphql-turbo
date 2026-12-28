@@ -16,6 +16,12 @@ use crate::{
     resolver_utils::{Returned, View},
     validators::Digits,
 };
+#[cfg(feature = "resolvers")]
+use crate::{
+    error::InputErrorParts,
+    resolver_utils::Supplied,
+    spent::{text_weight, weight_of_text},
+};
 
 /// How many digits a number may have if nothing else is set on the schema.
 pub(crate) const BIG_NUMBER_DIGITS: u32 = 4096;
@@ -248,28 +254,41 @@ impl<'a> Decimal<'a> {
         is_zero(self.integer) && is_zero(self.fraction)
     }
 
+    /// How many digits it has after the point and before it without an exponent. If there
+    /// are fewer before the point than the exponent asks for, zeros stand for the others,
+    /// and so they do between the point and the first digit.
+    fn places(&self) -> (i64, i64) {
+        let integer = self.integer.trim_start_matches('0').len();
+        let digits = match integer {
+            0 => self.fraction.trim_start_matches('0').len(),
+            _ => integer + self.fraction.len(),
+        };
+        let after = (self.fraction.len() as i64).saturating_sub(self.exponent);
+        let before = (digits as i64).saturating_sub(after);
+        match digits {
+            0 => (after.max(0), 1),
+            _ => (after.max(0), before.max(1)),
+        }
+    }
+
+    /// How many digits these are, if there may be as many.
+    fn size(&self, max_digits: u32) -> Option<usize> {
+        let known = self.integer.len() + self.fraction.len();
+        let (after, before) = self.places();
+        let size = usize::try_from(after.saturating_add(before)).unwrap_or(usize::MAX);
+        (fits(known, max_digits) && fits(size, max_digits)).then_some(size)
+    }
+
     /// The text of it without an exponent.
     fn plain(&self, max_digits: u32) -> Result<Box<str>, BigDecimalError> {
-        let known = self.integer.len() + self.fraction.len();
-        if !fits(known, max_digits) {
-            return Err(BigDecimalError::TooManyDigits);
-        }
-        let mut digits = String::with_capacity(known);
+        let size = self
+            .size(max_digits)
+            .ok_or(BigDecimalError::TooManyDigits)?;
+        let (after, _) = self.places();
+        let mut digits = String::with_capacity(self.integer.len() + self.fraction.len());
         digits.push_str(self.integer);
         digits.push_str(self.fraction);
         let digits = digits.trim_start_matches('0');
-        // How many of the digits are before the point. If there are fewer, zeros
-        // stand for the others, and so they do between the point and the first.
-        let after = (self.fraction.len() as i64).saturating_sub(self.exponent);
-        let before = (digits.len() as i64).saturating_sub(after);
-        let (after, before) = match digits {
-            "" => (after.max(0), 1),
-            _ => (after.max(0), before.max(1)),
-        };
-        let size = usize::try_from(after.saturating_add(before)).unwrap_or(usize::MAX);
-        if !fits(size, max_digits) {
-            return Err(BigDecimalError::TooManyDigits);
-        }
 
         let zeros = |count: usize| std::iter::repeat_n('0', count);
         let mut text = String::with_capacity(size + 2);
@@ -478,6 +497,22 @@ impl NativeScalar for BigDecimal {
                                        to be text.";
     const SPECIFIED_BY_URL: Option<&'static str> = None;
     const EXPECTED: &'static str = "text of a decimal number such as \"-1.50\"";
+
+    /// A few digits with an exponent stand for thousands. One that has too many of them
+    /// is refused before they are written out, so it does not count.
+    #[cfg(feature = "resolvers")]
+    fn count_more(value: &mut Supplied<'_>) -> Option<Box<InputErrorParts>> {
+        let Value::String(text) = value.get() else {
+            return None;
+        };
+        if !text.contains(['e', 'E']) {
+            return None;
+        }
+        let number = Decimal::parse(text).ok()?;
+        let size = number.size(InputRules::current().digits)?;
+        let more = weight_of_text(size).saturating_sub(text_weight(text));
+        value.spend(more)
+    }
 }
 
 /// Reads text, or a number that is exact. `inexact` is said of another one.
