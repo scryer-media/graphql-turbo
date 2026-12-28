@@ -183,7 +183,7 @@ impl Connection {
         loop {
             let polled = self.messages.poll_next_unpin(&mut Task::from_waker(&waker));
             if let Poll::Ready(message) = polled {
-                return Some(message.unwrap().unwrap_text());
+                return Some(message.unwrap().into_text().unwrap());
             }
             if !woken.0.swap(false, Ordering::Relaxed) {
                 return None;

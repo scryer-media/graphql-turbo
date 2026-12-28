@@ -1,18 +1,24 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
-use std::time::Duration;
+use std::{
+    sync::Arc,
+    task::{Context, Poll},
+    time::Duration,
+};
 
 use bytes::Bytes;
 use futures_util::{
     Stream, StreamExt,
-    future::{BoxFuture, Either, ready, select},
+    future::ready,
     stream::{self, BoxStream},
 };
 
-use super::accept::Wanted;
+use super::{accept::Wanted, interval::Interval};
 use crate::{Response, runtime::Timer};
 
+/// The content type of the whole response, with the boundary that is before each part.
+pub(super) const MIXED_CONTENT_TYPE: &str = "multipart/mixed; boundary=graphql";
 static PART_HEADER: Bytes =
     Bytes::from_static(b"--graphql\r\nContent-Type: application/json\r\n\r\n");
 static EOF: Bytes = Bytes::from_static(b"--graphql--\r\n");
@@ -36,55 +42,46 @@ pub fn create_multipart_mixed_stream<'a, T>(
 where
     T: Timer,
 {
-    mixed_stream(input.boxed(), Box::new(timer), heartbeat_interval)
+    mixed_stream(input.boxed(), Arc::new(timer), heartbeat_interval)
 }
 
-/// What the stream has while it waits for a response.
+/// What a stream has while it waits for a response.
 struct Mixed<'a> {
     input: BoxStream<'a, Response>,
-    timer: Box<dyn Timer>,
-    /// Made when it is first waited for, as a timer can need its runtime for that.
-    heartbeat: Option<BoxFuture<'static, ()>>,
+    heartbeat: Interval,
     /// Whether an error of the transport was sent, after which nothing comes.
     is_over: bool,
 }
 
-fn mixed_stream<'a>(
+impl Mixed<'_> {
+    /// The body of the next part. A response comes first if there is also a heartbeat.
+    fn poll(&mut self, cx: &mut Context<'_>) -> Poll<Option<Bytes>> {
+        if self.is_over {
+            return Poll::Ready(None);
+        }
+        if let Poll::Ready(response) = self.input.poll_next_unpin(cx) {
+            return Poll::Ready(response.map(|response| {
+                self.is_over = response.is_transport_error();
+                Bytes::from(response.into_event_text())
+            }));
+        }
+        self.heartbeat.poll(cx).map(|()| Some(HEARTBEAT.clone()))
+    }
+}
+
+pub(super) fn mixed_stream<'a>(
     input: BoxStream<'a, Response>,
-    timer: Box<dyn Timer>,
+    timer: Arc<dyn Timer>,
     heartbeat_interval: Duration,
 ) -> BoxStream<'a, Bytes> {
-    let mixed = Mixed {
+    let mut mixed = Mixed {
         input,
-        timer,
-        heartbeat: None,
+        heartbeat: Interval::new(timer, heartbeat_interval),
         is_over: false,
     };
-    let parts = stream::unfold(mixed, move |mut mixed| async move {
-        if mixed.is_over {
-            return None;
-        }
-        let timer = &mixed.timer;
-        let heartbeat = mixed
-            .heartbeat
-            .get_or_insert_with(|| timer.delay(heartbeat_interval));
-        // A response comes first if both are ready.
-        let body = match select(mixed.input.next(), heartbeat).await {
-            Either::Left((response, _)) => {
-                let response = response?;
-                mixed.is_over = response.is_transport_error();
-                Bytes::from(response.into_event_text())
-            }
-            Either::Right(_) => {
-                mixed.heartbeat = None;
-                HEARTBEAT.clone()
-            }
-        };
-        let part = [PART_HEADER.clone(), body, CRLF.clone()];
-        Some((stream::iter(part), mixed))
-    });
-    parts
-        .flatten()
+    let bodies = stream::poll_fn(move |cx| mixed.poll(cx));
+    bodies
+        .flat_map(|body| stream::iter([PART_HEADER.clone(), body, CRLF.clone()]))
         .chain(stream::once(ready(EOF.clone())))
         .boxed()
 }
@@ -139,7 +136,7 @@ mod tests {
     struct Once(AtomicBool);
 
     impl Timer for Once {
-        fn delay(&self, _duration: Duration) -> BoxFuture<'static, ()> {
+        fn delay(&self, _duration: Duration) -> crate::BoxFuture<'static, ()> {
             if self.0.swap(true, Ordering::Relaxed) {
                 Box::pin(pending())
             } else {

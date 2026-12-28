@@ -630,6 +630,12 @@ impl<'a> Cursor<'a> {
     pub(super) fn too_deep(&self) -> Error {
         Error::RecursionLimitExceeded { pos: self.pos() }
     }
+
+    /// The error that the next selection set is nested too deep.
+    #[cold]
+    pub(super) fn too_many_nested(&self) -> Error {
+        Error::TooManyNestedSelections { pos: self.pos() }
+    }
 }
 
 /// The value of a block string: without the indent that all lines but the first

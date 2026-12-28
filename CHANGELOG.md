@@ -9,6 +9,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Limits have lower defaults, chosen to keep what the library holds for one request near
+  256 MiB. A request that was within the old ones may be refused. Set the old number where
+  your clients need it:
+
+  | Limit | Before | Now | To restore it |
+  | --- | --- | --- | --- |
+  | Length of a response | 256 MiB | 64 MiB | `SchemaBuilder::limit_response_bytes(256 * 1024 * 1024)` |
+  | Input values that a request reads | 10,000,000 | 250,000 | `SchemaBuilder::limit_input_values(10_000_000)` |
+  | Selections of an operation | 250,000 | 50,000 | `SchemaBuilder::limit_selections(250_000)` |
+  | Errors of fields in a response | 100,000 | 10,000 | `SchemaBuilder::limit_execution_errors(100_000)` |
+  | Values in the JSON of a request or a message, and in the `map` of an upload | 1,000,000 | 250,000 | `RequestOptions::max_json_values(1_000_000)` |
+
+  The setters are the same for a dynamic schema. Three limits are new: for nested
+  selections, for the items of a document and for what waits at once. They are described
+  below.
+- `limit_recursive_depth` counts fields only: one in a fragment is as deep as with the
+  fragment written out. The default is still 32. Fragments counted as a level each, so a
+  client with a fragment for each of its components was refused with far fewer fields. The
+  new `limit_nested_selections` of both schema builders is for the selection sets of fields
+  and of fragments together. It is 128 by default, and `finish` returns the new
+  `SchemaError::LimitTooLarge` for more. The code is the new `TOO_MANY_NESTED_SELECTIONS`,
+  and `LimitKind::NestedSelections` is in the report of `LimitReport`.
+- The parser reads selection sets that are nested 128 levels deep in one definition, and
+  lists and objects of a value 127 deep, as in JSON. Both were 64. A document that is nested
+  deeper has the code `TOO_MANY_NESTED_SELECTIONS`, or `RECURSION_LIMIT_EXCEEDED` for a
+  value or a type, and the status 422. The code was `GRAPHQL_PARSE_FAILED`, with 400. In
+  `graphql-turbo-parser` the error for selection sets is
+  `Error::TooManyNestedSelections`, and `RecursionLimitExceeded` is for values and types. Its
+  `parse_query_within` takes the most levels of selection sets as a third argument.
 - A name that no schema can have is an error of the compiler where a macro sees it: that of
   a type, a field, an argument, a directive or an enum item, given with `name` or made from
   the one in Rust. It was `SchemaError::InvalidName` or `ReservedName` from `finish`, which
@@ -39,10 +68,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - axum, actix-web: `GraphQLSubscription` refuses a connection that a web page of
   another host or port opens, with status 403, before `request_data` is called. If your
   pages have another origin than the server, or a proxy changes `Host`, set the origins
-  with `origin_policy(OriginPolicy::listed(["https://example.com"])?)`, or
-  `OriginPolicy::any()` for a server that does not go by cookies. Clients that send no
+  with `WebSocketOptions::origin_policy(OriginPolicy::listed(["https://example.com"])?)`,
+  or `OriginPolicy::any()` for a server that does not go by cookies. Clients that send no
   `Origin` are accepted as before. A handler that makes a `GraphQLWebSocket` itself
   calls `OriginPolicy::check`.
+- axum, actix-web: a WebSocket message that a client sends as one frame has at most 1 MiB,
+  and the connection ends for a larger one. With axum it could have 16 MiB. A message of
+  several frames can have `max_json_size`, which is 16 MiB. If your clients send longer
+  messages without splitting them, set `WebSocketOptions::max_frame_size`.
+  The code is 1009, as for a message that is too long.
+- axum: `graphql-turbo-axum` needs axum 0.8.9 or later of 0.8. With the feature `ws` it
+  depends on `tungstenite` in the version that axum has, to tell from its error that a frame
+  is too large. No other crate is built for this.
+- axum, actix-web: the server asks the client of a WebSocket every 30 seconds whether it is
+  there, and closes the connection with the code 3008 if nothing came until the next time.
+  Clients of `graphql-transport-ws` get a `ping` message and have to answer it, and those
+  of the older protocol a ping frame and `ka` messages. axum did not ask by default, and
+  actix-web sent a ping frame every 5 seconds. `keepalive_interval(None)` turns this off.
+  A proxy has to keep a connection for longer than the interval.
+- axum, actix-web: the settings of WebSockets are in `http::WebSocketOptions`, which
+  `GraphQLSubscription::options` takes: `on_connection_init`, `on_ping`,
+  `connection_init_timeout`, `max_operations`, `max_operations_size`, `origin_policy` and
+  `read_buffer_size` were methods of `GraphQLSubscription`. `keepalive_timeout` is
+  `keepalive_interval`. `GraphQLWebSocket` of axum has `options` too, and keeps `with_data`,
+  `on_connection_init` and `on_ping`.
+- actix-web: a `MultipartOptions` in `app_data` is not read. Put it into the
+  `RequestOptions` there with `RequestOptions::multipart`.
+- axum: a client that names both WebSocket protocols gets `graphql-transport-ws`, as with
+  actix-web. It got the one that it named first.
+- A `Content-Type` that has other characters than those of ASCII is refused with status 415
+  in both integrations.
+- `http::WsMessage::Close` has a `WsCloseCode` in place of a number, and `code()` of it is
+  the number. `into_text` and `into_close` return an `Option` and take the place of
+  `unwrap_text` and `unwrap_close`, which could panic. `WsMessage` has the variants `Ping`
+  and `Pong`, which only a `WebSocketConnection` sends.
 - An operation is refused if it selects a field twice under one response name with
   differing executable directives: the names, the arguments and the order have to be the
   same, `@skip` and `@include` aside. Such a field is resolved once, and the directives of
@@ -73,7 +132,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   keys, `__typename`, enums, nulls and what is around lists and objects.
   Those were not counted for the objects of a list, so a list with many `__typename` had
   no limit. A response that was above your limit without being refused is refused now.
-- Dynamic schemas: no further field or item of a request is begun while 16,384 of them
+- Dynamic schemas: no further field or item of a request is begun while 2,048 of them
   wait. All of them were begun at once, each with a future of its own, whatever the size
   of the list. The order and the results are the same. A `DataLoader` that is asked by
   more fields than that gets the keys in several batches.
@@ -106,7 +165,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the value stays as it is. The same goes for a `Leaf` or a `scalar!` that writes `null`,
   and for `View::value(Value::Null)` in an `Output` of your own: use `View::null()`, or
   `nullable()`.
-- A document may have 250,000 items: its definitions, selections, variables, arguments and
+- A document may have 50,000 items: its definitions, selections, variables, arguments and
   directives, the items of lists, the fields of input objects, and the lists of a type. One
   with more is refused while it is parsed, with the code
   `ErrorCode::TooManyDocumentItems` (`TOO_MANY_DOCUMENT_ITEMS`). There was no limit but
@@ -167,7 +226,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     name of its enum and a value that is no object for an input object are errors. They went
     to the resolver. A field that the input object does not have is left out. An argument that is missing is `Expected input type "Int", found null.`,
     and what a scalar refuses begins with `Failed to parse "Even": `.
-- No further item of a list, or field of an object, is begun while 16,384 fields and items
+- No further item of a list, or field of an object, is begun while 2,048 fields and items
   of a request, or of a batch of requests, wait, and one of them is of that list or
   object. The next ones are begun as some of these are done. The response is the same. A
   `DataLoader` that is asked by more of them than that gets the keys in several batches,
@@ -323,13 +382,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - axum: an open WebSocket on which nothing happens takes 6 KB. It took 133 KB, nearly all
   of it for what is read of the client at once, which is 4 KiB now and was 128 KiB. An
   event for one subscription on each of 1,000 connections takes 11,200 instructions, from
-  27,000. `GraphQLSubscription::read_buffer_size` sets another size. A handler of your own
+  27,000. `WebSocketOptions::read_buffer_size` sets another size. A handler of your own
   with `GraphQLWebSocket` sets `WebSocketUpgrade::read_buffer_size`.
 - actix-web: a client that sends many messages over a WebSocket at once does not wait up
   to 5 seconds for the server to read on.
 - actix-web: a message over a WebSocket that comes in one frame has the limit
-  `max_json_size`, as one in several frames. A frame of more than 1 MiB ended the
-  connection without a close code. The code is 1009 now, for a message above the limit.
+  `max_json_size`, as one in several frames, if `max_frame_size` is as high. A frame of
+  more than 1 MiB ended the connection without a close code. The code is 1009 now.
 - `GET` requests: an empty `variables`, `extensions` or `operationName` is as good as
   none. It was an error.
 - A client that wants `application/graphql-response+json`, or any type by a range such as
@@ -428,8 +487,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that a fragment is used in had a copy of the names in it, so one long alias could take
   many times the size of the request.
 - A list or an object that is read from JSON, or that a `Json` argument keeps, has no room
-  for more than it has. A list of one item took the memory of four, so 10,000,000 input
-  values, the default of `limit_input_values`, could take more than 2 GiB.
+  for more than it has. A list of one item took the memory of four, so the values
+  that `limit_input_values` allows could take that much more.
 - `limit_response_bytes` counts what a request keeps while other fields are waited for:
   the text of an object up to a field that waits, with the key of that field, and the
   values that are there before those that go first. They were counted once they were a part
@@ -479,11 +538,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `Response::take_headers_beside_body`, for an integration that sends a response in
   a body of another type than JSON.
 - `http::accepts_multipart_mixed`, which takes every value of `Accept`.
-- `http::OriginPolicy` and `GraphQLSubscription::origin_policy`, for which web pages may
+- `http::WsTransport`, `WebSocketConnection` and `IncomingRequest`, for an integration of
+  another server: it converts frames, requests and responses, and all else is in this crate.
+- `GraphQL::options` of the actix-web integration, as for axum.
+- `http::OriginPolicy` and `WebSocketOptions::origin_policy`, for which web pages may
   open a WebSocket: `OriginPolicy::same_host()`, the default, `listed(..)` or `any()`.
   `InvalidOrigin::index` says which entry of a list is no origin.
 - `limit_waiting` of both schema builders says how many fields and items of a request, or
-  of a batch, wait at once. The default is 16,384, as many as without it. It refuses no
+  of a batch, wait at once. The default is 2,048, with either `LimitMode`. It refuses no
   request: what comes after them is begun as some are done. A lower number takes less
   memory for lists whose items wait, and gives a `DataLoader` smaller batches.
 - `LimitKind`, an enum of the limits of a schema that a request can go beyond, and
@@ -491,8 +553,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   as before.
 - `LimitMode`, an enum of the limits that a request can be held to. With `Strict`, the
   default, they are those of the schema, as before. With `SafeMax` each is the larger of
-  what its setter says and a safe maximum: as much as one request can use without a panic,
-  a stack overflow or much more than 2 GiB of memory. `SchemaBuilder::limit_mode` of both
+  what its setter says and a safe maximum: meant as the most that one request can use without a
+  panic or a stack overflow, with much more memory than the defaults. `SchemaBuilder::limit_mode` of both
   schema builders sets it for a schema, and `Request::limit_mode`,
   `BatchRequest::limit_mode` or a `LimitMode` in the data of a request or its session for
   a request. One `Strict` request of a batch makes all of it `Strict`. The limits of
@@ -613,9 +675,8 @@ Changes made to that work since are listed in the sections below.
   a stream that are `Send` and `'static`, and `serve` returns a `BoxFuture`.
 - `GraphQL` of the axum integration has `request_data`, which puts data that comes
   from the headers, the URI or the extensions of the HTTP request into each GraphQL
-  request. `GraphQLSubscription` has it too, for each connection, and
-  `on_connection_init`, `on_ping`, `connection_init_timeout`, `keepalive_timeout` and
-  `max_operations`, as `GraphQLWebSocket` does. A server that uses these in place of
+  request. `GraphQLSubscription` has it too, for each connection, and `options`
+  for all else of a connection. A server that uses these in place of
   handlers of its own compiles less: the crate of `benches/compile-server` has 80,037
   lines of LLVM IR, and 105,832 with handlers for two of its four routes. rustc 1.97.1
   takes 3.39 billion instructions for it on an Apple M5 Max, and 4.64 with these.
@@ -1461,7 +1522,7 @@ of the protocol:
   old one.
 - 4429 for a second `connection_init`, also while the first one is not accepted
   yet.
-- 3008 for a client that says nothing in the time of `keepalive_timeout`, also if
+- 3008 for a client that says nothing in the time of `keepalive_interval`, also if
   the last thing it said had no answer. It stayed connected then.
 
 And with both protocols:
@@ -1486,9 +1547,9 @@ And with both protocols:
   the only one always runs.
 - What the operations of a connection have in memory while they run is bounded for all of
   them together. No more fields and items of theirs wait at once than `limit_waiting` allows
-  one request, 16,384, and as many again at most, as each operation may always have some:
+  one request, 2,048, and as many again at most, as each operation may always have some:
   16, or its equal part of the limit if `max_operations` makes that less. Once their
-  unfinished responses are as long as one may be with `limit_response_bytes`, 256 MiB, one
+  unfinished responses are as long as one may be with `limit_response_bytes`, 64 MiB, one
   of them goes on alone until its response is there. No operation is refused for either,
   and the responses are the same. Each operation had these limits for itself.
 - A message has at most 1,000,000 values, or as many as `max_json_values` says. The
@@ -1504,9 +1565,8 @@ And with both protocols:
   messages wait while a callback runs.
 - A `complete` of the client is not answered with another one. The older protocol
   still answers `stop`.
-- With the older protocol, `keepalive_timeout` sets how often a `ka` message is
-  sent, the first one directly after the connection is accepted. It used to close
-  a connection on which the client sent nothing.
+- With the older protocol, a `ka` message is sent directly after the connection is
+  accepted and then twice in each `keepalive_interval`.
 - A callback `on_ping` that takes long does not hold back the responses.
 - A reason to close is cut off where it does not fit into the frame.
 - The payload of a WebSocket message `pong` is not kept, as nothing reads it:
@@ -2340,8 +2400,7 @@ Documents that are read differently:
 - `GraphQLRejection` of the axum integration holds an `http::RequestRefusal`, and
   the rejection of the extractors has to be made from one.
 - `RequestOptions` are set in axum with the layer `GraphQLOptions(options)` or
-  with `GraphQL::options`, and in actix-web with `app_data`. In actix-web
-  `MultipartOptions` in `app_data` are used where there are no `RequestOptions`.
+  with `GraphQL::options`, and in actix-web with `app_data` or `GraphQL::options`.
 - A method other than `GET` and `POST` is answered with status 405 and `Allow:
   GET, POST`. The axum integration used to read a request of any other method.
 - `GraphQLSubscription` and `GraphQLWebSocket` close a connection that is not

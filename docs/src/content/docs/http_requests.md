@@ -75,11 +75,19 @@ This library neither compresses nor decompresses. A request with a `Content-Enco
 
 ## A server of your own
 
-The integrations are thin. `http::check_request` decides from the method and the headers whether to read a request, and says where the GraphQL request is: `RequestSource::QueryString`, `Json` or `Multipart`. `http::parse_query_string` and `http::receive_batch_body` read it. `BatchResponse::into_http` gives the status, the headers and the body.
+The integrations only convert the types of their server. All that this chapter and the one on [WebSockets](websockets.md) say is in `graphql-turbo` itself, so another server needs one file of conversions.
+
+For HTTP, `http::IncomingRequest` takes the method, the query string and the headers as a `RequestHead`, and the body as a stream. It reads the body only if the head is accepted. `Exchange::execute` returns the status, the headers and the body, which is a stream if the client asked for `multipart/mixed`:
 
 ```rust
 # extern crate graphql_turbo;
-use graphql_turbo::{http::parse_query_string, *};
+# extern crate tokio;
+use graphql_turbo::{
+    futures_util::{StreamExt, stream},
+    http::{IncomingRequest, RequestHead, RequestOptions, ResponseBody},
+    runtime::TokioTimer,
+    *,
+};
 
 struct Query;
 
@@ -93,10 +101,27 @@ impl Query {
 # #[tokio::main]
 # async fn main() {
 let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
-let query = "query=query($a:Int!){add(a:$a,b:2)}&variables={\"a\":1}";
-let request = parse_query_string(query).unwrap();
-let response = BatchResponse::from(schema.execute(request).await).into_http();
+let head = RequestHead {
+    method: "POST",
+    query: "",
+    authority: None,
+    headers: [("content-type", "application/json")],
+};
+let body = || stream::iter([Ok(r#"{"query":"{ add(a: 1, b: 2) }"}"#.into())]).boxed();
+
+let response = match IncomingRequest::new(&head, RequestOptions::default(), body) {
+    Ok(request) => match request.exchange().await {
+        Ok(exchange) => exchange.execute(schema, TokioTimer::default()).await,
+        Err(refusal) => refusal.to_http(),
+    },
+    Err(refusal) => refusal.to_http(),
+};
 assert_eq!(response.status(), 200);
-assert_eq!(response.body(), br#"{"data":{"add":3}}"#);
+let ResponseBody::Full(body) = response.into_body() else {
+    panic!("the client asked for no stream");
+};
+assert_eq!(body, br#"{"data":{"add":3}}"#);
 # }
 ```
+
+For WebSockets, implement `http::WsTransport` for the socket of the server: the next frame, whether there is place for a message, and to send one. `WebSocketOptions::accept` checks the request and chooses the protocol, and `WebSocketConnection::serve` does the rest, with all limits, timers and close codes. The documentation of `WsTransport` has the steps and an example.

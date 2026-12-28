@@ -7,9 +7,11 @@
 mod accept;
 mod body;
 mod condition;
+mod exchange;
 mod format;
 #[cfg(feature = "graphiql")]
 mod graphiql_source;
+mod interval;
 pub(crate) mod json_values;
 #[cfg(feature = "multipart")]
 mod multipart;
@@ -40,6 +42,9 @@ pub use body::{
     receive_json,
 };
 pub(crate) use condition::Condition;
+pub use exchange::{
+    Exchange, IncomingRequest, RequestBody, RequestHead, RequestHeaders, ResponseBody,
+};
 pub use format::ResponseFormat;
 #[cfg(feature = "graphiql")]
 pub use graphiql_source::{Credentials, GraphiQLSource};
@@ -52,6 +57,8 @@ pub use origin::{InvalidOrigin, OriginPolicy, OriginRefused};
 pub use request_options::{RequestOptions, RequestSource, check_request};
 pub use websocket::{
     ALL_WEBSOCKET_PROTOCOLS, ClientMessage, DEFAULT_CONNECTION_INIT_TIMEOUT,
-    DEFAULT_MAX_OPERATIONS, DEFAULT_MAX_OPERATIONS_SIZE, Protocols as WebSocketProtocols,
-    WebSocket, WsMessage,
+    DEFAULT_KEEPALIVE_INTERVAL, DEFAULT_MAX_FRAME_SIZE, DEFAULT_MAX_OPERATIONS,
+    DEFAULT_MAX_OPERATIONS_SIZE, Protocols as WebSocketProtocols, ServeWebSocket, WebSocket,
+    WebSocketConnection, WebSocketOptions, WebSocketRefusal, WsCloseCode, WsClosed, WsFrame,
+    WsMessage, WsTransport,
 };

@@ -2031,7 +2031,7 @@ impl CustomDirective for Upper {
 | [HTTP 订阅的每个部分都有 `payload`](integrations_to_axum.md#订阅) | 自己读取 `multipart/mixed` 的客户端 | 从 `payload` 读取结果 |
 | [更多守卫会被执行](#守卫) | 联邦和扁平化的对象 | 检查这些守卫 |
 | [限制只计算要执行的操作](#查询的限制) | 含有多个操作的文档 | 无需处理 |
-| [查询和响应有限制](#查询的限制) | 使用很深的内省查询的工具、超过 256 MiB 的响应 | 设置 `SchemaBuilder` 的限制 |
+| [查询和响应有限制](#查询的限制) | 使用很深的内省查询的工具、超过 64 MiB 的响应、很长的输入列表 | 设置 `SchemaBuilder` 的限制 |
 | [加载器不再等待一段时间](#dataloader-的延迟) | 在加载之前等待的解析函数，以及解析函数中的 `block_on` | 设置延迟 |
 | [`HashMapCache` 有上限](#dataloader-的缓存) | 保存超过 10,000 个条目的加载器 | 设置 `max_entries` |
 | [span 不含个人数据](#tracing-扩展) | 从 `Tracing` 或 `OpenTelemetry` 读取文档或消息的监控 | 重新开启，或使用错误码 |
@@ -2474,7 +2474,9 @@ subscription Tick { tick { __typename } }
 
 ### 查询的限制
 
-`limit_depth`、`limit_complexity`、`limit_recursive_depth`、`limit_directives`、`limit_nested_directives` 和 `limit_aliases` 只计算要执行的操作及其片段，文档中的其他操作不计算在内。这些限制最先检查，所以超过限制的请求只有这一个错误。`limit_directives` 适用于每个可以写指令的位置：字段、片段、片段展开、变量和操作本身，而不仅是字段；不设置时为 32。关于限制的错误在扩展中带有 `limit`。
+`limit_depth`、`limit_complexity`、`limit_recursive_depth`、`limit_nested_selections`、`limit_directives`、`limit_nested_directives` 和 `limit_aliases` 只计算要执行的操作及其片段，文档中的其他操作不计算在内。这些限制最先检查，所以超过限制的请求只有这一个错误。`limit_directives` 适用于每个可以写指令的位置：字段、片段、片段展开、变量和操作本身，而不仅是字段；不设置时为 32。关于限制的错误在扩展中带有 `limit`。
+
+`limit_recursive_depth` 只计算字段。内联片段和展开的片段不计入其中，而是与字段一起受 `limit_nested_selections` 限制；它不设置时为 128，也不能更大。
 
 有些限制现在带有默认值，见[限制](limits.md)。
 
@@ -2710,7 +2712,9 @@ fn endpoint(schema: AppSchema) -> GraphQL {
 }
 ```
 
-用于自己编写的集成的 `http::WebSocket` 只带流的类型：用 `WebSocket<S>` 代替 `WebSocket<S, E, OnInit, OnPing>`。`http::ClientMessage` 没有实现 `Deserialize`：用 `ClientMessage::from_bytes` 读取。axum 的 `GraphQLWebSocket` 的流和 sink 必须是 `Send + 'static`。
+用于自己编写的集成的 **自己的集成中的 WebSocket。** 为服务器的套接字实现 `http::WsTransport`，并用 `http::WebSocketConnection` 提供服务。它包含以前每个集成都要自己编写的限制、计时器和关闭代码。`http::IncomingRequest` 对 HTTP 请求做同样的事。见[自己的服务器](http_requests.md#自己的服务器)。
+
+`http::WebSocket` 只带流的类型：用 `WebSocket<S>` 代替 `WebSocket<S, E, OnInit, OnPing>`。`http::ClientMessage` 没有实现 `Deserialize`：用 `ClientMessage::from_bytes` 读取。axum 的 `GraphQLWebSocket` 的流和 sink 必须是 `Send + 'static`。 `WsMessage::Close` 包含 `WsCloseCode` 而不是数字，其 `code()` 是这个数字。`into_text` 和 `into_close` 返回 `Option`，代替 `unwrap_text` 和 `unwrap_close`。`keepalive_timeout` 改为 `keepalive_interval`。
 
 ### 一次真实迁移中遇到的问题
 
@@ -2749,6 +2753,8 @@ let service = GraphQL::new(schema).request_data(|parts, data| {
 let app: Router = Router::new().route("/graphql", post_service(service));
 ```
 
+**WebSocket 的设置。** 两个集成的设置都在 `http::WebSocketOptions` 中，由 `GraphQLSubscription::options` 接受：`on_connection_init`、`on_ping`、`keepalive_interval`（以前是 `keepalive_timeout`）以及[所有其他设置](websockets.md#限制)。
+
 **actix-web 中订阅的回调。** `GraphQLSubscription` 用于任意多个连接，因此会多次调用 `on_connection_init` 和 `on_ping`：它们是 `Fn`，需要克隆交给 future 的内容。`with_data` 变成了 `start_with_data` 的参数。它也可以只创建一次，交给 `web::get().to(..)`，并用 `request_data` 从 HTTP 请求中取得数据。
 
 以前：
@@ -2767,14 +2773,15 @@ GraphQLSubscription::new(schema)
 # extern crate graphql_turbo;
 # extern crate actix_web;
 # use actix_web::{HttpRequest, HttpResponse, web};
-# use graphql_turbo::*;
+# use graphql_turbo::{*, http::WebSocketOptions};
 # use graphql_turbo_actix_web::GraphQLSubscription;
 # #[derive(Clone)]
 # struct Pool;
 # async fn connect(_: Pool, _: Value) -> Result<Data> { Ok(Data::default()) }
 # fn start(schema: impl Executor, pool: Pool, data: Data, request: HttpRequest, payload: web::Payload) -> actix_web::Result<HttpResponse> {
+let options = WebSocketOptions::default();
 GraphQLSubscription::new(schema)
-    .on_connection_init(move |payload| connect(pool.clone(), payload))
+    .options(options.on_connection_init(move |payload| connect(pool.clone(), payload)))
     .start_with_data(&request, payload, data)
 # }
 ```
@@ -3025,7 +3032,7 @@ curl https://example.com/graphql \
 | 限制 | 默认值 | 设置方法 |
 | --- | --- | --- |
 | 请求的 JSON，以及上传的 `operations` 和 `map` | 16 MiB | `RequestOptions::max_json_size` |
-| 该 JSON 中的值的数量 | 1,000,000 | `RequestOptions::max_json_values` |
+| 该 JSON 中的值的数量 | 250,000 | `RequestOptions::max_json_values` |
 | 一个批次中的请求数 | 1,000 | `RequestOptions::max_batch_size`、`RequestOptions::allow_batch` |
 | 一个上传的文件 | 256 MiB | `MultipartOptions::max_file_size` |
 | 一个请求的文件数 | 64 | `MultipartOptions::max_num_files` |
@@ -3055,8 +3062,8 @@ axum 的 `DefaultBodyLimit` 对处理函数和提取器不起作用。如果你�
 
 | 关闭码 | 情况 | 以前 |
 | --- | --- | --- |
-| 1009 | 一条消息中的值超过 `max_json_values` | |
-| 3008 | 客户端在 `keepalive_timeout` 的时间内没有发送任何内容 | 可能保持连接 |
+| 1009 | 一条消息的字节超过 `max_json_size`，或值超过 `max_json_values` | |
+| 3008 | 客户端在 `keepalive_interval`（默认 30 秒）的时间内没有发送任何内容 | 可能保持连接 |
 | 4400 | 不属于该协议、没有 `query`，或 id 超过 1,024 字节的消息 | 1002 |
 | 4401 | 连接被接受之前的 `subscribe` | 1011 |
 | 4403 | `on_connection_init` 返回错误 | 1002 |
@@ -3064,13 +3071,13 @@ axum 的 `DefaultBodyLimit` 对处理函数和提取器不起作用。如果你�
 | 4409 | 正在使用的 id | 新的操作取代旧的 |
 | 4429 | 第二个 `connection_init` | |
 
-- 在两个集成和两种协议中，等待 `connection_init` 的时间都是 3 秒。用 `GraphQLSubscription` 的 `connection_init_timeout` 更改，在 axum 中也可以用 `GraphQLWebSocket` 的。
+- 在两个集成和两种协议中，等待 `connection_init` 的时间都是 3 秒。用 `WebSocketOptions::connection_init_timeout` 更改。
 - 被拒绝的操作以一条 `error` 消息结束，不再是一条 `next` 和一条 `complete`。
 - 一个连接最多同时有 10,000 个操作，用 `max_operations` 更改。超出的操作以一条代码为 `TOO_MANY_OPERATIONS` 的 `error` 消息结束。
 - 这些操作的请求合计最多占用约 64 MiB，用 `max_operations_size` 更改。超出的操作以同样的方式结束，其错误的 `unit` 为 `BYTES`。查询的每个字节按 40 字节计算，因为它的文档会保留到操作结束。
-- 使用 `GraphQLSubscription` 时，一条消息最多为 `RequestOptions` 的 `max_json_size`，即 16 MiB。在 axum 中原来是 64 MiB。
-- 主机或端口与请求不同的网页以状态 403 被拒绝。如果[你的页面在别处](websockets.md#其他网站的页面)，请设置 `GraphQLSubscription::origin_policy`。以前没有检查。
-- 使用较旧的协议 `graphql-ws` 时，`keepalive_timeout` 是两条 `ka` 消息之间的时间。以前它会关闭客户端没有发送任何内容的连接。
+- 使用 `GraphQLSubscription` 时，一条消息最多为 `RequestOptions` 的 `max_json_size`，即 16 MiB。在 axum 中原来是 64 MiB。用一个帧发送的消息最多 1 MiB，在 axum 中原来是 16 MiB。[`WebSocketOptions::max_frame_size`](websockets.md#消息的大小) 可以提高它。
+- 主机或端口与请求不同的网页以状态 403 被拒绝。如果[你的页面在别处](websockets.md#其他网站的页面)，请设置 `WebSocketOptions::origin_policy`。以前没有检查。
+- 服务端[每 30 秒](websockets.md#已经离开的客户端)询问一次客户端是否还在，没有回答时关闭连接。按照协议，`graphql-transport-ws` 的客户端必须用 `pong` 回答 `ping`。`keepalive_interval(None)` 关闭这项检查。以前 actix-web 每 5 秒发送一个 ping 帧，并等待回答 10 秒。使用较旧的协议 `graphql-ws` 时，服务端还会发送 `ka` 消息。
 
 需要更长时间才发送 `connection_init` 的客户端，以前和现在：
 
@@ -3085,11 +3092,13 @@ GraphQLWebSocket::new(stream, schema, protocol).serve()
 # use std::time::Duration;
 # use axum::extract::ws::WebSocket;
 # use graphql_turbo::Executor;
+use graphql_turbo::http::WebSocketOptions;
 use graphql_turbo_axum::{GraphQLProtocol, GraphQLWebSocket};
 
 async fn serve(stream: WebSocket, schema: impl Executor, protocol: GraphQLProtocol) {
+    let options = WebSocketOptions::default().connection_init_timeout(Duration::from_secs(10));
     GraphQLWebSocket::new(stream, schema, protocol)
-        .connection_init_timeout(Duration::from_secs(10))
+        .options(&options)
         .serve()
         .await
 }
@@ -3102,7 +3111,7 @@ async fn serve(stream: WebSocket, schema: impl Executor, protocol: GraphQLProtoc
 | 以前 | 现在 |
 | --- | --- |
 | `Error::Syntax { message, start, end }` | `Error::Syntax { kind, pos }`。文字由 `kind` 给出 |
-| `Error::RecursionLimitExceeded` | 带有 `pos` |
+| `Error::RecursionLimitExceeded` | 带有 `pos`，只用于值和类型。选择集使用 `Error::TooManyNestedSelections` |
 | `Pos { line: usize, column: usize }` | 两者都是 `u32` |
 | 指令、参数和选择使用 `Vec` | 使用 `Shared`，读取方式与切片一样。`Shared::to_mut` 给出可修改的 `Vec` |
 | 片段和操作使用 `HashMap` | 使用按文档顺序的 `IndexMap`，参见[映射](#映射) |

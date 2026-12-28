@@ -12,7 +12,8 @@ use std::{
     time::Duration,
 };
 
-use futures_util::{FutureExt, StreamExt, future::BoxFuture, stream::Stream};
+use bytes::Bytes;
+use futures_util::{FutureExt, future::BoxFuture, stream::Stream};
 use graphql_turbo_value::json::{self, Limited, Refused};
 use pin_project_lite::pin_project;
 use serde_core::de::{Error as _, IgnoredAny, MapAccess, Visitor};
@@ -21,10 +22,22 @@ use crate::{
     AnyExecutor, Data, Error, ErrorCode, Executor, Request, Response, Result, ServerError, Value,
     budget::Peers,
     document_cache::size_of_request,
-    http::{json_values::MAX_JSON_VALUES, operations::Operations},
-    members::OneOf,
+    error_code::wire_names,
+    http::{
+        RequestHeaders, interval::Interval, json_values::MAX_JSON_VALUES, operations::Operations,
+        request_options::text,
+    },
+    members::Named,
     runtime::Timer as RtTimer,
 };
+
+mod close;
+mod options;
+mod serve;
+
+pub use close::WsCloseCode;
+pub use options::{DEFAULT_MAX_FRAME_SIZE, WebSocketOptions, WebSocketRefusal};
+pub use serve::{ServeWebSocket, WebSocketConnection, WsClosed, WsFrame, WsTransport};
 
 /// How many operations a connection has at once if nothing else is set. An idle
 /// subscription takes about 1.3 KB beside what
@@ -46,8 +59,19 @@ const MESSAGES_AT_ONCE: usize = 128;
 /// The integrations do so by default.
 pub const DEFAULT_CONNECTION_INIT_TIMEOUT: Duration = Duration::from_secs(3);
 
+/// How often a server should ask whether the client is still there. The integrations do so
+/// by default.
+///
+/// A proxy between the two closes a connection on which nothing was sent for some time.
+/// That time has to be longer than this one.
+pub const DEFAULT_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(30);
+
 /// All known protocols based on WebSocket.
-pub const ALL_WEBSOCKET_PROTOCOLS: [&str; 2] = ["graphql-transport-ws", "graphql-ws"];
+/// The one that a server prefers is the first.
+pub const ALL_WEBSOCKET_PROTOCOLS: [&str; 2] = [
+    Protocols::PREFERRED[0].sec_websocket_protocol(),
+    Protocols::PREFERRED[1].sec_websocket_protocol(),
+];
 
 /// An enum representing the various forms of a WebSocket message.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -56,77 +80,33 @@ pub enum WsMessage {
     Text(String),
 
     /// A close message with the close frame.
-    Close(u16, String),
+    Close(WsCloseCode, String),
+
+    /// A ping frame without a payload. Only a
+    /// [`WebSocketConnection`] has it.
+    Ping,
+
+    /// The answer to [`WsFrame::Ping`], with its payload. Only a
+    /// [`WebSocketConnection`] has it.
+    Pong(Bytes),
 }
 
 impl WsMessage {
-    /// Returns the contained [WsMessage::Text] value, consuming the `self`
-    /// value.
-    ///
-    /// Because this function may panic, its use is generally discouraged.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the self value not equals [WsMessage::Text].
-    pub fn unwrap_text(self) -> String {
+    /// The text, if it is one.
+    #[must_use]
+    pub fn into_text(self) -> Option<String> {
         match self {
-            Self::Text(text) => text,
-            Self::Close(_, _) => panic!("Not a text message"),
+            Self::Text(text) => Some(text),
+            Self::Close(..) | Self::Ping | Self::Pong(_) => None,
         }
     }
 
-    /// Returns the contained [WsMessage::Close] value, consuming the `self`
-    /// value.
-    ///
-    /// Because this function may panic, its use is generally discouraged.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the self value not equals [WsMessage::Close].
-    pub fn unwrap_close(self) -> (u16, String) {
+    /// Why the connection is closed, if this closes it.
+    #[must_use]
+    pub fn into_close(self) -> Option<(WsCloseCode, String)> {
         match self {
-            Self::Close(code, msg) => (code, msg),
-            Self::Text(_) => panic!("Not a close message"),
-        }
-    }
-}
-
-struct Timer {
-    interval: Duration,
-    rt_timer: Box<dyn RtTimer>,
-    future: BoxFuture<'static, ()>,
-}
-
-impl Timer {
-    #[inline]
-    fn new<T>(rt_timer: T, interval: Duration) -> Self
-    where
-        T: RtTimer,
-    {
-        Self {
-            interval,
-            future: rt_timer.delay(interval),
-            rt_timer: Box::new(rt_timer),
-        }
-    }
-
-    #[inline]
-    fn reset(&mut self) {
-        self.future = self.rt_timer.delay(self.interval);
-    }
-}
-
-impl Stream for Timer {
-    type Item = ();
-
-    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        let this = &mut *self;
-        match this.future.poll_unpin(cx) {
-            Poll::Ready(_) => {
-                this.reset();
-                Poll::Ready(Some(()))
-            }
-            Poll::Pending => Poll::Pending,
+            Self::Close(code, reason) => Some((code, reason)),
+            Self::Text(_) | Self::Ping | Self::Pong(_) => None,
         }
     }
 }
@@ -146,28 +126,53 @@ pin_project! {
     }
 }
 
-/// A message of the client, or why it was not read.
-type Received = Result<ClientMessage, Unread>;
-
-enum Unread {
+/// What came from the client.
+#[allow(
+    clippy::large_enum_variant,
+    reason = "a message is the usual case, and a box would be one more allocation for each"
+)]
+enum Received {
+    Message(ClientMessage),
     Invalid(json::Error),
     /// It has too many values.
+    TooManyValues,
+    /// It has too many bytes.
     TooLarge,
+    Ping(Bytes),
+    /// Only says that the client is there.
+    Alive,
+    /// The client closes the connection.
+    Close,
+}
+
+impl From<json::Result<ClientMessage>> for Received {
+    fn from(message: json::Result<ClientMessage>) -> Self {
+        match message {
+            Ok(message) => Self::Message(message),
+            Err(err) => Self::Invalid(err),
+        }
+    }
 }
 
 /// `max_values` is how many values it may have.
 fn read(message: &[u8], max_values: usize) -> Received {
-    let message = Limited::from_slice(message, max_values).map_err(|err| match err {
-        Refused::TooManyValues => Unread::TooLarge,
-        Refused::Json(err) => Unread::Invalid(err),
-    })?;
-    ClientMessage::parse(message).map_err(Unread::Invalid)
+    match Limited::from_slice(message, max_values) {
+        Ok(message) => ClientMessage::parse(message).into(),
+        Err(Refused::TooManyValues) => Received::TooManyValues,
+        Err(Refused::Json(err)) => Received::Invalid(err),
+    }
 }
 
 type OnInit = Box<dyn FnOnce(Value) -> BoxFuture<'static, Result<Data>> + Send>;
 type OnPing = Box<
     dyn FnMut(Option<&Data>, Option<Value>) -> BoxFuture<'static, Result<Option<Value>>> + Send,
 >;
+
+/// Which limit of its operations a connection has reached.
+enum OperationsLimit {
+    Count,
+    Bytes,
+}
 
 /// What a connection has beside the messages of the client. It is compiled once,
 /// in this crate.
@@ -191,7 +196,13 @@ struct Connection {
     taken: usize,
     max_json_values: usize,
     protocol: Protocols,
-    keepalive_timer: Option<Timer>,
+    /// Of the whole interval, or with the older protocol of half of it.
+    keepalive_timer: Option<Interval>,
+    /// How often the timer was ready since something came from the client.
+    silent: u8,
+    /// Whether the messages are frames. Then the client can be asked with one, and each of
+    /// its frames says that it is there.
+    has_frames: bool,
     /// Until the message that initialises the connection is there.
     init_timer: Option<BoxFuture<'static, ()>>,
     /// Whether the next message is the first one that keeps the connection
@@ -208,7 +219,7 @@ impl<S: Stream<Item = json::Result<ClientMessage>>> WebSocket<S> {
     pub fn from_message_stream(executor: impl Executor, stream: S, protocol: Protocols) -> Self {
         WebSocket {
             stream,
-            parse: |message, _| message.map_err(Unread::Invalid),
+            parse: |message, _| message.into(),
             connection: Connection::new(executor.into_any(), protocol),
         }
     }
@@ -336,19 +347,36 @@ impl<S: Stream> WebSocket<S> {
         self
     }
 
-    /// Sets how a connection that is no longer used is noticed.
+    /// Asks the client whether it is still there each time this interval has passed, and
+    /// closes the connection with the code 3008 if nothing at all came from it until the
+    /// next time. `None` does neither, which is the default here.
+    /// [`DEFAULT_KEEPALIVE_INTERVAL`] is a good value, and the integrations have it by
+    /// default.
     ///
-    /// With the `graphql-transport-ws` protocol the connection is closed if no
-    /// message of the client comes in this time. With the older `graphql-ws`
-    /// protocol the server sends a keep-alive message after it accepted the
-    /// connection, and then each time this time has passed.
+    /// With the `graphql-transport-ws` protocol the server sends a `ping` message, and any
+    /// message of the client is an answer.
+    ///
+    /// With the older `graphql-ws` protocol it sends a `ka` message when the connection is
+    /// accepted, and then twice in each interval: its clients take a connection for a dead
+    /// one without them, some of them after 30 seconds. No client answers to it, so a
+    /// [`WebSocketConnection`] sends a ping frame as well, and
+    /// only such a one is closed.
     #[must_use]
-    pub fn keepalive_timeout<T>(mut self, timer: T, timeout: impl Into<Option<Duration>>) -> Self
+    pub fn keepalive_interval<T>(mut self, timer: T, interval: impl Into<Option<Duration>>) -> Self
     where
         T: RtTimer,
     {
-        self.connection.keepalive_timer = timeout.into().map(|timeout| Timer::new(timer, timeout));
+        self.connection
+            .keep_alive_each(Arc::new(timer), interval.into());
         self
+    }
+}
+
+/// How often the timer is ready in each interval.
+const fn ticks(protocol: Protocols) -> u8 {
+    match protocol {
+        Protocols::SubscriptionsTransportWS => 2,
+        Protocols::GraphQLWS => 1,
     }
 }
 
@@ -389,6 +417,8 @@ impl Connection {
             max_json_values: MAX_JSON_VALUES,
             protocol,
             keepalive_timer: None,
+            silent: 0,
+            has_frames: false,
             init_timer: None,
             keepalive_due: false,
             close: false,
@@ -405,6 +435,8 @@ impl Connection {
             return Poll::Ready(Some(ServerMessage::KeepAlive.into()));
         }
 
+        // Whether all that came from the client was looked at.
+        let mut is_read = false;
         loop {
             if let Some(init_fut) = &mut self.init_fut
                 && let Poll::Ready(res) = init_fut.poll_unpin(cx)
@@ -419,7 +451,7 @@ impl Connection {
                 self.ping_fut = None;
                 return Poll::Ready(Some(match res {
                     Ok(payload) => ServerMessage::Pong(payload.as_ref()).into(),
-                    Err(err) => self.refuse(1002, &err.message),
+                    Err(err) => self.refuse(WsCloseCode::ProtocolError, &err.message),
                 }));
             }
 
@@ -437,29 +469,43 @@ impl Connection {
             }
             self.taken += 1;
 
-            match messages(cx) {
-                Poll::Pending => break,
+            let received = match messages(cx) {
+                Poll::Pending => {
+                    is_read = true;
+                    break;
+                }
                 Poll::Ready(None) => {
                     self.close = true;
                     return Poll::Ready(None);
                 }
-                Poll::Ready(Some(Err(Unread::TooLarge))) => {
-                    return Poll::Ready(Some(self.close(1009, "The message has too many values")));
-                }
-                Poll::Ready(Some(Err(Unread::Invalid(err)))) => {
-                    let code = match self.protocol {
-                        Protocols::SubscriptionsTransportWS => 1002,
-                        Protocols::GraphQLWS => 4400,
-                    };
-                    return Poll::Ready(Some(self.close(code, &err.to_string())));
-                }
-                Poll::Ready(Some(Ok(message))) => {
+                Poll::Ready(Some(received)) => received,
+            };
+            self.silent = 0;
+            match received {
+                Received::Message(message) => {
                     if let Some(answer) = self.receive(message) {
                         return Poll::Ready(Some(answer));
                     }
                     if self.close {
                         return Poll::Ready(None);
                     }
+                }
+                Received::Alive => {}
+                Received::Close => {
+                    return Poll::Ready(Some(self.close(WsCloseCode::Normal, "")));
+                }
+                Received::Ping(payload) => return Poll::Ready(Some(WsMessage::Pong(payload))),
+                Received::TooManyValues => {
+                    let reason = "The message has too many values";
+                    return Poll::Ready(Some(self.close(WsCloseCode::TooLarge, reason)));
+                }
+                Received::TooLarge => {
+                    let reason = "The message is too large";
+                    return Poll::Ready(Some(self.close(WsCloseCode::TooLarge, reason)));
+                }
+                Received::Invalid(err) => {
+                    let code = WsCloseCode::invalid(self.protocol);
+                    return Poll::Ready(Some(self.close(code, &err.to_string())));
                 }
             }
         }
@@ -469,22 +515,21 @@ impl Connection {
             && init_timer.poll_unpin(cx).is_ready()
         {
             self.init_timer = None;
-            return Poll::Ready(Some(self.refuse(4408, "Connection initialisation timeout")));
+            return Poll::Ready(Some(self.refuse(
+                WsCloseCode::InitTimeout,
+                "Connection initialisation timeout",
+            )));
         }
 
-        // After the messages, for each of them starts its time again, and a new timer
-        // wakes this task only once it was asked.
-        //
-        // The older protocol has nothing to keep alive before the connection is
-        // accepted.
-        if (self.protocol == Protocols::GraphQLWS || self.data.is_some())
-            && let Some(keepalive_timer) = &mut self.keepalive_timer
-            && let Poll::Ready(Some(())) = keepalive_timer.poll_next_unpin(cx)
+        // After the messages, so that an answer which came in time counts.
+        if let Some(keepalive_timer) = &mut self.keepalive_timer
+            && keepalive_timer.poll(cx).is_ready()
+            && let Some(message) = self.keep_alive(is_read)
         {
-            return Poll::Ready(Some(match self.protocol {
-                Protocols::SubscriptionsTransportWS => ServerMessage::KeepAlive.into(),
-                Protocols::GraphQLWS => self.close(3008, "timeout"),
-            }));
+            if self.keepalive_due {
+                cx.waker().wake_by_ref();
+            }
+            return Poll::Ready(Some(message));
         }
 
         self.taken = 0;
@@ -495,7 +540,7 @@ impl Connection {
                     self.operations.remove(&id);
                     // There was no room for its document.
                     if is_refused {
-                        return Some(self.too_many_operations(&id, Some("BYTES")));
+                        return Some(self.too_many_operations(&id, OperationsLimit::Bytes));
                     }
                     ServerMessage::Error(self.protocol, &id, &response.errors).into()
                 }
@@ -509,17 +554,14 @@ impl Connection {
     /// Takes a message of the client. The answer is `None` if there is none, or
     /// if there is one later.
     fn receive(&mut self, message: ClientMessage) -> Option<WsMessage> {
-        if self.protocol == Protocols::GraphQLWS
-            && let Some(keepalive_timer) = &mut self.keepalive_timer
-        {
-            keepalive_timer.reset();
-        }
-
         match (self.protocol, message) {
             (_, ClientMessage::ConnectionInit { payload }) => {
                 self.init_timer = None;
                 if std::mem::replace(&mut self.is_initialised, true) {
-                    return Some(self.refuse(4429, "Too many initialisation requests"));
+                    return Some(self.refuse(
+                        WsCloseCode::TooManyInits,
+                        "Too many initialisation requests",
+                    ));
                 }
                 match self.on_connection_init.take() {
                     Some(callback) => {
@@ -534,7 +576,10 @@ impl Connection {
                 | ClientMessage::Stop { .. }
                 | ClientMessage::ConnectionTerminate,
             ) => {
-                return Some(self.close(4400, "This message is not one of graphql-transport-ws"));
+                return Some(self.close(
+                    WsCloseCode::InvalidMessage,
+                    "This message is not one of graphql-transport-ws",
+                ));
             }
             (
                 protocol,
@@ -543,24 +588,27 @@ impl Connection {
             ) => {
                 let Some(data) = self.data.clone() else {
                     return Some(match protocol {
-                        Protocols::SubscriptionsTransportWS => {
-                            self.close(1011, "The handshake is not completed.")
+                        Protocols::SubscriptionsTransportWS => self.close(
+                            WsCloseCode::InternalError,
+                            "The handshake is not completed.",
+                        ),
+                        Protocols::GraphQLWS => {
+                            self.close(WsCloseCode::Unauthorized, "Unauthorized")
                         }
-                        Protocols::GraphQLWS => self.close(4401, "Unauthorized"),
                     });
                 };
                 if id.len() > MAX_ID {
-                    let code = match protocol {
-                        Protocols::SubscriptionsTransportWS => 1002,
-                        Protocols::GraphQLWS => 4400,
-                    };
+                    let code = WsCloseCode::invalid(protocol);
                     return Some(self.close(code, "The id is longer than 1024 bytes"));
                 }
                 if protocol == Protocols::GraphQLWS && self.operations.contains(&id) {
-                    return Some(self.close(4409, "Subscriber for this id already exists"));
+                    return Some(self.close(
+                        WsCloseCode::SubscriberExists,
+                        "Subscriber for this id already exists",
+                    ));
                 }
                 if self.operations.len() >= self.max_operations && !self.operations.contains(&id) {
-                    return Some(self.too_many_operations(&id, None));
+                    return Some(self.too_many_operations(&id, OperationsLimit::Count));
                 }
                 let size = size_of_request(&payload);
                 let beside = self.operations.size_beside(&id);
@@ -568,7 +616,7 @@ impl Connection {
                     // The older protocol replaces the one with this id, and nothing comes
                     // after the error.
                     self.operations.remove(&id);
-                    return Some(self.too_many_operations(&id, Some("BYTES")));
+                    return Some(self.too_many_operations(&id, OperationsLimit::Bytes));
                 }
                 self.operations.remove(&id);
                 let max = (self.max_operations, self.max_operations_size);
@@ -598,11 +646,44 @@ impl Connection {
         None
     }
 
-    /// Refuses an operation for how many there are, or for a size with a unit.
-    fn too_many_operations(&self, id: &str, unit: Option<&str>) -> WsMessage {
-        let (max, what) = match unit {
-            None => (self.max_operations, "operations at once"),
-            Some(_) => (self.max_operations_size, "bytes in its operations"),
+    fn keep_alive_each(&mut self, timer: Arc<dyn RtTimer>, interval: Option<Duration>) {
+        let ticks: u32 = ticks(self.protocol).into();
+        self.keepalive_timer = interval.map(|interval| Interval::new(timer, interval / ticks));
+    }
+
+    /// What there is to do each time the timer is ready. `is_read` says whether an answer
+    /// of the client would have been seen.
+    fn keep_alive(&mut self, is_read: bool) -> Option<WsMessage> {
+        let has_answers = self.has_frames || self.protocol == Protocols::GraphQLWS;
+        if !is_read {
+            self.silent = 0;
+        }
+        if has_answers && self.silent >= ticks(self.protocol) {
+            return Some(self.close(WsCloseCode::Timeout, "timeout"));
+        }
+        self.silent += 1;
+        match self.protocol {
+            Protocols::GraphQLWS => Some(ServerMessage::Ping.into()),
+            Protocols::SubscriptionsTransportWS => {
+                // There is nothing to keep alive before the connection is accepted.
+                self.keepalive_due = self.data.is_some();
+                if self.has_frames {
+                    return Some(WsMessage::Ping);
+                }
+                std::mem::take(&mut self.keepalive_due).then(|| ServerMessage::KeepAlive.into())
+            }
+        }
+    }
+
+    /// Refuses an operation that passes this limit.
+    fn too_many_operations(&self, id: &str, limit: OperationsLimit) -> WsMessage {
+        let (max, what, unit) = match limit {
+            OperationsLimit::Count => (self.max_operations, "operations at once", None),
+            OperationsLimit::Bytes => (
+                self.max_operations_size,
+                "bytes in its operations",
+                Some("BYTES"),
+            ),
         };
         let message = format!("The connection has more than `{max}` {what}");
         let mut err = ServerError::coded(ErrorCode::TooManyOperations, message, None)
@@ -623,18 +704,18 @@ impl Connection {
                 if self.protocol == Protocols::SubscriptionsTransportWS
                     && let Some(keepalive_timer) = &mut self.keepalive_timer
                 {
-                    keepalive_timer.reset();
+                    keepalive_timer.start();
                     self.keepalive_due = true;
                 }
                 ServerMessage::ConnectionAck.into()
             }
-            Err(err) => self.refuse(4403, &err.message),
+            Err(err) => self.refuse(WsCloseCode::Forbidden, &err.message),
         }
     }
 
     /// Ends the connection. The older protocol has a message for this, and the
     /// newer one the codes of the close frame.
-    fn refuse(&mut self, code: u16, reason: &str) -> WsMessage {
+    fn refuse(&mut self, code: WsCloseCode, reason: &str) -> WsMessage {
         match self.protocol {
             Protocols::SubscriptionsTransportWS => {
                 self.close = true;
@@ -644,14 +725,14 @@ impl Connection {
         }
     }
 
-    fn close(&mut self, code: u16, reason: &str) -> WsMessage {
+    fn close(&mut self, code: WsCloseCode, reason: &str) -> WsMessage {
         self.close = true;
         close(code, reason)
     }
 }
 
 /// A close frame. It is a control frame, which can have 125 bytes with the code.
-fn close(code: u16, reason: &str) -> WsMessage {
+fn close(code: WsCloseCode, reason: &str) -> WsMessage {
     let end = reason.floor_char_boundary(123);
     WsMessage::Close(code, reason[..end].to_string())
 }
@@ -666,8 +747,32 @@ pub enum Protocols {
 }
 
 impl Protocols {
+    /// All of them, and the one that a server prefers first.
+    const PREFERRED: [Self; 2] = [Self::GraphQLWS, Self::SubscriptionsTransportWS];
+
+    /// The protocol to use with a client, from the headers of its HTTP request. Of those
+    /// that it names in `Sec-WebSocket-Protocol` this is the first one of
+    /// [`ALL_WEBSOCKET_PROTOCOLS`], so the newer one if it has both.
+    pub fn negotiate(headers: &impl RequestHeaders) -> Option<Self> {
+        let mut preferred = Self::PREFERRED.into_iter();
+        preferred.find(|protocol| protocol.is_offered(&mut headers.iter()))
+    }
+
+    fn is_offered(self, headers: &mut dyn Iterator<Item = (&str, &[u8])>) -> bool {
+        headers
+            .filter(|(name, _)| name.eq_ignore_ascii_case("sec-websocket-protocol"))
+            .filter_map(|(_, value)| text(value))
+            .flat_map(|value| value.split(','))
+            .any(|name| self.is_named(name.trim()))
+    }
+
+    fn is_named(self, name: &str) -> bool {
+        name.eq_ignore_ascii_case(self.sec_websocket_protocol())
+    }
+
     /// Returns the `Sec-WebSocket-Protocol` header value for the protocol
-    pub fn sec_websocket_protocol(&self) -> &'static str {
+    #[must_use]
+    pub const fn sec_websocket_protocol(&self) -> &'static str {
         match self {
             Protocols::SubscriptionsTransportWS => "graphql-ws",
             Protocols::GraphQLWS => "graphql-transport-ws",
@@ -679,16 +784,15 @@ impl std::str::FromStr for Protocols {
     type Err = Error;
 
     fn from_str(protocol: &str) -> Result<Self, Self::Err> {
-        if protocol.eq_ignore_ascii_case("graphql-ws") {
-            Ok(Protocols::SubscriptionsTransportWS)
-        } else if protocol.eq_ignore_ascii_case("graphql-transport-ws") {
-            Ok(Protocols::GraphQLWS)
-        } else {
-            Err(Error::coded(
-                crate::ErrorCode::BadRequest,
-                format!("Unsupported Sec-WebSocket-Protocol: {}", protocol),
-            ))
-        }
+        let known = Self::PREFERRED
+            .into_iter()
+            .find(|known| known.is_named(protocol));
+        known.ok_or_else(|| {
+            Error::coded(
+                ErrorCode::BadRequest,
+                format!("Unsupported Sec-WebSocket-Protocol: {protocol}"),
+            )
+        })
     }
 }
 
@@ -749,7 +853,7 @@ pub enum ClientMessage {
 /// Reads a message, whose type says what its payload is.
 struct Message {
     /// The type, if the message was read before and the payload came first.
-    ty: Option<&'static str>,
+    ty: Option<MessageType>,
 }
 
 #[allow(
@@ -760,7 +864,7 @@ enum Read {
     Message(ClientMessage),
     /// It has this type, which came after the payload. So the payload was left out, and
     /// takes no memory until it is read as what it is.
-    Again(&'static str),
+    Again(MessageType),
 }
 
 impl<'de> Visitor<'de> for Message {
@@ -774,30 +878,40 @@ impl<'de> Visitor<'de> for Message {
         let mut ty = self.ty;
         let (mut has_type, mut has_payload, mut skipped) = (false, false, false);
         let (mut id, mut request, mut value) = (None, None, None);
-        while let Some(name) = map.next_key_seed(OneOf(&["type", "id", "payload"]))? {
+        while let Some(name) = map.next_key_seed(Named(Member::from_wire))? {
             match name {
-                Some("type") if !has_type => {
-                    let Some(known) = map.next_value_seed(OneOf(MESSAGES))? else {
+                Some(Member::Type) if !has_type => {
+                    let Some(known) = map.next_value_seed(Named(MessageType::from_wire))? else {
                         return Err(A::Error::custom("a message of an unknown type"));
                     };
                     has_type = true;
                     ty = Some(known);
                 }
                 // It may be one of a message that has none.
-                Some("id") if id.is_none() => id = Some(map.next_value::<Value>()?),
-                Some("payload") if !has_payload => {
+                Some(Member::Id) if id.is_none() => id = Some(map.next_value::<Value>()?),
+                Some(Member::Payload) if !has_payload => {
                     has_payload = true;
                     match ty {
-                        Some("start" | "subscribe") => request = Some(map.next_value()?),
-                        Some("connection_init" | "ping") => value = map.next_value()?,
+                        Some(MessageType::Start | MessageType::Subscribe) => {
+                            request = Some(map.next_value()?);
+                        }
+                        Some(MessageType::ConnectionInit | MessageType::Ping) => {
+                            value = map.next_value()?;
+                        }
                         // Nothing reads that of another one.
-                        _ => {
+                        Some(
+                            MessageType::Stop
+                            | MessageType::Complete
+                            | MessageType::ConnectionTerminate
+                            | MessageType::Pong,
+                        )
+                        | None => {
                             skipped = ty.is_none();
                             map.next_value::<IgnoredAny>()?;
                         }
                     }
                 }
-                Some(name) => return Err(A::Error::duplicate_field(name)),
+                Some(name) => return Err(A::Error::duplicate_field(name.as_str())),
                 None => {
                     map.next_value::<IgnoredAny>()?;
                 }
@@ -807,7 +921,17 @@ impl<'de> Visitor<'de> for Message {
         let Some(ty) = ty else {
             return Err(A::Error::missing_field("type"));
         };
-        if skipped && matches!(ty, "start" | "subscribe" | "connection_init" | "ping") {
+        let has_payload = match ty {
+            MessageType::Start
+            | MessageType::Subscribe
+            | MessageType::ConnectionInit
+            | MessageType::Ping => true,
+            MessageType::Stop
+            | MessageType::Complete
+            | MessageType::ConnectionTerminate
+            | MessageType::Pong => false,
+        };
+        if skipped && has_payload {
             return Ok(Read::Again(ty));
         }
         let id = || match id {
@@ -817,35 +941,44 @@ impl<'de> Visitor<'de> for Message {
         };
         let request = || request.ok_or_else(|| A::Error::missing_field("payload"));
         Ok(Read::Message(match ty {
-            "connection_init" => ClientMessage::ConnectionInit { payload: value },
-            "start" => ClientMessage::Start {
+            MessageType::ConnectionInit => ClientMessage::ConnectionInit { payload: value },
+            MessageType::Start => ClientMessage::Start {
                 id: id()?,
                 payload: request()?,
             },
-            "subscribe" => ClientMessage::Subscribe {
+            MessageType::Subscribe => ClientMessage::Subscribe {
                 id: id()?,
                 payload: request()?,
             },
-            "stop" => ClientMessage::Stop { id: id()? },
-            "complete" => ClientMessage::Complete { id: id()? },
-            "connection_terminate" => ClientMessage::ConnectionTerminate,
-            "ping" => ClientMessage::Ping { payload: value },
-            _ => ClientMessage::Pong { payload: None },
+            MessageType::Stop => ClientMessage::Stop { id: id()? },
+            MessageType::Complete => ClientMessage::Complete { id: id()? },
+            MessageType::ConnectionTerminate => ClientMessage::ConnectionTerminate,
+            MessageType::Ping => ClientMessage::Ping { payload: value },
+            MessageType::Pong => ClientMessage::Pong { payload: None },
         }))
     }
 }
 
-/// The types of the messages of a client.
-const MESSAGES: &[&str] = &[
-    "connection_init",
-    "start",
-    "subscribe",
-    "stop",
-    "complete",
-    "connection_terminate",
-    "ping",
-    "pong",
-];
+wire_names! {
+    /// The type of a message of a client.
+    MessageType;
+    ConnectionInit = "connection_init",
+    Start = "start",
+    Subscribe = "subscribe",
+    Stop = "stop",
+    Complete = "complete",
+    ConnectionTerminate = "connection_terminate",
+    Ping = "ping",
+    Pong = "pong",
+}
+
+wire_names! {
+    /// What a message of a client is made of.
+    Member;
+    Type = "type",
+    Id = "id",
+    Payload = "payload",
+}
 
 impl ClientMessage {
     /// Creates a ClientMessage from an array of bytes
@@ -880,6 +1013,8 @@ enum ServerMessage<'a> {
     Complete(&'a str),
     /// Only says that the connection is alive.
     KeepAlive,
+    /// Asks the client whether it is there.
+    Ping,
     /// The response to the Ping message.
     ///
     /// https://github.com/enisdenjo/graphql-ws/blob/master/PROTOCOL.md#pong
@@ -920,6 +1055,7 @@ impl ServerMessage<'_> {
                 }
             }
             Self::KeepAlive => out.extend_from_slice(b"{\"type\":\"ka\""),
+            Self::Ping => out.extend_from_slice(b"{\"type\":\"ping\""),
             Self::Complete(id) => {
                 out.extend_from_slice(b"{\"type\":\"complete\",\"id\":");
                 json::write_str(&mut out, id);
@@ -1002,8 +1138,8 @@ mod tests {
             // Two bytes each.
             ("\u{e9}".repeat(100), 122),
         ] {
-            let (code, closed) = close(4403, &reason).unwrap_close();
-            assert_eq!((code, closed.len()), (4403, length));
+            let (code, closed) = close(WsCloseCode::Forbidden, &reason).into_close().unwrap();
+            assert_eq!((code.code(), closed.len()), (4403, length));
             assert!(reason.starts_with(&closed));
         }
     }

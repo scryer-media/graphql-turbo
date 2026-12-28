@@ -26,7 +26,7 @@ use crate::{
     parser::{self, ItemBudget, parse_query_within, types::ExecutableDocument},
     persisted_queries::{Received, Sent},
     schema::IntrospectionMode,
-    validation::{LimitMode, Limits, PerMode},
+    validation::{LimitMode, Limits, PerMode, too_many_nested_selections},
 };
 
 /// GraphQL request.
@@ -398,7 +398,7 @@ pub(crate) fn parse_document(
     let limit = limits.document_items;
     let allowed = batch.map_or(limit, |batch| batch.items_left(limit));
     let mut budget = ItemBudget::new(allowed);
-    let document = parse_query_within(query, &mut budget);
+    let document = parse_query_within(query, &mut budget, limits.parsed_nesting());
     if let Some(batch) = batch {
         batch.add_items(allowed - budget.left());
     }
@@ -407,6 +407,9 @@ pub(crate) fn parse_document(
         Ok(document) => Ok((document, items)),
         Err(err) if matches!(err, parser::Error::TooManyItems { .. }) => {
             Err(ServerError::from(err).with_limit(LimitKind::DocumentItems, limits, None))
+        }
+        Err(parser::Error::TooManyNestedSelections { pos }) => {
+            Err(too_many_nested_selections(limits, pos))
         }
         Err(err) => Err(err.into()),
     }

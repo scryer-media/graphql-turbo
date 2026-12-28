@@ -12,9 +12,9 @@
 ///
 /// // The operation, its field, and the argument.
 /// let mut budget = ItemBudget::new(5);
-/// parse_query_within("{ user(id: 1) }", &mut budget).unwrap();
+/// parse_query_within("{ user(id: 1) }", &mut budget, 128).unwrap();
 /// assert_eq!(budget.left(), 2);
-/// let error = parse_query_within("{ user(id: 1) }", &mut budget).unwrap_err();
+/// let error = parse_query_within("{ user(id: 1) }", &mut budget, 128).unwrap_err();
 /// assert!(matches!(error, Error::TooManyItems { .. }));
 /// ```
 #[doc(hidden)] // For `graphql-turbo`, which counts the documents of a batch together.
@@ -25,7 +25,7 @@ pub struct ItemBudget {
 
 impl ItemBudget {
     /// How many items a document has at most that [`parse_query`](crate::parse_query) reads.
-    pub const DEFAULT: usize = 250_000;
+    pub const DEFAULT: usize = 50_000;
 
     /// Allows so many items, for all documents together that it is used for.
     #[must_use]

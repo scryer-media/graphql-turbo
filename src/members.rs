@@ -38,6 +38,32 @@ impl Visitor<'_> for OneOf {
     }
 }
 
+/// A name of a closed list, by what finds it there. `None` for another one.
+#[cfg(feature = "resolvers")]
+pub(crate) struct Named<T>(pub(crate) fn(&str) -> Option<T>);
+
+#[cfg(feature = "resolvers")]
+impl<'de, T> serde_core::de::DeserializeSeed<'de> for Named<T> {
+    type Value = Option<T>;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_identifier(self)
+    }
+}
+
+#[cfg(feature = "resolvers")]
+impl<T> Visitor<'_> for Named<T> {
+    type Value = Option<T>;
+
+    fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str("a name")
+    }
+
+    fn visit_str<E: Error>(self, name: &str) -> Result<Self::Value, E> {
+        Ok((self.0)(name))
+    }
+}
+
 /// Reads the members of an object into a struct of options, which are `None` for what
 /// is not there. Members with other names are left out, and one that is there twice is
 /// an error.

@@ -17,7 +17,7 @@ WebSocket 可以传输[订阅](subscription.md)、查询和变更。请在 [axum
 
 任何其他网站的页面建立连接时，浏览器都会带上用户的 Cookie，而且不会事先询问服务端。因此 `GraphQLSubscription` 会读取请求头 `Origin`，默认只接受与请求头 `Host` 的主机和端口相同的页面。其他页面在调用 `request_data` 之前就以状态 403 被拒绝。不发送 `Origin` 的客户端（大多数不是浏览器的客户端）会被接受。
 
-`origin_policy` 可以更改这一点。它接受 `http::OriginPolicy`：
+`WebSocketOptions::origin_policy` 可以更改这一点。它接受 `http::OriginPolicy`：
 
 | 策略 | 接受 |
 | --- | --- |
@@ -25,7 +25,7 @@ WebSocket 可以传输[订阅](subscription.md)、查询和变更。请在 [axum
 | `OriginPolicy::listed(["https://example.com"])` | 只接受这些来源的页面，比较协议、主机和端口。 |
 | `OriginPolicy::any()` | 所有页面。用于不依赖 Cookie 的服务端。 |
 
-如果你的页面与服务端的主机或端口不同，或者前面的代理会更改 `Host`，请设置列表。`X-Forwarded-Host` 之类的请求头不起作用。自己接受连接的处理函数要在此之前调用 `OriginPolicy::check`。
+如果你的页面与服务端的主机或端口不同，或者前面的代理会更改 `Host`，请设置列表。`X-Forwarded-Host` 之类的请求头不起作用。自己接受连接的处理函数要在此之前调用 `OriginPolicy::check`，或者调用 `WebSocketOptions::accept`，它同时选择协议。
 
 ## 连接的过程
 
@@ -46,37 +46,66 @@ WebSocket 可以传输[订阅](subscription.md)、查询和变更。请在 [axum
 
 `graphql-transport-ws` 的客户端发送 `ping` 时会调用 `on_ping`，它返回的是 `pong` 的内容。
 
-设置 `keepalive_timeout` 后，如果 `graphql-transport-ws` 的连接在这段时间内没有收到任何内容，就会关闭。较旧的协议则按这个间隔向客户端发送消息。
+## 已经离开的客户端
+
+客户端可能不声不响地离开，例如手机失去网络。因此服务端每 30 秒询问一次客户端是否还在。如果直到下一次询问都没有收到任何内容，就以代码 3008 关闭连接。这样的客户端的连接在 30 到 60 秒后结束。`keepalive_interval` 设置其他间隔，`None` 关闭这项检查。
+
+使用 `graphql-transport-ws` 时，服务端发送 `ping` 消息，该协议的客户端会回答。使用 `graphql-ws` 时，它发送 ping 帧，所有 WebSocket 客户端都会自动回答；另外每个间隔发送两次 `ka` 消息。
+
+如果连接在一段时间内没有发送任何内容，服务端前面的代理或负载均衡器会关闭它。请把那里的这段时间设置得比这个间隔长，或者设置更短的间隔。
 
 ## 限制
 
-`GraphQLSubscription` 的方法：
+`http::WebSocketOptions` 包含连接的设置，两个集成都相同。`GraphQLSubscription::options` 接受它：
+
+```rust
+# extern crate graphql_turbo_axum;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+# #[derive(Default, SimpleObject)]
+# struct Query { a: i32 }
+# let schema = Schema::build(Query::default(), EmptyMutation, EmptySubscription).finish().unwrap();
+use std::time::Duration;
+
+use graphql_turbo::http::WebSocketOptions;
+use graphql_turbo_axum::GraphQLSubscription;
+
+let options = WebSocketOptions::default()
+    .keepalive_interval(Duration::from_secs(15))
+    .max_operations(50);
+let subscriptions = GraphQLSubscription::new(schema).options(options);
+```
 
 | 方法 | 默认值 | 超过时 |
 | --- | --- | --- |
+| `max_frame_size` | 1 MiB | 连接关闭。 |
 | `connection_init_timeout` | 3 秒 | 连接关闭。 |
+| `keepalive_interval` | 30 秒 | [见上文](#已经离开的客户端)。 |
 | `max_operations` | 10,000 | 新的操作以错误码为 `TOO_MANY_OPERATIONS` 的 `error` 拒绝，其他操作继续。 |
 | `max_operations_size` | 64 MiB | 同上。它计算正在运行的操作的请求。单独一个操作不会因此被拒绝。 |
-| `keepalive_timeout` | 无 | 见上文。 |
-
-axum 的 `GraphQLSubscription` 还有 `read_buffer_size`，默认 4 KiB：一次从客户端读取多少，也是每个打开的连接为此保留的内存。它不限制消息的长度。在自己的处理函数中使用 `GraphQLWebSocket` 时，请设置 `WebSocketUpgrade::read_buffer_size`，否则它是 128 KiB。
 
 客户端的操作的 `id` 最多 1,024 字节。消息的限制是[请求](limits.md#通过-http-的请求)的 `max_json_size` 和 `max_json_values`，操作的限制是模式的限制。
 
 一个连接的所有操作在运行时还共用模式的两个限制。两者都不会拒绝操作，也不会改变响应：
 
-- [`limit_waiting`](limits.md#模式)，默认 16,384，限制所有操作中同时等待的字段和列表项的总数。无论其他操作如何，每个操作始终可以有 16 个在等待；如果 `limit_waiting` 除以 `max_operations` 的结果更小，则以该结果为准。
-- [`limit_response_bytes`](limits.md#模式)，默认 256 MiB，限制所有未完成响应的总长度。达到该长度后，只有使其达到该长度的操作继续运行，直到其响应发出或客户端结束该操作，然后其他操作继续。
+- [`limit_waiting`](limits.md#模式)，默认 2,048，限制所有操作中同时等待的字段和列表项的总数。无论其他操作如何，每个操作始终可以有 16 个在等待；如果 `limit_waiting` 除以 `max_operations` 的结果更小，则以该结果为准。
+- [`limit_response_bytes`](limits.md#模式)，默认 64 MiB，限制所有未完成响应的总长度。达到该长度后，只有使其达到该长度的操作继续运行，直到其响应发出或客户端结束该操作，然后其他操作继续。
 
 空闲的订阅不占用这两个限制。操作的响应完成或操作结束后，它占用的部分立即释放。
+
+### 消息的大小
+
+客户端用一个或多个帧发送一条消息。**默认情况下，用一个帧发送的消息最多 1 MiB。用多个帧发送的消息最多可以有 `max_json_size`，即 16 MiB。** 如果客户端在一个帧中发送更多内容，连接会断开。
+
+`max_frame_size` 提高单个帧的限制。如果你的客户端发送很长的消息（例如很大的变量）而不拆分它们，请把它设置为 `max_json_size`。帧在开头说明自己的长度，服务端此时就为整个帧预留空间。因此限制越高，客户端不发送任何内容就能在每个连接上占用的地址空间越多。
 
 ## 关闭代码
 
 | `graphql-transport-ws` | `graphql-ws` | 原因 |
 | --- | --- | --- |
-| 1009 | 1009 | 消息中的值超过了允许的数量；使用 actix-web 时，也可能是字节数超过了限制。 |
+| 1009 | 1009 | 消息的字节或值超过了允许的数量，或者帧的字节超过了限制。 |
 | 1002 | — | `on_ping` 返回了错误。 |
-| 3008 | — | 在 `keepalive_timeout` 内没有收到任何内容。 |
+| 3008 | 3008 | 在 `keepalive_interval` 内没有从客户端收到任何内容。 |
 | 4400 | 1002 | 消息不是协议中的消息，或者其中的 `id` 太长。 |
 | 4401 | 1011 | 在连接被接受之前收到了操作。 |
 | 4403 | `connection_error` | `on_connection_init` 返回了错误。 |
@@ -85,3 +114,11 @@ axum 的 `GraphQLSubscription` 还有 `read_buffer_size`，默认 4 KiB：一次
 | 4429 | `connection_error` | 收到了两次 `connection_init`。 |
 
 对于其中一些情况，较旧的协议使用包含原因的消息 `connection_error`，之后连接结束。在较旧的协议中，如果操作的 `id` 正在使用，它会代替原来的操作。
+
+## 服务器之间的区别
+
+使用 axum 和 actix-web 时，连接的行为相同。只有 `WebSocketOptions::read_buffer_size` 仅用于 axum，因为 actix-web 的 WebSocket 库没有这项设置。它是 4 KiB：一次从客户端读取多少，也是每个打开的连接为此保留的内存。它不限制消息的长度。
+
+在自己的处理函数中使用 axum 的 `GraphQLWebSocket` 时，这些设置在 `WebSocketUpgrade` 上：`max_frame_size`（在那里是 16 MiB）、`max_message_size` 和 `read_buffer_size`（128 KiB）。
+
+没有集成的服务器见[自己的服务器](http_requests.md#自己的服务器)。
