@@ -92,21 +92,25 @@ impl IntoIterator for ErrorExtensionValues {
 struct Detail {
     source: Option<Arc<dyn Any + Send + Sync>>,
     locations: Locations,
-    path: Vec<PathSegment>,
-    extensions: ErrorExtensionValues,
-    shown: Shown,
+    path: Box<[PathSegment]>,
+    extensions: Option<Box<ErrorExtensionValues>>,
+    shown: Option<Box<Range<usize>>>,
 }
+
+// A response may have 100,000 errors.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(size_of::<Detail>() == 64);
 
 /// Where an error is. Nearly every one is at one place, which takes no memory of its own.
 #[derive(Clone)]
 enum Locations {
     One(Pos),
-    Any(Vec<Pos>),
+    Any(Box<[Pos]>),
 }
 
 impl Default for Locations {
     fn default() -> Self {
-        Self::Any(Vec::new())
+        Self::Any(Box::default())
     }
 }
 
@@ -118,9 +122,6 @@ impl Locations {
         }
     }
 }
-
-// The place is where the list would be.
-const _: () = assert!(size_of::<Locations>() == size_of::<Vec<Pos>>());
 
 /// The bytes of a message that show a value of the request, if it does. For a
 /// value that turns out to be secret.
@@ -155,15 +156,27 @@ pub(crate) fn hide_value(
 struct Details(Option<Box<Detail>>);
 
 impl Details {
-    fn get(&self) -> &Detail {
-        static NONE: Detail = Detail {
-            source: None,
-            locations: Locations::Any(Vec::new()),
-            path: Vec::new(),
-            extensions: ErrorExtensionValues(BTreeMap::new()),
-            shown: None,
-        };
-        self.0.as_deref().unwrap_or(&NONE)
+    fn get(&self) -> Option<&Detail> {
+        self.0.as_deref()
+    }
+
+    fn extensions(&self) -> &ErrorExtensionValues {
+        static NONE: ErrorExtensionValues = ErrorExtensionValues(BTreeMap::new());
+        let extensions = self.get().and_then(|detail| detail.extensions.as_deref());
+        extensions.unwrap_or(&NONE)
+    }
+
+    fn extensions_mut(&mut self) -> &mut ErrorExtensionValues {
+        self.get_mut().extensions.get_or_insert_default()
+    }
+
+    /// Sets all of them, in place of those it has.
+    fn set_extensions(&mut self, extensions: ErrorExtensionValues) {
+        if !extensions.is_empty() {
+            self.get_mut().extensions = Some(Box::new(extensions));
+        } else if let Some(detail) = &mut self.0 {
+            detail.extensions = None;
+        }
     }
 
     fn get_mut(&mut self) -> &mut Detail {
@@ -171,7 +184,7 @@ impl Details {
     }
 
     fn source<T: Any + Send + Sync>(&self) -> Option<&T> {
-        self.get().source.as_ref()?.downcast_ref()
+        self.get()?.source.as_ref()?.downcast_ref()
     }
 }
 
@@ -388,25 +401,26 @@ impl ServerError {
     /// Where the error occurred in the document.
     #[must_use]
     pub fn locations(&self) -> &[Pos] {
-        self.details.get().locations.as_slice()
+        let detail = self.details.get();
+        detail.map_or(&[], |detail| detail.locations.as_slice())
     }
 
     /// The path to the field that the error is about, if a resolver caused it or
     /// what it returned.
     #[must_use]
     pub fn path(&self) -> &[PathSegment] {
-        &self.details.get().path
+        self.details.get().map_or(&[], |detail| &detail.path)
     }
 
     /// The extensions of the error, without the [`code`](Self::code).
     #[must_use]
     pub fn extensions(&self) -> &ErrorExtensionValues {
-        &self.details.get().extensions
+        self.details.extensions()
     }
 
     /// The extensions of the error, to change them.
     pub fn extensions_mut(&mut self) -> &mut ErrorExtensionValues {
-        &mut self.details.get_mut().extensions
+        self.details.extensions_mut()
     }
 
     /// Sets the code.
@@ -426,22 +440,17 @@ impl ServerError {
     /// Sets all of the extensions, in place of those it has.
     #[must_use]
     pub fn with_extensions(mut self, extensions: ErrorExtensionValues) -> Self {
-        if !extensions.is_empty() || !self.extensions().is_empty() {
-            self.details.get_mut().extensions = extensions;
-        }
+        self.details.set_extensions(extensions);
         self
     }
 
     /// Sets where the error occurred.
     #[must_use]
-    pub fn with_locations(mut self, mut locations: Vec<Pos>) -> Self {
+    pub fn with_locations(mut self, locations: Vec<Pos>) -> Self {
         if !locations.is_empty() || !self.locations().is_empty() {
             self.details.get_mut().locations = match *locations {
                 [pos] => Locations::One(pos),
-                _ => {
-                    locations.shrink_to_fit();
-                    Locations::Any(locations)
-                }
+                _ => Locations::Any(locations.into()),
             };
         }
         self
@@ -449,11 +458,9 @@ impl ServerError {
 
     /// Sets the path to the field that the error is about.
     #[must_use]
-    pub fn with_path(mut self, mut path: Vec<PathSegment>) -> Self {
+    pub fn with_path(mut self, path: Vec<PathSegment>) -> Self {
         if !path.is_empty() || !self.path().is_empty() {
-            // A response may have lots of errors, and nothing is added to a path.
-            path.shrink_to_fit();
-            self.details.get_mut().path = path;
+            self.details.get_mut().path = path.into();
         }
         self
     }
@@ -468,8 +475,13 @@ impl ServerError {
     /// Takes the value of an argument that is secret out of the error about it.
     #[doc(hidden)]
     pub fn hide_value(&mut self) {
-        let detail = self.details.get_mut();
-        hide_value(&mut self.message, &mut detail.shown, &mut detail.extensions);
+        let Some(detail) = &mut self.details.0 else {
+            return;
+        };
+        let mut shown = detail.shown.take().map(|shown| *shown);
+        let extensions = detail.extensions.as_deref_mut();
+        let none = &mut ErrorExtensionValues::default();
+        hide_value(&mut self.message, &mut shown, extensions.unwrap_or(none));
     }
 
     /// Sets the `limit` that something is past, and the `actual` value where it
@@ -964,8 +976,8 @@ pub(crate) fn input_server_error(parts: InputErrorParts, pos: Pos) -> ServerErro
     }
     let mut err =
         ServerError::coded(refused.code(), message, Some(pos)).with_extensions(extensions);
-    if shown.is_some() {
-        err.details.get_mut().shown = shown;
+    if let Some(shown) = shown {
+        err.details.get_mut().shown = Some(Box::new(shown));
     }
     err
 }
@@ -1077,12 +1089,12 @@ impl Error {
     /// The extensions of the error, without the [`code`](Self::code).
     #[must_use]
     pub fn extensions(&self) -> &ErrorExtensionValues {
-        &self.details.get().extensions
+        self.details.extensions()
     }
 
     /// The extensions of the error, to change them.
     pub fn extensions_mut(&mut self) -> &mut ErrorExtensionValues {
-        &mut self.details.get_mut().extensions
+        self.details.extensions_mut()
     }
 
     /// Sets the code.
@@ -1102,9 +1114,7 @@ impl Error {
     /// Sets all of the extensions, in place of those it has.
     #[must_use]
     pub fn with_extensions(mut self, extensions: ErrorExtensionValues) -> Self {
-        if !extensions.is_empty() || !self.extensions().is_empty() {
-            self.details.get_mut().extensions = extensions;
-        }
+        self.details.set_extensions(extensions);
         self
     }
 
@@ -1235,15 +1245,15 @@ mod tests {
                 .with_path(path.clone());
             assert_eq!(error.locations(), places);
             assert_eq!(error.path(), path);
-            let detail = error.details.get();
-            assert_eq!(detail.path.capacity(), 3);
-            match &detail.locations {
-                Locations::One(_) => assert!(is_one),
-                Locations::Any(all) => {
-                    assert!(!is_one);
-                    assert_eq!(all.capacity(), locations as usize);
-                }
-            }
+            let detail = error.details.get().unwrap();
+            assert_eq!(matches!(detail.locations, Locations::One(_)), is_one);
+            // Setting none takes away what there was, and no memory.
+            let error = error
+                .with_extension("a", 1)
+                .with_extensions([("b", 2)].into_iter().collect());
+            assert_eq!(error.extensions().iter().count(), 1);
+            let error = error.with_extensions(ErrorExtensionValues::default());
+            assert!(error.details.get().unwrap().extensions.is_none());
         }
         assert_eq!(ServerError::new("", Some(pos(9))).locations(), [pos(9)]);
         assert!(ServerError::new("", None).details.0.is_none());
