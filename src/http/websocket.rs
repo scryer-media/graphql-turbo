@@ -4,6 +4,7 @@
 //! WebSocket transport for subscription
 
 use std::{
+    any::TypeId,
     fmt,
     future::Future,
     pin::Pin,
@@ -19,7 +20,8 @@ use pin_project_lite::pin_project;
 use serde_core::de::{Error as _, IgnoredAny, MapAccess, Visitor};
 
 use crate::{
-    AnyExecutor, Data, Error, ErrorCode, Executor, Request, Response, Result, ServerError, Value,
+    AnyExecutor, Data, Error, ErrorCode, Executor, LimitMode, Request, Response, Result,
+    ServerError, Value,
     document_cache::size_of_request,
     error_code::wire_names,
     http::{
@@ -36,13 +38,18 @@ mod options;
 mod serve;
 
 pub use close::WsCloseCode;
-pub use options::{DEFAULT_MAX_FRAME_SIZE, WebSocketOptions, WebSocketRefusal};
+pub use options::{
+    DEFAULT_MAX_FRAME_SIZE, DEFAULT_WRITE_TIMEOUT, WebSocketOptions, WebSocketRefusal,
+};
 pub use serve::{ServeWebSocket, WebSocketConnection, WsClosed, WsFrame, WsTransport};
 
-/// How many operations a connection has at once if nothing else is set. An idle
-/// subscription takes about 1.3 KB beside what
-/// [`DEFAULT_MAX_OPERATIONS_SIZE`] counts.
-pub const DEFAULT_MAX_OPERATIONS: usize = 10_000;
+/// How many operations a connection has at once if nothing else is set, with
+/// [`LimitMode::Strict`].
+pub const DEFAULT_MAX_OPERATIONS: usize = 200;
+
+/// How many it has at least with [`LimitMode::SafeMax`]. An idle subscription takes about
+/// 1.3 KB beside what [`DEFAULT_MAX_OPERATIONS_SIZE`] counts.
+const SAFE_MAX_OPERATIONS: usize = 10_000;
 
 /// About how many bytes the requests of the operations of a connection hold together if
 /// nothing else is set: 64 MiB.
@@ -189,7 +196,8 @@ struct Connection {
     connection_data: Option<Data>,
     data: Option<Arc<Data>>,
     operations: Operations,
-    max_operations: usize,
+    /// What was set. See [`Self::most_operations`].
+    max_operations: Option<usize>,
     max_operations_size: usize,
     /// How many messages there were since the operations were asked. An answer to one of
     /// them ends a turn of the connection, but not this count.
@@ -312,12 +320,15 @@ impl<S: Stream> WebSocket<S> {
     /// Sets how many operations the connection has at once,
     /// [`DEFAULT_MAX_OPERATIONS`] by default.
     ///
+    /// A connection with [`LimitMode::SafeMax`] has the larger of this and 10,000. The mode
+    /// is that in the data of the connection, or else that of the schema.
+    ///
     /// One more is answered with an `error` message, which has the code
     /// [`ErrorCode::TooManyOperations`]. The connection and its other operations
     /// stay.
     #[must_use]
     pub fn max_operations(mut self, max: usize) -> Self {
-        self.connection.max_operations = max;
+        self.connection.max_operations = Some(max);
         self
     }
 
@@ -411,7 +422,7 @@ impl Connection {
             connection_data: None,
             data: None,
             operations: Operations::new(),
-            max_operations: DEFAULT_MAX_OPERATIONS,
+            max_operations: None,
             max_operations_size: DEFAULT_MAX_OPERATIONS_SIZE,
             taken: 0,
             max_json_values: MAX_JSON_VALUES,
@@ -607,7 +618,8 @@ impl Connection {
                         "Subscriber for this id already exists",
                     ));
                 }
-                if self.operations.len() >= self.max_operations && !self.operations.contains(&id) {
+                if self.operations.len() >= self.most_operations() && !self.operations.contains(&id)
+                {
                     return Some(self.too_many_operations(&id, OperationsLimit::Count));
                 }
                 let size = size_of_request(&payload);
@@ -676,10 +688,22 @@ impl Connection {
         }
     }
 
+    /// How many operations there are at once.
+    fn most_operations(&self) -> usize {
+        let marked = self.data.as_ref().and_then(|data| {
+            let mode = data.get(&TypeId::of::<LimitMode>())?;
+            mode.downcast_ref().copied()
+        });
+        match marked.unwrap_or_else(|| self.executor.limit_mode()) {
+            LimitMode::Strict => self.max_operations.unwrap_or(DEFAULT_MAX_OPERATIONS),
+            LimitMode::SafeMax => self.max_operations.unwrap_or(0).max(SAFE_MAX_OPERATIONS),
+        }
+    }
+
     /// Refuses an operation that passes this limit.
     fn too_many_operations(&self, id: &str, limit: OperationsLimit) -> WsMessage {
         let (max, what, unit) = match limit {
-            OperationsLimit::Count => (self.max_operations, "operations at once", None),
+            OperationsLimit::Count => (self.most_operations(), "operations at once", None),
             OperationsLimit::Bytes => (
                 self.max_operations_size,
                 "bytes in its operations",

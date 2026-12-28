@@ -54,6 +54,10 @@ With `graphql-transport-ws` the server sends a `ping` message, which clients of 
 
 A proxy or a load balancer in front of the server closes a connection on which nothing was sent for some time. Set that time in it to more than the interval, or set a shorter interval.
 
+## Clients that take nothing
+
+A client can also stay connected and take nothing of what it is sent. The connection ends when a message has waited for 30 seconds without the client taking any of it, and all of its operations end with it. A slow client that takes some of the message now and then stays, however long the whole message needs. When such a client stops, it is noticed after 60 seconds at most. `write_timeout` sets another time, and `None` turns this off.
+
 ## Limits
 
 `http::WebSocketOptions` has the settings of connections, the same for both integrations. `GraphQLSubscription::options` takes them:
@@ -81,8 +85,11 @@ let subscriptions = GraphQLSubscription::new(schema).options(options);
 | `max_frame_size` | 1 MiB | The connection is closed. |
 | `connection_init_timeout` | 3 seconds | The connection is closed. |
 | `keepalive_interval` | 30 seconds | [See above](#clients-that-are-gone). |
-| `max_operations` | 10,000 | The new operation is refused with an `error` of the code `TOO_MANY_OPERATIONS`. The others go on. |
+| `write_timeout` | 30 seconds | [See above](#clients-that-take-nothing). |
+| `max_operations` | 200 | The new operation is refused with an `error` of the code `TOO_MANY_OPERATIONS`. The others go on. |
 | `max_operations_size` | 64 MiB | The same. It counts the requests of the operations that run. One alone is never refused for this. |
+
+With [`LimitMode::SafeMax`](limits.md#the-safe-maximum) a connection has 10,000 operations, or what `max_operations` says if that is more. The mode is a `LimitMode` in the data of the connection, or else that of the schema. An executor of your own that is around a schema has to pass on its `Executor::limit_mode`.
 
 An operation of the client has an `id` of at most 1,024 bytes. A message has the limits `max_json_size` and `max_json_values` of a [request](limits.md#requests-over-http), and the operation those of the schema.
 
@@ -108,10 +115,14 @@ A client sends a message as one frame or as several. **A message that is sent as
 
 The older protocol has the message `connection_error` for some of these, with the reason in it, and the connection ends after that. An operation with an `id` that is in use takes the place of the other one there.
 
+A client that takes nothing for the `write_timeout` gets no code: no close frame can pass the message that waits.
+
 ## Differences between the servers
 
 A connection behaves the same with axum and actix-web. Only `WebSocketOptions::read_buffer_size` is for axum alone, as the WebSocket library of actix-web has no such setting. It is 4 KiB: how much of a client is read at once, and what each open connection keeps for that. It is no limit for a message.
 
 In a handler of your own with `GraphQLWebSocket` for axum, `WebSocketUpgrade` has these settings: `max_frame_size`, which is 16 MiB there, `max_message_size` and `read_buffer_size`, which is 128 KiB.
+
+When a client takes nothing for the `write_timeout`, axum closes its TCP connection. actix-web only looks at a connection again when the client takes something, so there the operations end and the TCP connection stays until the client or the system ends it, with at most about 512 KiB that wait. A message of more than 16 KiB goes out in several frames there.
 
 For a server without an integration, see [a server of your own](http_requests.md#a-server-of-your-own).
