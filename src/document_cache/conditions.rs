@@ -3,7 +3,7 @@
 
 use graphql_turbo_value::Value;
 
-use super::{has_condition, is_condition};
+use super::{Given, has_condition, is_condition};
 use crate::{
     Name,
     hash::HashSet,
@@ -117,8 +117,8 @@ impl ConditionIndex {
     pub(super) fn values(
         &self,
         operation: usize,
-        value: impl Fn(&Name) -> Option<bool>,
-    ) -> Option<Vec<Option<bool>>> {
+        value: impl Fn(&Name) -> Given,
+    ) -> Option<Vec<Given>> {
         let mut has_condition = false;
         let mut values = Vec::new();
         // An operation is not spread, so it is not there again.

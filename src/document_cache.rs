@@ -131,11 +131,21 @@ struct Account {
 }
 
 /// What decides how a document runs: the operation asked for, and the values of the
-/// variables in its conditions: `None` is one that is null.
+/// variables in its conditions.
 struct PreparedKey {
     /// Shared with the document, as a client may make it long.
     operation_name: Option<Name>,
-    values: Vec<Option<bool>>,
+    values: Vec<Given>,
+}
+
+/// What a request says about a variable that a condition asks for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Given {
+    Is(bool),
+    /// Which a variable with a default may be, but no condition.
+    Null,
+    /// Neither the request nor the operation has a value.
+    Absent,
 }
 
 impl KnownDocument {
@@ -503,9 +513,7 @@ fn has_later(selection_set: &SelectionSet) -> bool {
             || match &selection.node {
                 Selection::Field(field) => has_later(&field.node.selection_set.node),
                 Selection::FragmentSpread(_) => false,
-                Selection::InlineFragment(fragment) => {
-                    has_later(&fragment.node.selection_set.node)
-                }
+                Selection::InlineFragment(fragment) => has_later(&fragment.node.selection_set.node),
             }
     })
 }
@@ -605,21 +613,24 @@ impl<'a> Conditions<'a> {
         let value = match &condition.node {
             Value::Boolean(value) => *value,
             Value::Null => return None,
-            Value::Variable(name) => self.variable(name)?,
+            Value::Variable(name) => match self.variable(name) {
+                Given::Is(value) => value,
+                Given::Null => return None,
+                Given::Absent => false,
+            },
             // The validation has an error for any other.
             _ => false,
         };
         Some(include != value)
     }
 
-    /// The value of a variable, or `None` for null. It is only looked at, as it is whatever
-    /// the client sent.
-    fn variable(&self, name: &Name) -> Option<bool> {
+    /// The value of a variable. It is only looked at, as it is whatever the client sent.
+    fn variable(&self, name: &Name) -> Given {
         match self.variables.get(name) {
-            Some(ConstValue::Boolean(value)) => Some(*value),
-            Some(ConstValue::Null) => None,
-            Some(_) => Some(false),
-            None => Some(self.default(name).unwrap_or_default()),
+            Some(ConstValue::Boolean(value)) => Given::Is(*value),
+            Some(ConstValue::Null) => Given::Null,
+            Some(_) => Given::Is(false),
+            None => self.default(name).map_or(Given::Absent, Given::Is),
         }
     }
 

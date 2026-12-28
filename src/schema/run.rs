@@ -35,7 +35,7 @@ use crate::{
     persisted_queries::{Lookup, Origin, PersistedQueryError},
     registry::Registry,
     request::{parse_document, parsed_before, share_limits},
-    resolver_utils::{Root, resolve_object},
+    resolver_utils::{Root, View, resolve_object},
     response_stream::ResponseStream,
     subscription::{Begun, Responses, run_subscription},
     types::introspection_only,
@@ -175,14 +175,41 @@ impl SchemaInner {
         Extensions::new(&self.extensions, self.env.clone(), session_data)
     }
 
-    async fn execute_once(&self, env: &QueryEnv, execute_data: Option<&Data>) -> Response {
+    /// The object that a query or a mutation begins with. Fails with the operation if there
+    /// is none for it.
+    #[inline]
+    fn root<'a>(&'a self, env: &'a QueryEnv) -> Result<(Root, View<'a>), OperationType> {
         let registry = &self.env.registry;
         let root = match env.prepared.operation.node.ty {
             OperationType::Query => Root::Query,
             // An extension can let one pass that the checks do not.
-            ty @ OperationType::Mutation if registry.mutation_type.is_none() => return no_root(ty),
+            ty @ OperationType::Mutation if registry.mutation_type.is_none() => return Err(ty),
             OperationType::Mutation => Root::Mutation,
-            OperationType::Subscription => return no_stream(),
+            ty @ OperationType::Subscription => return Err(ty),
+        };
+        let view = match &self.kind {
+            Kind::Rust(objects) => match root {
+                Root::Query => objects.query.viewed(),
+                Root::Mutation => objects.mutation.viewed(),
+            },
+            #[cfg(feature = "dynamic-schema")]
+            Kind::Dynamic => {
+                let name = match root {
+                    Root::Query => Some(&registry.query_type),
+                    Root::Mutation => registry.mutation_type.as_ref(),
+                };
+                let object = self.env.types.root(name, root_value(env));
+                object.map_or(View::null(), View::named)
+            }
+        };
+        Ok((root, view))
+    }
+
+    async fn execute_once(&self, env: &QueryEnv, execute_data: Option<&Data>) -> Response {
+        let (root, view) = match self.root(env) {
+            Ok(root) => root,
+            Err(OperationType::Subscription) => return no_stream(),
+            Err(ty) => return no_root(ty),
         };
         let ctx = ContextBase {
             path_node: None,
@@ -191,24 +218,6 @@ impl SchemaInner {
             schema_env: &self.env,
             query_env: env,
             execute_data,
-        };
-
-        let view = match &self.kind {
-            Kind::Rust(objects) => match root {
-                Root::Query => objects.query.viewed(),
-                Root::Mutation => objects.mutation.viewed(),
-            },
-            #[cfg(feature = "dynamic-schema")]
-            Kind::Dynamic => {
-                use crate::resolver_utils::View;
-
-                let name = match root {
-                    Root::Query => Some(&registry.query_type),
-                    Root::Mutation => registry.mutation_type.as_ref(),
-                };
-                let object = self.env.types.root(name, root_value(env));
-                object.map_or(View::null(), View::named)
-            }
         };
         let res = match view.as_object() {
             Some(object) => resolve_object(&ctx, object, Some(root)).await,
@@ -393,13 +402,9 @@ impl SchemaInner {
         let Some(outbox) = &env.later else {
             return;
         };
-        let registry = &self.env.registry;
-        let root = match env.prepared.operation.node.ty {
-            OperationType::Mutation if registry.mutation_type.is_none() => {
-                return send(no_root(OperationType::Mutation)).await;
-            }
-            OperationType::Mutation => Root::Mutation,
-            _ => Root::Query,
+        let (root, view) = match self.root(env) {
+            Ok(root) => root,
+            Err(ty) => return send(no_root(ty)).await,
         };
         let ctx = ContextBase {
             path_node: None,
@@ -408,24 +413,6 @@ impl SchemaInner {
             schema_env: &self.env,
             query_env: env,
             execute_data: None,
-        };
-        let view = match &self.kind {
-            Kind::Rust(objects) => match root {
-                Root::Query => objects.query.viewed(),
-                Root::Mutation => objects.mutation.viewed(),
-            },
-            #[cfg(feature = "dynamic-schema")]
-            Kind::Dynamic => {
-                let name = match root {
-                    Root::Query => Some(&registry.query_type),
-                    Root::Mutation => registry.mutation_type.as_ref(),
-                };
-                let object = self.env.types.root(name, root_value(env));
-                object.map_or(
-                    crate::resolver_utils::View::null(),
-                    crate::resolver_utils::View::named,
-                )
-            }
         };
         let Some(object) = view.as_object() else {
             return send(Response::from_errors(vec![no_object()])).await;
