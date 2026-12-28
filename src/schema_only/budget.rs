@@ -8,7 +8,7 @@
 mod weight;
 
 pub(crate) use self::weight::{literal_weight, text_weight, weight};
-use crate::{Pos, ServerError, error::InputErrorParts};
+use crate::{Pos, ServerError, Value, error::InputErrorParts};
 
 #[derive(Copy, Clone)]
 pub(crate) struct Values<'a>(std::marker::PhantomData<&'a ()>);
@@ -32,13 +32,15 @@ impl Values<'_> {
         Some(Charged(()))
     }
 
-    /// There is never one, as nothing is refused.
-    #[cold]
-    pub(crate) fn error(&self, _pos: Option<Pos>) -> ServerError {
-        crate::schema_only::schema_only_error()
+    pub(crate) const fn lend<'v>(
+        &self,
+        value: &'v Value,
+        _pos: Pos,
+    ) -> Result<(&'v Value, Charged), Box<ServerError>> {
+        Ok((value, Charged(())))
     }
 
-    /// There is never one either.
+    /// There is never one, as nothing is refused.
     #[cold]
     pub(crate) fn refused(&self) -> Box<InputErrorParts> {
         InputErrorParts::new(String::new(), None)

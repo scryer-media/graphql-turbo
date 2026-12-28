@@ -730,7 +730,7 @@ pub fn object<'a>(value: &'a dyn ContainerType) -> View<'a> {
 )]
 pub fn arg_or<T: InputType>(ctx: &Context<'_>, name: &str) -> Result<Option<T>, Box<ServerError>> {
     let values = ctx.values();
-    let mut argument = Argument::default();
+    let mut argument = Argument::new(ctx.item.pos);
     let mut value = match ctx.argument(&values, name, &mut argument) {
         Ok(value) => value,
         Err(err) => return Err(err),

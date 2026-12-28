@@ -13,7 +13,7 @@ use futures_util::{Future, FutureExt, future::BoxFuture};
 
 use super::{Directive, checks::Guards, insert};
 use crate::{
-    CacheControl, Context, Error, ErrorCode, Name, Result, Value,
+    CacheControl, Context, Error, ErrorCode, Result, Value,
     dynamic::{InputValue, ObjectAccessor, TypeRef},
     hash::IndexMap,
     registry::Text,
@@ -347,14 +347,14 @@ pub(crate) fn compute_complexity(
     let complexity = complexity?.clone();
     let arguments: Vec<_> = arguments
         .values()
-        .map(|it| (it.name.clone(), it.default_value.clone()))
+        .map(|it| (it.key.clone(), it.default_value.clone()))
         .collect();
     Some(Arc::new(move |ctx, variables, field, child| {
         let mut values = IndexMap::default();
         for (name, default) in &arguments {
             let value = ctx.argument_value(variables, field, name)?;
-            if let Some(value) = value.or_else(|| default.clone()) {
-                values.insert(Name::new(name), Cow::Owned(value));
+            if let Some(value) = value.or_else(|| default.as_ref().map(Cow::Borrowed)) {
+                values.insert(name.clone(), value);
             }
         }
         Ok(complexity(&ObjectAccessor::arguments(values), child))

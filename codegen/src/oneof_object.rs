@@ -72,6 +72,7 @@ fn expand(
     let mut enum_names = Vec::new();
     let mut schema_fields = Vec::new();
     let mut parse_item = Vec::new();
+    let mut has_secret = false;
     let mut put_fields = Vec::new();
     // The static table's fields, `None` once one cannot be static.
     let mut static_fields: Option<Vec<static_desc::Column>> = (tabled
@@ -193,6 +194,7 @@ fn expand(
                     &|check| refuse(check, Some(&field_name)),
                 );
             let hide = variant.secret.then(|| quote!(__fields.hide_value();));
+            has_secret |= variant.secret;
 
             let read = code! {[crate_name, ty, field_name]
                 #crate_name::resolver_utils::input_field::<#ty>(__fields, #field_name)
@@ -241,6 +243,9 @@ fn expand(
     }
 
     let visible = visible_fn(&object_args.visible);
+    if has_secret {
+        parse_item.push(quote!(__fields.hide_object();));
+    }
     let parse_body = code! {[crate_name; parse_item]
         #crate_name::resolver_utils::input_object(__gql_input, |__fields| {
             #(#parse_item)*

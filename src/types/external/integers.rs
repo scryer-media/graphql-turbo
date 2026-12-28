@@ -57,11 +57,13 @@ fn read(value: &Value, (min, max): Bounds, zero: bool) -> Result<i128, Refused> 
     match whole(number) {
         None => Err(Refused::Message("Invalid number".to_owned())),
         Some(0) if !zero => Err(Refused::Message("Only non zero are accepted.".to_owned())),
-        Some(number) if number < min || number > max => Err(Refused::Message(format!(
-            "Only integers from {min} to {max} are accepted."
-        ))),
+        Some(number) if number < min || number > max => Err(Refused::Message(not_within(min, max))),
         Some(number) => Ok(number),
     }
+}
+
+pub(crate) fn not_within(min: i128, max: i128) -> String {
+    format!("Only integers from {min} to {max} are accepted.")
 }
 
 /// The number, if it is within the bounds and `make` can make the type of it.

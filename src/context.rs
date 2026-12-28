@@ -511,6 +511,13 @@ impl<'a, T> ContextBase<'a, T> {
         }
     }
 
+    /// The rules for the scalars of the values that the request gives. Whatever reads one while
+    /// it is executed asks here.
+    #[inline]
+    pub(crate) fn input_rules(&self) -> InputRules {
+        self.schema_env.registry.input
+    }
+
     /// Where the input values that the request reads count.
     #[inline]
     pub(crate) fn values(&self) -> Values<'a> {
@@ -533,7 +540,7 @@ impl<'a, T> ContextBase<'a, T> {
         value: &'a Positioned<InputValue>,
     ) -> ServerResult<Option<std::borrow::Cow<'a, Value>>> {
         self.query_env
-            .supply_input_value(&self.schema_env.limits, &value.node, value.pos)
+            .supply_input_value(&self.schema_env.limits, &value.node, value.pos, None)
             .map(|(value, charged)| value.into_cow(charged))
             .map_err(|err| *err)
     }
@@ -631,7 +638,7 @@ impl Argument {
         into: &mut Supplied<'v>,
     ) -> Option<Box<ServerError>> {
         let Some(value) = value else {
-            self.pos = Pos::default();
+            // An error of it is where it is missing.
             self.is_absent = true;
             return None;
         };
@@ -785,10 +792,7 @@ impl QueryEnv {
         let Some(value) = value else {
             return Ok(None);
         };
-        match values.spend(value) {
-            Some(charged) => Ok(Some((value, charged))),
-            None => Err(Box::new(values.error(Some(pos)))),
-        }
+        values.lend(value, pos).map(Some)
     }
 
     #[inline]
@@ -802,21 +806,23 @@ impl QueryEnv {
         value: &InputValue,
         pos: Pos,
     ) -> Result<Option<Value>, Box<ServerError>> {
-        self.supply_input_value(limits, value, pos)
+        self.supply_input_value(limits, value, pos, None)
             .map(|(value, charged)| value.into_value(charged))
     }
 
-    /// What is written is copied, and the value of a variable is lent.
+    /// The value of a variable is lent. What is written is copied, unless there is an `env`,
+    /// as for [`read_input_value`].
     fn supply_input_value<'v>(
         &'v self,
         limits: &Limits,
         value: &'v InputValue,
         pos: Pos,
+        env: Option<&'v Self>,
     ) -> Result<(Source<'v>, Charged), Box<ServerError>> {
         let values = self.values(limits);
         let variable = |name: &str, pos| self.var_value(&values, name, pos);
         let mut from = Source::Absent;
-        let charged = read_input_value(value, pos, None, &values, &variable, &mut from)?;
+        let charged = read_input_value(value, pos, env, &values, &variable, &mut from)?;
         Ok((from, charged))
     }
 }
@@ -986,6 +992,25 @@ fn resolve_input_object(
 }
 
 impl<'a> ContextBase<'a, &'a Positioned<Field>> {
+    /// The value of an argument for one who keeps it, and its position in `argument`.
+    #[cfg(feature = "dynamic-schema")]
+    pub(crate) fn lend_argument(
+        &self,
+        name: &str,
+        argument: &mut Argument,
+    ) -> Result<(Source<'a>, Charged), Box<ServerError>> {
+        let mut arguments = self.item.node.arguments.iter();
+        let Some((_, value)) = arguments.find(|(it, _)| is_same_name(it.node.as_str(), name))
+        else {
+            argument.pos = self.item.pos;
+            return Ok((Source::Absent, Charged::ELSEWHERE));
+        };
+        argument.pos = value.pos;
+        let env = Some(self.query_env);
+        self.query_env
+            .supply_input_value(&self.schema_env.limits, &value.node, value.pos, env)
+    }
+
     /// The `values` are those of [`Self::values`].
     pub(crate) fn argument<'v>(
         &'v self,
@@ -993,7 +1018,7 @@ impl<'a> ContextBase<'a, &'a Positioned<Field>> {
         name: &str,
         argument: &mut Argument,
     ) -> Result<Supplied<'v>, Box<ServerError>> {
-        let rules = self.schema_env.registry.input;
+        let rules = self.input_rules();
         self.query_env
             .argument(values, &self.item.node.arguments, name, rules, argument)
     }
@@ -1030,7 +1055,7 @@ impl<'a> ContextBase<'a, &'a Positioned<Field>> {
         default: Option<fn() -> T>,
     ) -> ServerResult<(Pos, T)> {
         let values = self.values();
-        let mut argument = Argument::default();
+        let mut argument = Argument::new(self.item.pos);
         let value = self.argument(&values, name, &mut argument);
         argument.parse(value, default)
     }
@@ -1043,7 +1068,7 @@ impl<'a> ContextBase<'a, &'a Positioned<Field>> {
         let values = self.values();
         let object = object.map(|(object, charged)| Supplied::new(object, &values, charged));
         let mut argument = Argument::new(self.item.pos);
-        argument.enter(self.schema_env.registry.input);
+        argument.enter(self.input_rules());
         argument.parse(object, None)
     }
 
@@ -1145,7 +1170,7 @@ impl<'a> ContextBase<'a, &'a Positioned<Directive>> {
         name: &str,
         argument: &mut Argument,
     ) -> Result<Supplied<'v>, Box<ServerError>> {
-        let rules = self.schema_env.registry.input;
+        let rules = self.input_rules();
         self.query_env
             .argument(values, &self.item.node.arguments, name, rules, argument)
     }
@@ -1157,7 +1182,7 @@ impl<'a> ContextBase<'a, &'a Positioned<Directive>> {
         default: Option<fn() -> T>,
     ) -> ServerResult<(Pos, T)> {
         let values = self.values();
-        let mut argument = Argument::default();
+        let mut argument = Argument::new(self.item.pos);
         let value = self.argument(&values, name, &mut argument);
         argument.parse(value, default)
     }

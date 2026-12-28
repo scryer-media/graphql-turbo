@@ -80,6 +80,17 @@ impl<'a> Source<'a> {
         }
     }
 
+    /// The same for one of those that read it one after the other.
+    pub(crate) fn lend(&self) -> Source<'_> {
+        match self {
+            Self::Absent => Source::Absent,
+            Self::Lent(value) => Source::Lent(value),
+            Self::Owned(value) => Source::Lent(value),
+            Self::WrittenList(items, env) => Source::WrittenList(items, env),
+            Self::WrittenObject(fields, env) => Source::WrittenObject(fields, env),
+        }
+    }
+
     /// The value for one that needs it whole, which copies what is lent.
     pub(crate) fn into_value(self, charged: Charged) -> Option<Value> {
         match self {
@@ -169,6 +180,20 @@ impl<'a> Supplied<'a> {
         }
     }
 
+    /// The same for the list that is made around a single value, which stands for one.
+    #[inline]
+    pub(crate) fn spend_list_of_one(&self) -> Result<Charged, Box<InputErrorParts>> {
+        self.spend(1)
+    }
+
+    /// The same for a copy of a value that the request did not give, such as a default.
+    #[cfg(feature = "dynamic-schema")]
+    pub(crate) fn spend_value(&self, value: &Value) -> Result<Charged, Box<InputErrorParts>> {
+        self.values
+            .spend(value)
+            .ok_or_else(|| self.values.refused())
+    }
+
     /// The value for one that needs it whole, which copies what is lent. Nothing is
     /// left of it.
     pub fn take(&mut self) -> Option<Value> {
@@ -186,7 +211,7 @@ impl<'a> Supplied<'a> {
 
     /// Whether it is an input object.
     #[inline]
-    pub(super) fn is_object(&self) -> bool {
+    pub(crate) fn is_object(&self) -> bool {
         matches!(
             self.from,
             Source::Lent(Value::Object(_))
@@ -196,7 +221,7 @@ impl<'a> Supplied<'a> {
     }
 
     /// Whether it is an input object that has this field, and no other one.
-    pub(super) fn is_only(&self, name: &str) -> bool {
+    pub(crate) fn is_only(&self, name: &str) -> bool {
         match &self.from {
             Source::Lent(Value::Object(values)) | Source::Owned(Value::Object(values)) => {
                 values.len() == 1 && position_of_field(values, name).is_some()
@@ -233,7 +258,7 @@ impl<'a> Supplied<'a> {
     /// owned stays there as null: to take the name out as well would need the hash of
     /// it.
     #[inline]
-    pub(super) fn field(&mut self, name: &str) -> Self {
+    pub(crate) fn field(&mut self, name: &str) -> Self {
         let from = match &mut self.from {
             Source::Lent(Value::Object(values)) => {
                 find_field(values, name).map_or(Source::Absent, Source::Lent)
@@ -250,15 +275,8 @@ impl<'a> Supplied<'a> {
     }
 
     /// The same value for one of those that read it one after the other.
-    pub(super) fn lend(&self) -> Supplied<'_> {
-        let from = match &self.from {
-            Source::Absent => Source::Absent,
-            Source::Lent(value) => Source::Lent(value),
-            Source::Owned(value) => Source::Lent(value),
-            Source::WrittenList(items, env) => Source::WrittenList(items, env),
-            Source::WrittenObject(fields, env) => Source::WrittenObject(fields, env),
-        };
-        self.part(from)
+    pub(crate) fn lend(&self) -> Supplied<'_> {
+        self.part(self.from.lend())
     }
 
     /// Drops it. Most values have nothing to drop, and need no call for it then.

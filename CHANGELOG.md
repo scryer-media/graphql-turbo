@@ -118,6 +118,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   nullable is the error that a static schema has: `Expected input type "Int", found
   null.`, with the types around it, the `path` in the extensions and the place of the
   value. It was `A value of type "Int!" must not be null.` at the field.
+- Dynamic schemas: an argument is read as a static schema reads it. What a client or a
+  resolver sees of it:
+  - An error in an item of a list or a field of an input object says which types are
+    around it, as in `(occurred while parsing "Filter")`, and has the way to it as the
+    `path` in the extensions.
+  - A oneof input object whose field is null is the error `Expected input type "Int",
+    found null. (occurred while parsing "By")`. It was `Oneof input object "By" needs
+    exactly one field, and that must not be null`.
+  - The fields of an input object that a resolver gets are in the order of the type, unless
+    the object is as the request has it and nothing is filled in.
+  - The defaults that are filled in for the fields of an input object count towards
+    `limit_input_values` as in a static schema, without the names of these fields. A limit
+    that was measured with them allows more.
+  - With `ValidationMode::Fast`, which leaves this to the arguments, a value that is not a
+    name of its enum and a value that is no object for an input object are errors. They went
+    to the resolver. A field that the input object does not have is left out. An argument that is missing is `Expected input type "Int", found null.`,
+    and what a scalar refuses begins with `Failed to parse "Even": `.
 - No further item of a list, or field of an object, is begun while 16,384 fields and items
   of a request, or of a batch of requests, wait, and one of them is of that list or
   object. The next ones are begun as some of these are done. The response is the same. A
@@ -279,7 +296,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `#[graphql(default)]` the first value counts before, and the rest of it right after. A
   field with `#[graphql(skip)]` counts nothing.
 - Dynamic schemas: the defaults that are filled in for the fields of an input object count
-  towards `limit_input_values`, each with its name, before they are copied. So do the
+  towards `limit_input_values` before they are copied. So do the
   defaults inside of defaults, and the default of an argument if such a field is missing in
   it. A few input objects with two such fields of the next type could make millions of
   objects from `{}`.
@@ -318,6 +335,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `from_value` reads a map whose keys are a newtype of a string.
 - The place of an error for an argument of a dynamic schema is that of its value, as in a
   static schema, also if the request reads too many input values. It was the field.
+- With `ValidationMode::Fast`, the error for a required argument that is missing has the
+  place of the field. It was line 0 and column 0.
+- With `ValidationMode::Fast`, the error for a `OneofObject` that does not have exactly one
+  field has `<secret>` for the value if a variant is marked `secret`.
 
 ### Added
 

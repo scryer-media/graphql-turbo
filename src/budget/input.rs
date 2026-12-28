@@ -156,6 +156,20 @@ impl Values<'_> {
         }
     }
 
+    /// The same for the value of a variable that is at `pos`, which is lent.
+    #[cfg(feature = "resolvers")]
+    #[inline(always)]
+    pub(crate) fn lend<'v>(
+        &self,
+        value: &'v Value,
+        pos: Pos,
+    ) -> Result<(&'v Value, Charged), Box<ServerError>> {
+        match self.spend(value) {
+            Some(charged) => Ok((value, charged)),
+            None => Err(Box::new(self.error(Some(pos)))),
+        }
+    }
+
     /// Counts a text that is lent to a resolver, or null in its place.
     #[inline]
     pub(crate) fn spend_text(&self, text: Option<&str>) -> Option<Charged> {

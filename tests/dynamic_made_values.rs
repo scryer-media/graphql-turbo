@@ -117,12 +117,12 @@ async fn lists_around_single_values_count() {
 async fn defaults_of_input_objects_count() {
     let query = "query($it: [Defaults!]!) { objects(it: $it) }";
     let objects = Value::List(vec![value!({ "id": 1 }); 100]);
-    // The name of the field, the list and its three numbers.
-    assert_made(query, objects, 500, value!({ "objects": 100 })).await;
+    // The list and its three numbers.
+    assert_made(query, objects, 400, value!({ "objects": 100 })).await;
 }
 
-/// All objects but the first are made, each with the name of the field that it is in.
-const WIDE: usize = 2 * ((1 << LEVELS) - 2);
+/// All objects but the first are made.
+const WIDE: usize = (1 << LEVELS) - 2;
 
 #[tokio::test]
 async fn defaults_in_defaults_count() {

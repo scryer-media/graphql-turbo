@@ -655,9 +655,12 @@ impl InputErrorParts {
         expected_type(&type_name, actual)
     }
 
-    #[cfg(feature = "regex")]
-    pub(crate) fn custom(type_name: fn() -> Cow<'static, str>, msg: &dyn Display) -> Box<Self> {
-        custom(&type_name, msg)
+    #[cfg(any(feature = "regex", feature = "dynamic-schema"))]
+    pub(crate) fn custom(
+        type_name: &dyn Fn() -> Cow<'static, str>,
+        msg: &dyn Display,
+    ) -> Box<Self> {
+        custom(type_name, msg)
     }
 
     /// Like [`custom`](Self::custom), for a message with `value` in the middle.
@@ -694,11 +697,6 @@ impl InputErrorParts {
         let _ = write!(self.message, "{after}");
     }
 
-    #[cfg(feature = "dynamic-schema")]
-    pub(crate) fn message(&self) -> &str {
-        &self.message
-    }
-
     /// Says what is wrong with the value.
     pub(crate) fn set_code(&mut self, code: ErrorCode) {
         self.refused = Refused::Value(code);
@@ -718,6 +716,53 @@ impl InputErrorParts {
             Some(Reason { text, shown })
         });
         (reason, self.extensions)
+    }
+
+    /// The error of an item, as that of the `list`. A value that stands for a list of one
+    /// has no `index`.
+    #[cold]
+    pub(crate) fn in_list(
+        self: Box<Self>,
+        index: Option<usize>,
+        item: Cow<'static, str>,
+        list: Cow<'static, str>,
+    ) -> Box<Self> {
+        let mut parts = self.propagated(item, list);
+        if let Some(index) = index {
+            parts.push_step(PathSegment::Index(index));
+        }
+        parts
+    }
+
+    /// The error of a field of the type `from`, as that of the input object. One that has all
+    /// fields of the object has no `name`.
+    #[cold]
+    pub(crate) fn in_object(
+        mut self: Box<Self>,
+        name: Option<&str>,
+        from: Cow<'static, str>,
+        object: Cow<'static, str>,
+    ) -> Box<Self> {
+        if let Some(name) = name {
+            self.push_step(PathSegment::Field(name.to_owned()));
+        }
+        self.propagated(from, object)
+    }
+
+    /// The error of a scalar that is not known where it is refused. If it only says why, this
+    /// adds of which type.
+    #[cfg(feature = "dynamic-schema")]
+    pub(crate) fn of_type(mut self: Box<Self>, type_name: &str) -> Box<Self> {
+        if self.reason == Some(0) {
+            let start = failed(type_name);
+            let by = start.len();
+            self.reason = Some(by);
+            self.shown = self
+                .shown
+                .map(|shown| shown.start.saturating_add(by)..shown.end.saturating_add(by));
+            self.message.insert_str(0, &start);
+        }
+        self
     }
 
     pub(crate) fn propagated(
@@ -851,9 +896,13 @@ fn expected_type(type_name: &str, actual: Value) -> Box<InputErrorParts> {
     parts
 }
 
+fn failed(type_name: &str) -> String {
+    format!(r#"Failed to parse "{type_name}": "#)
+}
+
 #[inline(never)]
 fn custom(type_name: &dyn Fn() -> Cow<'static, str>, msg: &dyn Display) -> Box<InputErrorParts> {
-    let mut message = format!(r#"Failed to parse "{}": "#, type_name());
+    let mut message = failed(&type_name());
     let reason = message.len();
     // A `Display` that fails leaves the message short.
     let _ = write!(message, "{msg}");

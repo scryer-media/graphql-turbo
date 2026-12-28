@@ -12,7 +12,7 @@ mod vec_deque;
 use std::{borrow::Cow, mem::take};
 
 use crate::{
-    InputType, PathSegment, Value,
+    InputType, Value,
     error::InputErrorParts,
     registry::Registry,
     resolver_utils::{Source, Supplied},
@@ -76,14 +76,10 @@ fn for_each_item(
     item_name: fn() -> Cow<'static, str>,
     read: &mut dyn FnMut(&mut Supplied<'_>) -> Option<Box<InputErrorParts>>,
 ) -> Option<Box<InputErrorParts>> {
-    let mut read = |value: &mut Supplied<'_>| {
-        read(value).map(|error| error.propagated(item_name(), list_name()))
+    let mut read = |index, value: &mut Supplied<'_>| {
+        read(value).map(|error| error.in_list(index, item_name(), list_name()))
     };
-    let read_at = |(index, mut value): (usize, Supplied<'_>)| {
-        let mut error = read(&mut value)?;
-        error.push_step(PathSegment::Index(index));
-        Some(error)
-    };
+    let read_at = |(index, mut value): (usize, Supplied<'_>)| read(Some(index), &mut value);
     let (counted, charged) = (value.values(), value.charged());
     let supplied = |from| Supplied::new(from, counted, charged.part());
     match &mut value.from {
@@ -105,9 +101,8 @@ fn for_each_item(
         Source::Absent | Source::Lent(Value::Null) | Source::Owned(Value::Null) => {
             Some(value.unexpected(list_name()))
         }
-        // The list that is made around it counts.
-        _ => match value.spend(1) {
-            Ok(_) => read(value),
+        _ => match value.spend_list_of_one() {
+            Ok(_) => read(None, value),
             Err(error) => Some(error),
         },
     }
