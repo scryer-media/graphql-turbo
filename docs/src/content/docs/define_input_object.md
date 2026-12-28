@@ -120,7 +120,7 @@ pub struct CredentialsInput {
 }
 ```
 
-It is `<secret>` in a log and in an error. With the feature `secrecy`, a field of the type `SecretString` or `SecretBox` is redacted without the mark.
+It is `<secret>` in a log and in an error. With the feature `secrecy`, a field of the type `SecretString` or `SecretBox` is redacted without the mark. In a log, the value of an argument or input field that the schema does not have is `<secret>` too, as its name may be that of a secret one with a mistake in it.
 
 ## Flattening fields
 

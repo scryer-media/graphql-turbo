@@ -83,7 +83,9 @@ impl<'a> DataContext<'a> for ExtensionContext<'a> {
 impl<'a> ExtensionContext<'a> {
     /// Convert the specified [ExecutableDocument] into a query string.
     ///
-    /// Usually used for log extension, it can hide secret arguments.
+    /// Usually used for log extension, it can hide secret arguments. The value of an
+    /// argument or input field that the schema does not have is hidden too, as its name
+    /// may be that of a secret one with a mistake in it.
     ///
     /// The value of a variable is written in the places where the variable is used,
     /// so that the text can be read without the variables. The first use of each

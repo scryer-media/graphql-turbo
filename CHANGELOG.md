@@ -219,6 +219,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with `#[graphql(secret)]`, in the representations of `_entities`. A representation
   without a known `__typename` is `<secret>` as a whole, and so is an argument that is
   no key and whose type is not in the schema.
+- The same text has `<secret>` for the value of an argument or an input field that the
+  schema does not have, of a field, a directive or a representation, and for the
+  arguments of a field that it does not have. It is written before validation refuses the
+  request, so a secret under a misspelt name was in it. Logs show less of such requests.
 - An argument of an interface is secret if it is marked so for one of the types that
   implement it. Its value was in the errors and in the text that extensions record
   when the field was selected on the interface.

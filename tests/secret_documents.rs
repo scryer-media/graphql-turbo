@@ -283,7 +283,8 @@ async fn what_an_entity_resolver_takes() {
             value!([{ "__typename": "User", "login": { "user": "u", "password": "p" } }]),
             r#"[{__typename: "User", login: {user: "u", password: "<secret>"}}]"#,
         ),
-        // Each has its own type, and what is not in the schema is not looked into.
+        // Each has its own type. What is not in the schema is not looked into, and what
+        // no resolver takes may be a secret with another name.
         (
             r#"[{__typename: "Account", id: 1, code: 5, token: "t", hidden: {pin: 6}, note: "n"},
                 {__typename: "User", code: 5}]"#,
@@ -294,8 +295,9 @@ async fn what_an_entity_resolver_takes() {
                 },
                 { "__typename": "User", "code": 5 }
             ]),
-            "[{__typename: \"Account\", id: 1, code: \"<secret>\", token: \"t\", \
-             hidden: \"<secret>\", note: \"n\"}, {__typename: \"User\", code: 5}]",
+            "[{__typename: \"Account\", id: 1, code: \"<secret>\", \
+             token: \"<secret>\", hidden: \"<secret>\", note: \"n\"}, \
+             {__typename: \"User\", code: \"<secret>\"}]",
         ),
         // Nobody knows what is in these.
         (
