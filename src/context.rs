@@ -27,11 +27,15 @@ pub use path::{Parents, QueryPathNode, QueryPathSegment};
 use crate::{
     Error, ErrorCode, InputType, InputValueError, Lookahead, Name, OneofObjectType, OutputType,
     PathSegment, Pos, Positioned, Response, Result, ServerError, ServerResult, UploadValue, Value,
-    budget::{Answer, Batch, Charged, Counters, Meter, Requested, Values, text_weight},
+    budget::{
+        Answer, Batch, Charged, Counters, Meter, Peers, Requested, Values, connection::Answering,
+        text_weight,
+    },
     document_cache::Prepared,
     error::{InputErrorParts, input_server_error},
     extensions::{Extensions, LimitsUsed},
     hash::{HashSet, IndexMap},
+    http::Room,
     int_width::InputRules,
     introspection::KnownSchema,
     parser::types::{
@@ -98,8 +102,8 @@ pub struct QueryEnvInner {
     pub(crate) limits: Arc<Limits>,
     pub(crate) answer: Answer,
     pub(crate) requested: Requested,
-    /// What the other requests of the same batch use up as well.
-    pub(crate) batch: Option<Arc<Batch>>,
+    /// The others that it uses up the limits with.
+    pub(crate) peers: Option<Arc<Peers>>,
 }
 
 #[doc(hidden)]
@@ -188,10 +192,12 @@ impl QueryEnv {
     /// request in a batch.
     #[inline]
     pub(crate) fn meter(&self) -> Meter<'_> {
-        match (&self.1, &self.0.batch) {
-            (Some(event), _) => Meter::new(&event.counters, &self.0.requested),
-            (None, Some(batch)) => batch.meter(),
-            (None, None) => Meter::new(&self.0.answer.counters, &self.0.requested),
+        if let Some(event) = &self.1 {
+            return Meter::new(&event.counters, &self.0.requested);
+        }
+        match self.0.peers.as_deref().and_then(Peers::batch) {
+            Some(batch) => batch.meter(),
+            None => Meter::new(&self.0.answer.counters, &self.0.requested),
         }
     }
 
@@ -205,6 +211,19 @@ impl QueryEnv {
     #[inline]
     pub(crate) fn requested(&self) -> &Requested {
         self.meter().requested
+    }
+
+    /// Its part of what the operations of its WebSocket connection have together.
+    #[inline]
+    pub(crate) fn room(&self) -> Option<&Room> {
+        self.0.peers.as_deref()?.room()
+    }
+
+    /// What an answer runs in, so that it counts for its connection.
+    #[inline]
+    pub(crate) fn answering(&self) -> Answering<'_> {
+        let operation = self.room().map(Room::operation);
+        Answering::new(operation, self.meter(), &self.limits)
     }
 
     pub(crate) fn add_error(&self, error: ServerError) {
@@ -231,7 +250,8 @@ impl QueryEnv {
     fn tell_limits_used(&self, used: &LimitsUsed) {
         let meter = self.meter();
         let values = meter.values(self.limits.input_values, &self.variables);
-        let batch = self.batch.as_deref().map(Batch::document_totals);
+        let batch = self.0.peers.as_deref().and_then(Peers::batch);
+        let batch = batch.map(Batch::document_totals);
         let (selections, items) = batch.unwrap_or_default();
         self.extensions.limits_used(&LimitsUsed {
             mode: used.mode,

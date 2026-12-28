@@ -63,6 +63,13 @@ axum 的 `GraphQLSubscription` 还有 `read_buffer_size`，默认 4 KiB：一次
 
 客户端的操作的 `id` 最多 1,024 字节。消息的限制是[请求](limits.md#通过-http-的请求)的 `max_json_size` 和 `max_json_values`，操作的限制是模式的限制。
 
+一个连接的所有操作在运行时还共用模式的两个限制。两者都不会拒绝操作，也不会改变响应：
+
+- [`limit_waiting`](limits.md#模式)，默认 16,384，限制所有操作中同时等待的字段和列表项的总数。无论其他操作如何，每个操作始终可以有 16 个在等待；如果 `limit_waiting` 除以 `max_operations` 的结果更小，则以该结果为准。
+- [`limit_response_bytes`](limits.md#模式)，默认 256 MiB，限制所有未完成响应的总长度。达到该长度后，只有使其达到该长度的操作继续运行，直到其响应发出或客户端结束该操作，然后其他操作继续。
+
+空闲的订阅不占用这两个限制。操作的响应完成或操作结束后，它占用的部分立即释放。
+
 ## 关闭代码
 
 | `graphql-transport-ws` | `graphql-ws` | 原因 |

@@ -19,7 +19,7 @@ use crate::persisted_queries::QueryHash;
 use crate::{
     Data, ErrorCode, Extensions, LimitKind, ParseRequestError, ServerError, ServerResult,
     UploadValue, Value, Variables,
-    budget::Batch,
+    budget::{Batch, Peers},
     document_cache::KnownDocument,
     http::{Condition, ResponseFormat},
     members::read_members,
@@ -86,8 +86,8 @@ pub struct Request {
     /// What decides whether the client has the response already.
     pub(crate) condition: Condition,
 
-    /// What the requests of its batch use up together.
-    pub(crate) batch: Option<Arc<Batch>>,
+    /// The others that it uses up the limits with.
+    pub(crate) peers: Option<Arc<Peers>>,
 
     /// Which limits it is held to, where the server says so. A client has no way to.
     pub(crate) limit_mode: Option<LimitMode>,
@@ -162,7 +162,7 @@ impl Request {
                 reason = "it has a field with the feature `persisted-queries`"
             )]
             condition: Condition::default(),
-            batch: None,
+            peers: None,
             limit_mode: None,
         }
     }
@@ -458,10 +458,10 @@ pub enum BatchRequest {
 /// Has the requests of a batch use up the limits of a schema together, as they come
 /// in one body. So they are held to the same ones as well.
 pub(crate) fn share_limits(requests: Vec<Request>) -> impl Iterator<Item = Request> {
-    let batch = Arc::<Batch>::default();
+    let peers = Arc::new(Peers::Batch(Batch::default()));
     let limit_mode = shared_limit_mode(&requests);
     requests.into_iter().map(move |request| Request {
-        batch: Some(batch.clone()),
+        peers: Some(peers.clone()),
         limit_mode,
         ..request
     })

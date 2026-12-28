@@ -47,7 +47,6 @@ pub use multipart_options::MultipartOptions;
 pub use multipart_subscribe::{
     accepts_multipart_mixed, create_multipart_mixed_stream, is_accept_multipart_mixed,
 };
-#[cfg(feature = "persisted-queries")]
 pub(crate) use operations::Room;
 pub use origin::{InvalidOrigin, OriginPolicy, OriginRefused};
 pub use request_options::{RequestOptions, RequestSource, check_request};

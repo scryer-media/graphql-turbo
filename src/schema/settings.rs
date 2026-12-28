@@ -471,7 +471,8 @@ macro_rules! shared_setters {
         /// many of them wait, no further item of a list or field of an object is begun, unless
         /// none of that list or object waits. The next ones are begun as some of these are
         /// done. So this never refuses a request, and the response is the same. The requests of
-        /// a batch count together.
+        /// a batch count together, and so do the operations of a WebSocket connection, each of
+        /// which may still have a few that wait.
         ///
         /// What a `DataLoader` is asked for later is in a later batch, so a low number gives it
         /// smaller batches.

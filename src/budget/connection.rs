@@ -1,0 +1,367 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
+//! What the operations of one WebSocket connection have together while they run.
+//!
+//! A connection can be there for days, so nothing here is a total. An [`Operation`] has a
+//! part of each number only while it waits in the middle of an answer, and no part of any
+//! once the answer is there, is dropped, or panics.
+//!
+//! One task polls the operations of a connection, one after the other. So what the others
+//! have does not change while one runs, and is looked at once before that. An executor
+//! that runs them elsewhere gets the same numbers, only a little later.
+
+use std::{
+    future::{Future, poll_fn},
+    pin::Pin,
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicU64, AtomicUsize, Ordering},
+    },
+    task::{Context, Poll},
+};
+
+use crate::{budget::Meter, validation::Limits};
+
+/// How many fields and items of an operation may wait at least, whatever the others have.
+/// It is less for a connection that may have so many operations that this would be more
+/// than the limit for all of them.
+const LEAST_WAITING: usize = 16;
+
+/// What the operations of a connection have together.
+#[derive(Debug, Default)]
+pub(crate) struct Connection {
+    /// How many of their fields and items wait.
+    waiting: AtomicUsize,
+    /// How long the answers are that are not done, so far.
+    bytes: AtomicUsize,
+    /// The number of the operation that took the bytes to the limit. Only this one goes on
+    /// until its answer is there, or there is less for another reason. 0 if there is none.
+    goes_on: AtomicU64,
+    /// The number of the last operation.
+    last: AtomicU64,
+}
+
+/// The part that one operation has.
+#[derive(Debug)]
+pub(crate) struct Operation {
+    connection: Arc<Connection>,
+    number: u64,
+    /// How many operations the connection may have.
+    max_operations: usize,
+    held: Mutex<Held>,
+}
+
+#[derive(Debug, Default)]
+struct Held {
+    waiting: usize,
+    bytes: usize,
+    /// The connection has no such operation any more, so it takes nothing, also if the
+    /// executor still runs it.
+    has_ended: bool,
+}
+
+impl Connection {
+    /// Whether one operation has to be done before the others go on.
+    pub(crate) fn is_full(&self) -> bool {
+        self.goes_on.load(Ordering::Relaxed) != 0
+    }
+}
+
+impl Operation {
+    pub(crate) fn new(connection: &Arc<Connection>, max_operations: usize) -> Self {
+        Self {
+            connection: connection.clone(),
+            number: connection.last.fetch_add(1, Ordering::Relaxed) + 1,
+            max_operations,
+            held: Mutex::default(),
+        }
+    }
+
+    fn held(&self) -> MutexGuard<'_, Held> {
+        self.held.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether the connection is not to ask it now, as another one has to be done first.
+    pub(crate) fn is_held_back(&self) -> bool {
+        let goes_on = self.connection.goes_on.load(Ordering::Relaxed);
+        goes_on != 0 && goes_on != self.number
+    }
+
+    /// Whether it waits in the middle of an answer that has some text.
+    pub(crate) fn has_begun(&self) -> bool {
+        self.held().bytes > 0
+    }
+
+    /// How much of the limit for those that wait is not for this operation, which has `own`
+    /// of them itself.
+    fn not_for_it(&self, own: usize, limits: &Limits) -> u32 {
+        let limit = limits.waiting;
+        let all = self.connection.waiting.load(Ordering::Relaxed);
+        let least = (limit / self.max_operations.max(1)).clamp(1, LEAST_WAITING);
+        let most = limit.saturating_sub(least);
+        u32::try_from(all.saturating_sub(own).min(most)).unwrap_or(u32::MAX)
+    }
+
+    /// Notes what it has now, instead of what it had. `most_bytes` is the limit for the
+    /// answers of all operations.
+    fn has(&self, waiting: usize, bytes: usize, most_bytes: usize) {
+        let mut held = self.held();
+        if held.has_ended {
+            return;
+        }
+        let connection = &*self.connection;
+        change(&connection.waiting, &mut held.waiting, waiting);
+        let all = change(&connection.bytes, &mut held.bytes, bytes);
+        if all >= most_bytes && bytes > 0 {
+            // Unless there is one already.
+            let _ = connection.goes_on.compare_exchange(
+                0,
+                self.number,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            );
+        } else if all < most_bytes {
+            connection.goes_on.store(0, Ordering::Relaxed);
+        }
+    }
+
+    /// Gives back all it has, and lets the others go on if they waited for this one.
+    #[cold]
+    #[inline(never)]
+    fn has_none(&self, mut held: MutexGuard<'_, Held>) {
+        let connection = &*self.connection;
+        change(&connection.waiting, &mut held.waiting, 0);
+        change(&connection.bytes, &mut held.bytes, 0);
+        let _ = connection.goes_on.compare_exchange(
+            self.number,
+            0,
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        );
+    }
+
+    /// The connection has it no more.
+    pub(crate) fn end(&self) {
+        let mut held = self.held();
+        held.has_ended = true;
+        self.has_none(held);
+    }
+}
+
+/// Has the part `own` of `all` be `now`, and returns how much there is of all.
+fn change(all: &AtomicUsize, own: &mut usize, now: usize) -> usize {
+    let before = std::mem::replace(own, now);
+    if now >= before {
+        let more = now - before;
+        all.fetch_add(more, Ordering::Relaxed).saturating_add(more)
+    } else {
+        let less = before - now;
+        all.fetch_sub(less, Ordering::Relaxed).saturating_sub(less)
+    }
+}
+
+/// Runs what makes one answer of an operation, and notes what it has each time it has to
+/// wait. A request that is not of a connection only runs.
+///
+/// Whatever has both makes this first, so that it is dropped last: then nothing of the
+/// answer is there when this one gives back what it has.
+pub(crate) struct Answering<'a> {
+    operation: Option<&'a Operation>,
+    meter: Meter<'a>,
+    limits: &'a Limits,
+    /// How many wait, as they were noted last.
+    waiting: usize,
+    /// How many of the others the request counts with its own, while it runs.
+    others: u32,
+    /// Whether anything was noted.
+    is_noted: bool,
+}
+
+impl<'a> Answering<'a> {
+    #[inline]
+    pub(crate) const fn new(
+        operation: Option<&'a Operation>,
+        meter: Meter<'a>,
+        limits: &'a Limits,
+    ) -> Self {
+        Self {
+            operation,
+            meter,
+            limits,
+            waiting: 0,
+            others: 0,
+            is_noted: false,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn run<F: Future>(
+        &mut self,
+        mut answer: Pin<&mut F>,
+    ) -> impl Future<Output = F::Output> {
+        poll_fn(move |cx| match self.operation {
+            None => answer.as_mut().poll(cx),
+            Some(operation) => self.poll(operation, answer.as_mut(), cx),
+        })
+    }
+
+    fn poll<F: Future>(
+        &mut self,
+        operation: &Operation,
+        answer: Pin<&mut F>,
+        cx: &mut Context<'_>,
+    ) -> Poll<F::Output> {
+        // With them among those of the request, its levels need not know of a connection.
+        self.others = operation.not_for_it(self.waiting, self.limits);
+        let pending = &self.meter.requested.pending;
+        pending.fetch_add(self.others, Ordering::Relaxed);
+        let polled = answer.poll(cx);
+        self.leave_others();
+        if polled.is_pending() {
+            self.note(operation);
+        }
+        polled
+    }
+
+    fn leave_others(&mut self) {
+        let others = std::mem::take(&mut self.others);
+        let pending = &self.meter.requested.pending;
+        pending.fetch_sub(others, Ordering::Relaxed);
+    }
+
+    #[inline(never)]
+    fn note(&mut self, operation: &Operation) {
+        self.waiting = self.meter.requested.pending.load(Ordering::Relaxed) as usize;
+        self.is_noted = true;
+        let bytes = self.meter.counters.bytes();
+        operation.has(self.waiting, bytes, self.limits.response_bytes);
+    }
+}
+
+impl Drop for Answering<'_> {
+    #[inline]
+    fn drop(&mut self) {
+        // After a panic they are still there.
+        if self.others > 0 {
+            self.leave_others();
+        }
+        if self.is_noted
+            && let Some(operation) = self.operation
+        {
+            operation.has_none(operation.held());
+        }
+    }
+}
+
+#[cfg(test)]
+impl Connection {
+    /// How many wait, how many bytes there are, and whether one operation goes on alone.
+    pub(crate) fn now(&self) -> (usize, usize, bool) {
+        (
+            self.waiting.load(Ordering::Relaxed),
+            self.bytes.load(Ordering::Relaxed),
+            self.goes_on.load(Ordering::Relaxed) != 0,
+        )
+    }
+}
+
+/// Some that wait, until this is dropped.
+#[cfg(test)]
+pub(crate) struct Waits<'a>(&'a super::Requested, u32);
+
+#[cfg(test)]
+impl<'a> Meter<'a> {
+    pub(crate) fn waits(self, count: u32) -> Waits<'a> {
+        self.requested.pending.fetch_add(count, Ordering::Relaxed);
+        Waits(self.requested, count)
+    }
+}
+
+#[cfg(test)]
+impl Drop for Waits<'_> {
+    fn drop(&mut self) {
+        self.0.pending.fetch_sub(self.1, Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LIMITS: Limits = Limits {
+        waiting: 100,
+        response_bytes: 1_000,
+        ..Limits::DEFAULT
+    };
+
+    fn operations<const N: usize>(max: usize) -> (Arc<Connection>, [Operation; N]) {
+        let connection = Arc::default();
+        let operations = [(); N].map(|()| Operation::new(&connection, max));
+        (connection, operations)
+    }
+
+    /// One that has all of the limit leaves the others the least, and gets no less itself.
+    #[test]
+    fn each_operation_has_room_for_some() {
+        let (connection, [first, second]) = operations(5);
+        assert_eq!(first.not_for_it(0, &LIMITS), 0);
+        first.has(100, 0, 1_000);
+        assert_eq!(first.not_for_it(100, &LIMITS), 0);
+        assert_eq!(second.not_for_it(0, &LIMITS), 84);
+        second.has(16, 0, 1_000);
+        assert_eq!(first.not_for_it(100, &LIMITS), 16);
+        first.has(30, 0, 1_000);
+        assert_eq!(second.not_for_it(16, &LIMITS), 30);
+        assert_eq!(connection.now(), (46, 0, false));
+
+        // Together the least of all is no more than the limit once more.
+        for (max, least) in [(0, 16), (6, 16), (10, 10), (100, 1), (10_000, 1)] {
+            let (_, [first, second]) = operations(max);
+            first.has(1_000, 0, 1_000);
+            assert_eq!(second.not_for_it(0, &LIMITS), 100 - least, "{max}");
+        }
+        let none = Limits {
+            waiting: 0,
+            ..LIMITS
+        };
+        assert_eq!(second.not_for_it(0, &none), 0);
+    }
+
+    /// Once there are too many bytes only the one goes on that took them there.
+    #[test]
+    fn one_operation_goes_on_until_there_is_room() {
+        let (connection, [first, second, third]) = operations(5);
+        let held_back = || [&first, &second, &third].map(Operation::is_held_back);
+        first.has(1, 600, 1_000);
+        assert_eq!(held_back(), [false; 3]);
+        second.has(1, 400, 1_000);
+        assert_eq!(held_back(), [true, false, true]);
+        second.has(1, 900, 1_000);
+        assert_eq!(held_back(), [true, false, true]);
+        second.has_none(second.held());
+        assert_eq!(held_back(), [false; 3]);
+        assert_eq!(connection.now(), (1, 600, false));
+
+        // There is less as another one ends, which is not the one that goes on.
+        second.has(1, 500, 1_000);
+        assert_eq!(held_back(), [true, false, true]);
+        first.end();
+        second.has(1, 510, 1_000);
+        assert_eq!(held_back(), [false; 3]);
+        second.end();
+        assert_eq!(connection.now(), (0, 0, false));
+    }
+
+    #[test]
+    fn what_ended_takes_nothing() {
+        let (connection, [first, second]) = operations(5);
+        first.has(7, 2_000, 1_000);
+        assert!(second.is_held_back());
+        first.end();
+        first.has(7, 2_000, 1_000);
+        first.end();
+        assert!(!second.is_held_back());
+        assert_eq!(connection.now(), (0, 0, false));
+    }
+}

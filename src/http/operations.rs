@@ -15,7 +15,11 @@ use std::{
 
 use futures_util::{StreamExt, stream::BoxStream};
 
-use crate::{Response, hash::HashMap};
+use crate::{
+    Response,
+    budget::connection::{Connection, Operation as Running},
+    hash::HashMap,
+};
 
 /// For how many operations there is always room, once there were as many.
 const KEPT: usize = 64;
@@ -29,19 +33,24 @@ pub(super) struct Operations {
     next: u64,
     /// About how many bytes they hold together.
     size: Arc<Mutex<usize>>,
+    /// What they have together while they run.
+    connection: Arc<Connection>,
     queue: Arc<Queue>,
+    /// Those that were in the queue while another one had to be done first. For the queue
+    /// they are in it.
+    held_back: VecDeque<u64>,
 }
 
-/// What an operation takes of the bytes that those of its connection hold together.
+/// What an operation takes of what those of its connection have together. Its request
+/// carries this.
 ///
-/// How long the document of a hash is turns out when the operation is prepared. So the
-/// request of one that has only a hash carries this in its data, and
-/// [`Persisted`](crate::persisted_queries) takes the room for the document before the
-/// operation runs.
+/// How long the document of a hash is turns out when the operation is prepared. So
+/// [`Persisted`](crate::persisted_queries) takes the room for that before it runs.
 pub(crate) struct Room {
     all: Arc<Mutex<usize>>,
     max: usize,
     own: Mutex<Own>,
+    running: Running,
 }
 
 struct Own {
@@ -82,6 +91,11 @@ impl Room {
         true
     }
 
+    /// Its part of what they have while they run.
+    pub(crate) fn operation(&self) -> &Running {
+        &self.running
+    }
+
     fn size(&self) -> usize {
         lock(&self.own).size
     }
@@ -89,6 +103,7 @@ impl Room {
     /// Gives back what it took. Nothing is taken after this, also if the executor still
     /// has the request.
     fn end(&self) {
+        self.running.end();
         let mut own = lock(&self.own);
         own.state = RoomState::Ended;
         let mut all = lock(&self.all);
@@ -163,7 +178,9 @@ impl Operations {
             running: HashMap::default(),
             next: 0,
             size: Arc::default(),
+            connection: Arc::default(),
             queue: Arc::default(),
+            held_back: VecDeque::new(),
         }
     }
 
@@ -193,8 +210,9 @@ impl Operations {
     }
 
     /// The room for the next operation, which holds about `size` bytes until it ends. It
-    /// can take more as long as all of them do not hold more than `max`.
-    pub(super) fn room(&self, size: usize, max: usize) -> Arc<Room> {
+    /// can take more as long as all of them do not hold more than `max`. There are no more
+    /// than `max_operations`.
+    pub(super) fn room(&self, size: usize, max_operations: usize, max: usize) -> Arc<Room> {
         let mut all = lock(&self.size);
         *all = all.saturating_add(size);
         Arc::new(Room {
@@ -204,6 +222,7 @@ impl Operations {
                 size,
                 state: RoomState::Open,
             }),
+            running: Running::new(&self.connection, max_operations),
         })
     }
 
@@ -257,11 +276,27 @@ impl Operations {
 
     /// The next response of any operation, or its end. An operation that had one
     /// goes behind the others that are ready.
+    ///
+    /// Once the answers that are not done are too long together, only one operation is
+    /// asked until its answer is there. The others keep their place for that long.
     pub(super) fn poll(&mut self, cx: &Context<'_>) -> Poll<(Arc<str>, Option<Response>)> {
         let mut queued = self.queue.lock();
         match &mut queued.task {
             Some(task) => task.clone_from(cx.waker()),
             task => *task = Some(cx.waker().clone()),
+        }
+        if !self.held_back.is_empty() && !self.connection.is_full() {
+            // First those whose answers have begun, as there is more room without them.
+            let has_begun = |number: &u64| {
+                let operation = self.running.get(number);
+                operation.is_some_and(|operation| operation.room.running.has_begun())
+            };
+            let held_back = std::mem::take(&mut self.held_back);
+            let (mut first, others): (VecDeque<_>, VecDeque<_>) =
+                held_back.into_iter().partition(has_begun);
+            first.extend(others);
+            first.append(&mut queued.numbers);
+            queued.numbers = first;
         }
         // One that wakes itself is asked again in the next turn of the connection.
         let len = queued.numbers.len();
@@ -273,6 +308,10 @@ impl Operations {
             let Some(operation) = self.running.get_mut(&number) else {
                 continue;
             };
+            if operation.room.running.is_held_back() {
+                self.held_back.push_back(number);
+                continue;
+            }
             // Before the stream is asked: what wakes it from now on is news, and what
             // woke it until now is seen by the stream.
             operation.signal.is_queued.swap(false, Ordering::AcqRel);
@@ -290,17 +329,30 @@ impl Operations {
             }
             return Poll::Ready((id, response));
         }
+        if !self.held_back.is_empty() && !self.connection.is_full() {
+            // The one before them was done without a response.
+            cx.waker().wake_by_ref();
+        }
         Poll::Pending
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::AtomicUsize;
+    use std::{
+        future::poll_fn,
+        panic::{AssertUnwindSafe, catch_unwind},
+        pin::pin,
+        sync::atomic::AtomicUsize,
+    };
 
     use futures_util::stream;
 
     use super::*;
+    use crate::{
+        budget::{Counters, Meter, Requested, connection::Answering},
+        validation::Limits,
+    };
 
     fn start(
         operations: &mut Operations,
@@ -308,7 +360,7 @@ mod tests {
         size: usize,
         stream: BoxStream<'static, Response>,
     ) {
-        let room = operations.room(size, usize::MAX);
+        let room = operations.room(size, 10, usize::MAX);
         operations.insert(id.to_string(), room, stream);
     }
 
@@ -453,7 +505,7 @@ mod tests {
     fn a_document_takes_room_until_its_operation_ends() {
         let mut operations = Operations::new();
         let mut open = |id: &str| {
-            let room = operations.room(10, 100);
+            let room = operations.room(10, 10, 100);
             operations.insert(id.to_string(), room.clone(), stream::pending().boxed());
             (room, *lock(&operations.size))
         };
@@ -474,10 +526,89 @@ mod tests {
         assert!(!first.take(1));
         assert_eq!(*lock(&operations.size), 10);
 
-        let third = operations.room(10, 100);
+        let third = operations.room(10, 10, 100);
         assert!(!third.take(81));
-        let fourth = operations.room(10, 100);
+        let fourth = operations.room(10, 10, 100);
         assert!(fourth.take(70));
         assert_eq!(*lock(&operations.size), 100);
+    }
+
+    /// What an operation has while it waits is given back however it ends, or a connection
+    /// that is there for days would come to a stop.
+    #[test]
+    fn nothing_is_left_of_operations_that_ended() {
+        let limits = Limits {
+            waiting: 100,
+            response_bytes: 1_000,
+            ..Limits::default()
+        };
+        // Has 30 that wait and 400 bytes, and then does what is said.
+        let answer = |room: Arc<Room>, end: Option<fn() -> Poll<()>>| {
+            stream::once(async move {
+                let (counters, requested) = (Counters::default(), Requested::default());
+                let meter = Meter::new(&counters, &requested);
+                let mut answering = Answering::new(Some(room.operation()), meter, &limits);
+                let level = pin!(async {
+                    let (_level, mut waits) = (meter.waits(30), false);
+                    meter.add_bytes(400);
+                    poll_fn(|cx| {
+                        cx.waker().wake_by_ref();
+                        match end {
+                            Some(end) if std::mem::replace(&mut waits, true) => end(),
+                            _ => Poll::Pending,
+                        }
+                    })
+                    .await;
+                });
+                answering.run(level).await;
+                Response::default()
+            })
+            .boxed()
+        };
+        let mut operations = Operations::new();
+        let connection = operations.connection.clone();
+        let start = |operations: &mut Operations, end| {
+            let room = operations.room(1, 10, usize::MAX);
+            operations.insert("1".to_string(), room.clone(), answer(room, end));
+        };
+        let cx = Context::from_waker(Waker::noop());
+        let cycles = if cfg!(miri) { 40 } else { 100_000 };
+        for cycle in 0..cycles {
+            let end: Option<fn() -> Poll<()>> = match cycle % 4 {
+                // It is done, or fails, which is the same for a connection.
+                0 => Some(|| Poll::Ready(())),
+                // The client ends it.
+                1 => None,
+                // Another one has its id.
+                2 => None,
+                // Few, as each prints its message.
+                _ if cycle < 20 => Some(|| panic!("of a test")),
+                _ => None,
+            };
+            start(&mut operations, end);
+            assert!(operations.poll(&cx).is_pending());
+            assert_eq!(connection.now(), (30, 400, false));
+            match cycle % 4 {
+                0 => {
+                    assert!(operations.poll(&cx).is_ready());
+                    assert_eq!(connection.now(), (0, 0, false));
+                    assert!(operations.poll(&cx).is_ready());
+                }
+                2 => start(&mut operations, None),
+                3 if end.is_some() => {
+                    let polled = AssertUnwindSafe(|| operations.poll(&cx).is_ready());
+                    assert!(catch_unwind(polled).is_err());
+                }
+                _ => {}
+            }
+            assert_eq!(operations.remove("1"), cycle % 4 != 0);
+            assert_eq!(connection.now(), (0, 0, false));
+        }
+        for _ in 0..3 {
+            start(&mut operations, None);
+            let _ = operations.poll(&cx);
+        }
+        drop(operations);
+        assert_eq!(connection.now(), (0, 0, false));
     }
 }

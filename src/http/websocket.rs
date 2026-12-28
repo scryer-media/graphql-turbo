@@ -19,10 +19,10 @@ use serde_core::de::{Error as _, IgnoredAny, MapAccess, Visitor};
 
 use crate::{
     AnyExecutor, Data, Error, ErrorCode, Executor, Request, Response, Result, ServerError, Value,
+    budget::Peers,
     document_cache::size_of_request,
     http::{json_values::MAX_JSON_VALUES, operations::Operations},
     members::OneOf,
-    persisted_queries::only_hash,
     runtime::Timer as RtTimer,
 };
 
@@ -571,10 +571,9 @@ impl Connection {
                     return Some(self.too_many_operations(&id, Some("BYTES")));
                 }
                 self.operations.remove(&id);
-                let room = self.operations.room(size, self.max_operations_size);
-                if only_hash(&payload) {
-                    payload.data.insert(room.clone());
-                }
+                let max = (self.max_operations, self.max_operations_size);
+                let room = self.operations.room(size, max.0, max.1);
+                payload.peers = Some(Arc::new(Peers::Connection(room.clone())));
                 let responses = self.executor.execute_stream(payload, Some(data));
                 self.operations.insert(id, room, responses);
             }

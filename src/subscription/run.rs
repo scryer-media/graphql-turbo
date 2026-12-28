@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
-use std::{ops::Deref, sync::atomic::AtomicU64};
+use std::{ops::Deref, pin::pin, sync::atomic::AtomicU64};
 
 use futures_util::{
     future::Either,
@@ -66,8 +66,15 @@ pub(crate) fn run_subscription<'a, K: EventKind>(
         _ => None,
     };
     match single {
-        Some(field) => Either::Left(run_field(schema_env, env, root, field)),
-        None => Either::Right(pin(run_together(schema_env, env, root, fields))),
+        Some(field) if env.room().is_none() => {
+            Either::Left(run_field::<K, false>(schema_env, env, root, field))
+        }
+        Some(field) => Either::Right(Either::Left(run_field::<K, true>(
+            schema_env, env, root, field,
+        ))),
+        None => Either::Right(Either::Right(pin(run_together(
+            schema_env, env, root, fields,
+        )))),
     }
 }
 
@@ -84,22 +91,24 @@ async fn run_together<K: EventKind>(
             return send(response).await;
         }
     };
-    let mut responses = select_all(
-        fields
-            .into_iter()
-            .map(|field| Box::pin(ResponseStream::new(run_field(schema_env, env, root, field)))),
-    );
+    let mut responses = select_all(fields.into_iter().map(|field| {
+        Box::pin(ResponseStream::new(run_field::<K, true>(
+            schema_env, env, root, field,
+        )))
+    }));
     while let Some(response) = responses.next().await {
         send(response).await;
     }
 }
 
+/// `COUNTS` is whether the events may be of a WebSocket connection, and count for that. It
+/// is known before the first one, so the others do not ask.
 // Not an `async fn`, which has its arguments twice: as they came, and as variables.
 #[expect(
     clippy::manual_async_fn,
     reason = "an `async fn` holds its arguments twice"
 )]
-fn run_field<'a, K: EventKind>(
+fn run_field<'a, K: EventKind, const COUNTS: bool>(
     schema_env: &'a SchemaEnv,
     env: &'a QueryEnv,
     root: &'a dyn RootSubscription<K>,
@@ -135,7 +144,7 @@ fn run_field<'a, K: EventKind>(
                 env.start_event();
                 let (ctx, env) = (&ctx, &env);
                 // In memory that the thread uses again, for the time of one response.
-                let respond = pin(MessageField { ctx, env, told }.respond::<K>(value));
+                let respond = pin(MessageField { ctx, env, told }.respond::<K, COUNTS>(value));
                 (is_last, respond)
             };
             respond.await;
@@ -260,19 +269,26 @@ struct MessageField<'a> {
 
 impl MessageField<'_> {
     /// The response to a message, which is executed like a query of its own.
-    async fn respond<K: EventKind>(self, message: K::Event<'_>) {
+    async fn respond<K: EventKind, const COUNTS: bool>(self, message: K::Event<'_>) {
         let extensions = &self.env.extensions;
         let response = if extensions.is_empty() {
             // Without a future of its own for each message.
-            self.execute::<K>(&message, None).await
+            if COUNTS {
+                let mut answering = self.env.answering();
+                let response = pin!(self.execute::<K>(&message, None));
+                answering.run(response).await
+            } else {
+                self.execute::<K>(&message, None).await
+            }
         } else {
             let (field, message) = (&self, &message);
             let run = |data: Option<Data>| async move {
                 field.execute::<K>(message, data.as_ref()).await
             };
-            extensions
-                .execute(self.env.prepared.name.as_deref(), run)
-                .await
+            let mut answering = self.env.answering();
+            let name = self.env.prepared.name.as_deref();
+            let response = pin!(extensions.execute(name, run));
+            answering.run(response).await
         };
         send(response).await;
     }
@@ -334,7 +350,7 @@ impl MessageField<'_> {
             field: &field.node,
         };
         let mut resolve =
-            std::pin::pin!(async { K::resolve(message, ctx, field, &self.told).await.map(Some) });
+            pin!(async { K::resolve(message, ctx, field, &self.told).await.map(Some) });
         let ctx_field = self.env.create_context(
             self.ctx.schema_env,
             self.ctx.path_node,
