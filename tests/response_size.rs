@@ -5,12 +5,9 @@
 
 #![cfg(feature = "resolvers")]
 
-use std::{
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicUsize, Ordering},
-    },
-    task::{Poll, Waker},
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
 };
 
 use futures_util::stream::{self, Stream, StreamExt};
@@ -429,6 +426,11 @@ async fn the_work_ends_with_too_many_errors() {
 /// The same for schemas that are made at run time.
 #[cfg(feature = "dynamic-schema")]
 mod dynamic {
+    use std::{
+        sync::Mutex,
+        task::{Poll, Waker},
+    };
+
     use futures_util::{future::poll_fn, poll};
     use graphql_turbo::dynamic::{
         Enum, Field, FieldFuture, FieldValue, InputValue, Object, Schema, SchemaBuilder,

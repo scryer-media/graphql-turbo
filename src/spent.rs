@@ -705,7 +705,7 @@ mod tests {
     use futures_util::FutureExt;
 
     use super::*;
-    use crate::{EmptyMutation, EmptySubscription, Object, Request, Schema, value};
+    use crate::{EmptyMutation, EmptySubscription, Name, Object, Request, Schema, value};
 
     /// Reads a list of so many numbers in so many fields, and says how many were
     /// weighed for it.
@@ -759,9 +759,14 @@ mod tests {
         assert_eq!(response.errors.len(), 49);
         let code = Some(ErrorCode::TooManyInputValues);
         assert!(response.errors.iter().all(|err| err.code == code));
-        let data = response.data.into_json().unwrap();
-        assert_eq!(data["a0"], 10_000);
-        assert_eq!(data["a49"], serde_json::Value::Null);
+        let Value::Rendered(data) = &response.data else {
+            panic!("the data is not rendered");
+        };
+        let Value::Object(data) = data.to_value().unwrap() else {
+            panic!("the data is no object");
+        };
+        assert_eq!(data[&Name::new("a0")], Value::from(10_000));
+        assert_eq!(data[&Name::new("a49")], Value::Null);
         assert_eq!(weighed, 30_000);
     }
 
