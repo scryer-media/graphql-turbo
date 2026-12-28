@@ -88,9 +88,7 @@ impl<'a> Arguments<'a> {
                 ty,
                 name,
                 default,
-                process_with: &arg.process_with,
-                validator: &arg.validator,
-                secret: arg.secret,
+                marks: arg,
             });
         }
         Ok(all)

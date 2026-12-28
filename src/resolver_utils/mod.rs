@@ -126,7 +126,7 @@ pub use crate::error::InputErrorParts;
 pub use crate::schema_only::{pending, schema_only, schema_only_error, schema_only_input};
 #[doc(hidden)]
 pub use crate::subscription::{
-    NotStarted, Subscribed, subscribe, subscribe_guarded, try_subscribe,
+    NotStarted, Subscribed, SubscriptionTable, subscribe, subscribe_guarded, try_subscribe,
 };
 #[doc(hidden)]
 pub use futures_util::stream::Stream;

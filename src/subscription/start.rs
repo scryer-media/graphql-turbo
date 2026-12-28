@@ -111,12 +111,6 @@ impl<'a> Subscribed<'a> {
         Self(Start::Unknown)
     }
 
-    /// Whether there is no such field.
-    #[must_use]
-    pub const fn is_none(&self) -> bool {
-        matches!(self.0, Start::Unknown)
-    }
-
     /// An argument could not be read.
     pub fn fail(err: ServerError) -> Self {
         Self::stop(Box::new(err))
@@ -232,6 +226,9 @@ pub(crate) trait RootSubscription<K: EventKind>: Send + Sync {
 
 impl<T: SubscriptionType> RootSubscription<Typed> for T {
     fn subscribe<'a>(&'a self, ctx: &'a Context<'a>) -> Start<'a, Typed> {
-        SubscriptionType::subscribe(self, ctx).0
+        match T::FIELDS.slot(ctx.item.node.name.node.as_str()) {
+            Some(slot) => SubscriptionType::subscribe(self, slot, ctx).0,
+            None => Start::Unknown,
+        }
     }
 }
