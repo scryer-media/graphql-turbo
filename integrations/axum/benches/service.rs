@@ -237,7 +237,7 @@ fn protocol() -> GraphQLProtocol {
 mod traced {
     use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
-    use graphql_turbo::extensions::Tracing;
+    use graphql_turbo::extensions::{TellOptions, Tracing};
     use tracing::{
         Event, Metadata, Subscriber,
         level_filters::LevelFilter,
@@ -289,7 +289,7 @@ mod traced {
         let build = || Schema::build(Query, EmptyMutation, Events);
         let plain = build().finish().unwrap();
         let schema = build().extension(Tracing).finish().unwrap();
-        let all = Tracing::config().with_trace_scalars(true);
+        let all = Tracing::with_options(TellOptions::new().with_scalars(true));
         let all = build().extension(all).finish().unwrap();
         let ask = |name: String, schema: &Schema<_, _, _>| {
             measure(

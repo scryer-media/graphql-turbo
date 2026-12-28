@@ -27,7 +27,7 @@ title: 限制
 | `limit_input_values` | 250,000 | 10,000,000 | `TOO_MANY_INPUT_VALUES` | 操作或批量请求读取的、不是写在它自身之中的输入值：变量每使用一次就读取一次，参数则为每个带有该参数的字段所在的对象读取一次。为单个值补上的列表也计算在内，输入对象省略的字段所用的默认值同样计算在内。输入对象在列表、`Box` 或参数中按其 Rust 类型所占的内存计算，每 64 字节计一个。带指数的 `BigDecimal` 按展开后的位数计算。 |
 | `limit_execution_errors` | 10,000 | 500,000 | `TOO_MANY_EXECUTION_ERRORS` | 一个响应中字段的错误，或者一个批量请求的所有响应中的总数。 |
 | `limit_response_bytes` | 64 MiB | 256 MiB | `RESPONSE_TOO_LARGE` | 响应连同其错误的长度，或者一个批量请求的所有响应的总长度。Resolver [查看](context.md#选择集和-lookahead)的选择也计入其中：一个请求的前 1,048,576 个不计，之后每个计一个字节。响应本身未超限、加上这些选择才超限时，错误码为 `TOO_MANY_LOOKAHEAD_SELECTIONS`。 |
-| `limit_waiting` | 2,048 | 2,048 | 无 | 一个请求（或一个批量请求）中同时等待的字段和列表项。它不会拒绝任何请求：达到该数量时，只是推迟开始对象的下一个字段或列表的下一项，响应不变。它也会限制 [`DataLoader` 的批次](dataloader.md#何时加载)大小。 |
+| `limit_waiting` | 2,048 | 2,048 | 无 | 一个请求（或一个批量请求）中同时等待的字段和列表项。它不会拒绝任何请求：达到该数量时，只是推迟开始对象的下一个字段或列表的下一项，响应不变。其中的对象共占用 128 MiB 内存时也是如此。它也会限制 [`DataLoader` 的批次](dataloader.md#何时加载)大小。 |
 | `limit_decoded_bytes` | 16 MiB | 4 GiB | `BAD_USER_INPUT` | 一个 [`Bytes`](custom_scalars.md#字节) 的文本所代表的字节。 |
 | `limit_big_number_digits` | 4,096 | 1,000,000 | `BAD_USER_INPUT` | 一个 [`BigInt` 或 `BigDecimal`](custom_scalars.md#任意大小的数字) 的位数。 |
 
@@ -75,10 +75,9 @@ assert_eq!(response.errors[0].sent_code().as_deref(), Some("ALIAS_LIMIT_EXCEEDED
 
 请求的模式取以下各项中第一个有设置的：
 
-1. `Request::limit_mode`，或者用于批量请求中所有请求的 `BatchRequest::limit_mode`。
-2. 请求数据中的 `LimitMode`。
-3. 会话数据中的 `LimitMode`，例如 WebSocket 的 `on_connection_init` 所返回的数据。
-4. `SchemaBuilder::limit_mode`，未设置时为 `Strict`。传给 `SchemaBuilder::data` 的 `LimitMode` 不起作用。
+1. 请求数据中的 `LimitMode`。`Request::limit_mode` 会把它放入请求数据，`BatchRequest::limit_mode` 则对批量请求中的所有请求这样做。多次设置时，以最后一次为准。
+2. 会话数据中的 `LimitMode`，例如 WebSocket 的 `on_connection_init` 所返回的数据。
+3. `SchemaBuilder::limit_mode`，未设置时为 `Strict`。传给 `SchemaBuilder::data` 的 `LimitMode` 不起作用。
 
 客户端发送的任何内容都不能设置该模式。使用集成时，可以在确认发送者身份之后，通过 `request_data` 将 `LimitMode` 放入请求数据。一个批量请求只有一种模式：只要其中有一个请求是 `Strict`，所有请求就都是 `Strict`。
 
@@ -171,7 +170,7 @@ assert_eq!(
 | --- | --- | --- |
 | 文档的一个值中相互嵌套的列表和对象 | 127 | `RECURSION_LIMIT_EXCEEDED` |
 | 变量类型中相互嵌套的列表 | 128 | `RECURSION_LIMIT_EXCEEDED` |
-| 请求的 JSON 中相互嵌套的列表和对象，包括请求本身 | 127 | 400 `BAD_REQUEST` |
+| 请求的 JSON 中相互嵌套的列表和对象，包括请求本身 | 127 | 400 `INVALID_JSON` |
 
 ## 通过 HTTP 的请求
 
@@ -180,7 +179,7 @@ assert_eq!(
 | 方法 | 默认值 | 状态和错误码 | 计算什么 |
 | --- | --- | --- | --- |
 | `max_json_size` | 16 MiB | 413 `PAYLOAD_TOO_LARGE` | JSON 解压之后的字节。也包括 WebSocket 消息的字节。 |
-| `max_json_values` | 250,000 | 413 `TOO_MANY_INPUT_VALUES` | 一个正文的变量和扩展中的值。 |
+| `max_json_values` | 250,000 | 413 `TOO_MANY_JSON_VALUES` | 一个正文的变量和扩展中的值。 |
 | `max_batch_size` | 1,000 | 422 `BATCH_TOO_LARGE` | 一个批量请求中的请求。`allow_batch(false)` 拒绝所有批量请求。 |
 
 上传的限制在 `http::MultipartOptions` 中，用 `RequestOptions::multipart` 设置：
@@ -198,7 +197,7 @@ assert_eq!(
 
 前四个接受 `None`，表示没有限制。过大的请求错误码是 `PAYLOAD_TOO_LARGE`，文件、部分或头过多的请求是 `UPLOAD_LIMIT_EXCEEDED`。
 
-连接的限制见 [WebSocket](websockets.md#限制)。
+连接的限制见 [WebSocket](websockets.md#限制)。一个连接最多同时有 200 个操作，使用 `LimitMode::SafeMax` 时为 10,000 个。
 
 ## 栈和内存
 

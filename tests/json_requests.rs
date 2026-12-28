@@ -533,7 +533,7 @@ pub async fn test_values_limit() {
     let json: serde_json::Value = serde_json::from_slice(&response.to_json()).unwrap();
     assert_eq!(
         json["errors"][0]["extensions"],
-        serde_json::json!({ "code": "TOO_MANY_INPUT_VALUES", "limit": 250_000 })
+        serde_json::json!({ "code": "TOO_MANY_JSON_VALUES", "limit": 250_000 })
     );
     for (max, fits) in [(100, false), (10_000_000, true)] {
         let received = receive(&body(1_000_000), options().max_json_values(max)).await;
@@ -570,7 +570,8 @@ pub async fn test_get_requests_are_queries() {
         const ALL: &str = "query=query%20Q%7B__typename%7Dmutation%20M%7Bchange%7D\
             subscription%20S%7Becho(value:1)%7D&operationName=";
         for (name, status) in [("Q", 200), ("M", 405), ("S", 405)] {
-            let request = || parse_query_string(&format!("{ALL}{name}")).unwrap();
+            let request =
+                || parse_query_string(&format!("{ALL}{name}"), &RequestOptions::default()).unwrap();
             let streamed = executor.execute_stream(request(), None).next().await;
             for response in [executor.execute(request()).await, streamed.unwrap()] {
                 assert_eq!(response.http_status(), status, "{name} {response:?}");
@@ -658,7 +659,10 @@ pub async fn test_multipart_inside_multipart() {
     )
     .await
     .unwrap_err();
-    assert!(matches!(err, ParseRequestError::InvalidRequest(_)));
+    assert!(matches!(
+        err,
+        ParseRequestError::InvalidMultipart(graphql_turbo::MultipartError::NestedRequest)
+    ));
 }
 
 /// Everything a server answers to these messages, until it has nothing more to

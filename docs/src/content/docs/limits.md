@@ -27,7 +27,7 @@ These are methods of `SchemaBuilder`, for static and dynamic schemas alike:
 | `limit_input_values` | 250,000 | 10,000,000 | `TOO_MANY_INPUT_VALUES` | The input values that the operation, or the batch, reads and does not have itself: a variable is read wherever it is used, and an argument for each object whose field has it. A list that is made around a single value counts as well, and so does the default of a field that an input object leaves out. An input object counts for each 64 bytes that its Rust type takes in a list, in a `Box` or as an argument. A `BigDecimal` with an exponent counts as the digits that it stands for. |
 | `limit_execution_errors` | 10,000 | 500,000 | `TOO_MANY_EXECUTION_ERRORS` | The errors of fields in a response, or in the responses of a batch together. |
 | `limit_response_bytes` | 64 MiB | 256 MiB | `RESPONSE_TOO_LARGE` | The length of a response with its errors, or of the responses of a batch together. A selection that a resolver [looks at](context.md#selection--lookahead) counts a byte too, after the first 1,048,576 of a request. If the response has room but these do not, the code is `TOO_MANY_LOOKAHEAD_SELECTIONS`. |
-| `limit_waiting` | 2,048 | 2,048 | none | The fields and items of a request, or of a batch, that wait at once. This never refuses a request. While so many wait, it holds back the next field of an object or item of a list, and the response is the same. It also bounds [the batches of a `DataLoader`](dataloader.md#when-it-loads). |
+| `limit_waiting` | 2,048 | 2,048 | none | The fields and items of a request, or of a batch, that wait at once. This never refuses a request. While so many wait, it holds back the next field of an object or item of a list, and the response is the same. So it does while the objects among them take 128 MiB. It also bounds [the batches of a `DataLoader`](dataloader.md#when-it-loads). |
 | `limit_decoded_bytes` | 16 MiB | 4 GiB | `BAD_USER_INPUT` | The bytes that the text of one [`Bytes`](custom_scalars.md#bytes) stands for. |
 | `limit_big_number_digits` | 4,096 | 1,000,000 | `BAD_USER_INPUT` | The digits of one [`BigInt` or `BigDecimal`](custom_scalars.md#numbers-of-any-size). |
 
@@ -75,10 +75,9 @@ The safe maximum is not the same as no limit. It is meant to be as far as one re
 
 A request has the mode that the first of these says:
 
-1. `Request::limit_mode`, or `BatchRequest::limit_mode` for all requests of a batch.
-2. A `LimitMode` in the data of the request.
-3. A `LimitMode` in the data of its session, such as what `on_connection_init` returns for a WebSocket.
-4. `SchemaBuilder::limit_mode`, which is `Strict` unless you say otherwise. A `LimitMode` that is given to `SchemaBuilder::data` does nothing.
+1. A `LimitMode` in the data of the request. `Request::limit_mode` puts it there, and `BatchRequest::limit_mode` does so for all requests of a batch. The last one that is set counts.
+2. A `LimitMode` in the data of its session, such as what `on_connection_init` returns for a WebSocket.
+3. `SchemaBuilder::limit_mode`, which is `Strict` unless you say otherwise. A `LimitMode` that is given to `SchemaBuilder::data` does nothing.
 
 Nothing that a client sends sets the mode. With an integration, `request_data` can put a `LimitMode` into the data of a request once you know who sent it. A batch has one mode: if any of its requests is `Strict`, all of them are.
 
@@ -171,7 +170,7 @@ No setting changes these:
 | --- | --- | --- |
 | Lists and objects in each other in a value of a document | 127 | `RECURSION_LIMIT_EXCEEDED` |
 | Lists in each other in the type of a variable | 128 | `RECURSION_LIMIT_EXCEEDED` |
-| Lists and objects in each other in the JSON of a request, with the request itself | 127 | 400 `BAD_REQUEST` |
+| Lists and objects in each other in the JSON of a request, with the request itself | 127 | 400 `INVALID_JSON` |
 
 ## Requests over HTTP
 
@@ -180,7 +179,7 @@ These are methods of `http::RequestOptions`, which the integrations take:
 | Method | Default | Status and code | What it counts |
 | --- | --- | --- | --- |
 | `max_json_size` | 16 MiB | 413 `PAYLOAD_TOO_LARGE` | The bytes of the JSON after decompression. Also those of a message over a WebSocket. |
-| `max_json_values` | 250,000 | 413 `TOO_MANY_INPUT_VALUES` | The values in the variables and extensions of a body. |
+| `max_json_values` | 250,000 | 413 `TOO_MANY_JSON_VALUES` | The values in the variables and extensions of a body. |
 | `max_batch_size` | 1,000 | 422 `BATCH_TOO_LARGE` | The requests of a batch. `allow_batch(false)` refuses all batches. |
 
 `http::MultipartOptions` has those for uploads. `RequestOptions::multipart` takes them:
@@ -198,7 +197,7 @@ These are methods of `http::RequestOptions`, which the integrations take:
 
 The first four take `None` for no limit. A request that is too large has the code `PAYLOAD_TOO_LARGE`, and one with too many files, parts or headers `UPLOAD_LIMIT_EXCEEDED`.
 
-The limits of a connection are on the page of [WebSockets](websockets.md#limits).
+The limits of a connection are on the page of [WebSockets](websockets.md#limits). It has 200 operations at once, and 10,000 with `LimitMode::SafeMax`.
 
 ## Stack and memory
 

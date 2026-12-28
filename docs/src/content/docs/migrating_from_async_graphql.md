@@ -2554,10 +2554,11 @@ Now, for the same:
 # struct Query;
 # #[Object]
 # impl Query { async fn version(&self) -> &str { "1.0" } }
-use graphql_turbo::extensions::Tracing;
+use graphql_turbo::extensions::{TellOptions, Tracing};
 
+let options = TellOptions::new().with_document(true).with_error_messages(true);
 let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
-    .extension(Tracing::config().with_document(true).with_error_messages(true))
+    .extension(Tracing::with_options(options))
     .finish()
     .unwrap();
 ```
@@ -2575,10 +2576,12 @@ OpenTelemetry::new(tracer)
 Now, for the same:
 
 ```rust,ignore
-OpenTelemetry::new(tracer)
-    .with_document(true)
-    .with_variables(true)
-    .with_error_messages(true)
+OpenTelemetry::new(tracer).with_options(
+    TellOptions::new()
+        .with_document(true)
+        .with_variables(true)
+        .with_error_messages(true),
+)
 ```
 
 ### Federation
@@ -2993,7 +2996,7 @@ A request that was executed has status 200, also with errors in it. One that is 
 | 422 | The document, the variables or the name of the operation do not fit, a limit is passed, or the JSON is no GraphQL request |
 | 405 | A mutation or a subscription with `GET`, or a method other than `GET` and `POST` |
 | 406 | The client accepts neither `application/json` nor `application/graphql-response+json` |
-| 413 | The JSON or a file is larger than its limit |
+| 413 | The JSON or a file is larger than its limit, or there are too many values, files, parts or headers |
 | 415 | The content type is not JSON, or `multipart/form-data` without the feature for it, or the body is encoded |
 
 - A `POST` needs the content type `application/json`. Any type, and none, was read as JSON.
@@ -3073,7 +3076,8 @@ With the protocol `graphql-transport-ws`:
 
 - The time for `connection_init` is 3 seconds in both integrations and with both protocols. `WebSocketOptions::connection_init_timeout` changes it.
 - An operation that is refused ends with one `error` message, and no longer with a `next` and a `complete`.
-- A connection has at most 10,000 operations at once, set with `max_operations`. One more ends with an `error` message with the code `TOO_MANY_OPERATIONS`.
+- A client that takes nothing of a message for 30 seconds is let go, with all of its operations. `WebSocketOptions::write_timeout` changes this, and `None` turns it off. The server used to wait without an end.
+- A connection has at most 200 operations at once, set with `max_operations`, and 10,000 with `LimitMode::SafeMax`. One more ends with an `error` message with the code `TOO_MANY_OPERATIONS`.
 - The requests of these operations hold at most about 64 MiB together, set with `max_operations_size`. One more ends in the same way, and its error has the `unit` `BYTES`. For a query, 40 bytes are counted for each of its bytes, as its document stays until the operation ends.
 - With `GraphQLSubscription`, a message has at most `max_json_size` of the `RequestOptions`, which is 16 MiB. In axum it was 64 MiB. A message that is sent as one frame has at most 1 MiB, where axum had 16 MiB. [`WebSocketOptions::max_frame_size`](websockets.md#the-size-of-a-message) raises this.
 - A web page of another host or port than that of the request is refused with status 403. Set `WebSocketOptions::origin_policy` if [your pages are elsewhere](websockets.md#pages-of-other-sites). There was no check.

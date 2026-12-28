@@ -124,7 +124,7 @@ impl Checks {
 }
 
 impl<Query, Mutation, Subscription> SchemaBuilder<Query, Mutation, Subscription> {
-    /// Manually register a input type in the schema.
+    /// Manually register an input type in the schema.
     ///
     /// You can use this function to register schema types that are not directly
     /// referenced.
@@ -134,7 +134,7 @@ impl<Query, Mutation, Subscription> SchemaBuilder<Query, Mutation, Subscription>
         self
     }
 
-    /// Manually register a output type in the schema.
+    /// Manually register an output type in the schema.
     ///
     /// You can use this function to register schema types that are not directly
     /// referenced.

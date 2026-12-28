@@ -20,23 +20,20 @@ query does not contain an anonymous operation as well as a named one.
 It then will validate the document as per the rest of GraphQL's validation rules. The `validation/`
 module handles this, and it works by walking through the entire document once and notifying the
 validation rules on the way to perform their validations and report errors if necessary. If
-`ValidationMode::Fast` is turned on, far far fewer rules are used.
+`ValidationMode::Fast` is turned on, far fewer rules are used.
 
-Also at this stage some non-validators use the same architecture, such as the query depth calculator
-which keeps track of how deeply nested the query gets as the document is walked through.
+The limits of a request, such as its depth and its complexity, are measured by a walk of their own, in
+`validation/costs.rs`. It looks at each fragment once and keeps what it found.
 
 At this point all the unnecessary operations (ones not selected by `operationName`) are dropped, and
 we will execute just one.
 
 At the core of all the resolver logic there are two traits: `InputType` and `OutputType`
 which represent a GraphQL input value and GraphQL output value respectively. `InputType` just
-requires conversions to and from `graphql_turbo::Value`. `OutputType` is an async trait with a
-single method, `resolve`, which takes a field (e.g. `user(name: "sunli829") { display_name }`) and
-resolves it to a single value.
+requires conversions to and from `graphql_turbo::Value`. `OutputType` says what the type is called and
+adds it to the registry. How a value is resolved is said by `resolver_utils::Output`, which it
+requires: that gives the library a view of the value, such as a scalar to write, a list, or an object
+with the table of its fields. The library reads the selection set and writes the response from it.
 
-Scalars and enums are expected to ignore the input and serialize themselves, while objects,
-interfaces and unions are expected to read the selection set in the field and resolve and serialize
-each one of their fields.
-
-As implementing `OutputType::resolve` manually quickly becomes very tedious helpful utilities
-are provided in the `resolver_utils` module and via macros.
+A field of a table has one small function that calls the resolver, and only one whose resolver waits
+has a future. All of this is made by the macros and is not written by hand.

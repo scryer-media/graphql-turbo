@@ -1,17 +1,14 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
-use std::collections::HashSet;
-
-use crate::attrs::{Data, Style};
 use proc_macro2::{Ident, Span, TokenStream};
 use quote::{ToTokens, quote};
-use syn::{Error, Type, spanned::Spanned};
+use syn::{Error, spanned::Spanned};
 
 use crate::{
     Mode,
     args::{self, InterfaceField, RenameRuleExt, RenameTarget, TypeDirectiveLocation},
-    assertion::{Also, Derived, TypeKind, assert_kind},
+    assertion::{Also, Derived, TypeKind, assert_kind, parameters},
     code::code,
     entry::{About, Field, FieldCode, InputMap, InputValue, calls, text_list, yes},
     output_type::OutputType,
@@ -21,6 +18,7 @@ use crate::{
         gen_directive_calls, generate_default, get_crate_path, schema_type, type_name_of,
         without_lifetimes,
     },
+    variant::{check_unique, single_types},
 };
 
 pub fn generate(interface_args: &args::Interface, mode: Mode) -> GeneratorResult<TokenStream> {
@@ -41,61 +39,18 @@ fn expand(interface_args: &args::Interface, mode: Mode) -> GeneratorResult<Token
     let crate_name = get_crate_path(&interface_args.crate_path, interface_args.internal);
     let ident = &interface_args.ident;
     let interface = ident;
-    let type_params = interface_args.generics.type_params().collect::<Vec<_>>();
     let (impl_generics, ty_generics, where_clause) = interface_args.generics.split_for_impl();
-
-    let type_params_with_bounds: Vec<TokenStream> = type_params
-        .iter()
-        .map(|tp| {
-            let ident = &tp.ident;
-            let existing_bounds = &tp.bounds;
-
-            let where_bounds: Vec<_> = interface_args
-                .generics
-                .where_clause
-                .iter()
-                .flat_map(|wc| &wc.predicates)
-                .filter_map(|pred| {
-                    if let syn::WherePredicate::Type(pt) = pred
-                        && let syn::Type::Path(type_path) = &pt.bounded_ty
-                        && type_path.path.is_ident(ident)
-                    {
-                        return Some(&pt.bounds);
-                    }
-                    None
-                })
-                .flatten()
-                .collect();
-
-            if existing_bounds.is_empty() && where_bounds.is_empty() {
-                quote!(#ident)
-            } else if where_bounds.is_empty() {
-                quote!(#tp)
-            } else if existing_bounds.is_empty() {
-                quote!(#ident: #(#where_bounds)+*)
-            } else {
-                quote!(#ident: #existing_bounds #(+ #where_bounds)*)
-            }
-        })
-        .collect();
-
-    let s = match &interface_args.data {
-        Data::Enum(s) => s,
-        _ => {
-            return Err(
-                Error::new_spanned(ident, "Interface can only be applied to an enum.").into(),
-            );
-        }
-    };
+    let parameters = parameters(&interface_args.generics);
+    let variants = single_types(&interface_args.data, ident, "Interface")?;
+    check_unique(&variants)?;
     let mut enum_names = Vec::new();
-    let mut enum_items = HashSet::new();
     let mut type_into_impls = Vec::new();
 
     let directives = gen_directive_calls(
         &crate_name,
         &interface_args.directives,
         TypeDirectiveLocation::Interface,
-    );
+    )?;
     let type_name = interface_args
         .name
         .clone()
@@ -113,65 +68,31 @@ fn expand(interface_args: &args::Interface, mode: Mode) -> GeneratorResult<Token
     let mut members = Vec::new();
     let mut views = Vec::new();
 
-    for variant in s {
+    for (variant, ty) in variants {
         let enum_name = &variant.ident;
-        let ty = match variant.fields.style {
-            Style::Tuple if variant.fields.fields.len() == 1 => &variant.fields.fields[0],
-            Style::Tuple => {
-                return Err(Error::new_spanned(
-                    enum_name,
-                    "Only single value variants are supported",
-                )
-                .into());
-            }
-            Style::Unit => {
-                return Err(
-                    Error::new_spanned(enum_name, "Empty variants are not supported").into(),
-                );
-            }
-            Style::Struct => {
-                return Err(Error::new_spanned(
-                    enum_name,
-                    "Variants with named fields are not supported",
-                )
-                .into());
-            }
-        };
+        let assertion = assert_kind(
+            &crate_name,
+            &parameters,
+            &without_lifetimes(ty),
+            TypeKind::InterfaceMember,
+        );
 
-        if let Type::Path(p) = ty.parsed() {
-            // This validates that the field type wasn't already used
-            if !enum_items.insert(quote!(#p).to_string()) {
-                return Err(
-                    Error::new_spanned(ty, "This type already used in another variant").into(),
-                );
-            }
+        type_into_impls.push(code! {[assertion, impl_generics, ty, ident, ty_generics, where_clause, enum_name]
+            #assertion
 
-            let assertion = assert_kind(
-                &crate_name,
-                &quote!(#(#type_params_with_bounds),*),
-                &without_lifetimes(p),
-                TypeKind::InterfaceMember,
-            );
-
-            type_into_impls.push(code! {[assertion, impl_generics, p, ident, ty_generics, where_clause, enum_name]
-                #assertion
-
-                impl #impl_generics ::std::convert::From<#p> for #ident #ty_generics #where_clause {
-                    fn from(obj: #p) -> Self {
-                        #ident::#enum_name(obj)
-                    }
+            impl #impl_generics ::std::convert::From<#ty> for #ident #ty_generics #where_clause {
+                fn from(obj: #ty) -> Self {
+                    #ident::#enum_name(obj)
                 }
-            });
-            enum_names.push((enum_name, at(p.span())));
+            }
+        });
+        enum_names.push((enum_name, at(ty.span())));
 
-            members.push(quote!(#p));
+        members.push(quote!(#ty));
 
-            views.push(code! {[ident, enum_name, crate_name]
-                #ident::#enum_name(obj) => #crate_name::resolver_utils::Output::view(obj)
-            });
-        } else {
-            return Err(Error::new_spanned(ty, "Invalid type").into());
-        }
+        views.push(code! {[ident, enum_name, crate_name]
+            #ident::#enum_name(obj) => #crate_name::resolver_utils::Output::view(obj)
+        });
     }
 
     let mut methods = Vec::new();
@@ -255,7 +176,7 @@ fn expand(interface_args: &args::Interface, mode: Mode) -> GeneratorResult<Token
                     &crate_name,
                     &arg.directives,
                     TypeDirectiveLocation::ArgumentDefinition,
-                ),
+                )?,
             ));
         }
 
@@ -317,7 +238,7 @@ fn expand(interface_args: &args::Interface, mode: Mode) -> GeneratorResult<Token
                     &crate_name,
                     directives,
                     TypeDirectiveLocation::FieldDefinition,
-                ),
+                )?,
                 ..FieldCode::default()
             },
         ));

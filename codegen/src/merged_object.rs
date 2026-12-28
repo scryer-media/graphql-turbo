@@ -43,18 +43,16 @@ pub fn generate(object_args: &args::MergedObject, mode: Mode) -> GeneratorResult
         &crate_name,
         &object_args.directives,
         TypeDirectiveLocation::Object,
-    );
+    )?;
 
     let desc = description_if_any(&object_args.attrs)?;
 
     let s = match &object_args.data {
         Data::Struct(e) => e,
         _ => {
-            return Err(Error::new_spanned(
-                ident,
-                "MergedObject can only be applied to an struct.",
-            )
-            .into());
+            return Err(
+                Error::new_spanned(ident, "MergedObject can only be applied to a struct.").into(),
+            );
         }
     };
 

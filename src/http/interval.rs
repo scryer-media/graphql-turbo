@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
-//! The timer of what is sent only to say that a client or a server is still there.
+//! The timer that says whether a client or a server is still there.
 
 use std::{
     sync::Arc,
@@ -33,6 +33,14 @@ impl Interval {
     /// Starts it, again if it runs already.
     pub(super) fn start(&mut self) {
         self.delay = Some(self.timer.delay(self.interval));
+    }
+
+    pub(super) fn stop(&mut self) {
+        self.delay = None;
+    }
+
+    pub(super) const fn is_running(&self) -> bool {
+        self.delay.is_some()
     }
 
     /// Starts it if it does not run, and again each time it is ready. Nothing is lost if

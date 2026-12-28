@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
-#![cfg(feature = "persisted-queries")]
 //! `ETag`, `If-None-Match`, `Cache-Control` and `Vary` of a response.
+
+#![cfg(feature = "resolvers")]
 
 use graphql_turbo::{http::RequestOptions, *};
 

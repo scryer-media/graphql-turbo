@@ -87,7 +87,7 @@ let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
 <div class="wire back"><span>服务端 · 304 · 复用已存正文</span></div>
 </figure>
 
-`"v1"` 代表服务端生成的标签。如果响应有变化，服务端会发送新正文和新标签。要使用条件请求，请启用 `persisted-queries` 特性并设置 `RequestOptions::conditional_get`。
+`"v1"` 代表服务端生成的标签。如果响应有变化，服务端会发送新正文和新标签。要使用条件请求，请设置 `RequestOptions::conditional_get`。
 
 ```rust
 # extern crate graphql_turbo;

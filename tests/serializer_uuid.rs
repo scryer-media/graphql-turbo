@@ -14,8 +14,6 @@ struct AssetId(pub uuid::Uuid);
 graphql_turbo::scalar!(AssetId);
 
 #[tokio::test]
-/// Test case for
-/// https://github.com/async-graphql/async-graphql/issues/603
 pub async fn test_serialize_uuid() {
     let generated_uuid = uuid::Uuid::new_v4();
 

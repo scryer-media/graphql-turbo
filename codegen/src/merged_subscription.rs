@@ -41,7 +41,7 @@ pub fn generate(
         _ => {
             return Err(Error::new_spanned(
                 ident,
-                "MergedSubscription can only be applied to an struct.",
+                "MergedSubscription can only be applied to a struct.",
             )
             .into());
         }

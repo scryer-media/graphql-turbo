@@ -13,7 +13,7 @@ use axum::{
     Error,
     body::Body,
     extract::{
-        FromRequestParts, WebSocketUpgrade,
+        FromRequestParts,
         ws::{CloseFrame, Message},
     },
     http::{Request, Response, StatusCode, request::Parts},
@@ -28,16 +28,16 @@ use graphql_turbo::{
         RequestOptions, WebSocketConnection, WebSocketOptions, WebSocketProtocols, WsClosed,
         WsFrame, WsMessage, WsTransport,
     },
-    runtime::TokioTimer,
+    runtime::{Spawn, TokioSpawner, TokioTimer},
 };
 use tower_service::Service;
 #[cfg(feature = "tracing")]
 use tracing::{Instrument, Span};
-use tungstenite::error::CapacityError;
 
 use crate::{
     extract::{self, RequestData},
     response,
+    socket::{self, Socket},
 };
 
 /// A GraphQL protocol extractor.
@@ -189,9 +189,7 @@ async fn upgrade(
     let protocol = options
         .accept(&extract::head(&parts))
         .map_err(|refusal| refusal.to_response().map(response::body))?;
-    let upgrade = WebSocketUpgrade::from_request_parts(&mut parts, &())
-        .await
-        .map_err(IntoResponse::into_response)?;
+    let (response, upgraded) = socket::accept(&mut parts, protocol).await?;
     let mut data = Data::default();
     if let Some(set) = &service.request_data {
         set(&parts, &mut data);
@@ -200,26 +198,24 @@ async fn upgrade(
     #[cfg(feature = "tracing")]
     let span = Span::current();
 
-    let max_frame_size = options.frame_limit();
     let request_options = extract::options(&parts.extensions);
-    // The connection is what refuses a message, so that the client gets the reason. This one
-    // only counts whole frames, so it needs room for one more.
-    let max_message_size = request_options.max_json_size.saturating_add(max_frame_size);
-    let upgrade = upgrade
-        .protocols([protocol.sec_websocket_protocol()])
-        .max_frame_size(max_frame_size)
-        .max_message_size(max_message_size)
-        .read_buffer_size(options.read_buffer());
-    Ok(upgrade.on_upgrade(move |socket| {
-        let task = GraphQLWebSocket::new(socket, service.executor, GraphQLProtocol(protocol))
-            .options(&options)
-            .request_options(&request_options)
-            .with_data(data)
-            .serve();
-        #[cfg(feature = "tracing")]
-        let task = task.instrument(span);
-        task
-    }))
+    let connection = WebSocketConnection::new(service.executor, protocol)
+        .options(&options)
+        .request_options(&request_options)
+        .connection_data(data);
+    let task = async move {
+        // It fails if the client is gone before it has the response.
+        if let Ok(upgraded) = upgraded.await {
+            let socket = Socket::new(upgraded, &options, request_options.max_json_size);
+            connection.serve(socket, TokioTimer::default()).await;
+        }
+    };
+    #[cfg(feature = "tracing")]
+    let task = task.instrument(span);
+    TokioSpawner::current()
+        .spawn_obj(Box::pin(task).into())
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())?;
+    Ok(response)
 }
 
 /// A Websocket connection for GraphQL subscription.
@@ -229,11 +225,14 @@ async fn upgrade(
 /// with [`OriginPolicy::check`](graphql_turbo::http::OriginPolicy::check) first. A
 /// [`GraphQLSubscription`] does that.
 ///
-/// It also sets [`max_frame_size`](WebSocketUpgrade::max_frame_size),
-/// [`max_message_size`](WebSocketUpgrade::max_message_size) and
-/// [`read_buffer_size`](WebSocketUpgrade::read_buffer_size) itself. Without them axum makes
+/// It also sets `max_frame_size`, `max_message_size` and `read_buffer_size` of the
+/// [`WebSocketUpgrade`](axum::extract::WebSocketUpgrade) itself. Without them axum makes
 /// place for a frame of 16 MiB as soon as a client says that it sends one, and each
 /// connection keeps 128 KiB to read into.
+///
+/// A socket of axum keeps its buffers until it is closed: as much as the longest frame of
+/// the client and the longest message that was sent. That of a [`GraphQLSubscription`] gives
+/// them back.
 pub struct GraphQLWebSocket {
     connection: WebSocketConnection,
     // An application has its own copy of what is generic over its executor, its callbacks
@@ -249,7 +248,7 @@ impl GraphQLWebSocket {
     {
         Self {
             connection: WebSocketConnection::new(executor.into_any(), protocol.0),
-            socket: Box::new(Socket(Box::pin(stream))),
+            socket: Box::new(Messages(Box::pin(stream))),
         }
     }
 
@@ -337,9 +336,10 @@ impl GraphQLWebSocket {
     }
 }
 
-struct Socket<S>(Pin<Box<S>>);
+/// A socket of axum, or anything else with its messages.
+struct Messages<S>(Pin<Box<S>>);
 
-impl<S> WsTransport for Socket<S>
+impl<S> WsTransport for Messages<S>
 where
     S: Stream<Item = Result<Message, Error>> + Sink<Message>,
 {
@@ -379,16 +379,10 @@ where
     }
 }
 
-/// Whether a frame or a message has more bytes than the connection was accepted with. axum
-/// has the error of its WebSocket library without naming its type.
+/// axum has the error of its WebSocket library without naming its type.
 fn is_too_large(error: &Error) -> bool {
     let error = error.source().and_then(|error| error.downcast_ref());
-    matches!(
-        error,
-        Some(tungstenite::Error::Capacity(
-            CapacityError::MessageTooLong { .. }
-        ))
-    )
+    error.is_some_and(socket::is_too_large)
 }
 
 /// The two halves of a socket.

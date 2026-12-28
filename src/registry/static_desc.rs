@@ -32,8 +32,8 @@ use crate::{
 use super::{
     CacheControl, ComputeComplexityFn, Deprecation, EnumBuilder, EnumValueDef, Identity,
     InputObjectBuilder, MetaEnumValue, MetaField, MetaInputValue, MetaType, MetaTypeId,
-    MetaVisibleFn, ObjectBuilder, Registry, Text, UnionBuilder, add_field, add_input_value,
-    enum_value, enum_values, list_name,
+    MetaVisibleFn, ObjectBuilder, Registry, SchemaError, Text, UnionBuilder, add_field,
+    add_input_value, enum_value, enum_values, list_name,
 };
 
 use crate::hash::{IndexMap, IndexSet};
@@ -1095,8 +1095,13 @@ impl Registry {
     #[doc(hidden)]
     pub fn create_implementors(&mut self, one_of: TypeRef, interface: Text) -> IndexSet<Text> {
         let TypeKind::OneOf(members) = one_of.table().kind else {
-            // An interface without implementors would be a wrong schema.
-            unreachable!("`Interface` gives a `OneOf` with the implementors")
+            // `Interface` gives one. An interface without implementors would be a wrong
+            // schema, so there is none.
+            self.error.get_or_insert_with(|| SchemaError::UnknownType {
+                at: interface.to_string(),
+                name: one_of.table().rust_typename.to_string(),
+            });
+            return IndexSet::default();
         };
         let names = self.create_members(members);
         for name in &names {
@@ -1189,8 +1194,14 @@ impl Registry {
         };
         let rust_typename = table.rust_typename;
         match table.kind {
-            // These have code, which is what makes them.
-            TypeKind::Code | TypeKind::CodeObject | TypeKind::OneOf(_) => unreachable!(),
+            // These have code, which is what makes them. Without it, the checks of the
+            // schema refuse an object that has no fields.
+            TypeKind::Code | TypeKind::CodeObject => {
+                ObjectBuilder::new(name, IndexMap::default()).build()
+            }
+            TypeKind::OneOf(members) => {
+                UnionBuilder::new(name, self.create_members(members)).build()
+            }
             TypeKind::Object(_, object) | TypeKind::ObjectOf(_, object) => {
                 let fields = match *table.kind {
                     TypeKind::ObjectOf(fields, _) => fields,

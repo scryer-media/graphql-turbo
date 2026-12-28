@@ -430,7 +430,7 @@ async fn a_variable_in_a_one_of_is_not_nullable() {
 
 #[tokio::test]
 async fn a_one_of_has_one_field_whatever_the_variables_are() {
-    let one = "\"by\", Oneof input objects requires have exactly one field";
+    let one = "\"by\", Oneof input objects require exactly one field";
     let null = "\"by\", Oneof Input Objects require that exactly one field must be supplied and that field must not be null";
 
     for (query, message) in [
@@ -462,9 +462,7 @@ async fn literals_are_checked_around_variables() {
     let query = "query($by: By!) { filter(filters: { by: $by }) }";
     assert_eq!(
         search(query, value!({ "by": { "id": 1, "name": "a" } })).await,
-        [
-            "1:7 Invalid value for variable \"by\", Oneof input objects requires have exactly one field"
-        ]
+        ["1:7 Invalid value for variable \"by\", Oneof input objects require exactly one field"]
     );
 }
 

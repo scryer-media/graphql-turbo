@@ -28,7 +28,7 @@ use crate::{
     utils::{
         GeneratorResult, InputArg, Named, Names, Text, allow_async, converted_number, default_text,
         extract_input_args, gen_complexity, gen_directive_calls, generate_default, get_cfg_attrs,
-        get_rustdoc, parse_graphql_attrs, quiet, schema_type,
+        get_rustdoc, is_context, parse_graphql_attrs, quiet, schema_type, ungrouped,
     },
     wait,
 };
@@ -114,7 +114,7 @@ pub fn register_args(
                 crate_name,
                 &arg.directives,
                 TypeDirectiveLocation::ArgumentDefinition,
-            ),
+            )?,
         ))
     };
     args.iter().map(register).collect()
@@ -233,7 +233,7 @@ impl Resolvers<'_> {
                     crate_name,
                     &field.directives,
                     TypeDirectiveLocation::FieldDefinition,
-                ),
+                )?,
                 to_list: self.complex,
             },
         );
@@ -454,7 +454,8 @@ fn derive(
     method.sig.output = parse_quote!(-> #crate_name::Result<#into>);
 
     let inputs = &mut method.sig.inputs;
-    let has_context = matches!(inputs.get(1), Some(FnArg::Typed(pat)) if is_context(&pat.ty));
+    let has_context = matches!(inputs.get(1), Some(FnArg::Typed(pat))
+        if matches!(ungrouped(&pat.ty), Type::Reference(ty) if is_context(ty)));
     if !has_context && !inputs.is_empty() {
         inputs.insert(1, parse_quote!(__ctx: &#crate_name::Context<'_>));
     }
@@ -487,18 +488,6 @@ fn derive(
     };
     method.block = parse_quote!({ ::std::result::Result::Ok(#value) });
     Ok(method)
-}
-
-/// Whether a type is a reference to a `Context`.
-fn is_context(ty: &Type) -> bool {
-    match ty {
-        Type::Group(group) => is_context(&group.elem),
-        Type::Reference(reference) => matches!(
-            &*reference.elem,
-            Type::Path(path) if path.path.segments.last().is_some_and(|it| it.ident == "Context")
-        ),
-        _ => false,
-    }
 }
 
 /// Refuses an attribute that only the other of the two macros has.

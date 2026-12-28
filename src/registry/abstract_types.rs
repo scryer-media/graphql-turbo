@@ -135,7 +135,7 @@ impl Registry {
                     let policy = self.field_cache_control(object, field).merge(cache_control);
                     of_field.cache_control = of_field.cache_control.merge(&policy);
                 }
-                if field.calculates_complexity() {
+                if field.complexity().is_some() {
                     of_field.costs.push((at, field_at));
                 } else {
                     of_field.has_default_cost = true;
@@ -152,7 +152,8 @@ impl Registry {
         ty.fields().is_some()
             && ty.possible_types().into_iter().flatten().any(|name| {
                 let fields = self.types.get(name).and_then(MetaType::fields);
-                fields.is_some_and(|fields| fields.values().any(MetaField::calculates_complexity))
+                fields
+                    .is_some_and(|fields| fields.values().any(|field| field.complexity().is_some()))
             })
     }
 

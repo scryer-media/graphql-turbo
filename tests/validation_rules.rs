@@ -608,11 +608,11 @@ async fn one_of() {
         ("query A($a: String! = \"a\") { takes(by: {name: $a}) }", &[]),
         (
             "{ takes(by: {}) }",
-            &["1:9 Invalid value for argument \"by\", Oneof input objects requires have exactly one field"],
+            &["1:9 Invalid value for argument \"by\", Oneof input objects require exactly one field"],
         ),
         (
             "{ takes(by: {id: 1, name: \"a\"}) }",
-            &["1:9 Invalid value for argument \"by\", Oneof input objects requires have exactly one field"],
+            &["1:9 Invalid value for argument \"by\", Oneof input objects require exactly one field"],
         ),
         (
             "{ takes(by: {id: null}) }",

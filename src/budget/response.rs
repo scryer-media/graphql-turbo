@@ -9,7 +9,7 @@ use graphql_turbo_value::Rendered;
 
 use super::{Counters, Meter};
 use crate::{
-    ErrorCode, JsonWriter, LimitKind, PathSegment, Response, ServerError, ServerResult, Value,
+    ErrorCode, JsonWriter, PathSegment, Response, ServerError, ServerResult, Value,
     document_cache::PreparedOperation, error_order, validation::Limits,
 };
 
@@ -71,8 +71,7 @@ impl Counters {
     /// resolves it gives up then: a field with an error does not become null, but
     /// the whole operation ends with the error.
     pub(crate) fn is_over(&self, limits: &Limits) -> bool {
-        // One that is refused for its plans is too long for any limit.
-        self.bytes.load(Ordering::Relaxed) > limits.response_bytes.min(usize::MAX / 2)
+        self.bytes.load(Ordering::Relaxed) > limits.response_bytes
             || self.errors.load(Ordering::Relaxed) as usize > limits.execution_errors
     }
 
@@ -96,29 +95,24 @@ impl Counters {
         let looked_at = self.looked_at.load(Ordering::Relaxed);
         // What the response has without the selections that count as some of it.
         let written = bytes.saturating_sub(looked_at.saturating_sub(limits.looked_at) as usize);
-        let (kind, code, message) = if bytes > limits.response_bytes
-            && written <= limits.response_bytes
-        {
+        let (code, message) = if bytes > limits.response_bytes && written <= limits.response_bytes {
             (
-                LimitKind::ResponseBytes,
                 ErrorCode::TooManyLookaheadSelections,
                 "Resolvers look at too many selections. Ask for fewer fields, or for fewer items \
                  at a time.",
             )
         } else if bytes > limits.response_bytes {
             (
-                LimitKind::ResponseBytes,
                 ErrorCode::ResponseTooLarge,
                 "The response is too large. Ask for fewer fields, or for fewer items at a time.",
             )
         } else {
             (
-                LimitKind::ExecutionErrors,
                 ErrorCode::TooManyExecutionErrors,
                 "Too many fields of the response have an error.",
             )
         };
-        Err(ServerError::coded(code, message, None).with_limit(kind, limits, None))
+        Err(limits.refuse(code, message, None, None))
     }
 }
 

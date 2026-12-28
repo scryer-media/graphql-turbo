@@ -7,7 +7,7 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use super::{Counters, Meter};
-use crate::{ErrorCode, LimitKind, ServerError, validation::Limits};
+use crate::{ErrorCode, ServerError, validation::Limits};
 
 /// How many selections went into the plans of a request.
 ///
@@ -57,8 +57,9 @@ impl Meter<'_> {
     }
 }
 
-/// Set in the length of an answer that is refused for its plans. No response is as long.
-const REFUSED: usize = 1 << (usize::BITS - 1);
+/// Set in the length of an answer that is refused for its plans. No response is as long,
+/// and no limit: see [`Limits::MOST_BYTES`].
+const REFUSED: usize = Limits::MOST_BYTES + 1;
 
 impl Counters {
     /// Ends the answer as a response does that is too long. So all that looks whether there
@@ -84,13 +85,13 @@ impl Counters {
 
 fn too_many(limits: &Limits) -> ServerError {
     let limit = limits.selections;
-    ServerError::coded(
+    limits.refuse(
         ErrorCode::TooManySelections,
         format!(
             "The query has more than `{limit}` selections if each counts for every type of \
              object it is resolved on"
         ),
         None,
+        None,
     )
-    .with_limit(LimitKind::Selections, limits, None)
 }
