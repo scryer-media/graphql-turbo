@@ -285,7 +285,7 @@ impl<'a> Supplied<'a> {
     pub(crate) fn get(&mut self) -> &Value {
         static NULL: Value = Value::Null;
         if let Source::WrittenList(..) | Source::WrittenObject(..) = self.from {
-            self.from = Source::from(self.take());
+            self.copy_written();
         }
         match &self.from {
             Source::Lent(value) => value,
@@ -294,11 +294,26 @@ impl<'a> Supplied<'a> {
         }
     }
 
+    /// Puts a copy in place of a list or an object that is written in the query. It is not in
+    /// [`get`](Self::get), as the reader of each scalar has that.
+    #[cold]
+    #[inline(never)]
+    fn copy_written(&mut self) {
+        self.from = Source::from(self.take());
+    }
+
     /// The value of a field of an input object, each of which is read once. What was
     /// owned stays there as null: to take the name out as well would need the hash of
     /// it.
     #[inline]
     pub(crate) fn field(&mut self, name: &str) -> Self {
+        self.field_in_loop(name)
+    }
+
+    /// The same for the one loop that reads all of the fields of a table, which has no call
+    /// for it.
+    #[cfg_attr(not(unoptimized), inline(always))]
+    pub(super) fn field_in_loop(&mut self, name: &str) -> Self {
         let from = match &mut self.from {
             Source::Lent(Value::Object(values)) => {
                 find_field(values, name).map_or(Source::Absent, Source::Lent)

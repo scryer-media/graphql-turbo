@@ -313,27 +313,25 @@ pub(crate) fn write_raw(out: &mut Vec<u8>, json: &[u8]) {
 pub(crate) fn write_int(out: &mut Vec<u8>, value: i64) {
     match u64::try_from(value) {
         Ok(value) => write_uint(out, value),
-        Err(_) => escape::append(out, itoa::Buffer::new().format(value).as_bytes()),
+        Err(_) => escape::append_negative(out, value),
     }
 }
 
 /// Writes an integer without a sign.
 #[doc(hidden)]
 pub fn write_uint(out: &mut Vec<u8>, value: u64) {
-    if value < 10 {
-        out.push(b'0' + value as u8);
-    } else if value < 10_000 {
-        // All four digits are made at once, and the zeros before the first one that
-        // counts are shifted out.
-        let value = value as u32;
-        let digits = [value / 1000, value / 100 % 10, value / 10 % 10, value % 10];
-        let digits = u32::from_le_bytes(digits.map(|digit| b'0' + digit as u8));
-        let zeros = u32::from(value < 1000) + u32::from(value < 100);
-        let text = (digits >> (8 * zeros)).to_le_bytes();
-        escape::append_start(out, &text, 4 - zeros as usize);
-    } else {
-        escape::append(out, itoa::Buffer::new().format(value).as_bytes());
-    }
+    escape::append_uint(out, value);
+}
+
+/// The text of a number between 10 and 9,999, and how much of it counts.
+#[inline(always)]
+pub(crate) fn few_digits(value: u32) -> ([u8; 4], usize) {
+    // All four digits are made at once, and the zeros before the first one that
+    // counts are shifted out.
+    let digits = [value / 1000, value / 100 % 10, value / 10 % 10, value % 10];
+    let digits = u32::from_le_bytes(digits.map(|digit| b'0' + digit as u8));
+    let zeros = u32::from(value < 1000) + u32::from(value < 100);
+    ((digits >> (8 * zeros)).to_le_bytes(), 4 - zeros as usize)
 }
 
 /// Writes a float that is finite.

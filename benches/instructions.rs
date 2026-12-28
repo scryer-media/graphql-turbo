@@ -160,6 +160,57 @@ impl Wide {
     }
 }
 
+/// A row of long integers, as ids, times and counters are. The last three are negative.
+#[derive(SimpleObject, Clone)]
+struct Long16 {
+    id: i64,
+    account: u64,
+    owner: i64,
+    parent: u64,
+    trace: u64,
+    created: i64,
+    updated: i64,
+    seen: i64,
+    created_ms: i64,
+    updated_ms: i64,
+    views: u32,
+    bytes: u64,
+    hits: i32,
+    balance: i64,
+    change: i32,
+    offset: i64,
+}
+
+/// Lists of 1,000 integers whose lengths cannot be foreseen.
+struct Long {
+    rows: Vec<Long16>,
+    ints: Vec<i32>,
+    any: Vec<i64>,
+    signed: Vec<i32>,
+}
+
+#[Object]
+impl Long {
+    async fn rows(&self) -> &Vec<Long16> {
+        &self.rows
+    }
+
+    /// Of 5 to 10 digits.
+    async fn ints(&self) -> &Vec<i32> {
+        &self.ints
+    }
+
+    /// Of 1 to 19 digits.
+    async fn any(&self) -> &Vec<i64> {
+        &self.any
+    }
+
+    /// Of 1 to 10 digits, half of them negative.
+    async fn signed(&self) -> &Vec<i32> {
+        &self.signed
+    }
+}
+
 /// What comes in pages, and what comes one after the other.
 struct Pages(Held);
 
@@ -1268,6 +1319,7 @@ fn main() {
     }
 
     wide();
+    long();
     pages(&row);
     #[cfg(feature = "tracing")]
     traced();
@@ -1310,6 +1362,86 @@ fn wide() {
             let request = Request::new(&*query).variables(variables.clone());
             let response = schema.execute(request).now_or_never().unwrap();
             assert!(response.is_ok(), "{:?}", response.errors);
+        });
+    }
+}
+
+/// Integers of many digits, in objects and in lists.
+fn long() {
+    let mut state = 1_u64;
+    // One of so many digits.
+    let mut digits = |count: u32| {
+        // The constants of splitmix64.
+        state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut mixed = state;
+        mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        mixed ^= mixed >> 31;
+        let least = 10_u64.pow(count - 1);
+        let most = (9 * least).min(i64::MAX as u64 - least);
+        (least + mixed % most) as i64
+    };
+    // Of ten digits, those that an `i32` has.
+    let small = |value: i64| (value % i64::from(i32::MAX)) as i32;
+
+    let rows = (0..100).map(|_| Long16 {
+        id: digits(10),
+        account: digits(12) as u64,
+        owner: digits(18),
+        parent: digits(19) as u64,
+        trace: digits(16) as u64,
+        created: 1_700_000_000 + digits(7),
+        updated: 1_700_000_000 + digits(8),
+        seen: 1_700_000_000 + digits(6),
+        created_ms: 1_700_000_000_000 + digits(10),
+        updated_ms: 1_700_000_000_000 + digits(11),
+        views: digits(6) as u32,
+        bytes: digits(8) as u64,
+        hits: digits(7) as i32,
+        balance: -digits(9),
+        change: -digits(5) as i32,
+        offset: -digits(12),
+    });
+    let rows = rows.collect();
+    let mut length = 0;
+    // Each length as often as the others, in an order without a pattern.
+    let mut lengths = |from: u32, to: u32| {
+        length = (length * 21 + 13) % 1009;
+        from + length % (to - from + 1)
+    };
+    let long = Long {
+        rows,
+        ints: (0..1000).map(|_| small(digits(lengths(5, 10)))).collect(),
+        any: (0..1000).map(|_| digits(lengths(1, 19))).collect(),
+        signed: (0..1000)
+            .map(|at| {
+                let value = small(digits(lengths(1, 10)));
+                if lengths(0, 1) == at % 2 {
+                    -value
+                } else {
+                    value
+                }
+            })
+            .collect(),
+    };
+    let schema = Schema::build(long, EmptyMutation, EmptySubscription)
+        .document_cache(cache())
+        .int_width(IntWidth::Bits64)
+        .finish()
+        .unwrap();
+    for (name, query) in [
+        (
+            "long-16",
+            "{ rows { id account owner parent trace created updated seen createdMs updatedMs \
+             views bytes hits balance change offset } }",
+        ),
+        ("list-5-10", "{ ints }"),
+        ("list-1-19", "{ any }"),
+        ("list-signed", "{ signed }"),
+    ] {
+        measure(name, 1000, || {
+            let response = schema.execute(query).now_or_never().unwrap();
+            assert!(response.is_ok());
         });
     }
 }

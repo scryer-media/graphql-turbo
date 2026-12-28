@@ -7,7 +7,7 @@ use crate::{
     InputType, InputValueError, InputValueResult, JsonWriter, Output, OutputType, Scalar,
     ScalarType, Value, registry,
     registry::Registry,
-    resolver_utils::{InputErrorParts, Returned, Source, Supplied, View, from_read},
+    resolver_utils::{InputErrorParts, Returned, Shown, Shows, Source, Supplied, View, from_read},
 };
 
 /// The `String` scalar type represents textual data, represented as UTF-8
@@ -15,6 +15,8 @@ use crate::{
 /// represent free-form human-readable text.
 #[Scalar(internal)]
 impl ScalarType for String {
+    const SHOWN: Shown<Self> = Shown::<Self>::DIRECT;
+
     fn parse(value: Value) -> InputValueResult<Self> {
         match value {
             Value::String(s) => Ok(s),
@@ -93,6 +95,8 @@ impl_input_string_for_smart_ptr!(Box<str>);
 impl_input_string_for_smart_ptr!(std::sync::Arc<str>);
 
 impl OutputType for str {
+    const SHOWS: Shows<Self> = Shows::text();
+
     fn type_name() -> Cow<'static, str> {
         Cow::Borrowed("String")
     }

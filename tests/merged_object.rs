@@ -930,3 +930,66 @@ type Untimed {
         assert_eq!(response.cache_control.max_age, expected, "{query}");
     }
 }
+
+/// Fields of a part, of a part in that one and of another part, in any order.
+#[tokio::test]
+async fn fields_of_many_parts_take_turns() {
+    #[derive(SimpleObject)]
+    struct A {
+        a: i32,
+        b: i32,
+    }
+
+    #[derive(SimpleObject)]
+    struct B {
+        c: i32,
+        d: i32,
+    }
+
+    #[derive(SimpleObject)]
+    struct C {
+        e: i32,
+    }
+
+    #[derive(MergedObject)]
+    struct Inner(A, B);
+
+    #[derive(MergedObject)]
+    struct Outer(C, Inner);
+
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn outer(&self) -> Vec<Outer> {
+            (0..2)
+                .map(|n| n * 10)
+                .map(|n| {
+                    let inner = Inner(A { a: n + 1, b: n + 2 }, B { c: n + 3, d: n + 4 });
+                    Outer(C { e: n + 5 }, inner)
+                })
+                .collect()
+        }
+    }
+
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+    let query = "{ outer { a b e t: __typename e2: e c a2: a d d2: d t2: __typename b2: b } }";
+    let row = |n: i32| {
+        format!(
+            r#"{{"a":{},"b":{},"e":{},"t":"Outer","e2":{},"c":{},"a2":{},"d":{},"d2":{},"t2":"Outer","b2":{}}}"#,
+            n + 1,
+            n + 2,
+            n + 5,
+            n + 5,
+            n + 3,
+            n + 1,
+            n + 4,
+            n + 4,
+            n + 2
+        )
+    };
+    assert_eq!(
+        String::from_utf8(schema.execute(query).await.to_json()).unwrap(),
+        format!(r#"{{"data":{{"outer":[{},{}]}}}}"#, row(0), row(10))
+    );
+}
