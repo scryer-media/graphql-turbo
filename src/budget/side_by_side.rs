@@ -8,6 +8,8 @@
 //! which of those that wait are polled, and how many of them the request counts. What
 //! they are, and where their values go, is up to the [`Children`].
 
+#[cfg(not(feature = "incremental-delivery"))]
+use std::marker::PhantomData;
 use std::{
     collections::VecDeque,
     future::{Future, poll_fn},
@@ -20,7 +22,9 @@ use std::{
 use futures_util::future::BoxFuture;
 
 use super::{Requested, turns::Turns};
-use crate::{ServerError, ServerResult, Value, validation::Limits};
+#[cfg(feature = "incremental-delivery")]
+use crate::resolver_utils::later::{early, is_early};
+use crate::{ServerError, ServerResult, Value, context::QueryEnv, validation::Limits};
 
 /// What a level has.
 ///
@@ -322,6 +326,15 @@ pub(crate) trait Futures {
         at: usize,
         value: <Self::Future as Future>::Output,
     ) -> Result<(), Self::Error>;
+
+    /// Whether the one that was polled last says that it waits, but gave its text. See
+    /// [`later`](crate::resolver_utils::later).
+    #[cfg(feature = "incremental-delivery")]
+    fn stays(&self) -> bool;
+
+    /// Takes that text, and keeps the future.
+    #[cfg(feature = "incremental-delivery")]
+    fn keep(&mut self, at: usize, future: Self::Future) -> Result<(), Self::Error>;
 }
 
 struct Begins<'f, F: Futures> {
@@ -334,6 +347,17 @@ struct Begins<'f, F: Futures> {
     passed: usize,
     /// Each with the index it is for, until it is done.
     futures: VecDeque<Option<(usize, F::Future)>>,
+}
+
+impl<F: Futures> Begins<'_, F> {
+    /// Notes that the first ones are done, if they are.
+    #[inline]
+    fn pass(&mut self) {
+        while let Some(None) = self.futures.front() {
+            self.futures.pop_front();
+            self.passed += 1;
+        }
+    }
 }
 
 impl<F: Futures> Children for Begins<'_, F> {
@@ -358,6 +382,8 @@ impl<F: Futures> Children for Begins<'_, F> {
             let waker = next.waker(self.passed + self.futures.len());
             match Pin::new(&mut future).poll(&mut Context::from_waker(waker)) {
                 Poll::Ready(value) => self.all.take(at, value)?,
+                #[cfg(feature = "incremental-delivery")]
+                Poll::Pending if self.all.stays() => self.all.keep(at, future)?,
                 Poll::Pending => {
                     self.futures.push_back(Some((at, future)));
                     return Ok(Begun::Waits);
@@ -377,14 +403,19 @@ impl<F: Futures> Children for Begins<'_, F> {
             return Ok(Turn::Not);
         };
         let Poll::Ready(value) = Pin::new(future).poll(cx) else {
+            #[cfg(feature = "incremental-delivery")]
+            if self.all.stays()
+                && let Some((at, future)) = entry.take()
+            {
+                self.pass();
+                self.all.keep(at, future)?;
+                return Ok(Turn::Done);
+            }
             return Ok(Turn::Waits);
         };
         let at = *at;
         *entry = None;
-        while let Some(None) = self.futures.front() {
-            self.futures.pop_front();
-            self.passed += 1;
-        }
+        self.pass();
         self.all.take(at, value)?;
         Ok(Turn::Done)
     }
@@ -424,7 +455,20 @@ pub(crate) type Begin<'b, 'a> = &'b mut (dyn FnMut(usize) -> ServerResult<Child<
 /// The values of fields or items, by their indexes.
 struct Values<'b, 'a> {
     begin: Begin<'b, 'a>,
-    values: Vec<Option<Value>>,
+    all: Resolved<'a>,
+    #[cfg(feature = "incremental-delivery")]
+    env: &'b QueryEnv,
+}
+
+/// The values of fields or items, in their order.
+#[derive(Default)]
+pub(crate) struct Resolved<'a> {
+    pub(crate) values: Vec<Option<Value>>,
+    /// The futures of those that are not done.
+    #[cfg(feature = "incremental-delivery")]
+    pub(crate) kept: Vec<BoxFuture<'a, ServerResult<Value>>>,
+    #[cfg(not(feature = "incremental-delivery"))]
+    kept: PhantomData<&'a ()>,
 }
 
 impl<'a> Futures for Values<'_, 'a> {
@@ -436,29 +480,46 @@ impl<'a> Futures for Values<'_, 'a> {
             Child::Done(value) => (Some(value), None),
             Child::Waits(future) => (None, Some(future)),
         };
-        self.values.push(value);
+        self.all.values.push(value);
         Ok(future)
     }
 
     fn take(&mut self, at: usize, value: ServerResult<Value>) -> ServerResult<()> {
-        self.values[at] = Some(value?);
+        self.all.values[at] = Some(value?);
+        Ok(())
+    }
+
+    #[cfg(feature = "incremental-delivery")]
+    fn stays(&self) -> bool {
+        is_early(self.env)
+    }
+
+    #[cfg(feature = "incremental-delivery")]
+    fn keep(&mut self, at: usize, future: Self::Future) -> ServerResult<()> {
+        self.all.values[at] = early(self.env);
+        self.all.kept.push(future);
         Ok(())
     }
 }
 
-/// The values of `len` fields or items in their order, or the first error there is.
-pub(crate) async fn resolve_values(
+/// The values of `len` fields or items of a request, or the first error there is.
+pub(crate) async fn resolve_values<'a>(
     level: SideBySide<'_>,
-    limits: &Limits,
+    env: &QueryEnv,
     len: usize,
-    begin: Begin<'_, '_>,
-) -> ServerResult<Vec<Option<Value>>> {
+    begin: Begin<'_, 'a>,
+) -> ServerResult<Resolved<'a>> {
     let mut all = Values {
         begin,
-        values: Vec::with_capacity(len),
+        all: Resolved {
+            values: Vec::with_capacity(len),
+            ..Resolved::default()
+        },
+        #[cfg(feature = "incremental-delivery")]
+        env,
     };
-    resolve_all(level, limits, len, &mut all).await?;
-    Ok(all.values)
+    resolve_all(level, &env.limits, len, &mut all).await?;
+    Ok(all.all)
 }
 
 #[cfg(test)]
@@ -531,6 +592,16 @@ mod tests {
             } else {
                 Ok(())
             }
+        }
+
+        #[cfg(feature = "incremental-delivery")]
+        fn stays(&self) -> bool {
+            false
+        }
+
+        #[cfg(feature = "incremental-delivery")]
+        fn keep(&mut self, _at: usize, _future: Waits) -> Result<(), usize> {
+            Ok(())
         }
     }
 

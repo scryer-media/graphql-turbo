@@ -419,6 +419,9 @@ impl<'a> WriteScope<'a> {
         #[cfg(feature = "incremental-delivery")]
         let immediate = if has_parts { NOT_IMMEDIATE } else { immediate };
         let keys = fields.iter().map(|field| field.key.json_len()).sum();
+        let batches = any(&|source| matches!(source, Source::Batch(_)));
+        #[cfg(feature = "incremental-delivery")]
+        let batches = batches || later.iter().any(|part| part.plan.batches);
         Ok(Plan {
             type_name: known_name
                 .cloned()
@@ -426,7 +429,7 @@ impl<'a> WriteScope<'a> {
             table: object.key(),
             immediate: AtomicU8::new(immediate),
             is_checked,
-            batches: any(&|source| matches!(source, Source::Batch(_))),
+            batches,
             calls,
             #[cfg(not(feature = "incremental-delivery"))]
             settled: Settled::default(),

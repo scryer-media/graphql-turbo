@@ -3,6 +3,8 @@
 
 #[cfg(feature = "dynamic-schema")]
 use crate::resolver_utils::finish;
+#[cfg(feature = "incremental-delivery")]
+use crate::resolver_utils::later::stay_values;
 use crate::{
     Any, Context, ErrorCode, SchemaEnv, ServerError, ServerResult, SimpleObject, Value,
     budget::side_by_side::{Child, Order, Siblings, SideBySide, resolve_values},
@@ -77,6 +79,9 @@ async fn resolve_schema(ctx: &Context<'_>) -> ServerResult<Value> {
     // every time.
     let is_first = ctx.path_node.is_some_and(|node| node.parent.is_none());
     let known = known.filter(|_| is_first && !ctx.query_env.extensions.has_resolve_hooks());
+    // Some of it may not be in the value.
+    #[cfg(feature = "incremental-delivery")]
+    let known = known.filter(|_| ctx.query_env.later.is_none());
     let errors = ctx.query_env.counters().errors();
     if let Some(value) = known.and_then(KnownSchema::value) {
         return Ok(value);
@@ -154,16 +159,15 @@ pub(crate) async fn resolve_query_field<'a>(
                 let entity = find_entity(root, ctx.with_index(at), &item.0);
                 Ok(Child::Waits(Box::pin(entity)))
             };
-            let (requested, limits) = (ctx.query_env.requested(), ctx.limits());
+            let requested = ctx.query_env.requested();
             let len = representations.len();
             let level = SideBySide::new(requested, Siblings::Items, Order::Together);
-            let entities = resolve_values(level, limits, len, find).await?;
-            Ok(Value::List(
-                entities
-                    .into_iter()
-                    .map(Option::unwrap_or_default)
-                    .collect(),
-            ))
+            let entities = resolve_values(level, ctx.query_env, len, find).await?;
+            let values = entities.values.into_iter().map(Option::unwrap_or_default);
+            let value = Value::List(values.collect());
+            #[cfg(feature = "incremental-delivery")]
+            let value = stay_values(ctx.query_env, value, entities.kept).await;
+            Ok(value)
         }
     }
 }

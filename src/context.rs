@@ -24,6 +24,8 @@ pub use data::{Data, DataContext, SharedData};
 pub(crate) use names::{find_field, is_same_name, position_of_field};
 pub use path::{Parents, QueryPathNode, QueryPathSegment};
 
+#[cfg(feature = "incremental-delivery")]
+use crate::resolver_utils::later::Outbox;
 use crate::{
     Error, ErrorCode, InputType, InputValueError, Lookahead, Name, OneofObjectType, OutputType,
     PathSegment, Pos, Positioned, Response, Result, ServerError, ServerResult, UploadValue, Value,
@@ -42,8 +44,6 @@ use crate::{
     schema::{IntrospectionMode, SchemaEnv},
     validation::{Limits, ValidationResult},
 };
-#[cfg(feature = "incremental-delivery")]
-use crate::resolver_utils::later::Outbox;
 
 /// Context for `SelectionSet`
 pub type ContextSelectionSet<'a> = ContextBase<'a, &'a Positioned<SelectionSet>>;

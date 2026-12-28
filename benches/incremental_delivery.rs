@@ -74,7 +74,11 @@ impl Query {
 }
 
 /// The payloads until there is none without waiting for something else, and the most to ask.
-fn run(schema: &Schema<Query, EmptyMutation, EmptySubscription>, query: &str, most: usize) -> (Cost, usize) {
+fn run(
+    schema: &Schema<Query, EmptyMutation, EmptySubscription>,
+    query: &str,
+    most: usize,
+) -> (Cost, usize) {
     let start = Start::now();
     let mut stream = pin!(schema.execute_stream(query));
     let mut cx = Task::from_waker(Waker::noop());
@@ -117,7 +121,12 @@ fn main() {
         // A payload for each. Most of it is asking the others again.
         ("whole, on its own", "{ id after }", "", usize::MAX),
         ("stream, on its own", "{ id after }", "@stream", usize::MAX),
-        ("part, on its own", "{ id ... @defer { after } }", "", usize::MAX),
+        (
+            "part, on its own",
+            "{ id ... @defer { after } }",
+            "",
+            usize::MAX,
+        ),
     ];
     for (name, fields, directive, most) in cases {
         let of = |count: i32| {

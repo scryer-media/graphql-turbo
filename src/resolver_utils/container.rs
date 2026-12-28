@@ -5,6 +5,8 @@ use std::{any::Any, borrow::Cow, future::Future, pin::Pin, sync::atomic::AtomicU
 
 #[cfg(feature = "dynamic-schema")]
 use crate::dynamic::NamedObject;
+#[cfg(feature = "incremental-delivery")]
+use crate::resolver_utils::later::Until;
 use crate::{
     Context, ContextBase, ContextSelectionSet, ErrorCode, Name, Positioned, ServerError,
     ServerResult, Value,
@@ -932,11 +934,18 @@ pub(super) fn resolve_field<'a>(
         return pin(async move {
             let told = tells.then(|| told_of(&ctx, planned, way)).flatten();
             let mut future = Box::pin(run_field(object, planned, way, &ctx, told.as_ref()));
+            #[cfg(feature = "incremental-delivery")]
+            let mut future = Until::new(ctx.query_env, &mut future);
             let hooks =
                 resolve_field_with_hooks(&ctx, way.type_name, &planned.unwanted, &mut future);
-            std::pin::pin!(hooks)
+            let result = std::pin::pin!(hooks)
                 .await
-                .or_else(|err| failed(&ctx, planned.nullable, err).map(Some))
+                .or_else(|err| failed(&ctx, planned.nullable, err).map(Some));
+            #[cfg(feature = "incremental-delivery")]
+            if let Ok(Some(value)) = result {
+                return Ok(Some(future.goes_on(value).await));
+            }
+            result
         });
     }
     pin(async move {

@@ -568,6 +568,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `execute_batch`, the responses over HTTP and a request with `Request::single_response`
   have all of the answer in one response, as if the directives were not there. A
   subscription with one of them is refused.
+  A field with `#[graphql(batch)]` in a deferred part is resolved for all objects of a list
+  at once, and their parts come together. `@stream` does nothing for `_entities`.
+- `QueryPathSegment` implements `PartialEq`, `Eq` and `Hash`.
 - The feature `grow-stack`, off by default, for requests that are nested deeper than the
   stack of a thread has room for. With it `limit_recursive_depth` can be up to 256 and
   `limit_nested_selections` up to 512, and a request that has little stack left gets more.

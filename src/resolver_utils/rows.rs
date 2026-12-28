@@ -11,6 +11,8 @@ use std::{
 use graphql_turbo_value::Mark;
 
 use crate::hash::HashMap;
+#[cfg(all(feature = "incremental-delivery", feature = "dynamic-schema"))]
+use crate::resolver_utils::container::OfNames;
 use crate::{
     Context, ContextBase, ContextSelectionSet, ErrorCode, JsonWriter, Positioned, QueryPathNode,
     QueryPathSegment, ServerError, ServerResult, Value,
@@ -37,7 +39,25 @@ use crate::{
 };
 
 /// A boxed future of a whole column.
-type BoxColumn<'a> = Pin<Box<dyn Future<Output = Column> + Send + 'a>>;
+pub(super) type BoxColumn<'a> = Pin<Box<dyn Future<Output = Column> + Send + 'a>>;
+
+#[cfg(feature = "incremental-delivery")]
+use {
+    crate::{
+        PathSegment, Response,
+        context::QueryEnv,
+        delivery::{PartContent, PartId},
+        parser::types::plan::Part,
+        resolver_utils::later::{
+            Later, Run, StreamId, Streamed, early, early_column, first_column, give_column,
+            is_early, resolve_part, response_of, stay_list,
+        },
+    },
+    std::{
+        sync::atomic::{AtomicUsize, Ordering},
+        task::Poll,
+    },
+};
 
 /// Stands for `null` where a row says which value it has.
 const NONE: u32 = u32::MAX;
@@ -50,6 +70,9 @@ enum Paths<'a> {
     Items {
         list: Option<&'a QueryPathNode<'a>>,
         len: usize,
+        /// Items from this one on are not sent, once that is known.
+        #[cfg(feature = "incremental-delivery")]
+        end: Option<&'a AtomicUsize>,
     },
     /// Those of one field in many objects.
     Field {
@@ -99,6 +122,17 @@ impl<'a> Paths<'a> {
         }
     }
 
+    /// Whether the value of a row is in something that turned out to be null, or that is
+    /// not sent.
+    #[cfg(feature = "incremental-delivery")]
+    fn is_gone(&self, row: usize) -> bool {
+        match *self {
+            Self::Items { end, .. } => end.is_some_and(|end| row >= end.load(Ordering::Relaxed)),
+            Self::Field { objects, .. } => objects.is_gone(row),
+            Self::Some { of, at } => of.is_gone(at[row] as usize),
+        }
+    }
+
     fn first(&self) -> Option<QueryPathNode<'a>> {
         (self.len() > 0).then(|| self.at(0))
     }
@@ -108,6 +142,9 @@ impl<'a> Paths<'a> {
 trait ObjectPaths: Sync {
     fn at(&self, object: usize) -> &QueryPathNode<'_>;
     fn with(&self, object: usize, then: &mut dyn FnMut(QueryPathNode<'_>));
+    /// See [`Paths::is_gone`].
+    #[cfg(feature = "incremental-delivery")]
+    fn is_gone(&self, object: usize) -> bool;
 }
 
 /// Those of the objects in some rows.
@@ -118,6 +155,9 @@ struct InRows<'a> {
     first: QueryPathNode<'a>,
     /// Those of all objects, once something has to wait that is in another one.
     all: OnceLock<Vec<QueryPathNode<'a>>>,
+    /// Which objects have an error, once there is one and all of them are done.
+    #[cfg(feature = "incremental-delivery")]
+    failed: OnceLock<Vec<bool>>,
 }
 
 impl ObjectPaths for InRows<'_> {
@@ -136,6 +176,12 @@ impl ObjectPaths for InRows<'_> {
 
     fn with(&self, object: usize, then: &mut dyn FnMut(QueryPathNode<'_>)) {
         self.paths.with(self.rows.row(object), then);
+    }
+
+    #[cfg(feature = "incremental-delivery")]
+    fn is_gone(&self, object: usize) -> bool {
+        let failed = self.failed.get().and_then(|failed| failed.get(object));
+        failed.is_some_and(|failed| *failed) || self.paths.is_gone(self.rows.row(object))
     }
 }
 
@@ -169,21 +215,20 @@ impl<'a> Place<'a> {
 
 /// The rows that have an object. The others are `null`.
 struct Rows {
-    /// The row of each object, and the object of each row. Without them each row has the
-    /// object of its number.
-    some: Option<(Vec<u32>, Vec<u32>)>,
+    /// The row of each object. Without them that is the one of its number.
+    some: Option<Vec<u32>>,
     /// Whether an error in an object turns it into `null`.
     nullable: bool,
 }
 
 impl Rows {
     fn objects(&self, rows: usize) -> usize {
-        self.some.as_ref().map_or(rows, |(rows, _)| rows.len())
+        self.some.as_ref().map_or(rows, Vec::len)
     }
 
     fn row(&self, object: usize) -> usize {
         match &self.some {
-            Some((rows, _)) => rows[object] as usize,
+            Some(rows) => rows[object] as usize,
             None => object,
         }
     }
@@ -196,7 +241,8 @@ fn item_of(which: Option<&[u32]>, row: usize) -> usize {
 
 /// What the items of a list are, for a resolver that takes many objects.
 enum Found<'a> {
-    Objects(Vec<ObjectRef<'a>>, Rows),
+    /// The last is the object of each row, unless it is the one of its number.
+    Objects(Vec<ObjectRef<'a>>, Rows, Option<Vec<u32>>),
     /// Some are made when they are asked for, and have to be there at once.
     Made,
     /// They are resolved one by one.
@@ -248,7 +294,8 @@ fn find_objects<'a>(items: Items<'a>, which: Option<&[u32]>, count: usize) -> Fo
         }
         objects.push(object);
     }
-    Found::Objects(objects, Rows { some, nullable })
+    let (some, picks) = some.unzip();
+    Found::Objects(objects, Rows { some, nullable }, picks)
 }
 
 /// Resolves the values one field has in many rows together. `which` says which of the
@@ -263,8 +310,16 @@ fn resolve_rows<'a>(items: Items<'a>, which: Option<&'a [u32]>, place: Place<'a>
         let count = place.paths.len();
         if may_batch(items, &scope, place.base.item) {
             match find_objects(items, which, count) {
-                Found::Objects(objects, rows) => {
-                    return resolve_objects(&objects, rows, &place).await;
+                Found::Objects(objects, rows, picks) => {
+                    let column = resolve_objects(
+                        &objects,
+                        rows,
+                        picks,
+                        &place,
+                        #[cfg(feature = "incremental-delivery")]
+                        None,
+                    );
+                    return column.await;
                 }
                 Found::Made => {
                     let made: Vec<_> = (0..items.len()).map(|index| items.at(index)).collect();
@@ -286,8 +341,19 @@ fn resolve_rows<'a>(items: Items<'a>, which: Option<&'a [u32]>, place: Place<'a>
             place: &place,
             nullable: false,
         };
-        let column = resolve_each(&mut each, &scope, count).await;
-        column.with_nulls(None, each.nullable, &place)
+        #[cfg(feature = "incremental-delivery")]
+        let mut kept = Vec::new();
+        let column = resolve_each(
+            &mut each,
+            &scope,
+            count,
+            #[cfg(feature = "incremental-delivery")]
+            &mut kept,
+        );
+        let column = column.await.with_nulls(None, each.nullable, &place);
+        #[cfg(feature = "incremental-delivery")]
+        let column = stay_cells(place.base.query_env, column, kept, &place.paths).await;
+        column
     })
 }
 
@@ -352,10 +418,6 @@ pub(super) fn may_batch(
     field: &Positioned<Field>,
 ) -> bool {
     if field.node.selection_set.node.items.is_empty() {
-        return false;
-    }
-    #[cfg(feature = "incremental-delivery")]
-    if scope.query_env.later.is_some() {
         return false;
     }
     (0..items.len())
@@ -491,7 +553,7 @@ impl Cells {
 
 /// The values of one field in many rows, as JSON.
 #[derive(Default)]
-struct Column {
+pub(super) struct Column {
     out: JsonWriter,
     cells: Cells,
     /// Which cell each row has. Without it that is the one of its number. A row whose
@@ -584,13 +646,23 @@ pub(super) fn resolve_list_rows<'a>(
     ctx: &'a ContextSelectionSet<'a>,
     field: &'a Positioned<Field>,
     items: Items<'a>,
+    #[cfg(feature = "incremental-delivery")] streamed: Option<Streamed<'a>>,
 ) -> BoxValue<'a> {
     pin(async move {
+        #[cfg(feature = "incremental-delivery")]
+        let (all, mut stays) = (items, false);
+        #[cfg(feature = "incremental-delivery")]
+        let items = match &streamed {
+            Some(streamed) => all.first(streamed.initial),
+            None => all,
+        };
         let place = Place {
             base: with_field(ctx, field),
             paths: Paths::Items {
                 list: ctx.path_node.as_ref(),
                 len: items.len(),
+                #[cfg(feature = "incremental-delivery")]
+                end: None,
             },
         };
         let scope = place.scope();
@@ -602,10 +674,143 @@ pub(super) fn resolve_list_rows<'a>(
             if scope.is_over() {
                 scope.check_over().map_err(|err| *err)?;
             }
+            #[cfg(feature = "incremental-delivery")]
+            if column.is_pending()
+                && let Some(column) = early_column(ctx.query_env)
+            {
+                stays = true;
+                return Poll::Ready(Ok(column));
+            }
             column.map(ServerResult::Ok)
         });
-        column.await?.into_list(items.len(), &scope)
+        let list = column.await?.into_list(items.len(), &scope);
+        #[cfg(feature = "incremental-delivery")]
+        if stays || streamed.is_some() {
+            let mut later = Later::new(ctx.query_env);
+            if stays {
+                later.add(Run::Column(rows));
+            }
+            let id = stay_list(ctx, list?, streamed.as_ref(), &mut later).await;
+            if let (Some(streamed), Some(id)) = (streamed, id) {
+                later.add(send_rows(ctx, field, all, streamed.initial, id));
+            }
+            poll_fn(|cx| later.poll(cx)).await;
+            return Ok(Value::Null);
+        }
+        list
     })
+}
+
+/// Resolves the items of a stream from one on, all of them together.
+#[cfg(feature = "incremental-delivery")]
+fn send_rows<'a>(
+    ctx: &'a ContextSelectionSet<'a>,
+    field: &'a Positioned<Field>,
+    items: Items<'a>,
+    first: usize,
+    id: StreamId<'a>,
+) -> Run<'a> {
+    Run::Part(pin(async move {
+        // The errors of these are not those of the response.
+        let env = ctx.query_env.part();
+        let ctx = ContextSelectionSet {
+            query_env: &env,
+            ..ctx.clone()
+        };
+        let at: Vec<_> = (first as u32..items.len() as u32).collect();
+        let end = AtomicUsize::new(usize::MAX);
+        let paths = Paths::Items {
+            list: ctx.path_node.as_ref(),
+            len: items.len(),
+            end: Some(&end),
+        };
+        let place = Place {
+            base: with_field(&ctx, field),
+            paths: Paths::Some {
+                of: &paths,
+                at: &at,
+            },
+        };
+        let scope = place.scope();
+        let mut rows = resolve_rows(items, Some(&at), place);
+        let (mut column, stays) = first_column(&env, rows.as_mut()).await;
+        let mut out = JsonWriter::with_capacity(column.out.len() + 2);
+        out.raw("[");
+        let mut failed = None;
+        let mut sent = 0;
+        for row in 0..at.len() {
+            let mark = out.mark();
+            if row > 0 {
+                out.raw(",");
+            }
+            let wrote = column.write(row, &mut out);
+            if let Err(err) = wrote.and_then(|()| scope.check(&mut out).map_err(|err| *err)) {
+                out.rollback(mark);
+                end.store(first + row, Ordering::Relaxed);
+                failed = Some(err);
+                break;
+            }
+            sent += 1;
+        }
+        out.raw("]");
+        if sent > 0 {
+            let mut response = response_of(&env, scope.finish(out));
+            // Too long, or with too many errors.
+            if response.data == Value::Null {
+                return id.complete(response.errors);
+            }
+            // Others were resolved, but are not there to have one.
+            let depth = place_of(ctx.path_node.as_ref()).len();
+            response.errors.retain(|err| match err.path().get(depth) {
+                Some(PathSegment::Index(index)) => *index < first + sent,
+                _ => true,
+            });
+            id.items(response);
+        }
+        id.complete(match failed {
+            Some(err) => response_of(&env, Err(err)).errors,
+            None => Vec::new(),
+        });
+        if stays {
+            rows.await;
+        }
+    }))
+}
+
+/// A path, to find it among others.
+#[cfg(feature = "incremental-delivery")]
+fn place_of<'a>(path: Option<&QueryPathNode<'a>>) -> Vec<QueryPathSegment<'a>> {
+    let mut place = Vec::new();
+    if let Some(path) = path {
+        path.for_each(|segment| place.push(*segment));
+    }
+    place
+}
+
+/// A value that is not done, and which one it is.
+#[cfg(feature = "incremental-delivery")]
+type Kept<'a> = (usize, Run<'a>);
+
+/// Gives a column, and goes on with those of its values that are not done.
+#[cfg(feature = "incremental-delivery")]
+async fn stay_cells(
+    env: &QueryEnv,
+    column: Column,
+    kept: Vec<Kept<'_>>,
+    paths: &Paths<'_>,
+) -> Column {
+    if kept.is_empty() {
+        return column;
+    }
+    give_column(env, column).await;
+    let mut later = Later::new(env);
+    for (row, run) in kept {
+        if !paths.is_gone(row) {
+            later.add(run);
+        }
+    }
+    later.run().await;
+    Column::default()
 }
 
 fn with_field<'a, T>(
@@ -670,7 +875,17 @@ async fn resolve_batch<'a>(batch: Batch<'a>, ctx: &'a Context<'a>) -> Column {
         base: ctx,
         paths,
     };
-    let mut asked = resolve_each(&mut asked, &scope, objects.len()).await;
+    // None of them has a text.
+    #[cfg(feature = "incremental-delivery")]
+    let mut kept = Vec::new();
+    let asked = resolve_each(
+        &mut asked,
+        &scope,
+        objects.len(),
+        #[cfg(feature = "incremental-delivery")]
+        &mut kept,
+    );
+    let mut asked = asked.await;
     if scope.is_over() {
         return Column::default();
     }
@@ -697,20 +912,31 @@ async fn resolve_batch<'a>(batch: Batch<'a>, ctx: &'a Context<'a>) -> Column {
             }
         }
     }
-    let mut column = if allowed.is_empty() {
-        Column::default()
-    } else {
-        call_batch(batch, Some(&allowed), ctx).await
+    let mut call = (!allowed.is_empty()).then(|| Box::pin(call_batch(batch, Some(&allowed), ctx)));
+    #[cfg(not(feature = "incremental-delivery"))]
+    let mut column = match &mut call {
+        Some(call) => call.await,
+        None => Column::default(),
+    };
+    #[cfg(feature = "incremental-delivery")]
+    let (mut column, stays) = match &mut call {
+        Some(call) => first_column(ctx.query_env, call.as_mut()).await,
+        None => (Column::default(), false),
     };
     let mut picks = vec![NONE; paths.len()];
-    for (row, at) in allowed.into_iter().enumerate() {
-        picks[at as usize] = column.pick(row);
+    for (row, at) in allowed.iter().enumerate() {
+        picks[*at as usize] = column.pick(row);
     }
     for (at, err) in refused {
         picks[at as usize] = column.cells.len() as u32;
         column.cells.push(Cell::Error(err));
     }
     column.picks = Some(picks);
+    #[cfg(feature = "incremental-delivery")]
+    if stays && let Some(call) = call {
+        give_column(ctx.query_env, column).await;
+        return call.await;
+    }
     column
 }
 
@@ -896,7 +1122,12 @@ impl<'a> Each<'a> for EachValue<'a> {
 }
 
 /// Resolves values one by one, side by side.
-async fn resolve_each<'r>(each: &mut dyn Each<'r>, scope: &WriteScope<'_>, len: usize) -> Column {
+async fn resolve_each<'r>(
+    each: &mut dyn Each<'r>,
+    scope: &WriteScope<'_>,
+    len: usize,
+    #[cfg(feature = "incremental-delivery")] kept: &mut Vec<Kept<'r>>,
+) -> Column {
     if scope.is_over() {
         return Column::default();
     }
@@ -940,6 +1171,8 @@ async fn resolve_each<'r>(each: &mut dyn Each<'r>, scope: &WriteScope<'_>, len: 
             cells: waiting,
             column: &mut column,
             scope,
+            #[cfg(feature = "incremental-delivery")]
+            kept,
         };
         let level = SideBySide::new(scope.requested(), Siblings::Items, Order::Together);
         // Nobody asks for the values of a response that is refused.
@@ -958,6 +1191,8 @@ struct Waiting<'e, 'r> {
     cells: Vec<u32>,
     column: &'e mut Column,
     scope: &'e WriteScope<'e>,
+    #[cfg(feature = "incremental-delivery")]
+    kept: &'e mut Vec<Kept<'r>>,
 }
 
 impl<'r> Futures for Waiting<'_, 'r> {
@@ -976,6 +1211,18 @@ impl<'r> Futures for Waiting<'_, 'r> {
             Err(err) => Cell::Error(Box::new(err)),
         };
         Ok(())
+    }
+
+    #[cfg(feature = "incremental-delivery")]
+    fn stays(&self) -> bool {
+        is_early(self.scope.query_env)
+    }
+
+    #[cfg(feature = "incremental-delivery")]
+    fn keep(&mut self, at: usize, future: BoxValue<'r>) -> Result<(), Over> {
+        self.kept.push((self.cells[at] as usize, Run::Item(future)));
+        let value = early(self.scope.query_env).unwrap_or_default();
+        self.take(at, Ok(value))
     }
 }
 
@@ -1079,14 +1326,22 @@ impl<'r> Each<'r> for EachGuard<'r> {
 async fn resolve_objects<'a>(
     objects: &'a [ObjectRef<'a>],
     rows: Rows,
+    picks: Option<Vec<u32>>,
     place: &'a Place<'a>,
+    // For a part of the objects.
+    #[cfg(feature = "incremental-delivery")] own: Option<&'a Plan>,
 ) -> Column {
     let Some(first) = objects.first() else {
         return Column::default();
     };
     let scope = place.scope();
     let selection_set = &place.base.item.node.selection_set.node;
-    let plan = match scope.plan_of(selection_set, first.key(), || *first) {
+    let plan = || scope.plan_of(selection_set, first.key(), || *first);
+    #[cfg(not(feature = "incremental-delivery"))]
+    let plan = plan();
+    #[cfg(feature = "incremental-delivery")]
+    let plan = own.map_or_else(plan, Ok);
+    let plan = match plan {
         Ok(plan) => plan,
         Err(err) => {
             let column = Column {
@@ -1104,11 +1359,14 @@ async fn resolve_objects<'a>(
     };
     let serial = first.is_serial();
     let distinct = Distinct::of(objects);
+    #[cfg_attr(feature = "incremental-delivery", expect(unused_mut))]
     let mut objects_at = InRows {
         paths: place.paths,
         rows: &rows,
         first: place.paths.at(rows.row(0)),
         all: OnceLock::new(),
+        #[cfg(feature = "incremental-delivery")]
+        failed: OnceLock::new(),
     };
     let others: Vec<_> = plan
         .fields
@@ -1131,6 +1389,8 @@ async fn resolve_objects<'a>(
         objects_at: &objects_at,
         fields: &others,
         columns: others.iter().map(|_| Column::default()).collect(),
+        #[cfg(feature = "incremental-delivery")]
+        kept: Vec::new(),
     };
     let order = if serial {
         Order::InTurn
@@ -1140,9 +1400,14 @@ async fn resolve_objects<'a>(
     // Each may be the future of a resolver, for one of a lot of lists.
     let level = SideBySide::new(scope.requested(), Siblings::Fields, order);
     let Ok(()) = resolve_all(level, scope.limits(), others.len(), &mut columns).await;
+    #[cfg(feature = "incremental-delivery")]
+    let kept_columns = columns.kept;
     let mut columns = columns.columns;
-    // Nothing waits for these any more.
-    objects_at.all = OnceLock::new();
+    // Nothing waits for these any more. A column that stays has them.
+    #[cfg(not(feature = "incremental-delivery"))]
+    {
+        objects_at.all = OnceLock::new();
+    }
 
     let written = Written {
         objects,
@@ -1180,6 +1445,8 @@ async fn resolve_objects<'a>(
         }
     }
     note_size(plan, out.len() / objects.len() + 1);
+    #[cfg(feature = "incremental-delivery")]
+    let mut kept = Vec::new();
     if !late.is_empty() {
         resolve_late(
             objects,
@@ -1189,6 +1456,8 @@ async fn resolve_objects<'a>(
             late,
             &mut out,
             &mut cells,
+            #[cfg(feature = "incremental-delivery")]
+            &mut kept,
         )
         .await;
     }
@@ -1199,8 +1468,194 @@ async fn resolve_objects<'a>(
         cells,
         ..Column::default()
     };
-    let nullable = rows.nullable;
-    column.with_nulls(rows.some.map(|(_, picks)| picks), nullable, place)
+    #[cfg(feature = "incremental-delivery")]
+    if let Some(cells) = &column.cells.any
+        && cells.iter().any(|cell| matches!(cell, Cell::Error(_)))
+    {
+        let failed = cells.iter().map(|cell| matches!(cell, Cell::Error(_)));
+        // It is set nowhere else.
+        let _ = objects_at.failed.set(failed.collect());
+    }
+    let column = column.with_nulls(picks, rows.nullable, place);
+    #[cfg(feature = "incremental-delivery")]
+    if !(kept_columns.is_empty() && kept.is_empty() && plan.later.is_empty()) {
+        give_column(place.base.query_env, column).await;
+        let mut later = Later::new(place.base.query_env);
+        let left = (0..objects.len()).filter(|at| !objects_at.is_gone(*at));
+        add_parts(
+            objects,
+            left.collect(),
+            &rows,
+            place,
+            &plan.later,
+            &mut later,
+        );
+        for run in kept_columns {
+            later.add(Run::Column(run));
+        }
+        for (at, run) in kept {
+            if !objects_at.is_gone(at) {
+                later.add(run);
+            }
+        }
+        later.run().await;
+        return Column::default();
+    }
+    column
+}
+
+/// Tells the client of the parts of some of the objects, and adds what resolves them. A
+/// part with a field that is resolved for many objects at once is, too. Any other is sent
+/// for each object as soon as it is there.
+#[cfg(feature = "incremental-delivery")]
+fn add_parts<'a>(
+    objects: &'a [ObjectRef<'a>],
+    left: Vec<usize>,
+    rows: &'a Rows,
+    place: &'a Place<'a>,
+    parts: &'a [Part],
+    later: &mut Later<'a>,
+) {
+    let Some(outbox) = place.base.query_env.later.as_ref() else {
+        return;
+    };
+    let mut ids: Vec<Vec<PartId>> = parts.iter().map(|_| Vec::new()).collect();
+    for object in &left {
+        place.paths.with(rows.row(*object), &mut |path| {
+            for (part, ids) in parts.iter().zip(&mut ids) {
+                ids.push(outbox.announce(Some(&path), part.label.as_deref()));
+            }
+        });
+    }
+    let runs = parts.iter().zip(ids).flat_map(move |(part, ids)| {
+        let left = left.clone();
+        let (together, each) = if part.plan.batches {
+            (
+                Some(send_part(objects, left, ids, rows, place, &part.plan)),
+                None,
+            )
+        } else {
+            let each = left.into_iter().zip(ids).map(move |(object, id)| {
+                let row = rows.row(object);
+                Run::Part(pin(async move {
+                    let ctx = place.context(row);
+                    match objects[object] {
+                        ObjectRef::Rust(object) => {
+                            resolve_part::<OfRust>(&ctx, object, &part.plan, id).await;
+                        }
+                        #[cfg(feature = "dynamic-schema")]
+                        ObjectRef::Named(object) => {
+                            resolve_part::<OfNames>(&ctx, object, &part.plan, id).await;
+                        }
+                    }
+                }))
+            });
+            (None, Some(each))
+        };
+        together.into_iter().chain(each.into_iter().flatten())
+    });
+    later.add_parts(runs);
+}
+
+/// Resolves a part of many objects together. Each has a payload of its own.
+#[cfg(feature = "incremental-delivery")]
+fn send_part<'a>(
+    objects: &'a [ObjectRef<'a>],
+    left: Vec<usize>,
+    ids: Vec<PartId>,
+    rows: &'a Rows,
+    place: &'a Place<'a>,
+    plan: &'a Plan,
+) -> Run<'a> {
+    Run::Part(pin(async move {
+        let env = place.base.query_env.part();
+        let Some(outbox) = &env.later else {
+            return;
+        };
+        let objects: Vec<_> = left.iter().map(|at| objects[*at]).collect();
+        let at: Vec<_> = left.iter().map(|at| rows.row(*at) as u32).collect();
+        let place = Place {
+            base: ContextBase {
+                query_env: &env,
+                ..place.base.clone()
+            },
+            paths: Paths::Some {
+                of: &place.paths,
+                at: &at,
+            },
+        };
+        let all = Rows {
+            some: None,
+            nullable: false,
+        };
+        let mut column: BoxColumn<'_> =
+            Box::pin(resolve_objects(&objects, all, None, &place, Some(plan)));
+        let (mut texts, stays) = first_column(&env, column.as_mut()).await;
+
+        let scope = place.scope();
+        let mut uncounted = 0;
+        let values = (0..objects.len()).map(|at| {
+            let mut out = JsonWriter::default();
+            texts.write(at, &mut out)?;
+            let mut value = scope.finish(out)?;
+            uncounted += value.take_uncharged();
+            Ok(value)
+        });
+        let values: Vec<ServerResult<Value>> = values.collect();
+        // The limits are for all of them.
+        let mut whole = Response::new(Value::List(Vec::new()));
+        env.finish(&mut whole, uncounted);
+        if whole.data == Value::Null {
+            for id in ids {
+                outbox.complete(id, whole.errors.clone());
+            }
+            return;
+        }
+        let mut errors = errors_of(&place.paths, whole.errors);
+        for ((value, id), errors) in values.into_iter().zip(ids).zip(&mut errors) {
+            match value {
+                Ok(value) => {
+                    outbox.deliver(id, PartContent::Data(value), std::mem::take(errors));
+                    outbox.complete(id, Vec::new());
+                }
+                Err(err) => {
+                    let mut errors = std::mem::take(errors);
+                    errors.push(err);
+                    outbox.complete(id, errors);
+                }
+            }
+        }
+        if stays {
+            column.await;
+        }
+    }))
+}
+
+/// The errors that each of some objects has.
+#[cfg(feature = "incremental-delivery")]
+fn errors_of(paths: &Paths<'_>, errors: Vec<ServerError>) -> Vec<Vec<ServerError>> {
+    let mut each: Vec<_> = (0..paths.len()).map(|_| Vec::new()).collect();
+    if errors.is_empty() {
+        return each;
+    }
+    let mut places = HashMap::with_capacity_and_hasher(paths.len(), Default::default());
+    let mut depth = 0;
+    for row in 0..paths.len() {
+        let place = place_of(Some(&paths.at(row)));
+        depth = place.len();
+        places.insert(place, row);
+    }
+    for err in errors {
+        let place = err.path().iter().take(depth).map(|segment| match segment {
+            PathSegment::Field(name) => QueryPathSegment::Name(name),
+            PathSegment::Index(index) => QueryPathSegment::Index(*index),
+        });
+        let row = places.get(&place.collect::<Vec<_>>()).copied();
+        if let Some(errors) = each.get_mut(row.unwrap_or_default()) {
+            errors.push(err);
+        }
+    }
+    each
 }
 
 /// A field that could not be written with the others after all, most often
@@ -1228,15 +1683,16 @@ fn field_context<'a>(
 
 /// Resolves such fields. An error in one is the object's.
 #[cold]
-fn resolve_late<'r>(
+fn resolve_late<'e, 'r: 'e>(
     objects: &'r [ObjectRef<'r>],
     way: Way<'r>,
     base: &'r ContextBase<'r, &'r Positioned<Field>>,
     objects_at: &'r dyn ObjectPaths,
     late: Vec<LateField<'r>>,
-    out: &'r mut JsonWriter,
-    cells: &'r mut Cells,
-) -> Pin<Box<dyn Future<Output = ()> + Send + 'r>> {
+    out: &'e mut JsonWriter,
+    cells: &'e mut Cells,
+    #[cfg(feature = "incremental-delivery")] kept: &'e mut Vec<Kept<'r>>,
+) -> Pin<Box<dyn Future<Output = ()> + Send + 'e>> {
     Box::pin(async move {
         let scope = WriteScope::new(base);
         let len = late.len();
@@ -1248,6 +1704,8 @@ fn resolve_late<'r>(
             fields: late,
             out,
             errors: Vec::new(),
+            #[cfg(feature = "incremental-delivery")]
+            kept,
         };
         let level = SideBySide::new(scope.requested(), Siblings::Items, Order::Together);
         if let Err(Over) = resolve_all(level, scope.limits(), len, &mut fields).await {
@@ -1268,18 +1726,20 @@ fn resolve_late<'r>(
 }
 
 /// Such fields while they are resolved.
-struct Late<'r> {
+struct Late<'e, 'r> {
     objects: &'r [ObjectRef<'r>],
     way: Way<'r>,
     base: &'r ContextBase<'r, &'r Positioned<Field>>,
     objects_at: &'r dyn ObjectPaths,
     fields: Vec<LateField<'r>>,
-    out: &'r mut JsonWriter,
+    out: &'e mut JsonWriter,
     /// Those of some of the fields.
     errors: Vec<(usize, Box<ServerError>)>,
+    #[cfg(feature = "incremental-delivery")]
+    kept: &'e mut Vec<Kept<'r>>,
 }
 
-impl<'r> Futures for Late<'r> {
+impl<'r> Futures for Late<'_, 'r> {
     type Future = FieldFuture<'r>;
     type Error = Over;
 
@@ -1309,6 +1769,18 @@ impl<'r> Futures for Late<'r> {
             }
         }
     }
+
+    #[cfg(feature = "incremental-delivery")]
+    fn stays(&self) -> bool {
+        is_early(self.base.query_env)
+    }
+
+    #[cfg(feature = "incremental-delivery")]
+    fn keep(&mut self, at: usize, future: FieldFuture<'r>) -> Result<(), Over> {
+        self.kept.push((self.fields[at].at, Run::Field(future)));
+        let value = early(self.base.query_env);
+        self.take(at, Ok(value))
+    }
 }
 
 /// Whether a field is written with the object, and has no column. The fields of a
@@ -1332,6 +1804,9 @@ struct Columns<'r> {
     fields: &'r [&'r PlannedField],
     /// Those that are done.
     columns: Vec<Column>,
+    /// Those with values that are not done.
+    #[cfg(feature = "incremental-delivery")]
+    kept: Vec<BoxColumn<'r>>,
 }
 
 impl<'r> Futures for Columns<'r> {
@@ -1373,6 +1848,8 @@ impl<'r> Futures for Columns<'r> {
                     return resolve_batch(batch, &ctx).await;
                 }
             }
+            #[cfg(feature = "incremental-delivery")]
+            let mut kept = Vec::new();
             let mut each = EachField {
                 objects,
                 planned,
@@ -1381,12 +1858,34 @@ impl<'r> Futures for Columns<'r> {
                 paths,
             };
             let scope = WriteScope::new(&ctx);
-            resolve_each(&mut each, &scope, paths.len()).await
+            let column = resolve_each(
+                &mut each,
+                &scope,
+                paths.len(),
+                #[cfg(feature = "incremental-delivery")]
+                &mut kept,
+            );
+            let column = column.await;
+            #[cfg(feature = "incremental-delivery")]
+            let column = stay_cells(ctx.query_env, column, kept, &paths).await;
+            column
         })))
     }
 
     fn take(&mut self, at: usize, column: Column) -> Result<(), Infallible> {
         self.columns[at] = column;
+        Ok(())
+    }
+
+    #[cfg(feature = "incremental-delivery")]
+    fn stays(&self) -> bool {
+        is_early(self.base.query_env)
+    }
+
+    #[cfg(feature = "incremental-delivery")]
+    fn keep(&mut self, at: usize, future: BoxColumn<'r>) -> Result<(), Infallible> {
+        self.columns[at] = early_column(self.base.query_env).unwrap_or_default();
+        self.kept.push(future);
         Ok(())
     }
 }

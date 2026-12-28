@@ -641,7 +641,11 @@ impl Registry {
                 composable: None,
             });
         };
-        let arguments = [("if", "Boolean"), ("label", "String"), ("initialCount", "Int")];
+        let arguments = [
+            ("if", "Boolean"),
+            ("label", "String"),
+            ("initialCount", "Int"),
+        ];
         add(
             "defer",
             vec![

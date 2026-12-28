@@ -11,7 +11,7 @@ use serde_core::ser::{Serialize, SerializeSeq, Serializer};
 ///
 /// This is a borrowed form of [`PathSegment`](enum.PathSegment.html) used
 /// during execution instead of passed back when errors occur.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum QueryPathSegment<'a> {
     /// We are currently resolving an element in a list.
     Index(usize),

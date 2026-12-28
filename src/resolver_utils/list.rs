@@ -44,7 +44,7 @@ use crate::{
 use crate::{
     QueryEnv,
     resolver_utils::later::{
-        Later, Run, StreamId, Streamed, early, response_of, stay_list, streamed,
+        Later, Run, StreamId, Streamed, Until, early, response_of, stay_list, streamed,
     },
 };
 
@@ -67,7 +67,7 @@ impl<'a> Items<'a> {
 
     /// No more than the first `len` of them.
     #[cfg(feature = "incremental-delivery")]
-    fn first(self, len: usize) -> Self {
+    pub(super) fn first(self, len: usize) -> Self {
         match self {
             Self::List(list, all) => Self::List(list, all.min(len)),
             Self::Slice(items) => Self::Slice(items.first(len)),
@@ -130,6 +130,8 @@ impl<'a> ToldItems<'a> {
             let Some(path_node) = &ctx.path_node else {
                 return work.await.map(Option::unwrap_or_default);
             };
+            #[cfg(feature = "incremental-delivery")]
+            let mut work = Until::new(ctx.query_env, &mut work);
             let (field, told) = (&field.node, &self.of_item);
             let info = ResolveInfo {
                 path_node,
@@ -149,7 +151,13 @@ impl<'a> ToldItems<'a> {
                 .map_err(|err| ctx.complete_error_path(err));
             // An error of the item itself is null by now if it may be that. This is one
             // of an extension.
-            or_null(result, !told.ty.ends_with('!'), ctx)
+            let result = or_null(result, !told.ty.ends_with('!'), ctx);
+            #[cfg(feature = "incremental-delivery")]
+            let result = match result {
+                Ok(value) => Ok(work.goes_on(value).await),
+                err => err,
+            };
+            result
         })
     }
 }
@@ -610,8 +618,13 @@ pub(super) async fn resolve_items<'a>(
         items_told.is_some() || !field.node.selection_set.node.items.is_empty()
     };
     let scope = WriteScope::new(ctx);
+    #[cfg(not(feature = "incremental-delivery"))]
     if begun.is_none() && !hooks && may_batch(items, &scope, field) {
         return resolve_list_rows(ctx, field, items).await;
+    }
+    #[cfg(feature = "incremental-delivery")]
+    if begun.is_none() && !hooks && may_batch(all, &scope, field) {
+        return resolve_list_rows(ctx, field, all, streamed).await;
     }
     let begun = match begun {
         Some(begun) => begun,

@@ -762,3 +762,573 @@ fn a_response_as_json() {
         );
     }
 }
+
+/// What is resolved for many rows at once.
+mod rows {
+    use super::*;
+
+    type Calls = Arc<Mutex<Vec<String>>>;
+
+    #[derive(SimpleObject)]
+    #[graphql(complex)]
+    struct Row {
+        id: i32,
+        #[graphql(skip)]
+        gates: Gates,
+        #[graphql(skip)]
+        calls: Calls,
+    }
+
+    fn row(gates: &Gates, calls: &Calls, id: i32) -> Row {
+        let (gates, calls) = (gates.clone(), calls.clone());
+        Row { id, gates, calls }
+    }
+
+    fn called(rows: &[&Row], name: &str) {
+        let ids: Vec<_> = rows.iter().map(|row| row.id.to_string()).collect();
+        let call = format!("{name} {}", ids.join(" "));
+        rows[0].calls.lock().unwrap().push(call);
+    }
+
+    /// Refuses the second row.
+    struct NotTheSecond(i32);
+
+    impl Guard for NotTheSecond {
+        async fn check(&self, _: &Context<'_>) -> Result<()> {
+            if self.0 == 2 {
+                return Err("not for you".into());
+            }
+            Ok(())
+        }
+    }
+
+    #[ComplexObject]
+    impl Row {
+        async fn slow(&self) -> String {
+            self.gates.clone().pass(format!("slow{}", self.id)).await
+        }
+        /// The second row has none.
+        async fn hard(&self) -> Result<i32> {
+            if self.id == 2 {
+                return Err("hard".into());
+            }
+            Ok(self.id)
+        }
+        #[graphql(batch)]
+        async fn total(rows: &[&Self]) -> Vec<i32> {
+            called(rows, "total");
+            rows[0]
+                .gates
+                .clone()
+                .pass(format!("total{}", rows[0].id))
+                .await;
+            rows.iter().map(|row| row.id * 100).collect()
+        }
+        #[graphql(batch)]
+        async fn inner(rows: &[&Self]) -> Vec<Option<Row>> {
+            called(rows, "inner");
+            let row = |of: &&Self| Some(row(&of.gates, &of.calls, of.id * 10));
+            rows.iter().map(row).collect()
+        }
+        #[graphql(batch, guard = "NotTheSecond(self.id)")]
+        async fn guarded(rows: &[&Self]) -> Vec<Option<Row>> {
+            called(rows, "guarded");
+            let row = |of: &&Self| Some(row(&of.gates, &of.calls, of.id * 10));
+            rows.iter().map(row).collect()
+        }
+        #[graphql(batch)]
+        async fn odd(rows: &[&Self]) -> Vec<Option<Result<i32>>> {
+            called(rows, "odd");
+            let odd = |row: &&Self| match row.id % 2 {
+                0 => Some(Err("even".into())),
+                _ => Some(Ok(row.id)),
+            };
+            rows.iter().map(odd).collect()
+        }
+        #[graphql(batch)]
+        async fn strict(rows: &[&Self]) -> Vec<Result<i32>> {
+            called(rows, "strict");
+            let odd = |row: &&Self| match row.id % 2 {
+                0 => Err("even".into()),
+                _ => Ok(row.id),
+            };
+            rows.iter().map(odd).collect()
+        }
+    }
+
+    struct Query(Gates, Calls);
+
+    #[Object]
+    impl Query {
+        async fn rows(&self, count: i32) -> Vec<Option<Row>> {
+            let row = |id| Some(row(&self.0, &self.1, id));
+            (1..=count).map(row).collect()
+        }
+        async fn all(&self, count: i32) -> Vec<Row> {
+            (1..=count).map(|id| row(&self.0, &self.1, id)).collect()
+        }
+    }
+
+    fn of(query: &str) -> (Run, Calls) {
+        let (gates, calls) = (Gates::default(), Calls::default());
+        let query_object = Query(gates.clone(), calls.clone());
+        let schema = Schema::new(query_object, EmptyMutation, EmptySubscription).unwrap();
+        (Run::new(&gates, schema.execute_stream(query)), calls)
+    }
+
+    #[track_caller]
+    fn were(calls: &Calls, expected: &[&str]) {
+        assert_eq!(*calls.lock().unwrap(), expected);
+    }
+
+    #[test]
+    fn a_part_is_resolved_for_all_rows() {
+        let (mut run, calls) = of("{ rows(count: 3) { id ... @defer { total } } }");
+        run.sends(
+            r#"{"data":{"rows":[{"id":1},{"id":2},{"id":3}]},"pending":[{"id":"0","path":["rows",0]},{"id":"1","path":["rows",1]},{"id":"2","path":["rows",2]}],"hasNext":true}"#,
+        );
+        run.waits();
+        run.gates.open("total1");
+        run.sends(
+            r#"{"incremental":[{"id":"0","data":{"total":100}},{"id":"1","data":{"total":200}},{"id":"2","data":{"total":300}}],"completed":[{"id":"0"},{"id":"1"},{"id":"2"}],"hasNext":false}"#,
+        );
+        run.ends();
+        were(&calls, &["total 1 2 3"]);
+    }
+
+    #[test]
+    fn rows_with_a_part_of_their_own() {
+        let (mut run, calls) = of("{ rows(count: 2) { total ... @defer { slow } } }");
+        run.waits();
+        run.gates.open("total1");
+        run.sends(
+            r#"{"data":{"rows":[{"total":100},{"total":200}]},"pending":[{"id":"0","path":["rows",0]},{"id":"1","path":["rows",1]}],"hasNext":true}"#,
+        );
+        run.waits();
+        run.gates.open("slow2");
+        run.sends(
+            r#"{"incremental":[{"id":"1","data":{"slow":"slow2"}}],"completed":[{"id":"1"}],"hasNext":true}"#,
+        );
+        run.waits();
+        run.gates.open("slow1");
+        run.sends(
+            r#"{"incremental":[{"id":"0","data":{"slow":"slow1"}}],"completed":[{"id":"0"}],"hasNext":false}"#,
+        );
+        run.ends();
+        were(&calls, &["total 1 2"]);
+    }
+
+    #[test]
+    fn a_part_of_what_all_rows_have() {
+        let (mut run, calls) =
+            of("{ rows(count: 2) { inner { id ... @defer { inner { id } } } } }");
+        run.sends(
+            r#"{"data":{"rows":[{"inner":{"id":10}},{"inner":{"id":20}}]},"pending":[{"id":"0","path":["rows",0,"inner"]},{"id":"1","path":["rows",1,"inner"]}],"hasNext":true}"#,
+        );
+        run.sends(
+            r#"{"incremental":[{"id":"0","data":{"inner":{"id":100}}},{"id":"1","data":{"inner":{"id":200}}}],"completed":[{"id":"0"},{"id":"1"}],"hasNext":false}"#,
+        );
+        run.ends();
+        were(&calls, &["inner 1 2", "inner 10 20"]);
+    }
+
+    #[test]
+    fn a_part_in_a_part() {
+        let (mut run, calls) =
+            of("{ rows(count: 2) { id ... @defer { inner { id ... @defer { total } } } } }");
+        run.sends(
+            r#"{"data":{"rows":[{"id":1},{"id":2}]},"pending":[{"id":"0","path":["rows",0]},{"id":"1","path":["rows",1]}],"hasNext":true}"#,
+        );
+        run.sends(
+            r#"{"pending":[{"id":"2","path":["rows",0,"inner"]},{"id":"3","path":["rows",1,"inner"]}],"incremental":[{"id":"0","data":{"inner":{"id":10}}},{"id":"1","data":{"inner":{"id":20}}}],"completed":[{"id":"0"},{"id":"1"}],"hasNext":true}"#,
+        );
+        run.waits();
+        run.gates.open("total10");
+        run.sends(
+            r#"{"incremental":[{"id":"2","data":{"total":1000}},{"id":"3","data":{"total":2000}}],"completed":[{"id":"2"},{"id":"3"}],"hasNext":false}"#,
+        );
+        run.ends();
+        were(&calls, &["inner 1 2", "total 10 20"]);
+    }
+
+    /// Nobody is told of a part of something that turned out to be null.
+    #[test]
+    fn rows_that_are_null() {
+        let (mut run, calls) =
+            of("{ rows(count: 3) { hard inner { id ... @defer { slow } } ... @defer { odd } } }");
+        run.sends(
+            r#"{"errors":[{"message":"hard","locations":[{"line":1,"column":20}],"path":["rows",1,"hard"]}],"data":{"rows":[{"hard":1,"inner":{"id":10}},null,{"hard":3,"inner":{"id":30}}]},"pending":[{"id":"0","path":["rows",0]},{"id":"1","path":["rows",2]},{"id":"2","path":["rows",0,"inner"]},{"id":"3","path":["rows",2,"inner"]}],"hasNext":true}"#,
+        );
+        run.sends(
+            r#"{"incremental":[{"id":"0","data":{"odd":1}},{"id":"1","data":{"odd":3}}],"completed":[{"id":"0"},{"id":"1"}],"hasNext":true}"#,
+        );
+        run.waits();
+        run.gates.open("slow10");
+        run.gates.open("slow30");
+        run.sends(
+            r#"{"incremental":[{"id":"2","data":{"slow":"slow10"}},{"id":"3","data":{"slow":"slow30"}}],"completed":[{"id":"2"},{"id":"3"}],"hasNext":false}"#,
+        );
+        run.ends();
+        assert_eq!(run.gates.calls(), ["slow10", "slow30"]);
+        were(&calls, &["inner 1 2 3", "odd 1 3"]);
+    }
+
+    /// With the whole list there is nothing to come.
+    #[test]
+    fn a_list_that_is_null() {
+        let (mut run, _) = of("{ all(count: 3) { hard inner { id ... @defer { slow } } } }");
+        assert_eq!(
+            run.next().unwrap(),
+            r#"{"errors":[{"message":"hard","locations":[{"line":1,"column":19}],"path":["all",1,"hard"]}],"data":null}"#
+        );
+        run.ends();
+        assert!(run.gates.calls().is_empty());
+    }
+
+    #[test]
+    fn rows_that_a_guard_refuses() {
+        let (mut run, calls) = of("{ rows(count: 3) { guarded { id ... @defer { slow } } } }");
+        run.sends(
+            r#"{"errors":[{"message":"not for you","locations":[{"line":1,"column":20}],"path":["rows",1,"guarded"]}],"data":{"rows":[{"guarded":{"id":10}},{"guarded":null},{"guarded":{"id":30}}]},"pending":[{"id":"0","path":["rows",0,"guarded"]},{"id":"1","path":["rows",2,"guarded"]}],"hasNext":true}"#,
+        );
+        run.waits();
+        run.gates.open("slow30");
+        run.sends(
+            r#"{"incremental":[{"id":"1","data":{"slow":"slow30"}}],"completed":[{"id":"1"}],"hasNext":true}"#,
+        );
+        run.waits();
+        run.gates.open("slow10");
+        run.sends(
+            r#"{"incremental":[{"id":"0","data":{"slow":"slow10"}}],"completed":[{"id":"0"}],"hasNext":false}"#,
+        );
+        run.ends();
+        were(&calls, &["guarded 1 3"]);
+    }
+
+    /// Each part has the errors at its own rows.
+    #[test]
+    fn errors_of_a_part_of_all_rows() {
+        let (mut run, calls) = of("{ rows(count: 3) { id ... @defer { odd } } }");
+        run.next().unwrap();
+        run.sends(
+            r#"{"incremental":[{"id":"0","data":{"odd":1}},{"id":"1","data":{"odd":null},"errors":[{"message":"even","locations":[{"line":1,"column":36}],"path":["rows",1,"odd"]}]},{"id":"2","data":{"odd":3}}],"completed":[{"id":"0"},{"id":"1"},{"id":"2"}],"hasNext":false}"#,
+        );
+        run.ends();
+        were(&calls, &["odd 1 2 3"]);
+
+        let (mut run, _) = of("{ rows(count: 3) { id ... @defer { strict } } }");
+        run.next().unwrap();
+        run.sends(
+            r#"{"incremental":[{"id":"0","data":{"strict":1}},{"id":"2","data":{"strict":3}}],"completed":[{"id":"0"},{"id":"1","errors":[{"message":"even","locations":[{"line":1,"column":36}],"path":["rows",1,"strict"]}]},{"id":"2"}],"hasNext":false}"#,
+        );
+        run.ends();
+    }
+
+    /// The first ones are resolved together, and so are the others.
+    #[test]
+    fn rows_of_a_stream() {
+        let (mut run, calls) = of("{ rows(count: 4) @stream(initialCount: 2) { total } }");
+        run.gates.open("total1");
+        run.sends(
+            r#"{"data":{"rows":[{"total":100},{"total":200}]},"pending":[{"id":"0","path":["rows"]}],"hasNext":true}"#,
+        );
+        run.waits();
+        run.gates.open("total3");
+        run.sends(
+            r#"{"incremental":[{"id":"0","items":[{"total":300},{"total":400}]}],"completed":[{"id":"0"}],"hasNext":false}"#,
+        );
+        run.ends();
+        were(&calls, &["total 1 2", "total 3 4"]);
+    }
+
+    #[test]
+    fn rows_of_a_stream_with_parts() {
+        let (mut run, calls) =
+            of("{ rows(count: 3) @stream(initialCount: 1) { id ... @defer { odd } } }");
+        run.sends(
+            r#"{"data":{"rows":[{"id":1}]},"pending":[{"id":"0","path":["rows"]},{"id":"1","path":["rows",0]}],"hasNext":true}"#,
+        );
+        run.sends(
+            r#"{"pending":[{"id":"2","path":["rows",1]},{"id":"3","path":["rows",2]}],"incremental":[{"id":"1","data":{"odd":1}},{"id":"0","items":[{"id":2},{"id":3}]}],"completed":[{"id":"1"},{"id":"0"}],"hasNext":true}"#,
+        );
+        run.sends(
+            r#"{"incremental":[{"id":"2","data":{"odd":null},"errors":[{"message":"even","locations":[{"line":1,"column":61}],"path":["rows",1,"odd"]}]},{"id":"3","data":{"odd":3}}],"completed":[{"id":"2"},{"id":"3"}],"hasNext":false}"#,
+        );
+        run.ends();
+        were(&calls, &["odd 1", "odd 2 3"]);
+    }
+
+    /// The list ends with an item that has an error and may not be null. Nobody is told of
+    /// the parts of those behind it.
+    #[test]
+    fn a_stream_with_a_row_that_fails() {
+        let (mut run, _) = of(
+            "{ all(count: 4) @stream(initialCount: 1) { id strict inner { id ... @defer { slow } } } }",
+        );
+        run.sends(
+            r#"{"data":{"all":[{"id":1,"strict":1,"inner":{"id":10}}]},"pending":[{"id":"0","path":["all"]},{"id":"1","path":["all",0,"inner"]}],"hasNext":true}"#,
+        );
+        run.sends(
+            r#"{"completed":[{"id":"0","errors":[{"message":"even","locations":[{"line":1,"column":47}],"path":["all",1,"strict"]}]}],"hasNext":true}"#,
+        );
+        run.waits();
+        run.gates.open("slow10");
+        run.sends(
+            r#"{"incremental":[{"id":"1","data":{"slow":"slow10"}}],"completed":[{"id":"1"}],"hasNext":false}"#,
+        );
+        run.ends();
+        assert_eq!(run.gates.calls(), ["slow10"]);
+    }
+}
+
+/// What a hook does with the values of `node`.
+#[derive(Clone, Copy)]
+enum Hook {
+    Passes,
+    Fails,
+    Hides,
+}
+
+impl Hook {
+    fn on(self, value: ServerResult<Option<Value>>) -> ServerResult<Option<Value>> {
+        match self {
+            Self::Passes => value,
+            Self::Fails => Err(ServerError::new("hook", None)),
+            Self::Hides => Ok(None),
+        }
+    }
+}
+
+struct Hooked {
+    seen: Arc<Mutex<Vec<String>>>,
+    hook: Hook,
+}
+
+impl extensions::ExtensionFactory for Hooked {
+    fn create(&self) -> Arc<dyn extensions::Extension> {
+        let seen = self.seen.clone();
+        Arc::new(Self { seen, ..*self })
+    }
+}
+
+impl extensions::Extension for Hooked {
+    fn resolve<'a>(
+        &'a self,
+        ctx: &'a extensions::ExtensionContext<'_>,
+        info: extensions::ResolveInfo<'a>,
+        next: extensions::NextResolve<'a>,
+    ) -> BoxFuture<'a, ServerResult<Option<Value>>> {
+        Box::pin(async move {
+            let path = info.path_node.to_string();
+            let value = next.run(ctx, info).await;
+            let text = value.as_ref().map(|it| it.as_ref().map(Value::to_string));
+            let text = text.ok().flatten().unwrap_or_default();
+            let hooked = path.ends_with("node") || path.ends_with(".1");
+            self.seen.lock().unwrap().push(format!("{path} {text}"));
+            if hooked { self.hook.on(value) } else { value }
+        })
+    }
+}
+
+fn hooked(hook: Hook, query: &str) -> (Run, Arc<Mutex<Vec<String>>>) {
+    let (gates, seen) = (Gates::default(), Arc::<Mutex<Vec<String>>>::default());
+    let schema = Schema::build(Query(gates.clone()), EmptyMutation, EmptySubscription)
+        .extension(Hooked {
+            seen: seen.clone(),
+            hook,
+        })
+        .finish()
+        .unwrap();
+    (Run::new(&gates, schema.execute_stream(query)), seen)
+}
+
+/// Extensions have the value of a field as soon as it is there, and those of its parts
+/// when these are.
+#[test]
+fn extensions_see_what_is_there() {
+    let (mut run, seen) = hooked(Hook::Passes, "{ node(id: 1) { id ... @defer { slow } } }");
+    run.sends(
+        r#"{"data":{"node":{"id":1}},"pending":[{"id":"0","path":["node"]}],"hasNext":true}"#,
+    );
+    run.waits();
+    assert_eq!(*seen.lock().unwrap(), ["node.id 1", "node {id: 1}"]);
+    run.gates.open("slow1");
+    run.sends(
+        r#"{"incremental":[{"id":"0","data":{"slow":"slow1"}}],"completed":[{"id":"0"}],"hasNext":false}"#,
+    );
+    run.ends();
+    assert_eq!(seen.lock().unwrap()[2..], [r#"node.slow "slow1""#]);
+}
+
+/// What they make of the value is what counts: there are parts of an object only.
+#[test]
+fn extensions_that_give_another_value() {
+    let query = "{ node(id: 1) { id ... @defer { slow } } }";
+    let error = r#"{"errors":[{"message":"hook","path":["node"]}],"data":{"node":null}}"#;
+    let cases = [
+        (Hook::Fails, error),
+        (Hook::Hides, r#"{"data":{"node":null}}"#),
+    ];
+    for (hook, expected) in cases {
+        let (mut run, _) = hooked(hook, query);
+        assert_eq!(run.next().unwrap(), expected);
+        run.ends();
+        assert!(run.gates.calls().is_empty());
+    }
+}
+
+#[test]
+fn extensions_and_the_items_of_a_list() {
+    let query = "{ maybes(count: 2) { id ... @defer { slow } } }";
+    let (mut run, seen) = hooked(Hook::Passes, query);
+    run.sends(
+        r#"{"data":{"maybes":[{"id":1},{"id":2}]},"pending":[{"id":"0","path":["maybes",0]},{"id":"1","path":["maybes",1]}],"hasNext":true}"#,
+    );
+    run.waits();
+    let seen = seen.lock().unwrap().clone();
+    assert!(seen.contains(&"maybes.1 {id: 2}".to_owned()));
+    assert!(seen.contains(&"maybes [{id: 1}, {id: 2}]".to_owned()));
+    run.gates.open("slow1");
+    run.gates.open("slow2");
+    run.sends(
+        r#"{"incremental":[{"id":"0","data":{"slow":"slow1"}},{"id":"1","data":{"slow":"slow2"}}],"completed":[{"id":"0"},{"id":"1"}],"hasNext":false}"#,
+    );
+    run.ends();
+
+    let (mut run, _) = hooked(Hook::Hides, query);
+    run.sends(
+        r#"{"data":{"maybes":[{"id":1},null]},"pending":[{"id":"0","path":["maybes",0]}],"hasNext":true}"#,
+    );
+    run.gates.open("slow1");
+    run.sends(
+        r#"{"incremental":[{"id":"0","data":{"slow":"slow1"}}],"completed":[{"id":"0"}],"hasNext":false}"#,
+    );
+    run.ends();
+    assert_eq!(run.gates.calls(), ["slow1"]);
+}
+
+struct Applies(Hook);
+
+impl CustomDirective for Applies {
+    fn resolve_field<'a>(
+        &'a self,
+        _ctx: &'a Context<'_>,
+        resolve: extensions::ResolveFut<'a>,
+    ) -> BoxFuture<'a, ServerResult<Option<Value>>> {
+        Box::pin(async move { self.0.on(resolve.await) })
+    }
+}
+
+#[Directive(location = "Field")]
+fn applies(fails: bool) -> impl CustomDirective {
+    Applies(if fails { Hook::Fails } else { Hook::Passes })
+}
+
+#[test]
+fn directives_of_the_schema() {
+    let of = |query: &str| {
+        let gates = Gates::default();
+        let schema = Schema::build(Query(gates.clone()), EmptyMutation, EmptySubscription)
+            .directive(applies)
+            .finish()
+            .unwrap();
+        Run::new(&gates, schema.execute_stream(query))
+    };
+    let mut run = of("{ node(id: 1) @applies(fails: false) { id ... @defer { slow } } }");
+    run.sends(
+        r#"{"data":{"node":{"id":1}},"pending":[{"id":"0","path":["node"]}],"hasNext":true}"#,
+    );
+    run.waits();
+    run.gates.open("slow1");
+    run.sends(
+        r#"{"incremental":[{"id":"0","data":{"slow":"slow1"}}],"completed":[{"id":"0"}],"hasNext":false}"#,
+    );
+    run.ends();
+
+    let mut run = of("{ node(id: 1) @applies(fails: true) { id ... @defer { slow } } }");
+    let error = run.next().unwrap();
+    assert!(error.starts_with(r#"{"errors":[{"message":"hook""#));
+    assert!(error.contains(r#""data":{"node":null}"#));
+    assert!(!error.contains("pending"));
+    run.ends();
+    assert!(run.gates.calls().is_empty());
+}
+
+/// The answer to the same question is kept, but not one with some of it missing.
+#[test]
+fn introspection_in_parts() {
+    let schema = schema();
+    let query = r#"{ __schema { queryType { name ... @defer { kind } } } }"#;
+    for _ in 0..2 {
+        let all: Vec<_> = now(schema.execute_stream(query).collect());
+        assert_eq!(
+            all.iter().map(text).collect::<Vec<_>>(),
+            [
+                r#"{"data":{"__schema":{"queryType":{"name":"Query"}}},"pending":[{"id":"0","path":["__schema","queryType"]}],"hasNext":true}"#,
+                r#"{"incremental":[{"id":"0","data":{"kind":"OBJECT"}}],"completed":[{"id":"0"}],"hasNext":false}"#,
+            ]
+        );
+        assert_eq!(
+            text(&now(schema.execute(query))),
+            r#"{"data":{"__schema":{"queryType":{"name":"Query","kind":"OBJECT"}}}}"#
+        );
+    }
+}
+
+#[test]
+fn entities_with_parts() {
+    #[derive(SimpleObject)]
+    #[graphql(complex)]
+    struct Film {
+        id: i32,
+        #[graphql(skip)]
+        gates: Gates,
+    }
+
+    #[ComplexObject]
+    impl Film {
+        async fn slow(&self) -> String {
+            self.gates.clone().pass(format!("slow{}", self.id)).await
+        }
+    }
+
+    struct Films(Gates);
+
+    #[Object]
+    impl Films {
+        async fn count(&self) -> i32 {
+            2
+        }
+        #[graphql(entity)]
+        async fn film(&self, id: i32) -> Film {
+            let gates = self.0.clone();
+            Film { id, gates }
+        }
+    }
+
+    for directive in ["", "@stream"] {
+        let gates = Gates::default();
+        let schema = Schema::build(Films(gates.clone()), EmptyMutation, EmptySubscription)
+            .enable_federation()
+            .finish()
+            .unwrap();
+        let query = format!(
+            r#"{{ _entities(representations: [{{__typename: "Film", id: 1}}, {{__typename: "Film", id: 2}}]) {directive} {{ ... on Film {{ id ... @defer {{ slow }} }} }} }}"#
+        );
+        let mut run = Run::new(&gates, schema.execute_stream(query));
+        run.sends(
+            r#"{"data":{"_entities":[{"id":1},{"id":2}]},"pending":[{"id":"0","path":["_entities",0]},{"id":"1","path":["_entities",1]}],"hasNext":true}"#,
+        );
+        run.waits();
+        run.gates.open("slow2");
+        run.sends(
+            r#"{"incremental":[{"id":"1","data":{"slow":"slow2"}}],"completed":[{"id":"1"}],"hasNext":true}"#,
+        );
+        run.waits();
+        run.gates.open("slow1");
+        run.sends(
+            r#"{"incremental":[{"id":"0","data":{"slow":"slow1"}}],"completed":[{"id":"0"}],"hasNext":false}"#,
+        );
+        run.ends();
+    }
+}
