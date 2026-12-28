@@ -240,6 +240,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Dynamic schemas: `_entities`, `_service`, `__schema` and `__type` go through executable
   directives and `Extension::resolve`, as they do in a schema of types. Both were left
   out, so a directive that refuses a field did not refuse `_entities`.
+- Dynamic schemas: directives and `Extension::resolve` are called for `__schema` and
+  `__type` where introspection is disabled as well, as in a schema of types.
+- Dynamic schemas: the entity resolver is given `representations` as a list, also if the
+  request has one value that is in no list. It was given that value. With
+  `ValidationMode::Fast`, a request without the argument has the error of a schema of
+  types, and the resolver is not called.
 - Dynamic schemas: an error in `__type`, which may be null, makes that field null and
   has its path. The whole `data` was null, and the error had no path.
 - `__schema`, `__type`, `_entities` and `_service` are answered in every object of the

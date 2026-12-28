@@ -10,8 +10,8 @@ use std::sync::{Arc, Mutex};
 
 use futures_util::{StreamExt, future::BoxFuture, stream, stream::BoxStream};
 use graphql_turbo::{
-    AnyExecutor, BatchRequest, CacheControl, Context, Data, ErrorCode, Executor, Request, Response,
-    ServerError, ServerResult, ValidationResult, Value, Variables,
+    AnyExecutor, BatchRequest, CacheControl, Context, Data, ErrorCode, Executor, PathSegment,
+    Request, Response, ServerError, ServerResult, ValidationResult, Value, Variables,
     dynamic::{
         Field, FieldFuture, Object, Subscription, SubscriptionField, SubscriptionFieldFuture,
         TypeRef,
@@ -328,6 +328,36 @@ async fn the_data_and_the_headers_are_those_of_the_request() {
             serde_json::to_string(&response).unwrap(),
             r#"[{"data":{"value":7}},{"data":{"value":0}}]"#
         );
+    }
+}
+
+/// Nobody was told of `__schema` in a dynamic schema that does not allow it.
+#[tokio::test]
+async fn the_hooks_are_called_for_what_is_refused() {
+    let told = Told::default();
+    for schema in both!(.extension(told.clone()).disable_introspection()) {
+        for (query, field, data) in [
+            ("{ __schema { __typename } value }", "__schema", Value::Null),
+            (
+                r#"{ __type(name: "Query") { name } value }"#,
+                "__type",
+                value!({ "__type": null, "value": 0 }),
+            ),
+        ] {
+            let response = schema.execute(query.into()).await;
+            assert_eq!(response.data, data);
+            assert_eq!(response.errors.len(), 1);
+            let error = &response.errors[0];
+            assert_eq!(error.message, "Introspection is disabled.");
+            assert_eq!(error.code, Some(ErrorCode::IntrospectionDisabled));
+            assert_eq!(error.path(), [PathSegment::Field(field.into())]);
+            let told = told.take();
+            let resolved = told.iter().filter(|hook| hook.starts_with("resolve"));
+            assert_eq!(
+                resolved.clone().next(),
+                Some(&format!("resolve Query.{field}"))
+            );
+        }
     }
 }
 

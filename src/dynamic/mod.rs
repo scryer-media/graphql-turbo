@@ -63,7 +63,7 @@ pub use input_value::InputValue;
 pub use interface::{Interface, InterfaceField};
 pub use object::Object;
 pub use request::{DynamicRequest, DynamicRequestExt};
-pub(crate) use resolve::resolve_root;
+pub(crate) use resolve::{AllEntities, resolve_root};
 pub use scalar::Scalar;
 pub(crate) use schema::Types;
 pub use schema::{Schema, SchemaBuilder};

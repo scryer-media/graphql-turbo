@@ -55,10 +55,8 @@ pub use long::Long;
 pub use made_late::{MadeLate, MakeOutput};
 pub use maybe_undefined::MaybeUndefined;
 pub(crate) use native::{NativeScalar, ShortScalar};
-#[cfg(feature = "dynamic-schema")]
-pub(crate) use query_root::{check_introspection, resolve_schema, resolve_service, resolve_type};
 #[cfg(feature = "resolvers")]
-pub(crate) use query_root::{introspection_only, resolve_query_field};
+pub(crate) use query_root::{Entities, introspection_only, resolve_query_field};
 #[cfg(any(feature = "chrono", feature = "time"))]
 pub(crate) use short_text::ShortText;
 #[cfg(feature = "string_number")]

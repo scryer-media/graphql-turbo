@@ -16,8 +16,7 @@ use crate::{
     budget::side_by_side::{Child, Siblings, one_by_one, side_by_side},
     dynamic::{
         FieldFuture, FieldValue, Object, ObjectAccessor, ResolverContext, Type, TypeRef, Types,
-        field::FieldValueInner, input_value::given_arguments, read::read_arguments,
-        request::root_value,
+        field::FieldValueInner, read::read_arguments, request::root_value,
     },
     extensions::ResolveInfo,
     hash::{HashSet, IndexMap},
@@ -29,9 +28,7 @@ use crate::{
     },
     resolver_utils::{INT_TOO_WIDE, Root, WriteScope, resolve_field_with_hooks},
     schema::no_object,
-    types::{
-        check_introspection, introspection_only, resolve_schema, resolve_service, resolve_type,
-    },
+    types::{Any, Entities, introspection_only, resolve_query_field},
 };
 
 /// The fields with one name in the response, which are one field.
@@ -250,34 +247,19 @@ impl<'a> Container<'a> {
         let groups = &merged.groups;
         boxed(|| async move {
             let ctx = &ctx;
-            // Where nobody may ask for the schema, the query object has no such field that
-            // extensions could be told of.
-            let allowed = if query_field.is_introspection() {
-                check_introspection(ctx)
-            } else {
-                Ok(())
+            let known = &AtomicU64::new(0);
+            let entities = AllEntities {
+                types,
+                object,
+                groups,
+                parent_value,
+                known,
             };
-            let result = match allowed {
-                Ok(()) => {
-                    let known = &AtomicU64::new(0);
-                    let resolve_fut = apart(|| {
-                        run_query_field(
-                            types,
-                            object,
-                            ctx,
-                            groups,
-                            parent_value,
-                            query_field,
-                            known,
-                        )
-                    });
-                    futures_util::pin_mut!(resolve_fut);
-                    let type_name = Cow::Borrowed(object.name.as_ref());
-                    apart(|| resolve_field_with_hooks(ctx, type_name, known, &mut resolve_fut))
-                        .await
-                }
-                Err(err) => Err(err),
-            };
+            let resolve_fut = apart(|| run_query_field(entities, ctx, query_field));
+            futures_util::pin_mut!(resolve_fut);
+            let type_name = Cow::Borrowed(object.name.as_ref());
+            let result =
+                apart(|| resolve_field_with_hooks(ctx, type_name, known, &mut resolve_fut)).await;
             finish_field(result, ctx, is_nullable(query_field))
         })
     }
@@ -312,57 +294,73 @@ fn is_nullable(field: QueryField) -> bool {
 }
 
 async fn run_query_field<'a>(
-    types: &'a Types,
-    object: &'a Object,
+    entities: AllEntities<'a>,
     ctx: &'a Context<'a>,
-    groups: &'a Groups,
-    parent_value: &'a FieldValue<'a>,
     query_field: QueryField,
-    known: &'a AtomicU64,
 ) -> ServerResult<Option<Value>> {
-    let mut value = match query_field {
-        QueryField::Schema => resolve_schema(ctx).await?,
-        QueryField::Type => resolve_type(ctx).await?,
-        QueryField::Service => resolve_service(ctx).await?,
-        QueryField::Entities => {
-            let value = apart(|| call_entity_resolver(types, ctx, parent_value)).await?;
-            let unwanted = ctx.query_env.extensions.unwanted(
-                known,
-                &object.name,
-                &ctx.item.node.name.node,
-                ctx.is_for_introspection,
-            );
-            let ty = TypeRef::named_list_nn("_Entity");
-            return resolve(types, ctx, groups, &ty, value.as_ref(), unwanted).await;
-        }
-    };
-    // `finish_field` notes a null.
-    if !matches!(value, Value::Null) {
+    let mut value = resolve_query_field(Entities::All(entities), ctx, query_field).await?;
+    // The entities are noted as they are made, and a null is by `finish_field`.
+    if query_field != QueryField::Entities && !matches!(value, Value::Null) {
         note(ctx, value.take_uncharged())?;
     }
     Ok(Some(value))
 }
 
-async fn call_entity_resolver<'a>(
+/// The entities that a request asks for, which one resolver finds.
+pub(crate) struct AllEntities<'a> {
     types: &'a Types,
-    ctx: &'a Context<'a>,
+    /// The query object, and its value.
+    object: &'a Object,
     parent_value: &'a FieldValue<'a>,
-) -> ServerResult<Option<FieldValue<'a>>> {
-    let located = |err: Error| ctx.set_error_path(err.into_server_error(ctx.item.pos));
-    let resolver = types.entity_resolver.as_ref().ok_or_else(|| {
-        located(Error::coded(
-            ErrorCode::InternalServerError,
-            "internal: missing entity resolver",
-        ))
-    })?;
-    let args = ObjectAccessor::arguments(given_arguments(ctx)?);
-    match resolver(ResolverContext {
-        ctx,
-        args,
-        parent_value,
-    }) {
-        FieldFuture::Value(value) => Ok(value),
-        FieldFuture::Future(future) => future.await.map_err(located),
+    groups: &'a Groups,
+    /// Which extensions do not want the field.
+    known: &'a AtomicU64,
+}
+
+impl<'a> AllEntities<'a> {
+    pub(crate) async fn resolve(
+        self,
+        ctx: &'a Context<'a>,
+        representations: Vec<Any>,
+    ) -> ServerResult<Value> {
+        let value = apart(|| self.call(ctx, representations)).await?;
+        let unwanted = ctx.query_env.extensions.unwanted(
+            self.known,
+            &self.object.name,
+            &ctx.item.node.name.node,
+            ctx.is_for_introspection,
+        );
+        let ty = TypeRef::named_list_nn("_Entity");
+        let entities = resolve(self.types, ctx, self.groups, &ty, value.as_ref(), unwanted);
+        Ok(entities.await?.unwrap_or_default())
+    }
+
+    async fn call(
+        &self,
+        ctx: &'a Context<'a>,
+        representations: Vec<Any>,
+    ) -> ServerResult<Option<FieldValue<'a>>> {
+        let located = |err: Error| ctx.set_error_path(err.into_server_error(ctx.item.pos));
+        let resolver = self.types.entity_resolver.as_ref().ok_or_else(|| {
+            located(Error::coded(
+                ErrorCode::InternalServerError,
+                "internal: missing entity resolver",
+            ))
+        })?;
+        let representations = representations.into_iter().map(|any| any.0).collect();
+        let mut args = IndexMap::default();
+        args.insert(
+            Name::new("representations"),
+            Cow::Owned(Value::List(representations)),
+        );
+        match resolver(ResolverContext {
+            ctx,
+            args: ObjectAccessor::arguments(args),
+            parent_value: self.parent_value,
+        }) {
+            FieldFuture::Value(value) => Ok(value),
+            FieldFuture::Future(future) => future.await.map_err(located),
+        }
     }
 }
 

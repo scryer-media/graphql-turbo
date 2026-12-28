@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
+#[cfg(feature = "dynamic-schema")]
+use crate::dynamic::AllEntities;
 use crate::{
     Any, Context, ErrorCode, SchemaEnv, ServerError, ServerResult, SimpleObject, Value,
     budget::side_by_side::{Child, Siblings, side_by_side},
@@ -28,7 +30,7 @@ pub(crate) fn introspection_only(schema: &SchemaEnv, request: &QueryEnv) -> bool
 }
 
 /// The error of a field that asks for the schema, if that is not allowed.
-pub(crate) fn check_introspection(ctx: &Context<'_>) -> ServerResult<()> {
+fn check_introspection(ctx: &Context<'_>) -> ServerResult<()> {
     if ctx.schema_env.registry.introspection_mode == IntrospectionMode::Disabled
         || ctx.query_env.introspection_mode == IntrospectionMode::Disabled
     {
@@ -40,6 +42,16 @@ pub(crate) fn check_introspection(ctx: &Context<'_>) -> ServerResult<()> {
         return Err(ctx.set_error_path(error));
     }
     Ok(())
+}
+
+/// What resolves the entities of the query object, which is all that schemas differ in
+/// for the fields that every one has.
+pub(crate) enum Entities<'a> {
+    /// The resolvers of an object of Rust, each of them for one entity.
+    Each(ObjectRef<'a>),
+    /// The one resolver of a dynamic schema, for all of them at once.
+    #[cfg(feature = "dynamic-schema")]
+    All(AllEntities<'a>),
 }
 
 /// Finds the entity of a representation, or gives null and an error for it. The
@@ -67,7 +79,7 @@ async fn find_entity(
 }
 
 /// Resolves `__schema`.
-pub(crate) async fn resolve_schema(ctx: &Context<'_>) -> ServerResult<Value> {
+async fn resolve_schema(ctx: &Context<'_>) -> ServerResult<Value> {
     check_introspection(ctx)?;
     let known = ctx.query_env.known_schema();
     // It is that of the operation itself. A field may return the root again, and then
@@ -94,7 +106,7 @@ pub(crate) async fn resolve_schema(ctx: &Context<'_>) -> ServerResult<Value> {
 }
 
 /// Resolves `__type`.
-pub(crate) async fn resolve_type(ctx: &Context<'_>) -> ServerResult<Value> {
+async fn resolve_type(ctx: &Context<'_>) -> ServerResult<Value> {
     if let Err(error) = check_introspection(ctx) {
         ctx.add_error_for_null(error)?;
         return Ok(Value::Null);
@@ -113,7 +125,7 @@ pub(crate) async fn resolve_type(ctx: &Context<'_>) -> ServerResult<Value> {
 }
 
 /// Resolves `_service`.
-pub(crate) async fn resolve_service(ctx: &Context<'_>) -> ServerResult<Value> {
+async fn resolve_service(ctx: &Context<'_>) -> ServerResult<Value> {
     let mut ctx_obj = ctx.with_selection_set(&ctx.item.node.selection_set);
     ctx_obj.is_for_introspection = true;
     let options = SDLExportOptions::new().federation().compose_directive();
@@ -124,9 +136,9 @@ pub(crate) async fn resolve_service(ctx: &Context<'_>) -> ServerResult<Value> {
 }
 
 /// Resolves one of the fields that every query object has.
-pub(crate) async fn resolve_query_field(
-    root: ObjectRef<'_>,
-    ctx: &Context<'_>,
+pub(crate) async fn resolve_query_field<'a>(
+    entities: Entities<'a>,
+    ctx: &'a Context<'a>,
     field: QueryField,
 ) -> ServerResult<Value> {
     match field {
@@ -135,6 +147,11 @@ pub(crate) async fn resolve_query_field(
         QueryField::Service => resolve_service(ctx).await,
         QueryField::Entities => {
             let (_, representations) = ctx.param_value::<Vec<Any>>("representations", None)?;
+            let root = match entities {
+                Entities::Each(root) => root,
+                #[cfg(feature = "dynamic-schema")]
+                Entities::All(all) => return Box::pin(all.resolve(ctx, representations)).await,
+            };
             let find = &mut |at: usize| {
                 let Some(item) = representations.get(at) else {
                     return Ok(Child::Done(Value::Null));
