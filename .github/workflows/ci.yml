@@ -22,7 +22,7 @@ env:
 # Every check is a command of `cargo xtask ci`, which runs it the same way on
 # any machine. `build`, `test`, `targets`, `miri` and `docs` are made of parts, and each part
 # has a runner of its own: the time a run takes is that of its slowest part. A
-# test of `xtask` fails if a part has no job here. There are 32 jobs at once, and
+# test of `xtask` fails if a part has no job here. There are 38 jobs at once, and
 # `ci-complete` after them.
 #
 # A pull request that changes only files that no check reads takes the quick
@@ -196,6 +196,8 @@ jobs:
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
       - uses: taiki-e/install-action@b6b84cf49ebfe0176417bdce007c624f0db37f20 # v2.86.2
+        # The examples in the documentation are run by rustdoc.
+        if: matrix.run != 'test:doc'
         with:
           tool: cargo-nextest@0.9.143
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -260,15 +262,18 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo xtask ci "${{ matrix.run }}"
 
-  # The task itself runs on the usual toolchain, and has cargo use nightly. Miri is
-  # slow, so the tests of a part are shared between runners: each takes its share by
-  # the names of the tests, and runs them side by side with cargo-nextest.
+  # Miri is slow, so the tests of a part are shared between runners: each takes its
+  # share by the names of the tests, and runs them side by side with cargo-nextest.
+  # Everything is on nightly here, the task itself too: no other toolchain has to be
+  # installed, and the cache goes by the version of the one that filled it.
   miri:
     name: ${{ matrix.run }}
     needs: changes
     if: needs.changes.outputs.full == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 20
+    env:
+      RUSTUP_TOOLCHAIN: nightly
     strategy:
       fail-fast: false
       matrix:
@@ -277,13 +282,19 @@ jobs:
           - { run: "miri:lib:2/4", cache: miri-lib }
           - { run: "miri:lib:3/4", cache: miri-lib }
           - { run: "miri:lib:4/4", cache: miri-lib }
-          - { run: "miri:tables", cache: miri-tables }
+          - { run: "miri:tables:1/3", cache: miri-tables }
+          - { run: "miri:tables:2/3", cache: miri-tables }
+          - { run: "miri:tables:3/3", cache: miri-tables }
           - { run: "miri:subscriptions:1/2", cache: miri-subscriptions }
           - { run: "miri:subscriptions:2/2", cache: miri-subscriptions }
           - { run: "miri:value", cache: miri-value }
-          - { run: "miri:seeds:1/3", cache: miri-lib }
-          - { run: "miri:seeds:2/3", cache: miri-lib }
-          - { run: "miri:seeds:3/3", cache: miri-lib }
+          - { run: "miri:value-avx2", cache: miri-value-avx2 }
+          - { run: "miri:seeds:1/6", cache: miri-lib }
+          - { run: "miri:seeds:2/6", cache: miri-lib }
+          - { run: "miri:seeds:3/6", cache: miri-lib }
+          - { run: "miri:seeds:4/6", cache: miri-lib }
+          - { run: "miri:seeds:5/6", cache: miri-lib }
+          - { run: "miri:seeds:6/6", cache: miri-lib }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -292,15 +303,14 @@ jobs:
         with:
           toolchain: nightly
           components: miri, rust-src
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
-        with:
-          toolchain: ${{ env.RUST_TOOLCHAIN }}
       - uses: taiki-e/install-action@b6b84cf49ebfe0176417bdce007c624f0db37f20 # v2.86.2
         with:
           tool: cargo-nextest@0.9.143
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: ${{ matrix.cache }}
+          # The standard library as Miri builds it.
+          cache-directories: ~/.cache/miri
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo xtask ci "${{ matrix.run }}"
 
