@@ -281,7 +281,6 @@ impl Request {
     /// of its session, and then the schema's own.
     ///
     /// Nothing that a client sends sets it.
-    #[doc(hidden)]
     #[must_use]
     pub fn limit_mode(mut self, limit_mode: LimitMode) -> Self {
         self.limit_mode = Some(limit_mode);
@@ -551,7 +550,6 @@ impl BatchRequest {
 
     /// Set which limits of the schema each request is held to. See
     /// [`Request::limit_mode`].
-    #[doc(hidden)]
     #[must_use]
     pub fn limit_mode(mut self, limit_mode: LimitMode) -> Self {
         for request in self.iter_mut() {

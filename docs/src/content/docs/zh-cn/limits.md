@@ -10,25 +10,25 @@ title: 限制
 
 以下是 `SchemaBuilder` 的方法，静态模式和动态模式都有：
 
-| 方法 | 默认值 | 错误码 | 计算什么 |
-| --- | --- | --- | --- |
-| `limit_depth` | 无 | `QUERY_TOO_DEEP` | 从根开始的最长路径上的字段数。 |
-| `limit_complexity` | 无 | `QUERY_TOO_COMPLEX` | 字段的代价，[由你设置](depth_and_complexity.md)。 |
-| `limit_aliases` | 无 | `ALIAS_LIMIT_EXCEEDED` | 查询中的别名。 |
-| `limit_recursive_depth` | 32 | `RECURSION_LIMIT_EXCEEDED` | 嵌套选择集的层数，包括片段中的选择集。 |
-| `limit_selections` | 250,000 | `TOO_MANY_SELECTIONS` | 操作的字段和片段，或者一个批量请求中所有操作的总数。片段每展开一次就计算一次。 |
-| `limit_document_items` | 250,000 | `TOO_MANY_DOCUMENT_ITEMS` | 文档文本的组成部分，在解析时计算：定义、选择、变量、参数、指令、列表的元素、输入对象的字段和类型中的列表。为一个批量请求解析的文档一起计算。 |
-| `limit_directives` | 32 | `DIRECTIVE_LIMIT_EXCEEDED` | 一处的指令：字段、片段、片段的展开、变量或操作上的指令。 |
-| `limit_nested_directives` | 64 | `TOO_MANY_NESTED_DIRECTIVES` | 字段路径上的自定义指令数，不包括 `@include` 和 `@skip`。 |
-| `limit_introspection_depth` | 2 | `INTROSPECTION_TOO_DEEP` | 内省查询中 `fields`、`interfaces`、`possibleTypes` 和 `inputFields` 列表的嵌套层数。 |
-| `limit_field_comparisons` | 1,000,000 | `TOO_MANY_FIELD_COMPARISONS` | 校验时因响应名称相同而需要比较的字段、其参数的值，以及通向这些字段的片段。在接口上选择的字段，每多一个计算其复杂度的对象就计一次；因这类对象过多而超限时，错误码为 `TOO_MANY_COMPLEXITY_CALCULATIONS`。 |
-| `limit_validation_errors` | 100 | `TOO_MANY_VALIDATION_ERRORS` | 响应中的校验错误。 |
-| `limit_input_values` | 10,000,000 | `TOO_MANY_INPUT_VALUES` | 操作或批量请求读取的、不是写在它自身之中的输入值：变量每使用一次就读取一次，参数则为每个带有该参数的字段所在的对象读取一次。为单个值补上的列表也计算在内，输入对象省略的字段所用的默认值同样计算在内。带指数的 `BigDecimal` 按展开后的位数计算。 |
-| `limit_execution_errors` | 100,000 | `TOO_MANY_EXECUTION_ERRORS` | 一个响应中字段的错误，或者一个批量请求的所有响应中的总数。 |
-| `limit_response_bytes` | 256 MiB | `RESPONSE_TOO_LARGE` | 响应连同其错误的长度，或者一个批量请求的所有响应的总长度。Resolver [查看](context.md#选择集和-lookahead)的选择也计入其中：一个请求的前 1,048,576 个不计，之后每个计一个字节。响应本身未超限、加上这些选择才超限时，错误码为 `TOO_MANY_LOOKAHEAD_SELECTIONS`。 |
-| `limit_waiting` | 16,384 | 无 | 一个请求（或一个批量请求）中同时等待的字段和列表项。它不会拒绝任何请求：达到该数量时，只是推迟开始对象的下一个字段或列表的下一项，响应不变。它也会限制 [`DataLoader` 的批次](dataloader.md#何时加载)大小。 |
-| `limit_decoded_bytes` | 16 MiB | `BAD_USER_INPUT` | 一个 [`Bytes`](custom_scalars.md#字节) 的文本所代表的字节。 |
-| `limit_big_number_digits` | 4,096 | `BAD_USER_INPUT` | 一个 [`BigInt` 或 `BigDecimal`](custom_scalars.md#任意大小的数字) 的位数。 |
+| 方法 | 默认值 | [安全上限](#安全上限) | 错误码 | 计算什么 |
+| --- | --- | --- | --- | --- |
+| `limit_depth` | 无 | 无 | `QUERY_TOO_DEEP` | 从根开始的最长路径上的字段数。 |
+| `limit_complexity` | 无 | 无 | `QUERY_TOO_COMPLEX` | 字段的代价，[由你设置](depth_and_complexity.md)。 |
+| `limit_aliases` | 无 | 无 | `ALIAS_LIMIT_EXCEEDED` | 查询中的别名。 |
+| `limit_recursive_depth` | 32 | 32 | `RECURSION_LIMIT_EXCEEDED` | 嵌套选择集的层数，包括片段中的选择集。 |
+| `limit_selections` | 250,000 | 500,000 | `TOO_MANY_SELECTIONS` | 操作的字段和片段，或者一个批量请求中所有操作的总数。片段每展开一次就计算一次。 |
+| `limit_document_items` | 250,000 | 1,000,000 | `TOO_MANY_DOCUMENT_ITEMS` | 文档文本的组成部分，在解析时计算：定义、选择、变量、参数、指令、列表的元素、输入对象的字段和类型中的列表。为一个批量请求解析的文档一起计算。 |
+| `limit_directives` | 32 | 无 | `DIRECTIVE_LIMIT_EXCEEDED` | 一处的指令：字段、片段、片段的展开、变量或操作上的指令。 |
+| `limit_nested_directives` | 64 | 64 | `TOO_MANY_NESTED_DIRECTIVES` | 字段路径上的自定义指令数，不包括 `@include` 和 `@skip`。 |
+| `limit_introspection_depth` | 2 | 无 | `INTROSPECTION_TOO_DEEP` | 内省查询中 `fields`、`interfaces`、`possibleTypes` 和 `inputFields` 列表的嵌套层数。 |
+| `limit_field_comparisons` | 1,000,000 | 10,000,000 | `TOO_MANY_FIELD_COMPARISONS` | 校验时因响应名称相同而需要比较的字段、其参数的值，以及通向这些字段的片段。在接口上选择的字段，每多一个计算其复杂度的对象就计一次；因这类对象过多而超限时，错误码为 `TOO_MANY_COMPLEXITY_CALCULATIONS`。 |
+| `limit_validation_errors` | 100 | 100,000 | `TOO_MANY_VALIDATION_ERRORS` | 响应中的校验错误。 |
+| `limit_input_values` | 10,000,000 | 10,000,000 | `TOO_MANY_INPUT_VALUES` | 操作或批量请求读取的、不是写在它自身之中的输入值：变量每使用一次就读取一次，参数则为每个带有该参数的字段所在的对象读取一次。为单个值补上的列表也计算在内，输入对象省略的字段所用的默认值同样计算在内。带指数的 `BigDecimal` 按展开后的位数计算。 |
+| `limit_execution_errors` | 100,000 | 500,000 | `TOO_MANY_EXECUTION_ERRORS` | 一个响应中字段的错误，或者一个批量请求的所有响应中的总数。 |
+| `limit_response_bytes` | 256 MiB | 256 MiB | `RESPONSE_TOO_LARGE` | 响应连同其错误的长度，或者一个批量请求的所有响应的总长度。Resolver [查看](context.md#选择集和-lookahead)的选择也计入其中：一个请求的前 1,048,576 个不计，之后每个计一个字节。响应本身未超限、加上这些选择才超限时，错误码为 `TOO_MANY_LOOKAHEAD_SELECTIONS`。 |
+| `limit_waiting` | 16,384 | 16,384 | 无 | 一个请求（或一个批量请求）中同时等待的字段和列表项。它不会拒绝任何请求：达到该数量时，只是推迟开始对象的下一个字段或列表的下一项，响应不变。它也会限制 [`DataLoader` 的批次](dataloader.md#何时加载)大小。 |
+| `limit_decoded_bytes` | 16 MiB | 4 GiB | `BAD_USER_INPUT` | 一个 [`Bytes`](custom_scalars.md#字节) 的文本所代表的字节。 |
+| `limit_big_number_digits` | 4,096 | 1,000,000 | `BAD_USER_INPUT` | 一个 [`BigInt` 或 `BigDecimal`](custom_scalars.md#任意大小的数字) 的位数。 |
 
 超过 `limit_execution_errors` 或 `limit_response_bytes` 时，操作停止，响应包含超限错误并省略 `data`。订阅按事件单独计算。超限事件返回 `data: null`，后续事件仍可继续发送。
 
@@ -61,6 +61,102 @@ assert_eq!(response.errors[0].sent_code().as_deref(), Some("ALIAS_LIMIT_EXCEEDED
 ```
 
 根据字段开销设置深度和复杂度上限。如果你控制所有客户端，还可以通过[查询清单](persisted_queries.md#查询清单)限制能执行的文档。变量的内容仍然会变化，因此应保留输入限制。
+
+## 安全上限
+
+默认情况下，模式按自身的限制检查每个请求，即 `LimitMode::Strict`。使用 `LimitMode::SafeMax` 时，请求改为受每项限制的安全上限约束；如果设置方法给出的值更大，则以该值为准。它适用于开发环境，或者你信任其发送者的请求。
+
+安全上限并不等于没有限制。它是单个请求在不导致进程终止的前提下所能达到的最大值：不会 panic，不会栈溢出，并且在仅用尽其中一项限制时，占用的内存约为 2 GiB，最坏情况下为 2.7 GiB。这些数值是在 64 位目标上以优化构建测得的。这样的请求仍可能耗时很长，许多这样的请求同时执行时，所需内存也可能超过可用内存。如果设置方法给出的值大于安全上限，该值不会被降低，它所允许的请求需要由你自行测试。
+
+请求的模式取以下各项中第一个有设置的：
+
+1. `Request::limit_mode`，或者用于批量请求中所有请求的 `BatchRequest::limit_mode`。
+2. 请求数据中的 `LimitMode`。
+3. 会话数据中的 `LimitMode`，例如 WebSocket 的 `on_connection_init` 所返回的数据。
+4. `SchemaBuilder::limit_mode`，未设置时为 `Strict`。传给 `SchemaBuilder::data` 的 `LimitMode` 不起作用。
+
+客户端发送的任何内容都不能设置该模式。使用集成时，可以在确认发送者身份之后，通过 `request_data` 将 `LimitMode` 放入请求数据。一个批量请求只有一种模式：只要其中有一个请求是 `Strict`，所有请求就都是 `Strict`。
+
+```rust
+# extern crate graphql_turbo;
+use graphql_turbo::*;
+
+struct Query;
+
+#[Object]
+impl Query {
+    async fn value(&self) -> i32 {
+        1
+    }
+}
+
+# #[tokio::main]
+# async fn main() {
+let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+    .limit_aliases(1)
+    .finish()
+    .unwrap();
+
+let query = "{ a: value b: value }";
+assert!(schema.execute(query).await.is_err());
+
+let trusted = Request::new(query).limit_mode(LimitMode::SafeMax);
+assert!(schema.execute(trusted).await.is_ok());
+# }
+```
+
+该模式只影响上表中的限制。`limit_waiting` 不会拒绝请求，因此在两种模式下都以其设置方法的值为准；[HTTP 请求的限制](#通过-http-的请求)和连接的限制在两种模式下也相同。如果需要更大的正文，请另行设置。
+
+## 请求的用量
+
+扩展 `LimitReport` 会在响应的扩展中添加 `limits`，订阅则在每个事件中添加。`LimitReport::always()` 对每个请求都添加，`LimitReport::on_request()` 只对请求数据或会话数据中有 `ReportLimits::On` 的请求添加。`ReportLimits::Off` 则不添加报告。
+
+```rust
+# extern crate graphql_turbo;
+use graphql_turbo::{
+    extensions::{LimitReport, ReportLimits},
+    *,
+};
+
+struct Query;
+
+#[Object]
+impl Query {
+    async fn value(&self) -> i32 {
+        1
+    }
+}
+
+# #[tokio::main]
+# async fn main() {
+let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+    .extension(LimitReport::on_request())
+    .limit_mode(LimitMode::SafeMax)
+    .limit_aliases(1)
+    .finish()
+    .unwrap();
+
+let request = Request::new("{ a: value b: value }").data(ReportLimits::On);
+let response = schema.execute(request).await;
+let Value::Object(report) = &response.extensions["limits"] else {
+    panic!("the report is an object");
+};
+assert_eq!(report["mode"], value!("SAFE_MAX"));
+assert_eq!(
+    report["wouldRefuse"],
+    value!([{
+        "limit": "ALIASES",
+        "code": "ALIAS_LIMIT_EXCEEDED",
+        "configured": 1,
+        "used": 2,
+    }])
+);
+# }
+```
+
+`used` 列出所有可能导致请求被拒绝的限制；没有该项限制或数值未知时为 `null`。`wouldRefuse` 列出请求超出的模式限制，只有使用 `SafeMax` 的请求才可能出现。在批量请求中 `shared` 为 `true`：其中的选择、文档组成部分、输入值、错误和字节是各个请求到目前为止的总数。
+
+在执行前就被拒绝的请求没有报告，其错误中有相应的限制。报告会告诉响应的读者一个请求最多能用多少，因此请只在开发环境中使用，或只提供给可以了解这些信息的人。如果要自行统计，请实现 `Extension::limits_used`。
 
 ## 通过 HTTP 的请求
 

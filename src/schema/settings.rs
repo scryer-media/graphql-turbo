@@ -865,7 +865,6 @@ macro_rules! shared_setters {
         /// of what its setter says and its safe maximum. The setters can come before this or
         /// after it, and what they say still holds for a request that is
         /// [`LimitMode::Strict`](crate::LimitMode::Strict).
-        #[doc(hidden)]
         #[must_use]
         pub fn limit_mode(mut self, limit_mode: $crate::LimitMode) -> Self {
             self.$($settings).+.checks.limit_mode = limit_mode;

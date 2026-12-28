@@ -10,25 +10,25 @@ Use `RequestOptions` to bound incoming HTTP data and `SchemaBuilder` to limit wo
 
 These are methods of `SchemaBuilder`, for static and dynamic schemas alike:
 
-| Method | Default | Code | What it counts |
-| --- | --- | --- | --- |
-| `limit_depth` | none | `QUERY_TOO_DEEP` | Fields on the longest path from the root. |
-| `limit_complexity` | none | `QUERY_TOO_COMPLEX` | What the fields cost, [as you set it](depth_and_complexity.md). |
-| `limit_aliases` | none | `ALIAS_LIMIT_EXCEEDED` | The aliases of a query. |
-| `limit_recursive_depth` | 32 | `RECURSION_LIMIT_EXCEEDED` | Nested selection sets, including those in fragments. |
-| `limit_selections` | 250,000 | `TOO_MANY_SELECTIONS` | The fields and fragments of the operation, or of those of a batch together. A fragment counts each time it is spread. |
-| `limit_document_items` | 250,000 | `TOO_MANY_DOCUMENT_ITEMS` | What the text of a document is made of, counted while it is parsed: definitions, selections, variables, arguments, directives, items of lists, fields of input objects and lists of a type. The documents that are parsed for a batch count together. |
-| `limit_directives` | 32 | `DIRECTIVE_LIMIT_EXCEEDED` | The directives in one place: on a field, a fragment, a spread of one, a variable or the operation. |
-| `limit_nested_directives` | 64 | `TOO_MANY_NESTED_DIRECTIVES` | Custom directives along a field path. Excludes `@include` and `@skip`. |
-| `limit_introspection_depth` | 2 | `INTROSPECTION_TOO_DEEP` | Nested occurrences of `fields`, `interfaces`, `possibleTypes` and `inputFields` in an introspection query. |
-| `limit_field_comparisons` | 1,000,000 | `TOO_MANY_FIELD_COMPARISONS` | Fields compared during validation because they share a response name, the values of their arguments, and the fragments that lead to them. A field that is selected on an interface counts one for each further object that [calculates its complexity](depth_and_complexity.md#the-complexity-of-a-field). If these are too many, the code is `TOO_MANY_COMPLEXITY_CALCULATIONS`. |
-| `limit_validation_errors` | 100 | `TOO_MANY_VALIDATION_ERRORS` | The validation errors in a response. |
-| `limit_input_values` | 10,000,000 | `TOO_MANY_INPUT_VALUES` | The input values that the operation, or the batch, reads and does not have itself: a variable is read wherever it is used, and an argument for each object whose field has it. A list that is made around a single value counts as well, and so does the default of a field that an input object leaves out. A `BigDecimal` with an exponent counts as the digits that it stands for. |
-| `limit_execution_errors` | 100,000 | `TOO_MANY_EXECUTION_ERRORS` | The errors of fields in a response, or in the responses of a batch together. |
-| `limit_response_bytes` | 256 MiB | `RESPONSE_TOO_LARGE` | The length of a response with its errors, or of the responses of a batch together. A selection that a resolver [looks at](context.md#selection--lookahead) counts a byte too, after the first 1,048,576 of a request. If the response has room but these do not, the code is `TOO_MANY_LOOKAHEAD_SELECTIONS`. |
-| `limit_waiting` | 16,384 | none | The fields and items of a request, or of a batch, that wait at once. This never refuses a request. While so many wait, it holds back the next field of an object or item of a list, and the response is the same. It also bounds [the batches of a `DataLoader`](dataloader.md#when-it-loads). |
-| `limit_decoded_bytes` | 16 MiB | `BAD_USER_INPUT` | The bytes that the text of one [`Bytes`](custom_scalars.md#bytes) stands for. |
-| `limit_big_number_digits` | 4,096 | `BAD_USER_INPUT` | The digits of one [`BigInt` or `BigDecimal`](custom_scalars.md#numbers-of-any-size). |
+| Method | Default | [Safe maximum](#the-safe-maximum) | Code | What it counts |
+| --- | --- | --- | --- | --- |
+| `limit_depth` | none | none | `QUERY_TOO_DEEP` | Fields on the longest path from the root. |
+| `limit_complexity` | none | none | `QUERY_TOO_COMPLEX` | What the fields cost, [as you set it](depth_and_complexity.md). |
+| `limit_aliases` | none | none | `ALIAS_LIMIT_EXCEEDED` | The aliases of a query. |
+| `limit_recursive_depth` | 32 | 32 | `RECURSION_LIMIT_EXCEEDED` | Nested selection sets, including those in fragments. |
+| `limit_selections` | 250,000 | 500,000 | `TOO_MANY_SELECTIONS` | The fields and fragments of the operation, or of those of a batch together. A fragment counts each time it is spread. |
+| `limit_document_items` | 250,000 | 1,000,000 | `TOO_MANY_DOCUMENT_ITEMS` | What the text of a document is made of, counted while it is parsed: definitions, selections, variables, arguments, directives, items of lists, fields of input objects and lists of a type. The documents that are parsed for a batch count together. |
+| `limit_directives` | 32 | none | `DIRECTIVE_LIMIT_EXCEEDED` | The directives in one place: on a field, a fragment, a spread of one, a variable or the operation. |
+| `limit_nested_directives` | 64 | 64 | `TOO_MANY_NESTED_DIRECTIVES` | Custom directives along a field path. Excludes `@include` and `@skip`. |
+| `limit_introspection_depth` | 2 | none | `INTROSPECTION_TOO_DEEP` | Nested occurrences of `fields`, `interfaces`, `possibleTypes` and `inputFields` in an introspection query. |
+| `limit_field_comparisons` | 1,000,000 | 10,000,000 | `TOO_MANY_FIELD_COMPARISONS` | Fields compared during validation because they share a response name, the values of their arguments, and the fragments that lead to them. A field that is selected on an interface counts one for each further object that [calculates its complexity](depth_and_complexity.md#the-complexity-of-a-field). If these are too many, the code is `TOO_MANY_COMPLEXITY_CALCULATIONS`. |
+| `limit_validation_errors` | 100 | 100,000 | `TOO_MANY_VALIDATION_ERRORS` | The validation errors in a response. |
+| `limit_input_values` | 10,000,000 | 10,000,000 | `TOO_MANY_INPUT_VALUES` | The input values that the operation, or the batch, reads and does not have itself: a variable is read wherever it is used, and an argument for each object whose field has it. A list that is made around a single value counts as well, and so does the default of a field that an input object leaves out. A `BigDecimal` with an exponent counts as the digits that it stands for. |
+| `limit_execution_errors` | 100,000 | 500,000 | `TOO_MANY_EXECUTION_ERRORS` | The errors of fields in a response, or in the responses of a batch together. |
+| `limit_response_bytes` | 256 MiB | 256 MiB | `RESPONSE_TOO_LARGE` | The length of a response with its errors, or of the responses of a batch together. A selection that a resolver [looks at](context.md#selection--lookahead) counts a byte too, after the first 1,048,576 of a request. If the response has room but these do not, the code is `TOO_MANY_LOOKAHEAD_SELECTIONS`. |
+| `limit_waiting` | 16,384 | 16,384 | none | The fields and items of a request, or of a batch, that wait at once. This never refuses a request. While so many wait, it holds back the next field of an object or item of a list, and the response is the same. It also bounds [the batches of a `DataLoader`](dataloader.md#when-it-loads). |
+| `limit_decoded_bytes` | 16 MiB | 4 GiB | `BAD_USER_INPUT` | The bytes that the text of one [`Bytes`](custom_scalars.md#bytes) stands for. |
+| `limit_big_number_digits` | 4,096 | 1,000,000 | `BAD_USER_INPUT` | The digits of one [`BigInt` or `BigDecimal`](custom_scalars.md#numbers-of-any-size). |
 
 Exceeding `limit_execution_errors` or `limit_response_bytes` stops the operation. The response contains the limit error and omits `data`. For a subscription these limits apply per event. An affected event has `data: null` and the stream can continue.
 
@@ -61,6 +61,102 @@ assert_eq!(response.errors[0].sent_code().as_deref(), Some("ALIAS_LIMIT_EXCEEDED
 ```
 
 Set depth and complexity limits to match the cost of your fields. If you control every client, a [query allowlist](persisted_queries.md#a-list-of-queries) can also restrict which documents run. Keep input limits in place because variables can still vary.
+
+## The safe maximum
+
+A schema holds each request to its limits, which is `LimitMode::Strict`. With `LimitMode::SafeMax` a request is held to the safe maximum of each limit instead, or to what the setter says if that is more. This is for development, or for requests of people that you trust with more.
+
+The safe maximum is not the same as no limit. It is as far as one request can go without ending the process: no panic, no stack overflow, and about 2 GiB of memory, or 2.7 GiB in the worst case, if one of these limits alone is used up. The numbers were measured with optimizations on a 64-bit target. Such a request can still take long, and many of them at once can take more memory than there is. A setter that says more than the safe maximum is not lowered, and what it allows is yours to test.
+
+A request has the mode that the first of these says:
+
+1. `Request::limit_mode`, or `BatchRequest::limit_mode` for all requests of a batch.
+2. A `LimitMode` in the data of the request.
+3. A `LimitMode` in the data of its session, such as what `on_connection_init` returns for a WebSocket.
+4. `SchemaBuilder::limit_mode`, which is `Strict` unless you say otherwise. A `LimitMode` that is given to `SchemaBuilder::data` does nothing.
+
+Nothing that a client sends sets the mode. With an integration, `request_data` can put a `LimitMode` into the data of a request once you know who sent it. A batch has one mode: if any of its requests is `Strict`, all of them are.
+
+```rust
+# extern crate graphql_turbo;
+use graphql_turbo::*;
+
+struct Query;
+
+#[Object]
+impl Query {
+    async fn value(&self) -> i32 {
+        1
+    }
+}
+
+# #[tokio::main]
+# async fn main() {
+let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+    .limit_aliases(1)
+    .finish()
+    .unwrap();
+
+let query = "{ a: value b: value }";
+assert!(schema.execute(query).await.is_err());
+
+let trusted = Request::new(query).limit_mode(LimitMode::SafeMax);
+assert!(schema.execute(trusted).await.is_ok());
+# }
+```
+
+The mode is for the limits in the table above. `limit_waiting` is what its setter says in both, as it refuses nothing, and so are the [limits of a request over HTTP](#requests-over-http) and of a connection. Set those apart from this if a body has to be larger.
+
+## What a request uses
+
+The extension `LimitReport` adds `limits` to the extensions of a response, or of each event of a subscription. `LimitReport::always()` does so for each request, and `LimitReport::on_request()` only for those that have `ReportLimits::On` in their data or in that of their session. `ReportLimits::Off` leaves the report out.
+
+```rust
+# extern crate graphql_turbo;
+use graphql_turbo::{
+    extensions::{LimitReport, ReportLimits},
+    *,
+};
+
+struct Query;
+
+#[Object]
+impl Query {
+    async fn value(&self) -> i32 {
+        1
+    }
+}
+
+# #[tokio::main]
+# async fn main() {
+let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+    .extension(LimitReport::on_request())
+    .limit_mode(LimitMode::SafeMax)
+    .limit_aliases(1)
+    .finish()
+    .unwrap();
+
+let request = Request::new("{ a: value b: value }").data(ReportLimits::On);
+let response = schema.execute(request).await;
+let Value::Object(report) = &response.extensions["limits"] else {
+    panic!("the report is an object");
+};
+assert_eq!(report["mode"], value!("SAFE_MAX"));
+assert_eq!(
+    report["wouldRefuse"],
+    value!([{
+        "limit": "ALIASES",
+        "code": "ALIAS_LIMIT_EXCEEDED",
+        "configured": 1,
+        "used": 2,
+    }])
+);
+# }
+```
+
+`used` has each limit that a request can be refused for, with `null` for a limit that there is none of and for a number that is not known. `wouldRefuse` has the limits of the schema that the request went beyond, which only one with `SafeMax` can. In a batch `shared` is `true`: the selections, items, input values, errors and bytes are those of its requests together so far.
+
+A request that is refused before it runs has the limit in its error, and no report. The report tells whoever reads the response how far a request can go, so leave it to development or to people who may know that. To count in your own way, implement `Extension::limits_used`.
 
 ## Requests over HTTP
 
