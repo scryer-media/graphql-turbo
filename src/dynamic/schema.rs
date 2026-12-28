@@ -15,12 +15,11 @@ use futures_util::{
 use graphql_turbo_parser::types::OperationType;
 
 #[cfg(feature = "persisted-queries")]
-use crate::persisted_queries::{LoadError, PersistedQueries, PersistedQueryManifest};
+use crate::persisted_queries::{LoadError, PersistedQueryManifest};
 use crate::{
-    AnyExecutor, CustomDirectiveFactory, Data, ErrorCode, Executor, ID, InputValueError, IntWidth,
+    AnyExecutor, CustomDirectiveFactory, Data, ErrorCode, Executor, ID, InputValueError,
     IntrospectionMode, QueryEnv, Request, Response, SDLExportOptions, SchemaEnv, ServerError,
-    ServerResult, SharedData, TypeDirective, ValidationMode, Value,
-    document_cache::{DocumentCache, DocumentCacheOptions},
+    ServerResult, SharedData, TypeDirective, Value,
     dynamic::{
         DynamicRequest, FieldFuture, FieldValue, Object, ResolverContext, Scalar, SchemaError,
         Subscription, TypeRef, Union,
@@ -32,14 +31,15 @@ use crate::{
     },
     extensions::{ExtensionFactory, Extensions},
     hash::{HashMap, HashSet, IndexMap},
-    int_width::{InputRules, OwnRules, OwnRulesStream},
+    int_width::{OwnRules, OwnRulesStream},
     registry::{
         MetaType, Registry, RootNames, ScalarCheckFn, SchemaCoordinate, SchemaCoordinateError,
         SchemaElement, Text, scalar_check,
     },
     response_stream::ResponseStream,
     schema::{
-        Checks, ErrorMapper, SchemaEnvInner, complete, no_stream, no_subscription, prepare_request,
+        Checks, ErrorMapper, Settings, complete, no_stream, no_subscription, prepare_request,
+        shared_setters,
     },
     subscription::{Begun, Responses},
     types::introspection_only,
@@ -47,7 +47,6 @@ use crate::{
 
 /// Dynamic schema builder
 pub struct SchemaBuilder {
-    description: Option<Text>,
     query_type: Text,
     mutation_type: Option<Text>,
     subscription_type: Option<Text>,
@@ -55,17 +54,8 @@ pub struct SchemaBuilder {
     /// The first name of which two types are registered.
     duplicate: Option<Text>,
     directives: Vec<Box<dyn TypeDirective + Send + Sync>>,
-    data: Data,
-    extensions: Vec<Box<dyn ExtensionFactory>>,
-    checks: Checks,
-    error_mapper: Option<ErrorMapper>,
-    enable_suggestions: bool,
-    input: InputRules,
-    introspection_mode: IntrospectionMode,
-    enable_federation: bool,
+    settings: Settings,
     entity_resolver: Option<BoxResolverFn>,
-    custom_directives: Vec<Box<dyn CustomDirectiveFactory>>,
-    default_max_age: Option<u32>,
 }
 
 impl SchemaBuilder {
@@ -100,377 +90,7 @@ impl SchemaBuilder {
         self
     }
 
-    /// Register a directive that queries can use, which runs around the resolvers
-    /// of the fields that have it. See [`CustomDirective`](crate::CustomDirective).
-    ///
-    /// The schema can have only one of a name: [`finish`](Self::finish) returns
-    /// the error.
-    #[must_use]
-    pub fn directive(mut self, directive: impl CustomDirectiveFactory) -> Self {
-        self.custom_directives.push(Box::new(directive));
-        self
-    }
-
-    /// Sets how many seconds a field may be cached that has to say so and does
-    /// not: one of a root object, or one with an object, an interface or a union.
-    /// Without it the response is not to be cached. See
-    /// [`CacheControl`](crate::CacheControl).
-    #[must_use]
-    pub fn default_max_age(mut self, seconds: u32) -> Self {
-        self.default_max_age = Some(seconds);
-        self
-    }
-
-    /// Add a global data that can be accessed in the `Schema`. You access it
-    /// with `Context::data`.
-    #[must_use]
-    pub fn data<D: Any + Send + Sync>(mut self, data: D) -> Self {
-        self.data.insert(data);
-        self
-    }
-
-    /// Add an extension to the schema.
-    #[must_use]
-    pub fn extension(mut self, extension: impl ExtensionFactory) -> Self {
-        self.extensions.push(Box::new(extension));
-        self
-    }
-
-    /// Change the errors of a response before it is sent. The function is called
-    /// once for each of them, after the extensions, and what it returns takes
-    /// the place of the error.
-    #[must_use]
-    pub fn map_errors(
-        mut self,
-        f: impl Fn(ServerError) -> ServerError + Send + Sync + 'static,
-    ) -> Self {
-        self.error_mapper = Some(Box::new(f));
-        self
-    }
-
-    /// Set the maximum complexity a query can have. By default, there is no
-    /// limit.
-    #[must_use]
-    pub fn limit_complexity(mut self, complexity: usize) -> Self {
-        self.checks.limits.complexity = Some(complexity);
-        self
-    }
-
-    /// Set the maximum depth a query can have. By default, there is no limit.
-    #[must_use]
-    pub fn limit_depth(mut self, depth: usize) -> Self {
-        self.checks.limits.depth = Some(depth);
-        self
-    }
-
-    /// Set the maximum recursive depth a query can have. (default: 32)
-    ///
-    /// If the value is too large, stack overflow may occur, usually `32` is
-    /// enough.
-    #[must_use]
-    pub fn limit_recursive_depth(mut self, depth: usize) -> Self {
-        self.checks.limits.recursive_depth = depth;
-        self
-    }
-
-    /// Set the maximum number of directives in one place: on a field, a fragment, a
-    /// spread of one, a variable or the operation. (default: 32)
-    ///
-    /// It is checked before the rules of the validation, so a request with too many
-    /// has the error of the limit only, and none about each that is repeated.
-    ///
-    /// A field can have no more custom directives than
-    /// [`limit_nested_directives`](Self::limit_nested_directives) allows either.
-    #[must_use]
-    pub fn limit_directives(mut self, max_directives: usize) -> Self {
-        self.checks.limits.directives = max_directives;
-        self
-    }
-
-    /// Set how many custom directives of fields can run inside of each other: those of a
-    /// field, of the field that it is in, and so on. `@include` and `@skip` do not
-    /// count. (default: 64)
-    ///
-    /// The resolver of a field, with all that is in it, runs inside of each of its
-    /// directives, so these are on the stack together. If the value is too large, or a
-    /// directive has much on the stack itself, that overflows, first in a build without
-    /// optimizations. An operation with more is refused with the code
-    /// [`ErrorCode::TooManyNestedDirectives`](crate::ErrorCode::TooManyNestedDirectives).
-    #[must_use]
-    pub fn limit_nested_directives(mut self, max_directives: usize) -> Self {
-        self.checks.limits.nested_directives = max_directives;
-        self
-    }
-
-    /// Set the maximum number of aliases on a single query. (default: no
-    /// limit)
-    #[must_use]
-    pub fn limit_aliases(mut self, max_aliases: usize) -> Self {
-        self.checks.limits.aliases = Some(max_aliases);
-        self
-    }
-
-    /// Remember the documents of the last different queries that passed
-    /// validation, so that the same query text is not parsed and checked against
-    /// the schema again.
-    ///
-    /// The limits, and the rule that checks the values of variables, still run
-    /// for every request. An [`Extension`](crate::extensions::Extension) still
-    /// sees the document of every request in `parse_query`. If it returns another
-    /// one, that one is checked in full and not remembered. Neither is a document
-    /// for which an extension's `validation` did not call the next one. By
-    /// default nothing is remembered.
-    #[must_use]
-    pub fn document_cache(mut self, options: DocumentCacheOptions) -> Self {
-        self.checks.documents = Some(DocumentCache::new(options));
-        self
-    }
-
-    /// Set which queries run, and whether a request may name one by its hash. By
-    /// default every query runs from its text.
-    #[cfg(feature = "persisted-queries")]
-    #[cfg_attr(docsrs, doc(cfg(feature = "persisted-queries")))]
-    #[must_use]
-    pub fn persisted_queries(mut self, mode: PersistedQueries) -> Self {
-        self.checks.set_persisted_queries(mode);
-        self
-    }
-
-    /// Set how many errors of fields a response has at most. (default: 100,000)
-    ///
-    /// A field that fails in each item of a list has an error for each. The
-    /// operation ends with the next one, and is answered with the code
-    /// [`ErrorCode::TooManyExecutionErrors`](crate::ErrorCode::TooManyExecutionErrors),
-    /// a few of the errors, and without `data`. What a mutation did until then is
-    /// done. The requests of a batch count together, and each event of a
-    /// subscription for itself: that one has null then, and the next ones come.
-    #[must_use]
-    pub fn limit_execution_errors(mut self, max_errors: usize) -> Self {
-        self.checks.limits.execution_errors = max_errors;
-        self
-    }
-
-    /// Set how many bytes a response may have. (default: 256 MiB)
-    ///
-    /// A short query can ask for one long text again and again, or for a list in
-    /// each item of a list. The operation ends when the response gets longer than
-    /// this, and it is answered with the code
-    /// [`ErrorCode::ResponseTooLarge`](crate::ErrorCode::ResponseTooLarge) and
-    /// without `data`. What a mutation did until then is done. The errors count as
-    /// well, the extensions of the response do not, and in a dynamic schema the
-    /// length is an estimate that is a little less. The requests of a batch count
-    /// together, and each event of a subscription for itself: one that is too long
-    /// has null and the error, and the next ones come.
-    ///
-    /// The selections that resolvers look at, with a [`Lookahead`](crate::Lookahead) or a
-    /// [`SelectionField`](crate::SelectionField), count a byte each once a request has looked
-    /// at 1,048,576 of them. An operation that has room for its response but not for these is
-    /// answered with
-    /// [`ErrorCode::TooManyLookaheadSelections`](crate::ErrorCode::TooManyLookaheadSelections).
-    #[must_use]
-    pub fn limit_response_bytes(mut self, max_bytes: usize) -> Self {
-        self.checks.limits.response_bytes = max_bytes;
-        self
-    }
-
-    /// Set how many fields and items of a request may wait at once. (default: 16,384)
-    ///
-    /// Each that waits has a future in memory, and nothing in the response yet. While so
-    /// many of them wait, no further item of a list or field of an object is begun, unless
-    /// none of that list or object waits. The next ones are begun as some of these are
-    /// done. So this never refuses a request, and the response is the same. The requests of
-    /// a batch count together.
-    ///
-    /// What a `DataLoader` is asked for later is in a later batch, so a low number gives it
-    /// smaller batches.
-    #[must_use]
-    pub fn limit_waiting(mut self, max_waiting: usize) -> Self {
-        self.checks.limits.waiting = max_waiting;
-        self
-    }
-
-    /// Set how many input values a request may read. (default: 10,000,000)
-    ///
-    /// The value of a variable is read wherever the variable is used, and each
-    /// argument for each object whose field has it, so a request can read a lot more
-    /// than it has. What it has itself does not count towards the limit. Text
-    /// counts for each 64 bytes, and an input object for each 4 fields of its type
-    /// as well. A single value for a list counts for each list that is made around it,
-    /// and the default of a field for each input object that leaves the field out.
-    /// A field whose arguments take more has an error with the code
-    /// [`ErrorCode::TooManyInputValues`](crate::ErrorCode::TooManyInputValues), and
-    /// the request is refused if its validation does. The requests of a batch
-    /// count together.
-    #[must_use]
-    pub fn limit_input_values(mut self, max_values: usize) -> Self {
-        self.checks.limits.input_values = max_values;
-        self
-    }
-
-    /// Set how many selections an operation may have with its fragments written
-    /// out. (default: 250,000)
-    ///
-    /// A fragment counts each time it is spread, so a short query can have a lot
-    /// of them. One with more is refused with the code
-    /// [`ErrorCode::TooManySelections`](crate::ErrorCode::TooManySelections). The
-    /// requests of a batch count together.
-    #[must_use]
-    pub fn limit_selections(mut self, max_selections: usize) -> Self {
-        self.checks.limits.selections = max_selections;
-        self
-    }
-
-    /// Set how many items a document may have. (default: 250,000)
-    ///
-    /// These are its operations and fragments, and what is in them, without the fragments
-    /// written out: the selections, variables, arguments and directives, the items of lists,
-    /// the fields of input objects, and the lists of a type. One takes up to a few hundred
-    /// bytes, however short its text is. A document with more is refused with the code
-    /// [`ErrorCode::TooManyDocumentItems`](crate::ErrorCode::TooManyDocumentItems) while it is
-    /// parsed. The documents that are parsed for a batch count together, and what is in the
-    /// variables of a request does not count.
-    ///
-    /// [`Request::parsed_query`](crate::Request::parsed_query) knows no schema, and goes by
-    /// the default.
-    #[must_use]
-    pub fn limit_document_items(mut self, max_items: usize) -> Self {
-        self.checks.limits.document_items = max_items;
-        self
-    }
-
-    /// Set how many lists of an introspection query may be in each other.
-    /// (default: 2)
-    ///
-    /// The fields `fields`, `interfaces`, `possibleTypes` and `inputFields` lead
-    /// from a type to others and back, and multiply the types with each level. The
-    /// queries of tools need one. More than this is refused with the code
-    /// [`ErrorCode::IntrospectionTooDeep`](crate::ErrorCode::IntrospectionTooDeep).
-    #[must_use]
-    pub fn limit_introspection_depth(mut self, max_depth: usize) -> Self {
-        self.checks.limits.introspection_depth = max_depth;
-        self
-    }
-
-    /// Set the maximum number of validation errors in a response. (default: 100)
-    ///
-    /// The validation stops at the next one, and an error with the code
-    /// [`ErrorCode::TooManyValidationErrors`](crate::ErrorCode::TooManyValidationErrors)
-    /// comes after the others.
-    #[must_use]
-    pub fn limit_validation_errors(mut self, max_errors: usize) -> Self {
-        self.checks.limits.errors = max_errors;
-        self
-    }
-
-    /// Set how much fields may be compared with each other. (default: 1,000,000)
-    ///
-    /// Fields with one name in the response have to be the same, also those of
-    /// different fragments. That takes a few steps for each selection and one for
-    /// each value of the arguments that are compared, but there are documents that
-    /// merge ever new combinations of them. A field that is selected on an interface
-    /// takes one for each further object that calculates its complexity. Validation
-    /// refuses what takes more steps than this, with the code
-    /// [`ErrorCode::TooManyFieldComparisons`](crate::ErrorCode::TooManyFieldComparisons), or
-    /// [`ErrorCode::TooManyComplexityCalculations`](crate::ErrorCode::TooManyComplexityCalculations)
-    /// if it is one of the objects that takes the last step.
-    #[must_use]
-    pub fn limit_field_comparisons(mut self, max_comparisons: usize) -> Self {
-        self.checks.limits.comparisons = max_comparisons;
-        self
-    }
-
-    /// Set the validation mode, default is `ValidationMode::Strict`.
-    #[must_use]
-    pub fn validation_mode(mut self, validation_mode: ValidationMode) -> Self {
-        self.checks.validation_mode = validation_mode;
-        self
-    }
-
-    /// Set how many bits an `Int` has, default is [`IntWidth::Bits32`].
-    ///
-    /// Every integer type of Rust is published as `Int`. The specification gives
-    /// that 32 bits: a literal, a variable or a default outside -2147483648 to
-    /// 2147483647 is refused, and such a number in a response is an error at its
-    /// field.
-    ///
-    /// With [`IntWidth::Bits64`], an `Int` is any number that the Rust type
-    /// behind it holds, both ways: up to 9223372036854775807 for an `i64`, and
-    /// 18446744073709551615 for a `u64`.
-    ///
-    /// Clients cannot see that. Introspection and the SDL are the same, and the
-    /// type still has the name `Int`, so typed clients that are generated from
-    /// them store it in 32 bits, and may fail or cut off a larger number.
-    /// JavaScript loses precision above 9007199254740991 (2^53 - 1). Use it where
-    /// all the clients are your own and expect such numbers. For others, the
-    /// scalar [`Long`](crate::Long) says what it is. It always has 64 bits,
-    /// whatever this is set to, and so has a scalar of your own.
-    #[must_use]
-    pub fn int_width(mut self, int_width: IntWidth) -> Self {
-        self.input.int_width = int_width;
-        self
-    }
-
-    /// Set how many bytes the text of an argument of the scalar
-    /// [`Bytes`](crate::Bytes) may stand for, default is 16 MiB.
-    ///
-    /// Text for more is refused before it is decoded. What a resolver returns has
-    /// no limit. The size of a request over HTTP has a limit of its own, which is
-    /// 16 MiB too: raise both.
-    #[must_use]
-    pub fn limit_decoded_bytes(mut self, max_bytes: u32) -> Self {
-        self.input.bytes = max_bytes;
-        self
-    }
-
-    /// Set how many digits an argument of the scalars
-    /// [`BigInt`](crate::BigInt) and [`BigDecimal`](crate::BigDecimal) may have,
-    /// default is 4,096.
-    ///
-    /// They are counted without an exponent, so `1e3` has four. What a resolver
-    /// returns has no limit.
-    #[cfg(feature = "big-numbers")]
-    #[must_use]
-    pub fn limit_big_number_digits(mut self, max_digits: u32) -> Self {
-        self.input.digits = max_digits;
-        self
-    }
-
-    /// Disable field suggestions.
-    #[must_use]
-    pub fn disable_suggestions(mut self) -> Self {
-        self.enable_suggestions = false;
-        self
-    }
-
-    /// Set the description of the schema, which introspection and the SDL show.
-    #[must_use]
-    pub fn description(mut self, description: impl Into<String>) -> Self {
-        self.description = Some(description.into().into());
-        self
-    }
-
-    /// Disable introspection queries.
-    #[must_use]
-    pub fn disable_introspection(mut self) -> Self {
-        self.introspection_mode = IntrospectionMode::Disabled;
-        self
-    }
-
-    /// Only process introspection queries, everything else is processed as an
-    /// error.
-    #[must_use]
-    pub fn introspection_only(mut self) -> Self {
-        self.introspection_mode = IntrospectionMode::IntrospectionOnly;
-        self
-    }
-
-    /// Enable federation, which is automatically enabled if the Query has least
-    /// one entity definition.
-    #[must_use]
-    pub fn enable_federation(mut self) -> Self {
-        self.enable_federation = true;
-        self
-    }
+    shared_setters!(settings, add_directive);
 
     /// Set the entity resolver for federation
     pub fn entity_resolver<F>(self, resolver_fn: F) -> Self
@@ -481,6 +101,11 @@ impl SchemaBuilder {
             entity_resolver: Some(Box::new(resolver_fn)),
             ..self
         }
+    }
+
+    /// It is registered after the types, see [`finish`](Self::finish).
+    fn add_directive(&mut self, directive: Box<dyn CustomDirectiveFactory>) {
+        self.settings.custom_directives.push(directive);
     }
 
     /// Consumes this builder and returns a schema.
@@ -497,12 +122,6 @@ impl SchemaBuilder {
             subscription: self.subscription_type,
         };
         let mut registry = Registry::new(roots, HashSet::default());
-        registry.description = self.description;
-        registry.default_max_age = self.default_max_age;
-        registry.int_width = self.input.int_width;
-        registry.input = self.input;
-        registry.introspection_mode = self.introspection_mode;
-        registry.enable_suggestions = self.enable_suggestions;
 
         for ty in self.types.values() {
             ty.register(&mut registry)?;
@@ -519,16 +138,8 @@ impl SchemaBuilder {
             }
             directive.register(&mut registry);
         }
-        let mut custom_directives = HashMap::default();
-        for directive in self.custom_directives {
-            let name = directive.name();
-            if !names.insert(name.clone()) {
-                return Err(SchemaError::Duplicate {
-                    at: SchemaCoordinate::Directive(&name).to_string(),
-                });
-            }
-            directive.register(&mut registry);
-            custom_directives.insert(name.into_owned(), directive);
+        for directive in &self.settings.custom_directives {
+            registry.add_custom_directive(&**directive);
         }
         // Those that only a directive takes.
         add_native_scalars(&mut self.types, &mut registry)?;
@@ -556,7 +167,7 @@ impl SchemaBuilder {
 
         // create introspection types
         if matches!(
-            self.introspection_mode,
+            self.settings.introspection_mode,
             IntrospectionMode::Enabled | IntrospectionMode::IntrospectionOnly
         ) {
             registry.create_introspection_types();
@@ -564,41 +175,27 @@ impl SchemaBuilder {
             registry.refuse_introspection_names();
         }
 
-        // create entity types
-        if self.enable_federation || registry.has_entities() {
-            registry.enable_federation = true;
-            // The entities are in the order of this.
-            registry.sort_types();
-            registry.create_federation_types();
-
-            let entity = Union::new("_Entity");
-            let entity = match registry
-                .types
-                .get("_Entity")
-                .and_then(MetaType::possible_types)
-            {
-                Some(types) => types
-                    .iter()
-                    .fold(entity, |entity, name| entity.possible_type(name.as_ref())),
-                None => entity,
-            };
+        let finished = self.settings.finish(registry)?;
+        if let Some(entities) = finished
+            .env
+            .registry
+            .types
+            .get("_Entity")
+            .and_then(MetaType::possible_types)
+        {
+            let entity = entities.iter().fold(Union::new("_Entity"), |entity, name| {
+                entity.possible_type(name.as_ref())
+            });
             self.types
                 .insert(Text::Borrowed("_Entity"), Type::Union(entity));
         }
 
-        registry.finish()?;
-
         let inner = SchemaInner {
-            env: SchemaEnv(Arc::new(SchemaEnvInner {
-                registry,
-                data: self.data,
-                custom_directives,
-                limits: self.checks.limits,
-            })),
-            extensions: self.extensions,
+            env: finished.env,
+            extensions: finished.extensions,
             types: self.types,
-            checks: self.checks,
-            error_mapper: self.error_mapper,
+            checks: finished.checks,
+            error_mapper: finished.error_mapper,
             entity_resolver: self.entity_resolver,
         };
         Ok(Schema(Arc::new(inner)))
@@ -642,24 +239,14 @@ impl Schema {
     /// Create a schema builder
     pub fn build(query: &str, mutation: Option<&str>, subscription: Option<&str>) -> SchemaBuilder {
         SchemaBuilder {
-            description: None,
             query_type: Text::Owned(query.to_string()),
             mutation_type: mutation.map(|it| Text::Owned(it.to_string())),
             subscription_type: subscription.map(|it| Text::Owned(it.to_string())),
             types: Default::default(),
-            custom_directives: Vec::new(),
-            default_max_age: None,
             duplicate: None,
             directives: Vec::new(),
-            data: Default::default(),
-            extensions: Default::default(),
-            checks: Checks::default(),
-            error_mapper: None,
-            enable_suggestions: true,
-            input: InputRules::default(),
-            introspection_mode: IntrospectionMode::Enabled,
+            settings: Settings::default(),
             entity_resolver: None,
-            enable_federation: false,
         }
     }
 

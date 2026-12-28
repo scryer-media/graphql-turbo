@@ -35,8 +35,8 @@ pub use crate::model::{__DirectiveLocation, location_traits};
 #[cfg(feature = "resolvers")]
 use crate::parser::types::plan::QueryField;
 use crate::{
-    Any, Context, ID, InputType, InputValueError, InputValueResult, IntWidth, OutputType,
-    Positioned, ScalarType, ServerResult, SubscriptionType, Value,
+    Any, Context, CustomDirectiveFactory, ID, InputType, InputValueError, InputValueResult,
+    IntWidth, OutputType, Positioned, ScalarType, ServerResult, SubscriptionType, Value,
     hash::{HashMap, HashSet, IndexMap, IndexSet},
     int_width::InputRules,
     model::__Schema,
@@ -2279,8 +2279,19 @@ impl Registry {
         self.directives.insert(directive.name.clone(), directive);
     }
 
+    /// Adds one that queries can use. Those of the library are there, and those that a
+    /// type of the schema has.
+    pub(crate) fn add_custom_directive(&mut self, directive: &dyn CustomDirectiveFactory) {
+        let name = directive.name();
+        if self.directives.contains_key(&name) {
+            self.refuse_directive(&name);
+        } else {
+            directive.register(self);
+        }
+    }
+
     /// The error for the second directive of a name.
-    pub(crate) fn refuse_directive(&mut self, name: &str) {
+    fn refuse_directive(&mut self, name: &str) {
         self.error.get_or_insert_with(|| SchemaError::Duplicate {
             at: SchemaCoordinate::Directive(name).to_string(),
         });
