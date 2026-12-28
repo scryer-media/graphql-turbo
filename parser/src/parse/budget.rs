@@ -98,9 +98,29 @@ impl<T> Unfinished<T> {
         self.0.len()
     }
 
+    /// Adds one. `read` is how much of the text was read, and `left` the rest of it.
     #[inline]
-    pub(super) fn push(&mut self, item: T, Counted(()): Counted) {
+    pub(super) fn push(&mut self, item: T, Counted(()): Counted, (read, left): (usize, usize)) {
+        if self.0.len() == self.0.capacity() {
+            self.grow(read, left);
+        }
         self.0.push(item);
+    }
+
+    /// Makes room for as many as the rest of the text has if it goes on like this, and
+    /// for no more than there are. Twice as many each time would leave half of the memory
+    /// of a long list empty.
+    #[cold]
+    #[inline(never)]
+    fn grow(&mut self, read: usize, left: usize) {
+        let len = self.0.len();
+        if len < LONG_LIST {
+            self.0.reserve(1);
+            return;
+        }
+        let rest = len.saturating_mul(left) / read.max(1);
+        let rest = rest + rest / 32 + 16;
+        self.0.reserve_exact(rest.clamp(len / 8, len));
     }
 
     /// Takes those from `start` on, one after the other.
