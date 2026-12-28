@@ -279,3 +279,55 @@ async fn a_client_has_to_take_what_it_is_sent() {
         assert_eq!(start.elapsed() < Duration::from_secs(61), !is_slow);
     }
 }
+
+/// The WebSocket library of axum keeps its buffers, so a connection keeps as much as the
+/// longest frame of the client and the longest message of the server, and not more with
+/// each one.
+#[tokio::test]
+async fn a_long_message_leaves_as_much_as_the_documentation_says() {
+    const LENGTH: usize = 15 * 1024 * 1024;
+    const FRAME: usize = 1024 * 1024;
+    const REST: usize = 256 * 1024;
+    let (ended, _has_ended) = mpsc::unbounded_channel();
+    let schema = Schema::new(Query, EmptyMutation, Ending(ended)).unwrap();
+    let server = serve(GraphQLSubscription::new(schema), 16 * 1024 * 1024);
+    let mut client = connect(&server).await;
+    let query = format!("subscription {{ long(length: {LENGTH}) }}");
+    let ask = format!(r#"{{"type":"subscribe","id":"1","payload":{{"query":"{query}"}}}}"#);
+    let mut ping = br#"{"type":"ping"}"#.to_vec();
+    ping.resize(LENGTH, b' ');
+    let mut part = vec![0; 32 * 1024];
+    let mut end = Vec::with_capacity(1024);
+
+    let start = counting::Start::now();
+    let messages = counting::Start::now();
+    for _ in 0..3 {
+        for (at, part) in ping.chunks(FRAME).enumerate() {
+            let is_last = (at + 1) * FRAME >= LENGTH;
+            let kind = u8::from(at == 0) | u8::from(is_last) << 7;
+            send_frame(&mut client, kind, part).await;
+        }
+        assert_eq!(receive(&mut client).await, r#"{"type":"pong"}"#);
+    }
+    let kept = messages.cost().kept as usize;
+    assert!(kept < FRAME + REST, "{kept} bytes after long messages");
+
+    for _ in 0..3 {
+        send(&mut client, &ask).await;
+        let mut rest = LENGTH;
+        while rest > 0 {
+            let most = rest.min(part.len());
+            rest -= client.read(&mut part[..most]).await.unwrap();
+        }
+        send(&mut client, r#"{"type":"ping"}"#).await;
+        end.clear();
+        while !end.ends_with(br#"{"type":"pong"}"#) {
+            end.push(client.read_u8().await.unwrap());
+        }
+    }
+    let kept = start.cost().kept as usize;
+    assert!(
+        kept < LENGTH + FRAME + REST,
+        "{kept} bytes after long responses"
+    );
+}

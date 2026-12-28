@@ -29,6 +29,10 @@ use graphql_turbo::{
 };
 use graphql_turbo_actix_web::GraphQLSubscription;
 
+#[path = "../../../tests/support/counting.rs"]
+#[allow(dead_code)]
+mod counting;
+
 struct Query;
 
 #[Object]
@@ -285,6 +289,33 @@ async fn a_client_has_to_take_what_it_is_sent() {
     let text = "ä".repeat(LENGTH);
     let long = format!(r#"{{"type":"next","id":"2","payload":{{"data":{{"long":"a{text}"}}}}}}"#);
     assert!(messages[1] == long, "the message is not whole");
+}
+
+/// A connection keeps nothing of a long response.
+#[actix_rt::test]
+async fn a_long_response_leaves_little() {
+    const LENGTH: usize = 7 * 1024 * 1024;
+    let schema = Schema::new(Query, EmptyMutation, Texts(Arc::default())).unwrap();
+    let handler = GraphQLSubscription::new(schema);
+    let mut sent = frame(LAST | TEXT, br#"{"type":"connection_init"}"#);
+    let query = format!("subscription {{ long(length: {LENGTH}) }}");
+    let ask = format!(r#"{{"type":"subscribe","id":"1","payload":{{"query":"{query}"}}}}"#);
+    sent.extend(frame(LAST | TEXT, ask.as_bytes()));
+    let start = counting::Start::now();
+    let mut client = connect(RequestOptions::default(), &handler, Data::default(), sent).await;
+    let mut length = 0;
+    let end = br#"{"type":"complete","id":"1"}"#;
+    loop {
+        let part = poll_fn(|cx| client.body.as_mut().poll_next(cx)).await;
+        let part = part.expect("the connection ended").unwrap();
+        length += part.len();
+        if part.ends_with(end) {
+            break;
+        }
+    }
+    assert!(length > 2 * LENGTH);
+    let kept = start.cost().kept;
+    assert!(kept < 64 * 1024, "{kept} bytes");
 }
 
 /// A client may send all that it wants at once. Nothing waits then for the ping of the

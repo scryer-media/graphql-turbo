@@ -125,4 +125,6 @@ let subscriptions = GraphQLSubscription::new(schema).options(options);
 
 如果客户端在 `write_timeout` 内没有接收任何内容，axum 会关闭它的 TCP 连接。actix-web 只有在客户端接收内容时才会再次查看连接，因此在那里操作会结束，而 TCP 连接会保留到客户端或系统结束它为止，其中最多约有 512 KiB 在等待。在那里，超过 16 KiB 的消息用多个帧发送。
 
+使用 axum 时，连接会一直保留其缓冲区直到结束：大小为客户端发送过的最长的帧，加上它收到过的最长的消息，后者最多为 `limit_response_bytes`。axum 的 WebSocket 库无法释放它们。因此，如果有许多客户端保持连接，请对长列表分页，或者设置更低的 [`limit_response_bytes`](limits.md#模式)。使用 actix-web 时，连接不会保留长响应的任何内容。
+
 没有集成的服务器见[自己的服务器](http_requests.md#自己的服务器)。

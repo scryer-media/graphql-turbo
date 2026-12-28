@@ -125,4 +125,6 @@ In a handler of your own with `GraphQLWebSocket` for axum, `WebSocketUpgrade` ha
 
 When a client takes nothing for the `write_timeout`, axum closes its TCP connection. actix-web only looks at a connection again when the client takes something, so there the operations end and the TCP connection stays until the client or the system ends it, with at most about 512 KiB that wait. A message of more than 16 KiB goes out in several frames there.
 
+With axum, a connection keeps its buffers until it ends: as much as the longest frame that the client sent and the longest message that it got, which can be `limit_response_bytes`. The WebSocket library of axum cannot give them back. So page a long list, or set a lower [`limit_response_bytes`](limits.md#the-schema), if many clients stay connected. With actix-web a connection keeps nothing of a long response.
+
 For a server without an integration, see [a server of your own](http_requests.md#a-server-of-your-own).
