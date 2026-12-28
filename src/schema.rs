@@ -479,8 +479,8 @@ impl<Query, Mutation, Subscription> SchemaBuilder<Query, Mutation, Subscription>
     /// done. So this never refuses a request, and the response is the same. The requests of
     /// a batch count together.
     ///
-    /// What a `DataLoader` is asked for later is in a later batch, so its batches have no
-    /// more keys than this.
+    /// What a `DataLoader` is asked for later is in a later batch, so a low number gives it
+    /// smaller batches.
     ///
     /// ```
     /// use graphql_turbo::*;
