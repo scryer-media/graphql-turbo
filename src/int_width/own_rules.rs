@@ -80,26 +80,32 @@ impl<F: Future> Future for OwnRules<F> {
     }
 }
 
-/// The same for the responses of a schema.
-pub(crate) struct OwnRulesStream {
+/// The same for the responses of a schema, and what is done last with each of them.
+pub(crate) struct OwnRulesStream<C> {
     stream: BoxStream<'static, Response>,
+    complete: C,
     waits: Waits,
 }
 
-impl OwnRulesStream {
-    pub(crate) fn new(stream: BoxStream<'static, Response>) -> Self {
+impl<C> OwnRulesStream<C> {
+    pub(crate) fn new(stream: BoxStream<'static, Response>, complete: C) -> Self {
         Self {
             stream,
+            complete,
             waits: Waits::default(),
         }
     }
 }
 
-impl Stream for OwnRulesStream {
+impl<C: Fn(&mut Response) + Unpin> Stream for OwnRulesStream<C> {
     type Item = Response;
 
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Response>> {
         let this = self.get_mut();
-        poll_own(&mut this.waits, cx, |cx| this.stream.poll_next_unpin(cx))
+        let mut polled = poll_own(&mut this.waits, cx, |cx| this.stream.poll_next_unpin(cx));
+        if let Poll::Ready(Some(response)) = &mut polled {
+            (this.complete)(response);
+        }
+        polled
     }
 }
