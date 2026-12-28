@@ -557,7 +557,11 @@ fn errors_of_items() {
     run.ends();
 
     let mut run = of_rust("{ nums(count: 1) @stream(initialCount: -1) }");
-    assert!(run.next().unwrap().contains("must not be negative"));
+    assert!(
+        run.next()
+            .unwrap()
+            .contains("must be a number that is not negative")
+    );
     run.ends();
 }
 
@@ -668,17 +672,27 @@ fn conditions() {
 
 struct Events;
 
+#[derive(SimpleObject)]
+struct Event {
+    count: i32,
+    list: Vec<i32>,
+}
+
 #[Subscription]
 impl Events {
-    async fn count(&self) -> impl Stream<Item = i32> {
-        futures_util::stream::iter(0..2)
+    async fn event(&self) -> impl Stream<Item = Event> {
+        futures_util::stream::iter(0..2).map(|count| Event {
+            count,
+            list: vec![count],
+        })
     }
 }
 
 #[test]
 fn a_subscription_has_no_parts() {
     let schema = Schema::new(Query(Gates::default()), EmptyMutation, Events).unwrap();
-    let query = "subscription($on: Boolean!) { ... @defer(if: $on) { count } }";
+    let query = "subscription($on: Boolean!) \
+                 { event { ... @defer(if: $on) { count } list @stream(if: $on) } }";
     let run = |on: bool, single: bool| {
         let mut request =
             Request::new(query).variables(Variables::from_value(value!({ "on": on })));
@@ -692,9 +706,131 @@ fn a_subscription_has_no_parts() {
         assert!(refused[0].contains("A subscription cannot have `@defer` or `@stream`."));
         assert_eq!(
             run(false, single),
-            [r#"{"data":{"count":0}}"#, r#"{"data":{"count":1}}"#]
+            [
+                r#"{"data":{"event":{"count":0,"list":[0]}}}"#,
+                r#"{"data":{"event":{"count":1,"list":[1]}}}"#
+            ]
         );
     }
+}
+
+/// Those that cannot be turned off are refused before anything runs, in both modes.
+#[test]
+fn operations_that_cannot_have_parts() {
+    struct Writes;
+
+    #[Object]
+    impl Writes {
+        async fn write(&self) -> Vec<i32> {
+            panic!("it ran")
+        }
+    }
+
+    for mode in [ValidationMode::Strict, ValidationMode::Fast] {
+        let schema = Schema::build(Query(Gates::default()), Writes, Events)
+            .validation_mode(mode)
+            .finish()
+            .unwrap();
+        for (query, message) in [
+            (
+                "subscription { event { ... @defer { count } } }",
+                r#"\"@defer\" in a subscription needs an argument \"if\""#,
+            ),
+            (
+                "subscription { event { list @stream(if: true) } }",
+                r#"\"@stream\" in a subscription needs an argument \"if\""#,
+            ),
+            (
+                "subscription { ... @defer(if: false) { event { count } } }",
+                r#"\"@defer\" is not allowed at the root"#,
+            ),
+            (
+                "mutation { write @stream }",
+                r#"\"@stream\" is not allowed at the root"#,
+            ),
+            (
+                "mutation { ...F } fragment F on Writes { ... @defer { write } }",
+                r#"\"@defer\" is not allowed at the root"#,
+            ),
+        ] {
+            let all: Vec<_> = now(schema.execute_stream(query).collect());
+            assert_eq!(all.len(), 1, "{query}");
+            let error = text(&all[0]);
+            assert!(error.contains(message), "{error}");
+            assert!(!error.contains(r#""data""#), "{error}");
+        }
+    }
+}
+
+#[test]
+fn the_rules_for_labels_and_lists() {
+    let schema = schema();
+    let error = |query: &str| {
+        let all: Vec<_> = now(schema.execute_stream(query).collect());
+        assert_eq!(all.len(), 1, "{query}");
+        text(&all[0])
+    };
+    for (query, message) in [
+        (
+            r#"{ node(id: 1) { ... @defer(label: "a") { id } } nums(count: 1) @stream(label: "a") }"#,
+            r#"The label \"a\" is there more than once."#,
+        ),
+        (
+            "query($a: String) { nums(count: 1) @stream(label: $a) }",
+            r#"The label of \"@stream\" must not be a variable."#,
+        ),
+        (
+            "{ node(id: 1) @stream { id } }",
+            r#"\"@stream\" is only allowed on a field that is a list."#,
+        ),
+        // A list is streamed once, even if both say the same.
+        (
+            "{ nums(count: 1) @stream nums(count: 1) @stream }",
+            "one of them is streamed",
+        ),
+        (
+            "{ nums(count: 1) nums(count: 1) @stream }",
+            "one of them is streamed",
+        ),
+    ] {
+        let error = error(query);
+        assert!(error.contains(message), "{error}");
+    }
+    // One field in a fragment that is spread twice is no other field.
+    let query = "{ ...F ...F } fragment F on Query { nums(count: 1) @stream }";
+    assert_eq!(
+        now(schema.execute_stream(query).collect::<Vec<_>>()).len(),
+        2
+    );
+}
+
+#[test]
+fn number_of_a_stream_from_a_variable() {
+    let schema = schema();
+    let first = |variables| {
+        let query = "query($n: Int) { nums(count: 2) @stream(initialCount: $n) }";
+        let request = Request::new(query).variables(Variables::from_value(variables));
+        let all: Vec<_> = now(schema.execute_stream(request).collect());
+        text(&all[0])
+    };
+    assert!(first(value!({})).starts_with(r#"{"data":{"nums":[]},"pending""#));
+    assert!(first(value!({ "n": 1 })).starts_with(r#"{"data":{"nums":[0]},"pending""#));
+    let null = first(value!({ "n": null }));
+    assert!(
+        null.contains("must be a number that is not negative"),
+        "{null}"
+    );
+}
+
+#[test]
+fn the_schema_has_the_directives() {
+    let query = "{ __schema { directives { name locations isRepeatable \
+                 args { name defaultValue type { kind name ofType { name } } } } } }";
+    let all = text(&now(schema().execute(query)));
+    let defer = r#"{"name":"defer","locations":["FRAGMENT_SPREAD","INLINE_FRAGMENT"],"isRepeatable":false,"args":[{"name":"if","defaultValue":"true","type":{"kind":"NON_NULL","name":null,"ofType":{"name":"Boolean"}}},{"name":"label","defaultValue":null,"type":{"kind":"SCALAR","name":"String","ofType":null}}]}"#;
+    let stream = r#"{"name":"stream","locations":["FIELD"],"isRepeatable":false,"args":[{"name":"if","defaultValue":"true","type":{"kind":"NON_NULL","name":null,"ofType":{"name":"Boolean"}}},{"name":"label","defaultValue":null,"type":{"kind":"SCALAR","name":"String","ofType":null}},{"name":"initialCount","defaultValue":"0","type":{"kind":"NON_NULL","name":null,"ofType":{"name":"Int"}}}]}"#;
+    assert!(all.contains(defer), "{all}");
+    assert!(all.contains(stream), "{all}");
 }
 
 /// A response in parts goes through what the schema has for each response.

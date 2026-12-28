@@ -569,7 +569,7 @@ pub(super) fn streamed<'a>(
     let initial = usize::try_from(count).map_err(|_| {
         ServerError::coded(
             ErrorCode::BadUserInput,
-            "`initialCount` of `@stream` must not be negative.",
+            "`initialCount` of `@stream` must be a number that is not negative.",
             Some(field.pos),
         )
     })?;
@@ -579,6 +579,7 @@ pub(super) fn streamed<'a>(
     }))
 }
 
+/// The number of an `initialCount`, `None` if it is something else.
 fn number_of(env: &QueryEnv, value: &Literal) -> Option<i64> {
     match value {
         Literal::Number(number) => number.as_i64(),
@@ -586,7 +587,11 @@ fn number_of(env: &QueryEnv, value: &Literal) -> Option<i64> {
             let value = env.variables.get(name).or_else(|| {
                 let default = &env.prepared.variable(name)?.node.default_value;
                 default.as_ref().map(|it| &it.node)
-            })?;
+            });
+            // Without a value the argument has its default.
+            let Some(value) = value else {
+                return Some(0);
+            };
             match value {
                 Value::Number(number) => number.as_i64(),
                 _ => None,

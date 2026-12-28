@@ -466,3 +466,32 @@ pub async fn a_resolver_runs_in_the_scope_of_a_directive() {
         value!({ "inner": { "tenant": 1, "other": 2 } })
     );
 }
+
+#[cfg(not(feature = "incremental-delivery"))]
+#[tokio::test]
+pub async fn there_are_no_incremental_directives() {
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn values(&self) -> Vec<i32> {
+            vec![1]
+        }
+    }
+
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+    for (query, name) in [
+        ("{ values @stream }", "stream"),
+        ("{ ... @defer { values } }", "defer"),
+    ] {
+        let errors = schema.execute(query).await.into_result().unwrap_err();
+        assert_eq!(errors[0].message, format!("Unknown directive \"{name}\""));
+    }
+    let response = schema.execute("{ __schema { directives { name } } }").await;
+    let text = response.data.to_string();
+    assert!(text.contains("\"skip\""));
+    assert!(
+        !text.contains("defer") && !text.contains("stream"),
+        "{text}"
+    );
+}

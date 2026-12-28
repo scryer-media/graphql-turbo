@@ -222,10 +222,13 @@ pub(crate) fn check_rules(
         }
         (ValidationMode::Strict, None) => visit_all_rules(&mut ctx, doc),
         (ValidationMode::Fast, None) => {
+            #[cfg_attr(feature = "incremental-delivery", expect(unused_mut))]
             let mut visitor = VisitorNil
                 .with(rules::NoFragmentCycles)
                 .with(rules::SingleRootField::default())
                 .with(rules::UploadFile);
+            #[cfg(feature = "incremental-delivery")]
+            let mut visitor = visitor.with(rules::IncrementalOperations::default());
             visit(&mut visitor, &mut ctx, doc);
         }
     }
@@ -310,6 +313,7 @@ fn refused<'a>(
 }
 
 fn visit_all_rules<'a>(ctx: &mut VisitorContext<'a>, doc: &'a ExecutableDocument) {
+    #[cfg_attr(feature = "incremental-delivery", expect(unused_mut))]
     let mut visitor = VisitorNil
         .with(rules::ArgumentsOfCorrectType::default())
         .with(rules::DefaultValuesOfCorrectType)
@@ -334,6 +338,10 @@ fn visit_all_rules<'a>(ctx: &mut VisitorContext<'a>, doc: &'a ExecutableDocument
         .with(rules::OverlappingFieldsCanBeMerged::default())
         .with(rules::SingleRootField::default())
         .with(rules::UploadFile);
+    #[cfg(feature = "incremental-delivery")]
+    let mut visitor = visitor
+        .with(rules::IncrementalOperations::default())
+        .with(rules::IncrementalDirectives::default());
     visit(&mut visitor, ctx, doc);
 }
 

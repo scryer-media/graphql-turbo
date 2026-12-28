@@ -208,6 +208,15 @@ impl<'a> FieldUse<'a> {
     }
 }
 
+/// Whether a field has a `@stream`. It is not one with any other then, not even with one
+/// that is the same: a list is streamed once. A field with many directives is refused
+/// before it gets here, as each has to be there once.
+#[cfg(feature = "incremental-delivery")]
+fn is_streamed(field: &Field) -> bool {
+    let mut directives = field.directives.iter();
+    directives.any(|directive| directive.node.name.node == "stream")
+}
+
 /// Compares like the name, as far as it goes.
 fn start_of(name: &str) -> u64 {
     let mut start = [0; 8];
@@ -808,6 +817,10 @@ impl<'a> OverlappingFieldsCanBeMerged<'a> {
         if is_empty || std::ptr::eq(a, b) {
             return true;
         }
+        #[cfg(feature = "incremental-delivery")]
+        if matches!(what, Compared::Directives) && (is_streamed(a) || is_streamed(b)) {
+            return false;
+        }
         let addr = |field: &Field| std::ptr::from_ref(field).addr();
         let key = (what, addr(a), addr(b));
         if let Some(same) = self.same.get(&key) {
@@ -848,6 +861,15 @@ impl<'a> OverlappingFieldsCanBeMerged<'a> {
                 if self.steps.is_exhausted() {
                     return;
                 }
+                #[cfg(feature = "incremental-delivery")]
+                let reason = match what {
+                    Compared::Directives
+                        if is_streamed(&first.node) || is_streamed(&field.node) =>
+                    {
+                        "one of them is streamed"
+                    }
+                    _ => reason,
+                };
                 self.report(name, first, field, || reason.to_string());
                 break;
             }

@@ -664,10 +664,12 @@ impl Registry {
     /// `@defer` and `@stream`.
     #[cfg(feature = "incremental-delivery")]
     fn add_incremental_directives(&mut self) {
-        let mut add = |name, locations, arguments: &[(&'static str, &'static str)]| {
+        type Argument = (&'static str, &'static str, Option<&'static str>);
+        let mut add = |name, locations, arguments: &[Argument]| {
             let mut args = IndexMap::default();
-            for (name, ty) in arguments {
-                add_input_value(&mut args, name, Text::Borrowed(ty));
+            for (name, ty, default) in arguments {
+                add_input_value(&mut args, name, Text::Borrowed(ty))
+                    .set_default_value(default.map(Text::Borrowed));
             }
             self.add_directive(MetaDirective {
                 name: Text::Borrowed(name),
@@ -681,9 +683,9 @@ impl Registry {
             });
         };
         let arguments = [
-            ("if", "Boolean"),
-            ("label", "String"),
-            ("initialCount", "Int"),
+            ("if", "Boolean!", Some("true")),
+            ("label", "String", None),
+            ("initialCount", "Int!", Some("0")),
         ];
         add(
             "defer",

@@ -637,7 +637,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   come later, what came of them and whether there is another response. `Schema::execute`,
   `execute_batch`, the responses over HTTP and a request with `Request::single_response`
   have all of the answer in one response, as if the directives were not there. A
-  subscription with one of them is refused.
+  subscription can only have them with an `if` that is false when it runs. The rules of the
+  draft are checked: neither directive at the root of a mutation or a subscription, a
+  `label` that is a string and there once in the document, `@stream` only on lists, and a
+  streamed field not merged with another one. Introspection and the exported SDL have the
+  two directives with the feature only.
   A field with `#[graphql(batch)]` in a deferred part is resolved for all objects of a list
   at once, and their parts come together. `@stream` does nothing for `_entities`.
 - `QueryPathSegment` implements `PartialEq`, `Eq` and `Hash`.
