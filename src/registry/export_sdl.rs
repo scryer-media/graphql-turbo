@@ -189,7 +189,7 @@ impl Registry {
             writeln!(sdl, ")").ok();
 
             if options.compose_directive {
-                writeln!(sdl).ok();
+                sdl.push('\n');
                 let mut compose_directives = BTreeMap::<&str, Vec<String>>::new();
                 self.directives
                     .values()
@@ -209,7 +209,7 @@ impl Registry {
                     for name in directives {
                         writeln!(sdl, "{}@composeDirective(name: {})", tab(&options), name).ok();
                     }
-                    writeln!(sdl).ok();
+                    sdl.push('\n');
                 }
             }
         }
@@ -405,19 +405,16 @@ impl Registry {
     }
 
     fn export_type(&self, ty: &MetaType, sdl: &mut String, options: &SDLExportOptions) {
+        let name = ty.name();
         match ty {
-            MetaType::Scalar {
-                name,
-                specified_by_url,
-                ..
-            } => {
-                if !SYSTEM_SCALARS.contains(&name.as_ref()) {
+            MetaType::Scalar { .. } => {
+                if !SYSTEM_SCALARS.contains(&name) {
                     if let Some(description) = ty.description() {
                         write_description(sdl, options, 0, description);
                     }
                     write!(sdl, "scalar {}", name).ok();
 
-                    if let Some(specified_by_url) = specified_by_url {
+                    if let Some(specified_by_url) = ty.specified_by_url() {
                         write!(
                             sdl,
                             " @specifiedBy(url: \"{}\")",
@@ -442,19 +439,11 @@ impl Registry {
                         write!(sdl, " {}", directive.sdl()).ok();
                     }
 
-                    writeln!(sdl, "\n").ok();
+                    sdl.push_str("\n\n");
                 }
             }
-            MetaType::Object {
-                name,
-                fields,
-                extends,
-                shareable,
-                resolvable,
-                interface_object,
-                ..
-            } => {
-                if Some(name.as_ref()) == self.subscription_type.as_deref()
+            MetaType::Object { fields, .. } => {
+                if Some(name) == self.subscription_type.as_deref()
                     && options.federation
                     && !self.federation_subscription
                 {
@@ -469,7 +458,7 @@ impl Registry {
                     write_description(sdl, options, 0, description);
                 }
 
-                if options.federation && *extends {
+                if options.federation && ty.extends() {
                     write!(sdl, "extend ").ok();
                 }
 
@@ -483,12 +472,12 @@ impl Registry {
                 if options.federation {
                     for key in ty.keys() {
                         write!(sdl, " @key(fields: \"{}\"", escape_string(key)).ok();
-                        if !resolvable {
+                        if !ty.resolvable() {
                             write!(sdl, ", resolvable: false").ok();
                         }
                         write!(sdl, ")").ok();
                     }
-                    if *shareable {
+                    if ty.shareable() {
                         write!(sdl, " @shareable").ok();
                     }
 
@@ -496,7 +485,7 @@ impl Registry {
                         write!(sdl, " @inaccessible").ok();
                     }
 
-                    if *interface_object {
+                    if ty.interface_object() {
                         write!(sdl, " @interfaceObject").ok();
                     }
 
@@ -509,21 +498,16 @@ impl Registry {
                     }
                 }
 
-                writeln!(sdl, " {{").ok();
+                sdl.push_str(" {\n");
                 Self::export_fields(sdl, fields.values(), options);
-                writeln!(sdl, "}}\n").ok();
+                sdl.push_str("}\n\n");
             }
-            MetaType::Interface {
-                name,
-                fields,
-                extends,
-                ..
-            } => {
+            MetaType::Interface { fields, .. } => {
                 if let Some(description) = ty.description() {
                     write_description(sdl, options, 0, description);
                 }
 
-                if options.federation && *extends {
+                if options.federation && ty.extends() {
                     write!(sdl, "extend ").ok();
                 }
                 write!(sdl, "interface {}", name).ok();
@@ -550,13 +534,11 @@ impl Registry {
                     write!(sdl, " {}", directive.sdl()).ok();
                 }
 
-                writeln!(sdl, " {{").ok();
+                sdl.push_str(" {\n");
                 Self::export_fields(sdl, fields.values(), options);
-                writeln!(sdl, "}}\n").ok();
+                sdl.push_str("}\n\n");
             }
-            MetaType::Enum {
-                name, enum_values, ..
-            } => {
+            MetaType::Enum { enum_values, .. } => {
                 if let Some(description) = ty.description() {
                     write_description(sdl, options, 0, description);
                 }
@@ -579,7 +561,7 @@ impl Registry {
                     write!(sdl, " {}", directive.sdl()).ok();
                 }
 
-                writeln!(sdl, " {{").ok();
+                sdl.push_str(" {\n");
 
                 let mut values = enum_values.values().collect::<Vec<_>>();
                 if options.sorted_enum_values {
@@ -608,13 +590,12 @@ impl Registry {
                         write!(sdl, " {}", directive.sdl()).ok();
                     }
 
-                    writeln!(sdl).ok();
+                    sdl.push('\n');
                 }
 
-                writeln!(sdl, "}}\n").ok();
+                sdl.push_str("}\n\n");
             }
             MetaType::InputObject {
-                name,
                 input_fields,
                 oneof,
                 ..
@@ -641,7 +622,7 @@ impl Registry {
                     write!(sdl, " {}", directive.sdl()).ok();
                 }
 
-                writeln!(sdl, " {{").ok();
+                sdl.push_str(" {\n");
 
                 let mut fields = input_fields.values().collect::<Vec<_>>();
                 if options.sorted_fields {
@@ -665,16 +646,12 @@ impl Registry {
                     for directive in field.directive_invocations() {
                         write!(sdl, " {}", directive.sdl()).ok();
                     }
-                    writeln!(sdl).ok();
+                    sdl.push('\n');
                 }
 
-                writeln!(sdl, "}}\n").ok();
+                sdl.push_str("}\n\n");
             }
-            MetaType::Union {
-                name,
-                possible_types,
-                ..
-            } => {
+            MetaType::Union { possible_types, .. } => {
                 if let Some(description) = ty.description() {
                     write_description(sdl, options, 0, description);
                 }
@@ -702,7 +679,7 @@ impl Registry {
                         write!(sdl, " | {}", ty).ok();
                     }
                 }
-                writeln!(sdl, "\n").ok();
+                sdl.push_str("\n\n");
             }
         }
     }
@@ -991,7 +968,8 @@ mod tests {
         model::__DirectiveLocation,
         parser::{parse_schema, types::*},
         registry::{
-            EnumBuilder, InputObjectBuilder, MetaDirectiveInvocation, MetaEnumValue, ObjectBuilder,
+            EnumBuilder, InputObjectBuilder, InterfaceBuilder, MetaDirectiveInvocation,
+            MetaEnumValue, ObjectBuilder, ScalarBuilder, UnionBuilder,
         },
         resolver_utils::EnumType,
     };
@@ -1430,18 +1408,11 @@ schema {
                     Some(Value::String(url)) => Some(Text::Owned(url)),
                     _ => None,
                 };
-                let scalar = MetaType::Scalar {
-                    name: name.clone(),
-                    description,
-                    check: None,
-                    visible: None,
-                    inaccessible: false,
-                    tags: vec![],
-                    specified_by_url: url,
-                    directive_invocations: directives,
-                    requires_scopes: vec![],
-                    rust_typename: None,
-                };
+                let scalar = ScalarBuilder::new(name.clone())
+                    .description(description)
+                    .specified_by_url(url)
+                    .directive_invocations(directives)
+                    .build();
                 (scalar, vec![])
             }
             TypeKind::Object(object) => {
@@ -1451,33 +1422,18 @@ schema {
                 (builder.build(), object.implements)
             }
             TypeKind::Interface(interface) => {
-                let meta = MetaType::Interface {
-                    name: name.clone(),
-                    description,
-                    fields: fields(&interface.fields),
-                    possible_types: Default::default(),
-                    extends: false,
-                    keys: None,
-                    visible: None,
-                    inaccessible: false,
-                    tags: vec![],
-                    rust_typename: None,
-                    directive_invocations: directives,
-                    requires_scopes: vec![],
-                };
+                let meta = InterfaceBuilder::new(name.clone(), fields(&interface.fields))
+                    .description(description)
+                    .directive_invocations(directives)
+                    .build();
                 (meta, interface.implements)
             }
             TypeKind::Union(union) => {
-                let meta = MetaType::Union {
-                    name: name.clone(),
-                    description,
-                    possible_types: union.members.iter().map(text_of).collect(),
-                    visible: None,
-                    inaccessible: false,
-                    tags: vec![],
-                    rust_typename: None,
-                    directive_invocations: directives,
-                };
+                let meta =
+                    UnionBuilder::new(name.clone(), union.members.iter().map(text_of).collect())
+                        .description(description)
+                        .directive_invocations(directives)
+                        .build();
                 (meta, vec![])
             }
             TypeKind::Enum(def) => {

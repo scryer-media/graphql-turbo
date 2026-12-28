@@ -297,18 +297,18 @@ macro_rules! scalar_internal {
                 registry: &mut $crate::registry::Registry,
             ) -> $crate::registry::Text {
                 registry.create_input_type::<$ty, _>($crate::registry::MetaTypeId::Scalar, |_| {
-                    $crate::registry::MetaType::Scalar {
-                        name: ::std::borrow::Cow::Borrowed($name),
-                        description: $desc,
-                        check: $crate::registry::scalar_check::<$ty>(),
-                        visible: ::std::option::Option::None,
-                        inaccessible: false,
-                        tags: ::std::default::Default::default(),
-                        specified_by_url: $specified_by_url,
-                        directive_invocations: ::std::vec::Vec::new(),
-                        requires_scopes: ::std::vec::Vec::new(),
-                        rust_typename: ::std::option::Option::Some(::std::any::type_name::<$ty>()),
-                    }
+                    $crate::registry::MetaType::scalar(
+                        ::std::borrow::Cow::Borrowed($name),
+                        $desc,
+                        $crate::registry::scalar_check::<$ty>(),
+                        ::std::option::Option::None,
+                        false,
+                        ::std::vec::Vec::new(),
+                        $specified_by_url,
+                        ::std::vec::Vec::new(),
+                        ::std::vec::Vec::new(),
+                        ::std::any::type_name::<$ty>(),
+                    )
                 })
             }
 
@@ -360,18 +360,18 @@ macro_rules! scalar_internal_output {
                 registry: &mut $crate::registry::Registry,
             ) -> $crate::registry::Text {
                 registry.create_output_type::<$ty, _>($crate::registry::MetaTypeId::Scalar, |_| {
-                    $crate::registry::MetaType::Scalar {
-                        name: ::std::borrow::Cow::Borrowed($name),
-                        description: $desc,
-                        check: $crate::registry::scalar_check::<$ty>(),
-                        visible: ::std::option::Option::None,
-                        inaccessible: false,
-                        tags: ::std::default::Default::default(),
-                        specified_by_url: $specified_by_url,
-                        directive_invocations: ::std::vec::Vec::new(),
-                        requires_scopes: ::std::vec::Vec::new(),
-                        rust_typename: ::std::option::Option::Some(::std::any::type_name::<$ty>()),
-                    }
+                    $crate::registry::MetaType::scalar(
+                        ::std::borrow::Cow::Borrowed($name),
+                        $desc,
+                        $crate::registry::scalar_check::<$ty>(),
+                        ::std::option::Option::None,
+                        false,
+                        ::std::vec::Vec::new(),
+                        $specified_by_url,
+                        ::std::vec::Vec::new(),
+                        ::std::vec::Vec::new(),
+                        ::std::any::type_name::<$ty>(),
+                    )
                 })
             }
         }

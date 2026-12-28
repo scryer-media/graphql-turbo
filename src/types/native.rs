@@ -10,7 +10,7 @@ use crate::resolver_utils::{Leaf, Supplied};
 use crate::{
     InputType, InputValueError, InputValueResult, OutputType, ScalarType, Value,
     error::InputErrorParts,
-    registry::{MetaType, MetaTypeId, Registry, Text, scalar_check},
+    registry::{MetaType, MetaTypeId, Registry, ScalarBuilder, Text, scalar_check},
 };
 
 /// A scalar of the library. A type of another crate that is the same scalar is
@@ -32,18 +32,12 @@ pub(crate) trait NativeScalar: ScalarType + InputType + OutputType + 'static {
 }
 
 pub(crate) fn meta_type<N: NativeScalar>() -> MetaType {
-    MetaType::Scalar {
-        name: Cow::Borrowed(N::NAME),
-        description: Some(Cow::Borrowed(N::DESCRIPTION)),
-        check: scalar_check::<N>(),
-        visible: None,
-        inaccessible: false,
-        tags: Vec::new(),
-        specified_by_url: N::SPECIFIED_BY_URL.map(Cow::Borrowed),
-        directive_invocations: Vec::new(),
-        requires_scopes: Vec::new(),
-        rust_typename: Some(type_name::<N>()),
-    }
+    ScalarBuilder::new(Cow::Borrowed(N::NAME))
+        .description(Some(Cow::Borrowed(N::DESCRIPTION)))
+        .check(scalar_check::<N>())
+        .specified_by_url(N::SPECIFIED_BY_URL.map(Cow::Borrowed))
+        .rust_typename(type_name::<N>())
+        .build()
 }
 
 pub(crate) fn create_input<N: NativeScalar>(registry: &mut Registry) -> Text {

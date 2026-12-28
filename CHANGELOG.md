@@ -20,8 +20,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `field.set_tags(tags)`, and `field.args.insert(..)` is `field.args_mut().insert(..)`. A
   text is a `&str`, and a list a slice. A custom directive changes the types of the
   registry in `register` as before.
+- `registry::MetaType` is made with the builder of its kind and read with functions:
+  `ScalarBuilder`, `InterfaceBuilder` and `UnionBuilder` are new beside `ObjectBuilder`,
+  `EnumBuilder` and `InputObjectBuilder`. A variant still has what is of its kind alone, as
+  `fields`, `possible_types`, `enum_values` and `input_fields`. What any type has is no
+  longer in it: `MetaType::Object { name, tags, .. }` is `ty.name()` and `ty.tags()`, and
+  `directive_invocations.push(..)` is `ty.set_directive_invocations(..)`. The keys of an
+  entity are a list, which is empty if there are none, and `ObjectBuilder::keys` takes a
+  `Vec`. `MetaType::scalar` is `ScalarBuilder`.
 - A field, an argument, an input field and an enum value take less in the registry: 96, 112
-  and 64 bytes, from 336, 208 and 136. What few of them have takes memory only for those.
+  and 64 bytes, from 336, 208 and 136, and a type takes 160. What few of them have takes
+  memory only for those.
 - axum, actix-web: each part of a `multipart/mixed` response has its result as the
   `payload`, as the protocol `subscriptionSpec=1.0` says: `{"payload":{"data":…}}`, and
   not `{"data":…}`. This is so for results with errors and for the one part of a query

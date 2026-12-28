@@ -11,11 +11,11 @@ use crate::{
     args::{self, RenameRuleExt, RenameTarget, TypeDirectiveLocation},
     assertion::{Also, Derived},
     code::code,
-    entry::{InputMap, InputObject, InputValue},
+    entry::{About, InputMap, InputObject, InputValue},
     static_desc,
     utils::{
-        GeneratorResult, Named, Names, description, gen_directive_calls, get_crate_path,
-        get_rustdoc, quiet, refuse, texts, type_name_of, visible_fn,
+        GeneratorResult, Named, Names, description_if_any, gen_directive_calls, get_crate_path,
+        get_rustdoc, quiet, refuse, type_name_of,
     },
 };
 
@@ -46,9 +46,7 @@ fn expand(
     let lazily = static_desc::lazily();
     let (impl_generics, ty_generics, where_clause) = object_args.generics.split_for_impl();
     let ident = &object_args.ident;
-    let desc = description(&object_args.attrs)?;
-    let inaccessible = object_args.inaccessible;
-    let tags = texts(&object_args.tags);
+    let desc = description_if_any(&object_args.attrs)?;
     let directives = gen_directive_calls(
         &crate_name,
         &object_args.directives,
@@ -248,7 +246,14 @@ fn expand(
         return Ok(None);
     }
 
-    let visible = visible_fn(&object_args.visible);
+    let about = About {
+        description: desc,
+        visible: &object_args.visible,
+        inaccessible: object_args.inaccessible,
+        tags: &object_args.tags,
+        directives: &directives,
+    }
+    .build();
     if has_secret {
         parse_item.push(quote!(__fields.hide_object();));
     }
@@ -275,23 +280,19 @@ fn expand(
         })
     };
     let type_info = static_desc::type_info(&gql_typename, static_desc, || {
-        code! {[crate_name, gql_typename, desc, visible, inaccessible; schema_fields, tags, directives]
+        code! {[crate_name, gql_typename, about; schema_fields]
                 fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
-                    registry.create_input_type::<Self, _>(#crate_name::registry::MetaTypeId::InputObject, |registry| #crate_name::registry::MetaType::InputObject {
-                        name: #gql_typename,
-                        description: #desc,
-                        input_fields: {
+                    registry.create_input_type::<Self, _>(#crate_name::registry::MetaTypeId::InputObject, |registry| #crate_name::registry::InputObjectBuilder::new(
+                        #gql_typename,
+                        {
                             let mut fields = #crate_name::hash::map();
                             #(#schema_fields)*
                             fields
                         },
-                        visible: #visible,
-                        inaccessible: #inaccessible,
-                        tags: ::std::vec![ #(#tags),* ],
-                        rust_typename: ::std::option::Option::Some(::std::any::type_name::<Self>()),
-                        oneof: true,
-                        directive_invocations: ::std::vec![ #(#directives),* ],
-                    })
+                    )
+                    .oneof(true)
+                    #about
+                    .build())
                 }
         }
     });
@@ -326,24 +327,20 @@ fn expand(
         });
         let read = read(quote!(Self::__internal_parse(__gql_input)));
 
-        code.push(code! {[impl_generics, ident, ty_generics, where_clause, crate_name, desc, visible, inaccessible, internal_parse; schema_fields, tags, directives, put_fields]
+        code.push(code! {[impl_generics, ident, ty_generics, where_clause, crate_name, about, internal_parse; schema_fields, put_fields]
             impl #impl_generics #ident #ty_generics #where_clause {
                 fn __internal_create_type_info(registry: &mut #crate_name::registry::Registry, name: &'static ::std::primitive::str) -> #crate_name::registry::Text where Self: #crate_name::InputType {
-                    registry.create_input_type::<Self, _>(#crate_name::registry::MetaTypeId::InputObject, |registry| #crate_name::registry::MetaType::InputObject {
-                        name: ::std::borrow::Cow::Borrowed(name),
-                        description: #desc,
-                        input_fields: {
+                    registry.create_input_type::<Self, _>(#crate_name::registry::MetaTypeId::InputObject, |registry| #crate_name::registry::InputObjectBuilder::new(
+                        ::std::borrow::Cow::Borrowed(name),
+                        {
                             let mut fields = #crate_name::hash::map();
                             #(#schema_fields)*
                             fields
                         },
-                        visible: #visible,
-                        inaccessible: #inaccessible,
-                        tags: ::std::vec![ #(#tags),* ],
-                        rust_typename: ::std::option::Option::Some(::std::any::type_name::<Self>()),
-                        oneof: true,
-                        directive_invocations: ::std::vec![ #(#directives),* ],
-                    })
+                    )
+                    .oneof(true)
+                    #about
+                    .build())
                 }
 
                 #internal_parse

@@ -506,12 +506,7 @@ fn enum_value(
     value: Input<'_>,
     path_node: &QueryPathNode<'_>,
 ) -> Fault {
-    let MetaType::Enum {
-        enum_values,
-        name: enum_name,
-        ..
-    } = ty
-    else {
+    let MetaType::Enum { enum_values, .. } = ty else {
         return None;
     };
     let Some(name) = value.enum_name() else {
@@ -521,7 +516,10 @@ fn enum_value(
         return None;
     }
     let name = crate::echo(&name).to_string();
-    let message = format!("enumeration type \"{enum_name}\" does not contain the value \"");
+    let message = format!(
+        "enumeration type \"{}\" does not contain the value \"",
+        ty.name()
+    );
     let invalid = valid_error(path_node, message);
     Some(Box::new(
         invalid.go_on(&format!("{name}\""), Some(0..name.len())),
@@ -538,12 +536,7 @@ fn incomplete(
     required: usize,
     unknown: Option<&Name>,
 ) -> Fault {
-    let MetaType::InputObject {
-        input_fields,
-        name: object_name,
-        ..
-    } = ty
-    else {
+    let MetaType::InputObject { input_fields, .. } = ty else {
         return None;
     };
     let mut all_required = input_fields.values().filter(|field| is_required(field));
@@ -559,7 +552,7 @@ fn incomplete(
     }
     unknown.and_then(|name| {
         let name = crate::echo(name);
-        let message = format!("unknown field \"{name}\" of type \"{object_name}\"");
+        let message = format!("unknown field \"{name}\" of type \"{}\"", ty.name());
         fault(path_node, &message)
     })
 }

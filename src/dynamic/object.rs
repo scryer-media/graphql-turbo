@@ -10,7 +10,7 @@ use crate::{
     CacheControl,
     dynamic::{Field, SchemaError},
     registry::Text,
-    registry::{MetaField, MetaType, Registry, SchemaCoordinate},
+    registry::{MetaField, ObjectBuilder, Registry, SchemaCoordinate},
 };
 use std::mem::take;
 
@@ -228,28 +228,20 @@ impl Object {
 
         registry.types.insert(
             self.name.clone(),
-            MetaType::Object {
-                name: self.name.clone(),
-                description: self.description.take(),
-                fields,
-                cache_control: self.cache_control,
-                extends: self.extends,
-                shareable: self.shareable,
-                resolvable: self.resolvable,
-                keys: if !self.keys.is_empty() {
-                    Some(take(&mut self.keys))
-                } else {
-                    None
-                },
-                visible: self.visible,
-                inaccessible: self.inaccessible,
-                interface_object: self.interface_object,
-                tags: take(&mut self.tags),
-                is_subscription: false,
-                rust_typename: None,
-                directive_invocations: to_meta_directive_invocation(take(&mut self.directives)),
-                requires_scopes: take(&mut self.requires_scopes),
-            },
+            ObjectBuilder::new(self.name.clone(), fields)
+                .description(self.description.take())
+                .cache_control(self.cache_control)
+                .extends(self.extends)
+                .shareable(self.shareable)
+                .resolvable(self.resolvable)
+                .keys(take(&mut self.keys))
+                .visible(self.visible)
+                .inaccessible(self.inaccessible)
+                .interface_object(self.interface_object)
+                .tags(take(&mut self.tags))
+                .directive_invocations(to_meta_directive_invocation(take(&mut self.directives)))
+                .requires_scopes(take(&mut self.requires_scopes))
+                .build(),
         );
 
         for interface in &self.implements {

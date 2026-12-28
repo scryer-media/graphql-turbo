@@ -20,8 +20,8 @@ use crate::{
     static_desc::{self, FieldTable},
     table::{Held, ObjectImpl, Table, held_entries, object_name, where_self},
     utils::{
-        GeneratorResult, Named, Names, gen_complexity, gen_directive_calls, get_crate_path,
-        get_rustdoc, some_text, type_name_of,
+        GeneratorResult, Named, Names, description_if_any, gen_complexity, gen_directive_calls,
+        get_crate_path, get_rustdoc, type_name_of,
     },
 };
 
@@ -407,7 +407,7 @@ fn expand(
         }
     }
     let field_count = schema_fields.len();
-    let desc = get_rustdoc(&object_args.attrs)?.map(|docs| some_text(Some(&docs)));
+    let desc = description_if_any(&object_args.attrs)?;
     let object_builder = object.build(&crate_name, desc, &object_directives);
 
     let mut concat_complex_fields = quote!();

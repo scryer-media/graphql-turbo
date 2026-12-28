@@ -755,15 +755,16 @@ fn visit_selection<'a, V: Visitor<'a>>(
             let schema_field = if name != "__typename" {
                 ty.and_then(|ty| ctx.field_by_name(ty, name))
             } else {
-                if let Some(MetaType::Object {
-                    name,
-                    is_subscription: true,
-                    ..
-                }) = ty
+                if let Some(
+                    ty @ MetaType::Object {
+                        is_subscription: true,
+                        ..
+                    },
+                ) = ty
                 {
                     ctx.report_error(
                         vec![field.pos],
-                        format!("Unknown field \"__typename\" on type \"{name}\"."),
+                        format!("Unknown field \"__typename\" on type \"{}\".", ty.name()),
                     );
                     return;
                 }
@@ -863,14 +864,15 @@ fn visit_input_value<'a>(
         }
         Value::Object(values) => {
             // One object may stand for a list of them.
-            if let Some(MetaType::InputObject {
-                name,
-                input_fields,
-                oneof,
-                ..
-            }) = named
+            if let Some(
+                ty @ MetaType::InputObject {
+                    input_fields,
+                    oneof,
+                    ..
+                },
+            ) = named
             {
-                let one_of = oneof.then_some(name.as_ref());
+                let one_of = oneof.then_some(ty.name());
                 for (name, value) in values {
                     if let Some(field) = input_fields.get(name.as_str()) {
                         ctx.has_default = field.default_value().is_some();

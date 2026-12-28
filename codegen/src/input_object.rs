@@ -16,9 +16,9 @@ use crate::{
     static_desc::{self, FieldTable},
     table::{allow_unsafe, fields_impl, made_places, places, slot, where_self},
     utils::{
-        GeneratorResult, Named, Names, converted_number, default_text, gen_directive_calls,
-        generate_default, get_crate_path, get_rustdoc, plain_default, quiet, some_text, texts,
-        type_name_of, visible_fn,
+        GeneratorResult, Named, Names, converted_number, default_text, description_if_any,
+        gen_directive_calls, generate_default, get_crate_path, get_rustdoc, plain_default, quiet,
+        texts, type_name_of, visible_fn,
     },
     validators::Check,
 };
@@ -81,7 +81,7 @@ fn expand(
         ident,
     )?;
 
-    let desc = get_rustdoc(&object_args.attrs)?.map(|docs| some_text(Some(&docs)));
+    let desc = description_if_any(&object_args.attrs)?;
 
     // The table with all that is known of the fields.
     let mut read_fields = Vec::new();
