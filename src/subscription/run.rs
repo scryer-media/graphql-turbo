@@ -16,7 +16,7 @@ use crate::{
     context::QueryEnv,
     extensions::ResolveInfo,
     hash::{HashSet, IndexMap},
-    merged_fields::{can_be_one, differing_root_directives},
+    merged_fields::{difference, differing_root},
     parser::types::{Field, Selection, SelectionSet},
     resolver_utils::{Returned, Told, pin, resolve_event_with_hooks, resolve_returned},
     response_stream::{ResponseStream, send},
@@ -214,8 +214,8 @@ fn collect_root_fields<'a>(
             Selection::Field(field) => {
                 match fields.entry(&field.node.response_key().node) {
                     Entry::Occupied(mut entry) => {
-                        if !can_be_one(&entry.get().node, &field.node) {
-                            return Err(differing_root_directives(entry.get()));
+                        if let Some(difference) = difference(&entry.get().node, &field.node) {
+                            return Err(differing_root(entry.get(), difference));
                         }
                         entry.get_mut().merge(&field.node);
                     }

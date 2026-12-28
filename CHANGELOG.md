@@ -39,6 +39,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   so that `limit_complexity` could be passed by a selection on the interface. An
   operation that was below your limit may be above it now. Each further object that
   calculates the complexity of such a field takes one step of `limit_field_comparisons`.
+- With `ValidationMode::Fast`, a field that is selected twice under one response name with
+  differing arguments, or two different fields with one response name, is an error with
+  the code `GRAPHQL_VALIDATION_FAILED`, and is not resolved. The first one was resolved
+  for both. `ValidationMode::Strict` refuses such an operation, as before.
 
 ### Fixed
 

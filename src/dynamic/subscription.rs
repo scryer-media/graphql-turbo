@@ -30,7 +30,7 @@ use crate::{
     },
     extensions::ResolveInfo,
     hash::{HashSet, IndexMap},
-    merged_fields::differing_root_directives,
+    merged_fields::differing_root,
     parser::types::Field,
     registry::Text,
     registry::{Deprecation, MetaField, MetaType, Registry, SchemaCoordinate},
@@ -286,8 +286,10 @@ impl Subscription {
         let ctx = env.create_context(&schema.0.env, None, selection_set, None);
         let mut grouped = IndexMap::default();
         collect_fields(&mut grouped, &self.name, &ctx, &mut HashSet::default())?;
-        if let Some(merged) = grouped.values().find(|merged| merged.conflicts) {
-            return Err(differing_root_directives(&merged.field));
+        for Merged { field, conflict } in grouped.values() {
+            if let Some(difference) = *conflict {
+                return Err(differing_root(field, difference));
+            }
         }
         let fields = grouped.into_values().filter_map(|Merged { field, .. }| {
             let definition = self.fields.get(field.node.name.node.as_str())?;

@@ -20,8 +20,11 @@ use crate::{
     extensions::ResolveInfo,
     hash::{HashSet, IndexMap},
     int_width::InputRules,
-    merged_fields::{can_be_one, differing_directives},
-    parser::types::{Selection, plan::QueryField},
+    merged_fields::{difference, differing},
+    parser::types::{
+        Selection,
+        plan::{Difference, QueryField},
+    },
     resolver_utils::{INT_TOO_WIDE, WriteScope, create_value_object, resolve_field_with_hooks},
     types::{
         check_introspection, introspection_only, resolve_schema, resolve_service, resolve_type,
@@ -32,9 +35,9 @@ use crate::{
 pub(super) struct Merged {
     /// The first one, with the selections of all.
     pub field: Positioned<Field>,
-    /// Whether one of the others has other custom directives. Then it is an error, as
-    /// one field cannot run in both.
-    pub conflicts: bool,
+    /// What is not the same for one of the others. Then it is an error, as there is one
+    /// value for all of them.
+    pub conflict: Option<Difference>,
 }
 
 type BoxFieldFuture<'a> = Pin<Box<dyn Future<Output = ServerResult<(Name, Value)>> + 'a + Send>>;
@@ -284,8 +287,8 @@ fn field_futures<'a>(
     let registry = &ctx.schema_env.registry;
     let is_query = object.name == registry.query_type;
     let closed = introspection_only(ctx.schema_env, ctx.query_env);
-    for Merged { field, conflicts } in grouped_fields.values() {
-        if field.node.name.node == "__typename" && !conflicts {
+    for Merged { field, conflict } in grouped_fields.values() {
+        if field.node.name.node == "__typename" && conflict.is_none() {
             collect_typename_field(into, object, field);
             continue;
         }
@@ -304,7 +307,7 @@ fn field_futures<'a>(
             continue;
         }
 
-        if *conflicts {
+        if let Some(difference) = *conflict {
             let nullable = match query_field {
                 Some(query_field) => is_nullable(query_field),
                 None => object
@@ -315,7 +318,7 @@ fn field_futures<'a>(
             let ctx = ctx.clone();
             into.push(
                 async move {
-                    let err = differing_directives(field);
+                    let err = differing(field, difference);
                     finish_field(Err(err), &ctx.with_field(field), nullable)
                 }
                 .boxed(),
@@ -350,9 +353,11 @@ pub(super) fn collect_fields(
                 // selection, before a nullable boundary can consume its error.
                 if let Some(previous) = fields.get_mut(&field.node.response_key().node) {
                     let first = &mut previous.field.node;
-                    previous.conflicts |= !can_be_one(first, &field.node);
+                    if previous.conflict.is_none() {
+                        previous.conflict = difference(first, &field.node);
+                    }
                     let more = field.node.selection_set.node.items.iter();
-                    if !previous.conflicts {
+                    if previous.conflict.is_none() {
                         first
                             .selection_set
                             .node
@@ -363,7 +368,7 @@ pub(super) fn collect_fields(
                 } else {
                     let merged = Merged {
                         field: field.clone(),
-                        conflicts: false,
+                        conflict: None,
                     };
                     fields.insert(field.node.response_key().node.clone(), merged);
                 }

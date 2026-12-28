@@ -11,7 +11,7 @@ use crate::{
     ServerResult, Value,
     extensions::{ResolveFut, ResolveInfo},
     hash::IndexMap,
-    merged_fields::differing_directives,
+    merged_fields::differing,
     parser::types::{
         Field,
         plan::{PlannedField, Source},
@@ -554,9 +554,9 @@ pub(super) fn resolve_field<'a>(
     if way.closed && !matches!(planned.source, Source::OfQuery(field) if field.is_introspection()) {
         return pin(async { Ok(None) });
     }
-    if planned.source == Source::Conflict {
+    if let Source::Conflict(difference) = planned.source {
         return pin(async move {
-            let err = differing_directives(&planned.field);
+            let err = differing(&planned.field, difference);
             failed(&ctx, planned.nullable, err).map(Some)
         });
     }
@@ -637,7 +637,7 @@ async fn call_field<'a>(
 ) -> ServerResult<Called<'a>> {
     let (found, slot) = match planned.source {
         Source::Unknown => return Ok(Called::Done(None)),
-        Source::Conflict => return Err(differing_directives(&planned.field)),
+        Source::Conflict(difference) => return Err(differing(&planned.field, difference)),
         Source::OfQuery(field) => {
             let value = Box::pin(resolve_query_field(object, ctx, field)).await?;
             return Ok(Called::Done(Some(value)));

@@ -8,7 +8,7 @@ use graphql_turbo_value::{Name, Value};
 use crate::{
     ErrorCode, PathSegment, Positioned, ServerError,
     hash::HashMap,
-    parser::types::{Directive, Field},
+    parser::types::{Directive, Field, plan::Difference},
 };
 
 /// The steps to compare a text, which are more for a long one.
@@ -104,26 +104,41 @@ pub(crate) fn same_directives(a: &Field, b: &Field, spend: &mut dyn FnMut(usize)
     }
 }
 
-/// The same while the fields are merged. It takes no longer than to go over the
-/// directives of the second one, which would run otherwise.
-pub(crate) fn can_be_one(first: &Field, other: &Field) -> bool {
-    same_directives(first, other, &mut |_| true)
+/// What keeps two fields from being one, while they are merged. It takes no longer than
+/// to go over the second one, which would run otherwise.
+pub(crate) fn difference(first: &Field, other: &Field) -> Option<Difference> {
+    if first.name.node != other.name.node {
+        Some(Difference::Name)
+    } else if !same_arguments(&first.arguments, &other.arguments, &mut |_| true) {
+        Some(Difference::Arguments)
+    } else if !same_directives(first, other, &mut |_| true) {
+        Some(Difference::Directives)
+    } else {
+        None
+    }
 }
 
-/// The error for a field that is there again with other directives, where the document
-/// was not checked for it.
+/// The error for a field that is there again in another way, where the document was not
+/// checked for it.
 #[cold]
-pub(crate) fn differing_directives(field: &Positioned<Field>) -> ServerError {
+pub(crate) fn differing(field: &Positioned<Field>, difference: Difference) -> ServerError {
     let key = &field.node.response_key().node;
-    let message = conflict(key, "they have differing directives");
+    let message = conflict(
+        key,
+        match difference {
+            Difference::Name => "they are different fields",
+            Difference::Arguments => "they have differing arguments",
+            Difference::Directives => "they have differing directives",
+        },
+    );
     ServerError::coded(ErrorCode::ValidationFailed, message, Some(field.pos))
 }
 
 /// The same for a field of a subscription, which does not start then.
 #[cold]
-pub(crate) fn differing_root_directives(field: &Positioned<Field>) -> ServerError {
+pub(crate) fn differing_root(field: &Positioned<Field>, difference: Difference) -> ServerError {
     let key = &field.node.response_key().node;
-    differing_directives(field).with_path(vec![PathSegment::Field(key.to_string())])
+    differing(field, difference).with_path(vec![PathSegment::Field(key.to_string())])
 }
 
 pub(crate) fn conflict(name: &str, reason: &str) -> String {

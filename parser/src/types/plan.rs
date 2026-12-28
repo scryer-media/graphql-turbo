@@ -286,11 +286,22 @@ pub enum Source {
     Flattened,
     /// It is one that every query object has, wherever that object is.
     OfQuery(QueryField),
-    /// It was selected several times, with custom directives that are not the same. It
-    /// is an error, as one field cannot run in both.
-    Conflict,
+    /// It was selected several times, and not in the same way. It is an error, as there
+    /// is one value for all of them.
+    Conflict(Difference),
     /// The object does not have it.
     Unknown,
+}
+
+/// What is not the same for two fields with one name in the response.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Difference {
+    /// They are different fields, with an alias.
+    Name,
+    /// The arguments.
+    Arguments,
+    /// The custom directives, or their order.
+    Directives,
 }
 
 /// A field that every query object has, whatever its table says.

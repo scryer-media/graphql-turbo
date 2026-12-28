@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
-//! Fields with one name in the response are one field, so they need the same custom
-//! directives: no directive that is written may be left out. This is so with and without
-//! the check for it, in a schema of types as in a dynamic one.
+//! Fields with one name in the response are one field, so they need the same arguments
+//! and the same custom directives: nothing that is written may be left out. This is so
+//! with and without the check for it, in a schema of types as in a dynamic one.
 
 #![cfg(all(feature = "resolvers", feature = "dynamic-schema"))]
 
@@ -112,6 +112,12 @@ impl Query {
     async fn public(&self) -> i32 {
         1
     }
+
+    async fn by(&self, ctx: &Context<'_>, a: Option<i32>, b: Option<Vec<i32>>) -> Node {
+        let _ = (a, b);
+        called(ctx);
+        Node
+    }
 }
 
 struct Events;
@@ -122,13 +128,20 @@ impl Events {
         called(ctx);
         stream::iter([Node])
     }
+
+    async fn by(&self, ctx: &Context<'_>, a: Option<i32>) -> impl Stream<Item = Node> + use<> {
+        let _ = a;
+        called(ctx);
+        stream::iter([Node])
+    }
 }
 
 fn dynamic_builder() -> dynamic::SchemaBuilder {
     use dynamic::{
-        Field, FieldFuture, FieldValue, Object, Schema, Subscription, SubscriptionField,
-        SubscriptionFieldFuture, TypeRef,
+        Field, FieldFuture, FieldValue, InputValue, Object, Schema, Subscription,
+        SubscriptionField, SubscriptionFieldFuture, TypeRef,
     };
+    let a = || InputValue::new("a", TypeRef::named(TypeRef::INT));
     let public = || {
         Field::new("public", TypeRef::named_nn(TypeRef::INT), |_| {
             FieldFuture::from_value(Some(Value::from(1)))
@@ -151,12 +164,20 @@ fn dynamic_builder() -> dynamic::SchemaBuilder {
     let secret = Field::new("secret", TypeRef::named_nn(TypeRef::INT), |ctx| {
         FieldFuture::from_value(Some(Value::from(called(ctx.ctx))))
     });
-    let nodes = SubscriptionField::new("nodes", TypeRef::named_nn("Node"), |ctx| {
-        called(ctx.ctx);
-        SubscriptionFieldFuture::new(async {
-            Ok(stream::iter([Ok::<_, Error>(FieldValue::owned_any(()))]))
+    let nodes = |name: &str| {
+        SubscriptionField::new(name, TypeRef::named_nn("Node"), |ctx| {
+            called(ctx.ctx);
+            SubscriptionFieldFuture::new(async {
+                Ok(stream::iter([Ok::<_, Error>(FieldValue::owned_any(()))]))
+            })
         })
-    });
+    };
+    let by = Field::new("by", TypeRef::named_nn("Node"), |ctx| {
+        called(ctx.ctx);
+        FieldFuture::Value(Some(FieldValue::owned_any(())))
+    })
+    .argument(a())
+    .argument(InputValue::new("b", TypeRef::named_nn_list(TypeRef::INT)));
     let all = Object::new("Node")
         .field(public())
         .field(secret)
@@ -165,11 +186,16 @@ fn dynamic_builder() -> dynamic::SchemaBuilder {
     let query = Object::new("Query")
         .field(public())
         .field(node(false))
-        .field(maybe());
+        .field(maybe())
+        .field(by);
     Schema::build("Query", None, Some("Subscription"))
         .register(all)
         .register(query)
-        .register(Subscription::new("Subscription").field(nodes))
+        .register(
+            Subscription::new("Subscription")
+                .field(nodes("nodes"))
+                .field(nodes("by").argument(a())),
+        )
 }
 
 /// The schema of types and the dynamic one.
@@ -284,6 +310,73 @@ async fn a_subscription_does_not_start() {
             assert_eq!(response.errors.len(), 1, "{response:?}");
             assert_eq!(response.errors[0].code, Some(ErrorCode::ValidationFailed));
             assert_eq!(resolvers(&ran), 0);
+        }
+    }
+}
+
+/// A field with other arguments is another one, whose answer is not that of the first.
+#[tokio::test]
+async fn differing_arguments_are_refused_too() {
+    let message = "Fields \"by\" conflict because they have differing arguments. Use different \
+                   aliases on the fields to fetch both if this was intentional.";
+    for document in [
+        "{ by(a: 1) { public } by(a: 2) { public } }",
+        "{ by(a: 1) { public } by { public } }",
+        "{ by { public } ...F } fragment F on Query { by(b: [1]) { public } }",
+        "{ by(b: [1, 2]) { public } by(b: [2, 1]) { public } }",
+        "query($a: Int = 1) { by(a: $a) { public } by(a: 1) { public } }",
+        // The arguments are what is told of a field that differs in both.
+        "{ by(a: 1) { public } by(a: 2) @auth { public } }",
+        "{ a: public b: public c: public d: public e: public f: public g: public h: public \
+           i: public j: public k: public l: public m: public n: public o: public p: public \
+           q: public r: public by { public } by(a: 1) { public } }",
+    ] {
+        for (response, ran) in run(document, ValidationMode::Fast, 64).await {
+            assert_eq!(response.errors.len(), 1, "{document}: {response:?}");
+            let error = &response.errors[0];
+            assert_eq!(error.code, Some(ErrorCode::ValidationFailed));
+            assert_eq!(error.message, message, "{document}");
+            assert_eq!(error.path(), [PathSegment::Field("by".into())]);
+            assert_eq!(resolvers(&ran), 0, "{document}");
+        }
+    }
+    // So is one that has the name by an alias.
+    for (response, ran) in run(
+        "{ x: public x: maybe { public } }",
+        ValidationMode::Fast,
+        64,
+    )
+    .await
+    {
+        assert_eq!(response.errors.len(), 1, "{response:?}");
+        assert_eq!(
+            response.errors[0].message,
+            "Fields \"x\" conflict because they are different fields. Use different aliases on \
+             the fields to fetch both if this was intentional."
+        );
+        assert_eq!(resolvers(&ran), 0);
+    }
+    let document = "subscription { by(a: 1) { public } by(a: 2) { public } }";
+    for mode in [ValidationMode::Strict, ValidationMode::Fast] {
+        for (response, ran) in run(document, mode, 64).await {
+            assert_eq!(response.data, Value::Null);
+            assert_eq!(response.errors.len(), 1, "{response:?}");
+            assert_eq!(response.errors[0].message, message);
+            assert_eq!(resolvers(&ran), 0);
+        }
+    }
+    for document in [
+        "{ by(a: 1, b: [2]) { public } by(b: [2], a: 1) { public } }",
+        "query($a: Int = 1) { by(a: $a) { public } by(a: $a) { public } }",
+        "{ by { public } by { public } }",
+        "subscription { by(a: 1) { public } by(a: 1) { public } }",
+    ] {
+        for mode in [ValidationMode::Strict, ValidationMode::Fast] {
+            for (response, ran) in run(document, mode, 64).await {
+                assert_eq!(response.errors, [], "{document}");
+                assert_eq!(response.data, value!({ "by": { "public": 1 } }));
+                assert_eq!(resolvers(&ran), 1, "{document}");
+            }
         }
     }
 }
