@@ -147,6 +147,14 @@ pub(crate) async fn resolve_query_field<'a>(
         QueryField::Service => resolve_service(ctx).await,
         QueryField::Entities => {
             let (_, representations) = ctx.param_value::<Vec<Any>>("representations", None)?;
+            // Without dynamic schemas there is one way only, and the `match` has one arm.
+            #[cfg_attr(
+                not(feature = "dynamic-schema"),
+                expect(
+                    clippy::infallible_destructuring_match,
+                    reason = "the other arm is of a feature"
+                )
+            )]
             let root = match entities {
                 Entities::Each(root) => root,
                 #[cfg(feature = "dynamic-schema")]
