@@ -59,6 +59,8 @@ WebSocket 可以传输[订阅](subscription.md)、查询和变更。请在 [axum
 | `max_operations_size` | 64 MiB | 同上。它计算正在运行的操作的请求。单独一个操作不会因此被拒绝。 |
 | `keepalive_timeout` | 无 | 见上文。 |
 
+axum 的 `GraphQLSubscription` 还有 `read_buffer_size`，默认 4 KiB：一次从客户端读取多少，也是每个打开的连接为此保留的内存。它不限制消息的长度。在自己的处理函数中使用 `GraphQLWebSocket` 时，请设置 `WebSocketUpgrade::read_buffer_size`，否则它是 128 KiB。
+
 客户端的操作的 `id` 最多 1,024 字节。消息的限制是[请求](limits.md#通过-http-的请求)的 `max_json_size` 和 `max_json_values`，操作的限制是模式的限制。
 
 ## 关闭代码

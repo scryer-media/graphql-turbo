@@ -37,6 +37,10 @@ use tracing::{Instrument, Span};
 
 use crate::extract::{self, RequestData};
 
+/// Most messages of a client fit in here. The buffer of a connection is there as long as
+/// the connection, and all of it is written to each time something is read.
+const DEFAULT_READ_BUFFER_SIZE: usize = 4 * 1024;
+
 /// A GraphQL protocol extractor.
 ///
 /// It extract GraphQL protocol from `SEC_WEBSOCKET_PROTOCOL` header.
@@ -93,6 +97,7 @@ struct Settings {
     connection_init_timeout: Option<Duration>,
     max_operations: usize,
     max_operations_size: usize,
+    read_buffer_size: usize,
     origin_policy: OriginPolicy,
 }
 
@@ -129,6 +134,7 @@ impl GraphQLSubscription {
                 connection_init_timeout: Some(DEFAULT_CONNECTION_INIT_TIMEOUT),
                 max_operations: DEFAULT_MAX_OPERATIONS,
                 max_operations_size: DEFAULT_MAX_OPERATIONS_SIZE,
+                read_buffer_size: DEFAULT_READ_BUFFER_SIZE,
                 origin_policy: OriginPolicy::default(),
             }),
         }
@@ -237,6 +243,20 @@ impl GraphQLSubscription {
         self
     }
 
+    /// Sets how many bytes of a client are read at once. The default is 4 KiB.
+    ///
+    /// Each connection keeps a buffer of this size as long as it is open. This is no
+    /// limit for a message: the buffer grows for a longer one. A larger buffer takes
+    /// fewer reads if clients send long messages.
+    ///
+    /// In a handler of your own, it is `WebSocketUpgrade::read_buffer_size` that sets
+    /// this, and the default there is 128 KiB.
+    #[must_use]
+    pub fn read_buffer_size(mut self, size: usize) -> Self {
+        self.settings().read_buffer_size = size;
+        self
+    }
+
     /// Sets how a connection that is no longer used is noticed.
     ///
     /// With the `graphql-transport-ws` protocol the connection is closed if no
@@ -324,6 +344,7 @@ fn upgrade(
         let resp = upgrade
             .protocols(ALL_WEBSOCKET_PROTOCOLS)
             .max_message_size(options.max_json_size)
+            .read_buffer_size(service.settings.read_buffer_size)
             .on_upgrade(move |stream| {
                 let connection = service.connection(stream, protocol).with_data(data);
                 let task = connection.max_json_values(max_values).serve();

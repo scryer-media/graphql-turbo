@@ -316,6 +316,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   header, and in every case the `Vary` that a response without errors has.
 - `MultipartOptions::max_file_size` holds for the parts `operations` and `map` of a
   multipart request too, if it is smaller than `max_json_size`.
+- axum: an open WebSocket on which nothing happens takes 6 KB. It took 133 KB, nearly all
+  of it for what is read of the client at once, which is 4 KiB now and was 128 KiB. An
+  event for one subscription on each of 1,000 connections takes 11,200 instructions, from
+  27,000. `GraphQLSubscription::read_buffer_size` sets another size. A handler of your own
+  with `GraphQLWebSocket` sets `WebSocketUpgrade::read_buffer_size`.
 - actix-web: a message over a WebSocket that comes in one frame has the limit
   `max_json_size`, as one in several frames.
 - `GET` requests: an empty `variables`, `extensions` or `operationName` is as good as

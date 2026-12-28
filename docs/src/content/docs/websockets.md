@@ -59,6 +59,8 @@ Methods of `GraphQLSubscription`:
 | `max_operations_size` | 64 MiB | The same. It counts the requests of the operations that run. One alone is never refused for this. |
 | `keepalive_timeout` | none | See above. |
 
+`GraphQLSubscription` for axum also has `read_buffer_size`, which is 4 KiB: how much of a client is read at once, and what each open connection keeps for that. It is no limit for a message. In a handler of your own with `GraphQLWebSocket`, set `WebSocketUpgrade::read_buffer_size`, which is 128 KiB otherwise.
+
 An operation of the client has an `id` of at most 1,024 bytes. A message has the limits `max_json_size` and `max_json_values` of a [request](limits.md#requests-over-http), and the operation those of the schema.
 
 ## Close codes
