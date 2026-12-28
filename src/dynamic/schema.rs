@@ -552,6 +552,8 @@ impl SchemaBuilder {
             IntrospectionMode::Enabled | IntrospectionMode::IntrospectionOnly
         ) {
             registry.create_introspection_types();
+        } else {
+            registry.refuse_introspection_names();
         }
 
         // create entity types

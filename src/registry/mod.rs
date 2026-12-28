@@ -21,6 +21,7 @@ use std::{
 
 use abstract_types::AbstractType;
 pub use cache_control::CacheControl;
+use check::INTROSPECTION_TYPES;
 pub use check::SchemaError;
 pub use coordinate::{SchemaCoordinate, SchemaCoordinateError, SchemaElement};
 pub use export_sdl::SDLExportOptions;
@@ -2559,7 +2560,26 @@ impl Registry {
         }
     }
 
+    /// What introspection adds must not be there: it would take its place, or have it
+    /// replaced.
+    pub(crate) fn refuse_introspection_names(&mut self) {
+        let mut is_there = INTROSPECTION_TYPES
+            .iter()
+            .filter(|name| self.types.contains_key(**name))
+            .map(|name| SchemaCoordinate::Type(name).to_string());
+        let query = SchemaCoordinate::Type(&self.query_type);
+        let fields = self.types.get(&self.query_type).and_then(MetaType::fields);
+        let field = ["__schema", "__type"]
+            .into_iter()
+            .find(|name| fields.is_some_and(|fields| fields.contains_key(*name)))
+            .map(|name| query.member(name).to_string());
+        if let Some(at) = field.or_else(|| is_there.next()) {
+            self.error.get_or_insert(SchemaError::ReservedName { at });
+        }
+    }
+
     pub(crate) fn create_introspection_types(&mut self) {
+        self.refuse_introspection_names();
         __Schema::create_type_info(self);
 
         if let Some(MetaType::Object { fields, .. }) = self.types.get_mut(&self.query_type) {

@@ -89,6 +89,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A member of a union and an interface of a dynamic type are the name of a type. One
   with `!` or in a list, such as `possible_type("Dog!")`, is the error
   `UnknownType`. It was let through and could not be resolved. Give the name alone.
+- A field `__schema` or `__type` of the query, and a type with the name of one of
+  introspection, such as `__Type`, are the error `ReservedName` in every schema.
+  Introspection replaced them. Give them a name that does not start with `__`.
 
 ### Fixed
 

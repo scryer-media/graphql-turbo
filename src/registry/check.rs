@@ -487,7 +487,7 @@ impl std::error::Error for SchemaError {}
 type Result = std::result::Result<(), SchemaError>;
 
 /// The types of introspection, which are in the registry like any other.
-const INTROSPECTION_TYPES: [&str; 8] = [
+pub(super) const INTROSPECTION_TYPES: [&str; 8] = [
     "__Schema",
     "__Type",
     "__TypeKind",

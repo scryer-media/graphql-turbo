@@ -255,6 +255,55 @@ fn scalars_that_only_a_directive_takes() {
     assert!(sdl.contains("Mine."), "{sdl}");
 }
 
+/// What introspection adds to a schema is not what the application has there.
+#[test]
+fn names_of_introspection() {
+    let build = |query: Object| Schema::build("Query", None, None).register(query);
+    for name in ["__schema", "__type"] {
+        let at = || SchemaError::ReservedName {
+            at: format!("Query.{name}"),
+        };
+        let query = || build(query().field(field(name, "Int")));
+        for builder in [
+            query(),
+            query().disable_introspection(),
+            query().introspection_only(),
+        ] {
+            assert_eq!(builder.finish().map(|_| ()).unwrap_err(), at());
+        }
+    }
+    for name in ["__Type", "__Schema"] {
+        let own = || builder(types![Object::new(name).field(field("a", "Int"))]);
+        for builder in [own(), own().disable_introspection()] {
+            assert_eq!(
+                builder.finish().map(|_| ()).unwrap_err(),
+                SchemaError::ReservedName { at: name.into() }
+            );
+        }
+    }
+    assert!(builder([]).disable_introspection().finish().is_ok());
+
+    struct Fields;
+
+    #[StaticObject(name = "Query")]
+    impl Fields {
+        #[graphql(name = "__type")]
+        async fn a(&self) -> i32 {
+            1
+        }
+    }
+
+    let build = || graphql_turbo::Schema::build(Fields, EmptyMutation, EmptySubscription);
+    for builder in [build(), build().disable_introspection()] {
+        assert_eq!(
+            builder.finish().map(|_| ()).unwrap_err(),
+            SchemaError::ReservedName {
+                at: "Query.__type".into()
+            }
+        );
+    }
+}
+
 #[test]
 fn types_with_nothing_in_them() {
     let types: [Type; 5] = types![
