@@ -230,6 +230,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   errors is refused with the code `TOO_MANY_FRAGMENT_VISITS`. It has no `limit`, as what is
   allowed grows with the document. The refusal of a document whose operations all use the
   same fragments had `GRAPHQL_VALIDATION_FAILED`.
+- Keys that a `DataLoader` is asked for after a batch was full wait for their own
+  `delay`. The timer of the full batch loaded them early, without the keys that came
+  later. This is from upstream pull request 1856.
 - `Float` has double precision for an `f64`: a number beyond the range of an `f32`
   was refused in every argument, input field and variable. A number that is too
   large for an `f32` argument is an error of the field that has the argument, and no
