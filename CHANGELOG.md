@@ -382,6 +382,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   defaults inside of defaults, and the default of an argument if such a field is missing in
   it. A few input objects with two such fields of the next type could make millions of
   objects from `{}`.
+- An input object counts towards `limit_input_values` by the memory it takes: one for each
+  64 bytes of its Rust type, before there is room for it. This is so for the items of a
+  list, for what is in a `Box` or an `Arc`, and for an argument, whether the value is in a
+  variable, in the query or a default. A type of up to 64 bytes counts one, as it did. A
+  dynamic schema reads the objects where they are, and counts them as before.
 - A `BigDecimal` argument with an exponent counts towards `limit_input_values` with the
   digits that it stands for, before they are written out. `"1e4095"` counted as a text of 6
   bytes and took 4,096. It counts 65 now.

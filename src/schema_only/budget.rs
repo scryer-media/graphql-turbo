@@ -7,7 +7,7 @@
 #[path = "../budget/weight.rs"]
 mod weight;
 
-pub(crate) use self::weight::{literal_weight, text_weight, weight};
+pub(crate) use self::weight::{SMALL_ROOM, literal_weight, room_weight, text_weight, weight};
 use crate::{Pos, ServerError, Value, error::InputErrorParts};
 
 #[derive(Copy, Clone)]

@@ -17,7 +17,7 @@ use std::{
 };
 
 use super::{
-    layout::{Args, read_args},
+    layout::Args,
     output::Call,
     pinned::{moved_beside, own},
     sent::Sent,
@@ -102,7 +102,7 @@ macro_rules! methods {
         let mut all = MaybeUninit::<($($arg,)*)>::uninit();
         // SAFETY: there is room for the arguments, and `OF` is right about them.
         let err = unsafe {
-            read_args($ctx, $names, <($($arg,)*)>::OF, all.as_mut_ptr().cast())
+            <($($arg,)*)>::READ($ctx, $names, <($($arg,)*)>::OF, all.as_mut_ptr().cast())
         };
         if let Some(err) = err {
             return Call::stop(err);

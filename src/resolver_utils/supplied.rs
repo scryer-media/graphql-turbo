@@ -7,7 +7,7 @@ use graphql_turbo_value::Value as InputValue;
 
 use crate::{
     Name, ScalarType, Value,
-    budget::{Charged, Values},
+    budget::{Charged, SMALL_ROOM, Values, room_weight},
     context::{QueryEnv, copy_of_written, find_field, position_of_field},
     error::InputErrorParts,
     hash::IndexMap,
@@ -180,6 +180,35 @@ impl<'a> Supplied<'a> {
         }
     }
 
+    /// Counts the memory for `count` values of a type of this size, before there is any.
+    /// Whoever makes room for values that this is, or has in it, calls this: what is in
+    /// that room without memory of its own counts with it, and so does a field that is left
+    /// out. Each has counted one as the value that it is read from, which is all there is
+    /// for a small type.
+    #[inline]
+    pub(crate) fn spend_room(&self, size: usize, count: usize) -> Option<Box<InputErrorParts>> {
+        if size <= SMALL_ROOM {
+            return None;
+        }
+        self.spend_large_room(size, count)
+    }
+
+    /// The same for an argument, unless the query leaves it out: then there is nothing that
+    /// counted for it.
+    #[cfg(feature = "resolvers")]
+    #[inline]
+    pub(crate) fn spend_argument(&self, size: usize) -> Option<Box<InputErrorParts>> {
+        if size <= SMALL_ROOM || matches!(self.from, Source::Absent) {
+            return None;
+        }
+        self.spend_large_room(size, 1)
+    }
+
+    #[inline(never)]
+    fn spend_large_room(&self, size: usize, count: usize) -> Option<Box<InputErrorParts>> {
+        self.spend(room_weight(size, count)).err()
+    }
+
     /// The same for the list that is made around a single value, which stands for one.
     #[inline]
     pub(crate) fn spend_list_of_one(&self) -> Result<Charged, Box<InputErrorParts>> {
@@ -207,6 +236,17 @@ impl<'a> Supplied<'a> {
             self.from,
             Source::Absent | Source::Lent(Value::Null) | Source::Owned(Value::Null)
         )
+    }
+
+    /// How many items a list has that is read from it. A single value stands for a list of
+    /// one, and null for none.
+    #[inline]
+    pub(crate) fn items(&self) -> usize {
+        match &self.from {
+            Source::Lent(Value::List(items)) | Source::Owned(Value::List(items)) => items.len(),
+            Source::WrittenList(items, _) => items.len(),
+            _ => usize::from(!self.is_null()),
+        }
     }
 
     /// Whether it is an input object.

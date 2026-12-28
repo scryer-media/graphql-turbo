@@ -174,7 +174,7 @@ enum Fields<'a> {
     Variable(&'a IndexMap<Name, ConstValue>),
 }
 
-/// How many fields that an input object does not have take as much as one value.
+/// How many fields of a type take as much to look at as one value, see [`Check::object`].
 const FIELDS_PER_VALUE: usize = 4;
 
 impl<'a> Fields<'a> {
@@ -393,7 +393,8 @@ impl Check<'_, '_> {
             return fault(path_node, reason);
         }
 
-        // The Rust type has room for all fields, whichever there are.
+        // All fields of the type are looked at, whichever are given. What the Rust type takes
+        // counts where it is read.
         let _ = self
             .against
             .values

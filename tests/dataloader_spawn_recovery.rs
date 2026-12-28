@@ -9,7 +9,7 @@
 #![cfg(feature = "dataloader")]
 
 use std::{
-    future::{Future, pending, ready},
+    future::{pending, ready},
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
         Arc, Mutex,
