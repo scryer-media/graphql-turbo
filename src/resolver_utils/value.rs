@@ -51,6 +51,18 @@ impl<'a> Inside<'a> {
     }
 }
 
+/// The object that an item is, if it is not in the view itself, and whether an error in
+/// it turns it into `null`.
+pub(super) fn object_of<'a>(item: &View<'a>) -> Option<(ObjectRef<'a>, bool)> {
+    let nullable = item.nullable;
+    let object = match &item.kind {
+        Kind::Object(object) => *object,
+        Kind::Borrowed(view) => view.as_object()?,
+        _ => return None,
+    };
+    Some((object, nullable))
+}
+
 /// Resolves a value with the selection set of its field. `$told` is what extensions
 /// are told of the items in it.
 ///

@@ -66,96 +66,194 @@ pub(crate) fn resolve_object<'a>(
 ) -> impl Future<Output = ServerResult<Value>> + Send + 'a {
     #[cfg(feature = "dynamic-schema")]
     return match object {
-        ObjectRef::Rust(object) => Either::Left(resolve_form::<OfRust>(ctx, object, root)),
-        ObjectRef::Named(object) => Either::Right(resolve_form::<OfNames>(ctx, object, root)),
+        ObjectRef::Rust(object) => Either::Left(resolve_form::<OfRust, _>(ctx, object, root)),
+        ObjectRef::Named(object) => Either::Right(resolve_form::<OfNames, _>(ctx, object, root)),
     };
     #[cfg(not(feature = "dynamic-schema"))]
     {
         let ObjectRef::Rust(object) = object;
-        resolve_form::<OfRust>(ctx, object, root)
+        resolve_form::<OfRust, _>(ctx, object, root)
     }
 }
 
-async fn resolve_form<'a, F: Form>(
-    ctx: &'a ContextSelectionSet<'a>,
+/// Who asks for an object: what has the context of it, and what becomes of its text.
+pub(super) trait Owner: Send + Sync {
+    fn ctx(&self) -> &ContextSelectionSet<'_>;
+
+    fn end(&self, result: ServerResult<Value>) -> ServerResult<Value>;
+}
+
+impl Owner for &ContextSelectionSet<'_> {
+    #[inline]
+    fn ctx(&self) -> &ContextSelectionSet<'_> {
+        self
+    }
+
+    #[inline]
+    fn end(&self, result: ServerResult<Value>) -> ServerResult<Value> {
+        result
+    }
+}
+
+/// How the fields of an object are resolved, for its [`Set`].
+#[derive(Clone, Copy)]
+struct Asked<'a> {
+    plan: &'a Plan,
+    order: Order,
+    hooks: bool,
+    closed: bool,
+}
+
+impl<'a> Asked<'a> {
+    #[inline]
+    fn of<F: Form>(
+        ctx: &'a ContextSelectionSet<'a>,
+        object: F::Object<'a>,
+        root: Option<Root>,
+    ) -> ServerResult<Self> {
+        let order = if root == Some(Root::Mutation) || F::any(object).is_serial() {
+            Order::InTurn
+        } else {
+            Order::Together
+        };
+        let plan = WriteScope::new(ctx).plan::<F>(&ctx.item.node, object)?;
+        Ok(Self {
+            plan,
+            order,
+            hooks: ctx.query_env.extensions.has_resolve_hooks() && has_told(ctx, plan),
+            closed: root.is_some() && introspection_only(ctx.schema_env, ctx.query_env),
+        })
+    }
+
+    /// See [`Set::every`].
+    #[inline]
+    fn every(&self) -> bool {
+        self.order == Order::InTurn || self.closed
+    }
+
+    /// See [`Set::each`].
+    #[inline]
+    fn each(&self) -> bool {
+        self.every() || self.hooks
+    }
+
+    #[inline]
+    fn set<F: Form>(self, ctx: &'a ContextSelectionSet<'a>, object: F::Object<'a>) -> Set<'a, F> {
+        Set {
+            way: Way {
+                type_name: &self.plan.type_name,
+                hooks: self.hooks,
+                closed: self.closed,
+            },
+            each: self.each(),
+            every: self.every(),
+            scope: WriteScope::new(ctx),
+            plan: self.plan,
+            ctx,
+            object,
+        }
+    }
+}
+
+/// How many slots an object may have. For `each`, see [`Set::each`].
+#[inline]
+fn slots_of(plan: &Plan, each: bool) -> usize {
+    if each { plan.fields.len() } else { plan.slots }
+}
+
+/// The contexts of the plain fields of an object, whose resolvers borrow them. An object
+/// has one most often.
+enum Contexts<'a> {
+    None,
+    One(Context<'a>),
+    Many(Row<Context<'a>>),
+}
+
+impl<'a> Contexts<'a> {
+    #[inline]
+    fn all(&self) -> &[Context<'a>] {
+        match self {
+            Self::None => &[],
+            Self::One(one) => std::slice::from_ref(one),
+            Self::Many(many) => many,
+        }
+    }
+}
+
+/// [`resolve_object`] for one of the forms.
+///
+/// There is one of these for each row that waits, so it keeps nothing that can be had
+/// from the rest of it. An `async fn` would have room twice for all that it is given.
+pub(super) fn resolve_form<'a, F: Form, O: Owner + 'a>(
+    owner: O,
     object: F::Object<'a>,
     root: Option<Root>,
-) -> ServerResult<Value> {
-    let order = if root == Some(Root::Mutation) || F::any(object).is_serial() {
-        Order::InTurn
-    } else {
-        Order::Together
-    };
-    let plan = WriteScope::new(ctx).plan::<F>(&ctx.item.node, object)?;
-    let hooks = ctx.query_env.extensions.has_resolve_hooks() && has_told(ctx, plan);
-    let closed = root.is_some() && introspection_only(ctx.schema_env, ctx.query_env);
-    let every = order == Order::InTurn || closed;
-    let set = Set::<F> {
-        way: Way {
-            type_name: &plan.type_name,
-            hooks,
-            closed,
-        },
-        each: every || hooks,
-        every,
-        // Not kept beside, where the future would have room for it twice.
-        scope: WriteScope::new(ctx),
-        plan,
-        ctx,
-        object: F::near(object),
-    };
-    let straight = !set.each && !plan.waits.load(Ordering::Relaxed);
-    let listed = if set.each || plan.plain == 1 {
-        0
-    } else {
-        plan.plain
-    };
-    let rows = Row::<Context<'a>>::bytes(listed);
-    // The resolvers of plain fields borrow these. An object has one most often.
-    let (one, many);
-    // `None` until a field has to wait, if none is expected to. Dropped before what it
-    // borrows.
-    let (contexts, mut open) = {
-        let mut together = if straight {
-            Together::beside(rows, Ahead::NONE)
-        } else {
-            let slots = Row::<Slot<'a>>::bytes(set.slots());
-            Together::beside(rows + slots, room_of(&plan.futures, &set.scope))
-        };
-        let contexts = if set.each || plan.plain == 0 {
-            &[]
-        } else {
-            // These are lent to the set, and so are not made of it.
-            let (scope, parent) = (WriteScope::new(ctx), ctx.path_node.as_ref());
-            let mut contexts = plan
-                .fields
-                .iter()
-                .filter(|planned| planned.is_plain())
-                .map(|planned| scope.context(parent, planned));
-            if plan.plain == 1 {
-                one = contexts.next();
-                one.as_slice()
-            } else {
-                let mut list = together.row(plan.plain);
-                contexts.for_each(|ctx| list.push(ctx));
-                many = list;
-                &*many
+) -> impl Future<Output = ServerResult<Value>> + Send + 'a {
+    async move {
+        let ctx = owner.ctx();
+        let result = match Asked::of::<F>(ctx, F::near(object), root) {
+            Ok(asked) => {
+                let object = &object;
+                let contexts;
+                let mut open;
+                (contexts, open) = begin(ctx, asked);
+                let contexts = contexts.all();
+                // Gone before the contexts are.
+                let result = poll_fn(move |cx| {
+                    let set = asked.set::<F>(ctx, F::near(*object));
+                    match &mut open {
+                        None => write_at_once(cx, &set, contexts, &mut open),
+                        Some(open) => open.poll(cx, &set, contexts),
+                    }
+                })
+                .await;
+                result
             }
+            Err(err) => Err(err),
         };
-        let open = if straight {
-            None
-        } else {
-            let mut open = Open::new(&set, order);
-            open.fields.together = together;
-            Some(open)
-        };
-        (contexts, open)
+        owner.end(result)
+    }
+}
+
+/// The contexts of an object, and room for those of its fields that wait if some are
+/// expected to. These borrow the contexts, so they are not there for as long.
+#[inline]
+fn begin<'a: 'o, 'o>(
+    ctx: &'a ContextSelectionSet<'a>,
+    asked: Asked<'a>,
+) -> (Contexts<'a>, Option<Open<'o>>) {
+    let plan = asked.plan;
+    let scope = WriteScope::new(ctx);
+    let straight = !asked.each() && !plan.waits.load(Ordering::Relaxed);
+    let plain = if asked.each() { 0 } else { plan.plain };
+    let rows = Row::<Context<'a>>::bytes(if plain == 1 { 0 } else { plain });
+    let mut together = if straight {
+        Together::beside(rows, Ahead::NONE)
+    } else {
+        let slots = Row::<Slot<'o>>::bytes(slots_of(plan, asked.each()));
+        Together::beside(rows + slots, room_of(&plan.futures, &scope))
     };
-    poll_fn(|cx| match &mut open {
-        None => write_at_once(cx, &set, contexts, &mut open),
-        Some(open) => open.poll(cx, &set, contexts),
-    })
-    .await
+    let parent = ctx.path_node.as_ref();
+    let mut all = plan
+        .fields
+        .iter()
+        .filter(|planned| planned.is_plain())
+        .map(|planned| scope.context(parent, planned));
+    let contexts = match plain {
+        0 => Contexts::None,
+        1 => all.next().map_or(Contexts::None, Contexts::One),
+        _ => {
+            let mut many = together.row(plain);
+            all.for_each(|ctx| many.push(ctx));
+            Contexts::Many(many)
+        }
+    };
+    let open = (!straight).then(|| {
+        let mut open = Open::new(&scope, asked.order);
+        open.fields.together = together;
+        open
+    });
+    (contexts, open)
 }
 
 /// Whether extensions are told of a field of an object, or of what is in one. Without
@@ -1027,7 +1125,7 @@ impl<'a> Fields<'a> {
         let mut fields = after(&set.plan.fields, self.begun);
         let mut contexts_left = after(contexts, self.passed);
         if self.begun == 0 {
-            self.slots = self.together.row(set.slots());
+            self.slots = self.together.row(slots_of(set.plan, set.each));
         }
         while let Some(planned) = fields.next() {
             let at = self.slots.len();
@@ -1373,10 +1471,10 @@ struct Open<'a> {
 
 impl<'a> Open<'a> {
     #[inline]
-    fn new<F: Form>(set: &Set<'a, F>, order: Order) -> Self {
+    fn new(scope: &WriteScope<'a>, order: Order) -> Self {
         Self {
             fields: Fields::new(),
-            level: SideBySide::new(set.scope.requested(), Siblings::Fields, order),
+            level: SideBySide::new(scope.requested(), Siblings::Fields, order),
         }
     }
 
@@ -1425,7 +1523,7 @@ fn open_at<'a, F: Form>(
     left: &Left<'a>,
 ) -> Poll<ServerResult<Value>> {
     // Fields that are resolved in turn go through slots.
-    let Open { fields, level } = open.insert(Open::new(set, Order::Together));
+    let Open { fields, level } = open.insert(Open::new(&set.scope, Order::Together));
     fields.step = Step::Straight;
     fields.out = Some(out);
     fields.late = late;
@@ -1486,15 +1584,6 @@ impl<'a, F: Form> Set<'a, F> {
     #[inline(always)]
     fn apart(&self, planned: &PlannedField) -> bool {
         self.each && (self.every || is_told(&self.scope, &self.plan.type_name, planned))
-    }
-
-    /// How many slots there may be.
-    fn slots(&self) -> usize {
-        if self.each {
-            self.plan.fields.len()
-        } else {
-            self.plan.slots
-        }
     }
 
     /// The resolver of a field that has one. `contexts` are those of the plain

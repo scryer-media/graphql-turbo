@@ -11,6 +11,8 @@ use std::{
 
 use graphql_turbo_value::Mark;
 
+#[cfg(feature = "dynamic-schema")]
+use crate::resolver_utils::container::OfNames;
 use crate::{
     ContextSelectionSet, JsonWriter, Positioned, QueryPathNode, QueryPathSegment, ServerError,
     ServerResult, Value,
@@ -26,13 +28,14 @@ use crate::{
     resolver_utils::{
         ObjectRef, WriteScope,
         container::OfRust,
+        fields::{Owner, resolve_form},
         layout::Slice,
         output::{Kind, List, View},
         pinned::{Batch, Lender},
         rows::{may_batch, resolve_list_rows},
         value::{
-            BoxValue, FEW, Room, Wrote, or_null, resolve_inside, write_in, write_inner, write_leaf,
-            write_view,
+            BoxValue, FEW, Room, Wrote, object_of, or_null, resolve_inside, write_in, write_inner,
+            write_leaf, write_view,
         },
     },
     validation::Limits,
@@ -578,19 +581,49 @@ fn box_item<'a>(
     left: usize,
 ) -> BoxValue<'a> {
     if let Some(told) = told {
-        batch.pin(left, resolve_item_with_hooks(item, ctx, field, told))
-    } else {
-        batch.pin(left, resolve_item(item, ctx, field, None))
+        return batch.pin(left, resolve_item_with_hooks(item, ctx, field, told));
+    }
+    let Some((object, nullable)) = object_of(&item) else {
+        return batch.pin(left, resolve_item(item, ctx, field));
+    };
+    let row = RowOf { ctx, nullable };
+    match object {
+        ObjectRef::Rust(object) => batch.pin(left, resolve_form::<OfRust, _>(row, object, None)),
+        #[cfg(feature = "dynamic-schema")]
+        ObjectRef::Named(object) => batch.pin(left, resolve_form::<OfNames, _>(row, object, None)),
     }
 }
 
-async fn resolve_item<'a>(
+/// What an item that is an object has beside that. There may be very many that wait, so
+/// all of it is one future.
+struct RowOf<'a> {
+    ctx: ContextSelectionSet<'a>,
+    nullable: bool,
+}
+
+impl Owner for RowOf<'_> {
+    #[inline]
+    fn ctx(&self) -> &ContextSelectionSet<'_> {
+        &self.ctx
+    }
+
+    fn end(&self, result: ServerResult<Value>) -> ServerResult<Value> {
+        if result.is_ok() {
+            return result;
+        }
+        or_null(result, self.nullable, &self.ctx).map_err(|err| self.ctx.complete_error_path(err))
+    }
+}
+
+/// Any other item. An `async fn` would have room twice for what it is given.
+fn resolve_item<'a>(
     item: View<'a>,
     ctx: ContextSelectionSet<'a>,
     field: &'a Positioned<Field>,
-    told: Option<&'a Told<'a>>,
-) -> ServerResult<Value> {
-    resolve_inside!(here: &item, &ctx, field, told).map_err(|err| ctx.complete_error_path(err))
+) -> impl Future<Output = ServerResult<Value>> + Send + 'a {
+    async move {
+        resolve_inside!(here: &item, &ctx, field, None).map_err(|err| ctx.complete_error_path(err))
+    }
 }
 
 /// What extensions resolve an item with. This is apart so that nothing it makes is on
