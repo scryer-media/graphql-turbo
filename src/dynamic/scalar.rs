@@ -143,6 +143,7 @@ impl Scalar {
     impl_set_inaccessible!();
     impl_set_tags!();
     impl_directive!();
+    impl_set_requires_scopes!();
 
     /// Set what says why a value is not one of the scalar.
     ///

@@ -289,9 +289,10 @@ pub enum SchemaError {
         /// The directive.
         directive: String,
     },
-    /// An object of a dynamic schema has more than 65535 fields.
+    /// An object, an interface or a subscription of a dynamic schema has more than 65535
+    /// fields.
     TooManyFields {
-        /// The object.
+        /// The type.
         at: String,
     },
     /// A directive that can be nowhere.

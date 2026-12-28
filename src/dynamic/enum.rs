@@ -87,6 +87,7 @@ impl Enum {
     impl_set_description!();
     impl_set_visible!();
     impl_directive!();
+    impl_set_requires_scopes!();
 
     /// Add an item
     #[inline]

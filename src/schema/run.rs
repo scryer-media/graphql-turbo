@@ -14,15 +14,18 @@ use futures_util::{
     stream::{BoxStream, FuturesOrdered, StreamExt},
 };
 
-use super::{Checks, ErrorMapper, IntrospectionMode, Kind, Schema, SchemaEnvInner, SchemaInner};
+use super::{
+    Checks, ErrorMapper, IntrospectionMode, Kind, Schema, SchemaEnvInner, SchemaInner,
+    executor_methods,
+};
 #[cfg(feature = "persisted-queries")]
 use crate::persisted_queries::{LoadError, PersistedQueryManifest};
 #[cfg(feature = "dynamic-schema")]
 use crate::validation::ValidationMode;
 use crate::{
-    AnyExecutor, BatchRequest, BatchResponse, CacheControl, ContextBase, ErrorCode,
-    ErrorExtensionValues, Executor, ObjectType, QueryEnv, QueryPathSegment, Request, Response,
-    ServerError, ServerResult, SubscriptionType, Value, Variables,
+    BatchRequest, BatchResponse, CacheControl, ContextBase, ErrorCode, ErrorExtensionValues,
+    Executor, ObjectType, QueryEnv, QueryPathSegment, Request, Response, ServerError, ServerResult,
+    SubscriptionType, Value, Variables,
     budget::{Answer, Batch, Counters, Meter, Requested, Values},
     context::{Data, QueryEnvInner, QueryPathNode, Seldom, SharedData},
     document_cache::{Passed, Prepared, PreparedOperation, selected_operation},
@@ -58,26 +61,6 @@ where
     Mutation: ObjectType + 'static,
     Subscription: SubscriptionType + 'static,
 {
-    /// Replace the queries that a schema with
-    /// [`PersistedQueries::Allowlist`](crate::persisted_queries::PersistedQueries::Allowlist) runs.
-    /// Requests that run already go on.
-    ///
-    /// Each query is parsed and checked against the schema here, and not again
-    /// when it runs.
-    ///
-    /// # Errors
-    ///
-    /// Fails if one of the operations is not valid, and names all of these. Then
-    /// the queries of the call before are still the ones that run.
-    #[cfg(feature = "persisted-queries")]
-    #[cfg_attr(docsrs, doc(cfg(feature = "persisted-queries")))]
-    pub fn load_persisted_queries(
-        &self,
-        manifest: PersistedQueryManifest,
-    ) -> Result<(), LoadError> {
-        self.0.load_persisted_queries(manifest)
-    }
-
     /// Execute a GraphQL query.
     pub fn execute(&self, request: impl Into<Request>) -> BoxFuture<'_, Response> {
         self.0.execute(request.into())
@@ -109,34 +92,7 @@ where
     Mutation: ObjectType + 'static,
     Subscription: SubscriptionType + 'static,
 {
-    fn execute(&self, request: Request) -> impl Future<Output = Response> + Send {
-        self.0.execute(request)
-    }
-
-    fn execute_batch(
-        &self,
-        batch_request: BatchRequest,
-    ) -> impl Future<Output = BatchResponse> + Send {
-        self.0.execute_batch(batch_request)
-    }
-
-    fn execute_stream(
-        &self,
-        request: Request,
-        session_data: Option<Arc<Data>>,
-    ) -> BoxStream<'static, Response> {
-        self.0
-            .clone()
-            .start_stream(request, session_data.unwrap_or_default())
-    }
-
-    fn limit_mode(&self) -> LimitMode {
-        self.0.checks.limit_mode
-    }
-
-    fn into_any(self) -> AnyExecutor {
-        AnyExecutor(self.0)
-    }
+    executor_methods!();
 }
 
 impl DynExecutor for SchemaInner {
@@ -464,6 +420,9 @@ pub(crate) fn no_object() -> ServerError {
 }
 
 /// The response to an operation that the schema, or the request, has no root for.
+// Out of the futures that every request polls, as is the one below.
+#[cold]
+#[inline(never)]
 fn no_root(operation: OperationType) -> Response {
     Response::from_request_errors(vec![ServerError::coded(
         ErrorCode::OperationNotSupported,
@@ -473,6 +432,8 @@ fn no_root(operation: OperationType) -> Response {
 }
 
 /// The response to a subscription where there can only be one response.
+#[cold]
+#[inline(never)]
 fn no_stream() -> Response {
     Response::from_request_errors(vec![ServerError::coded(
         ErrorCode::OperationNotSupported,

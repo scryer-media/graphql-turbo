@@ -34,14 +34,19 @@ fn check_introspection(ctx: &Context<'_>) -> ServerResult<()> {
     if ctx.schema_env.registry.introspection_mode == IntrospectionMode::Disabled
         || ctx.query_env.introspection_mode() == IntrospectionMode::Disabled
     {
-        let error = ServerError::coded(
-            ErrorCode::IntrospectionDisabled,
-            "Introspection is disabled.",
-            Some(ctx.item.pos),
-        );
-        return Err(ctx.set_error_path(error));
+        return Err(introspection_disabled(ctx));
     }
     Ok(())
+}
+
+#[cold]
+#[inline(never)]
+fn introspection_disabled(ctx: &Context<'_>) -> ServerError {
+    ctx.set_error_path(ServerError::coded(
+        ErrorCode::IntrospectionDisabled,
+        "Introspection is disabled.",
+        Some(ctx.item.pos),
+    ))
 }
 
 /// Finds the entity of a representation, or gives null and an error for it. The

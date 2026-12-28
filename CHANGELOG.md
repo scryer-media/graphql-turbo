@@ -23,6 +23,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   require exactly one field".
 - `registry::Registry::create_fake_output_type` and `create_fake_input_type` return an
   `Option`, and `create_fake_subscription_type` is gone.
+- An interface or a subscription of a dynamic schema with more than 65,535 fields is the
+  error `SchemaError::TooManyFields`, as an object is.
 - `registry::MetaType::scalar` is gone. `registry::ScalarParts { .. }.build()` makes the
   same, with a name for each part.
 - The extensions `Logger`, `Tracing` and `OpenTelemetry` have one type for what they tell,
@@ -629,6 +631,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Dynamic schemas: `requires_scopes` of `Object`, `Interface`, `Enum`, `Scalar`, `Field` and
+  `InterfaceField`, and `DirectiveDefinition::composable`, which write `@requiresScopes` and
+  `@composeDirective` for Apollo Federation as the attributes of the macros do.
 - `ServerError::path_text` has the path of an error as text, as in `users.0.name`.
 - The feature `grow-stack`, off by default, for requests that are nested deeper than the
   stack of a thread has room for. With it `limit_recursive_depth` can be up to 256 and

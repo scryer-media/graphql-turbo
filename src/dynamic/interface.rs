@@ -1,12 +1,17 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
-use super::{Directive, directive::to_meta_directive_invocation, insert};
-use crate::hash::{IndexMap, IndexSet, map_for};
+use super::{
+    Directive,
+    directive::to_meta_directive_invocation,
+    field_parts::{FieldParts, Registered, register_fields},
+    insert,
+};
+use crate::hash::{IndexMap, IndexSet};
 use crate::{
-    dynamic::{InputValue, SchemaError, TypeRef, input_value::move_meta_arguments},
+    dynamic::{InputValue, SchemaError, TypeRef},
     registry::Text,
-    registry::{Deprecation, InterfaceBuilder, MetaField, Registry, SchemaCoordinate},
+    registry::{InterfaceBuilder, Registry},
 };
 use std::mem::take;
 
@@ -88,67 +93,19 @@ use std::mem::take;
 /// ```
 #[derive(Debug)]
 pub struct InterfaceField {
-    pub(crate) visible: Option<fn(&crate::Context<'_>) -> bool>,
-    pub(crate) name: Text,
-    pub(crate) description: Option<Text>,
-    pub(crate) arguments: IndexMap<Text, InputValue>,
-    /// The first name that was added twice.
-    pub(crate) duplicate: Option<Text>,
-    pub(crate) ty: TypeRef,
-    pub(crate) deprecation: Deprecation,
-    pub(crate) external: bool,
-    pub(crate) requires: Option<Text>,
-    pub(crate) provides: Option<Text>,
-    pub(crate) shareable: bool,
-    pub(crate) inaccessible: bool,
-    pub(crate) tags: Vec<Text>,
-    pub(crate) override_from: Option<Text>,
-    pub(crate) directives: Vec<Directive>,
-    pub(crate) requires_scopes: Vec<Text>,
+    pub(crate) parts: FieldParts,
 }
 
 impl InterfaceField {
     /// Create a GraphQL interface field type
     pub fn new(name: impl Into<String>, ty: impl Into<TypeRef>) -> Self {
         Self {
-            visible: None,
-            name: Text::Owned(name.into()),
-            description: None,
-            arguments: Default::default(),
-            duplicate: None,
-            ty: ty.into(),
-            deprecation: Deprecation::NoDeprecated,
-            external: false,
-            requires: None,
-            provides: None,
-            shareable: false,
-            inaccessible: false,
-            tags: Vec::new(),
-            override_from: None,
-            directives: Vec::new(),
-            requires_scopes: Vec::new(),
+            parts: FieldParts::new(name.into(), ty.into()),
         }
     }
 
-    impl_set_description!();
-    impl_set_visible!();
-    impl_set_deprecation!();
-    impl_set_external!();
-    impl_set_requires!();
-    impl_set_provides!();
-    impl_set_shareable!();
-    impl_set_inaccessible!();
-    impl_set_tags!();
-    impl_set_override_from!();
-    impl_directive!();
-
-    /// Add an argument to the field
-    #[inline]
-    pub fn argument(mut self, input_value: InputValue) -> Self {
-        let name = input_value.name.clone();
-        insert(&mut self.arguments, &mut self.duplicate, name, input_value);
-        self
-    }
+    impl_field_parts!();
+    impl_federated_field_parts!();
 }
 
 /// A GraphQL interface type
@@ -198,11 +155,12 @@ impl Interface {
     impl_set_inaccessible!();
     impl_set_tags!();
     impl_directive!();
+    impl_set_requires_scopes!();
 
     /// Add a field to the interface type
     #[inline]
     pub fn field(mut self, field: InterfaceField) -> Self {
-        let name = field.name.clone();
+        let name = field.parts.name.clone();
         insert(&mut self.fields, &mut self.duplicate, name, field);
         self
     }
@@ -232,50 +190,17 @@ impl Interface {
     }
 
     pub(crate) fn register(&mut self, registry: &mut Registry) -> Result<(), SchemaError> {
-        if let Some(name) = &self.duplicate {
-            return Err(SchemaError::Duplicate {
-                at: SchemaCoordinate::Type(&self.name).member(name).to_string(),
-            });
-        }
         if let Some(interface) = &self.duplicate_interface {
             return Err(SchemaError::DuplicateInterface {
                 at: self.name.to_string(),
                 interface: interface.to_string(),
             });
         }
-        let mut fields = map_for(self.fields.len());
-
-        for field in self.fields.values_mut() {
-            if let Some(argument) = &field.duplicate {
-                return Err(SchemaError::Duplicate {
-                    at: SchemaCoordinate::Type(&self.name)
-                        .member(&field.name)
-                        .argument(argument)
-                        .to_string(),
-                });
-            }
-            let name = field.name.clone();
-            let mut meta = MetaField::described(
-                take(&mut field.name),
-                field.description.take(),
-                field.ty.to_text(),
-            );
-            meta.set_args(move_meta_arguments(&mut field.arguments));
-            meta.set_deprecation(take(&mut field.deprecation));
-            meta.set_visible(field.visible);
-            meta.set_external(field.external);
-            meta.set_requires(field.requires.take());
-            meta.set_provides(field.provides.take());
-            meta.set_shareable(field.shareable);
-            meta.set_inaccessible(field.inaccessible);
-            meta.set_tags(take(&mut field.tags));
-            meta.set_override_from(field.override_from.take());
-            meta.set_requires_scopes(take(&mut field.requires_scopes));
-            meta.set_directive_invocations(to_meta_directive_invocation(take(
-                &mut field.directives,
-            )));
-            fields.insert(name, meta);
-        }
+        let fields = self
+            .fields
+            .values_mut()
+            .map(|field| Registered::from(&mut field.parts));
+        let fields = register_fields(&self.name, self.duplicate.as_ref(), fields)?;
 
         registry.types.insert(
             self.name.clone(),

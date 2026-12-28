@@ -8,7 +8,8 @@ mod tests {
         dynamic::{
             Directive, DirectiveDefinition, DirectiveLocation, Enum, EnumItem, Field, FieldFuture,
             InputObject, InputValue, Interface, InterfaceField, Object, ResolverContext, Scalar,
-            Schema, SchemaError, TypeRef, Union,
+            Schema, SchemaError, Subscription, SubscriptionField, SubscriptionFieldFuture, TypeRef,
+            Union,
         },
         parser::parse_query,
         value,
@@ -192,6 +193,43 @@ mod tests {
         );
     }
 
+    /// So are those of an interface and of a subscription.
+    #[test]
+    fn an_interface_and_a_subscription_have_so_many_fields_only() {
+        let int = || TypeRef::named(TypeRef::INT);
+        let query = || Object::new("Query").field(Field::new("value", int(), none));
+        let interface = (0..65_536).fold(Interface::new("Wide"), |wide, at| {
+            wide.field(InterfaceField::new(format!("f{at}"), int()))
+        });
+        let error = Schema::build("Query", None, None)
+            .register(query())
+            .register(interface)
+            .finish()
+            .err();
+        assert_eq!(
+            error,
+            Some(SchemaError::TooManyFields { at: "Wide".into() })
+        );
+        let subscription = (0..65_536).fold(Subscription::new("Subscription"), |wide, at| {
+            wide.field(SubscriptionField::new(format!("f{at}"), int(), |_| {
+                SubscriptionFieldFuture::new(async {
+                    Ok(futures_util::stream::empty::<graphql_turbo::Result<Value>>())
+                })
+            }))
+        });
+        let error = Schema::build("Query", None, Some("Subscription"))
+            .register(query())
+            .register(subscription)
+            .finish()
+            .err();
+        assert_eq!(
+            error,
+            Some(SchemaError::TooManyFields {
+                at: "Subscription".into()
+            })
+        );
+    }
+
     fn refuse(_: &Context<'_>) -> graphql_turbo::Result<()> {
         Err("no".into())
     }
@@ -230,5 +268,21 @@ mod tests {
             assert_eq!(response.data, value!({ "a": "a", "b": b }), "{at}");
             assert_eq!(response.errors.len(), errors, "{at}");
         }
+    }
+
+    /// Nothing leads to it, but it was asked for.
+    #[test]
+    fn a_registered_type_stays() {
+        let query =
+            Object::new("Query").field(Field::new("a", TypeRef::named(TypeRef::INT), |_| {
+                FieldFuture::Value(None)
+            }));
+        let schema = Schema::build("Query", None, None)
+            .register(query)
+            .register(Enum::new("Alone").item("ONE"))
+            .finish()
+            .unwrap();
+        let sdl = schema.sdl();
+        assert!(sdl.contains("enum Alone {\n\tONE\n}"), "{sdl}");
     }
 }

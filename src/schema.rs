@@ -18,10 +18,7 @@ use crate::{
     context::Data,
     custom_directive::CustomDirectiveFactory,
     hash::{HashMap, HashSet},
-    registry::{
-        Registry, RootNames, SDLExportOptions, SchemaCoordinate, SchemaCoordinateError,
-        SchemaElement, SchemaError,
-    },
+    registry::{Registry, RootNames, SchemaError},
     validation::{LimitMode, Limits, PerMode, ValidationMode},
 };
 #[cfg(feature = "resolvers")]
@@ -34,10 +31,14 @@ use crate::{
     subscription::{RootSubscription, Typed},
 };
 
+mod facade;
 #[cfg(feature = "resolvers")]
 mod run;
 mod settings;
 
+#[cfg(feature = "resolvers")]
+pub(crate) use facade::executor_methods;
+pub(crate) use facade::shared_methods;
 #[cfg(feature = "dynamic-schema")]
 pub(crate) use run::no_object;
 pub(crate) use settings::{Finished, Settings, shared_setters};
@@ -403,43 +404,7 @@ where
         &self.0.env.registry
     }
 
-    /// What a coordinate such as `Type.field` names, or `None` if the type is there
-    /// and the field is not.
-    ///
-    /// # Errors
-    ///
-    /// If what the element would be in is not there, or cannot have it.
-    pub fn resolve_coordinate(
-        &self,
-        coordinate: SchemaCoordinate<'_>,
-    ) -> Result<Option<SchemaElement<'_>>, SchemaCoordinateError> {
-        self.registry().resolve_coordinate(coordinate)
-    }
-
-    /// Returns SDL(Schema Definition Language) of this schema.
-    pub fn sdl(&self) -> String {
-        self.0.env.registry.export_sdl(Default::default())
-    }
-
-    /// Returns SDL(Schema Definition Language) of this schema with options.
-    pub fn sdl_with_options(&self, options: SDLExportOptions) -> String {
-        self.0.env.registry.export_sdl(options)
-    }
-
-    /// Get all names in this schema
-    ///
-    /// Maybe you want to serialize a custom binary protocol. In order to
-    /// minimize message size, a dictionary is usually used to compress type
-    /// names, field names, directive names, and parameter names. This function
-    /// gets all the names, so you can create this dictionary.
-    pub fn names(&self) -> Vec<String> {
-        self.0.env.registry.names()
-    }
-
-    /// Access global data stored in the Schema
-    pub fn data<D: Any + Send + Sync>(&self) -> Option<&D> {
-        self.0.data()
-    }
+    shared_methods!();
 }
 
 /// The name of a root, and what registers it.
