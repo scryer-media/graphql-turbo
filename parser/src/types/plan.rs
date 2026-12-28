@@ -133,6 +133,9 @@ pub struct Settled {
     /// Zero as long as it is not known, then [`SETTLED`] or [`WAITS`].
     state: AtomicU8,
     asked: AtomicU32,
+    /// See [`Plan::nests`].
+    #[cfg(feature = "grow-stack")]
+    nests: bool,
 }
 
 const SETTLED: u8 = 1;
@@ -209,7 +212,33 @@ pub struct PlannedField {
     pub unwanted: AtomicU64,
 }
 
+#[cfg(feature = "grow-stack")]
+impl Made {
+    /// Sets [`Plan::nests`]. A plan that others have as well was here before.
+    fn with_nests(mut self) -> Self {
+        let plan = match &mut self {
+            Self::Here(plan) => Some(plan),
+            Self::Shared(plan) => Arc::get_mut(plan),
+        };
+        if let Some(plan) = plan {
+            let nests =
+                |field: &PlannedField| !field.field.node.selection_set.node.items.is_empty();
+            plan.settled.nests = plan.fields.iter().any(nests);
+        }
+        self
+    }
+}
+
 impl Plan {
+    /// Whether one of the fields has selections, so that there may be a level more. Known
+    /// of each plan that a selection set has.
+    #[cfg(feature = "grow-stack")]
+    #[inline(always)]
+    #[must_use]
+    pub fn nests(&self) -> bool {
+        self.settled.nests
+    }
+
     /// Whether nothing in such an object has to wait, whatever its resolvers
     /// return. `None` as long as some type that may be in it was not seen.
     ///
@@ -407,9 +436,12 @@ impl Plans {
                 continue;
             }
             if let Some(build) = build.take() {
+                let plan = build()?;
+                #[cfg(feature = "grow-stack")]
+                let plan = plan.with_nests();
                 made = Some(Box::new(Node {
                     table,
-                    plan: build()?,
+                    plan,
                     next: OnceLock::new(),
                 }));
             }

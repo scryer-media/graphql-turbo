@@ -27,6 +27,7 @@ graphql-turbo = { version = "2.0.0", features = ["dataloader", "tokio", "graphiq
 | `dataloader` | [DataLoader](dataloader.md). |
 | `tokio` | Provides `TokioSpawner` and `TokioTimer` for a Tokio-backed loader. Enable `dataloader` separately. |
 | `regex` | The [validator](input_value_validators.md) `regex`. |
+| `grow-stack` | Adds to the stack for [requests that are nested deeper](limits.md#deeper-requests). It needs a C compiler. |
 
 ## Scalars
 

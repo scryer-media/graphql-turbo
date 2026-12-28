@@ -323,8 +323,11 @@ macro_rules! shared_setters {
         /// out. [`limit_nested_selections`](Self::limit_nested_selections) is for both.
         ///
         /// The fields are on the stack together, with what each extension that has
-        /// [`Extension::resolve`](crate::extensions::Extension::resolve) takes there. If the
-        /// value is too large, that overflows, first in a build without optimizations.
+        /// [`Extension::resolve`](crate::extensions::Extension::resolve) takes there. So it
+        /// can be 32 at most, or 256 with the feature `grow-stack`, which adds to the stack
+        /// where that is needed. `finish` returns
+        /// [`SchemaError::LimitTooLarge`](crate::SchemaError::LimitTooLarge) for more. Beyond
+        /// 128, raise [`limit_nested_selections`](Self::limit_nested_selections) as well.
         ///
         /// ```
         /// use graphql_turbo::*;
@@ -358,7 +361,7 @@ macro_rules! shared_setters {
         /// refused with the code
         /// [`ErrorCode::TooManyNestedSelections`](crate::ErrorCode::TooManyNestedSelections).
         ///
-        /// It can be 128 at most. `finish` returns
+        /// It can be 128 at most, or 512 with the feature `grow-stack`. `finish` returns
         /// [`SchemaError::LimitTooLarge`](crate::SchemaError::LimitTooLarge) for more.
         ///
         /// ```

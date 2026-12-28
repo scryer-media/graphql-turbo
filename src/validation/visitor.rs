@@ -16,10 +16,13 @@ use crate::{
     budget::{Steps, Values},
     context::Argument,
     model::__DirectiveLocation,
-    parser::types::{
-        Directive, ExecutableDocument, Field, FragmentDefinition, FragmentSpread, InlineFragment,
-        OperationDefinition, OperationType, Selection, SelectionSet, TypeCondition,
-        VariableDefinition,
+    parser::{
+        types::{
+            Directive, ExecutableDocument, Field, FragmentDefinition, FragmentSpread,
+            InlineFragment, OperationDefinition, OperationType, Selection, SelectionSet,
+            TypeCondition, VariableDefinition,
+        },
+        with_stack,
     },
     registry::{self, MetaDirective, MetaField, MetaInputValue, MetaType, MetaTypeName},
     resolver_utils::Supplied,
@@ -734,12 +737,14 @@ fn visit_selection_set<'a, V: Visitor<'a>>(
 ) {
     if !selection_set.node.items.is_empty() {
         v.enter_selection_set(ctx, selection_set);
-        for selection in &selection_set.node.items {
-            if ctx.is_stopped() {
-                return;
+        with_stack!({
+            for selection in &selection_set.node.items {
+                if ctx.is_stopped() {
+                    return;
+                }
+                visit_selection(v, ctx, selection);
             }
-            visit_selection(v, ctx, selection);
-        }
+        });
     }
 }
 

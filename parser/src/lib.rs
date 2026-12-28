@@ -24,9 +24,14 @@ pub use parse::{
     parse_schema,
 };
 pub use pos::{Pos, Positioned};
+pub use stack::STACK_GROWS;
+#[cfg(all(feature = "grow-stack", not(target_family = "wasm")))]
+#[doc(hidden)]
+pub use stack::grown;
 
 pub mod types;
 
 mod error;
 mod parse;
 mod pos;
+mod stack;
