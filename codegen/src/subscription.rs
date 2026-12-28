@@ -278,7 +278,7 @@ pub fn generate(
     let table = entries.and_then(|entries| {
         static_desc::object(
             &crate_name,
-            [&self_name, &type_name],
+            [&static_desc::path_name(self_ty, &self_name), &type_name],
             static_desc::doc_literal(&Docs::of(&item_impl.attrs))
                 .ok()?
                 .as_deref(),

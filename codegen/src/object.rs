@@ -318,7 +318,7 @@ pub fn generate(
         let description = static_desc::doc_literal(&Docs::of(&item_impl.attrs)).ok()?;
         static_desc::object(
             &crate_name,
-            [&self_name, &type_name],
+            [&static_desc::path_name(self_ty, &self_name), &type_name],
             description.as_deref(),
             &object,
             &static_desc::described(&crate_name, entries),

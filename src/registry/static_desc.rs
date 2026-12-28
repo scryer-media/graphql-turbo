@@ -19,7 +19,7 @@
 //! type's reference. Every other type keeps a function pointer to its own
 //! `create_type_info`.
 
-use std::marker::PhantomData;
+use std::{any::TypeId, marker::PhantomData};
 
 use crate::{
     InputType, OutputType,
@@ -30,8 +30,8 @@ use crate::{
 };
 
 use super::{
-    CacheControl, ComputeComplexityFn, Deprecation, EnumValueDef, MetaEnumValue, MetaField,
-    MetaInputValue, MetaType, MetaTypeId, MetaVisibleFn, Registry, Text, add_field,
+    CacheControl, ComputeComplexityFn, Deprecation, EnumValueDef, Identity, MetaEnumValue,
+    MetaField, MetaInputValue, MetaType, MetaTypeId, MetaVisibleFn, Registry, Text, add_field,
     add_input_value, enum_value, enum_values, list_name,
 };
 
@@ -309,7 +309,8 @@ pub enum TypeKind {
     ObjectOf(ObjectFields, &'static ObjectDesc),
     InputObject(&'static [(usize, InputMore)], &'static InputObjectDesc),
     InputObjectOf(InputFields, &'static InputObjectDesc),
-    Enum(EnumValues, &'static EnumDesc),
+    /// The `TypeId` is that of the enum.
+    Enum(EnumValues, &'static EnumDesc, TypeId),
     Union(UnionDesc),
 }
 
@@ -1002,6 +1003,10 @@ impl Registry {
             Text::Borrowed(table.name()),
             table.rust_typename,
             table.kind.type_id(),
+            match table.kind {
+                TypeKind::Enum(.., id) => Identity::Enum(*id),
+                _ => Identity::Table(std::ptr::from_ref(table).addr()),
+            },
         );
         Text::Borrowed(table.qualified)
     }
@@ -1170,7 +1175,7 @@ impl Registry {
                     directive_invocations: Vec::new(),
                 }
             }
-            TypeKind::Enum(values, e) => {
+            TypeKind::Enum(values, e, _) => {
                 let enum_values: IndexMap<Text, MetaEnumValue> = values.register();
                 MetaType::Enum {
                     name,

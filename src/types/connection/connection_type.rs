@@ -13,7 +13,7 @@ use crate::{
         edge::Edge,
     },
     registry::{
-        MetaTypeId, ObjectBuilder, Registry, TypeRef, TypeTable, add_field, list_name,
+        Identity, MetaTypeId, ObjectBuilder, Registry, TypeRef, TypeTable, add_field, list_name,
         non_null_name,
     },
     resolver_utils::{ContainerType, ObjectName, ObjectTable, Output, View},
@@ -294,7 +294,13 @@ fn create_type_info(
             .rust_typename(rust_typename)
             .build()
     };
-    registry.create_type(&mut create, name.clone(), rust_typename, MetaTypeId::Object);
+    registry.create_type(
+        &mut create,
+        name.clone(),
+        rust_typename,
+        MetaTypeId::Object,
+        Identity::Named,
+    );
     non_null_name(&name)
 }
 

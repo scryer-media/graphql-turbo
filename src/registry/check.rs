@@ -313,6 +313,15 @@ impl Display for SchemaError {
                 name,
                 rust_types: None,
             } => write!(f, "Type \"{name}\" already exists"),
+            // Such as two in two functions, for which there is no path to say.
+            Self::DuplicateType {
+                name,
+                rust_types: Some([first, second]),
+            } if first == second => write!(
+                f,
+                "Type \"{name}\" already exists: two types that are both `{first}` have the same \
+                 name. Give one of them another with `#[graphql(name = \"...\")]`"
+            ),
             Self::DuplicateType {
                 name,
                 rust_types: Some([first, second]),

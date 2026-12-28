@@ -8,7 +8,7 @@
 
 use proc_macro2::{Group, Literal, Span, TokenStream, TokenTree};
 use quote::{ToTokens, quote};
-use syn::Ident;
+use syn::{Ident, Type};
 
 use crate::{
     args::{self, CacheControl},
@@ -880,6 +880,23 @@ pub fn lazily() -> TokenStream {
 /// types have the same name in the schema.
 pub fn rust_name(ty: &TokenStream) -> String {
     ty.to_string().replace(' ', "")
+}
+
+/// The same for a type without them: the path to it, if it is in another module. `name` is
+/// the last part of that.
+pub fn path_name(ty: &Type, name: &str) -> String {
+    match ty {
+        Type::Path(ty) if ty.path.segments.len() > 1 => {
+            let parts: Vec<_> = ty
+                .path
+                .segments
+                .iter()
+                .map(|it| it.ident.to_string())
+                .collect();
+            parts.join("::")
+        }
+        _ => name.to_owned(),
+    }
 }
 
 /// The `TYPE_REF` of an object that registers itself in code.

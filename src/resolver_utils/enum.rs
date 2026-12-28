@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
-use std::borrow::Cow;
+use std::{any::TypeId, borrow::Cow};
 
 use super::Supplied;
 use crate::{
@@ -104,7 +104,7 @@ pub const fn enum_ref<T: EnumType>() -> TypeRef {
                 rust_typename,
                 qualified,
                 description,
-                const { &TypeKind::Enum(T::TABLE.described, T::TABLE.more) },
+                const { &TypeKind::Enum(T::TABLE.described, T::TABLE.more, TypeId::of::<T>()) },
             )
         },
     )

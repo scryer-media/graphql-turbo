@@ -1494,13 +1494,30 @@ pub struct Registry {
 /// addresses of their names. Most fields are of one that was asked for before, and to
 /// find it here takes no comparison of text.
 #[derive(Default)]
-pub(crate) struct Recent(Vec<Option<RegisteredType>>);
+pub(crate) struct Recent {
+    places: Vec<Option<RegisteredType>>,
+    /// Which Rust type each one is.
+    identities: HashMap<Text, Identity>,
+}
 
 #[derive(Clone, Copy)]
 struct RegisteredType {
     name: &'static str,
     rust_typename: &'static str,
     type_id: MetaTypeId,
+    identity: Identity,
+}
+
+/// What tells a Rust type from others that have the same name in the schema.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Identity {
+    /// Nothing but its `type_name`.
+    Named,
+    /// The address of its table, a `static` that no other type has. The name that is in
+    /// one is that of the module with what is written, which two types can share.
+    Table(usize),
+    /// The table of an enum is a constant, which has no address of its own.
+    Enum(std::any::TypeId),
 }
 
 impl Recent {
@@ -1509,16 +1526,17 @@ impl Recent {
 
     /// Whether the same was asked for before. If not, it is from now on.
     fn has(&mut self, ty: RegisteredType) -> bool {
-        if self.0.is_empty() {
-            self.0.resize(Self::PLACES, None);
+        if self.places.is_empty() {
+            self.places.resize(Self::PLACES, None);
         }
         // A type has its own name most often, but all generic ones share theirs.
         let at = ty.rust_typename.as_ptr().addr() ^ (ty.name.as_ptr().addr() << 1);
-        let place = &mut self.0[(at ^ (at >> 6)) % Self::PLACES];
+        let place = &mut self.places[(at ^ (at >> 6)) % Self::PLACES];
         let is_same = place.is_some_and(|other| {
             std::ptr::eq(other.name, ty.name)
                 && std::ptr::eq(other.rust_typename, ty.rust_typename)
                 && other.type_id == ty.type_id
+                && other.identity == ty.identity
         });
         *place = Some(ty);
         is_same
@@ -1748,7 +1766,7 @@ impl Registry {
         name: fn() -> Cow<'static, str>,
         qualified_name: fn() -> Text,
     ) -> Text {
-        self.create_type(f, name(), rust_typename, type_id);
+        self.create_type(f, name(), rust_typename, type_id, Identity::Named);
         qualified_name()
     }
 
@@ -1758,12 +1776,14 @@ impl Registry {
         name: Text,
         rust_typename: &'static str,
         type_id: MetaTypeId,
+        identity: Identity,
     ) {
         if let Text::Borrowed(name) = name
             && self.recent.has(RegisteredType {
                 name,
                 rust_typename,
                 type_id,
+                identity,
             })
         {
             return;
@@ -1780,10 +1800,12 @@ impl Registry {
                         MetaTypeId::Scalar => {
                             generic_name(rust_typename) != generic_name(prev_typename)
                         }
-                        // Most often it is the same text in the same place.
                         _ => {
-                            !std::ptr::eq(rust_typename, prev_typename)
-                                && rust_typename != prev_typename
+                            let other = self.recent.identities.get(&name);
+                            other.is_some_and(|other| *other != identity)
+                                // Most often it is the same text in the same place.
+                                || !std::ptr::eq(rust_typename, prev_typename)
+                                    && rust_typename != prev_typename
                         }
                     } && !self.ignore_name_conflicts.contains(&name);
                     if is_other || ty.type_id() != type_id {
@@ -1800,6 +1822,7 @@ impl Registry {
                 // exist.
                 self.types
                     .insert(name.clone(), type_id.create_fake_type(rust_typename));
+                self.recent.identities.insert(name.clone(), identity);
                 // The type may be made while another one is.
                 let outer = self.clash.take();
                 let ty = f(self);

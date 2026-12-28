@@ -78,6 +78,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   towards `limit_response_bytes`: a byte each, after the first 1,048,576 of a request, of a
   batch or of an event. A query that has each of a lot of objects go over a lot of
   selections ends with `RESPONSE_TOO_LARGE`.
+- Two Rust types with one name in the schema are the error `DuplicateType` also when
+  their paths are written the same: two types in two functions of a module, or
+  types of a path as in `#[Object] impl a::Item`. The first one was used for both.
+  Give one of them another name with `#[graphql(name = "..")]`.
 
 ### Fixed
 

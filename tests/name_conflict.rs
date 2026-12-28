@@ -157,6 +157,152 @@ fn merged_object_root() {
     );
 }
 
+/// What tells two types apart is the type, and not how it is written.
+#[test]
+fn types_that_are_written_the_same() {
+    mod a {
+        #[derive(Default)]
+        pub struct Item;
+        #[derive(Default)]
+        pub struct Same;
+    }
+    mod b {
+        #[derive(Default)]
+        pub struct Item;
+        #[derive(Default)]
+        pub struct Same;
+    }
+
+    #[Object]
+    impl a::Item {
+        async fn left(&self) -> i32 {
+            1
+        }
+    }
+
+    #[Object]
+    impl b::Item {
+        async fn right(&self) -> i32 {
+            2
+        }
+    }
+
+    // Two that look the same are still two.
+    #[Object(name = "SameA")]
+    impl a::Same {
+        async fn n(&self) -> i32 {
+            1
+        }
+    }
+
+    #[Object(name = "SameB")]
+    impl b::Same {
+        async fn n(&self) -> i32 {
+            2
+        }
+    }
+
+    #[derive(SimpleObject, Default)]
+    struct Items {
+        a: a::Item,
+        b: b::Item,
+    }
+
+    #[derive(SimpleObject, Default)]
+    struct Named {
+        a: a::Same,
+        b: b::Same,
+        again: a::Same,
+    }
+
+    let items = || Schema::build(Items::default(), EmptyMutation, EmptySubscription);
+    assert_duplicate(items().finish(), "Item");
+    let schema = Schema::new(Named::default(), EmptyMutation, EmptySubscription).unwrap();
+    let sdl = schema.sdl();
+    assert!(
+        sdl.contains("a: SameA!") && sdl.contains("b: SameB!"),
+        "{sdl}"
+    );
+    let ignored = Schema::build_with_ignore_name_conflicts(
+        Items::default(),
+        EmptyMutation,
+        EmptySubscription,
+        ["Item"],
+    );
+    assert!(ignored.finish().is_ok());
+}
+
+/// The module and the name of types in two functions are the same.
+#[test]
+fn types_in_functions() {
+    fn object() -> impl ObjectType + 'static {
+        #[derive(SimpleObject, Default)]
+        struct Item {
+            left: i32,
+        }
+        #[derive(SimpleObject, Default)]
+        struct One {
+            item: Item,
+        }
+        One::default()
+    }
+
+    fn other_object() -> impl ObjectType + 'static {
+        #[derive(SimpleObject, Default)]
+        struct Item {
+            right: i32,
+        }
+        #[derive(SimpleObject, Default)]
+        struct Two {
+            other: Item,
+        }
+        Two::default()
+    }
+
+    fn choice() -> impl ObjectType + 'static {
+        #[derive(Enum, Eq, PartialEq, Copy, Clone)]
+        enum Choice {
+            A,
+        }
+        #[derive(SimpleObject)]
+        struct Three {
+            choice: Choice,
+        }
+        Three { choice: Choice::A }
+    }
+
+    fn other_choice() -> impl ObjectType + 'static {
+        #[derive(Enum, Eq, PartialEq, Copy, Clone)]
+        enum Choice {
+            B,
+        }
+        #[derive(SimpleObject)]
+        struct Four {
+            other: Choice,
+        }
+        Four { other: Choice::B }
+    }
+
+    #[derive(MergedObject)]
+    #[graphql(name = "Query")]
+    struct Both<A: ObjectType, B: ObjectType>(A, B);
+
+    fn duplicate(query: impl ObjectType + 'static) -> String {
+        let schema = Schema::new(query, EmptyMutation, EmptySubscription);
+        match schema.map(|_| ()).unwrap_err() {
+            SchemaError::DuplicateType {
+                name,
+                rust_types: Some(_),
+            } => name,
+            error => panic!("{error}"),
+        }
+    }
+
+    assert_eq!(duplicate(Both(object(), other_object())), "Item");
+    assert_eq!(duplicate(Both(choice(), other_choice())), "Choice");
+    assert!(Schema::new(Both(object(), choice()), EmptyMutation, EmptySubscription).is_ok());
+}
+
 /// A scalar of the application that has the name of one of the library.
 #[test]
 fn scalar() {
