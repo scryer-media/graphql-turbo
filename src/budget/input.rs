@@ -88,6 +88,31 @@ impl Charged {
     }
 }
 
+/// Whether more values were read than the limit and those that the request has itself.
+// It is given no `Values`: these would have to be in memory for each value that is read, as
+// this may be called.
+#[cold]
+fn is_beyond_own(
+    variables: Option<&Variables>,
+    limit: usize,
+    requested: &Requested,
+    values: usize,
+) -> bool {
+    let variables = variables.map_or(0, |variables| {
+        let known = requested.variables.load(Ordering::Relaxed);
+        if known != 0 {
+            return known as usize;
+        }
+        // Whoever else counts them gets the same number.
+        let count = weight_of_all(variables);
+        let known = u32::try_from(count).unwrap_or(u32::MAX);
+        requested.variables.store(known, Ordering::Relaxed);
+        known as usize
+    });
+    let own = requested.own_values.load(Ordering::Relaxed) as usize;
+    values > limit.saturating_add(own).saturating_add(variables)
+}
+
 impl Values<'_> {
     pub(crate) const UNCOUNTED: Self = Self {
         counts: None,
@@ -128,21 +153,9 @@ impl Values<'_> {
         })
     }
 
-    #[cold]
+    #[inline(always)]
     fn is_beyond_own(&self, requested: &Requested, values: usize) -> bool {
-        let variables = self.variables.map_or(0, |variables| {
-            let known = requested.variables.load(Ordering::Relaxed);
-            if known != 0 {
-                return known as usize;
-            }
-            // Whoever else counts them gets the same number.
-            let count = weight_of_all(variables);
-            let known = u32::try_from(count).unwrap_or(u32::MAX);
-            requested.variables.store(known, Ordering::Relaxed);
-            known as usize
-        });
-        let own = requested.own_values.load(Ordering::Relaxed) as usize;
-        values > self.limit.saturating_add(own).saturating_add(variables)
+        is_beyond_own(self.variables, self.limit, requested, values)
     }
 
     /// How many were read beyond those that the request has itself, which is what the limit

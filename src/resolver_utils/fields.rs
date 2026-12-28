@@ -1433,12 +1433,42 @@ impl<'a> Left<'a> {
         out: &mut JsonWriter,
         late: &mut Vec<Option<LateField<'a>>>,
     ) -> ServerResult<Begun> {
+        if set.each {
+            self.write_apart(waker, set, out, late)
+        } else {
+            self.write_fields::<F, false>(waker, set, out, late)
+        }
+    }
+
+    /// The same for an object of which some fields go through their resolvers although it
+    /// holds them. It is only written like this once a request has a lot that waits.
+    #[cold]
+    #[inline(never)]
+    fn write_apart<F: Form>(
+        &mut self,
+        waker: &Waker,
+        set: &Set<'a, F>,
+        out: &mut JsonWriter,
+        late: &mut Vec<Option<LateField<'a>>>,
+    ) -> ServerResult<Begun> {
+        self.write_fields::<F, true>(waker, set, out, late)
+    }
+
+    // `EACH` is `Set::each`: to ask for it at every field shows in a list of small objects.
+    #[cfg_attr(not(unoptimized), inline(always))]
+    fn write_fields<F: Form, const EACH: bool>(
+        &mut self,
+        waker: &Waker,
+        set: &Set<'a, F>,
+        out: &mut JsonWriter,
+        late: &mut Vec<Option<LateField<'a>>>,
+    ) -> ServerResult<Begun> {
         let (plan, scope) = (set.plan, &set.scope);
         for planned in self.fields.by_ref() {
             if plan.is_checked {
                 scope.check(out).map_err(|err| *err)?;
             }
-            let resolver = if set.each {
+            let resolver = if EACH {
                 set.start_apart(planned, &mut self.contexts, out)?
             } else {
                 set.write_or_start(planned, &mut self.contexts, out)?
@@ -1547,10 +1577,7 @@ fn write_at_once<'a, F: Form>(
     let mut late = Vec::new();
     match left.write(cx.waker(), set, &mut out, &mut late)? {
         Begun::All => Poll::Ready(set.scope.finish(out)),
-        Begun::Waits => {
-            let open = open.insert(Open::new(&set.scope, order, size_of_val(contexts)));
-            open_at(cx, set, contexts, open, out, late, &left)
-        }
+        Begun::Waits => open_at(cx, set, contexts, (open, order), (out, late), &left),
     }
 }
 
@@ -1560,11 +1587,12 @@ fn open_at<'a, F: Form>(
     cx: &mut std::task::Context<'_>,
     set: &Set<'a, F>,
     contexts: &'a [Context<'a>],
-    open: &mut Open<'a>,
-    out: JsonWriter,
-    late: Vec<Option<LateField<'a>>>,
+    (open, order): (&mut Option<Open<'a>>, Order),
+    (out, late): (JsonWriter, Vec<Option<LateField<'a>>>),
     left: &Left<'a>,
 ) -> Poll<ServerResult<Value>> {
+    // Here, so that an object of which nothing waits has nothing to do with it.
+    let open = open.insert(Open::new(&set.scope, order, size_of_val(contexts)));
     let Open { fields, level } = open;
     fields.step = Step::Straight;
     fields.out = Some(out);
@@ -1690,10 +1718,7 @@ impl<'a, F: Form> Set<'a, F> {
         }
     }
 
-    /// The same for an object of which some fields go through their resolvers although it
-    /// holds them. It is only written like this once a request has a lot that waits.
-    #[cold]
-    #[inline(never)]
+    /// The same for a field of [`Left::write_apart`].
     fn start_apart(
         &self,
         planned: &'a PlannedField,
