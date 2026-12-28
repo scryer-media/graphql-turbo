@@ -963,7 +963,9 @@ What a crate that implements the traits of the library itself has to change:
 - `Connection` and `Edge` have no methods for their fields any more, such as
   `edges()` and `page_info()`. Read the fields of the structs.
 - `SubscriptionType::create_field_stream` is replaced by `subscribe`, which only
-  calls the resolver. The library makes the responses.
+  calls the resolver of the field with the number that it is given. The library finds the
+  number and makes the responses. `subscribe` is hidden in the documentation: a type that
+  has the trait by hand uses `#[Subscription]` or `MergedSubscription` instead.
 - `resolver_utils::EnumType` has the tables `NAMES` and `VALUES` in place of
   `items`, and a `name`. `EnumItem` and `enum_name_of` are removed.
 
