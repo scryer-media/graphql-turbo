@@ -35,8 +35,9 @@ pub use crate::model::{__DirectiveLocation, location_traits};
 #[cfg(feature = "resolvers")]
 use crate::parser::types::plan::QueryField;
 use crate::{
-    Any, Context, ID, InputType, InputValueError, InputValueResult, IntWidth, OutputType,
-    Positioned, ScalarType, ServerResult, SubscriptionType, Value,
+    Any, Context, CustomDirectiveFactory, ID, InputType, InputValueError, InputValueResult,
+    IntWidth, OutputType, Positioned, ScalarType, ServerResult, SubscriptionType, Value,
+    by_name::sort_map,
     hash::{HashMap, HashSet, IndexMap, IndexSet},
     int_width::InputRules,
     model::__Schema,
@@ -1505,6 +1506,13 @@ pub struct Registry {
     pub(crate) recent: Recent,
 }
 
+/// The names of the types that operations start at.
+pub(crate) struct RootNames {
+    pub(crate) query: Text,
+    pub(crate) mutation: Option<Text>,
+    pub(crate) subscription: Option<Text>,
+}
+
 /// Types that are registered, as they are asked for by code and tables: by the
 /// addresses of their names. Most fields are of one that was asked for before, and to
 /// find it here takes no comparison of text.
@@ -1583,7 +1591,22 @@ enum Defined<'a> {
 }
 
 impl Registry {
-    pub(crate) fn add_system_types(&mut self) {
+    /// What every schema starts with: the directives and the scalars of the
+    /// specification.
+    pub(crate) fn new(roots: RootNames, ignore_name_conflicts: HashSet<Text>) -> Self {
+        let mut registry = Self {
+            query_type: roots.query,
+            mutation_type: roots.mutation,
+            subscription_type: roots.subscription,
+            ignore_name_conflicts,
+            enable_suggestions: true,
+            ..Self::default()
+        };
+        registry.add_system_types();
+        registry
+    }
+
+    fn add_system_types(&mut self) {
         self.add_directive(MetaDirective {
             name: Text::Borrowed("skip"),
             description: Some(Text::Borrowed("Directs the executor to skip this field or fragment when the `if` argument is true.")),
@@ -2257,8 +2280,19 @@ impl Registry {
         self.directives.insert(directive.name.clone(), directive);
     }
 
+    /// Adds one that queries can use. Those of the library are there, and those that a
+    /// type of the schema has.
+    pub(crate) fn add_custom_directive(&mut self, directive: &dyn CustomDirectiveFactory) {
+        let name = directive.name();
+        if self.directives.contains_key(&name) {
+            self.refuse_directive(&name);
+        } else {
+            directive.register(self);
+        }
+    }
+
     /// The error for the second directive of a name.
-    pub(crate) fn refuse_directive(&mut self, name: &str) {
+    fn refuse_directive(&mut self, name: &str) {
         self.error.get_or_insert_with(|| SchemaError::Duplicate {
             at: SchemaCoordinate::Directive(name).to_string(),
         });
@@ -2507,11 +2541,8 @@ impl Registry {
     fn create_entity_type_and_root_field(&mut self) {
         let possible_types = self.entities();
 
-        if let MetaType::Object { fields, .. } = self
-            .types
-            .get_mut(&self.query_type)
-            .expect("missing query type")
-        {
+        // Without it the check of the roots has the error.
+        if let Some(MetaType::Object { fields, .. }) = self.types.get_mut(&self.query_type) {
             fields.insert(
                 Text::Borrowed("_service"),
                 MetaField {
@@ -2555,7 +2586,7 @@ impl Registry {
                 },
             );
 
-            if let MetaType::Object { fields, .. } = self.types.get_mut(&self.query_type).unwrap() {
+            if let Some(MetaType::Object { fields, .. }) = self.types.get_mut(&self.query_type) {
                 fields.insert(
                     Text::Borrowed("_entities"),
                     MetaField {
@@ -2608,7 +2639,7 @@ impl Registry {
 
     /// What introspection adds must not be there: it would take its place, or have it
     /// replaced.
-    pub(crate) fn refuse_introspection_names(&mut self) {
+    fn refuse_introspection_names(&mut self) {
         let mut is_there = INTROSPECTION_TYPES
             .iter()
             .filter(|name| self.types.contains_key(**name))
@@ -2820,6 +2851,28 @@ impl Registry {
             Some(MetaType::Enum { description, .. }) => *description = Some(desc),
             Some(MetaType::InputObject { description, .. }) => *description = Some(desc),
             None => {}
+        }
+    }
+
+    /// Puts the fields of all types in the order of their names.
+    pub(crate) fn sort_fields(&mut self) {
+        for ty in self.types.values_mut() {
+            match ty {
+                MetaType::Object { fields, .. } | MetaType::Interface { fields, .. } => {
+                    sort_map(fields);
+                }
+                MetaType::InputObject { input_fields, .. } => sort_map(input_fields),
+                MetaType::Scalar { .. } | MetaType::Enum { .. } | MetaType::Union { .. } => {}
+            }
+        }
+    }
+
+    /// Puts the values of all enums in the order of their names.
+    pub(crate) fn sort_enum_values(&mut self) {
+        for ty in self.types.values_mut() {
+            if let MetaType::Enum { enum_values, .. } = ty {
+                sort_map(enum_values);
+            }
         }
     }
 

@@ -55,6 +55,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   wait. All of them were begun at once, each with a future of its own, whatever the size
   of the list. The order and the results are the same. A `DataLoader` that is asked by
   more fields than that gets the keys in several batches.
+- Dynamic schemas: with `SchemaBuilder::disable_introspection`, `__schema` and `__type` are
+  errors of these fields, "Introspection is disabled.", as in a schema of Rust types and
+  as with `Request::disable_introspection`. `__type` is null and the other fields of the
+  request are answered. The whole request was refused, with "Unknown field". The code is
+  `INTROSPECTION_DISABLED` as before. The types of introspection are in
+  `Schema::registry` and `Schema::names` then as well.
+- `SchemaBuilder::with_sorted_fields` and `with_sorted_enums` sort all types, also those
+  that are registered after them.
+- An entity enables federation for the check of the schema too, as `enable_federation`
+  does: a type that is registered by hand can have a directive that the SDL for federation
+  imports, such as `@shareable`, without a definition. It was `UnknownDirective` in a
+  schema of Rust types.
 - A value of a type that is not nullable, such as `JSON!`, is an error if it is `null`: at
   the field, with the code `INTERNAL_SERVER_ERROR`, and the nearest parent that may be null
   is null. `Json(None)`, `Json(Value::Null)` and `serde_json::Value::Null` gave `null`
@@ -91,8 +103,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with `!` or in a list, such as `possible_type("Dog!")`, is the error
   `UnknownType`. It was let through and could not be resolved. Give the name alone.
 - A field `__schema` or `__type` of the query, and a type with the name of one of
-  introspection, such as `__Type`, are the error `ReservedName` in every schema.
-  Introspection replaced them. Give them a name that does not start with `__`.
+  introspection, such as `__Type`, are the error `ReservedName` in every schema, also if
+  only a mutation, a subscription or `register_output_type` has the type, which was
+  `DuplicateType`. Introspection replaced the others. Give them a name that does not
+  start with `__`.
 - A directive with the name of one that is in the schema is the error `Duplicate`:
   one of the library, such as `@deprecated`, `@specifiedBy` or `@oneOf`, and one
   that types have. It replaced the definition of the other one; only `@skip` and
@@ -112,6 +126,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `finish` of a dynamic schema with `enable_federation`, and without the query object that
+  it names, returns `SchemaError::UnknownType`. It was a panic.
 - A list whose items have a `batch` field keeps no path for each field of each item, and
   the keys of the fields count for `limit_response_bytes` before their resolvers are
   called: a response that is too long with the keys alone is refused with
@@ -305,6 +321,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Dynamic schemas: `SchemaBuilder::enable_subscription_in_federation`,
+  `with_sorted_fields` and `with_sorted_enums`, as for a schema of Rust types.
 - `Response::take_headers_beside_body`, for an integration that sends a response in
   a body of another type than JSON.
 - `http::accepts_multipart_mixed`, which takes every value of `Accept`.

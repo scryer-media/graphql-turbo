@@ -336,7 +336,7 @@ let schema = Schema::build("Query", None, None)
 # Ok::<_, SchemaError>(())
 ```
 
-启用 `enable_federation` 时，联邦 SDL 导入的指令不需要定义。你自己的指令不能命名为 `deprecated`、`specifiedBy` 或 `oneOf`（`SchemaError::BuiltinDirective`）：请使用 `deprecation`、`specified_by_url` 和 `oneof`。
+启用 `enable_federation` 或有实体时，联邦 SDL 导入的指令不需要定义。你自己的指令不能命名为 `deprecated`、`specifiedBy` 或 `oneOf`（`SchemaError::BuiltinDirective`）：请使用 `deprecation`、`specified_by_url` 和 `oneof`。
 
 ### 动态模式的值
 
