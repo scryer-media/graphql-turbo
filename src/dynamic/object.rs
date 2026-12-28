@@ -2,15 +2,18 @@
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
 use super::{
-    Directive, directive::to_meta_directive_invocation, field::compute_complexity,
-    input_value::move_meta_arguments, insert, seam::ObjectKey,
+    Directive,
+    directive::to_meta_directive_invocation,
+    field_parts::{Registered, register_fields},
+    insert,
+    seam::ObjectKey,
 };
-use crate::hash::{IndexMap, IndexSet, map_for};
+use crate::hash::{IndexMap, IndexSet};
 use crate::{
     CacheControl,
     dynamic::{Field, SchemaError},
     registry::Text,
-    registry::{MetaField, ObjectBuilder, Registry, SchemaCoordinate},
+    registry::{ObjectBuilder, Registry},
 };
 use std::mem::take;
 
@@ -103,12 +106,13 @@ impl Object {
     impl_set_interface_object!();
     impl_set_tags!();
     impl_directive!();
+    impl_set_requires_scopes!();
     impl_set_cache_control!();
 
     /// Add a field to the object
     #[inline]
     pub fn field(mut self, field: Field) -> Self {
-        let name = field.name.clone();
+        let name = field.parts.name.clone();
         insert(&mut self.fields, &mut self.duplicate, name, field);
         self
     }
@@ -179,59 +183,18 @@ impl Object {
     }
 
     pub(crate) fn register(&mut self, registry: &mut Registry) -> Result<(), SchemaError> {
-        if let Some(name) = &self.duplicate {
-            return Err(SchemaError::Duplicate {
-                at: SchemaCoordinate::Type(&self.name).member(name).to_string(),
-            });
-        }
         if let Some(interface) = &self.duplicate_interface {
             return Err(SchemaError::DuplicateInterface {
                 at: self.name.to_string(),
                 interface: interface.to_string(),
             });
         }
-        // They are numbered.
-        if u16::try_from(self.fields.len()).is_err() {
-            return Err(SchemaError::TooManyFields {
-                at: self.name.to_string(),
-            });
-        }
-        let mut fields = map_for(self.fields.len());
-
-        for field in self.fields.values_mut() {
-            if let Some(argument) = &field.duplicate {
-                return Err(SchemaError::Duplicate {
-                    at: SchemaCoordinate::Type(&self.name)
-                        .member(&field.name)
-                        .argument(argument)
-                        .to_string(),
-                });
-            }
-            let name = field.name.clone();
-            let mut meta = MetaField::described(
-                take(&mut field.name),
-                field.description.take(),
-                field.ty.to_text(),
-            );
-            meta.set_args(move_meta_arguments(&mut field.arguments));
-            meta.set_deprecation(take(&mut field.deprecation));
-            meta.set_cache_control(field.cache_control);
-            meta.set_visible(field.visible);
-            meta.set_external(field.external);
-            meta.set_requires(field.requires.take());
-            meta.set_provides(field.provides.take());
-            meta.set_shareable(field.shareable);
-            meta.set_inaccessible(field.inaccessible);
-            meta.set_tags(take(&mut field.tags));
-            meta.set_override_from(field.override_from.take());
-            meta.set_requires_scopes(take(&mut field.requires_scopes));
-            let complexity = compute_complexity(field.complexity.as_ref(), &self.name, &name);
-            meta.set_complexity(complexity);
-            meta.set_directive_invocations(to_meta_directive_invocation(take(
-                &mut field.directives,
-            )));
-            fields.insert(name, meta);
-        }
+        let fields = self.fields.values_mut().map(|field| Registered {
+            parts: &mut field.parts,
+            complexity: field.complexity.as_ref(),
+            cache_control: field.cache_control,
+        });
+        let fields = register_fields(&self.name, self.duplicate.as_ref(), fields)?;
 
         registry.types.insert(
             self.name.clone(),

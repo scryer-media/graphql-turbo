@@ -89,3 +89,5 @@ A resolver returns a `FieldValue`:
 ## What is the same
 
 [Extensions](extensions.md), [limits](limits.md), [persisted queries](persisted_queries.md), [uploads](query_and_mutation.md#file-uploads) and the integrations take a dynamic schema like any other. `Schema::execute` takes a request, and `Request::root_value` gives the fields of the operation type a parent.
+
+The builders have setters for [Apollo Federation](apollo_federation.md) with the names of the attributes, such as `key`, `shareable` and `requires_scopes`. `DirectiveDefinition::composable` keeps a directive in the supergraph.

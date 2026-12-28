@@ -89,3 +89,5 @@ Resolver 返回 `FieldValue`：
 ## 相同之处
 
 [扩展](extensions.md)、[限制](limits.md)、[持久化查询](persisted_queries.md)、[上传](query_and_mutation.md#文件上传)和各个集成对动态模式的用法与其他模式相同。`Schema::execute` 接受请求，`Request::root_value` 为操作类型的字段提供父值。
+
+各个构建器有用于 [Apollo Federation](apollo_federation.md) 的方法，名称与属性相同，例如 `key`、`shareable` 和 `requires_scopes`。`DirectiveDefinition::composable` 把指令保留在超图中。

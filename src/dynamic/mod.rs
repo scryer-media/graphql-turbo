@@ -39,6 +39,7 @@ mod checks;
 mod directive;
 mod r#enum;
 mod field;
+mod field_parts;
 mod input_object;
 mod input_value;
 mod interface;

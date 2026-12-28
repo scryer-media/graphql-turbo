@@ -48,6 +48,7 @@ pub struct DirectiveDefinition {
     locations: Vec<__DirectiveLocation>,
     is_repeatable: bool,
     deprecation: Deprecation,
+    composable: Option<Text>,
 }
 
 impl DirectiveDefinition {
@@ -63,6 +64,7 @@ impl DirectiveDefinition {
             locations: Vec::new(),
             is_repeatable: false,
             deprecation: Deprecation::NoDeprecated,
+            composable: None,
         }
     }
 
@@ -93,6 +95,19 @@ impl DirectiveDefinition {
         self.is_repeatable = true;
         self
     }
+
+    /// Keep it in the supergraph when using Apollo Federation, which leaves it out
+    /// otherwise. The URL is that of its specification.
+    ///
+    /// [`SDLExportOptions::compose_directive`](crate::SDLExportOptions::compose_directive)
+    /// writes this.
+    ///
+    /// Reference: <https://www.apollographql.com/docs/graphos/reference/federation/directives#composedirective>
+    #[must_use]
+    pub fn composable(mut self, url: impl Into<String>) -> Self {
+        self.composable = Some(Text::Owned(url.into()));
+        self
+    }
 }
 
 impl TypeDirective for DirectiveDefinition {
@@ -117,7 +132,7 @@ impl TypeDirective for DirectiveDefinition {
             is_repeatable: self.is_repeatable,
             deprecation: self.deprecation.clone(),
             visible: self.visible,
-            composable: None,
+            composable: self.composable.clone(),
         });
     }
 }

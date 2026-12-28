@@ -11,19 +11,20 @@ use super::{
     Directive,
     checks::Guards,
     directive::to_meta_directive_invocation,
-    field::{BoxComplexityFn, compute_complexity},
+    field::BoxComplexityFn,
+    field_parts::{FieldParts, Registered, register_fields},
     insert,
 };
 use crate::{
     Context, ContextSelectionSet, Positioned, Result, ServerResult, Value,
     dynamic::{
         FieldValue, InputValue, ObjectAccessor, ResolverContext, SchemaError, Type, TypeRef, Types,
-        input_value::move_meta_arguments, read::read_arguments, request::root_value, seam::Typed,
+        read::read_arguments, request::root_value, seam::Typed,
     },
-    hash::{IndexMap, map_for},
+    hash::IndexMap,
     parser::types::Field,
     registry::Text,
-    registry::{Deprecation, MetaField, ObjectBuilder, Registry, SchemaCoordinate},
+    registry::{ObjectBuilder, Registry},
     resolver_utils::{Told, resolve_output},
     schema::no_object,
     subscription::{EventKind, Message, Messages, NotStarted, RootSubscription, Start},
@@ -69,16 +70,8 @@ type BoxResolverFn =
 
 /// A GraphQL subscription field
 pub struct SubscriptionField {
-    pub(crate) visible: Option<fn(&crate::Context<'_>) -> bool>,
-    pub(crate) name: Text,
-    pub(crate) description: Option<Text>,
-    pub(crate) arguments: IndexMap<Text, InputValue>,
-    /// The first name that was added twice.
-    duplicate: Option<Text>,
-    pub(crate) ty: TypeRef,
+    pub(super) parts: FieldParts,
     pub(crate) resolver_fn: BoxResolverFn,
-    pub(crate) deprecation: Deprecation,
-    directives: Vec<Directive>,
     guards: Guards,
     complexity: Option<BoxComplexityFn>,
 }
@@ -92,44 +85,26 @@ impl SubscriptionField {
         F: for<'a> Fn(ResolverContext<'a>) -> SubscriptionFieldFuture<'a> + Send + Sync + 'static,
     {
         Self {
-            visible: None,
-            name: Text::Owned(name.into()),
-            description: None,
-            arguments: Default::default(),
-            duplicate: None,
-            ty: ty.into(),
+            parts: FieldParts::new(name.into(), ty.into()),
             resolver_fn: Arc::new(resolver_fn),
-            deprecation: Deprecation::NoDeprecated,
-            directives: Vec::new(),
             guards: Guards::default(),
             complexity: None,
         }
     }
 
-    impl_set_description!();
-    impl_set_visible!();
-    impl_set_deprecation!();
-    impl_directive!();
+    impl_field_parts!();
     impl_guard!();
     impl_set_complexity!();
-
-    /// Add an argument to the subscription field
-    #[inline]
-    pub fn argument(mut self, input_value: InputValue) -> Self {
-        let name = input_value.name.clone();
-        insert(&mut self.arguments, &mut self.duplicate, name, input_value);
-        self
-    }
 }
 
 impl Debug for SubscriptionField {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Field")
-            .field("name", &self.name)
-            .field("description", &self.description)
-            .field("arguments", &self.arguments)
-            .field("ty", &self.ty)
-            .field("deprecation", &self.deprecation)
+            .field("name", &self.parts.name)
+            .field("description", &self.parts.description)
+            .field("arguments", &self.parts.arguments)
+            .field("ty", &self.parts.ty)
+            .field("deprecation", &self.parts.deprecation)
             .finish()
     }
 }
@@ -167,7 +142,7 @@ impl Subscription {
     /// Add a field to the object
     #[inline]
     pub fn field(mut self, field: SubscriptionField) -> Self {
-        let name = field.name.clone();
+        let name = field.parts.name.clone();
         insert(&mut self.fields, &mut self.duplicate, name, field);
         self
     }
@@ -179,38 +154,11 @@ impl Subscription {
     }
 
     pub(crate) fn register(&mut self, registry: &mut Registry) -> Result<(), SchemaError> {
-        if let Some(name) = &self.duplicate {
-            return Err(SchemaError::Duplicate {
-                at: SchemaCoordinate::Type(&self.name).member(name).to_string(),
-            });
-        }
-        let mut fields = map_for(self.fields.len());
-
-        for field in self.fields.values_mut() {
-            if let Some(argument) = &field.duplicate {
-                return Err(SchemaError::Duplicate {
-                    at: SchemaCoordinate::Type(&self.name)
-                        .member(&field.name)
-                        .argument(argument)
-                        .to_string(),
-                });
-            }
-            let name = field.name.clone();
-            let mut meta = MetaField::described(
-                take(&mut field.name),
-                field.description.take(),
-                field.ty.to_text(),
-            );
-            meta.set_args(move_meta_arguments(&mut field.arguments));
-            meta.set_deprecation(take(&mut field.deprecation));
-            meta.set_visible(field.visible);
-            let complexity = compute_complexity(field.complexity.as_ref(), &self.name, &name);
-            meta.set_complexity(complexity);
-            meta.set_directive_invocations(to_meta_directive_invocation(take(
-                &mut field.directives,
-            )));
-            fields.insert(name, meta);
-        }
+        let fields = self.fields.values_mut().map(|field| Registered {
+            complexity: field.complexity.as_ref(),
+            ..Registered::from(&mut field.parts)
+        });
+        let fields = register_fields(&self.name, self.duplicate.as_ref(), fields)?;
 
         registry.types.insert(
             self.name.clone(),
@@ -235,7 +183,7 @@ impl SubscriptionField {
         ctx: &'a Context<'a>,
     ) -> Result<Messages<'a, NamedEvent<'a>>, NotStarted> {
         self.guards.check(ctx).await?;
-        let args = match read_arguments(types, ctx, &self.arguments) {
+        let args = match read_arguments(types, ctx, &self.parts.arguments) {
             Ok(args) => args,
             Err(err) => return NotStarted::fail(err),
         };
@@ -245,7 +193,7 @@ impl SubscriptionField {
             parent_value: root_value(ctx.query_env),
         });
         let stream = started.0.await?;
-        let ty = &self.ty;
+        let ty = &self.parts.ty;
         Ok(Box::pin(stream.map(move |value| Message {
             is_last: value.is_err(),
             value: NamedEvent { ty, value },
