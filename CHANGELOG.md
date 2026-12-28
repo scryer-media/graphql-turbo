@@ -70,8 +70,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `SchemaBuilder::limit_document_items` sets another number. Send long lists in the
   variables, which do not count.
 - `parser::parse_query` has the same limit, with the error `parser::Error::TooManyItems`.
-  `parser::parse_query_within` takes an `ItemBudget`. `parse_schema` and
-  `parse_const_value` have no limit.
+  `parse_schema` and `parse_const_value` have no limit.
 - A `Lookahead` and `SelectionField::selection_set` go into each fragment once, however
   many spreads lead to it. A field in a fragment that is spread several times is there once
   in `selection_fields()` and `selection_set()`, where it was there for each spread.

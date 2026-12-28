@@ -72,7 +72,7 @@ pub enum Error {
         /// The position of the first one that is too deep.
         pos: Pos,
     },
-    /// The document has more items than its [`ItemBudget`](crate::ItemBudget) allows.
+    /// The document has more items than [`parse_query`](crate::parse_query) allows.
     TooManyItems {
         /// The position of the first one that is too many.
         pos: Pos,

@@ -17,6 +17,7 @@
 /// let error = parse_query_within("{ user(id: 1) }", &mut budget).unwrap_err();
 /// assert!(matches!(error, Error::TooManyItems { .. }));
 /// ```
+#[doc(hidden)] // For `graphql-turbo`, which counts the documents of a batch together.
 #[derive(Debug)]
 pub struct ItemBudget {
     left: usize,

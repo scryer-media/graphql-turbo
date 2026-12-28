@@ -9,8 +9,9 @@ use super::*;
 ///
 /// # Errors
 ///
-/// Fails if the query is not a valid GraphQL document, or if it has more than
-/// [`ItemBudget::DEFAULT`] items. [`parse_query_within`] allows another number.
+/// Fails if the query is not a valid GraphQL document, or if it has more than 250,000 items:
+/// definitions, selections, variables, arguments, directives, items of lists, fields of
+/// input objects, and lists of a type.
 pub fn parse_query<T: AsRef<str>>(input: T) -> Result<ExecutableDocument> {
     parse_query_within(input.as_ref(), &mut ItemBudget::default())
 }
@@ -21,6 +22,7 @@ pub fn parse_query<T: AsRef<str>>(input: T) -> Result<ExecutableDocument> {
 /// # Errors
 ///
 /// Fails if the query is not a valid GraphQL document, or if it has more items.
+#[doc(hidden)]
 pub fn parse_query_within(input: &str, budget: &mut ItemBudget) -> Result<ExecutableDocument> {
     let mut cursor = Cursor::new(input, std::mem::replace(budget, ItemBudget::new(0)));
     let document = executable_document(&mut cursor);
