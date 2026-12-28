@@ -1378,11 +1378,13 @@ async fn the_operations_of_a_connection_have_a_size_together() {
     };
 
     let (send, stream) = connect();
-    // About 8 MB each.
+    // 8 MiB each, whatever the size of a value is with the features of this build: two
+    // have room, and a third has not.
+    let values = (8 << 20) / size_of::<Value>();
     let mut stream = stream.max_operations_size(20 << 20);
     stream.next().await.unwrap();
     for id in 0..5 {
-        send(subscribe(id, 100_000));
+        send(subscribe(id, values));
     }
     send(value!({ "type": "ping" }));
     let mut refused = Vec::new();
