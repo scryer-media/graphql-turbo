@@ -27,7 +27,7 @@ use crate::{
     ServerError, ServerResult, Value,
     dynamic::{
         FieldValue, InputValue, ObjectAccessor, ResolverContext, Schema, SchemaError, TypeRef,
-        input_value::coerce_arguments,
+        read::read_arguments,
         resolve::{Groups, Merged, collect_fields, resolve},
     },
     extensions::ResolveInfo,
@@ -405,7 +405,7 @@ async fn start<'a>(
 ) -> ServerResult<BoxStream<'a, Result<FieldValue<'a>>>> {
     let guards = &definition.guards;
     guards.check(ctx).await.map_err(|err| place(ctx, err))?;
-    let args = coerce_arguments(schema, ctx, &definition.arguments)?;
+    let args = read_arguments(schema, ctx, &definition.arguments)?;
     let started = (definition.resolver_fn)(ResolverContext {
         ctx,
         args,

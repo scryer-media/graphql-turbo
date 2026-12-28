@@ -385,7 +385,7 @@ mod tests {
                 .into_result()
                 .unwrap()
                 .data,
-            value!({ "value": "{list: [{x: 1}, {x: null}], a: 2, inner: {x: 1}}" })
+            value!({ "value": "{a: 2, inner: {x: 1}, list: [{x: 1}, {x: null}]}" })
         );
         assert_eq!(
             schema

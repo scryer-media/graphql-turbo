@@ -179,7 +179,7 @@ async fn a_dynamic_schema_has_it() {
     );
 }
 
-/// The one rule that a fast validation leaves to the arguments: what a scalar
+/// The one rule that a fast validation leaves to the arguments: what a type
 /// accepts, with the limits of the schema.
 #[cfg(feature = "dynamic-schema")]
 #[tokio::test]
@@ -230,8 +230,8 @@ async fn a_dynamic_schema_has_its_limits_without_validation() {
         ("even(value: 4)", value!(4)),
         ("even(value: null)", value!(null)),
         ("int(value: 7)", value!(7)),
+        ("color(value: RED)", value!("RED")),
         // Whatever else is wrong is not looked for.
-        ("color(value: BLUE)", value!("BLUE")),
         ("even(value: 4, none: 1)", value!(4)),
     ] {
         let response = schema.execute(format!("{{ it: {query} }}")).await;
@@ -251,6 +251,8 @@ async fn a_dynamic_schema_has_its_limits_without_validation() {
         ),
         ("even(value: 3)", value!(null)),
         ("int(value: \"a\")", value!(null)),
+        ("color(value: BLUE)", value!(null)),
+        ("object(value: 1)", value!(null)),
     ] {
         let response = schema.execute(format!("{{ it: {query} }}")).await;
         assert_eq!(response.errors.len(), 1, "{query}: {:?}", response.data);

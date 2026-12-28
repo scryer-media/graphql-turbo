@@ -1849,9 +1849,14 @@ fn write_nested(
     out: &mut JsonWriter,
 ) -> Result<(), Box<ServerError>> {
     let ctx = scope.context(Some(at), planned);
-    match part_of(*object, planned) {
-        Some(part) => write_settled(Returned::view(part.held(slot)), planned, scope, &ctx, out),
-        None => write_error(no_value(&ctx), planned, &ctx, out),
+    let Some(part) = part_of(*object, planned) else {
+        return write_error(no_value(&ctx), planned, &ctx, out);
+    };
+    let returned = Returned::view(part.held(slot));
+    let mark = out.mark();
+    match write_settled(&returned, mark, planned, scope, &ctx, out)? {
+        None => Ok(()),
+        Some(rest) => write_rest(returned, rest, mark, planned, &ctx, out),
     }
 }
 
@@ -1865,35 +1870,62 @@ fn write_ready(
     out: &mut JsonWriter,
 ) -> Result<(), Box<ServerError>> {
     let ctx = scope.context(Some(at), planned);
-    let started = part_of(*object, planned).map(|part| part.call(slot, &ctx).start(&ctx));
-    let err = match started {
-        Some(Ok(Started::Returned(Ok(returned)))) => {
-            return write_settled(returned, planned, scope, &ctx, out);
-        }
-        Some(Ok(Started::Returned(Err(err)))) => resolver_error(&ctx, err),
-        Some(Err(err)) => err,
-        // Neither happens to the objects the macros make.
-        Some(Ok(Started::Waits(_))) | None => no_value(&ctx),
+    // It does not happen to the objects the macros make.
+    let Some(part) = part_of(*object, planned) else {
+        return write_error(no_value(&ctx), planned, &ctx, out);
     };
-    write_error(err, planned, &ctx, out)
+    let call = part.call(slot, &ctx);
+    let mark = out.mark();
+    // It is written from where it is. To move it first takes longer than to look at it.
+    let rest = match call.returned() {
+        Some(returned) => match write_settled(returned, mark, planned, scope, &ctx, out)? {
+            None => return Ok(()),
+            rest => rest,
+        },
+        None => None,
+    };
+    finish_ready(call, rest, mark, planned, &ctx, out)
 }
 
-/// Writes a value in which nothing has to wait.
+/// The same for a resolver that returned an error, or something with an error in it.
+#[cold]
+#[inline(never)]
+fn finish_ready(
+    call: Call<'_>,
+    rest: Option<Rest>,
+    mark: Mark,
+    planned: &PlannedField,
+    ctx: &Context<'_>,
+    out: &mut JsonWriter,
+) -> Result<(), Box<ServerError>> {
+    let err = match (call.start(ctx), rest) {
+        (Ok(Started::Returned(Ok(returned))), Some(rest)) => {
+            return write_rest(returned, rest, mark, planned, ctx, out);
+        }
+        (Ok(Started::Returned(Err(err))), _) => resolver_error(ctx, err),
+        (Err(err), _) => err,
+        // Neither happens to the objects the macros make.
+        (Ok(Started::Waits(_) | Started::Returned(Ok(_))), _) => no_value(ctx),
+    };
+    write_error(err, planned, ctx, out)
+}
+
+/// Writes a value in which nothing has to wait, from the `mark` on. Says what is left to do
+/// if there is an error in it that has to be reported.
 fn write_settled(
-    returned: Returned<'_>,
+    returned: &Returned<'_>,
+    mark: Mark,
     planned: &PlannedField,
     scope: &WriteScope<'_>,
     ctx: &Context<'_>,
     out: &mut JsonWriter,
-) -> Result<(), Box<ServerError>> {
-    let mark = out.mark();
-    match write_returned(&returned, scope, ctx, out) {
-        Ok(None) => Ok(()),
-        Ok(Some(rest)) => write_rest(returned, rest, mark, planned, ctx, out),
+) -> Result<Option<Rest>, Box<ServerError>> {
+    match write_returned(returned, scope, ctx, out) {
         Err(err) => {
             out.rollback(mark);
-            write_error(*err, planned, ctx, out)
+            write_error(*err, planned, ctx, out).map(|()| None)
         }
+        rest => rest,
     }
 }
 

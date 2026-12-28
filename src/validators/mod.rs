@@ -90,7 +90,7 @@ fn refuse(
             InputErrorParts::about(&type_name, before, value, after)
         }
         #[cfg(feature = "regex")]
-        Message::Without(message) => InputErrorParts::custom(type_name, message),
+        Message::Without(message) => InputErrorParts::custom(&type_name, message),
     };
     parts.set_code(code);
     for (name, value) in facts {

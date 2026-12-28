@@ -28,7 +28,7 @@ use crate::{
     types::connection::NodesFieldSwitcherSealed,
 };
 use crate::{
-    InputType, InputValueError, InputValueResult, Name, Output, OutputType, PathSegment, Value,
+    InputType, InputValueError, InputValueResult, Name, Output, OutputType, Value,
     budget::{text_weight, weight},
     error::InputErrorParts,
     hash::IndexMap,
@@ -2776,11 +2776,9 @@ unsafe fn read_all(
                     .and_then(|check| unsafe { check.of(at, given) })
             }
         };
-        if let Some(Refusal { mut error, from }) = refusal {
-            if options.role == Role::Named {
-                error.push_step(PathSegment::Field((*name).to_owned()));
-            }
-            let mut error = error.propagated(from, type_name());
+        if let Some(Refusal { error, from }) = refusal {
+            let name = (options.role == Role::Named).then_some(*name);
+            let mut error = error.in_object(name, from, type_name());
             if options.secret {
                 error.hide_value();
             }
@@ -3111,13 +3109,10 @@ unsafe fn read_list(
     value: &mut Supplied<'_>,
 ) -> Option<Box<InputErrorParts>> {
     let mut items = Room::new(inner);
-    let wrong = |error: Box<InputErrorParts>| error.propagated(inner.name(), ops.name());
+    let wrong = |error: Box<InputErrorParts>, index| error.in_list(index, inner.name(), ops.name());
     let mut read = |all, value: &mut Supplied<'_>| {
-        items.read(all, value).map(|error| {
-            let mut error = wrong(error);
-            error.push_step(PathSegment::Index(items.len));
-            error
-        })
+        let error = items.read(all, value);
+        error.map(|error| wrong(error, Some(items.len)))
     };
     let (counted, charged) = (value.values(), value.charged());
     let supplied = |from| Supplied::new(from, counted, charged.part());
@@ -3138,9 +3133,8 @@ unsafe fn read_list(
         Source::Absent | Source::Lent(Value::Null) | Source::Owned(Value::Null) => {
             return Some(value.unexpected(ops.name()));
         }
-        // The list that is made around it counts.
-        _ => match value.spend(1) {
-            Ok(_) => items.read(1, value).map(wrong),
+        _ => match value.spend_list_of_one() {
+            Ok(_) => items.read(1, value).map(|error| wrong(error, None)),
             Err(error) => Some(error),
         },
     };
@@ -3327,8 +3321,8 @@ pub(super) unsafe fn read_args(
 
     let values = ctx.values();
     let mut read = Read { of: &[], at: to };
-    let mut argument = Argument::default();
-    argument.enter(ctx.schema_env.registry.input);
+    let mut argument = Argument::new(ctx.item.pos);
+    argument.enter(ctx.input_rules());
     for (index, ArgPlace(ops, offset)) in of.iter().enumerate() {
         let name = names.get(index).copied().unwrap_or_default();
         let mut value = Supplied::absent(&values);

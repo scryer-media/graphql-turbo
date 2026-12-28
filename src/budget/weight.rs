@@ -21,7 +21,9 @@ pub(crate) const fn weight_of_text(bytes: usize) -> usize {
     1 + bytes / TEXT_PER_VALUE
 }
 
-#[inline]
+// Always, here and below: otherwise it is up to the compiler which of the two that call each
+// other is part of the other, and most values have nothing in them.
+#[inline(always)]
 pub(crate) fn weight(value: &Value) -> usize {
     match value {
         Value::String(text) => text_weight(text),
@@ -36,20 +38,33 @@ thread_local! {
     pub(super) static WEIGHED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+// Loops, as the adapters of an iterator are functions of their own if the compiler sees no
+// more than this file.
 pub(super) fn weight_of_items(value: &Value) -> usize {
     #[cfg(test)]
     if let Value::List(items) = value {
         WEIGHED.with(|weighed| weighed.set(weighed.get() + items.len()));
     }
+    let mut all = 1;
     match value {
-        Value::List(items) => 1 + items.iter().map(weight).sum::<usize>(),
+        Value::List(items) => {
+            for item in items {
+                all += weight(item);
+            }
+        }
         // The name of a field takes about as much as a value.
-        Value::Object(fields) => 1 + fields.len() + fields.values().map(weight).sum::<usize>(),
-        _ => 1,
+        Value::Object(fields) => {
+            all += fields.len();
+            for value in fields.values() {
+                all += weight(value);
+            }
+        }
+        _ => {}
     }
+    all
 }
 
-#[inline]
+#[inline(always)]
 pub(crate) fn literal_weight(value: &InputValue) -> usize {
     match value {
         InputValue::String(text) => text_weight(text),
@@ -59,11 +74,20 @@ pub(crate) fn literal_weight(value: &InputValue) -> usize {
 }
 
 pub(super) fn literal_weight_of_items(value: &InputValue) -> usize {
+    let mut all = 1;
     match value {
-        InputValue::List(items) => 1 + items.iter().map(literal_weight).sum::<usize>(),
-        InputValue::Object(fields) => {
-            1 + fields.len() + fields.values().map(literal_weight).sum::<usize>()
+        InputValue::List(items) => {
+            for item in items {
+                all += literal_weight(item);
+            }
         }
-        _ => 1,
+        InputValue::Object(fields) => {
+            all += fields.len();
+            for value in fields.values() {
+                all += literal_weight(value);
+            }
+        }
+        _ => {}
     }
+    all
 }

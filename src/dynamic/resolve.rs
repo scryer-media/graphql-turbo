@@ -16,8 +16,7 @@ use crate::{
     budget::side_by_side::{Child, Siblings, one_by_one, side_by_side},
     dynamic::{
         FieldFuture, FieldValue, Object, ObjectAccessor, ResolverContext, Schema, Type, TypeRef,
-        field::FieldValueInner,
-        input_value::{coerce_arguments, given_arguments},
+        field::FieldValueInner, input_value::given_arguments, read::read_arguments,
     },
     extensions::ResolveInfo,
     hash::{HashSet, IndexMap},
@@ -375,7 +374,7 @@ async fn call_field<'a>(
     apart(|| field_def.guards.check(ctx))
         .await
         .map_err(located)?;
-    let args = coerce_arguments(schema, ctx, &field_def.arguments)?;
+    let args = read_arguments(schema, ctx, &field_def.arguments)?;
     match (field_def.resolver_fn)(ResolverContext {
         ctx,
         args,

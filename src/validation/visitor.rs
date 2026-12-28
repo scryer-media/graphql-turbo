@@ -377,14 +377,17 @@ impl<'a> VisitorContext<'a> {
 
     /// The value of an argument, unless the field leaves it out.
     #[cfg(feature = "dynamic-schema")]
-    pub(crate) fn argument_value(
-        &self,
-        variable_definitions: &[Positioned<VariableDefinition>],
-        field: &Field,
+    pub(crate) fn argument_value<'v>(
+        &'v self,
+        variable_definitions: &'v [Positioned<VariableDefinition>],
+        field: &'v Field,
         name: &str,
-    ) -> ServerResult<Option<crate::Value>> {
+    ) -> ServerResult<Option<std::borrow::Cow<'v, crate::Value>>> {
         self.argument(variable_definitions, field, name, &mut Argument::default())
-            .map(|mut value| value.take())
+            .map(|value| {
+                let charged = value.charged();
+                value.from.into_cow(charged)
+            })
             .map_err(|err| *err)
     }
 
@@ -397,13 +400,7 @@ impl<'a> VisitorContext<'a> {
     ) -> Result<Supplied<'v>, Box<ServerError>> {
         let variable = |name: &str, pos| {
             let value = self.variable(variable_definitions, name, pos)?;
-            let Some(value) = value else {
-                return Ok(None);
-            };
-            match self.values.spend(value) {
-                Some(charged) => Ok(Some((value, charged))),
-                None => Err(Box::new(self.values.error(Some(pos)))),
-            }
+            value.map(|value| self.values.lend(value, pos)).transpose()
         };
         argument.find(
             self.written.borrow_mut().find(field, name),
