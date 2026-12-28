@@ -10,10 +10,10 @@ use std::{
     time::Duration,
 };
 
-use graphql_turbo_value::ConstValue;
+use graphql_turbo_value::{ConstValue, Value};
 
 use crate::{
-    ErrorCode, InputType, Name, Pos, Positioned, ServerError, Variables,
+    ErrorCode, Name, Pos, Positioned, ServerError, Variables,
     hash::{HashMap, HashSet, IndexMap},
     parser::types::{
         Directive, DocumentOperations, ExecutableDocument, FragmentDefinition, OperationDefinition,
@@ -22,8 +22,11 @@ use crate::{
     validation::{DefinitionIndex, Definitions, Misfits, ValidationResult},
 };
 
+mod conditions;
 mod kept;
 mod size;
+
+use conditions::ConditionIndex;
 
 pub(crate) use kept::DocumentCache;
 #[cfg(feature = "persisted-queries")]
@@ -92,8 +95,8 @@ pub(crate) struct KnownDocument {
     /// What each operation costs that was run, by where it is, unless a field works
     /// that out from its arguments.
     costs: Mutex<HashMap<Pos, ValidationResult>>,
-    /// Every `@skip` and `@include` in the document.
-    conditions: Vec<Directive>,
+    /// What the `@skip` and `@include` in the document depend on.
+    conditions: ConditionIndex,
     /// About how many bytes it takes without what is in `prepared`. Zero if
     /// nothing counts it.
     base_size: usize,
@@ -109,29 +112,22 @@ struct Account {
     counted: usize,
 }
 
-/// What decides how a document runs: the operation asked for, and which of the
-/// conditions hold: `None` is one that is null.
+/// What decides how a document runs: the operation asked for, and the values of the
+/// variables in its conditions: `None` is one that is null.
 struct PreparedKey {
     /// Shared with the document, as a client may make it long.
     operation_name: Option<Name>,
-    skipped: Vec<Option<bool>>,
+    values: Vec<Option<bool>>,
 }
 
 impl KnownDocument {
     pub(crate) fn new(passed: Passed) -> Self {
         let Passed { document, misfits } = passed;
-        let mut conditions = Vec::new();
-        for (_, operation) in document.operations.iter() {
-            collect_conditions(&operation.node.selection_set.node, &mut conditions);
-        }
-        for fragment in document.fragments.values() {
-            collect_conditions(&fragment.node.selection_set.node, &mut conditions);
-        }
         Self {
             misfits,
             costs: Mutex::default(),
+            conditions: ConditionIndex::new(&document),
             document,
-            conditions,
             base_size: 0,
             account: Mutex::default(),
             prepared: Mutex::default(),
@@ -148,7 +144,7 @@ impl KnownDocument {
             + operations * size_of::<(Pos, ValidationResult)>();
         let known = Self::new(document);
         Self {
-            base_size: size + known.conditions.len() * (size_of::<Directive>() + MAX_PREPARED),
+            base_size: size + known.conditions.size(MAX_PREPARED),
             ..known
         }
     }
@@ -204,33 +200,40 @@ impl KnownDocument {
         operation_name: Option<&str>,
         variables: &Variables,
     ) -> Result<Arc<PreparedOperation>, ServerError> {
-        let definitions = selected_operation(&self.document, operation_name)
-            .map_or(&[][..], |operation| &operation.node.variable_definitions);
-        let skipped: Vec<_> = if self.conditions.is_empty() {
-            Vec::new()
+        let selected = Selected::new(&self.document, operation_name)
+            .ok_or_else(|| no_operation(operation_name))?;
+        // What the others skip is not looked at.
+        let values = if self.conditions.is_empty() {
+            None
         } else {
-            let values = Conditions::new(variables, definitions);
-            let conditions = self.conditions.iter();
-            conditions.map(|it| values.is_skipped(it)).collect()
+            let definitions = &selected.operation.node.variable_definitions;
+            let conditions = Conditions::new(variables, definitions);
+            let value = |name: &Name| conditions.variable(name);
+            self.conditions.values(selected.at, value)
         };
+        // Without conditions nothing is taken out, and all of it stays shared.
+        let variables = values.is_some().then_some(variables);
+        let values = values.unwrap_or_default();
         let mut prepared = lock(&self.prepared);
         if let Some(at) = prepared.iter().position(|(key, _)| {
-            key.operation_name.as_deref() == operation_name && key.skipped == skipped
+            key.operation_name.as_deref() == operation_name && key.values == values
         }) {
             let last = prepared.len() - 1;
             prepared[at..].rotate_left(1);
             return Ok(prepared[last].1.clone());
         }
-        let document = ExecutableDocument::clone(&self.document);
-        // Without conditions nothing is taken out, and all of it stays shared.
-        let variables = (!self.conditions.is_empty()).then_some(variables);
-        let operation = Arc::new(PreparedOperation::new(document, operation_name, variables)?);
+        let operation = Arc::new(PreparedOperation::of(
+            selected.name.cloned(),
+            selected.operation.clone(),
+            self.document.fragments.clone(),
+            variables,
+        )?);
         if prepared.len() == MAX_PREPARED {
             prepared.remove(0);
         }
         let key = PreparedKey {
             operation_name: operation_name.and(operation.name.clone()),
-            skipped,
+            values,
         };
         prepared.push((key, operation.clone()));
         Ok(operation)
@@ -319,38 +322,33 @@ impl PreparedOperation {
         operation_name: Option<&str>,
         variables: Option<&Variables>,
     ) -> Result<Self, ServerError> {
-        let (name, mut operation) = if let Some(name) = operation_name {
-            match document.operations {
-                DocumentOperations::Single(_) => None,
-                DocumentOperations::Multiple(mut operations) => operations
-                    .swap_remove_entry(name)
-                    .map(|(name, operation)| (Some(name), operation)),
-            }
-            .ok_or_else(|| {
-                ServerError::coded(
-                    ErrorCode::OperationResolutionFailure,
-                    format!(r#"Unknown operation named "{}""#, crate::echo(&name)),
-                    None,
-                )
-            })?
-        } else {
-            match document.operations {
-                DocumentOperations::Single(operation) => (None, operation),
-                DocumentOperations::Multiple(map) if map.len() == 1 => {
-                    let (name, operation) = map.into_iter().next().unwrap();
-                    (Some(name), operation)
-                }
-                DocumentOperations::Multiple(_) => {
-                    return Err(ServerError::coded(
-                        ErrorCode::OperationResolutionFailure,
-                        "Operation name required in request.",
-                        None,
-                    ));
-                }
+        let ExecutableDocument {
+            operations,
+            fragments,
+        } = document;
+        let selected = match (operations, operation_name) {
+            (DocumentOperations::Single(operation), None) => Some((None, operation)),
+            (DocumentOperations::Single(_), Some(_)) => None,
+            (DocumentOperations::Multiple(mut operations), Some(name)) => operations
+                .swap_remove_entry(name)
+                .map(|(name, operation)| (Some(name), operation)),
+            (DocumentOperations::Multiple(operations), None) => {
+                let mut operations = operations.into_iter();
+                let first = operations.next().filter(|_| operations.len() == 0);
+                first.map(|(name, operation)| (Some(name), operation))
             }
         };
+        let (name, operation) = selected.ok_or_else(|| no_operation(operation_name))?;
+        Self::of(name, operation, fragments, variables)
+    }
 
-        let mut fragments = document.fragments;
+    /// The same for an operation that was found already.
+    fn of(
+        name: Option<Name>,
+        mut operation: Positioned<OperationDefinition>,
+        mut fragments: IndexMap<Name, Positioned<FragmentDefinition>>,
+        variables: Option<&Variables>,
+    ) -> Result<Self, ServerError> {
         // The maps are not shared with the document.
         let mut size = size_of::<Self>() + size::map(&fragments);
         // Most have nothing to skip, and all of it stays shared then.
@@ -435,26 +433,13 @@ fn has_condition(selection_set: &SelectionSet) -> bool {
     })
 }
 
-fn collect_conditions(selection_set: &SelectionSet, conditions: &mut Vec<Directive>) {
-    for selection in &selection_set.items {
-        conditions.extend(
-            selection
-                .node
-                .directives()
-                .iter()
-                .filter(|directive| is_condition(&directive.node))
-                .map(|directive| directive.node.clone()),
-        );
-        match &selection.node {
-            Selection::Field(field) => {
-                collect_conditions(&field.node.selection_set.node, conditions);
-            }
-            Selection::FragmentSpread(_) => {}
-            Selection::InlineFragment(inline_fragment) => {
-                collect_conditions(&inline_fragment.node.selection_set.node, conditions);
-            }
-        }
-    }
+#[cold]
+fn no_operation(name: Option<&str>) -> ServerError {
+    let message = match name {
+        Some(name) => format!(r#"Unknown operation named "{}""#, crate::echo(&name)),
+        None => "Operation name required in request.".to_owned(),
+    };
+    ServerError::coded(ErrorCode::OperationResolutionFailure, message, None)
 }
 
 /// The operation a request asks for. None if there is no such operation, or more
@@ -464,14 +449,37 @@ pub(crate) fn selected_operation<'a>(
     document: &'a ExecutableDocument,
     operation_name: Option<&str>,
 ) -> Option<&'a Positioned<OperationDefinition>> {
-    match (&document.operations, operation_name) {
-        (DocumentOperations::Single(operation), None) => Some(operation),
-        (DocumentOperations::Single(_), Some(_)) => None,
-        (DocumentOperations::Multiple(operations), Some(name)) => operations.get(name),
-        (DocumentOperations::Multiple(operations), None) => {
-            let mut operations = operations.values();
-            operations.next().filter(|_| operations.next().is_none())
-        }
+    Selected::new(document, operation_name).map(|selected| selected.operation)
+}
+
+struct Selected<'a> {
+    /// Which of the operations it is.
+    at: usize,
+    name: Option<&'a Name>,
+    operation: &'a Positioned<OperationDefinition>,
+}
+
+impl<'a> Selected<'a> {
+    #[inline]
+    fn new(document: &'a ExecutableDocument, operation_name: Option<&str>) -> Option<Self> {
+        let (at, name, operation) = match (&document.operations, operation_name) {
+            (DocumentOperations::Single(operation), None) => (0, None, operation),
+            (DocumentOperations::Single(_), Some(_)) => return None,
+            (DocumentOperations::Multiple(operations), Some(name)) => {
+                let (at, name, operation) = operations.get_full(name)?;
+                (at, Some(name), operation)
+            }
+            (DocumentOperations::Multiple(operations), None) => {
+                let mut operations = operations.iter();
+                let (name, operation) = operations.next().filter(|_| operations.len() == 0)?;
+                (0, Some(name), operation)
+            }
+        };
+        Some(Self {
+            at,
+            name,
+            operation,
+        })
     }
 }
 
@@ -501,25 +509,28 @@ impl<'a> Conditions<'a> {
         let Some(condition) = directive.get_argument("if") else {
             return Some(false);
         };
-        let value = condition
-            .node
-            .clone()
-            .into_const_with(|name| {
-                self.variables
-                    .get(&name)
-                    .cloned()
-                    .or_else(|| self.default(&name))
-                    .ok_or(())
-            })
-            .ok();
-        if value == Some(ConstValue::Null) {
-            return None;
-        }
-        let value: bool = InputType::parse(value).unwrap_or_default();
+        let value = match &condition.node {
+            Value::Boolean(value) => *value,
+            Value::Null => return None,
+            Value::Variable(name) => self.variable(name)?,
+            // The validation has an error for any other.
+            _ => false,
+        };
         Some(include != value)
     }
 
-    fn default(&self, name: &Name) -> Option<ConstValue> {
+    /// The value of a variable, or `None` for null. It is only looked at, as it is whatever
+    /// the client sent.
+    fn variable(&self, name: &Name) -> Option<bool> {
+        match self.variables.get(name) {
+            Some(ConstValue::Boolean(value)) => Some(*value),
+            Some(ConstValue::Null) => None,
+            Some(_) => Some(false),
+            None => Some(self.default(name).unwrap_or_default()),
+        }
+    }
+
+    fn default(&self, name: &Name) -> Option<bool> {
         match self
             .definitions
             .get(name)?
@@ -528,7 +539,7 @@ impl<'a> Conditions<'a> {
             .as_ref()?
             .node
         {
-            ConstValue::Boolean(value) => Some(ConstValue::Boolean(value)),
+            ConstValue::Boolean(value) => Some(value),
             _ => None,
         }
     }

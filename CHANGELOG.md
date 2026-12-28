@@ -233,6 +233,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An error of `Extension::resolve` for an item of a list has the path of the item, and
   makes only the item null if it may be that. It made the whole list null and had the path
   of the list.
+- A request only looks at the `@skip` and `@include` of its own operation and of the
+  fragments that it leads to, and does not copy the variables for them. Those of every
+  operation in the document were looked at, each with a copy of its variable, so a list in
+  a variable that the operation does not have could be copied thousands of times. What is
+  remembered for an operation no longer depends on the conditions of the others either.
 
 ### Added
 

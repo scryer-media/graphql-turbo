@@ -240,3 +240,24 @@ fn texts_do_not_push_out_a_registered_query_below_its_half() {
         }
     }
 }
+
+/// An operation is only prepared again for conditions that it has.
+#[test]
+fn what_others_skip_does_not_prepare_an_operation_again() {
+    let cache = cache(DocumentCacheOptions::default());
+    let known = insert(
+        &cache,
+        "query A { a } query B($no: Boolean!) { ...F } query C { a @skip(if: false) } \
+         fragment F on Query { a @skip(if: $no) }",
+    );
+    let prepare = |name, no: bool| {
+        let variables = Variables::from_value(crate::value!({ "no": no }));
+        let prepared = known.clone().prepare(Some(name), &variables).unwrap();
+        std::ptr::from_ref(&*prepared)
+    };
+    for name in ["A", "C"] {
+        assert_eq!(prepare(name, true), prepare(name, false), "{name}");
+    }
+    assert_ne!(prepare("B", true), prepare("B", false));
+    assert_eq!(lock(&known.prepared).len(), 4);
+}
