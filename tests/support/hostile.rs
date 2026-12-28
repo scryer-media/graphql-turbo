@@ -178,6 +178,10 @@ fn shapes() -> Vec<(&'static str, Make, Vec<(usize, Outcome)>)> {
         ("fields that wait", |n| plain(format!(
             "{{{} }}", repeat(n, |at| format!(" a{at}: items(count: 50) {{ later }}"))
         )), vec![(2, Data), (100, Data)]),
+        ("many fields that wait in lists in lists", |n| plain(format!(
+            "{{ item {{ items(count: 50) {{ items(count: 50) {{{} }} }} }} }}",
+            repeat(n, |at| format!(" a{at}: later"))
+        )), vec![(1, Data), (10, Refused(ResponseTooLarge)), (1_000, Refused(ResponseTooLarge))]),
         ("fields of a batch", |n| plain(format!(
             "{{{} }}", repeat(n, |at| format!(" a{at}: items(count: 50) {{ together }}"))
         )), vec![(2, Data), (100, Refused(ResponseTooLarge)), (1_000, Refused(ResponseTooLarge))]),
@@ -483,7 +487,6 @@ fn random(all: &mut Vec<Document>) {
 
 /// Lists in lists, each of 50 objects, and in the innermost ones a field that waits.
 /// There are 50 times as many for each level.
-#[allow(dead_code)]
 pub fn waiting_lists(levels: usize) -> Document {
     let query = format!(
         "{{ item {{{} later{} }} }}",

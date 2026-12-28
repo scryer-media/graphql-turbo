@@ -27,6 +27,8 @@ struct Log {
     dropped: AtomicUsize,
     /// Whether they may go on.
     is_open: AtomicBool,
+    /// Whether each of them goes on after it waited once.
+    waits_once: AtomicBool,
     /// Whether dropping the first of them panics.
     panics: AtomicBool,
     wakers: Mutex<Vec<Waker>>,
@@ -35,8 +37,10 @@ struct Log {
 impl Log {
     /// Waits until they may go on.
     async fn wait(&self) {
+        let mut waited = false;
         poll_fn(|cx| {
-            if self.is_open.load(SeqCst) {
+            let again = std::mem::replace(&mut waited, true);
+            if self.is_open.load(SeqCst) || (again && self.waits_once.load(SeqCst)) {
                 return Poll::Ready(());
             }
             self.wakers.lock().unwrap().push(cx.waker().clone());
@@ -49,6 +53,11 @@ impl Log {
         for waker in std::mem::take(&mut *self.wakers.lock().unwrap()) {
             waker.wake();
         }
+    }
+
+    /// How many futures there are.
+    fn there_are(&self) -> usize {
+        self.made.load(SeqCst) - self.dropped.load(SeqCst)
     }
 
     fn all_are_dropped(&self) -> bool {
@@ -132,6 +141,12 @@ impl Item {
         items(3)
     }
 
+    async fn never(&self, ctx: &Context<'_>) -> Result<usize> {
+        let held = Held::new(ctx);
+        held.log.wait().await;
+        Err("never".into())
+    }
+
     async fn fails(&self, ctx: &Context<'_>) -> Result<Option<usize>> {
         let held = Held::new(ctx);
         held.log.wait().await;
@@ -140,6 +155,37 @@ impl Item {
             id => Ok(Some(id)),
         }
     }
+}
+
+/// Those of a list are resolved together if `twice` is selected.
+#[derive(SimpleObject)]
+#[graphql(complex)]
+struct Row {
+    id: usize,
+}
+
+#[ComplexObject]
+impl Row {
+    #[graphql(batch)]
+    async fn twice(rows: &[&Self]) -> Vec<usize> {
+        rows.iter().map(|row| row.id * 2).collect()
+    }
+
+    async fn late(&self, ctx: &Context<'_>) -> usize {
+        let held = Held::new(ctx);
+        held.log.wait().await;
+        self.id * *held.value
+    }
+
+    async fn never(&self, ctx: &Context<'_>) -> Result<usize> {
+        let held = Held::new(ctx);
+        held.log.wait().await;
+        Err("never".into())
+    }
+}
+
+fn rows(len: usize) -> Vec<Row> {
+    (0..len).map(|id| Row { id }).collect()
 }
 
 fn items(len: usize) -> Vec<Item> {
@@ -156,6 +202,18 @@ struct Query;
 impl Query {
     async fn items(&self, len: usize) -> Vec<Item> {
         items(len)
+    }
+
+    async fn rows(&self, len: usize) -> Vec<Row> {
+        rows(len)
+    }
+
+    async fn maybe_items(&self, len: usize) -> Option<Vec<Item>> {
+        Some(items(len))
+    }
+
+    async fn maybe_rows(&self, len: usize) -> Option<Vec<Row>> {
+        Some(rows(len))
     }
 }
 
@@ -296,4 +354,115 @@ fn an_item_that_fails_after_it_waited_is_null() {
         )
     );
     assert!(log.all_are_dropped());
+}
+
+/// How many fields and items wait at once.
+const AT_ONCE: usize = 16 * 1024;
+
+/// Polls until the answer is there, and says after how many times that it was not. No more
+/// than `most` futures are there in between.
+fn finish(answer: &mut Answer, log: &Log, most: usize) -> (usize, String) {
+    for waits in 0..100 {
+        if let Poll::Ready(response) = poll(answer) {
+            assert!(log.all_are_dropped());
+            let text = String::from_utf8(response.into_json_text()).unwrap();
+            return (waits, text);
+        }
+        assert!(log.there_are() <= most, "{}", log.there_are());
+        log.wake_all();
+    }
+    panic!("it still waits");
+}
+
+#[test]
+fn a_list_goes_on_as_its_items_are_done() {
+    const LEN: usize = 40_000;
+    // The list and the fields of an item, how many of them wait, and what it gives.
+    type Case = (&'static str, &'static str, usize, fn(usize) -> String);
+    let cases: [Case; 5] = [
+        ("items", "late", 1, |id| {
+            format!(r#""late":"late n{id} {id} 7""#)
+        }),
+        ("items", "id a: large b: large", 2, |id| {
+            let large = 90 * id + 7;
+            format!(r#""id":{id},"a":{large},"b":{large}"#)
+        }),
+        ("items", "seldom", 1, |id| format!(r#""seldom":{}"#, 7 * id)),
+        ("rows", "twice late", 1, |id| {
+            format!(r#""twice":{},"late":{}"#, 2 * id, 7 * id)
+        }),
+        ("items", "items { late }", 3, |_| {
+            let item = |id| format!(r#"{{"late":"late n{id} {id} 7"}}"#);
+            format!(r#""items":[{},{},{}]"#, item(0), item(1), item(2))
+        }),
+    ];
+    for (list, fields, each, expected) in cases {
+        let items: Vec<_> = (0..LEN).map(|id| format!("{{{}}}", expected(id))).collect();
+        let expected = format!(r#"{{"data":{{"{list}":[{}]}}}}"#, items.join(","));
+        let log = Arc::new(Log::default());
+        log.waits_once.store(true, SeqCst);
+        let query = format!("{{ {list}(len: {LEN}) {{ {fields} }} }}");
+        let mut answer = start(&schema(), &query, &log);
+        // The last item may have more fields than there was room for.
+        let (waits, text) = finish(&mut answer, &log, AT_ONCE + each);
+        assert!(waits > 0, "{fields}");
+        assert!(text == expected, "{fields}");
+        if fields != "seldom" {
+            assert!(waits >= LEN * each / AT_ONCE, "{fields}: {waits}");
+        }
+    }
+}
+
+#[test]
+fn a_long_list_that_waits_is_dropped() {
+    for fields in [
+        "items(len: 40000) { late }",
+        "items(len: 40000) { a: late b: late }",
+        "items(len: 40000) { items { late } }",
+        "rows(len: 40000) { twice late }",
+    ] {
+        let log = Arc::new(Log::default());
+        let query = format!("{{ {fields} }}");
+        let mut answer = start(&schema(), &query, &log);
+        assert!(poll(&mut answer).is_pending());
+        assert!(log.there_are() > 1_000, "{fields}");
+        assert!(log.there_are() <= AT_ONCE + 3, "{fields}");
+        drop(answer);
+        assert!(log.all_are_dropped(), "{fields}");
+    }
+}
+
+/// The items of a list that ended with an error are gone, and leave their room to others.
+#[test]
+fn a_list_that_fails_leaves_none_that_waits() {
+    for fields in [
+        "maybeItems(len: 40000) { never }",
+        "maybeItems(len: 40000) { a: never b: never }",
+        "maybeRows(len: 40000) { twice never }",
+    ] {
+        let log = Arc::new(Log::default());
+        log.waits_once.store(true, SeqCst);
+        let query = format!("{{ {fields} more: items(len: 40000) {{ late }} }}");
+        let mut answer = start(&schema(), &query, &log);
+        assert!(poll(&mut answer).is_pending());
+        // There is no room for the last list but for one.
+        let before = log.made.load(SeqCst);
+        assert!(before <= AT_ONCE + 4, "{fields}: {before}");
+        log.wake_all();
+        assert!(poll(&mut answer).is_pending());
+        log.wake_all();
+        assert!(poll(&mut answer).is_pending());
+        assert!(
+            log.there_are() > AT_ONCE - 10,
+            "{fields}: {}",
+            log.there_are()
+        );
+        let (_, text) = finish(&mut answer, &log, AT_ONCE + 4);
+        assert!(text.contains(r#""never""#), "{fields}");
+        assert!(text.contains(":null,\"more\":[{"), "{fields}");
+        assert!(
+            text.ends_with(r#"{"late":"late n39999 39999 7"}]}}"#),
+            "{fields}"
+        );
+    }
 }

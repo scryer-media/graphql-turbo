@@ -27,7 +27,7 @@ use crate::{
         turns::Turns,
         value::{BoxValue, Room, Wrote, resolve_view, write_view},
     },
-    spent::{Kept, Noted},
+    spent::{Kept, Noted, Waits},
 };
 
 /// A boxed future of a whole column.
@@ -632,7 +632,7 @@ async fn resolve_each<'r>(each: &dyn Each<'r>, scope: &WriteScope<'_>, len: usiz
     }
     let mut out = JsonWriter::default();
     let mut cells = Vec::with_capacity(len);
-    let mut waiting: Vec<(usize, BoxValue<'r>)> = Vec::new();
+    let mut waiting: Vec<(usize, Option<BoxValue<'r>>)> = Vec::new();
     for at in 0..len {
         let before = out.mark();
         out.raw(",");
@@ -641,7 +641,7 @@ async fn resolve_each<'r>(each: &dyn Each<'r>, scope: &WriteScope<'_>, len: usiz
             Wrote::Done => Cell::Text(from, out.mark()),
             Wrote::Failed(err) => Cell::Error(err),
             Wrote::Waits => {
-                waiting.push((at, each.start(at)));
+                waiting.push((at, None));
                 Cell::Null
             }
         };
@@ -667,7 +667,7 @@ async fn resolve_each<'r>(each: &dyn Each<'r>, scope: &WriteScope<'_>, len: usiz
         ..Column::default()
     };
     if !waiting.is_empty() {
-        let mut waiting = Waiting::new(waiting, each.is_output());
+        let mut waiting = Waiting::new(waiting, each, scope);
         poll_fn(|cx| waiting.poll(cx, &mut column, scope)).await;
     }
     column
@@ -677,22 +677,31 @@ async fn resolve_each<'r>(each: &dyn Each<'r>, scope: &WriteScope<'_>, len: usiz
 struct Over;
 
 /// Futures of the values of a column.
-struct Waiting<'r> {
-    futures: Vec<Option<(usize, BoxValue<'r>)>>,
-    left: usize,
+struct Waiting<'e, 'r> {
+    each: &'e dyn Each<'r>,
+    /// The cells of those that have to wait. A future is there from when it is begun until
+    /// it is done.
+    futures: Vec<(usize, Option<BoxValue<'r>>)>,
+    /// How many were begun.
+    begun: usize,
     is_output: bool,
-    started: bool,
     turns: Turns,
+    waits: Waits<'e>,
 }
 
-impl<'r> Waiting<'r> {
-    fn new(futures: Vec<(usize, BoxValue<'r>)>, is_output: bool) -> Self {
+impl<'e, 'r> Waiting<'e, 'r> {
+    fn new(
+        futures: Vec<(usize, Option<BoxValue<'r>>)>,
+        each: &'e dyn Each<'r>,
+        scope: &WriteScope<'e>,
+    ) -> Self {
         Self {
-            is_output,
-            left: futures.len(),
-            futures: futures.into_iter().map(Some).collect(),
-            started: false,
+            each,
+            futures,
+            begun: 0,
+            is_output: each.is_output(),
             turns: Turns::default(),
+            waits: Waits::new(scope.spent()),
         }
     }
 
@@ -703,17 +712,26 @@ impl<'r> Waiting<'r> {
         scope: &WriteScope<'_>,
     ) -> Poll<()> {
         let len = self.futures.len();
-        let (futures, left, is_output) = (&mut self.futures, &mut self.left, self.is_output);
-        let mut poll = |at: usize, cx: &mut TaskContext<'_>| {
-            let Some((cell, future)) = &mut futures[at] else {
+        let (futures, waits, is_output) = (&mut self.futures, &mut self.waits, self.is_output);
+        let mut poll = |waits: &mut Waits<'_>, at: usize, is_new, cx: &mut TaskContext<'_>| {
+            let (cell, slot) = &mut futures[at];
+            let cell = *cell;
+            if is_new {
+                *slot = Some(self.each.start(cell));
+            }
+            let Some(future) = slot else {
                 return Ok(false);
             };
             let Poll::Ready(value) = future.as_mut().poll(cx) else {
+                if is_new {
+                    waits.add();
+                }
                 return Ok(true);
             };
-            let cell = *cell;
-            futures[at] = None;
-            *left -= 1;
+            *slot = None;
+            if !is_new {
+                waits.remove();
+            }
             column.cells[cell] = match value {
                 Ok(value) => {
                     let noted = if is_output {
@@ -728,21 +746,24 @@ impl<'r> Waiting<'r> {
             };
             Ok(false)
         };
-        if self.started {
+        if self.begun > 0 {
             self.turns.begin(cx.waker());
-            if let Err(Over) = self.turns.each(0, len, cx.waker(), poll) {
+            let all = self.turns.each(0, self.begun, cx.waker(), |at, cx| {
+                poll(waits, at, false, cx)
+            });
+            if let Err(Over) = all {
                 return Poll::Ready(());
             }
-        } else {
-            self.started = true;
-            for at in 0..len {
-                let mut cx = TaskContext::from_waker(self.turns.waker(at, cx.waker()));
-                if let Err(Over) = poll(at, &mut cx) {
-                    return Poll::Ready(());
-                }
+        }
+        while self.begun < len && waits.has_room() {
+            let at = self.begun;
+            self.begun += 1;
+            let mut cx = TaskContext::from_waker(self.turns.waker(at, cx.waker()));
+            if let Err(Over) = poll(waits, at, true, &mut cx) {
+                return Poll::Ready(());
             }
         }
-        if self.left == 0 {
+        if waits.is_empty() {
             Poll::Ready(())
         } else {
             Poll::Pending
@@ -1073,7 +1094,17 @@ async fn resolve_columns<'r>(
         }
         return done;
     }
-    futures_util::future::join_all(columns).await
+    let mut all = futures_util::future::join_all(columns);
+    let mut waits = Waits::new(base.query_env.spent());
+    poll_fn(|cx| {
+        let columns = Pin::new(&mut all).poll(cx);
+        if columns.is_pending() {
+            // Each may be the future of a resolver, for one of a lot of lists.
+            waits.add_others(fields.len());
+        }
+        columns
+    })
+    .await
 }
 
 /// The objects that are written one after the other, and what is the same for them.

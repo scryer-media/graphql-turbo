@@ -31,7 +31,7 @@ use crate::{
         turns::{BLOCK, Turns},
         value::{Wrote, write_leaf, write_now, write_view},
     },
-    spent::{Ahead, Kept, Noted, Spent},
+    spent::{Ahead, Kept, Noted, Spent, Waits},
     types::introspection_only,
 };
 
@@ -83,7 +83,7 @@ pub(crate) async fn resolve_object<'a>(
     let rows = Row::<Context<'a>>::bytes(listed);
     // The resolvers of plain fields borrow these. An object has one most often.
     let (one, many);
-    let mut fields = Fields::new(parallel);
+    let mut fields = Fields::new(parallel, set.scope.spent());
     fields.together = if straight {
         Together::beside(rows, Ahead::NONE)
     } else {
@@ -564,10 +564,13 @@ struct Fields<'a> {
     late_left: u32,
     /// The values in the slots.
     kept: Kept,
+    /// The fields that wait, but for one: the item of a list that the object is counts
+    /// for that.
+    waits: Waits<'a>,
 }
 
 impl<'a> Fields<'a> {
-    const fn new(parallel: bool) -> Self {
+    const fn new(parallel: bool, spent: &'a Spent) -> Self {
         Fields {
             step: Step::Start,
             parallel,
@@ -584,6 +587,7 @@ impl<'a> Fields<'a> {
             beside: None,
             kept: Kept::new(),
             together: Together::beside(0, Ahead::NONE),
+            waits: Waits::new(spent),
         }
     }
 
@@ -617,6 +621,10 @@ impl<'a> Fields<'a> {
                 self.poll_new(cx, set)?;
             }
             if self.unresolved > 0 {
+                // Of those that run one after the other only one was begun.
+                if self.parallel {
+                    self.waits.add_others(self.unresolved);
+                }
                 self.check_kept(set)?;
                 return Poll::Pending;
             }
@@ -627,6 +635,7 @@ impl<'a> Fields<'a> {
         if self.late_left == 0 {
             Poll::Ready(self.finish(set))
         } else {
+            self.waits.add_others(self.late_left as usize);
             self.check_kept(set)?;
             Poll::Pending
         }

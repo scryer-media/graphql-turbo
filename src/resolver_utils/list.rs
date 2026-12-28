@@ -26,7 +26,7 @@ use crate::{
             write_view,
         },
     },
-    spent::{Kept, Noted},
+    spent::{Kept, Noted, Waits},
 };
 
 /// The items of a list, however it keeps them.
@@ -107,6 +107,7 @@ struct ItemTexts<'a> {
     turns: Turns,
     /// The items that are done.
     kept: Kept,
+    waits: Waits<'a>,
 }
 
 impl<'a> ItemTexts<'a> {
@@ -134,7 +135,8 @@ impl<'a> ItemTexts<'a> {
         scope.check(&mut self.out).map_err(|err| *err)
     }
 
-    /// Adds an item that needs a future, and polls it.
+    /// Adds an item that needs a future, and polls it. Says whether the next one may be
+    /// begun.
     #[inline(never)]
     fn start(
         &mut self,
@@ -143,19 +145,20 @@ impl<'a> ItemTexts<'a> {
         (batch, lender): (&mut Batch, Lender<'_>),
         task: &Waker,
         scope: &WriteScope<'_>,
-    ) -> ServerResult<()> {
+    ) -> ServerResult<bool> {
         let at = self.items.len();
         let waker = self.turns.waker(at, task);
         let mut cx = std::task::Context::from_waker(waker);
         match batch.poll(lender, &mut future, &mut cx)? {
-            Poll::Ready(value) => self.add(value, scope),
+            Poll::Ready(value) => self.add(value, scope).map(|()| true),
             Poll::Pending => {
                 if at == 0 {
                     // Items of one type usually all wait, or none do.
                     self.items.reserve_exact(left.min(MAX_RESERVED));
                 }
                 self.items.push(Item::Waiting(future));
-                Ok(())
+                self.waits.add();
+                Ok(self.waits.has_room())
             }
         }
     }
@@ -221,34 +224,34 @@ impl<'a> ItemTexts<'a> {
 
     /// Polls the items that may go on, and writes those whose turn has come.
     #[inline(never)]
-    fn poll(
-        &mut self,
-        task: &Waker,
-        started: bool,
-        scope: &WriteScope<'_>,
-    ) -> Poll<ServerResult<()>> {
-        if !started {
-            self.turns.begin(task);
-            let mut turns = std::mem::take(&mut self.turns);
-            turns.each(self.written, self.items.len(), task, |at, cx| {
-                if let Item::Waiting(future) = &mut self.items[at] {
-                    let Poll::Ready(value) = future.as_mut().poll(cx)? else {
-                        return Ok(true);
-                    };
-                    if at == self.written {
-                        self.items[at] = Item::Written;
-                        self.write(value, scope)?;
-                        self.written += 1;
-                    } else {
-                        let noted = self.kept.add(&value, scope).map_err(|err| *err)?;
-                        self.items[at] = Item::Done(value, noted);
-                    }
+    fn go_on(&mut self, task: &Waker, scope: &WriteScope<'_>) -> ServerResult<()> {
+        self.turns.begin(task);
+        let mut turns = std::mem::take(&mut self.turns);
+        turns.each(self.written, self.items.len(), task, |at, cx| {
+            if let Item::Waiting(future) = &mut self.items[at] {
+                let Poll::Ready(value) = future.as_mut().poll(cx)? else {
+                    return Ok(true);
+                };
+                self.waits.remove();
+                if at == self.written {
+                    self.items[at] = Item::Written;
+                    self.write(value, scope)?;
+                    self.written += 1;
+                } else {
+                    let noted = self.kept.add(&value, scope).map_err(|err| *err)?;
+                    self.items[at] = Item::Done(value, noted);
                 }
-                self.write_done(scope)?;
-                Ok::<_, ServerError>(false)
-            })?;
-            self.turns = turns;
-        }
+            }
+            self.write_done(scope)?;
+            Ok::<_, ServerError>(false)
+        })?;
+        self.turns = turns;
+        Ok(())
+    }
+
+    /// Ends the text if all of the items are in it. All of them were begun, or one waits.
+    #[inline(never)]
+    fn end(&mut self, scope: &WriteScope<'_>) -> Poll<ServerResult<()>> {
         self.write_done(scope)?;
         if self.is_open() {
             self.out.raw("]");
@@ -338,7 +341,8 @@ pub(super) fn begin_items(
 /// Items that need nothing they do not hold are written directly, without a
 /// future, unless extensions need to see each item resolve. The others are
 /// polled as soon as they are made, so an item that does not have to wait is
-/// written and gone before the next one is made.
+/// written and gone before the next one is made. Only so many wait at once, see
+/// [`Waits`]: the next ones are begun when some of these are done.
 ///
 /// Objects with a `#[graphql(batch)]` resolver that the query selects are
 /// resolved together instead.
@@ -387,13 +391,18 @@ pub(super) async fn resolve_items<'a>(
         room: Room::new(1, items.len()),
         turns: Turns::default(),
         kept: Kept::default(),
+        waits: Waits::new(scope.spent()),
     };
+    let len = items.len();
+    let mut next = begun.items;
     poll_fn(|cx| {
         if started {
-            return texts.poll(cx.waker(), false, &scope);
+            texts.go_on(cx.waker(), &scope)?;
+            if next == len || !texts.waits.has_room() {
+                return texts.end(&scope);
+            }
         }
         started = true;
-        let len = items.len();
         Lender::with(|lender| {
             let mut batch = Batch::default();
             let mut beside = None;
@@ -419,16 +428,20 @@ pub(super) async fn resolve_items<'a>(
                 let future = box_item(item, ctx, field, told, batch, len - index);
                 Ok::<_, Box<ServerError>>(Some(future))
             };
-            for index in begun.items..len {
+            while next < len {
+                let index = next;
+                next += 1;
                 let future = future_of(&mut texts, &mut batch, index).map_err(|err| *err)?;
                 if let Some(future) = future {
                     let batch = (&mut batch, lender);
-                    texts.start(future, len - index, batch, cx.waker(), &scope)?;
+                    if !texts.start(future, len - index, batch, cx.waker(), &scope)? {
+                        break;
+                    }
                 }
             }
             Ok::<_, ServerError>(())
         })?;
-        texts.poll(cx.waker(), true, &scope)
+        texts.end(&scope)
     })
     .await?;
     scope.finish(texts.out)

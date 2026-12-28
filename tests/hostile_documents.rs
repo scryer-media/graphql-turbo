@@ -37,7 +37,7 @@ async fn run(document: &Document) -> (Vec<Response>, Cost, Work) {
 /// How much of a response is not counted yet at most when it is found to be too long.
 const UNCOUNTED: usize = 64 * 1024;
 
-/// How many fields and items wait at once, which is what a dynamic schema allows.
+/// How many fields and items wait at once.
 const WAITING: usize = 16 * 1024;
 
 /// What a document may take.
@@ -91,8 +91,10 @@ impl Bounds {
                 + answers * 4 * written
                 + 2_560 * waiting,
             // A field has 8 bytes of the response at least: a name of one letter, a value of
-            // one, 4 of punctuation, and 2 for the object that it is in.
-            calls: answers * (written / 8),
+            // one, 4 of punctuation, and 2 for the object that it is in. So as many may wait
+            // before there is any text. Then all fields of the object with the last of them
+            // are begun, and one item in each list that it is in, which the document has.
+            calls: answers * (written / 8) + if waiting > 0 { len } else { 0 },
             // What the request has itself is beyond the limit, once for its text and once
             // for its variables.
             values: answers * (limits::INPUT_VALUES + 2 * len),
@@ -161,12 +163,14 @@ async fn a_document_takes_so_much_only() {
     assert!((75..225).contains(&resolved), "{resolved}");
 }
 
-/// What waits has no text yet, so it does not count towards the response.
+/// What waits has no text yet, so it does not count towards the response. There are only so
+/// many that do.
 #[tokio::test]
-#[ignore = "a static schema has no limit for how many items of lists wait at once"]
 async fn lists_that_wait_take_so_much_only() {
-    let document = hostile::waiting_lists(3);
-    let (responses, cost, work) = run(&document).await;
-    check(&document, &responses, cost, &work);
-    assert_eq!(outcome(&responses), document.outcome);
+    for levels in [3, 4] {
+        let document = hostile::waiting_lists(levels);
+        let (responses, cost, work) = run(&document).await;
+        check(&document, &responses, cost, &work);
+        assert_eq!(outcome(&responses), document.outcome);
+    }
 }

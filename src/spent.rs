@@ -37,8 +37,7 @@ pub(crate) struct Spent {
     bytes: AtomicUsize,
     /// The errors of fields. More than fit here do not fit in memory.
     errors: AtomicU32,
-    /// How many fields and items of a schema made at run time wait for something.
-    #[cfg(feature = "dynamic-schema")]
+    /// How many fields and items wait for something, see [`Waits`].
     pending: AtomicU32,
     /// The input values that were read, see [`Values`].
     values: AtomicUsize,
@@ -165,21 +164,6 @@ impl Spent {
         }
     }
 
-    #[cfg(feature = "dynamic-schema")]
-    pub(crate) fn pending(&self) -> u32 {
-        self.pending.load(Ordering::Relaxed)
-    }
-
-    #[cfg(feature = "dynamic-schema")]
-    pub(crate) fn add_pending(&self) {
-        self.pending.fetch_add(1, Ordering::Relaxed);
-    }
-
-    #[cfg(feature = "dynamic-schema")]
-    pub(crate) fn remove_pending(&self, count: u32) {
-        self.pending.fetch_sub(count, Ordering::Relaxed);
-    }
-
     pub(crate) fn bytes_left(&self, limits: &Limits) -> usize {
         let limit = limits.response_bytes;
         limit.saturating_sub(self.bytes.load(Ordering::Relaxed))
@@ -239,6 +223,78 @@ impl Spent {
             own = own.saturating_add(weight_of_all(variables));
         }
         self.own_values.fetch_add(own, Ordering::Relaxed);
+    }
+}
+
+/// How many fields and items of a request wait at once, or of a batch of them. Items of
+/// lists that come after them are not begun before some of these are there. Each list has
+/// one that waits even so, or it would not go on.
+const PENDING_AT_ONCE: u32 = 16 * 1024;
+
+/// How many items of a list wait, or fields of an object. The request counts them too,
+/// until they are done or this is dropped.
+pub(crate) struct Waits<'a> {
+    spent: &'a Spent,
+    count: u32,
+}
+
+impl<'a> Waits<'a> {
+    pub(crate) const fn new(spent: &'a Spent) -> Self {
+        Self { spent, count: 0 }
+    }
+
+    /// Whether none of them waits.
+    #[inline]
+    pub(crate) const fn is_empty(&self) -> bool {
+        self.count == 0
+    }
+
+    /// Whether another one may be begun.
+    #[inline]
+    pub(crate) fn has_room(&self) -> bool {
+        self.count == 0 || self.spent.pending.load(Ordering::Relaxed) < PENDING_AT_ONCE
+    }
+
+    /// One more waits.
+    #[inline]
+    pub(crate) fn add(&mut self) {
+        self.count += 1;
+        self.spent.pending.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// One of them is done.
+    #[inline]
+    pub(crate) fn remove(&mut self) {
+        self.count -= 1;
+        self.spent.pending.fetch_sub(1, Ordering::Relaxed);
+    }
+
+    /// Counts those that wait together with one that is counted already, or that has
+    /// nothing to be counted for: all but one of `count`. They count until this is
+    /// dropped.
+    #[inline]
+    pub(crate) fn add_others(&mut self, count: usize) {
+        if count > self.count as usize + 1 {
+            self.add_up_to(count - 1);
+        }
+    }
+
+    #[inline(never)]
+    fn add_up_to(&mut self, count: usize) {
+        // More do not fit in memory.
+        let count = u32::try_from(count).unwrap_or(u32::MAX);
+        let more = count.saturating_sub(self.count);
+        self.count += more;
+        self.spent.pending.fetch_add(more, Ordering::Relaxed);
+    }
+}
+
+impl Drop for Waits<'_> {
+    #[inline]
+    fn drop(&mut self) {
+        if self.count > 0 {
+            self.spent.pending.fetch_sub(self.count, Ordering::Relaxed);
+        }
     }
 }
 
