@@ -23,7 +23,7 @@ use crate::{
         rows::single_batch_value,
         value::{resolve_inside, resolve_view},
     },
-    types::resolve_meta_field,
+    types::resolve_query_field,
 };
 
 /// A GraphQL object, without its type.
@@ -629,12 +629,15 @@ async fn call_field<'a>(
     ctx: &'a Context<'a>,
     told: Option<&'a Told<'a>>,
 ) -> ServerResult<Called<'a>> {
-    if way.query_root {
-        if planned.field.node.name.node.starts_with('_')
-            && let Some(value) = Box::pin(resolve_meta_field(object, ctx)).await?
-        {
-            return Ok(Called::Done(Some(value)));
-        }
+    if way.query_root
+        && planned.field.node.name.node.starts_with('_')
+        && let Some(field) = ctx
+            .schema_env
+            .registry
+            .query_field(&planned.field.node.name.node)
+    {
+        let value = Box::pin(resolve_query_field(object, ctx, field)).await?;
+        return Ok(Called::Done(Some(value)));
     }
     let (found, slot) = match planned.source {
         Source::Unknown => return Ok(Called::Done(None)),

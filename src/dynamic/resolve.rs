@@ -10,8 +10,7 @@ use futures_util::{
 use graphql_turbo_parser::{Positioned, types::Field};
 
 use crate::{
-    Context, ContextSelectionSet, Error, ErrorCode, Name, SDLExportOptions,
-    ServerError, ServerResult, SimpleObject, Value,
+    Context, ContextSelectionSet, Error, ErrorCode, Name, ServerError, ServerResult, Value,
     apart::{apart, boxed},
     dynamic::{
         FieldFuture, FieldValue, Object, ObjectAccessor, ResolverContext, Schema, Type, TypeRef,
@@ -21,17 +20,12 @@ use crate::{
     extensions::ResolveInfo,
     hash::{HashSet, IndexMap},
     int_width::InputRules,
-    parser::types::Selection,
+    parser::types::{Selection, plan::QueryField},
     resolver_utils::{INT_TOO_WIDE, WriteScope, create_value_object, resolve_field_with_hooks},
-    types::{check_introspection, introspection_only, resolve_schema},
+    types::{
+        check_introspection, introspection_only, resolve_schema, resolve_service, resolve_type,
+    },
 };
-
-/// Federation service
-#[derive(SimpleObject)]
-#[graphql(internal, name = "_Service")]
-struct Service {
-    sdl: String,
-}
 
 type BoxFieldFuture<'a> = Pin<Box<dyn Future<Output = ServerResult<(Name, Value)>> + 'a + Send>>;
 
@@ -82,137 +76,94 @@ fn collect_typename_field<'a>(
     )
 }
 
-fn collect_schema_field<'a>(
-    fields: &mut Vec<BoxFieldFuture<'a>>,
-    ctx: &ContextSelectionSet<'a>,
-    field: &'a Positioned<Field>,
-) {
-    let ctx = ctx.clone();
-    fields.push(
-        async move {
-            let ctx_field = ctx.with_field(field);
-            let value = resolve_schema(&ctx_field).await?;
-            Ok((field.node.response_key().node.clone(), value))
-        }
-        .boxed(),
-    );
-}
-
-fn collect_type_field<'a>(
-    fields: &mut Vec<BoxFieldFuture<'a>>,
-    ctx: &ContextSelectionSet<'a>,
-    field: &'a Positioned<Field>,
-) {
-    let ctx = ctx.clone();
-    fields.push(
-        async move {
-            let ctx_field = ctx.with_field(field);
-            if let Err(error) = check_introspection(&ctx_field) {
-                ctx.add_error_for_null(error)?;
-                return Ok((field.node.response_key().node.clone(), Value::Null));
-            }
-            let (_, type_name) = ctx_field.param_value::<String>("name", None)?;
-            let mut ctx_obj = ctx.with_selection_set(&ctx_field.item.node.selection_set);
-            ctx_obj.is_for_introspection = true;
-            let visible_types = ctx.schema_env.registry.find_visible_types(&ctx_field);
-            let value = crate::resolver_utils::resolve_output(
-                &ctx.schema_env
-                    .registry
-                    .types
-                    .get(type_name.as_str())
-                    .filter(|_| visible_types.contains(type_name.as_str()))
-                    .map(|ty| {
-                        crate::model::__Type::new_simple(
-                            &ctx.schema_env.registry,
-                            &visible_types,
-                            ty,
-                        )
-                    }),
-                &ctx_obj,
-                ctx_field.item,
-                None,
-            )
-            .await?;
-            Ok((field.node.response_key().node.clone(), value))
-        }
-        .boxed(),
-    );
-}
-
-fn collect_service_field<'a>(
-    fields: &mut Vec<BoxFieldFuture<'a>>,
-    ctx: &ContextSelectionSet<'a>,
-    field: &'a Positioned<Field>,
-) {
-    let ctx = ctx.clone();
-    fields.push(
-        async move {
-            let ctx_field = ctx.with_field(field);
-            let mut ctx_obj = ctx.with_selection_set(&ctx_field.item.node.selection_set);
-            ctx_obj.is_for_introspection = true;
-
-            let output_type = crate::resolver_utils::resolve_output(
-                &Service {
-                    sdl: ctx
-                        .schema_env
-                        .registry
-                        .export_sdl(SDLExportOptions::new().federation().compose_directive()),
-                },
-                &ctx_obj,
-                ctx_field.item,
-                None,
-            )
-            .await?;
-
-            Ok((field.node.response_key().node.clone(), output_type))
-        }
-        .boxed(),
-    );
-}
-
-fn collect_entities_field<'a>(
+/// A field that every query object has. Directives and extensions are around it as they
+/// are around the others.
+fn collect_query_field<'a>(
     fields: &mut Vec<BoxFieldFuture<'a>>,
     schema: &'a Schema,
+    object: &'a Object,
     ctx: &ContextSelectionSet<'a>,
     parent_value: &'a FieldValue,
+    query_field: QueryField,
     field: &'a Positioned<Field>,
 ) {
     let ctx = ctx.clone();
-    fields.push(
-        async move {
-            let ctx_field = ctx.with_field(field);
-            let entity_resolver = schema.0.entity_resolver.as_ref().ok_or_else(|| {
-                ctx_field.set_error_path(
-                    Error::coded(
-                        ErrorCode::InternalServerError,
-                        "internal: missing entity resolver",
-                    )
-                    .into_server_error(ctx_field.item.pos),
-                )
-            })?;
-            let entity_type = TypeRef::named_list_nn("_Entity");
+    fields.push(boxed(|| async move {
+        let ctx = &ctx.with_field(field);
+        // Where nobody may ask for the schema, the query object has no such field that
+        // extensions could be told of.
+        let allowed = if query_field.is_introspection() {
+            check_introspection(ctx)
+        } else {
+            Ok(())
+        };
+        let result = match allowed {
+            Ok(()) => {
+                let known = &AtomicU64::new(0);
+                let resolve_fut = apart(|| {
+                    run_query_field(schema, object, ctx, parent_value, query_field, known)
+                });
+                futures_util::pin_mut!(resolve_fut);
+                let type_name = Cow::Borrowed(object.name.as_ref());
+                apart(|| resolve_field_with_hooks(ctx, type_name, known, &mut resolve_fut)).await
+            }
+            Err(err) => Err(err),
+        };
+        let nullable = match query_field {
+            QueryField::Type => true,
+            QueryField::Schema | QueryField::Entities | QueryField::Service => false,
+        };
+        finish_field(result, ctx, nullable)
+    }));
+}
 
-            let arguments = ObjectAccessor::arguments(given_arguments(&ctx_field)?);
-
-            let field_future = (entity_resolver)(ResolverContext {
-                ctx: &ctx_field,
-                args: arguments,
-                parent_value,
-            });
-
-            let field_value = match field_future {
-                FieldFuture::Future(fut) => fut
-                    .await
-                    .map_err(|err| ctx_field.set_error_path(err.into_server_error(field.pos)))?,
-                FieldFuture::Value(value) => value,
-            };
-            let value = resolve(schema, &ctx_field, &entity_type, field_value.as_ref(), 0)
-                .await?
-                .unwrap_or_default();
-            Ok((field.node.response_key().node.clone(), value))
+async fn run_query_field<'a>(
+    schema: &'a Schema,
+    object: &'a Object,
+    ctx: &'a Context<'a>,
+    parent_value: &'a FieldValue<'a>,
+    query_field: QueryField,
+    known: &'a AtomicU64,
+) -> ServerResult<Option<Value>> {
+    match query_field {
+        QueryField::Schema => resolve_schema(ctx).await.map(Some),
+        QueryField::Type => resolve_type(ctx).await.map(Some),
+        QueryField::Service => resolve_service(ctx).await.map(Some),
+        QueryField::Entities => {
+            let value = apart(|| call_entity_resolver(schema, ctx, parent_value)).await?;
+            let unwanted = ctx.query_env.extensions.unwanted(
+                known,
+                &object.name,
+                &ctx.item.node.name.node,
+                ctx.is_for_introspection,
+            );
+            let ty = TypeRef::named_list_nn("_Entity");
+            resolve(schema, ctx, &ty, value.as_ref(), unwanted).await
         }
-        .boxed(),
-    );
+    }
+}
+
+async fn call_entity_resolver<'a>(
+    schema: &'a Schema,
+    ctx: &'a Context<'a>,
+    parent_value: &'a FieldValue<'a>,
+) -> ServerResult<Option<FieldValue<'a>>> {
+    let located = |err: Error| ctx.set_error_path(err.into_server_error(ctx.item.pos));
+    let resolver = schema.0.entity_resolver.as_ref().ok_or_else(|| {
+        located(Error::coded(
+            ErrorCode::InternalServerError,
+            "internal: missing entity resolver",
+        ))
+    })?;
+    let args = ObjectAccessor::arguments(given_arguments(ctx)?);
+    match resolver(ResolverContext {
+        ctx,
+        args,
+        parent_value,
+    }) {
+        FieldFuture::Value(value) => Ok(value),
+        FieldFuture::Future(future) => future.await.map_err(located),
+    }
 }
 
 fn collect_field<'a>(
@@ -233,7 +184,7 @@ fn collect_field<'a>(
         let type_name = Cow::Borrowed(object.name.as_ref());
         let result =
             apart(|| resolve_field_with_hooks(ctx, type_name, known, &mut resolve_fut)).await;
-        finish_field(result, ctx, field_def)
+        finish_field(result, ctx, field_def.ty.is_nullable())
     }));
 }
 
@@ -282,7 +233,7 @@ async fn call_field<'a>(
 fn finish_field(
     result: ServerResult<Option<Value>>,
     ctx: &Context<'_>,
-    field_def: &crate::dynamic::Field,
+    nullable: bool,
 ) -> ServerResult<(Name, Value)> {
     let name = &ctx.item.node.response_key().node;
     let value = match result {
@@ -298,7 +249,7 @@ fn finish_field(
             } else {
                 err
             };
-            if !field_def.ty.is_nullable() {
+            if !nullable {
                 return Err(err);
             }
             ctx.add_error_for_null(err)?;
@@ -317,6 +268,8 @@ fn field_futures<'a>(
 ) -> Vec<BoxFieldFuture<'a>> {
     let mut fields = Vec::with_capacity(grouped_fields.len());
     let into = &mut fields;
+    let registry = &ctx.schema_env.registry;
+    let is_query = object.name == registry.query_type;
     let closed = introspection_only(ctx.schema_env, ctx.query_env);
     for field in grouped_fields.values() {
         if field.node.name.node == "__typename" {
@@ -324,37 +277,23 @@ fn field_futures<'a>(
             continue;
         }
 
-        if object.name == schema.0.env.registry.query_type {
-            // is query root
-            if field.node.name.node == "__schema" {
-                collect_schema_field(into, ctx, field);
-                continue;
-            } else if field.node.name.node == "__type" {
-                collect_type_field(into, ctx, field);
-                continue;
-            }
-        }
+        let query_field = if is_query {
+            registry.query_field(&field.node.name.node)
+        } else {
+            None
+        };
 
         // Before anything that could give the field a value.
-        if closed {
+        if closed && !query_field.is_some_and(QueryField::is_introspection) {
             into.push(
                 async move { Ok((field.node.response_key().node.clone(), Value::Null)) }.boxed(),
             );
             continue;
         }
 
-        if object.name == schema.0.env.registry.query_type {
-            if ctx.schema_env.registry.enable_federation
-                && field.node.name.node == "_service"
-            {
-                collect_service_field(into, ctx, field);
-                continue;
-            } else if ctx.schema_env.registry.enable_federation
-                && field.node.name.node == "_entities"
-            {
-                collect_entities_field(into, schema, ctx, parent_value, field);
-                continue;
-            }
+        if let Some(query_field) = query_field {
+            collect_query_field(into, schema, object, ctx, parent_value, query_field, field);
+            continue;
         }
 
         if let Some(field_def) = object.fields.get(field.node.name.node.as_str()) {

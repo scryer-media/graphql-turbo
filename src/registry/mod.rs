@@ -29,6 +29,8 @@ pub use static_desc::*;
 pub use type_index::TypeIndex;
 
 pub use crate::model::{__DirectiveLocation, location_traits};
+#[cfg(feature = "resolvers")]
+use crate::parser::types::plan::QueryField;
 use crate::{
     Any, Context, ID, InputType, InputValueError, InputValueResult, IntWidth, OutputType,
     Positioned, ScalarType, ServerResult, SubscriptionType, Value,
@@ -2275,6 +2277,20 @@ impl Registry {
             public: true,
             max_age,
         }
+    }
+
+    /// Which of the fields that every query object has goes by a name.
+    #[cfg(feature = "resolvers")]
+    pub(crate) fn query_field(&self, name: &str) -> Option<QueryField> {
+        let field = match name {
+            "__schema" => QueryField::Schema,
+            "__type" => QueryField::Type,
+            "_entities" => QueryField::Entities,
+            "_service" => QueryField::Service,
+            _ => return None,
+        };
+        let is_there = field.is_introspection() || self.enable_federation || self.has_entities();
+        is_there.then_some(field)
     }
 
     /// Whether operations start at this object.

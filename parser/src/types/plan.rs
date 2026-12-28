@@ -285,6 +285,30 @@ pub enum Source {
     Unknown,
 }
 
+/// A field that every query object has, whatever its table says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QueryField {
+    /// `__schema`.
+    Schema,
+    /// `__type`.
+    Type,
+    /// `_entities`, for federation.
+    Entities,
+    /// `_service`, for federation.
+    Service,
+}
+
+impl QueryField {
+    /// Whether it is about the schema, as all there is to ask for may be.
+    #[must_use]
+    pub fn is_introspection(self) -> bool {
+        match self {
+            Self::Schema | Self::Type => true,
+            Self::Entities | Self::Service => false,
+        }
+    }
+}
+
 impl Plans {
     fn iter(&self) -> impl Iterator<Item = &Plan> {
         let first = self.first.get();

@@ -5,7 +5,13 @@
 
 #![cfg(feature = "dynamic-schema")]
 
-use std::time::Duration;
+use std::{
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
 
 use futures_util::StreamExt;
 use graphql_turbo::{
@@ -17,7 +23,9 @@ use graphql_turbo::{
         SchemaBuilder, SchemaError, Subscription, SubscriptionField, SubscriptionFieldFuture,
         TypeRef,
     },
-    extensions::BoxFuture,
+    extensions::{
+        BoxFuture, Extension, ExtensionContext, ExtensionFactory, NextResolve, ResolveInfo,
+    },
     validators::{max_items, max_length, maximum},
     value,
 };
@@ -493,4 +501,131 @@ fn an_input_field_has_its_own_tags() {
     let sdl = schema.sdl_with_options(options);
     assert!(sdl.contains(r#"a: Int @tag(name: "field")"#), "{sdl}");
     assert!(sdl.contains(r#"input Input @tag(name: "object")"#), "{sdl}");
+}
+
+/// Answers for the field without its resolver.
+struct Nobody;
+
+impl CustomDirective for Nobody {
+    fn resolve_field<'a>(
+        &'a self,
+        _ctx: &'a Context<'_>,
+        _resolve: ResolveFut<'a>,
+    ) -> BoxFuture<'a, ServerResult<Option<Value>>> {
+        Box::pin(async { Ok(Some(Value::List(Vec::new()))) })
+    }
+}
+
+#[CustomDirectiveMacro(location = "Field")]
+fn nobody() -> impl CustomDirective {
+    Nobody
+}
+
+/// Notes the fields of the query that it is told of.
+#[derive(Clone, Default)]
+struct Told(Arc<Mutex<Vec<String>>>);
+
+impl ExtensionFactory for Told {
+    fn create(&self) -> Arc<dyn Extension> {
+        Arc::new(self.clone())
+    }
+}
+
+impl Extension for Told {
+    fn resolve<'a>(
+        &'a self,
+        ctx: &'a ExtensionContext<'_>,
+        info: ResolveInfo<'a>,
+        next: NextResolve<'a>,
+    ) -> BoxFuture<'a, ServerResult<Option<Value>>> {
+        Box::pin(async move {
+            if info.path_node.parent.is_none() {
+                let mut told = self.0.lock().unwrap();
+                told.push(format!("{}: {}", info.name, info.return_type));
+            }
+            next.run(ctx, info).await
+        })
+    }
+}
+
+/// The entity resolver was called past the directives and the extensions.
+#[tokio::test]
+async fn directives_and_extensions_are_around_the_entities() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let told = Told::default();
+    let user = Object::new("User")
+        .field(Field::new("id", TypeRef::named_nn(TypeRef::ID), |_| {
+            FieldFuture::from_value(Some(Value::from("1")))
+        }))
+        .key("id");
+    let value = Field::new("value", TypeRef::named(TypeRef::INT), |_| {
+        FieldFuture::from_value(None)
+    });
+    let counted = calls.clone();
+    let schema = Schema::build("Query", None, None)
+        .register(Object::new("Query").field(value))
+        .register(user)
+        .directive(nobody)
+        .extension(told.clone())
+        .entity_resolver(move |_| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            let user = FieldValue::owned_any(()).with_type("User");
+            FieldFuture::Value(Some(FieldValue::list([user])))
+        })
+        .finish()
+        .unwrap();
+
+    let of = |directive: &str| {
+        format!(
+            r#"{{ _entities(representations: [{{ __typename: "User", id: "1" }}]) {directive} {{
+                ... on User {{ id }}
+            }} }}"#
+        )
+    };
+    let response = schema.execute(of("@nobody")).await;
+    assert_eq!(
+        response.into_result().unwrap().data,
+        value!({ "_entities": [] })
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_eq!(*told.0.lock().unwrap(), ["_entities: [_Entity]!"]);
+
+    let response = schema.execute(of("")).await;
+    assert_eq!(
+        response.into_result().unwrap().data,
+        value!({ "_entities": [{ "id": "1" }] })
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+/// It is so for the other fields that every query has, as in a schema of types.
+#[tokio::test]
+async fn directives_and_extensions_are_around_the_fields_of_every_query() {
+    let told = Told::default();
+    let value = InputValue::new("value", TypeRef::named(TypeRef::INT));
+    let schema = build(echo(value))
+        .enable_federation()
+        .directive(nobody)
+        .extension(told.clone())
+        .finish()
+        .unwrap();
+    let query = r#"{
+        __typename
+        _service { __typename }
+        __type(name: "Query") { name }
+        other: __type(name: "Query") @nobody { name }
+    }"#;
+    assert_eq!(
+        schema.execute(query).await.into_result().unwrap().data,
+        value!({
+            "__typename": "Query",
+            "_service": { "__typename": "_Service" },
+            "__type": { "name": "Query" },
+            "other": [],
+        })
+    );
+    assert_eq!(
+        *told.0.lock().unwrap(),
+        ["_service: _Service!", "__type: __Type", "__type: __Type"]
+    );
 }

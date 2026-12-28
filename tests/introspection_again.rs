@@ -77,3 +77,52 @@ async fn the_schema_in_a_field_is_another_one() {
         );
     }
 }
+
+/// Runs a query that asks for `__type` with a variable, which is null, for its name.
+async fn with_null(schema: &impl Executor, query: &str) -> (Value, Vec<PathSegment>) {
+    let variables = Variables::from_value(value!({ "n": null }));
+    let mut response = schema
+        .execute(Request::new(query).variables(variables))
+        .await;
+    assert_eq!(response.errors.len(), 1);
+    (response.data, response.errors.remove(0).path().to_vec())
+}
+
+fn path(names: &[&str]) -> Vec<PathSegment> {
+    let names = names.iter();
+    names
+        .map(|name| PathSegment::Field(name.to_string()))
+        .collect()
+}
+
+/// `__type` may be null, so an error in it is no error of the whole.
+#[cfg(feature = "dynamic-schema")]
+#[tokio::test]
+async fn an_error_in_a_type_leaves_the_other_fields_of_a_dynamic_schema() {
+    use graphql_turbo::dynamic::*;
+
+    let ok = Field::new("ok", TypeRef::named_nn(TypeRef::BOOLEAN), |_| {
+        FieldFuture::from_value(Some(Value::from(true)))
+    });
+    let again = Field::new("again", TypeRef::named("Query"), |_| {
+        FieldFuture::Value(Some(FieldValue::owned_any(())))
+    });
+    let schema = Schema::build("Query", None, None)
+        .register(Object::new("Query").field(ok).field(again))
+        .finish()
+        .unwrap();
+
+    let query = r#"query($n: String = "Query") { ok t: __type(name: $n) { name } }"#;
+    assert_eq!(
+        with_null(&schema, query).await,
+        (value!({ "ok": true, "t": null }), path(&["t"]))
+    );
+    let query = r#"query($n: String = "Query") { again { ok __type(name: $n) { name } } }"#;
+    assert_eq!(
+        with_null(&schema, query).await,
+        (
+            value!({ "again": { "ok": true, "__type": null } }),
+            path(&["again", "__type"])
+        )
+    );
+}

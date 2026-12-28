@@ -6,6 +6,7 @@ use crate::{
     context::QueryEnv,
     introspection::KnownSchema,
     model::{__Schema, __Type},
+    parser::types::plan::QueryField,
     registry::SDLExportOptions,
     resolver_utils::{ObjectRef, find_entity_params, resolve_entity, resolve_output},
     schema::IntrospectionMode,
@@ -91,64 +92,52 @@ pub(crate) async fn resolve_schema(ctx: &Context<'_>) -> ServerResult<Value> {
     Ok(value)
 }
 
-/// Resolves one of the fields that every query object has. `None` for any other.
-pub(crate) async fn resolve_meta_field(
+/// Resolves `__type`.
+pub(crate) async fn resolve_type(ctx: &Context<'_>) -> ServerResult<Value> {
+    if let Err(error) = check_introspection(ctx) {
+        ctx.add_error_for_null(error)?;
+        return Ok(Value::Null);
+    }
+    let (_, type_name) = ctx.param_value::<String>("name", None)?;
+    let mut ctx_obj = ctx.with_selection_set(&ctx.item.node.selection_set);
+    ctx_obj.is_for_introspection = true;
+    let registry = &ctx.schema_env.registry;
+    let visible_types = registry.find_visible_types(ctx);
+    let ty = registry
+        .types
+        .get(type_name.as_str())
+        .filter(|_| visible_types.contains(type_name.as_str()))
+        .map(|ty| __Type::new_simple(registry, &visible_types, ty));
+    resolve_output(&ty, &ctx_obj, ctx.item, None).await
+}
+
+/// Resolves `_service`.
+pub(crate) async fn resolve_service(ctx: &Context<'_>) -> ServerResult<Value> {
+    let mut ctx_obj = ctx.with_selection_set(&ctx.item.node.selection_set);
+    ctx_obj.is_for_introspection = true;
+    let options = SDLExportOptions::new().federation().compose_directive();
+    let service = Service {
+        sdl: ctx.schema_env.registry.export_sdl(options),
+    };
+    resolve_output(&service, &ctx_obj, ctx.item, None).await
+}
+
+/// Resolves one of the fields that every query object has.
+pub(crate) async fn resolve_query_field(
     root: ObjectRef<'_>,
     ctx: &Context<'_>,
-) -> ServerResult<Option<Value>> {
-    if ctx.item.node.name.node == "__schema" {
-        return resolve_schema(ctx).await.map(Some);
-    } else if ctx.item.node.name.node == "__type" {
-        if let Err(error) = check_introspection(ctx) {
-            ctx.add_error_for_null(error)?;
-            return Ok(Some(Value::Null));
-        }
-        let (_, type_name) = ctx.param_value::<String>("name", None)?;
-        let mut ctx_obj = ctx.with_selection_set(&ctx.item.node.selection_set);
-        ctx_obj.is_for_introspection = true;
-        let visible_types = ctx.schema_env.registry.find_visible_types(ctx);
-        return resolve_output(
-            &ctx.schema_env
-                .registry
-                .types
-                .get(type_name.as_str())
-                .filter(|_| visible_types.contains(type_name.as_str()))
-                .map(|ty| __Type::new_simple(&ctx.schema_env.registry, &visible_types, ty)),
-            &ctx_obj,
-            ctx.item,
-            None,
-        )
-        .await
-        .map(Some);
-    } else if !matches!(ctx.item.node.name.node.as_str(), "_entities" | "_service") {
-        return Ok(None);
-    }
-
-    if ctx.schema_env.registry.enable_federation || ctx.schema_env.registry.has_entities() {
-        if ctx.item.node.name.node == "_entities" {
+    field: QueryField,
+) -> ServerResult<Value> {
+    match field {
+        QueryField::Schema => resolve_schema(ctx).await,
+        QueryField::Type => resolve_type(ctx).await,
+        QueryField::Service => resolve_service(ctx).await,
+        QueryField::Entities => {
             let (_, representations) = ctx.param_value::<Vec<Any>>("representations", None)?;
             let find = representations.iter().enumerate();
             let find = find.map(|(idx, item)| find_entity(root, ctx.with_index(idx), &item.0));
-            let res = futures_util::future::try_join_all(find).await?;
-            return Ok(Some(Value::List(res)));
-        } else if ctx.item.node.name.node == "_service" {
-            let mut ctx_obj = ctx.with_selection_set(&ctx.item.node.selection_set);
-            ctx_obj.is_for_introspection = true;
-            return resolve_output(
-                &Service {
-                    sdl: ctx
-                        .schema_env
-                        .registry
-                        .export_sdl(SDLExportOptions::new().federation().compose_directive()),
-                },
-                &ctx_obj,
-                ctx.item,
-                None,
-            )
-            .await
-            .map(Some);
+            let entities = futures_util::future::try_join_all(find).await?;
+            Ok(Value::List(entities))
         }
     }
-
-    Ok(None)
 }
