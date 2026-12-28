@@ -3,15 +3,15 @@
 
 //! Which limits a request is held to: those of the schema, or the largest safe ones.
 
-#![cfg(feature = "dynamic-schema")]
+#![cfg(all(feature = "dynamic-schema", feature = "big-numbers"))]
 
 use std::sync::Arc;
 
 use futures_util::{Stream, StreamExt, future::BoxFuture};
 use graphql_turbo::{
-    AnyExecutor, BatchRequest, BatchResponse, CustomDirective, Data, Directive, EmptyMutation,
-    EmptySubscription, ErrorCode, Executor, LimitMode, Request, Response, Schema, SchemaBuilder,
-    ServerResult, Subscription, Value, Variables,
+    AnyExecutor, BatchRequest, BatchResponse, BigDecimal, BigInt, Bytes, CustomDirective, Data,
+    Directive, EmptyMutation, EmptySubscription, ErrorCode, Executor, IntWidth, LimitMode, Request,
+    Response, Schema, SchemaBuilder, ServerResult, Subscription, Value, Variables,
     dynamic::{self, FieldFuture, FieldValue, TypeRef},
     extensions::{Extension, ExtensionContext, ExtensionFactory, NextPrepareRequest},
     http::{RequestOptions, parse_query_string, receive_batch_body, receive_json},
@@ -49,6 +49,18 @@ impl Query {
         Some(numbers.into_iter().sum())
     }
 
+    async fn digits(&self, value: BigInt) -> usize {
+        value.as_str().len()
+    }
+
+    async fn decimal(&self, value: BigDecimal) -> usize {
+        value.as_str().len()
+    }
+
+    async fn len(&self, value: Bytes) -> usize {
+        value.0.len()
+    }
+
     #[graphql(complexity = "numbers.len()")]
     async fn count(&self, numbers: Vec<i32>) -> usize {
         numbers.len()
@@ -62,6 +74,17 @@ impl CustomDirective for Plain {}
 #[Directive(location = "Field")]
 fn plain() -> impl CustomDirective {
     Plain
+}
+
+/// A field with an argument, which answers with the length that `length` finds.
+fn length_of(name: &str, ty: &str, length: fn(&str) -> usize) -> dynamic::Field {
+    dynamic::Field::new(name, TypeRef::named_nn(TypeRef::INT), move |ctx| {
+        FieldFuture::new(async move {
+            let value = ctx.args.try_get("value")?;
+            Ok(Some(Value::from(length(value.string()?))))
+        })
+    })
+    .argument(dynamic::InputValue::new("value", TypeRef::named_nn(ty)))
 }
 
 fn query() -> dynamic::Object {
@@ -101,6 +124,13 @@ fn query() -> dynamic::Object {
                 TypeRef::named_nn_list_nn(TypeRef::INT),
             )),
         )
+        .field(length_of("digits", "BigInt", str::len))
+        .field(length_of("decimal", "BigDecimal", |text| {
+            BigDecimal::parse_with_limit(text, u32::MAX).map_or(0, |value| value.as_str().len())
+        }))
+        .field(length_of("len", "Bytes", |text| {
+            Bytes::parse_with_limit(text, u32::MAX).map_or(0, |value| value.0.len())
+        }))
 }
 
 fn build() -> SchemaBuilder<Query, EmptyMutation, EmptySubscription> {
@@ -324,6 +354,106 @@ async fn each_limit_of_the_execution_follows_the_mode() {
             }
             let free = schema.execute(again().limit_mode(SafeMax)).await;
             assert_eq!(serde_json::to_value(&free).unwrap(), answer);
+        }
+    }
+}
+
+/// A scalar has no error of its own for a limit. The rules are the same for a value in the
+/// query and for one of a variable, and those of the schema again for the next request.
+#[tokio::test]
+async fn the_limits_of_one_value_follow_the_mode() {
+    let digits = "1".repeat(4_097);
+    let zeros = format!("1{}", "0".repeat(4_096));
+    // 16 MiB and 2 bytes, as text.
+    let bytes = "AAAA".repeat(5_592_406);
+    let cases = [
+        (both!(), "BigInt", "digits", digits.as_str(), json!(4_097)),
+        (
+            both!(),
+            "BigDecimal",
+            "decimal",
+            "1e4096",
+            json!(zeros.len()),
+        ),
+        (both!(), "Bytes", "len", bytes.as_str(), json!(16_777_218)),
+        (
+            both!(.limit_big_number_digits(4)),
+            "BigInt",
+            "digits",
+            "12345",
+            json!(5),
+        ),
+        (
+            both!(.limit_decoded_bytes(3)),
+            "Bytes",
+            "len",
+            "Zm9vYg==",
+            json!(4),
+        ),
+    ];
+    for (schemas, ty, field, sent, length) in cases {
+        for schema in schemas {
+            let variable = || {
+                let variables = Variables::from_value(value!({ "v": sent }));
+                Request::new(format!("query($v: {ty}!) {{ {field}(value: $v) }}"))
+                    .variables(variables)
+            };
+            let literal = || Request::new(format!("{{ {field}(value: \"{sent}\") }}"));
+            for request in [&variable as &dyn Fn() -> Request, &literal] {
+                for mode in [Strict, SafeMax, Strict] {
+                    let response = schema.execute(request().limit_mode(mode)).await;
+                    match mode {
+                        Strict => {
+                            assert_eq!(response.errors[0].code, Some(ErrorCode::BadUserInput))
+                        }
+                        SafeMax => {
+                            let sent = serde_json::to_value(&response).unwrap();
+                            assert_eq!(sent, json!({ "data": { field: length } }));
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// What the setter says is more than the safe maximum, or the safe maximum is.
+#[tokio::test]
+async fn the_larger_number_of_digits_is_in_force() {
+    for (schemas, limits) in [
+        (both!(), [(Strict, 4_096), (SafeMax, 1_000_000)]),
+        (
+            both!(.limit_big_number_digits(1_000_010)),
+            [(Strict, 1_000_010), (SafeMax, 1_000_010)],
+        ),
+    ] {
+        for schema in schemas {
+            for (mode, limit) in limits {
+                for (digits, is_ok) in [(limit, true), (limit + 1, false)] {
+                    // The number 1 with zeros after it.
+                    let query = format!("{{ decimal(value: \"1e{}\") }}", digits - 1);
+                    let request = Request::new(query).limit_mode(mode);
+                    let response = schema.execute(request).await;
+                    assert_eq!(response.is_ok(), is_ok, "{mode:?} {digits}");
+                }
+            }
+        }
+    }
+}
+
+/// How wide an `Int` is, is no limit.
+#[tokio::test]
+async fn the_width_of_an_int_is_the_same_in_each_mode() {
+    let query = "{ sum(numbers: [2147483648]) }";
+    for (schemas, is_ok) in [
+        (both!(), false),
+        (both!(.int_width(IntWidth::Bits64)), true),
+    ] {
+        // The one of Rust types has numbers of 32 bits behind it.
+        let [_, dynamic] = schemas;
+        for mode in [Strict, SafeMax] {
+            let response = dynamic.execute(Request::new(query).limit_mode(mode)).await;
+            assert_eq!(response.is_ok(), is_ok, "{mode:?}");
         }
     }
 }

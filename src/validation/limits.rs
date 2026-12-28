@@ -229,7 +229,10 @@ impl Limits {
         aliases: None,
         complexity: None,
         depth: None,
-        input: InputRules::DEFAULT,
+        // Those of one value. The text of a number has what it stands for counted by
+        // `input_values`, also where an exponent makes it longer, and bytes take less than
+        // their text.
+        input: InputRules::SAFE_MAX,
     };
 
     /// The larger of each limit and [`Self::SAFE_MAX`]. What only says how a request is
@@ -283,7 +286,7 @@ impl Limits {
             aliases: safe.aliases,
             complexity: safe.complexity,
             depth: safe.depth,
-            input,
+            input: input.or_safe_max(),
         }
     }
 
