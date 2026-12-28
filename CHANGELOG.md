@@ -59,6 +59,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that are compared, one for each, and the way through fragments that spread others.
   Neither was counted. A pair of long arguments is compared once, and the rest of a
   chain of fragments is collected once.
+- A complexity that depends on many arguments of a field goes through those that are
+  written once, and not again for each.
 
 ### Added
 

@@ -9,7 +9,7 @@ use std::{
 
 use graphql_turbo_value::Value;
 
-use crate::hash::IndexMap;
+use crate::hash::{HashMap, IndexMap};
 use crate::{
     ErrorCode, ErrorExtensionValues, InputType, Name, Pos, Positioned, ServerError, ServerResult,
     Variables,
@@ -82,6 +82,43 @@ pub struct VisitorContext<'a> {
     pub(crate) has_default: bool,
     fragments: &'a IndexMap<Name, Positioned<FragmentDefinition>>,
     definitions: RefCell<LastDefinitions>,
+    written: RefCell<LastArguments>,
+}
+
+/// Where the arguments are of the field that was asked for one last, by name. Only
+/// for many of them, few are found sooner without.
+#[derive(Default)]
+struct LastArguments {
+    at: usize,
+    index: HashMap<Name, usize>,
+}
+
+impl LastArguments {
+    const FEW: usize = 16;
+
+    /// The first one with the name.
+    fn find<'f>(&mut self, field: &'f Field, name: &str) -> Option<&'f Positioned<Value>> {
+        let arguments = &field.arguments;
+        let read = |(name, _): &(Positioned<Name>, _)| {
+            #[cfg(test)]
+            NAMES_READ.set(NAMES_READ.get() + 1);
+            name.node.clone()
+        };
+        if arguments.len() <= Self::FEW {
+            return field.get_argument(name);
+        }
+        let at = arguments.as_ptr().addr();
+        if self.at != at {
+            self.at = at;
+            self.index.clear();
+            for (at, argument) in arguments.iter().enumerate() {
+                self.index.entry(read(argument)).or_insert(at);
+            }
+        }
+        arguments
+            .get(*self.index.get(name)?)
+            .map(|(_, value)| value)
+    }
 }
 
 /// Where the variables are of the operation whose arguments were asked for last,
@@ -182,6 +219,7 @@ impl<'a> VisitorContext<'a> {
             has_default: false,
             fragments: &doc.fragments,
             definitions: RefCell::default(),
+            written: RefCell::default(),
         }
     }
 
@@ -338,7 +376,7 @@ impl<'a> VisitorContext<'a> {
             Ok(value)
         };
         argument.find(
-            field.get_argument(name),
+            self.written.borrow_mut().find(field, name),
             None,
             &variable,
             || self.values,
@@ -896,6 +934,8 @@ fn visit_inline_fragment<'a, V: Visitor<'a>>(
 
 #[cfg(test)]
 thread_local! {
+    /// How many names of arguments were looked at on this thread.
+    static NAMES_READ: Cell<usize> = const { Cell::new(0) };
     /// How many errors were made on this thread, whether or not they were kept.
     pub(crate) static ERRORS_MADE: Cell<usize> = const { Cell::new(0) };
 }
@@ -953,6 +993,7 @@ impl From<RuleError> for ServerError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::parser::parse_query;
 
     #[test]
     fn a_memo_tells_apart_what_shares_a_place() {
@@ -965,5 +1006,30 @@ mod tests {
             assert_eq!(memo.get(16, "b", || None), None);
             assert_eq!(memo.get(16, "b", || unreachable!()), None);
         }
+    }
+
+    /// The complexity of a field may depend on many of its arguments.
+    #[test]
+    fn arguments_are_read_once_for_the_complexity() {
+        let mut arguments = "a0: 7 ".repeat(1000);
+        for n in 0..64 {
+            arguments += &format!("a{n}: {n} ");
+        }
+        let document = parse_query(format!("{{ value({arguments}) }}")).unwrap();
+        let operation = document.operations.iter().next().unwrap().1;
+        let Selection::Field(field) = &operation.node.selection_set.node.items[0].node else {
+            unreachable!();
+        };
+        let registry = registry::Registry::default();
+        let ctx = VisitorContext::new(&registry, &document, None, None);
+        for n in 0..64 {
+            let value = ctx.param_value::<Option<i32>>(&[], &field.node, &format!("a{n}"), None);
+            // The first one of a name counts.
+            assert_eq!(value.unwrap(), Some(if n == 0 { 7 } else { n }));
+        }
+        let missing = ctx.param_value::<Option<i32>>(&[], &field.node, "b", None);
+        assert_eq!(missing.unwrap(), None);
+        let read = NAMES_READ.get();
+        assert!(read <= 1064, "{read} names were read of 1064");
     }
 }
