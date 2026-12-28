@@ -18,8 +18,8 @@ use crate::{
     parser::types::{
         Field, Selection, SelectionSet, TypeCondition,
         plan::{
-            Difference, IMMEDIATE, IMMEDIATE_CHECKED, NOT_IMMEDIATE, Plan, PlannedField, Plans,
-            Settled, Source,
+            Difference, IMMEDIATE, IMMEDIATE_CHECKED, Made, NOT_IMMEDIATE, Plan, PlannedField,
+            Plans, Settled, Source,
         },
     },
     registry::{MetaField, MetaType, MetaTypeName},
@@ -223,17 +223,17 @@ impl<'a> WriteScope<'a> {
                 &*name
             };
             self.query_env.prepared.grew(Plans::PLACE);
-            let build = |selection_set| self.build(selection_set, name, object).map(Arc::new);
-            match self.only_fragment(selection_set, name) {
-                Some(of_all) => {
-                    let plan = of_all.plans.get_or_build(table, || {
-                        self.query_env.prepared.grew(Plans::PLACE);
-                        build(of_all)
-                    });
-                    plan.cloned()
+            if let Some(of_all) = self.only_fragment(selection_set, name) {
+                let plan = of_all.plans.get_or_build(table, || {
+                    self.query_env.prepared.grew(Plans::PLACE);
+                    let plan = self.build(of_all, name, object);
+                    plan.map(|plan| Made::Shared(Arc::new(plan)))
+                })?;
+                if let Made::Shared(plan) = plan {
+                    return Ok(Made::Shared(plan.clone()));
                 }
-                None => build(selection_set),
             }
+            self.build(selection_set, name, object).map(Made::Here)
         });
         plan.map(|plan| &**plan)
     }

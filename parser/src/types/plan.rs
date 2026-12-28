@@ -7,6 +7,7 @@
 use std::{
     borrow::Cow,
     fmt,
+    ops::Deref,
     sync::{
         Arc, OnceLock,
         atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering},
@@ -29,9 +30,27 @@ pub struct Plans {
 struct Node {
     /// [`Plan::table`], to pass by the others without a look at them.
     table: usize,
-    /// All places that only spread the same fragment have one.
-    plan: Arc<Plan>,
+    plan: Made,
     next: OnceLock<Box<Node>>,
+}
+
+/// A plan, and who has it.
+pub enum Made {
+    /// The one selection set.
+    Here(Plan),
+    /// All places that only spread the same fragment.
+    Shared(Arc<Plan>),
+}
+
+impl Deref for Made {
+    type Target = Plan;
+
+    fn deref(&self) -> &Plan {
+        match self {
+            Self::Here(plan) => plan,
+            Self::Shared(plan) => plan,
+        }
+    }
 }
 
 /// How a selection set runs on objects of one type: its fields in order, with
@@ -365,8 +384,8 @@ impl Plans {
     pub fn get_or_build<E>(
         &self,
         table: usize,
-        build: impl FnOnce() -> Result<Arc<Plan>, E>,
-    ) -> Result<&Arc<Plan>, E> {
+        build: impl FnOnce() -> Result<Made, E>,
+    ) -> Result<&Made, E> {
         let mut slot = &self.first;
         let mut build = Some(build);
         let mut made = None;
@@ -433,15 +452,15 @@ mod tests {
         })
     }
 
-    fn shared(plan: Result<Plan, ()>) -> Result<Arc<Plan>, ()> {
-        plan.map(Arc::new)
+    fn here(plan: Result<Plan, ()>) -> Result<Made, ()> {
+        plan.map(Made::Here)
     }
 
     #[test]
     fn a_plan_is_made_once_per_type() {
         let plans = Plans::default();
-        let first = plans.get_or_build(0, || shared(plan("A", 0))).unwrap();
-        plans.get_or_build(1, || shared(plan("B", 1))).unwrap();
+        let first = plans.get_or_build(0, || here(plan("A", 0))).unwrap();
+        plans.get_or_build(1, || here(plan("B", 1))).unwrap();
         let again = plans.get_or_build(0, || Err(())).unwrap();
         assert!(std::ptr::eq(first, again));
         assert!(plans.get_or_build(1, || Err(())).is_ok());
@@ -503,14 +522,14 @@ mod tests {
         assert_eq!(outer.settled(), None);
         let plans = inside(&outer.fields[0]);
         plans
-            .get_or_build(0, || shared(with("A", 0, vec![field(Source::Quick(0), 0)])))
+            .get_or_build(0, || here(with("A", 0, vec![field(Source::Quick(0), 0)])))
             .unwrap();
         // Another Rust type of the same name does not count.
-        plans.get_or_build(1, || shared(plan("A", 1))).unwrap();
+        plans.get_or_build(1, || here(plan("A", 1))).unwrap();
         assert_eq!(outer.settled(), None);
         // It is not looked for the third time.
         assert_eq!(outer.settled(), None);
-        plans.get_or_build(2, || shared(plan("B", 2))).unwrap();
+        plans.get_or_build(2, || here(plan("B", 2))).unwrap();
         assert_eq!(outer.settled(), Some(true));
     }
 
@@ -544,7 +563,7 @@ mod tests {
     fn put(outer: &Plan, inner: Plan) -> &Plan {
         let table = inner.table;
         inside(&outer.fields[0])
-            .get_or_build(table, || shared(Ok(inner)))
+            .get_or_build(table, || here(Ok(inner)))
             .unwrap()
     }
 
@@ -567,7 +586,7 @@ mod tests {
     fn one_type_that_waits_is_enough() {
         let outer = with("Query", 9, vec![field(Source::Nested(0), 2)]).unwrap();
         inside(&outer.fields[0])
-            .get_or_build(0, || shared(with("A", 0, vec![field(Source::Call(0), 0)])))
+            .get_or_build(0, || here(with("A", 0, vec![field(Source::Call(0), 0)])))
             .unwrap();
         assert_eq!(outer.settled(), Some(false));
     }
@@ -582,9 +601,9 @@ mod tests {
                     scope.spawn(move || {
                         let other = format!("T{number}");
                         plans
-                            .get_or_build(number, || shared(plan(&other, number)))
+                            .get_or_build(number, || here(plan(&other, number)))
                             .unwrap();
-                        std::ptr::from_ref(plans.get_or_build(0, || shared(plan("A", 0))).unwrap())
+                        std::ptr::from_ref(plans.get_or_build(0, || here(plan("A", 0))).unwrap())
                             as usize
                     })
                 })
