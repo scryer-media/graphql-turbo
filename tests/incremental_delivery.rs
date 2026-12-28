@@ -97,6 +97,13 @@ impl Node {
     async fn nums(&self) -> Vec<i32> {
         vec![0, 1]
     }
+    /// Fails without waiting, once some of the object may have been written.
+    fn strict(&self) -> Result<i32> {
+        match self.id {
+            2 => Err("strict".into()),
+            id => Ok(id),
+        }
+    }
 }
 
 fn node(gates: &Gates, id: i32) -> Node {
@@ -460,6 +467,17 @@ fn many_parts_with_a_stream() {
     });
 }
 
+/// What an item had written before its error is not sent.
+#[test]
+fn an_item_that_fails_without_waiting() {
+    let mut run = of_rust("{ nodes(count: 3) @stream { id strict } }");
+    run.sends(r#"{"data":{"nodes":[]},"pending":[{"id":"0","path":["nodes"]}],"hasNext":true}"#);
+    run.sends(
+        r#"{"incremental":[{"id":"0","items":[{"id":1,"strict":1}]}],"completed":[{"id":"0","errors":[{"message":"strict","locations":[{"line":1,"column":32}],"path":["nodes",1,"strict"]}]}],"hasNext":false}"#,
+    );
+    run.ends();
+}
+
 #[test]
 fn a_list_of_numbers_in_two_steps() {
     each("{ nums(count: 3) @stream(initialCount: 2) }", |mut run| {
@@ -658,8 +676,13 @@ fn now<T>(future: impl Future<Output = T>) -> T {
     future.now_or_never().unwrap()
 }
 
+/// The JSON of a payload, which has to be JSON whatever else a test expects of it.
 fn text(response: &Response) -> String {
-    String::from_utf8(response.to_json()).unwrap()
+    let text = String::from_utf8(response.to_json()).unwrap();
+    if let Err(err) = serde_json::from_str::<serde_json::Value>(&text) {
+        panic!("{err}: {text}");
+    }
+    text
 }
 
 const EVERYTHING: &str = "{ nums(count: 3) @stream(initialCount: 1) \

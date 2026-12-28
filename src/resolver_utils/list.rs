@@ -336,7 +336,11 @@ impl<'a> ItemTexts<'a> {
                     self.in_text += 1;
                     Ok(true)
                 }
-                Wrote::Failed(err) => Err(err),
+                Wrote::Failed(err) => {
+                    // Those before it may be sent.
+                    self.out.rollback(mark);
+                    Err(err)
+                }
                 Wrote::Waits => {
                     self.out.rollback(mark);
                     Ok(false)
