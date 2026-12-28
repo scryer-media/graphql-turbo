@@ -214,6 +214,8 @@ async fn keep_in_memory<R: futures_util::AsyncRead + Unpin>(
         }
         content.extend_from_slice(chunk);
     }
+    // It is there for as long as the request is, without the room to grow.
+    content.shrink_to_fit();
     Ok(content.into())
 }
 
@@ -348,7 +350,11 @@ mod tests {
                 Err(err) => break Err(err),
             }
             match keep_in_memory(&mut multipart, &mut kept, max).await {
-                Ok(content) => sizes.push(content.len()),
+                Ok(content) => {
+                    sizes.push(content.len());
+                    // Nothing is left of the room that it grew into.
+                    assert_eq!(Vec::from(content).capacity(), 100_000);
+                }
                 Err(err) => break Err(err),
             }
         };
