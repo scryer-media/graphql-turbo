@@ -15,50 +15,49 @@ pub struct NoUndefinedVariables;
 impl<'a> Visitor<'a> for NoUndefinedVariables {
     fn exit_document(&mut self, ctx: &mut VisitorContext<'a>, _doc: &'a ExecutableDocument) {
         let mut reached = std::mem::take(&mut ctx.reached);
-        let usage = &ctx.usage;
-        let mut errors = Vec::new();
-        for index in usage.operations() {
-            if errors.len() > ctx.max_errors {
-                break;
-            }
+        let usage = std::mem::take(&mut ctx.usage);
+        'operations: for index in usage.operations() {
             let (name, operation) = usage.operation(index);
             let variables = Variables::new(&operation.node.variable_definitions);
-            for index in reached.only_from(usage, index) {
+            for index in reached.only_from(&usage, index) {
                 // One error for each variable of a definition, at its last use.
                 let mut undefined = None;
                 for variable in usage.variables(*index) {
                     if variables.find(variable.name).is_some() {
                         continue;
                     }
-                    let at = *undefined
-                        .get_or_insert_with(HashMap::default)
-                        .entry(variable.name)
-                        .or_insert(errors.len());
-                    if at == errors.len() {
-                        let variable = variable.name;
-                        errors.push(RuleError::new(
-                            vec![],
-                            match name {
-                                Some(name) => format!(
-                                    r#"Variable "${}" is not defined by operation "{}""#,
-                                    crate::echo(&variable),
+                    let undefined = undefined.get_or_insert_with(HashMap::default);
+                    if let Some(at) = undefined.get(variable.name) {
+                        let error: Option<&mut RuleError> = ctx.errors.get_mut(*at);
+                        if let Some(pos) = error.and_then(|error| error.locations.last_mut()) {
+                            *pos = variable.pos;
+                        }
+                        continue;
+                    }
+                    undefined.insert(variable.name, ctx.errors.len());
+                    let has_room = ctx.report(|| {
+                        let variable_name = crate::echo(&variable.name);
+                        match name {
+                            Some(name) => RuleError::new(
+                                vec![operation.pos, variable.pos],
+                                format!(
+                                    r#"Variable "${variable_name}" is not defined by operation "{}""#,
                                     crate::echo(name)
                                 ),
-                                None => format!(
-                                    r#"Variable "${}" is not defined"#,
-                                    crate::echo(&variable)
-                                ),
-                            },
-                        ));
+                            ),
+                            None => RuleError::new(
+                                vec![variable.pos],
+                                format!(r#"Variable "${variable_name}" is not defined"#),
+                            ),
+                        }
+                    });
+                    if !has_room {
+                        break 'operations;
                     }
-                    errors[at].locations = match name {
-                        Some(_) => vec![operation.pos, variable.pos],
-                        None => vec![variable.pos],
-                    };
                 }
             }
         }
-        ctx.append_errors(errors);
+        ctx.usage = usage;
         ctx.reached = reached;
     }
 }

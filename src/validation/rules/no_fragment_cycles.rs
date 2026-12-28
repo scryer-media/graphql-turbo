@@ -13,18 +13,18 @@ pub struct NoFragmentCycles;
 
 impl<'a> Visitor<'a> for NoFragmentCycles {
     fn exit_document(&mut self, ctx: &mut VisitorContext<'a>, _doc: &'a ExecutableDocument) {
-        let errors = find_cycles(&ctx.usage);
-        ctx.append_errors(errors);
+        let usage = std::mem::take(&mut ctx.usage);
+        report_cycles(ctx, &usage);
+        ctx.usage = usage;
     }
 }
 
-fn find_cycles(usage: &Usage<'_>) -> Vec<RuleError> {
-    let mut errors = Vec::new();
+fn report_cycles(ctx: &mut VisitorContext<'_>, usage: &Usage<'_>) {
     if usage
         .fragments()
         .all(|index| usage.spreads(index).is_empty())
     {
-        return errors;
+        return;
     }
 
     let mut visited = vec![false; usage.fragments().len()];
@@ -53,10 +53,15 @@ fn find_cycles(usage: &Usage<'_>) -> Vec<RuleError> {
             if let Some(at) = on_path[fragment] {
                 // The spread that leads away from the fragment for the first time.
                 let (index, followed) = path[at];
-                errors.push(RuleError::new(
-                    vec![usage.spreads(index)[followed - 1].pos],
-                    format!("Cannot spread fragment \"{}\"", crate::echo(&spread.name)),
-                ));
+                let has_room = ctx.report(|| {
+                    RuleError::new(
+                        vec![usage.spreads(index)[followed - 1].pos],
+                        format!("Cannot spread fragment \"{}\"", crate::echo(&spread.name)),
+                    )
+                });
+                if !has_room {
+                    return;
+                }
             } else if !visited[fragment] {
                 visited[fragment] = true;
                 on_path[fragment] = Some(path.len());
@@ -64,7 +69,6 @@ fn find_cycles(usage: &Usage<'_>) -> Vec<RuleError> {
             }
         }
     }
-    errors
 }
 
 #[cfg(test)]

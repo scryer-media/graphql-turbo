@@ -312,6 +312,86 @@ mod tests {
         assert_eq!(errors!(rules::VariableInAllowedPosition), wrong_variables);
     }
 
+    #[test]
+    fn no_more_errors_are_made_than_are_kept() {
+        const MANY: usize = 500;
+        let many = |text: fn(usize) -> String| (0..MANY).map(text).collect::<String>();
+        let mut too_many = Vec::new();
+        macro_rules! check {
+            ($rule:expr, $query:expr, $expected:expr $(,)?) => {{
+                let document = parse_query(&$query).unwrap();
+                let before = visitor::ERRORS_MADE.get();
+                let (errors, is_stopped) =
+                    super::test_harness::validate_with_limit(&document, || $rule, 3);
+                let made = visitor::ERRORS_MADE.get() - before;
+                let messages = errors.iter().map(|err| &*err.message).collect::<Vec<_>>();
+                assert_eq!(messages, $expected);
+                assert!(is_stopped);
+                // One more may show that there are too many.
+                if made > 4 {
+                    too_many.push((stringify!($rule), made));
+                }
+            }};
+        }
+
+        let wrong = "Variable \"v\" of type \"Int\" used in position expecting type \"String\"";
+        let list = format!(
+            "query Q($v: Int) {{ complicatedArgs {{ stringListArgField(stringListArg: [{}]) }} }}",
+            "$v ".repeat(MANY),
+        );
+        check!(rules::VariableInAllowedPosition, list, [wrong; 3]);
+        // Also in an operation that is not the first one.
+        let second = format!("query First {{ __typename }} {list}");
+        check!(rules::VariableInAllowedPosition, second, [wrong; 3]);
+
+        let cycles = format!(
+            "{{ __typename }} fragment A on Dog {{ {} }}",
+            "...A ".repeat(MANY)
+        );
+        let cycle = "Cannot spread fragment \"A\"";
+        check!(rules::NoFragmentCycles, cycles, [cycle; 3]);
+
+        check!(
+            rules::NoUndefinedVariables,
+            format!(
+                "{{ complicatedArgs {{ stringListArgField(stringListArg: [{}]) }} }}",
+                many(|n| format!("$u{n} ")),
+            ),
+            [0, 1, 2].map(|n| format!("Variable \"$u{n}\" is not defined")),
+        );
+        check!(
+            rules::NoUnusedVariables,
+            format!(
+                "query({}) {{ __typename }}",
+                many(|n| format!("$z{n}: Int "))
+            ),
+            [0, 1, 2].map(|n| format!("Variable \"$z{n}\" is not used")),
+        );
+        check!(
+            rules::NoUnusedFragments,
+            many(|n| format!("fragment F{n} on Dog {{ name }} ")) + "{ __typename }",
+            [0, 1, 2].map(|n| format!("Fragment \"F{n}\" is never used")),
+        );
+        assert_eq!(too_many, []);
+    }
+
+    #[test]
+    fn an_undefined_variable_is_reported_where_it_is_used_last() {
+        let query =
+            "query Q { dog { a: name(surname: $u) b: name(surname: $w) c: name(surname: $u) } }";
+        let document = parse_query(query).unwrap();
+        let errors =
+            super::test_harness::validate(&document, || rules::NoUndefinedVariables).unwrap_err();
+        let errors = errors.iter().map(ToString::to_string).collect::<Vec<_>>();
+        assert_eq!(
+            errors,
+            [
+                "[1:1, 1:67] Variable \"$u\" is not defined by operation \"Q\"",
+                "[1:1, 1:46] Variable \"$w\" is not defined by operation \"Q\"",
+            ]
+        );
+    }
+
     struct Query;
 
     #[Object(internal)]

@@ -436,10 +436,13 @@ impl<'a> Walk<'a, '_> {
             Some(computed) => {
                 self.computed = true;
                 computed.unwrap_or_else(|err| {
-                    self.errors.push(RuleError {
-                        code: err.code.unwrap_or(ErrorCode::ValidationFailed),
-                        ..RuleError::new(vec![field.pos], err.message)
-                    });
+                    // One more than are kept shows that there are too many.
+                    if self.errors.len() <= self.ctx.max_errors {
+                        self.errors.push(RuleError {
+                            code: err.code.unwrap_or(ErrorCode::ValidationFailed),
+                            ..RuleError::new(vec![field.pos], err.message)
+                        });
+                    }
                     0
                 })
             }
@@ -659,9 +662,24 @@ mod tests {
         let registry =
             Schema::<Query, EmptyMutation, Subscription>::create_registry(Default::default());
         let doc = parse_query(query).unwrap();
-        let ctx = VisitorContext::new(&registry, &doc, None, operation);
+        let mut ctx = VisitorContext::new(&registry, &doc, None, operation);
+        ctx.max_errors = limits.errors;
         let operation = selected_operation(&doc, operation).unwrap();
         calculate(&ctx, operation, limits)
+    }
+
+    #[test]
+    fn no_more_errors_are_kept_than_show_that_there_are_too_many() {
+        let fields = (0..500)
+            .map(|n| format!("a{n}: simpleObjs(count: \"x\") {{ a }} "))
+            .collect::<String>();
+        let limits = Limits {
+            errors: 3,
+            ..NO_LIMITS
+        };
+        let costs = costs_of(&format!("{{ {fields} }}"), None, &limits).unwrap();
+        assert_eq!(costs.errors.len(), 4);
+        assert_eq!(costs.result.selections, 1000);
     }
 
     #[track_caller]

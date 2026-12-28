@@ -11,6 +11,7 @@ use std::sync::OnceLock;
 use crate::{
     futures_util::stream::Stream,
     parser::types::ExecutableDocument,
+    validation::MAX_ERRORS,
     validation::visitor::{RuleError, Visitor, visit},
     *,
 };
@@ -386,16 +387,32 @@ where
     V: Visitor<'a> + 'a,
     F: Fn() -> V,
 {
+    let errors = validate_with_limit(doc, factory, MAX_ERRORS).0;
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors)
+    }
+}
+
+/// The errors that a rule finds, and whether there were more than `max_errors`.
+pub(crate) fn validate_with_limit<'a, V, F>(
+    doc: &'a ExecutableDocument,
+    factory: F,
+    max_errors: usize,
+) -> (Vec<RuleError>, bool)
+where
+    V: Visitor<'a> + 'a,
+    F: Fn() -> V,
+{
     let schema = TEST_HARNESS.get_or_init(|| Schema::new(Query, Mutation, Subscription).unwrap());
     let registry = &schema.0.env.registry;
     let mut ctx = VisitorContext::new(registry, doc, None, None);
+    ctx.max_errors = max_errors;
     let mut visitor = factory();
     visit(&mut visitor, &mut ctx, doc);
-    if ctx.errors.is_empty() {
-        Ok(())
-    } else {
-        Err(ctx.errors)
-    }
+    let is_stopped = ctx.is_stopped();
+    (ctx.errors, is_stopped)
 }
 
 pub(crate) fn expect_passes_rule_<'a, V, F>(doc: &'a ExecutableDocument, factory: F)

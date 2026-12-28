@@ -45,6 +45,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   left out, while fields still referred to it.
 - A carriage return without a line feed ends a line in the positions of errors, as
   the specification says.
+- Validation makes no more errors than `limit_validation_errors` keeps. The rules for
+  undefined, unused and misplaced variables, unused fragments and fragment cycles made
+  one for everything they found, and the calculation of the complexity one for each
+  field. In a document with too many errors, an undefined variable may be reported at
+  an earlier use than its last one.
 
 ### Added
 

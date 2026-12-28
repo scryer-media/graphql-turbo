@@ -211,6 +211,18 @@ impl<'a> VisitorContext<'a> {
         }]);
     }
 
+    /// Reports an error if there is room for one more, and says whether there was.
+    /// Otherwise the error is not even made, and nothing else has to be looked at. A
+    /// rule that can find many errors in one step reports each of them with this.
+    pub(crate) fn report(&mut self, error: impl FnOnce() -> RuleError) -> bool {
+        if self.errors.len() >= self.max_errors {
+            self.stopped = true;
+            return false;
+        }
+        self.errors.push(error());
+        true
+    }
+
     pub(crate) fn append_errors(&mut self, errors: impl IntoIterator<Item = RuleError>) {
         for error in errors {
             if self.errors.len() >= self.max_errors {
@@ -882,6 +894,12 @@ fn visit_inline_fragment<'a, V: Visitor<'a>>(
     v.exit_inline_fragment(ctx, inline_fragment);
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many errors were made on this thread, whether or not they were kept.
+    pub(crate) static ERRORS_MADE: Cell<usize> = const { Cell::new(0) };
+}
+
 #[derive(Debug, PartialEq)]
 pub(crate) struct RuleError {
     pub(crate) code: ErrorCode,
@@ -892,6 +910,8 @@ pub(crate) struct RuleError {
 
 impl RuleError {
     pub(crate) fn new(locations: Vec<Pos>, msg: impl Into<String>) -> Self {
+        #[cfg(test)]
+        ERRORS_MADE.set(ERRORS_MADE.get() + 1);
         Self {
             code: ErrorCode::ValidationFailed,
             locations,

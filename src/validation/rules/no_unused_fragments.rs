@@ -17,27 +17,29 @@ impl<'a> Visitor<'a> for NoUnusedFragments {
             return;
         }
         let mut reached = std::mem::take(&mut ctx.reached);
-        let usage = &ctx.usage;
+        let usage = std::mem::take(&mut ctx.usage);
         let mut operations = usage.operations();
         if let Some(operation) = operations.next() {
-            reached.only_from(usage, operation);
+            reached.only_from(&usage, operation);
         }
         for operation in operations {
-            reached.follow(usage, operation);
+            reached.follow(&usage, operation);
         }
 
-        let mut errors = Vec::new();
         for index in usage.fragments() {
             if let Definition::Fragment(name, fragment) = usage.definition(index)
                 && !reached.contains(index)
+                && !ctx.report(|| {
+                    RuleError::new(
+                        vec![fragment.pos],
+                        format!(r#"Fragment "{}" is never used"#, crate::echo(name)),
+                    )
+                })
             {
-                errors.push(RuleError::new(
-                    vec![fragment.pos],
-                    format!(r#"Fragment "{}" is never used"#, crate::echo(name)),
-                ));
+                break;
             }
         }
-        ctx.append_errors(errors);
+        ctx.usage = usage;
         ctx.reached = reached;
     }
 }
