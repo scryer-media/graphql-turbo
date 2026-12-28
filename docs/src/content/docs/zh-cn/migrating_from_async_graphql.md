@@ -2037,7 +2037,7 @@ impl CustomDirective for Upper {
 | [span 不含个人数据](#tracing-扩展) | 从 `Tracing` 或 `OpenTelemetry` 读取文档或消息的监控 | 重新开启，或使用错误码 |
 | [actix-web 的 `GraphQL` 会回答批量请求](#actix-web-的批量请求) | 依赖其拒绝批量请求的服务器 | `allow_batch(false)` |
 | [`Cache-Control` 更严格](#cache-control) | 缓存 | 为每个可以缓存的字段设置最大时间 |
-| [流中的错误是一个事件](#订阅) | 订阅 | 无需处理，或自己结束流 |
+| [流中的错误会结束订阅](#订阅) | 在 `Err` 之后继续的订阅 | 将失败作为值返回 |
 | [新的游标位数更多](#游标) | `DateTime` 游标 | 无需处理 |
 | [模式会被检查](#模式会被检查) | 服务器启动 | 在测试中构建模式 |
 | [导出的 SDL 不同](#sdl-和内省) | 模式文件及其检查 | 导出一次并提交 |

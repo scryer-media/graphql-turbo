@@ -2037,7 +2037,7 @@ Nothing warns you about these. "Who" says where the difference shows.
 | [Spans have no personal data](#the-extension-tracing) | Dashboards that read the document or messages in `Tracing` or `OpenTelemetry` | Turn them on, or use the codes |
 | [`GraphQL` for actix-web answers batches](#batches-with-actix-web) | Servers that relied on a refusal | `allow_batch(false)` |
 | [`Cache-Control` is stricter](#cache-control) | Caches | Give a max age to every field that may be cached |
-| [An error in a stream is one event](#subscriptions) | Subscriptions | Nothing, or end the stream yourself |
+| [An error in a stream ends it](#subscriptions) | Subscriptions that go on after an `Err` | Return the failure as a value |
 | [New cursors have more digits](#cursors) | `DateTime` cursors | Nothing |
 | [The schema is checked](#the-schema-is-checked) | The start of the server | Build the schema in a test |
 | [The exported SDL differs](#sdl-and-introspection) | Schema files and their checks | Export once and commit |

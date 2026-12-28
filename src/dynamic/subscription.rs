@@ -51,9 +51,14 @@ impl<'a> SubscriptionFieldFuture<'a> {
     /// Each successful item is completed using the field's declared type.
     /// [`FieldValue::NULL`] is a null event, not an object placeholder; use
     /// `FieldValue::owned_any(())` for a payload-free object event.
-    /// An error in the stream is that of one event, as a value that does not fit
-    /// the type is, and does not stop later events. A stream that cannot go on ends
-    /// after it. An error of the future is the only response, as there is no stream.
+    ///
+    /// # Errors
+    ///
+    /// - An error of the future is the only response, as there is no stream.
+    /// - An error that the stream yields is sent as a response, and ends the
+    ///   subscription. What the stream has after it is not asked for.
+    /// - An error of an event, such as a value that does not fit the type or a field
+    ///   that fails, is in the response for that event. Later events are sent.
     pub fn new<Fut, S, T>(future: Fut) -> Self
     where
         Fut: Future<Output = Result<S>> + Send + 'a,
