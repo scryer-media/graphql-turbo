@@ -23,7 +23,8 @@ pub(crate) fn sort_by_name<'a, T: Copy>(items: &mut [T], name: impl Fn(T) -> &'a
     }
 }
 
-pub(crate) fn sort_map<V>(map: &mut IndexMap<Text, V>) {
+/// Returns where each item was before.
+pub(crate) fn sort_map<V>(map: &mut IndexMap<Text, V>) -> Vec<usize> {
     let order = order(&mut map.keys().map(AsRef::as_ref));
     for to in 0..order.len() {
         // What was there may have been swapped with one before this.
@@ -35,6 +36,7 @@ pub(crate) fn sort_map<V>(map: &mut IndexMap<Text, V>) {
             map.swap_indices(from, to);
         }
     }
+    order
 }
 
 #[cfg(test)]

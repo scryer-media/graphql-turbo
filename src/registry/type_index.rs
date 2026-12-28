@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
-use super::{MetaField, MetaInputValue, MetaType, MetaTypeName, Registry, SchemaError, Text};
+use super::{
+    MetaField, MetaInputValue, MetaType, MetaTypeName, Registry, SchemaError, Text, is_system_type,
+};
 use crate::{by_name::sort_map, hash::IndexMap};
 
 /// Where a type is in [`Registry::types`].
 ///
-/// It is there from when the schema is finished, as the types do not change any more
-/// then. Before that a type is looked up by its name.
+/// It is right from when the schema is finished, as the types do not change any more
+/// then. Before that it is where the type was when it was asked for, or unknown, and
+/// [`Registry::index_types`] finds those that are elsewhere by their names.
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TypeIndex(u32);
@@ -20,6 +23,38 @@ impl Default for TypeIndex {
 
 impl TypeIndex {
     const UNKNOWN: Self = Self(u32::MAX);
+
+    pub(crate) fn of(at: usize) -> Self {
+        u32::try_from(at).map_or(Self::UNKNOWN, Self)
+    }
+
+    fn get(self) -> Option<usize> {
+        match self {
+            Self::UNKNOWN => None,
+            Self(at) => usize::try_from(at).ok(),
+        }
+    }
+}
+
+/// Goes from type to type, and to none twice.
+struct Walk {
+    seen: Vec<bool>,
+    left: Vec<usize>,
+}
+
+impl Walk {
+    fn add(&mut self, at: TypeIndex) {
+        if let Some(at) = at.get()
+            && let Some(seen) = self.seen.get_mut(at)
+            && !std::mem::replace(seen, true)
+        {
+            self.left.push(at);
+        }
+    }
+
+    fn add_inputs(&mut self, values: &IndexMap<Text, MetaInputValue>) {
+        values.values().for_each(|value| self.add(value.type_index));
+    }
 }
 
 impl MetaField {
@@ -41,7 +76,7 @@ impl MetaInputValue {
 impl Registry {
     #[inline]
     fn type_at(&self, at: TypeIndex, ty: &str) -> Option<&MetaType> {
-        match self.types.get_index(at.0 as usize) {
+        match at.get().and_then(|at| self.types.get_index(at)) {
             Some((_, ty)) => Some(ty),
             None => self.concrete_type_by_name(ty),
         }
@@ -51,10 +86,76 @@ impl Registry {
     /// over them see.
     pub(crate) fn sort_types(&mut self) {
         if !self.types.keys().is_sorted() {
-            sort_map(&mut self.types);
-            // It goes by where the types were.
-            self.recent = Default::default();
+            let mut places = vec![TypeIndex::UNKNOWN; self.types.len()];
+            for (to, from) in sort_map(&mut self.types).into_iter().enumerate() {
+                places[from] = TypeIndex::of(to);
+            }
+            self.moved(&places);
         }
+    }
+
+    /// Removes the types that nothing in the schema leads to.
+    pub fn remove_unused_types(&mut self) {
+        self.index_types();
+        let mut walk = Walk {
+            seen: vec![false; self.types.len()],
+            left: Vec::new(),
+        };
+        for directive in self.directives.values() {
+            walk.add_inputs(&directive.args);
+        }
+        let roots = [
+            Some(&self.query_type),
+            self.mutation_type.as_ref(),
+            self.subscription_type.as_ref(),
+        ];
+        for root in roots.into_iter().flatten() {
+            walk.add(self.index_of(root));
+        }
+        for (at, ty) in self.types.values().enumerate() {
+            if let MetaType::Object { keys, .. } | MetaType::Interface { keys, .. } = ty
+                && keys.as_ref().is_some_and(|keys| !keys.is_empty())
+            {
+                walk.add(TypeIndex::of(at));
+            }
+        }
+        while let Some((name, ty)) = walk.left.pop().and_then(|at| self.types.get_index(at)) {
+            for interface in self.implements.get(name).into_iter().flatten() {
+                walk.add(self.index_of(interface));
+            }
+            for ty in ty.possible_types().into_iter().flatten() {
+                walk.add(self.index_of(ty));
+            }
+            for field in ty.fields().into_iter().flat_map(IndexMap::values) {
+                walk.add(field.type_index);
+                walk.add_inputs(&field.args);
+            }
+            if let MetaType::InputObject { input_fields, .. } = ty {
+                walk.add_inputs(input_fields);
+            }
+        }
+
+        let mut seen = walk.seen.into_iter();
+        let mut left = 0..;
+        let mut places = Vec::with_capacity(self.types.len());
+        self.types.retain(|name, _| {
+            let is_used = seen.next().unwrap_or(true) || is_system_type(name);
+            let place = is_used.then(|| left.next()).flatten();
+            places.push(place.map_or(TypeIndex::UNKNOWN, TypeIndex::of));
+            is_used
+        });
+        self.moved(&places);
+    }
+
+    /// Tells each field where its type is, after the types moved from the place that
+    /// each of these has among them to the place that it says.
+    fn moved(&mut self, places: &[TypeIndex]) {
+        // It goes by where the types were.
+        self.recent = Default::default();
+        self.each_index(&mut |index| {
+            let place = index.get().and_then(|at| places.get(at));
+            *index = place.copied().unwrap_or_default();
+        });
     }
 
     /// Checks the registry, to which nothing is added after this.
@@ -76,7 +177,7 @@ impl Registry {
     /// Tells each field, argument and input field where its type is.
     fn index_types(&mut self) {
         // They are in the types that are looked in, so that all are found first.
-        let mut found = Vec::new();
+        let mut found = Vec::with_capacity(self.count_indexes());
         for directive in self.directives.values() {
             self.find_types(&directive.args, &mut found);
         }
@@ -85,22 +186,39 @@ impl Registry {
                 self.find_types(input_fields, &mut found);
             }
             for field in ty.fields().into_iter().flat_map(IndexMap::values) {
-                found.push(self.index_of(&field.ty));
+                found.push(self.index_from(field.type_index, &field.ty));
                 self.find_types(&field.args, &mut found);
             }
         }
 
         let mut found = found.into_iter();
+        self.each_index(&mut |index| *index = found.next().unwrap_or_default());
+    }
+
+    fn count_indexes(&self) -> usize {
+        let directives = self.directives.values().map(|it| it.args.len());
+        let types = self.types.values().map(|ty| match ty {
+            MetaType::InputObject { input_fields, .. } => input_fields.len(),
+            MetaType::Object { fields, .. } | MetaType::Interface { fields, .. } => {
+                fields.values().map(|field| 1 + field.args.len()).sum()
+            }
+            MetaType::Scalar { .. } | MetaType::Union { .. } | MetaType::Enum { .. } => 0,
+        });
+        directives.chain(types).sum()
+    }
+
+    /// In the order in which [`index_types`](Self::index_types) finds them.
+    fn each_index(&mut self, call: &mut dyn FnMut(&mut TypeIndex)) {
         for directive in self.directives.values_mut() {
-            put_types(&mut directive.args, &mut found);
+            each_input(&mut directive.args, call);
         }
         for ty in self.types.values_mut() {
             match ty {
-                MetaType::InputObject { input_fields, .. } => put_types(input_fields, &mut found),
+                MetaType::InputObject { input_fields, .. } => each_input(input_fields, call),
                 MetaType::Object { fields, .. } | MetaType::Interface { fields, .. } => {
                     for field in fields.values_mut() {
-                        field.type_index = found.next().unwrap_or_default();
-                        put_types(&mut field.args, &mut found);
+                        call(&mut field.type_index);
+                        each_input(&mut field.args, call);
                     }
                 }
                 MetaType::Scalar { .. } | MetaType::Union { .. } | MetaType::Enum { .. } => {}
@@ -109,24 +227,30 @@ impl Registry {
     }
 
     fn find_types(&self, values: &IndexMap<Text, MetaInputValue>, found: &mut Vec<TypeIndex>) {
-        found.extend(values.values().map(|value| self.index_of(&value.ty)));
+        let index = |value: &MetaInputValue| self.index_from(value.type_index, &value.ty);
+        found.extend(values.values().map(index));
     }
 
-    fn index_of(&self, ty: &str) -> TypeIndex {
-        self.types
-            .get_index_of(MetaTypeName::concrete_typename(ty))
-            .and_then(|at| u32::try_from(at).ok())
-            .map_or(TypeIndex::UNKNOWN, TypeIndex)
+    /// `at` if that is where the type is, and else where one of its name is.
+    fn index_from(&self, at: TypeIndex, ty: &str) -> TypeIndex {
+        let ty = MetaTypeName::concrete_typename(ty);
+        match at.get().and_then(|at| self.types.get_index(at)) {
+            Some((name, _)) if name == ty => at,
+            _ => self.index_of(ty),
+        }
+    }
+
+    /// Where the type of this name is, which has nothing around it.
+    fn index_of(&self, name: &str) -> TypeIndex {
+        let at = self.types.get_index_of(name);
+        at.map_or(TypeIndex::UNKNOWN, TypeIndex::of)
     }
 }
 
-fn put_types(
-    values: &mut IndexMap<Text, MetaInputValue>,
-    found: &mut impl Iterator<Item = TypeIndex>,
-) {
-    for value in values.values_mut() {
-        value.type_index = found.next().unwrap_or_default();
-    }
+fn each_input(values: &mut IndexMap<Text, MetaInputValue>, call: &mut dyn FnMut(&mut TypeIndex)) {
+    values
+        .values_mut()
+        .for_each(|value| call(&mut value.type_index));
 }
 
 #[cfg(all(test, feature = "resolvers"))]
@@ -215,9 +339,47 @@ mod tests {
             assert_eq!(field.concrete_type(registry).unwrap().name(), "Moth");
             field.type_index
         };
+        let set = |registry: &mut Registry, index| {
+            let Some(MetaType::Object { fields, .. }) = registry.types.get_mut("Query") else {
+                unreachable!("it is an object")
+            };
+            fields["moths"].type_index = index;
+        };
+        ty(&registry);
+        set(&mut registry, TypeIndex::UNKNOWN);
         assert_eq!(ty(&registry), TypeIndex::UNKNOWN);
-        registry.finish().unwrap();
+        registry.index_types();
         assert_ne!(ty(&registry), TypeIndex::UNKNOWN);
+        // One that is not right any more, as a directive can move the types.
+        for wrong in [0, 1, 1000] {
+            set(&mut registry, TypeIndex(wrong));
+            registry.finish().unwrap();
+            check(&registry);
+        }
+    }
+
+    /// Only what something leads to is left, and all of it knows where that is.
+    #[test]
+    fn types_that_nothing_leads_to() {
+        let mut registry = Registry::new(
+            crate::registry::RootNames {
+                query: "Query".into(),
+                mutation: None,
+                subscription: None,
+            },
+            Default::default(),
+        );
+        <Aphid as InputType>::create_type_info(&mut registry);
+        assert!(registry.types.contains_key("Aphid"));
+        <Query as OutputType>::create_type_info(&mut registry);
+        registry.remove_unused_types();
+        registry.sort_types();
+        let names: Vec<_> = registry.types.keys().map(AsRef::as_ref).collect();
+        let used = [
+            "Ant", "Boolean", "Float", "ID", "Int", "Moth", "Query", "String", "Zebra",
+        ];
+        assert_eq!(names, used);
+        check(&registry);
     }
 
     #[cfg(feature = "dynamic-schema")]

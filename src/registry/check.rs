@@ -521,7 +521,7 @@ impl Registry {
             self.check_arguments(at, &directive.args)?;
         }
         for (name, ty) in &self.types {
-            if !INTROSPECTION_TYPES.contains(&name.as_ref()) {
+            if !(name.starts_with("__") && INTROSPECTION_TYPES.contains(&name.as_ref())) {
                 self.check_type(name, ty)?;
             }
         }
@@ -981,8 +981,12 @@ impl Registry {
                 MetaTypeName::Named(ty) if oneof => ty,
                 _ => return None,
             };
-            match self.types.get_key_value(ty) {
-                Some((name, MetaType::InputObject { .. })) => Some(name.as_ref()),
+            // A list can be empty.
+            if ty.starts_with('[') {
+                return None;
+            }
+            match field.concrete_type(self) {
+                Some(MetaType::InputObject { name, .. }) => Some(name.as_ref()),
                 _ => None,
             }
         };

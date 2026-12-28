@@ -412,10 +412,12 @@ pub fn add_input<'a, T: InputType>(
     name: &'static str,
 ) -> &'a mut MetaInputValue {
     let ty = T::create_type_info(registry);
+    let type_index = registry.recent.last;
     if values.contains_key(name) {
         registry.clash(Text::Borrowed(name));
     }
     let value = add_input_value(values, name, ty);
+    value.type_index = type_index;
     value.is_secret = T::TYPE_REF.is_secret();
     value
 }
@@ -1522,6 +1524,9 @@ pub(crate) struct Recent {
     /// Which Rust type each one is, by where it is in [`Registry::types`]. `None` for one
     /// that is put there in another way.
     identities: Vec<Option<Identity>>,
+    /// Where the type is that was registered or asked for last. Most often it is the one
+    /// that code gave the name of.
+    pub(super) last: TypeIndex,
 }
 
 #[derive(Clone, Copy)]
@@ -1530,6 +1535,8 @@ struct RegisteredType {
     rust_typename: &'static str,
     type_id: MetaTypeId,
     identity: Identity,
+    /// Where it is in [`Registry::types`].
+    at: usize,
 }
 
 /// What tells a Rust type from others that have the same name in the schema.
@@ -1564,22 +1571,34 @@ impl Recent {
     /// Each type has one place, which it may lose to another.
     const PLACES: usize = 64;
 
-    /// Whether the same was asked for before. If not, it is from now on.
-    fn has(&mut self, ty: RegisteredType) -> bool {
+    fn place(name: &'static str, rust_typename: &'static str) -> usize {
+        // A type has its own name most often, but all generic ones share theirs.
+        let at = rust_typename.as_ptr().addr() ^ (name.as_ptr().addr() << 1);
+        (at ^ (at >> 6)) % Self::PLACES
+    }
+
+    /// Where the type is, if the same was asked for before.
+    fn find(
+        &self,
+        name: &'static str,
+        rust_typename: &'static str,
+        type_id: MetaTypeId,
+        identity: Identity,
+    ) -> Option<usize> {
+        let place = self.places.get(Self::place(name, rust_typename))?;
+        let other = place.as_ref()?;
+        (std::ptr::eq(other.name, name)
+            && std::ptr::eq(other.rust_typename, rust_typename)
+            && other.type_id == type_id
+            && other.identity == identity)
+            .then_some(other.at)
+    }
+
+    fn put(&mut self, ty: RegisteredType) {
         if self.places.is_empty() {
             self.places.resize(Self::PLACES, None);
         }
-        // A type has its own name most often, but all generic ones share theirs.
-        let at = ty.rust_typename.as_ptr().addr() ^ (ty.name.as_ptr().addr() << 1);
-        let place = &mut self.places[(at ^ (at >> 6)) % Self::PLACES];
-        let is_same = place.is_some_and(|other| {
-            std::ptr::eq(other.name, ty.name)
-                && std::ptr::eq(other.rust_typename, ty.rust_typename)
-                && other.type_id == ty.type_id
-                && other.identity == ty.identity
-        });
-        *place = Some(ty);
-        is_same
+        self.places[Self::place(ty.name, ty.rust_typename)] = Some(ty);
     }
 }
 
@@ -1833,18 +1852,31 @@ impl Registry {
         type_id: MetaTypeId,
         identity: Identity,
     ) {
-        if let Text::Borrowed(name) = name
-            && self.recent.has(RegisteredType {
+        let literal = match name {
+            Text::Borrowed(name) => Some(name),
+            Text::Owned(_) => None,
+        };
+        let known =
+            literal.and_then(|name| self.recent.find(name, rust_typename, type_id, identity));
+        if let Some(at) = known {
+            self.recent.last = TypeIndex::of(at);
+            return;
+        }
+        let asked = |at| {
+            literal.map(|name| RegisteredType {
                 name,
                 rust_typename,
                 type_id,
                 identity,
+                at,
             })
-        {
-            return;
-        }
+        };
         match self.types.get_full(&name) {
             Some((at, _, ty)) => {
+                self.recent.last = TypeIndex::of(at);
+                if let Some(ty) = asked(at) {
+                    self.recent.put(ty);
+                }
                 if let Some(prev_typename) = ty.rust_typename() {
                     if prev_typename == "__fake_type__" {
                         return;
@@ -1877,6 +1909,9 @@ impl Registry {
                 let fake = type_id.create_fake_type(rust_typename);
                 let (at, _) = self.types.insert_full(name.clone(), fake);
                 self.recent.identify(at, identity);
+                if let Some(ty) = asked(at) {
+                    self.recent.put(ty);
+                }
                 // The type may be made while another one is.
                 let outer = self.clash.take();
                 let ty = f(self);
@@ -1890,6 +1925,7 @@ impl Registry {
                     });
                 }
                 *self.types.get_mut(&name).unwrap() = ty;
+                self.recent.last = TypeIndex::of(at);
             }
         }
     }
@@ -2064,10 +2100,12 @@ impl Registry {
         ty: TypeRef,
     ) -> &'a mut MetaField {
         let created = self.create_type_by_ref(ty);
+        let type_index = self.recent.last;
         if fields.contains_key(name) {
             self.clash(Text::Borrowed(name));
         }
         let field = add_field(fields, name, created);
+        field.type_index = type_index;
         field.sure = ty.is_sure();
         field
     }
@@ -2082,6 +2120,7 @@ impl Registry {
         ty: TypeRef,
     ) -> &'a mut MetaField {
         let mut field = MetaField::new(name, self.create_type_by_ref(ty));
+        field.type_index = self.recent.last;
         field.sure = ty.is_sure();
         let index = fields.len();
         fields.push((Text::Borrowed(name), field));
@@ -2861,7 +2900,9 @@ impl Registry {
                 MetaType::Object { fields, .. } | MetaType::Interface { fields, .. } => {
                     sort_map(fields);
                 }
-                MetaType::InputObject { input_fields, .. } => sort_map(input_fields),
+                MetaType::InputObject { input_fields, .. } => {
+                    sort_map(input_fields);
+                }
                 MetaType::Scalar { .. } | MetaType::Enum { .. } | MetaType::Union { .. } => {}
             }
         }
@@ -2903,120 +2944,6 @@ impl Registry {
             directive.args.values().for_each(|arg| look(&arg.ty));
         }
         found
-    }
-
-    pub fn remove_unused_types(&mut self) {
-        let mut used_types =
-            HashSet::with_capacity_and_hasher(self.types.len(), Default::default());
-
-        fn traverse_field<'a>(
-            registry: &'a Registry,
-            used_types: &mut HashSet<&'a str>,
-            field: &'a MetaField,
-        ) {
-            traverse_type(
-                registry,
-                used_types,
-                MetaTypeName::concrete_typename(&field.ty),
-            );
-            for arg in field.args.values() {
-                traverse_input_value(registry, used_types, arg);
-            }
-        }
-
-        fn traverse_input_value<'a>(
-            registry: &'a Registry,
-            used_types: &mut HashSet<&'a str>,
-            input_value: &'a MetaInputValue,
-        ) {
-            traverse_type(
-                registry,
-                used_types,
-                MetaTypeName::concrete_typename(&input_value.ty),
-            );
-        }
-
-        fn traverse_type<'a>(
-            registry: &'a Registry,
-            used_types: &mut HashSet<&'a str>,
-            type_name: &'a str,
-        ) {
-            if used_types.contains(type_name) {
-                return;
-            }
-
-            if let Some(ty) = registry.types.get(type_name) {
-                used_types.insert(type_name);
-                for name in registry.implements.get(type_name).into_iter().flatten() {
-                    traverse_type(registry, used_types, name);
-                }
-                match ty {
-                    MetaType::Object { fields, .. } => {
-                        for field in fields.values() {
-                            traverse_field(registry, used_types, field);
-                        }
-                    }
-                    MetaType::Interface {
-                        fields,
-                        possible_types,
-                        ..
-                    } => {
-                        for field in fields.values() {
-                            traverse_field(registry, used_types, field);
-                        }
-                        for type_name in possible_types.iter() {
-                            traverse_type(registry, used_types, type_name);
-                        }
-                    }
-                    MetaType::Union { possible_types, .. } => {
-                        for type_name in possible_types.iter() {
-                            traverse_type(registry, used_types, type_name);
-                        }
-                    }
-                    MetaType::InputObject { input_fields, .. } => {
-                        for field in input_fields.values() {
-                            traverse_input_value(registry, used_types, field);
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-
-        for directive in self.directives.values() {
-            for arg in directive.args.values() {
-                traverse_input_value(self, &mut used_types, arg);
-            }
-        }
-
-        for type_name in Some(&self.query_type)
-            .into_iter()
-            .chain(self.mutation_type.iter())
-            .chain(self.subscription_type.iter())
-        {
-            traverse_type(self, &mut used_types, type_name);
-        }
-
-        for ty in self.types.values().filter(|ty| match ty {
-            MetaType::Object {
-                keys: Some(keys), ..
-            }
-            | MetaType::Interface {
-                keys: Some(keys), ..
-            } => !keys.is_empty(),
-            _ => false,
-        }) {
-            traverse_type(self, &mut used_types, ty.name());
-        }
-
-        let names = self.types.keys();
-        let used: Vec<bool> = names
-            .map(|name| is_system_type(name) || used_types.contains(name.as_ref()))
-            .collect();
-        let mut used = used.into_iter();
-        self.types.retain(|_, _| used.next().unwrap_or(true));
-        // What was asked for may be gone, and nothing is any more.
-        self.recent = Recent::default();
     }
 
     #[cfg(feature = "resolvers")]
