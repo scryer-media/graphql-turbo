@@ -8,6 +8,7 @@ use crate::dynamic::NamedObject;
 use crate::{
     Context, ContextBase, ContextSelectionSet, ErrorCode, Name, Positioned, ServerError,
     ServerResult, Value,
+    apart::apart,
     extensions::{ResolveFut, ResolveInfo},
     hash::{HashMap, IndexMap},
     merged_fields::differing,
@@ -925,8 +926,8 @@ pub(super) fn resolve_field<'a>(
         return pin(async move {
             let told = tells.then(|| told_of(&ctx, planned, way)).flatten();
             let mut future = Box::pin(run_field(object, planned, way, &ctx, told.as_ref()));
-            let type_name = Cow::Borrowed(way.type_name);
-            let hooks = resolve_field_with_hooks(&ctx, type_name, &planned.unwanted, &mut future);
+            let hooks =
+                resolve_field_with_hooks(&ctx, way.type_name, &planned.unwanted, &mut future);
             std::pin::pin!(hooks)
                 .await
                 .or_else(|err| failed(&ctx, planned.nullable, err).map(Some))
@@ -958,7 +959,9 @@ fn told_of<'a>(ctx: &Context<'a>, planned: &PlannedField, way: Way<'_>) -> Optio
     let field = ty.field_by_name(ctx.item.node.name.node.as_str())?;
     let unwanted = way.unwanted(ctx, planned);
     Some(Told {
+        within: "",
         ty: field.ty(),
+        field: ctx.item,
         unwanted,
     })
 }
@@ -970,13 +973,20 @@ async fn run_field<'a>(
     ctx: &'a Context<'a>,
     told: Option<&'a Told<'a>>,
 ) -> ServerResult<Option<Value>> {
-    match std::pin::pin!(call_field(object, planned, way, ctx, told)).await {
+    // One of the futures is gone before there is the other, so there is room for one.
+    let called = {
+        let call = std::pin::pin!(call_field(object, planned, way, ctx, told));
+        call.await
+    };
+    let (returned, batch) = match called {
         Ok(Called::Done(value)) => return Ok(value),
-        Ok(Called::Returned(returned, batch)) => resolve_called!(returned, batch, ctx, told),
-        Err(err) => Err(err),
-    }
-    .map(Some)
-    .map_err(|err| ctx.complete_error_path(err))
+        Ok(Called::Returned(returned, batch)) => (returned, batch),
+        Err(err) => return Err(ctx.complete_error_path(err)),
+    };
+    std::pin::pin!(apart(|| finish(returned, batch, ctx, told)))
+        .await
+        .map(Some)
+        .map_err(|err| ctx.complete_error_path(err))
 }
 
 /// What became of a field once its resolver returned.
@@ -1034,13 +1044,14 @@ async fn call_slot<'a>(
     }
 }
 
-/// Resolves what a resolver returned.
+/// Resolves what a resolver returned. For `batch`, see [`Called::Returned`].
 pub(crate) async fn finish(
     returned: Returned<'_>,
+    batch: bool,
     ctx: &Context<'_>,
     told: Option<&Told<'_>>,
 ) -> ServerResult<Value> {
-    resolve_called!(returned, false, ctx, told)
+    resolve_called!(returned, batch, ctx, told)
 }
 
 /// Resolves what the resolver of a plain field returned.
@@ -1138,7 +1149,7 @@ pub(crate) fn resolve_entity<'a>(
     Box::pin(async move {
         if let Some(call) = object.find_entity(ctx, typename, params) {
             let returned = call.wait(ctx).await?;
-            return finish(returned, ctx, None).await.map(Some);
+            return finish(returned, false, ctx, None).await.map(Some);
         }
         for number in 0..object.table().parts {
             if let Ok(Some(part)) = object.part(number).into_object()
@@ -1167,36 +1178,40 @@ pub(crate) fn resolve_output<'a>(
 /// the field.
 async fn resolve_field_with_hooks(
     ctx_field: &Context<'_>,
-    type_name: Cow<'_, str>,
+    type_name: &str,
     known: &AtomicU64,
     resolve_fut: ResolveFut<'_>,
 ) -> ServerResult<Option<Value>> {
     let field = ctx_field.item;
     let extensions = &ctx_field.query_env.extensions;
     let registry = &ctx_field.schema_env.registry;
-    let ty = registry.types.get(type_name.as_ref());
+    let ty = registry.types.get(type_name);
     let meta = ty.and_then(|ty| ty.field_by_name(field.node.name.node.as_str()));
     let Some(meta) = meta else {
-        return Err(unknown_field(ctx_field, &type_name));
+        return Err(unknown_field(ctx_field, type_name));
     };
     let is_for_introspection = ctx_field.is_for_introspection;
-    let unwanted = extensions.unwanted(known, &type_name, meta.name(), is_for_introspection);
+    let unwanted = extensions.unwanted(known, type_name, meta.name(), is_for_introspection);
     let resolve_info = ResolveInfo {
         path_node: ctx_field.path_node.as_ref().unwrap(),
-        parent_type: &type_name,
+        parent_type: type_name,
         return_type: meta.ty(),
         name: field.node.name.node.as_str(),
         alias: field.node.alias.as_ref().map(|alias| alias.node.as_str()),
         is_for_introspection,
         field: &field.node,
     };
-
-    if field.node.directives.is_empty() {
-        return std::pin::pin!(extensions.resolve(unwanted, resolve_info, resolve_fut)).await;
-    }
-
-    let mut resolve_fut = in_directives(ctx_field, resolve_fut)?;
-    std::pin::pin!(extensions.resolve(unwanted, resolve_info, &mut resolve_fut)).await
+    let told = extensions.create_context();
+    let mut inside;
+    let resolve_fut: ResolveFut<'_> = if field.node.directives.is_empty() {
+        resolve_fut
+    } else {
+        inside = in_directives(ctx_field, resolve_fut)?;
+        &mut inside
+    };
+    extensions
+        .resolve(&told, unwanted, resolve_info, resolve_fut)
+        .await
 }
 
 /// Runs an event of a subscription through the request's extensions and the custom
@@ -1209,11 +1224,12 @@ pub(crate) async fn resolve_event_with_hooks(
     resolve_fut: ResolveFut<'_>,
 ) -> ServerResult<Option<Value>> {
     let extensions = &ctx_field.query_env.extensions;
+    let told = extensions.create_context();
     let result = if ctx_field.item.node.directives.is_empty() {
-        extensions.resolve(unwanted, info, resolve_fut).await
+        extensions.resolve(&told, unwanted, info, resolve_fut).await
     } else {
         match in_directives(ctx_field, resolve_fut) {
-            Ok(mut resolve_fut) => extensions.resolve(unwanted, info, &mut resolve_fut).await,
+            Ok(mut inside) => extensions.resolve(&told, unwanted, info, &mut inside).await,
             Err(err) => Err(err),
         }
     };

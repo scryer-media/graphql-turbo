@@ -8,10 +8,11 @@
 
 use std::{
     pin::pin,
+    sync::Arc,
     task::{Context as Task, Poll, Waker},
 };
 
-use graphql_turbo::*;
+use graphql_turbo::{extensions::*, *};
 
 #[allow(dead_code, unsafe_code)] // Only the peak is looked at.
 #[path = "support/counting.rs"]
@@ -86,12 +87,41 @@ impl Query {
     }
 }
 
+/// Is told of every field and of every item.
+struct Told;
+
+impl ExtensionFactory for Told {
+    fn create(&self) -> Arc<dyn Extension> {
+        Arc::new(Self)
+    }
+}
+
+impl Extension for Told {
+    fn resolve<'a>(
+        &'a self,
+        ctx: &'a ExtensionContext<'_>,
+        info: ResolveInfo<'a>,
+        next: NextResolve<'a>,
+    ) -> BoxFuture<'a, ServerResult<Option<Value>>> {
+        Box::pin(next.run(ctx, info))
+    }
+}
+
 /// How long the response is, and the most memory it took.
 fn run(waiting: usize, query: &str) -> (usize, usize) {
-    let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
-        .limit_waiting(waiting)
-        .finish()
-        .unwrap();
+    peak_of(
+        &Schema::build(Query, EmptyMutation, EmptySubscription)
+            .limit_waiting(waiting)
+            .finish()
+            .unwrap(),
+        query,
+    )
+}
+
+fn peak_of(
+    schema: &Schema<Query, EmptyMutation, EmptySubscription>,
+    query: &str,
+) -> (usize, usize) {
     let start = counting::Start::now();
     let response = {
         let mut answer = pin!(schema.execute(query));
@@ -160,4 +190,18 @@ fn a_row_that_waits_takes_little_memory() {
         println!("{query}: {} bytes for each row", peak / ROWS);
         assert!(peak <= 640 * ROWS, "{query}: {} bytes", peak / ROWS);
     }
+}
+
+/// The same rows when an extension is told of each of them, and of the fields in them.
+#[test]
+fn a_row_that_an_extension_is_told_of_takes_little_memory() {
+    const ROWS: usize = 10_000;
+    let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+        .extension(Told)
+        .limit_waiting(16 * KB)
+        .finish()
+        .unwrap();
+    let (_, peak) = peak_of(&schema, "{ rows(len: 10000, turns: ONE) { b } }");
+    println!("{} bytes for each row", peak / ROWS);
+    assert!(peak <= 1660 * ROWS, "{} bytes", peak / ROWS);
 }

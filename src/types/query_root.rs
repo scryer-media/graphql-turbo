@@ -144,7 +144,7 @@ pub(crate) async fn resolve_query_field<'a>(
             let (_, representations) = ctx.param_value::<Vec<Any>>("representations", None)?;
             #[cfg(feature = "dynamic-schema")]
             let representations = match root.find_entities(ctx, representations) {
-                Ok(call) => return finish(call.wait(ctx).await?, ctx, told).await,
+                Ok(call) => return finish(call.wait(ctx).await?, false, ctx, told).await,
                 Err(representations) => representations,
             };
             let find = &mut |at: usize| {

@@ -245,7 +245,9 @@ fn told_of<'a>(ctx: &Context<'a>, parent_type: &str) -> Told<'a> {
     let known = AtomicU64::new(0);
     let unwanted = extensions.unwanted(&known, parent_type, &ctx.item.node.name.node, false);
     Told {
+        within: "",
         ty: field.map_or("", |field| field.ty()),
+        field: ctx.item,
         unwanted,
     }
 }
