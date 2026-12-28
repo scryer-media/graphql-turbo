@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
+#![cfg(feature = "resolvers")]
+#![cfg(feature = "tokio")]
+
 //! What all integrations have in common, with a server that is only in memory.
 
 use std::{
