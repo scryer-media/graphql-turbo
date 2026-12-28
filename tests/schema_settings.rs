@@ -6,12 +6,15 @@
 
 #![cfg(all(feature = "dynamic-schema", feature = "big-numbers"))]
 
+use std::borrow::Cow;
+
 use futures_util::Stream;
 use graphql_turbo::{
     Bytes, CustomDirective, Directive, EmptyMutation, EmptySubscription, Enum, ErrorCode, Executor,
-    ID, IntWidth, PathSegment, Request, Response, SDLExportOptions, SchemaError, SimpleObject,
-    Value, Variables,
+    ID, InputType, InputValueError, InputValueResult, IntWidth, PathSegment, Request, Response,
+    SDLExportOptions, SchemaError, SimpleObject, Value, Variables,
     dynamic::{self, FieldFuture, FieldValue, InputValue, TypeRef},
+    registry::{MetaDirectiveInvocation, MetaType, Registry, Text},
     value,
 };
 
@@ -600,6 +603,128 @@ fn the_subscription_is_in_the_sdl_for_federation_if_asked_for() {
             )
         );
     }
+}
+
+/// Says that `User` has a directive that the schema does not define.
+struct Shareable;
+
+impl InputType for Shareable {
+    type RawValueType = Self;
+
+    fn type_name() -> Cow<'static, str> {
+        "Int".into()
+    }
+
+    fn create_type_info(registry: &mut Registry) -> Text {
+        let Some(MetaType::Object {
+            directive_invocations,
+            ..
+        }) = registry.types.get_mut("User")
+        else {
+            panic!("it is an object");
+        };
+        directive_invocations.push(MetaDirectiveInvocation {
+            name: "shareable".into(),
+            args: Default::default(),
+        });
+        <i32 as InputType>::create_type_info(registry)
+    }
+
+    fn parse(value: Option<Value>) -> InputValueResult<Self> {
+        Err(InputValueError::expected_type(value.unwrap_or_default()))
+    }
+
+    fn to_value(&self) -> graphql_turbo::Result<Value> {
+        Ok(Value::Null)
+    }
+
+    fn as_raw_value(&self) -> Option<&Self> {
+        None
+    }
+}
+
+struct NoEntity;
+
+#[graphql_turbo::Object(name = "Query")]
+impl NoEntity {
+    async fn user(&self) -> User {
+        User { id: "1".into() }
+    }
+}
+
+/// The same as if `enable_federation` was called.
+#[tokio::test]
+async fn an_entity_enables_federation() {
+    const SDL: &str = r#"type Query {
+	user: User!
+}
+
+type User @key(fields: "id") {
+	id: ID!
+}
+
+extend schema @link(
+	url: "https://specs.apollo.dev/federation/v2.5",
+	import: ["@key", "@tag", "@shareable", "@inaccessible", "@override", "@external", "@provides", "@requires", "@composeDirective", "@interfaceObject", "@requiresScopes"]
+)
+"#;
+
+    let of_types = || graphql_turbo::Schema::build(Users, EmptyMutation, EmptySubscription);
+    let user = || {
+        dynamic::Object::new("User").field(field("id", TypeRef::named_nn(TypeRef::ID), value!("1")))
+    };
+    let made = |user: dynamic::Object| {
+        dynamic::Schema::build("Query", None, None)
+            .register(dynamic::Object::new("Query").field(dynamic::Field::new(
+                "user",
+                TypeRef::named_nn("User"),
+                |_| FieldFuture::Value(None),
+            )))
+            .register(user)
+            .entity_resolver(|_| FieldFuture::Value(None))
+    };
+
+    let schemas = [
+        of_types().finish().unwrap().into_any(),
+        of_types().enable_federation().finish().unwrap().into_any(),
+        made(user().key("id")).finish().unwrap().into_any(),
+        made(user().key("id"))
+            .enable_federation()
+            .finish()
+            .unwrap()
+            .into_any(),
+    ];
+    for schema in schemas {
+        let query = r#"{ _service { sdl } __type(name: "_Entity") { possibleTypes { name } } }"#;
+        let response = schema.execute(Request::new(query)).await;
+        assert_eq!(
+            response.into_result().unwrap().data,
+            value!({
+                "_service": { "sdl": (format!("{SDL}\n")) },
+                "__type": { "possibleTypes": [{ "name": "User" }] },
+            })
+        );
+    }
+
+    // The SDL imports its directives, which have no definition then.
+    let of_types = of_types().register_input_type::<Shareable>().finish();
+    let sdl = SDL.replace("type User ", "type User @shareable ");
+    let federation = || SDLExportOptions::new().federation();
+    assert_eq!(of_types.unwrap().sdl_with_options(federation()), sdl);
+    let shareable = || user().directive(dynamic::Directive::new("shareable"));
+    let made_schema = made(shareable().key("id")).finish().unwrap();
+    assert_eq!(made_schema.sdl_with_options(federation()), sdl);
+
+    // Without an entity there is no federation.
+    let unknown = || SchemaError::UnknownDirective {
+        at: "User".into(),
+        directive: "@shareable".into(),
+    };
+    let of_types = graphql_turbo::Schema::build(NoEntity, EmptyMutation, EmptySubscription)
+        .register_input_type::<Shareable>()
+        .finish();
+    assert_eq!(of_types.map(drop), Err(unknown()));
+    assert_eq!(made(shareable()).finish().map(drop), Err(unknown()));
 }
 
 /// It was a panic, where the check of the schema has an error for it.

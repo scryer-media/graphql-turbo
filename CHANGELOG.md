@@ -63,6 +63,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Schema::registry` and `Schema::names` then as well.
 - `SchemaBuilder::with_sorted_fields` and `with_sorted_enums` sort all types, also those
   that are registered after them.
+- An entity enables federation for the check of the schema too, as `enable_federation`
+  does: a type that is registered by hand can have a directive that the SDL for federation
+  imports, such as `@shareable`, without a definition. It was `UnknownDirective` in a
+  schema of Rust types.
 - A value of a type that is not nullable, such as `JSON!`, is an error if it is `null`: at
   the field, with the code `INTERNAL_SERVER_ERROR`, and the nearest parent that may be null
   is null. `Json(None)`, `Json(Value::Null)` and `serde_json::Value::Null` gave `null`
