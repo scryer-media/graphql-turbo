@@ -80,13 +80,19 @@ impl InputRules {
     };
 
     /// The rules for a scalar that is parsed or checked now.
+    // `LocalKey::get` and `replace` are no inline functions, and these are called for each
+    // value. What is in there has nothing to drop, so it is there as long as its thread.
+    #[inline]
     pub(crate) fn current() -> Self {
-        RULES.get()
+        RULES.try_with(Cell::get).unwrap_or(Self::DEFAULT)
     }
 
     /// Makes them those for this thread, and gives the ones that were.
+    #[inline]
     pub(crate) fn enter(self) -> Self {
-        RULES.replace(self)
+        RULES
+            .try_with(|rules| rules.replace(self))
+            .unwrap_or(Self::DEFAULT)
     }
 
     /// Calls `check` where these are the rules.

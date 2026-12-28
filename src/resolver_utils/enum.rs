@@ -263,23 +263,40 @@ pub(super) fn find_name(
     type_name: &dyn Fn() -> Cow<'static, str>,
     index: &mut usize,
 ) -> Option<Box<InputErrorParts>> {
-    let name = match value.get() {
-        Value::Enum(name) => name.as_str(),
-        Value::String(name) => name.as_str(),
-        _ => return Some(value.unexpected(type_name())),
+    let Some(name) = name_of(value.get()) else {
+        return Some(value.unexpected(type_name()));
     };
     match names.iter().take(len).position(|other| *other == name) {
         Some(found) => {
             *index = found;
             None
         }
-        None => Some(InputErrorParts::about(
-            type_name,
-            &"Enumeration type does not contain value \"",
-            &crate::echo(&name),
-            &"\".",
-        )),
+        None => Some(unknown_name(type_name, name)),
     }
+}
+
+/// The name that stands for a value of an enum. JSON has no other text for it than a string.
+#[inline]
+pub(crate) fn name_of(value: &Value) -> Option<&str> {
+    match value {
+        Value::Enum(name) => Some(name.as_str()),
+        Value::String(name) => Some(name.as_str()),
+        _ => None,
+    }
+}
+
+/// That an enum does not have the name.
+#[cold]
+pub(crate) fn unknown_name(
+    type_name: &dyn Fn() -> Cow<'static, str>,
+    name: &str,
+) -> Box<InputErrorParts> {
+    InputErrorParts::about(
+        type_name,
+        &"Enumeration type does not contain value \"",
+        &crate::echo(&name),
+        &"\".",
+    )
 }
 
 /// The name at `index`, which every enum shares.

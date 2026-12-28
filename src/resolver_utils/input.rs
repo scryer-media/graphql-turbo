@@ -10,9 +10,7 @@
 use std::borrow::Cow;
 
 use super::Supplied;
-use crate::{
-    InputType, InputValueError, Name, PathSegment, Value, error::InputErrorParts, hash::IndexMap,
-};
+use crate::{InputType, InputValueError, Name, Value, error::InputErrorParts, hash::IndexMap};
 #[cfg(not(feature = "resolvers"))]
 pub use tuples::{InputFieldValues, table_value};
 
@@ -62,6 +60,16 @@ impl InputFields<'_, '_> {
         self.set_error(error.parts, T::type_name);
     }
 
+    /// Leaves that the object does not have one of its fields alone. Some of them are
+    /// secret, so what it has instead is not said.
+    pub fn hide_object(&mut self) {
+        if self.error.is_none() {
+            let mut error = self.take_error();
+            error.hide_value();
+            self.error = Some(error);
+        }
+    }
+
     fn take_error(&mut self) -> Box<InputErrorParts> {
         match self.error.take() {
             Some(error) => error,
@@ -89,9 +97,9 @@ pub fn input_field<T: InputType>(fields: &mut InputFields<'_, '_>, name: &str) -
     }
     match T::read_value(&mut fields.value.field(name)) {
         Ok(value) => Some(value),
-        Err(mut error) => {
-            error.push_step(PathSegment::Field(name.to_owned()));
-            fields.set_error(error, T::type_name);
+        Err(error) => {
+            let object = (fields.type_name)();
+            fields.error = Some(error.in_object(Some(name), T::type_name(), object));
             None
         }
     }

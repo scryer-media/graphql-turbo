@@ -33,6 +33,9 @@ mod uuid;
 
 mod external;
 
+#[cfg(feature = "dynamic-schema")]
+pub(crate) use external::not_within;
+
 pub use any::Any;
 #[cfg(feature = "big-numbers")]
 pub(crate) use big_numbers::BIG_NUMBER_DIGITS;

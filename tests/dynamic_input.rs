@@ -75,7 +75,7 @@ async fn null_for_a_oneof_field() {
     let err = &response.errors[0];
     assert_eq!(
         err.message,
-        "Oneof input object \"By\" needs exactly one field, and that must not be null"
+        "Expected input type \"Int\", found null. (occurred while parsing \"By\")"
     );
     assert_eq!(err.path(), [PathSegment::Field("find".into())]);
     assert_eq!(err.code, Some(ErrorCode::BadUserInput));

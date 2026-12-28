@@ -53,6 +53,8 @@ impl<'a> Meter<'a> {
 /// the variable is, a literal for each object whose field has it, and an input object
 /// has room for all fields of its type, so there can be a lot more of them than the
 /// request has.
+// It is read where it is, also by what counts: a copy for each argument takes longer than to
+// count one.
 #[derive(Copy, Clone)]
 pub(crate) struct Values<'a> {
     /// `None` if nothing is counted.
@@ -97,7 +99,7 @@ impl Values<'_> {
     /// be read for each of a lot of objects.
     // This is all there is for most arguments, so it is where they are read.
     #[inline]
-    pub(crate) fn add(self, count: usize) -> Option<Charged> {
+    pub(crate) fn add(&self, count: usize) -> Option<Charged> {
         let Some((counters, requested)) = self.counts else {
             return Some(Charged(()));
         };
@@ -119,7 +121,7 @@ impl Values<'_> {
     }
 
     #[inline]
-    pub(crate) fn is_used_up(self) -> bool {
+    pub(crate) fn is_used_up(&self) -> bool {
         self.counts.is_some_and(|(counters, requested)| {
             let values = counters.values.load(Ordering::Relaxed);
             values > self.limit && self.is_beyond_own(requested, values)
@@ -127,7 +129,7 @@ impl Values<'_> {
     }
 
     #[cold]
-    fn is_beyond_own(self, requested: &Requested, values: usize) -> bool {
+    fn is_beyond_own(&self, requested: &Requested, values: usize) -> bool {
         let variables = self.variables.map_or(0, |variables| {
             let known = requested.variables.load(Ordering::Relaxed);
             if known != 0 {
@@ -147,23 +149,37 @@ impl Values<'_> {
     // One call less for each argument: left to itself, the compiler makes it one if the
     // library is compiled as one unit.
     #[inline(always)]
-    pub(crate) fn spend(self, value: &Value) -> Option<Charged> {
+    pub(crate) fn spend(&self, value: &Value) -> Option<Charged> {
         match value {
             Value::List(_) | Value::Object(_) => self.spend_items(value),
             _ => self.add(weight(value)),
         }
     }
 
+    /// The same for the value of a variable that is at `pos`, which is lent.
+    #[cfg(feature = "resolvers")]
+    #[inline(always)]
+    pub(crate) fn lend<'v>(
+        &self,
+        value: &'v Value,
+        pos: Pos,
+    ) -> Result<(&'v Value, Charged), Box<ServerError>> {
+        match self.spend(value) {
+            Some(charged) => Ok((value, charged)),
+            None => Err(Box::new(self.error(Some(pos)))),
+        }
+    }
+
     /// Counts a text that is lent to a resolver, or null in its place.
     #[inline]
-    pub(crate) fn spend_text(self, text: Option<&str>) -> Option<Charged> {
+    pub(crate) fn spend_text(&self, text: Option<&str>) -> Option<Charged> {
         self.add(text.map_or(1, text_weight))
     }
 
     /// Does not look into a value once all is used up. So all that is looked at is
     /// counted, but for the one value that uses up the rest.
     #[inline]
-    fn spend_items(self, value: &Value) -> Option<Charged> {
+    fn spend_items(&self, value: &Value) -> Option<Charged> {
         if self.is_used_up() {
             return None;
         }
@@ -174,7 +190,7 @@ impl Values<'_> {
     // One call less for each argument: left to itself, the compiler makes it one if the
     // library is compiled as one unit.
     #[inline(always)]
-    pub(crate) fn spend_literal(self, value: &InputValue) -> Option<Charged> {
+    pub(crate) fn spend_literal(&self, value: &InputValue) -> Option<Charged> {
         match value {
             InputValue::List(_) | InputValue::Object(_) => self.spend_literal_items(value),
             _ => self.add(literal_weight(value)),
@@ -182,7 +198,7 @@ impl Values<'_> {
     }
 
     #[inline]
-    fn spend_literal_items(self, value: &InputValue) -> Option<Charged> {
+    fn spend_literal_items(&self, value: &InputValue) -> Option<Charged> {
         if self.is_used_up() {
             return None;
         }
@@ -190,14 +206,14 @@ impl Values<'_> {
     }
 
     #[cold]
-    pub(crate) fn error(self, pos: Option<Pos>) -> ServerError {
+    pub(crate) fn error(&self, pos: Option<Pos>) -> ServerError {
         ServerError::coded(ErrorCode::TooManyInputValues, TOO_MANY, pos)
             .with_limit(self.limit, None)
     }
 
     /// The same error where a value is read. It is about no value in particular.
     #[cold]
-    pub(crate) fn refused(self) -> Box<InputErrorParts> {
+    pub(crate) fn refused(&self) -> Box<InputErrorParts> {
         InputErrorParts::too_many_values(TOO_MANY.to_owned(), self.limit)
     }
 }

@@ -7,7 +7,7 @@ use graphql_turbo_value::{ConstValue, Name, Number, Value};
 
 use crate::{
     ErrorExtensionValues, Pos, QueryPathSegment, ServerError,
-    budget::{Values, literal_weight, weight},
+    budget::{Values, literal_weight},
     context::{FindVariable, QueryPathNode, find_field, resolve_input_value},
     error::{Reason, Shown, hide_value},
     hash::{HashSet, IndexMap},
@@ -311,13 +311,8 @@ pub(crate) fn is_valid_input_value(
                                 // As the field will have it.
                                 Some(variables) => {
                                     let counted: &FindVariable<'_, '_> = &|name, pos| {
-                                        let Some(value) = variables(name, pos)? else {
-                                            return Ok(None);
-                                        };
-                                        match values.add(weight(value)) {
-                                            Some(charged) => Ok(Some((value, charged))),
-                                            None => Err(Box::new(values.error(Some(pos)))),
-                                        }
+                                        let value = variables(name, pos)?;
+                                        value.map(|value| values.lend(value, pos)).transpose()
                                     };
                                     resolve_input_value(value, Pos::default(), counted, charged)
                                         .ok()??

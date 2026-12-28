@@ -12,6 +12,7 @@ use futures_util::future::BoxFuture;
 
 use crate::{
     Any, Context, CustomValidator, Guard, InputType, InputValueError, Result, Value,
+    error::InputErrorParts,
     resolver_utils::{Source, Supplied, from_read},
 };
 
@@ -78,13 +79,24 @@ impl Steps {
         self.0.is_empty()
     }
 
-    /// Takes the steps for a value that is not null.
-    pub(crate) fn run(&self, value: &mut Value) -> Result<(), InputValueError<Any>> {
+    /// Takes the steps for a value that is not null. It is `made` if there is one, and else
+    /// as it was given. One that is changed is copied for it.
+    pub(crate) fn run(
+        &self,
+        value: &mut Supplied<'_>,
+        made: &mut Option<Value>,
+    ) -> Result<(), Box<InputErrorParts>> {
         for step in &self.0 {
+            let current = match made {
+                Some(made) => &*made,
+                None => value.get(),
+            };
             match step {
-                _ if *value == Value::Null => {}
-                Step::Process(process) => process(value),
-                Step::Validate(validate) => validate(value)?,
+                _ if matches!(current, Value::Null) => {}
+                Step::Process(process) => {
+                    process(made.get_or_insert_with(|| value.take().unwrap_or_default()));
+                }
+                Step::Validate(validate) => validate(current).map_err(|err| err.parts)?,
             }
         }
         Ok(())
