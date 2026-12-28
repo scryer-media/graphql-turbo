@@ -119,6 +119,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   response, and not elsewhere first. The text is the same. Lists and objects of ids, times
   and other long integers take 13% to 23% fewer instructions, and about a fifth to a third
   less time on Apple silicon.
+- Lists of integers are written eight at a time, with NEON where there is that. The text is
+  the same. Lists of numbers below 10,000 take a third fewer instructions than before, and
+  about 40% less time on Apple silicon.
 - A struct larger than 4 GB with fields that it holds no longer compiles as an object. Put
   what makes it that large in a `Box` or a `Vec`.
 

@@ -944,6 +944,71 @@ pub(crate) fn append_negative(out: &mut Vec<u8>, value: i64) {
     }
 }
 
+/// So many integers of a list are written at once.
+pub(crate) const INTEGERS: usize = 8;
+
+/// What they take at most, with a comma before each.
+const INTEGERS_ROOM: usize = INTEGERS * (1 + INTEGER);
+
+/// Appends integers with a comma before each, or nothing if there may not be the room for
+/// them, and says which. As in [`append_narrow`], it makes none.
+#[inline(never)]
+pub(crate) fn append_integers(out: &mut Vec<u8>, values: &[i64; INTEGERS]) -> bool {
+    if out.capacity() - out.len() < INTEGERS_ROOM {
+        return false;
+    }
+    // SAFETY: there is room for `INTEGERS_ROOM` bytes, and all before the end that comes
+    // back are written.
+    unsafe {
+        let to = out.as_mut_ptr().add(out.len());
+        #[cfg(all(
+            target_arch = "aarch64",
+            target_feature = "neon",
+            target_endian = "little"
+        ))]
+        let end = neon::put_integers(values, to);
+        #[cfg(not(all(
+            target_arch = "aarch64",
+            target_feature = "neon",
+            target_endian = "little"
+        )))]
+        let end = put_each(values, to);
+        out.set_len(end.offset_from_unsigned(out.as_ptr()));
+    }
+    true
+}
+
+/// Writes integers with a comma before each, one after the other, and returns where the text
+/// ends.
+///
+/// # Safety
+///
+/// [`INTEGERS_ROOM`] bytes must be writable at `to`.
+#[cfg(any(
+    test,
+    not(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    ))
+))]
+unsafe fn put_each(values: &[i64; INTEGERS], mut to: *mut u8) -> *mut u8 {
+    for value in values {
+        let (is_negative, value) = (*value < 0, value.unsigned_abs());
+        // SAFETY: that of the caller, as each takes no more than a comma and `INTEGER` bytes.
+        unsafe {
+            to.cast::<[u8; 2]>().write(*b",-");
+            to = to.add(1 + usize::from(is_negative));
+            to = if value < EIGHT_DIGITS {
+                put_first(value as u32, to)
+            } else {
+                put_eights(value, to)
+            };
+        }
+    }
+    to
+}
+
 /// Copies the text of a number, and says how long it is.
 ///
 /// # Safety
@@ -1145,16 +1210,21 @@ macro_rules! write_long {
 ))]
 mod neon {
     use core::arch::aarch64::{
-        uint8x16_t, uint32x2_t, uint32x4_t, vceqq_u8, vcltq_u8, vcombine_u8, vcombine_u32,
-        vcreate_u8, vcreate_u32, vdupq_n_u8, vdupq_n_u16, vdupq_n_u32, vget_lane_u64, vld1q_u8,
-        vmls_n_u32, vmlsq_u16, vmlsq_u32, vmull_n_u32, vmulq_n_u16, vorrq_u8, vqdmulhq_n_s16,
-        vqtbl1q_u8, vreinterpret_u64_u8, vreinterpretq_s16_u32, vreinterpretq_u8_u16,
-        vreinterpretq_u16_u8, vreinterpretq_u16_u32, vreinterpretq_u32_s16, vshlq_n_u16,
-        vshlq_n_u32, vshr_n_u32, vshrn_n_u16, vshrn_n_u64, vshrq_n_u16, vshrq_n_u32, vst1q_u8,
-        vzip1_u32, vzip2_u32,
+        uint8x16_t, uint32x2_t, uint32x4_t, vabsq_s64, vaddq_u32, vceqq_u8, vcgeq_u32, vcltq_u8,
+        vcombine_u8, vcombine_u32, vcreate_u8, vcreate_u32, vdup_n_u8, vdupq_n_u8, vdupq_n_u16,
+        vdupq_n_u32, vget_high_u8, vget_high_u32, vget_lane_u64, vget_low_u8, vget_low_u32,
+        vgetq_lane_u32, vld1q_s64, vld1q_u8, vmaxq_u32, vmaxvq_u32, vmls_n_u32, vmlsq_n_u32,
+        vmlsq_u16, vmlsq_u32, vmull_high_n_u32, vmull_n_u32, vmulq_n_u16, vmulq_n_u32, vnegq_s32,
+        vorrq_u8, vqdmulhq_n_s16, vqmovn_u64, vqtbl1q_u8, vreinterpret_u64_u8,
+        vreinterpretq_s16_u32, vreinterpretq_s32_u32, vreinterpretq_u8_u16, vreinterpretq_u8_u64,
+        vreinterpretq_u16_u8, vreinterpretq_u16_u32, vreinterpretq_u32_s16, vreinterpretq_u32_u64,
+        vreinterpretq_u64_s32, vreinterpretq_u64_s64, vreinterpretq_u64_u8, vreinterpretq_u64_u32,
+        vshlq_n_u16, vshlq_n_u32, vshlq_n_u64, vshr_n_u32, vshrn_n_u16, vshrn_n_u64, vshrq_n_u16,
+        vshrq_n_u32, vsraq_n_u64, vst1q_u8, vuzp2q_u32, vzip1_u32, vzip1q_u32, vzip1q_u64,
+        vzip2_u32, vzip2q_u32, vzip2q_u64,
     };
 
-    use super::{EIGHT_DIGITS, length, put_first};
+    use super::{EIGHT_DIGITS, INTEGERS, length, put_first};
 
     pub(super) const WIDTH: usize = 16;
 
@@ -1239,8 +1309,7 @@ mod neon {
         }
     }
 
-    /// Writes a number of [`EIGHT_DIGITS`] or more, 16 digits at once, and returns where its
-    /// text ends.
+    /// Writes a number, 16 digits at once, and returns where its text ends.
     ///
     /// # Safety
     ///
@@ -1251,8 +1320,7 @@ mod neon {
 
         // SAFETY: that of the caller. If there are more than 16 digits, `put_first` writes
         // eight bytes, of which at least one counts, and 16 digits come after these.
-        // Otherwise there are 16 bytes to write, and of `FROM` no more than eight are
-        // skipped.
+        // Otherwise there are 16 bytes to write, and from 1 to 16 digits.
         unsafe {
             let (mut to, mut rest) = (to, value);
             let all = value >= ALL;
@@ -1260,18 +1328,183 @@ mod neon {
                 to = put_first((value / ALL) as u32, to);
                 rest = value % ALL;
             }
-            let two = rest / EIGHT_DIGITS | (rest % EIGHT_DIGITS) << 32;
-            let digits = digits_of_fours(fours_of(vcreate_u32(two)));
-            let text = vorrq_u8(digits, vdupq_n_u8(b'0'));
+            let (high, low) = (rest / EIGHT_DIGITS, rest % EIGHT_DIGITS);
+            let digits = digits_of_fours(fours_of(vcreate_u32(high | low << 32)));
             if all {
-                vst1q_u8(to, text);
+                vst1q_u8(to, vorrq_u8(digits, vdupq_n_u8(b'0')));
                 return to.add(16);
             }
-            // Of the first eight digits, as there are more than these.
-            let zeros = 8 - length((rest / EIGHT_DIGITS) as u32) as usize;
-            let text = vqtbl1q_u8(text, vld1q_u8(FROM.as_ptr().add(zeros)));
-            vst1q_u8(to, text);
-            to.add(16 - zeros)
+            // There may be nothing in the first half for one of a list.
+            let len = if high == 0 {
+                length(low as u32)
+            } else {
+                8 + length(high as u32)
+            };
+            put_last(digits, len, to)
+        }
+    }
+
+    /// Writes the last `len` of 16 digits, and returns where they end.
+    ///
+    /// # Safety
+    ///
+    /// `len` is from 1 to 16, and 16 bytes must be writable at `to`.
+    #[inline(always)]
+    unsafe fn put_last(digits: uint8x16_t, len: u32, to: *mut u8) -> *mut u8 {
+        // SAFETY: that of the caller, so no more than 15 bytes of `FROM` are skipped, and 16
+        // are after these.
+        unsafe {
+            let text = vorrq_u8(digits, vdupq_n_u8(b'0'));
+            let from = vld1q_u8(FROM.as_ptr().add(16 - len as usize));
+            vst1q_u8(to, vqtbl1q_u8(text, from));
+            to.add(len as usize)
+        }
+    }
+
+    /// Of the eight digits of two numbers and commas after them, those that count and a comma
+    /// before each number. The place is four times how many digits the first one has, and how
+    /// many the second one has, both without the last digit.
+    static PAIRS: [[u8; 16]; 16] = {
+        let mut pairs = [[0xff; 16]; 16];
+        let mut pair = 0;
+        while pair < 16 {
+            let mut to = 0;
+            let mut number = 0;
+            while number < 2 {
+                pairs[pair][to] = 8;
+                to += 1;
+                let more = if number == 0 { pair / 4 } else { pair % 4 };
+                let mut digit = 3 - more;
+                while digit < 4 {
+                    pairs[pair][to] = (4 * number + digit) as u8;
+                    to += 1;
+                    digit += 1;
+                }
+                number += 1;
+            }
+            pair += 1;
+        }
+        pairs
+    };
+
+    /// See [`super::put_each`]. If all are below 10,000, two are written at once. Otherwise
+    /// the digits of four are made at once if they have ten or fewer.
+    ///
+    /// # Safety
+    ///
+    /// [`INTEGERS_ROOM`](super::INTEGERS_ROOM) bytes must be writable at `to`.
+    #[inline(always)]
+    pub(super) unsafe fn put_integers(values: &[i64; INTEGERS], mut to: *mut u8) -> *mut u8 {
+        // SAFETY: that of the caller. All eight values are read, two at a time. Whatever they
+        // are, each moves `to` by no more than a comma and `INTEGER` bytes, so there is that
+        // much for each of them. This is a comma, a sign and 19 bytes, which are enough for the
+        // digits of one alone. Eight that are small take 40 bytes and those after the last one.
+        unsafe {
+            let load = |at: usize| vld1q_s64(values.as_ptr().add(2 * at));
+            let signed = [load(0), load(1), load(2), load(3)];
+            // What does not fit is the greatest number then, as one below zero is.
+            let narrow = |low, high| vcombine_u32(vqmovn_u64(low), vqmovn_u64(high));
+            let [a, b, c, d] = signed.map(|two| vreinterpretq_u64_s64(two));
+            let halves = [narrow(a, b), narrow(c, d)];
+            if vmaxvq_u32(vmaxq_u32(halves[0], halves[1])) < 10_000 {
+                for half in halves {
+                    to = put_small(half, to);
+                }
+                return to;
+            }
+            let [a, b, c, d] = signed.map(|two| vreinterpretq_u64_s64(vabsq_s64(two)));
+            let halves = [narrow(a, b), narrow(c, d)];
+            if vmaxvq_u32(vmaxq_u32(halves[0], halves[1])) < u32::MAX {
+                let (first, last) = values.split_at(4);
+                to = put_four(first, halves[0], to);
+                return put_four(last, halves[1], to);
+            }
+            for value in values {
+                to = put_long(value.unsigned_abs(), put_sign(*value, to));
+            }
+            to
+        }
+    }
+
+    /// Writes a comma, and a sign if there is one, and returns where the digits go.
+    ///
+    /// # Safety
+    ///
+    /// Two bytes must be writable at `to`.
+    #[inline(always)]
+    unsafe fn put_sign(value: i64, to: *mut u8) -> *mut u8 {
+        // SAFETY: that of the caller.
+        unsafe {
+            to.cast::<[u8; 2]>().write(*b",-");
+            to.add(1 + usize::from(value < 0))
+        }
+    }
+
+    /// Writes numbers below 10,000 with a comma before each.
+    ///
+    /// # Safety
+    ///
+    /// 26 bytes must be writable at `to`.
+    #[inline(always)]
+    unsafe fn put_small(values: uint32x4_t, to: *mut u8) -> *mut u8 {
+        // SAFETY: that of the caller, as two take ten bytes at most, and 16 are written.
+        unsafe {
+            let text = vorrq_u8(digits_of_fours(values), vdupq_n_u8(b'0'));
+            // Each of these is all bits, which is one less than zero.
+            let from = |least| vcgeq_u32(values, vdupq_n_u32(least));
+            let more = vaddq_u32(vaddq_u32(from(10), from(100)), from(1_000));
+            let more = vreinterpretq_u64_s32(vnegq_s32(vreinterpretq_s32_u32(more)));
+            let pairs = vreinterpretq_u32_u64(vsraq_n_u64::<32>(vshlq_n_u64::<2>(more), more));
+            let commas = vdup_n_u8(b',');
+            let put = |text, pair: u32, to: *mut u8| {
+                let pair = pair as usize % PAIRS.len();
+                let order = vld1q_u8(PAIRS[pair].as_ptr());
+                vst1q_u8(to, vqtbl1q_u8(vcombine_u8(text, commas), order));
+                to.add(4 + pair / 4 + pair % 4)
+            };
+            let to = put(vget_low_u8(text), vgetq_lane_u32::<0>(pairs), to);
+            put(vget_high_u8(text), vgetq_lane_u32::<2>(pairs), to)
+        }
+    }
+
+    /// Writes four integers with a comma before each. The `sizes` are what they are without
+    /// their signs.
+    ///
+    /// # Safety
+    ///
+    /// For each a comma and [`INTEGER`](super::INTEGER) bytes must be writable at `to`.
+    #[inline(always)]
+    unsafe fn put_four(values: &[i64], sizes: uint32x4_t, mut to: *mut u8) -> *mut u8 {
+        // SAFETY: that of the caller, as there are no more than ten digits, and 16 bytes are
+        // written for them.
+        unsafe {
+            // The division by 100,000,000 that is exact for each of 32 bits.
+            const EIGHTH: u32 = 0x55e6_3b89;
+            let first = vuzp2q_u32(
+                vreinterpretq_u32_u64(vmull_n_u32(vget_low_u32(sizes), EIGHTH)),
+                vreinterpretq_u32_u64(vmull_high_n_u32(sizes, EIGHTH)),
+            );
+            let first = vshrq_n_u32::<25>(first);
+            let last = vmlsq_n_u32(sizes, first, EIGHT_DIGITS as u32);
+            // The two digits before the last eight ones, in the upper two bytes.
+            let tens = vshrq_n_u32::<10>(vmulq_n_u32(first, 103));
+            let two = vmlsq_n_u32(vshlq_n_u32::<24>(first), tens, (10 << 24) - (1 << 16));
+            let zero = vdupq_n_u32(0);
+            let eight = |values| vreinterpretq_u64_u8(digits_of_fours(fours_of(values)));
+            let pairs = [
+                (vzip1q_u32(zero, two), eight(vget_low_u32(last))),
+                (vzip2q_u32(zero, two), eight(vget_high_u32(last))),
+            ];
+            for (values, (two, eight)) in values.chunks_exact(2).zip(pairs) {
+                let two = vreinterpretq_u64_u32(two);
+                let digits = [vzip1q_u64(two, eight), vzip2q_u64(two, eight)];
+                for (value, digits) in values.iter().zip(digits) {
+                    let len = length(value.unsigned_abs() as u32);
+                    let digits = vreinterpretq_u8_u64(digits);
+                    to = put_last(digits, len, put_sign(*value, to));
+                }
+            }
+            to
         }
     }
 }
@@ -1638,6 +1871,111 @@ mod tests {
             let mut out = Vec::new();
             append_negative(&mut out, value);
             assert_eq!(out, text.as_bytes());
+        }
+    }
+
+    /// Eight of a list, from what writes them here and from the one that it is held against,
+    /// into the least room that they ask for.
+    #[track_caller]
+    fn check_integers(values: [i64; INTEGERS]) {
+        let text: String = values.iter().map(|value| format!(",{value}")).collect();
+        let mut out = Vec::with_capacity(INTEGERS_ROOM);
+        assert!(append_integers(&mut out, &values));
+        assert_eq!(std::str::from_utf8(&out).unwrap(), text);
+
+        let mut out = [b'x'; INTEGERS_ROOM];
+        // SAFETY: there is the room.
+        let len = unsafe {
+            let to = out.as_mut_ptr();
+            put_each(&values, to).offset_from_unsigned(to)
+        };
+        assert_eq!(std::str::from_utf8(&out[..len]).unwrap(), text);
+    }
+
+    #[test]
+    fn lists_of_integers() {
+        for (values, text) in [
+            ([0; INTEGERS], ",0,0,0,0,0,0,0,0"),
+            (
+                [0, 9, 10, 99, 100, 999, 1_000, 9_999],
+                ",0,9,10,99,100,999,1000,9999",
+            ),
+            (
+                [
+                    -1,
+                    10_000,
+                    99_999_999,
+                    100_000_000,
+                    4_294_967_294,
+                    0,
+                    -10,
+                    -4_294_967_294,
+                ],
+                ",-1,10000,99999999,100000000,4294967294,0,-10,-4294967294",
+            ),
+            (
+                [
+                    i64::MIN,
+                    i64::MAX,
+                    0,
+                    -1,
+                    4_294_967_295,
+                    4_294_967_296,
+                    99_999_999,
+                    7,
+                ],
+                ",-9223372036854775808,9223372036854775807,0,-1,4294967295,4294967296,99999999,7",
+            ),
+            (
+                [i64::MIN; INTEGERS],
+                &",-9223372036854775808".repeat(INTEGERS),
+            ),
+        ] {
+            let mut out = b"[1".to_vec();
+            out.reserve(INTEGERS_ROOM);
+            assert!(append_integers(&mut out, &values));
+            assert_eq!(String::from_utf8(out).unwrap(), format!("[1{text}"));
+            check_integers(values);
+        }
+    }
+
+    /// One of any length at each place, among others of any kind.
+    #[test]
+    fn lists_of_integers_with_one_of_each_length() {
+        for power in (0..19).step_by(if cfg!(miri) { 4 } else { 1 }) {
+            let least = 10_i64.pow(power);
+            for value in [least - 1, least, -least, 1 - least] {
+                for others in [0, 7, 42, 9_999, -3, 10_000, 123_456_789, i64::MAX] {
+                    for place in 0..INTEGERS {
+                        let mut values = [others; INTEGERS];
+                        values[place] = value;
+                        check_integers(values);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Each two lengths next to each other, at both places of a vector.
+    #[test]
+    fn lists_of_small_integers() {
+        let some = [0, 9, 10, 57, 99, 100, 808, 999, 1_000, 6_050, 9_999];
+        for first in some {
+            for second in some {
+                check_integers([first, second, second, first, first, first, second, second]);
+            }
+        }
+    }
+
+    #[test]
+    fn a_list_of_integers_asks_for_no_room() {
+        for room in 0..INTEGERS_ROOM {
+            let mut out = Vec::with_capacity(room);
+            let capacity = out.capacity();
+            let has_room = capacity >= INTEGERS_ROOM;
+            assert_eq!(append_integers(&mut out, &[5; INTEGERS]), has_room);
+            assert_eq!(out.len(), if has_room { 16 } else { 0 });
+            assert_eq!(out.capacity(), capacity);
         }
     }
 

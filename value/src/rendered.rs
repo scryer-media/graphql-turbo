@@ -753,6 +753,18 @@ impl JsonWriter {
         escape::append_mixed(&mut self.0.0.text, count, row)
     }
 
+    /// So many integers are written by one call of [`JsonWriter::integers`].
+    #[doc(hidden)]
+    pub const INTEGERS: usize = escape::INTEGERS;
+
+    /// Writes integers of a list with a comma before each. If there may not be the room for
+    /// them it writes none, and says so.
+    #[doc(hidden)]
+    #[inline]
+    pub fn integers(&mut self, values: &[i64; Self::INTEGERS]) -> bool {
+        escape::append_integers(&mut self.0.0.text, values)
+    }
+
     #[doc(hidden)]
     #[must_use]
     pub fn len(&self) -> usize {

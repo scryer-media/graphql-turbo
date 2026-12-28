@@ -514,6 +514,59 @@ impl TextRow<'static, 1> for Numbers<'_> {
     }
 }
 
+/// Takes an integer from where it is, and writes nothing. There is none if the value is
+/// another one, or is above what an `i64` may be.
+struct Taken;
+
+impl Spot for Taken {
+    type Put = Option<i64>;
+
+    #[inline(always)]
+    fn none(self) -> Option<i64> {
+        None
+    }
+
+    #[inline(always)]
+    fn null(self) -> Option<i64> {
+        None
+    }
+
+    #[inline(always)]
+    fn bool(self, _value: bool) -> Option<i64> {
+        None
+    }
+
+    #[inline(always)]
+    fn int(self, value: i64) -> Option<i64> {
+        Some(value)
+    }
+
+    #[inline(always)]
+    fn uint(self, value: u64) -> Option<i64> {
+        i64::try_from(value).ok()
+    }
+
+    #[inline(always)]
+    fn float(self, _value: f64) -> Option<i64> {
+        None
+    }
+
+    #[inline(always)]
+    fn string(self, _value: &str) -> Option<i64> {
+        None
+    }
+}
+
+/// The next items of a list from one on, if all of so many are integers.
+#[inline(always)]
+fn integers(items: Slice<'_>, from: usize, long: bool) -> Option<[i64; JsonWriter::INTEGERS]> {
+    let mut values = [0; JsonWriter::INTEGERS];
+    for (index, value) in (from..).zip(&mut values) {
+        *value = items.write(index, long, Taken)?;
+    }
+    Some(values)
+}
+
 /// The same as [`write_each`] for a list of numbers and the like, which are written many at
 /// a time.
 #[inline(never)]
@@ -528,11 +581,23 @@ fn write_numbers(
     out.raw("[");
     let mut room = Room::new(out.len(), len);
     let mut from = 0;
+    let mut all_integers = true;
     while from < len {
         if let Err(err) = room.make(out, from, scope) {
             return Wrote::Failed(err);
         }
         if from > 0 {
+            if all_integers && len - from >= JsonWriter::INTEGERS {
+                match integers(items, from, long) {
+                    Some(values) if out.integers(&values) => {
+                        from += values.len();
+                        continue;
+                    }
+                    Some(_) => {}
+                    // Asking for each few again would take longer than it saves.
+                    None => all_integers = false,
+                }
+            }
             let wrote = out.narrow(len - from, &mut Numbers { items, from, long });
             from += wrote;
             if wrote > 0 {
