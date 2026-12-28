@@ -96,7 +96,7 @@ pub(crate) fn check_whole<T: InputType>(
 /// The number, if there is nothing to look up for it: that it is an integer of the type
 /// which every schema accepts for an `Int`. Nearly all are.
 #[inline]
-fn plain<T: TryFrom<i32>>(value: &Value) -> Option<T> {
+pub(crate) fn plain_whole<T: TryFrom<i32>>(value: &Value) -> Option<T> {
     match value {
         Value::Number(number) => {
             let number = i32::try_from(number.as_i64()?).ok()?;
@@ -119,7 +119,7 @@ macro_rules! integers {
 
             fn parse_ref(value: &Value) -> InputValueResult<Self> {
                 const ALL: Bounds = ($ty::MIN as i128, $ty::MAX as i128);
-                if let Some(number) = plain(value) {
+                if let Some(number) = plain_whole(value) {
                     return Ok(number);
                 }
                 parse_whole(value, As::Int, ALL, true, |number| Self::try_from(number).ok())
@@ -131,7 +131,7 @@ macro_rules! integers {
 
             fn parse_long_ref(value: &Value) -> InputValueResult<Self> {
                 const ALL: Bounds = ($ty::MIN as i128, $ty::MAX as i128);
-                if let Some(number) = plain(value) {
+                if let Some(number) = plain_whole(value) {
                     return Ok(number);
                 }
                 parse_whole(value, As::Long, ALL, true, |number| Self::try_from(number).ok())

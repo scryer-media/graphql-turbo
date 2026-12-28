@@ -22,7 +22,7 @@ env:
 # Every check is a command of `cargo xtask ci`, which runs it the same way on
 # any machine. `build`, `test`, `targets`, `miri` and `docs` are made of parts, and each part
 # has a runner of its own: the time a run takes is that of its slowest part. A
-# test of `xtask` fails if a part has no job here. There are 29 jobs at once, and
+# test of `xtask` fails if a part has no job here. There are 31 jobs at once, and
 # `ci-complete` after them.
 #
 # A pull request that changes only files that no check reads takes the quick
@@ -168,7 +168,7 @@ jobs:
     name: ${{ matrix.run }}
     needs: changes
     if: needs.changes.outputs.full == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ matrix.runner || 'ubuntu-24.04' }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -179,11 +179,14 @@ jobs:
           - { run: "test:sonic", cache: test-sonic }
           - { run: "test:few", cache: test-few }
           - { run: "test:schema-only", cache: test-schema-only }
+          # The code for NEON, on a processor that has it.
+          - { run: "test:neon", cache: test-neon, runner: ubuntu-24.04-arm }
           - { run: "test:doc", cache: test-doc }
     steps:
       # The tests of the AVX2 code leave it out on a processor without AVX2, and
       # pass.
       - name: The runner has AVX2
+        if: matrix.run != 'test:neon'
         run: |
           if ! grep -qw avx2 /proc/cpuinfo; then
             echo "::error::this runner has no AVX2, so the AVX2 code would go untested"
@@ -271,7 +274,7 @@ jobs:
     name: ${{ matrix.run }}
     needs: changes
     if: needs.changes.outputs.full == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ matrix.runner || 'ubuntu-24.04' }}
     timeout-minutes: 10
     env:
       RUSTUP_TOOLCHAIN: nightly-2026-12-28
@@ -286,6 +289,7 @@ jobs:
           - { run: "miri:tables:2/2", cache: miri-tables }
           - { run: "miri:subscriptions", cache: miri-subscriptions }
           - { run: "miri:value", cache: miri-value }
+          - { run: "miri:neon", cache: miri-neon, runner: ubuntu-24.04-arm }
           - { run: "miri:seeds", cache: miri-lib }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

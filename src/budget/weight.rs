@@ -47,9 +47,13 @@ pub(super) fn weight_of_items(value: &Value) -> usize {
     }
     let mut all = 1;
     match value {
+        // Each counts for one at least, which is all for most of them.
         Value::List(items) => {
+            all += items.len();
             for item in items {
-                all += weight(item);
+                if let Value::String(_) | Value::List(_) | Value::Object(_) = item {
+                    all += weight(item) - 1;
+                }
             }
         }
         // The name of a field takes about as much as a value.
