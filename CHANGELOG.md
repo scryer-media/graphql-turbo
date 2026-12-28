@@ -215,14 +215,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The plans of a request share the long names of its fields with the document. Each place
   that a fragment is used in had a copy of the names in it, so one long alias could take
   many times the size of the request.
-- Dynamic schemas: an error of `Extension::resolve` for an item of a list has the path of
-  the item, and makes only the item null if it may be that. It made the whole list null
-  and had the path of the list.
 - `limit_response_bytes` counts what a request keeps while other fields are waited for:
   the text of an object up to a field that waits, with the key of that field, and the
   values that are there before those that go first. They were counted once they were a part
   of the response, so a long alias, or many values after one that is late, took memory
   that nothing limited. No further field or item is begun once it is too much.
+- An error of `Extension::resolve` for an item of a list has the path of the item, and
+  makes only the item null if it may be that. It made the whole list null and had the path
+  of the list.
 
 ### Added
 

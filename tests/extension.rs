@@ -803,17 +803,14 @@ pub async fn test_a_hook_passes_on_a_query_of_its_own() {
 }
 
 /// Refuses the second item of every list.
-#[cfg(feature = "dynamic-schema")]
 struct NoSecond;
 
-#[cfg(feature = "dynamic-schema")]
 impl ExtensionFactory for NoSecond {
     fn create(&self) -> Arc<dyn Extension> {
         Arc::new(Self)
     }
 }
 
-#[cfg(feature = "dynamic-schema")]
 impl Extension for NoSecond {
     fn resolve<'a>(
         &'a self,
@@ -830,7 +827,81 @@ impl Extension for NoSecond {
     }
 }
 
-#[cfg(feature = "dynamic-schema")]
+/// The error of an extension at an item is that of the item, and not of its list.
+#[tokio::test]
+async fn an_error_at_an_item() {
+    #[derive(SimpleObject)]
+    struct Item {
+        a: i32,
+    }
+
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn shown(&self) -> Vec<Option<i32>> {
+            vec![Some(1), Some(2), Some(3)]
+        }
+
+        async fn needed(&self) -> Option<Vec<i32>> {
+            Some(vec![1, 2, 3])
+        }
+
+        async fn objects(&self) -> Vec<Option<Item>> {
+            (1..4).map(|a| Some(Item { a })).collect()
+        }
+
+        async fn lists(&self) -> Vec<Option<Vec<i32>>> {
+            vec![Some(vec![1, 2]), Some(vec![3]), Some(vec![4])]
+        }
+    }
+
+    struct Subscription;
+
+    #[Subscription]
+    impl Subscription {
+        async fn shown(&self) -> impl Stream<Item = Vec<Option<i32>>> {
+            futures_util::stream::iter([vec![Some(1), Some(2), Some(3)]])
+        }
+    }
+
+    let schema = Schema::build(Query, EmptyMutation, Subscription)
+        .extension(NoSecond)
+        .finish()
+        .unwrap();
+    check_errors_at_items(&[
+        (
+            schema.execute("{ shown }").await,
+            value!({ "shown": [1, null, 3] }),
+            &["shown.1"],
+        ),
+        (
+            schema.execute("{ needed }").await,
+            value!({ "needed": null }),
+            &["needed.1"],
+        ),
+        (
+            schema.execute("{ objects { a } }").await,
+            value!({ "objects": [{ "a": 1 }, null, { "a": 3 }] }),
+            &["objects.1"],
+        ),
+        (
+            schema.execute("{ lists }").await,
+            value!({ "lists": [null, null, [4]] }),
+            &["lists.0.1", "lists.1"],
+        ),
+        (
+            schema
+                .execute_stream("subscription { shown }")
+                .next()
+                .await
+                .unwrap(),
+            value!({ "shown": [1, null, 3] }),
+            &["shown.1"],
+        ),
+    ]);
+}
+
 #[track_caller]
 fn check_errors_at_items(all: &[(Response, Value, &[&str])]) {
     for (response, data, paths) in all {

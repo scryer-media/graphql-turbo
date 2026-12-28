@@ -23,7 +23,7 @@ use crate::{
         rows::{may_batch, resolve_list_rows},
         turns::Turns,
         value::{
-            BoxValue, FEW, Room, Wrote, resolve_inside, write_in, write_inner, write_leaf,
+            BoxValue, FEW, Room, Wrote, or_null, resolve_inside, write_in, write_inner, write_leaf,
             write_view,
         },
     },
@@ -504,7 +504,14 @@ async fn resolve_item_with_hooks<'a>(
         field: &field.node,
     };
     let extensions = &ctx.query_env.extensions;
-    std::pin::pin!(extensions.resolve(told.unwanted, resolve_info, &mut future))
-        .await
-        .map(Option::unwrap_or_default)
+    let result = std::pin::pin!(extensions.resolve(told.unwanted, resolve_info, &mut future)).await;
+    // An error of the item itself is null by now if it may be that. This is one of an
+    // extension.
+    or_null(
+        result
+            .map(Option::unwrap_or_default)
+            .map_err(|err| ctx.complete_error_path(err)),
+        !of_item.ty.ends_with('!'),
+        &ctx,
+    )
 }
