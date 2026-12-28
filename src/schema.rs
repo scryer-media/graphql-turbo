@@ -868,26 +868,15 @@ impl<Query, Mutation, Subscription> SchemaBuilder<Query, Mutation, Subscription>
     #[must_use]
     pub fn directive<T: CustomDirectiveFactory>(mut self, directive: T) -> Self {
         let name = directive.name();
-        let instance = Box::new(directive);
-
-        instance.register(&mut self.parts.registry);
-
-        if name == "skip"
-            || name == "include"
-            || self
-                .parts
-                .custom_directives
-                .insert(name.clone().into(), instance)
-                .is_some()
-        {
-            self.parts
-                .registry
-                .error
-                .get_or_insert_with(|| SchemaError::Duplicate {
-                    at: SchemaCoordinate::Directive(&name).to_string(),
-                });
+        let registry = &mut self.parts.registry;
+        // Those of the library are there, and those that a type of the schema has.
+        if registry.directives.contains_key(&name) {
+            registry.refuse_directive(&name);
+        } else {
+            directive.register(registry);
+            let directives = &mut self.parts.custom_directives;
+            directives.insert(name.into(), Box::new(directive));
         }
-
         self
     }
 

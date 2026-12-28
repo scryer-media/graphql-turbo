@@ -504,22 +504,22 @@ impl SchemaBuilder {
         let mut names: HashSet<_> = registry.directives.keys().cloned().collect();
         for directive in self.directives {
             let name = directive.name();
-            directive.register(&mut registry);
             if !names.insert(name.clone()) {
                 return Err(SchemaError::Duplicate {
                     at: SchemaCoordinate::Directive(&name).to_string(),
                 });
             }
+            directive.register(&mut registry);
         }
         let mut custom_directives = HashMap::default();
         for directive in self.custom_directives {
             let name = directive.name();
-            directive.register(&mut registry);
-            if name == "skip" || name == "include" || !names.insert(name.clone()) {
+            if !names.insert(name.clone()) {
                 return Err(SchemaError::Duplicate {
                     at: SchemaCoordinate::Directive(&name).to_string(),
                 });
             }
+            directive.register(&mut registry);
             custom_directives.insert(name.into_owned(), directive);
         }
         // Those that only a directive takes.

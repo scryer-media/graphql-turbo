@@ -237,6 +237,7 @@ match &err {
 以下是 `finish` 的错误：
 
 - 模式中有两个同名的 Rust 类型（`DuplicateType`），例如两个模块各有一个 `User`，或泛型类型没有为每种用法命名。以前会 panic，在动态模式中则以最后一个为准。
+- 与另一个指令同名的指令，例如库自带的 `@deprecated`（`Duplicate`）。以前它会替换另一个指令。请改用其他名称。
 - 查询字段 `__schema` 或 `__type`，或与内省类型同名的类型，例如 `__Type`（`ReservedName`）。以前它们会被内省替换。请改用其他名称。
 - 你自己的标量与模式中的另一个标量同名，例如在库的 `Long`、`DateTime`、`Duration`、`UUID`、`Bytes` 或 `JSON` 之外又有一个。以前两者都使用先出现的那个。请使用库的标量，或用 `#[Scalar(name = "..")]` 给你的标量换一个名称，客户端会看到这个名称。如果你的标量在客户端看来与库的完全一样，可以把允许重复的名称传给 `Schema::build_with_ignore_name_conflicts`，描述和检查由模式中先出现的类型提供。
 - 默认值不属于其类型，或超出 `Int` 的范围。`Json<Value>` 上的 `#[graphql(default)]` 就是一例：它是 `null`，而 `JSON!` 不允许。请使用 `Option<Json<Value>>`。

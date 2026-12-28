@@ -620,3 +620,133 @@ fn directive() {
     assert_eq!(error(builder), duplicate("@nothing"));
     assert_eq!(error(build().directive(other_skip)), duplicate("@skip"));
 }
+
+#[test]
+fn directives_of_the_library() {
+    struct Nothing;
+
+    impl CustomDirective for Nothing {}
+
+    #[Directive(name = "include", location = "Field")]
+    fn include() -> impl CustomDirective {
+        Nothing
+    }
+
+    #[Directive(name = "deprecated", location = "Field")]
+    fn deprecated() -> impl CustomDirective {
+        Nothing
+    }
+
+    #[Directive(name = "specifiedBy", location = "Field")]
+    fn specified_by() -> impl CustomDirective {
+        Nothing
+    }
+
+    #[Directive(name = "oneOf", location = "Field")]
+    fn one_of() -> impl CustomDirective {
+        Nothing
+    }
+
+    // Directives of the schema with the names of others.
+    #[TypeDirective(name = "skip", location = "Object")]
+    fn skip_type() {}
+
+    #[TypeDirective(location = "Object")]
+    fn note() {}
+
+    #[Directive(name = "note", location = "Field")]
+    fn other_note() -> impl CustomDirective {
+        Nothing
+    }
+
+    mod other {
+        use graphql_turbo::*;
+
+        #[TypeDirective(location = "FieldDefinition")]
+        pub fn note() {}
+    }
+
+    #[derive(SimpleObject)]
+    struct Query {
+        a: i32,
+    }
+
+    #[derive(SimpleObject)]
+    #[graphql(name = "Query", directive = skip_type::apply())]
+    struct Skipped {
+        a: i32,
+    }
+
+    #[derive(SimpleObject)]
+    #[graphql(name = "Query", directive = note::apply())]
+    struct Noted {
+        a: i32,
+    }
+
+    #[derive(SimpleObject)]
+    #[graphql(name = "Query", directive = note::apply())]
+    struct NotedTwice {
+        #[graphql(directive = other::note::apply())]
+        a: i32,
+    }
+
+    fn build<Q: ObjectType + 'static>(
+        query: Q,
+    ) -> SchemaBuilder<Q, EmptyMutation, EmptySubscription> {
+        Schema::build(query, EmptyMutation, EmptySubscription)
+    }
+
+    fn error<Q: ObjectType + 'static>(
+        builder: SchemaBuilder<Q, EmptyMutation, EmptySubscription>,
+    ) -> SchemaError {
+        builder.finish().map(|_| ()).unwrap_err()
+    }
+
+    let duplicate = |at: &str| SchemaError::Duplicate { at: at.into() };
+    let query = || build(Query { a: 1 });
+    assert_eq!(error(query().directive(include)), duplicate("@include"));
+    assert_eq!(
+        error(query().directive(deprecated)),
+        duplicate("@deprecated")
+    );
+    assert_eq!(
+        error(query().directive(specified_by)),
+        duplicate("@specifiedBy")
+    );
+    assert_eq!(error(query().directive(one_of)), duplicate("@oneOf"));
+    assert!(build(Noted { a: 1 }).finish().is_ok());
+    assert_eq!(
+        error(build(Noted { a: 1 }).directive(other_note)),
+        duplicate("@note")
+    );
+    assert_eq!(error(build(Skipped { a: 1 })), duplicate("@skip"));
+    assert_eq!(error(build(NotedTwice { a: 1 })), duplicate("@note"));
+
+    #[cfg(feature = "dynamic-schema")]
+    {
+        use graphql_turbo::dynamic::{self, FieldFuture, TypeRef};
+
+        let builder = || {
+            let field = dynamic::Field::new("a", TypeRef::named("Int"), |_| {
+                FieldFuture::from_value(None)
+            });
+            dynamic::Schema::build("Query", None, None)
+                .register(dynamic::Object::new("Query").field(field))
+        };
+        let error = |builder: dynamic::SchemaBuilder| builder.finish().map(|_| ()).unwrap_err();
+        assert_eq!(error(builder().directive(include)), duplicate("@include"));
+        assert_eq!(
+            error(builder().directive(deprecated)),
+            duplicate("@deprecated")
+        );
+        assert_eq!(
+            error(builder().directive(specified_by)),
+            duplicate("@specifiedBy")
+        );
+        assert_eq!(error(builder().directive(one_of)), duplicate("@oneOf"));
+        assert_eq!(
+            error(builder().type_directive(note).directive(other_note)),
+            duplicate("@note")
+        );
+    }
+}

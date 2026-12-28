@@ -1442,6 +1442,20 @@ pub struct MetaDirective {
     pub composable: Option<Text>,
 }
 
+impl MetaDirective {
+    /// Whether it can be used where the other one can, with the same arguments.
+    fn is_like(&self, other: &Self) -> bool {
+        self.is_repeatable == other.is_repeatable
+            && self.locations == other.locations
+            && self.args.len() == other.args.len()
+            && self.args.iter().zip(&other.args).all(|(own, other)| {
+                own.0 == other.0
+                    && own.1.ty == other.1.ty
+                    && own.1.default_value == other.1.default_value
+            })
+    }
+}
+
 /// An argument of a resolver for an entity.
 #[doc(hidden)]
 pub struct EntityParam {
@@ -2214,8 +2228,24 @@ impl Registry {
         }
     }
 
+    /// Adds a directive. One that types have is added for each use, so another one of its
+    /// name is told by what it looks like.
     pub fn add_directive(&mut self, directive: MetaDirective) {
+        if let Some(other) = self.directives.get(&directive.name)
+            // One that has just been started has none.
+            && !other.locations.is_empty()
+            && !directive.is_like(other)
+        {
+            return self.refuse_directive(&directive.name);
+        }
         self.directives.insert(directive.name.clone(), directive);
+    }
+
+    /// The error for the second directive of a name.
+    pub(crate) fn refuse_directive(&mut self, name: &str) {
+        self.error.get_or_insert_with(|| SchemaError::Duplicate {
+            at: SchemaCoordinate::Directive(name).to_string(),
+        });
     }
 
     pub fn add_implements(&mut self, ty: Text, interface: Text) {
