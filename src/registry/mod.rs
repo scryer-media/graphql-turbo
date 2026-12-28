@@ -2757,7 +2757,7 @@ impl Registry {
         }
     }
 
-    /// Which of these types a field, an argument or an input value has.
+    /// Which of these types a field, an argument, also of a directive, or an input value has.
     #[cfg(feature = "dynamic-schema")]
     pub(crate) fn refers_to(&self, names: &[&str]) -> Vec<bool> {
         let mut found = vec![false; names.len()];
@@ -2779,6 +2779,9 @@ impl Registry {
                 look(&field.ty);
                 field.args.values().for_each(|arg| look(&arg.ty));
             }
+        }
+        for directive in self.directives.values() {
+            directive.args.values().for_each(|arg| look(&arg.ty));
         }
         found
     }

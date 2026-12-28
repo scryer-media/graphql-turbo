@@ -222,6 +222,39 @@ fn members_and_interfaces_are_names() {
     }
 }
 
+/// The scalars of the library are there when a directive takes one, as they are when a
+/// field does.
+#[test]
+fn scalars_that_only_a_directive_takes() {
+    let stamp = |of: &str| {
+        DirectiveDefinition::new("stamp")
+            .location(DirectiveLocation::OBJECT)
+            .argument(input("when", of))
+    };
+    for (of, scalar) in [
+        ("DateTime", "scalar DateTime"),
+        ("[Long!]", "scalar Long"),
+        ("JSON", "scalar JSON"),
+    ] {
+        let schema = builder([]).type_directive(stamp(of)).finish().unwrap();
+        let sdl = schema.sdl();
+        assert!(sdl.contains(scalar), "{sdl}");
+    }
+    let error = builder([]).type_directive(stamp("Date2")).finish();
+    assert_eq!(
+        error.map(|_| ()).unwrap_err(),
+        SchemaError::UnknownType {
+            at: "@stamp(when:)".into(),
+            name: "Date2".into(),
+        }
+    );
+    // One of your own stays.
+    let own = Scalar::new("DateTime").description("Mine.");
+    let schema = builder(types![own]).type_directive(stamp("DateTime"));
+    let sdl = schema.finish().unwrap().sdl();
+    assert!(sdl.contains("Mine."), "{sdl}");
+}
+
 #[test]
 fn types_with_nothing_in_them() {
     let types: [Type; 5] = types![

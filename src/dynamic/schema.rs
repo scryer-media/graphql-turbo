@@ -499,14 +499,7 @@ impl SchemaBuilder {
         for ty in self.types.values() {
             ty.register(&mut registry)?;
         }
-        let is_used = registry.refers_to(&NATIVE.iter().map(|(name, _)| *name).collect::<Vec<_>>());
-        for ((name, scalar), is_used) in NATIVE.iter().zip(is_used) {
-            if is_used && !self.types.contains_key(*name) {
-                let scalar = Type::Scalar(scalar());
-                scalar.register(&mut registry)?;
-                self.types.insert(Text::Borrowed(name), scalar);
-            }
-        }
+        add_native_scalars(&mut self.types, &mut registry)?;
         // One may have been registered by another one, which uses it.
         let mut names: HashSet<_> = registry.directives.keys().cloned().collect();
         for directive in self.directives {
@@ -529,6 +522,8 @@ impl SchemaBuilder {
             }
             custom_directives.insert(name.into_owned(), directive);
         }
+        // Those that only a directive takes.
+        add_native_scalars(&mut self.types, &mut registry)?;
         update_interface_possible_types(&mut self.types, &mut registry);
 
         // create system scalars
@@ -974,6 +969,24 @@ fn subscribe(
         }
     })
     .boxed()
+}
+
+/// Adds the scalars of the library that something in the registry has, and that are not
+/// there.
+fn add_native_scalars(
+    types: &mut IndexMap<Text, Type>,
+    registry: &mut Registry,
+) -> Result<(), SchemaError> {
+    let is_used = registry.refers_to(&NATIVE.iter().map(|(name, _)| *name).collect::<Vec<_>>());
+    for ((name, scalar), is_used) in NATIVE.iter().zip(is_used) {
+        // A directive that is made with a macro has added what it takes.
+        if is_used && !types.contains_key(*name) && !registry.types.contains_key(*name) {
+            let scalar = Type::Scalar(scalar());
+            scalar.register(registry)?;
+            types.insert(Text::Borrowed(name), scalar);
+        }
+    }
+    Ok(())
 }
 
 fn update_interface_possible_types(types: &mut IndexMap<Text, Type>, registry: &mut Registry) {

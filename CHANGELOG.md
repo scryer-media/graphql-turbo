@@ -256,6 +256,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   operation in the document were looked at, each with a copy of its variable, so a list in
   a variable that the operation does not have could be copied thousands of times. What is
   remembered for an operation no longer depends on the conditions of the others either.
+- A scalar of the library that only an argument of a directive has is in a dynamic
+  schema. The schema was refused with `UnknownType`.
 
 ### Added
 
