@@ -788,3 +788,531 @@ mod kinds_of_fields {
         }
     }
 }
+
+/// Objects in lists, interfaces and unions, on both kinds of schema, with what the
+/// response is to be.
+mod shapes {
+    use graphql_turbo::{
+        Context, EmptyMutation, EmptySubscription, Executor, Guard, Interface, Object, Request,
+        Result, Schema, Union,
+        dynamic::{self, Field, FieldFuture, FieldValue, InputValue, InterfaceField, TypeRef},
+    };
+    use tokio::task::yield_now;
+
+    fn refuse(_: &Context<'_>) -> Result<()> {
+        Err("no".into())
+    }
+
+    struct Refuse;
+
+    impl Guard for Refuse {
+        async fn check(&self, ctx: &Context<'_>) -> Result<()> {
+            refuse(ctx)
+        }
+    }
+
+    struct Dog;
+
+    #[Object]
+    impl Dog {
+        async fn name(&self) -> &'static str {
+            "Rex"
+        }
+
+        async fn barks(&self) -> bool {
+            true
+        }
+
+        #[graphql(guard = "Refuse")]
+        async fn refused(&self) -> Option<i32> {
+            unreachable!("its guard refuses")
+        }
+    }
+
+    struct Cat;
+
+    #[Object]
+    impl Cat {
+        async fn name(&self) -> &'static str {
+            "Tom"
+        }
+
+        async fn lives(&self) -> i32 {
+            9
+        }
+    }
+
+    #[derive(Interface)]
+    #[graphql(field(name = "name", ty = "&'static str"))]
+    enum Animal {
+        Dog(Dog),
+        Cat(Cat),
+    }
+
+    #[derive(Union)]
+    enum Pet {
+        Dog(Dog),
+        Cat(Cat),
+    }
+
+    /// The one with the number 1 has no number to show.
+    struct Item(i32);
+
+    impl Item {
+        fn number(&self) -> Result<i32> {
+            if self.0 == 1 {
+                return Err("none".into());
+            }
+            Ok(self.0)
+        }
+    }
+
+    #[Object]
+    impl Item {
+        #[graphql(name = "number")]
+        async fn at_once(&self) -> Result<i32> {
+            self.number()
+        }
+
+        async fn late(&self) -> Result<i32> {
+            yield_now().await;
+            self.number()
+        }
+
+        async fn maybe(&self) -> Result<Option<i32>> {
+            self.number().map(Some)
+        }
+    }
+
+    const ITEMS: [i32; 3] = [0, 1, 2];
+
+    struct Lists;
+
+    #[Object]
+    impl Lists {
+        async fn any(&self) -> Vec<Option<Item>> {
+            ITEMS.into_iter().map(|at| Some(Item(at))).collect()
+        }
+
+        async fn sure(&self) -> Option<Vec<Item>> {
+            Some(ITEMS.into_iter().map(Item).collect())
+        }
+
+        async fn all_sure(&self) -> Vec<Item> {
+            ITEMS.into_iter().map(Item).collect()
+        }
+
+        async fn inner(&self) -> Vec<Option<Vec<Item>>> {
+            ITEMS.into_iter().map(|at| Some(vec![Item(at)])).collect()
+        }
+
+        async fn inner_sure(&self) -> Option<Vec<Vec<Item>>> {
+            Some(ITEMS.into_iter().map(|at| vec![Item(at)]).collect())
+        }
+    }
+
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn animals(&self) -> Vec<Animal> {
+            vec![Animal::Dog(Dog), Animal::Cat(Cat)]
+        }
+
+        async fn pets(&self) -> Vec<Pet> {
+            vec![Pet::Dog(Dog), Pet::Cat(Cat)]
+        }
+
+        async fn lists(&self) -> Option<Lists> {
+            Some(Lists)
+        }
+
+        #[graphql(complexity = "count as usize * child_complexity + 3")]
+        async fn many(&self, #[graphql(default = 2)] count: i32) -> Vec<Item> {
+            (0..count).map(|_| Item(0)).collect()
+        }
+    }
+
+    fn at_once(name: &str, ty: TypeRef, make: fn() -> FieldValue<'static>) -> Field {
+        Field::new(name, ty, move |_| FieldFuture::Value(Some(make())))
+    }
+
+    fn item(number: i32) -> FieldValue<'static> {
+        FieldValue::owned_any(Item(number))
+    }
+
+    fn list_of(ty: TypeRef) -> TypeRef {
+        TypeRef::List(Box::new(ty))
+    }
+
+    fn sure(ty: TypeRef) -> TypeRef {
+        TypeRef::NonNull(Box::new(ty))
+    }
+
+    /// A field that has a number, or an error.
+    fn number(name: &str, ty: TypeRef, waits: bool) -> Field {
+        Field::new(name, ty, move |ctx| {
+            FieldFuture::new(async move {
+                if waits {
+                    yield_now().await;
+                }
+                let item = ctx.parent_value.try_downcast_ref::<Item>()?;
+                item.number().map(|number| Some(FieldValue::value(number)))
+            })
+        })
+    }
+
+    fn animals() -> FieldValue<'static> {
+        FieldValue::list([
+            FieldValue::NULL.with_type("Dog"),
+            FieldValue::NULL.with_type("Cat"),
+        ])
+    }
+
+    fn build() -> dynamic::SchemaBuilder {
+        let int = || TypeRef::named_nn(TypeRef::INT);
+        let name = || TypeRef::named_nn(TypeRef::STRING);
+        let dog = dynamic::Object::new("Dog")
+            .implement("Animal")
+            .field(at_once("name", name(), || FieldValue::value("Rex")))
+            .field(at_once(
+                "barks",
+                TypeRef::named_nn(TypeRef::BOOLEAN),
+                || FieldValue::value(true),
+            ))
+            .field(
+                at_once("refused", TypeRef::named(TypeRef::INT), || {
+                    unreachable!("its guard refuses")
+                })
+                .guard(refuse),
+            );
+        let cat = dynamic::Object::new("Cat")
+            .implement("Animal")
+            .field(at_once("name", name(), || FieldValue::value("Tom")))
+            .field(at_once("lives", int(), || FieldValue::value(9)));
+        let items = dynamic::Object::new("Item")
+            .field(number("number", int(), false))
+            .field(number("late", int(), true))
+            .field(number("maybe", TypeRef::named(TypeRef::INT), false));
+        let one = || TypeRef::named_nn("Item");
+        let lists = dynamic::Object::new("Lists")
+            .field(at_once("any", TypeRef::named_list_nn("Item"), || {
+                FieldValue::list(ITEMS.map(item))
+            }))
+            .field(at_once("sure", list_of(one()), || {
+                FieldValue::list(ITEMS.map(item))
+            }))
+            .field(at_once("allSure", sure(list_of(one())), || {
+                FieldValue::list(ITEMS.map(item))
+            }))
+            .field(at_once("inner", sure(list_of(list_of(one()))), || {
+                FieldValue::list(ITEMS.map(|at| FieldValue::list([item(at)])))
+            }))
+            .field(at_once("innerSure", list_of(sure(list_of(one()))), || {
+                FieldValue::list(ITEMS.map(|at| FieldValue::list([item(at)])))
+            }));
+        let many = Field::new("many", TypeRef::named_nn_list_nn("Item"), |ctx| {
+            FieldFuture::new(async move {
+                let count = ctx.args.try_get("count")?.i64()?;
+                Ok(Some(FieldValue::list((0..count).map(|_| item(0)))))
+            })
+        })
+        .argument(InputValue::new("count", int()).default_value(2))
+        .complexity(|args, child| {
+            let count = args.get("count").and_then(|count| count.u64().ok());
+            usize::try_from(count.unwrap_or(0)).unwrap() * child + 3
+        });
+        let query = dynamic::Object::new("Query")
+            .field(at_once(
+                "animals",
+                TypeRef::named_nn_list_nn("Animal"),
+                animals,
+            ))
+            .field(at_once("pets", TypeRef::named_nn_list_nn("Pet"), animals))
+            .field(at_once("lists", TypeRef::named("Lists"), || {
+                FieldValue::owned_any(())
+            }))
+            .field(many);
+        dynamic::Schema::build("Query", None, None)
+            .register(query)
+            .register(dog)
+            .register(cat)
+            .register(items)
+            .register(lists)
+            .register(dynamic::Interface::new("Animal").field(InterfaceField::new("name", name())))
+            .register(
+                dynamic::Union::new("Pet")
+                    .possible_type("Dog")
+                    .possible_type("Cat"),
+            )
+    }
+
+    async fn run(schema: &impl Executor, query: &str) -> String {
+        let response = schema.execute(Request::new(query)).await;
+        serde_json::to_string(&response).unwrap()
+    }
+
+    async fn check(query: &str, expected: &str) {
+        let of_types = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+        assert_eq!(run(&of_types, query).await, expected, "types: {query}");
+        let of_names = build().finish().unwrap();
+        assert_eq!(run(&of_names, query).await, expected, "names: {query}");
+    }
+
+    #[tokio::test]
+    async fn a_fragment_is_for_the_objects_of_its_type() {
+        for field in ["animals", "pets"] {
+            for (selected, dog, cat) in [
+                (
+                    "... on Dog { name barks }",
+                    r#""name":"Rex","barks":true"#,
+                    "",
+                ),
+                ("... on Cat { lives }", "", r#""lives":9"#),
+                (
+                    "... on Dog { barks } __typename ... on Cat { lives name }",
+                    r#""barks":true,"__typename":"Dog""#,
+                    r#""__typename":"Cat","lives":9,"name":"Tom""#,
+                ),
+                (
+                    "... on Animal { name }",
+                    r#""name":"Rex""#,
+                    r#""name":"Tom""#,
+                ),
+                ("...named", r#""name":"Rex""#, r#""name":"Tom""#),
+                (
+                    "...of_dogs ...named",
+                    r#""barks":true,"name":"Rex""#,
+                    r#""name":"Tom""#,
+                ),
+                (
+                    "... on Animal { ... on Dog { barks } ... { ... on Cat { lives } } }",
+                    r#""barks":true"#,
+                    r#""lives":9"#,
+                ),
+                // The same field once, at the place that comes first.
+                (
+                    "... on Animal { name } ... on Dog { barks name } ...named",
+                    r#""name":"Rex","barks":true"#,
+                    r#""name":"Tom""#,
+                ),
+            ] {
+                let mut query = format!("{{ {field} {{ {selected} }} }}");
+                if selected.contains("...named") {
+                    query.push_str(" fragment named on Animal { name }");
+                }
+                if selected.contains("...of_dogs") {
+                    query.push_str(" fragment of_dogs on Dog { barks }");
+                }
+                let expected = format!(r#"{{"data":{{"{field}":[{{{dog}}},{{{cat}}}]}}}}"#);
+                check(&query, &expected).await;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_guard_in_a_fragment_stops_the_resolver() {
+        check(
+            "{ pets { ... on Dog { refused barks } ... on Cat { lives } } }",
+            r#"{"errors":[{"message":"no","locations":[{"line":1,"column":23}],"path":["pets",0,"refused"]}],"data":{"pets":[{"refused":null,"barks":true},{"lives":9}]}}"#,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_null_goes_up_to_what_may_be_null() {
+        for (list, at, of_list) in [
+            ("any", "1", Some("[{F:0},null,{F:2}]")),
+            ("sure", "1", Some("null")),
+            ("allSure", "1", None),
+            ("inner", "1,0", Some("[[{F:0}],null,[{F:2}]]")),
+            ("innerSure", "1,0", Some("null")),
+        ] {
+            for field in ["number", "late"] {
+                let query = format!("{{ lists {{ {list} {{ {field} }} }} }}");
+                let column = 14 + list.len();
+                let lists = match of_list {
+                    Some(value) => {
+                        let value = value.replace('F', &format!("\"{field}\""));
+                        format!("{{\"{list}\":{value}}}")
+                    }
+                    None => "null".into(),
+                };
+                let expected = format!(
+                    r#"{{"errors":[{{"message":"none","locations":[{{"line":1,"column":{column}}}],"path":["lists","{list}",{at},"{field}"]}}],"data":{{"lists":{lists}}}}}"#
+                );
+                check(&query, &expected).await;
+            }
+        }
+        check(
+            "{ lists { allSure { maybe } } }",
+            r#"{"errors":[{"message":"none","locations":[{"line":1,"column":21}],"path":["lists","allSure",1,"maybe"]}],"data":{"lists":{"allSure":[{"maybe":0},{"maybe":null},{"maybe":2}]}}}"#,
+        )
+        .await;
+    }
+
+    /// What a query costs is what it may cost at least.
+    #[tokio::test]
+    async fn complexity_and_depth_are_counted_alike() {
+        const FRAGMENT: &str = "fragment F on Dog { name barks }";
+        for (query, complexity, depth) in [
+            ("{ lists { any { maybe } } }", 3, 3),
+            ("{ animals { name } pets { __typename } }", 3, 2),
+            // Two of the default, with one field each, and 3.
+            ("{ many { maybe } }", 5, 2),
+            ("{ many(count: 4) { number maybe } }", 11, 2),
+            ("query($n: Int! = 5) { many(count: $n) { maybe } }", 8, 2),
+            (&format!("{{ pets {{ ...F }} }} {FRAGMENT}"), 3, 2),
+            (
+                "{ pets { ... on Dog { name } ... on Cat { name lives } } }",
+                4,
+                2,
+            ),
+        ] {
+            for (complexity_limit, depth_limit, refused) in [
+                (complexity, depth, None),
+                (complexity - 1, depth, Some("Query is too complex.")),
+                (complexity, depth - 1, Some("Query is nested too deep.")),
+            ] {
+                let of_types = Schema::build(Query, EmptyMutation, EmptySubscription)
+                    .limit_complexity(complexity_limit)
+                    .limit_depth(depth_limit)
+                    .finish()
+                    .unwrap();
+                let of_names = build()
+                    .limit_complexity(complexity_limit)
+                    .limit_depth(depth_limit)
+                    .finish()
+                    .unwrap();
+                for (kind, response) in [
+                    ("types", of_types.execute(query).await),
+                    ("names", of_names.execute(query).await),
+                ] {
+                    let errors: Vec<_> = response.errors.iter().map(|err| &*err.message).collect();
+                    let place = format!("{kind}, {complexity_limit}, {depth_limit}: {query}");
+                    // One of the items of `lists` has an error of its own.
+                    let errors: Vec<_> = errors.into_iter().filter(|err| *err != "none").collect();
+                    assert_eq!(errors, Vec::from_iter(refused), "{place}");
+                }
+            }
+        }
+    }
+
+    /// The compiler sees to this for a schema of Rust types.
+    #[tokio::test]
+    async fn a_value_has_to_be_of_one_of_the_types() {
+        fn named(ty: &'static str) -> FieldValue<'static> {
+            FieldValue::NULL.with_type(ty)
+        }
+        type Make = fn() -> FieldValue<'static>;
+        let cases: [(&str, Make, &str); 8] = [
+            (
+                "Pet",
+                || named("Item"),
+                r#"internal: union \"Pet\" does not contain object \"Item\""#,
+            ),
+            (
+                "Pet",
+                || named("Rock"),
+                r#"internal: union \"Pet\" does not contain object \"Rock\""#,
+            ),
+            (
+                "Pet",
+                || named("Pet"),
+                r#"internal: union \"Pet\" does not contain object \"Pet\""#,
+            ),
+            (
+                "Pet",
+                || item(0),
+                r#"internal: invalid value for union \"Pet\", expected \"FieldValue::WithType\""#,
+            ),
+            (
+                "Animal",
+                || named("Item"),
+                r#"internal: object \"Item\" does not implement interface \"Animal\""#,
+            ),
+            (
+                "Animal",
+                || named("Rock"),
+                r#"internal: object \"Rock\" does not implement interface \"Animal\""#,
+            ),
+            (
+                "Animal",
+                || named("Animal"),
+                r#"internal: object \"Animal\" does not implement interface \"Animal\""#,
+            ),
+            (
+                "Animal",
+                || item(0),
+                r#"internal: invalid value for interface \"Animal\", expected \"FieldValue::WithType\""#,
+            ),
+        ];
+        for (ty, make, message) in cases {
+            let query = dynamic::Object::new("Root")
+                .field(at_once("one", TypeRef::named(ty), make))
+                .field(Field::new("many", TypeRef::named_list(ty), move |_| {
+                    FieldFuture::Value(Some(FieldValue::list([named("Dog"), make()])))
+                }));
+            let mut schema = dynamic::Schema::build("Root", None, None).register(query);
+            for object in ["Dog", "Item"] {
+                let name = at_once("name", TypeRef::named(TypeRef::STRING), || {
+                    FieldValue::value("Rex")
+                });
+                let object = dynamic::Object::new(object).field(name);
+                schema = schema.register(if ty == "Animal" && object.type_name() == "Dog" {
+                    object.implement("Animal")
+                } else {
+                    object
+                });
+            }
+            schema = if ty == "Animal" {
+                let name = InterfaceField::new("name", TypeRef::named(TypeRef::STRING));
+                schema.register(dynamic::Interface::new("Animal").field(name))
+            } else {
+                schema.register(dynamic::Union::new("Pet").possible_type("Dog"))
+            };
+            let schema = schema.finish().unwrap();
+            let code = r#""extensions":{"code":"INTERNAL_SERVER_ERROR"}"#;
+            assert_eq!(
+                run(&schema, "{ one { ... on Dog { name } } }").await,
+                format!(
+                    r#"{{"errors":[{{"message":"{message}","locations":[{{"line":1,"column":3}}],"path":["one"],{code}}}],"data":{{"one":null}}}}"#
+                ),
+            );
+            assert_eq!(
+                run(&schema, "{ many { ... on Dog { name } } }").await,
+                format!(
+                    r#"{{"errors":[{{"message":"{message}","locations":[{{"line":1,"column":3}}],"path":["many",1],{code}}}],"data":{{"many":[{{"name":"Rex"}},null]}}}}"#
+                ),
+            );
+        }
+    }
+
+    /// A null, and nothing at all, where the type says that there is a value.
+    #[tokio::test]
+    async fn a_null_where_none_may_be_is_an_error() {
+        for (ty, at, value) in [
+            (
+                list_of(TypeRef::named_nn(TypeRef::INT)),
+                "\"list\",1",
+                "null",
+            ),
+            (list_of(TypeRef::named(TypeRef::INT)), "", "[1,null]"),
+        ] {
+            let query = dynamic::Object::new("Root").field(at_once("list", ty, || {
+                FieldValue::list([FieldValue::value(1), FieldValue::NULL])
+            }));
+            let schema = dynamic::Schema::build("Root", None, None).register(query);
+            let written = run(&schema.finish().unwrap(), "{ list }").await;
+            let data = format!(r#""data":{{"list":{value}}}}}"#);
+            let expected = if at.is_empty() {
+                format!("{{{data}")
+            } else {
+                format!(
+                    r#"{{"errors":[{{"message":"internal: non-null types require a return value","locations":[{{"line":1,"column":3}}],"path":[{at}],"extensions":{{"code":"INTERNAL_SERVER_ERROR"}}}}],{data}"#
+                )
+            };
+            assert_eq!(written, expected);
+        }
+    }
+}
