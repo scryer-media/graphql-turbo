@@ -858,7 +858,7 @@ fn the_rules_for_labels_and_lists() {
     for (query, message) in [
         (
             r#"{ node(id: 1) { ... @defer(label: "a") { id } } nums(count: 1) @stream(label: "a") }"#,
-            r#"The label \"a\" is there more than once."#,
+            "The label is there more than once.",
         ),
         (
             "query($a: String) { nums(count: 1) @stream(label: $a) }",

@@ -171,13 +171,9 @@ impl<'a> Visitor<'a> for IncrementalDirectives<'a> {
                     vec![label.pos],
                     format!("The label of \"@{name}\" must not be a variable."),
                 ),
-                Value::String(text) if !self.labels.insert(text) => ctx.report_error(
-                    vec![label.pos],
-                    format!(
-                        "The label \"{}\" is there more than once.",
-                        crate::echo(text)
-                    ),
-                ),
+                Value::String(text) if !self.labels.insert(text) => {
+                    ctx.report_error(vec![label.pos], "The label is there more than once.")
+                }
                 _ => {}
             },
             None => {}
