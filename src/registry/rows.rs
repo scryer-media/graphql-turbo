@@ -4,10 +4,10 @@
 //! What the registry has for each field, argument, input field and enum value. There
 //! are thousands of them in a large schema, so how one is kept is known here alone.
 //!
-//! A row borrows its texts from the table of its type, or shares them with what else has
-//! them. What few rows have is in a box, which is there for those alone.
+//! A row borrows its texts from the table of its type, and has those of its own that are
+//! made at run time. What few rows have is in a box, which is there for those alone.
 
-use std::sync::{Arc, LazyLock};
+use std::sync::LazyLock;
 
 #[cfg(feature = "dynamic-schema")]
 use super::DynamicComplexityFn;
@@ -16,48 +16,6 @@ use super::{
     TypeIndex,
 };
 use crate::hash::IndexMap;
-
-/// The name and the description of a row.
-#[derive(Clone)]
-enum Desc {
-    /// Those of a table, or of the code.
-    Static(&'static str, Option<&'static str>),
-    /// Those that are made at run time.
-    Shared(Arc<(Text, Option<Text>)>),
-}
-
-impl Desc {
-    fn new(name: Text, description: Option<Text>) -> Self {
-        match (name, description) {
-            (Text::Borrowed(name), None) => Self::Static(name, None),
-            (Text::Borrowed(name), Some(Text::Borrowed(text))) => Self::Static(name, Some(text)),
-            texts => Self::Shared(Arc::new(texts)),
-        }
-    }
-
-    #[inline]
-    fn name(&self) -> &str {
-        match self {
-            Self::Static(name, _) => name,
-            Self::Shared(texts) => &texts.0,
-        }
-    }
-
-    #[inline]
-    fn description(&self) -> Option<&str> {
-        match self {
-            Self::Static(_, description) => *description,
-            Self::Shared(texts) => texts.1.as_deref(),
-        }
-    }
-
-    fn set_description(&mut self, description: Option<Text>) {
-        match self {
-            Self::Static(name, _) => *self = Self::new(Text::Borrowed(name), description),
-            Self::Shared(texts) => Arc::make_mut(texts).1 = description,
-        }
-    }
-}
 
 /// Parts of a row that are in its box, each with the function that reads it and the one
 /// that sets it. There is no box for a part that is set to what a row has without one.
@@ -189,7 +147,8 @@ more! {
 /// An argument or a field of an input object.
 #[derive(Clone)]
 pub struct MetaInputValue {
-    desc: Desc,
+    name: Text,
+    description: Option<Text>,
     ty: Text,
     default_value: Option<Text>,
     more: Option<Box<InputValueMore>>,
@@ -206,7 +165,8 @@ impl MetaInputValue {
 
     pub(crate) fn described(name: Text, description: Option<Text>, ty: Text) -> Self {
         Self {
-            desc: Desc::new(name, description),
+            name,
+            description,
             ty,
             default_value: None,
             more: None,
@@ -220,7 +180,7 @@ impl MetaInputValue {
     #[inline]
     #[must_use]
     pub fn name(&self) -> &str {
-        self.desc.name()
+        &self.name
     }
 
     /// The type of the input value
@@ -239,11 +199,11 @@ impl MetaInputValue {
     #[inline]
     #[must_use]
     pub fn description(&self) -> Option<&str> {
-        self.desc.description()
+        self.description.as_deref()
     }
 
     pub fn set_description(&mut self, description: Option<Text>) {
-        self.desc.set_description(description);
+        self.description = description;
     }
 
     /// The default value of the input value
@@ -290,7 +250,8 @@ impl MetaInputValue {
 /// A field of an object or an interface.
 #[derive(Clone)]
 pub struct MetaField {
-    desc: Desc,
+    name: Text,
+    description: Option<Text>,
     ty: Text,
     /// There are none if it has no arguments, as most have.
     args: Option<Box<IndexMap<Text, MetaInputValue>>>,
@@ -309,7 +270,8 @@ impl MetaField {
 
     pub(crate) fn described(name: Text, description: Option<Text>, ty: Text) -> Self {
         Self {
-            desc: Desc::new(name, description),
+            name,
+            description,
             ty,
             args: None,
             more: None,
@@ -323,7 +285,7 @@ impl MetaField {
     #[inline]
     #[must_use]
     pub fn name(&self) -> &str {
-        self.desc.name()
+        &self.name
     }
 
     /// The type of the field
@@ -403,11 +365,11 @@ impl MetaField {
     #[inline]
     #[must_use]
     pub fn description(&self) -> Option<&str> {
-        self.desc.description()
+        self.description.as_deref()
     }
 
     pub fn set_description(&mut self, description: Option<Text>) {
-        self.desc.set_description(description);
+        self.description = description;
     }
 
     parts! {
@@ -456,7 +418,8 @@ impl MetaField {
 /// A value of an enum.
 #[derive(Clone)]
 pub struct MetaEnumValue {
-    desc: Desc,
+    name: Text,
+    description: Option<Text>,
     more: Option<Box<EnumValueMore>>,
     /// Whether a macro has seen that the name is one, so that nobody looks again.
     pub(crate) name_is_checked: bool,
@@ -469,7 +432,8 @@ impl MetaEnumValue {
 
     pub(crate) fn described(name: Text, description: Option<Text>) -> Self {
         Self {
-            desc: Desc::new(name, description),
+            name,
+            description,
             more: None,
             name_is_checked: false,
         }
@@ -479,18 +443,18 @@ impl MetaEnumValue {
     #[inline]
     #[must_use]
     pub fn name(&self) -> &str {
-        self.desc.name()
+        &self.name
     }
 
     /// The description of the value
     #[inline]
     #[must_use]
     pub fn description(&self) -> Option<&str> {
-        self.desc.description()
+        self.description.as_deref()
     }
 
     pub fn set_description(&mut self, description: Option<Text>) {
-        self.desc.set_description(description);
+        self.description = description;
     }
 
     parts! {
@@ -517,32 +481,23 @@ mod tests {
     #[test]
     #[cfg(target_pointer_width = "64")]
     fn rows_are_small() {
-        assert_eq!(size_of::<MetaField>(), 80);
-        assert_eq!(size_of::<MetaInputValue>(), 96);
-        assert_eq!(size_of::<MetaEnumValue>(), 48);
+        assert_eq!(size_of::<MetaField>(), 96);
+        assert_eq!(size_of::<MetaInputValue>(), 112);
+        assert_eq!(size_of::<MetaEnumValue>(), 64);
     }
 
-    /// The texts of the code are not copied, and those made at run time are there once for
-    /// all copies of a row.
+    /// The texts of the code are not copied, not even for a copy of the row.
     #[test]
-    fn texts_are_borrowed_or_shared() {
+    fn texts_are_borrowed() {
         const NAME: &str = "name";
         const SAID: &str = "What it is";
         let mut value = MetaInputValue::new(NAME, "Int");
         value.set_description(Some(SAID.into()));
-        assert!(std::ptr::eq(value.name(), NAME));
-        assert!(std::ptr::eq(value.description().unwrap(), SAID));
-
-        value.set_description(Some(SAID.to_owned().into()));
-        let mut copy = value.clone();
-        assert!(std::ptr::eq(value.name(), copy.name()));
-        copy.set_description(None);
-        assert_eq!((value.name(), value.description()), (NAME, Some(SAID)));
-        assert_eq!((copy.name(), copy.description()), (NAME, None));
-
-        let mut made = MetaField::new(NAME.to_owned(), "Int");
-        made.set_description(Some(SAID.into()));
-        assert_eq!((made.name(), made.description()), (NAME, Some(SAID)));
+        let copy = value.clone();
+        for value in [value, copy] {
+            assert!(std::ptr::eq(value.name(), NAME));
+            assert!(std::ptr::eq(value.description().unwrap(), SAID));
+        }
     }
 
     /// Only a part that is set takes a box, and it can be taken back.

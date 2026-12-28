@@ -20,10 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `field.set_tags(tags)`, and `field.args.insert(..)` is `field.args_mut().insert(..)`. A
   text is a `&str`, and a list a slice. A custom directive changes the types of the
   registry in `register` as before.
-- A field, an argument, an input field and an enum value take less in the registry: 80, 96
-  and 48 bytes, from 336, 208 and 136. The name and the description are those of the
-  program, or shared if they are made at run time, and what few of them have takes memory
-  only for those.
+- A field, an argument, an input field and an enum value take less in the registry: 96, 112
+  and 64 bytes, from 336, 208 and 136. What few of them have takes memory only for those.
 - axum, actix-web: each part of a `multipart/mixed` response has its result as the
   `payload`, as the protocol `subscriptionSpec=1.0` says: `{"payload":{"data":…}}`, and
   not `{"data":…}`. This is so for results with errors and for the one part of a query
