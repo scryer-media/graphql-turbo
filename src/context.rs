@@ -83,23 +83,6 @@ pub struct Seldom {
     pub(crate) has_many_fields: bool,
 }
 
-impl Seldom {
-    /// `None` if the request has nothing of it.
-    pub(crate) fn boxed(self) -> Option<Box<Self>> {
-        let Self {
-            known_schema,
-            uploads,
-            introspection_mode,
-            has_many_fields,
-        } = &self;
-        let is_used = known_schema.is_some()
-            || !uploads.is_empty()
-            || *introspection_mode != IntrospectionMode::default()
-            || *has_many_fields;
-        is_used.then(|| Box::new(self))
-    }
-}
-
 #[doc(hidden)]
 pub struct QueryEnvInner {
     pub extensions: Extensions,

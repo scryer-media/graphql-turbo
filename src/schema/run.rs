@@ -14,7 +14,7 @@ use futures_util::{
     stream::{BoxStream, FuturesOrdered, StreamExt},
 };
 
-use super::{Checks, ErrorMapper, Kind, Schema, SchemaEnvInner, SchemaInner};
+use super::{Checks, ErrorMapper, IntrospectionMode, Kind, Schema, SchemaEnvInner, SchemaInner};
 #[cfg(feature = "dynamic-schema")]
 use crate::dynamic::{resolve_root, run_dynamic_subscription};
 #[cfg(feature = "persisted-queries")]
@@ -858,17 +858,24 @@ async fn prepare_request(
     let batch = request.batch.as_deref();
     let meter = batch.map_or(Meter::new(&answer.counters, &requested), Batch::meter);
     meter.add_own_values(query_bytes, &request.variables);
-    let seldom = Seldom {
-        known_schema,
-        uploads: std::mem::take(&mut request.uploads),
-        introspection_mode: request.introspection_mode,
-        has_many_fields,
-    };
+    // Looked at first, so that a request without any of it does not make one.
+    let has_seldom = known_schema.is_some()
+        || !request.uploads.is_empty()
+        || request.introspection_mode != IntrospectionMode::default()
+        || has_many_fields;
+    let seldom = has_seldom.then(|| {
+        Box::new(Seldom {
+            known_schema,
+            uploads: std::mem::take(&mut request.uploads),
+            introspection_mode: request.introspection_mode,
+            has_many_fields,
+        })
+    });
     let env = QueryEnvInner {
         extensions,
         variables: std::mem::take(&mut request.variables),
         prepared,
-        seldom: seldom.boxed(),
+        seldom,
         http_headers: Default::default(),
         limits: schema_env.limits_of(mode).clone(),
         answer,
