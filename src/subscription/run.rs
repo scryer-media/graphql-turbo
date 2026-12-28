@@ -16,6 +16,7 @@ use crate::{
     context::QueryEnv,
     extensions::ResolveInfo,
     hash::{HashSet, IndexMap},
+    merged_fields::{can_be_one, differing_root_directives},
     parser::types::{Field, Selection, SelectionSet},
     resolver_utils::{Returned, Told, pin, resolve_event_with_hooks, resolve_returned},
     response_stream::{ResponseStream, send},
@@ -52,10 +53,9 @@ pub(crate) fn run_subscription<'a>(
 ) -> impl Future<Output = ()> + Send + 'a {
     let mut fields = root_fields(env, root);
     // An operation that passed the checks has one field.
-    let single = if fields.len() == 1 {
-        fields.pop()
-    } else {
-        None
+    let single = match &mut fields {
+        Ok(fields) if fields.len() == 1 => fields.pop(),
+        _ => None,
     };
     match single {
         Some(field) => Either::Left(run_field(schema_env, env, root, field)),
@@ -67,8 +67,15 @@ async fn run_together(
     schema_env: &SchemaEnv,
     env: &QueryEnv,
     root: &dyn RootSubscription,
-    fields: Vec<RootField<'_>>,
+    fields: ServerResult<Vec<RootField<'_>>>,
 ) {
+    let fields = match fields {
+        Ok(fields) => fields,
+        Err(err) => {
+            let response = Response::from_request_errors(vec![err]);
+            return send(response).await;
+        }
+    };
     let mut responses = select_all(
         fields
             .into_iter()
@@ -177,7 +184,10 @@ impl RootField<'_> {
     }
 }
 
-fn root_fields<'a>(env: &'a QueryEnv, root: &dyn RootSubscription) -> Vec<RootField<'a>> {
+fn root_fields<'a>(
+    env: &'a QueryEnv,
+    root: &dyn RootSubscription,
+) -> ServerResult<Vec<RootField<'a>>> {
     let mut fields = IndexMap::default();
     collect_root_fields(
         env,
@@ -185,25 +195,30 @@ fn root_fields<'a>(env: &'a QueryEnv, root: &dyn RootSubscription) -> Vec<RootFi
         &env.prepared.operation.node.selection_set.node,
         &mut HashSet::default(),
         &mut fields,
-    );
-    fields.into_values().collect()
+    )?;
+    Ok(fields.into_values().collect())
 }
 
 /// Finds the fields of the root, by the name each has in the response. The
-/// selections of those with one name are merged. The checks of the document leave
-/// one name.
+/// selections of those with one name are merged, for which they need the same custom
+/// directives. The checks of the document leave one name.
 fn collect_root_fields<'a>(
     env: &'a QueryEnv,
     type_name: &str,
     selection_set: &'a SelectionSet,
     fragments: &mut HashSet<&'a str>,
     fields: &mut IndexMap<&'a Name, RootField<'a>>,
-) {
+) -> ServerResult<()> {
     for selection in &selection_set.items {
         let (condition, selection_set) = match &selection.node {
             Selection::Field(field) => {
                 match fields.entry(&field.node.response_key().node) {
-                    Entry::Occupied(mut entry) => entry.get_mut().merge(&field.node),
+                    Entry::Occupied(mut entry) => {
+                        if !can_be_one(&entry.get().node, &field.node) {
+                            return Err(differing_root_directives(entry.get()));
+                        }
+                        entry.get_mut().merge(&field.node);
+                    }
                     Entry::Vacant(entry) => {
                         entry.insert(RootField::Written(field));
                     }
@@ -226,9 +241,10 @@ fn collect_root_fields<'a>(
             }
         };
         if condition.is_none_or(|condition| condition.node.on.node == type_name) {
-            collect_root_fields(env, type_name, &selection_set.node, fragments, fields);
+            collect_root_fields(env, type_name, &selection_set.node, fragments, fields)?;
         }
     }
+    Ok(())
 }
 
 /// The type of the field in the schema, and which extensions do not want it.

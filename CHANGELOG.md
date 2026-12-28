@@ -21,6 +21,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `OriginPolicy::Any` for a server that does not go by cookies. Clients that send no
   `Origin` are accepted as before. A handler that makes a `GraphQLWebSocket` itself
   calls `OriginPolicy::check`.
+- An operation is refused if it selects a field twice under one response name with
+  differing executable directives: the names, the arguments and the order have to be the
+  same, `@skip` and `@include` aside. Such a field is resolved once, and the directives of
+  the second place were ignored. With `ValidationMode::Fast` the field is an error with
+  the code `GRAPHQL_VALIDATION_FAILED`, and is not resolved. Give one of the two an
+  alias.
 
 ### Fixed
 

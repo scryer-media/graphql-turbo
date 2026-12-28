@@ -26,10 +26,11 @@ use crate::{
     dynamic::{
         FieldValue, InputValue, ObjectAccessor, ResolverContext, Schema, SchemaError, TypeRef,
         input_value::coerce_arguments,
-        resolve::{collect_fields, resolve},
+        resolve::{Merged, collect_fields, resolve},
     },
     extensions::ResolveInfo,
     hash::{HashSet, IndexMap},
+    merged_fields::differing_root_directives,
     parser::types::Field,
     registry::Text,
     registry::{Deprecation, MetaField, MetaType, Registry, SchemaCoordinate},
@@ -285,7 +286,10 @@ impl Subscription {
         let ctx = env.create_context(&schema.0.env, None, selection_set, None);
         let mut grouped = IndexMap::default();
         collect_fields(&mut grouped, &self.name, &ctx, &mut HashSet::default())?;
-        let fields = grouped.into_values().filter_map(|field| {
+        if let Some(merged) = grouped.values().find(|merged| merged.conflicts) {
+            return Err(differing_root_directives(&merged.field));
+        }
+        let fields = grouped.into_values().filter_map(|Merged { field, .. }| {
             let definition = self.fields.get(field.node.name.node.as_str())?;
             Some((definition, Box::new(field)))
         });

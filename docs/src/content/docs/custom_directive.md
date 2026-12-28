@@ -10,6 +10,8 @@ Apply `#[Directive]` to a function whose parameters define the directive argumen
 
 The only location is `Field`.
 
+A field that an operation selects twice under one response name is resolved once, so its directives have to be the same in both places: the same names and arguments in the same order. Otherwise the operation is refused. `@skip` and `@include` may differ.
+
 On the field of a subscription, a directive runs for each event. The resolver that returns the stream has been called by then, so use a [guard](field_guard.md) to keep a subscription from starting.
 
 ```rust

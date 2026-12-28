@@ -10,6 +10,7 @@ use crate::{
     QueryPathSegment, SchemaEnv, ServerError, ServerResult, Value,
     context::{QueryEnv, is_same_name},
     hash::{HashMap, IndexSet},
+    merged_fields::can_be_one,
     parser::types::{
         Field, Selection, SelectionSet, TypeCondition,
         plan::{IMMEDIATE, IMMEDIATE_CHECKED, NOT_IMMEDIATE, Plan, PlannedField, Settled, Source},
@@ -199,12 +200,16 @@ impl<'a> WriteScope<'a> {
         let (known_name, ty) = ty.unzip();
         let registry = &self.schema_env.registry;
         let is_query = type_name == registry.query_type;
-        let add = |fields: &mut Vec<PlannedField>, field: Positioned<Field>| {
+        let add = |fields: &mut Vec<PlannedField>, field: Positioned<Field>, conflicts: bool| {
             let key = Key::new(&field.node.response_key().node, fields.is_empty());
             let mut planned = plan_field(object, key, field);
             // These come before what the object has by the name.
             if is_query && let Some(field) = registry.query_field(&planned.field.node.name.node) {
                 planned.source = Source::OfQuery(field);
+                planned.guard = false;
+            }
+            if conflicts {
+                planned.source = Source::Conflict;
                 planned.guard = false;
             }
             let field = ty.and_then(|ty| ty.field_by_name(&planned.field.node.name.node));
@@ -215,7 +220,7 @@ impl<'a> WriteScope<'a> {
         let mut fields;
         if only_fields(selection_set) {
             fields = Vec::with_capacity(selection_set.items.len());
-            fields_of(selection_set).for_each(|field| add(&mut fields, field.clone()));
+            fields_of(selection_set).for_each(|field| add(&mut fields, field.clone(), false));
         } else {
             let mut selected = Selected {
                 fields: Vec::with_capacity(room_for(selection_set).max(Selected::FEW)),
@@ -230,7 +235,8 @@ impl<'a> WriteScope<'a> {
             // It is kept for as long as the document is, so there is no room to spare.
             fields = Vec::with_capacity(selected.fields.len());
             for field in selected.fields {
-                add(&mut fields, field.into_field());
+                let conflicts = field.conflicts;
+                add(&mut fields, field.into_field(), conflicts);
             }
         }
         let keys: usize = fields.iter().map(|field| field.key.heap_size()).sum();
@@ -302,8 +308,10 @@ impl<'a> WriteScope<'a> {
                         selected.add(field);
                         continue;
                     };
+                    // Even if there is nothing to add, a directive is not left out.
+                    first.conflicts |= !can_be_one(&first.field.node, &field.node);
                     let more = &field.node.selection_set.node.items;
-                    if more.is_empty() {
+                    if more.is_empty() || first.conflicts {
                         continue;
                     }
                     let first = &mut first.merged().node.selection_set.node.items;
@@ -392,6 +400,8 @@ struct Picked<'s> {
     field: &'s Positioned<Field>,
     /// The same with the selections of the others, if these have any.
     merged: Option<Box<Positioned<Field>>>,
+    /// Whether one of the others has other custom directives.
+    conflicts: bool,
 }
 
 impl<'s> Picked<'s> {
@@ -432,6 +442,7 @@ impl<'s> Selected<'s> {
         let field = Picked {
             field,
             merged: None,
+            conflicts: false,
         };
         let key = |field: &Picked<'s>| field.response_key().clone();
         if let Some(index) = &mut self.index {

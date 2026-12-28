@@ -303,6 +303,8 @@ mod look_ahead;
 #[path = "schema_only/look_ahead.rs"]
 mod look_ahead;
 mod members;
+#[cfg(feature = "resolvers")]
+mod merged_fields;
 mod model;
 #[cfg(feature = "resolvers")]
 mod request;

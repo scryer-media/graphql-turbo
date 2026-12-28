@@ -283,6 +283,9 @@ pub enum Source {
     Flattened,
     /// It is one that every query object has, wherever that object is.
     OfQuery(QueryField),
+    /// It was selected several times, with custom directives that are not the same. It
+    /// is an error, as one field cannot run in both.
+    Conflict,
     /// The object does not have it.
     Unknown,
 }

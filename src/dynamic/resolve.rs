@@ -20,12 +20,22 @@ use crate::{
     extensions::ResolveInfo,
     hash::{HashSet, IndexMap},
     int_width::InputRules,
+    merged_fields::{can_be_one, differing_directives},
     parser::types::{Selection, plan::QueryField},
     resolver_utils::{INT_TOO_WIDE, WriteScope, create_value_object, resolve_field_with_hooks},
     types::{
         check_introspection, introspection_only, resolve_schema, resolve_service, resolve_type,
     },
 };
+
+/// The fields with one name in the response, which are one field.
+pub(super) struct Merged {
+    /// The first one, with the selections of all.
+    pub field: Positioned<Field>,
+    /// Whether one of the others has other custom directives. Then it is an error, as
+    /// one field cannot run in both.
+    pub conflicts: bool,
+}
 
 type BoxFieldFuture<'a> = Pin<Box<dyn Future<Output = ServerResult<(Name, Value)>> + 'a + Send>>;
 
@@ -54,7 +64,7 @@ pub(crate) async fn resolve_container(
 fn group_fields(
     object: &Object,
     ctx: &ContextSelectionSet<'_>,
-) -> ServerResult<IndexMap<Name, Positioned<Field>>> {
+) -> ServerResult<IndexMap<Name, Merged>> {
     let mut fields = IndexMap::default();
     collect_fields(&mut fields, &object.name, ctx, &mut HashSet::default())?;
     Ok(fields)
@@ -109,12 +119,15 @@ fn collect_query_field<'a>(
             }
             Err(err) => Err(err),
         };
-        let nullable = match query_field {
-            QueryField::Type => true,
-            QueryField::Schema | QueryField::Entities | QueryField::Service => false,
-        };
-        finish_field(result, ctx, nullable)
+        finish_field(result, ctx, is_nullable(query_field))
     }));
+}
+
+fn is_nullable(field: QueryField) -> bool {
+    match field {
+        QueryField::Type => true,
+        QueryField::Schema | QueryField::Entities | QueryField::Service => false,
+    }
 }
 
 async fn run_query_field<'a>(
@@ -264,15 +277,15 @@ fn field_futures<'a>(
     object: &'a Object,
     ctx: &ContextSelectionSet<'a>,
     parent_value: &'a FieldValue,
-    grouped_fields: &'a IndexMap<Name, Positioned<Field>>,
+    grouped_fields: &'a IndexMap<Name, Merged>,
 ) -> Vec<BoxFieldFuture<'a>> {
     let mut fields = Vec::with_capacity(grouped_fields.len());
     let into = &mut fields;
     let registry = &ctx.schema_env.registry;
     let is_query = object.name == registry.query_type;
     let closed = introspection_only(ctx.schema_env, ctx.query_env);
-    for field in grouped_fields.values() {
-        if field.node.name.node == "__typename" {
+    for Merged { field, conflicts } in grouped_fields.values() {
+        if field.node.name.node == "__typename" && !conflicts {
             collect_typename_field(into, object, field);
             continue;
         }
@@ -291,6 +304,25 @@ fn field_futures<'a>(
             continue;
         }
 
+        if *conflicts {
+            let nullable = match query_field {
+                Some(query_field) => is_nullable(query_field),
+                None => object
+                    .fields
+                    .get(field.node.name.node.as_str())
+                    .is_some_and(|field| field.ty.is_nullable()),
+            };
+            let ctx = ctx.clone();
+            into.push(
+                async move {
+                    let err = differing_directives(field);
+                    finish_field(Err(err), &ctx.with_field(field), nullable)
+                }
+                .boxed(),
+            );
+            continue;
+        }
+
         if let Some(query_field) = query_field {
             collect_query_field(into, schema, object, ctx, parent_value, query_field, field);
             continue;
@@ -304,7 +336,7 @@ fn field_futures<'a>(
 }
 
 pub(super) fn collect_fields(
-    fields: &mut IndexMap<Name, Positioned<Field>>,
+    fields: &mut IndexMap<Name, Merged>,
     object_name: &str,
     ctx: &ContextSelectionSet<'_>,
     visited_fragments: &mut HashSet<Name>,
@@ -317,15 +349,23 @@ pub(super) fn collect_fields(
                 // Complete one response key once, with every applicable child
                 // selection, before a nullable boundary can consume its error.
                 if let Some(previous) = fields.get_mut(&field.node.response_key().node) {
-                    previous
-                        .node
-                        .selection_set
-                        .node
-                        .items
-                        .to_mut()
-                        .extend(field.node.selection_set.node.items.iter().cloned());
+                    let first = &mut previous.field.node;
+                    previous.conflicts |= !can_be_one(first, &field.node);
+                    let more = field.node.selection_set.node.items.iter();
+                    if !previous.conflicts {
+                        first
+                            .selection_set
+                            .node
+                            .items
+                            .to_mut()
+                            .extend(more.cloned());
+                    }
                 } else {
-                    fields.insert(field.node.response_key().node.clone(), field.clone());
+                    let merged = Merged {
+                        field: field.clone(),
+                        conflicts: false,
+                    };
+                    fields.insert(field.node.response_key().node.clone(), merged);
                 }
             }
             selection => {

@@ -3,11 +3,10 @@
 
 use std::{cmp::Reverse, ops::Range, slice};
 
-use graphql_turbo_value::Value;
-
 use crate::hash::{HashMap, HashSet};
 use crate::{
     Positioned,
+    merged_fields::{conflict, same_arguments, same_directives},
     parser::types::{ExecutableDocument, Field, Selection, SelectionSet},
     registry::{MetaField, MetaType, MetaTypeName, Registry},
     validation::{
@@ -18,7 +17,11 @@ use crate::{
 
 /// Checks that the fields with one name in a response can be one field.
 ///
-/// This is `FieldsInSetCanBeMerged` of the
+/// They also need the same custom directives in the same order, which the specification
+/// has no rule for: a field is resolved once, inside of its directives, so none of them
+/// could be left out or added.
+///
+/// The rest is `FieldsInSetCanBeMerged` of the
 /// [specification](https://spec.graphql.org/September2025/#sec-Field-Selection-Merging),
 /// for all fields with one name at a time instead of for each pair of them.
 ///
@@ -62,9 +65,9 @@ pub struct OverlappingFieldsCanBeMerged<'a> {
     errors: Vec<RuleError>,
     /// The pairs of fields in `errors`.
     reported: HashSet<(usize, usize)>,
-    /// Whether two fields have the same arguments, by their addresses. This has
+    /// Whether two fields have the same of something, by their addresses. This has
     /// those that it took a while to find out for.
-    same_arguments: HashMap<(usize, usize), bool>,
+    same: HashMap<(Compared, usize, usize), bool>,
     /// Room that is used again.
     stack: Vec<(slice::Iter<'a, Positioned<Selection>>, Option<&'a MetaType>)>,
     group: Vec<FieldUse<'a>>,
@@ -79,9 +82,16 @@ pub struct OverlappingFieldsCanBeMerged<'a> {
 enum Check {
     /// The shape of what they return, `SameResponseShape`. All fields have to.
     Shape = 1,
-    /// The field and its arguments. Those that one object can have have to.
+    /// The field, its arguments and its directives. Those that one object can have have to.
     Field = 2,
     Both = 3,
+}
+
+/// What of two fields is compared.
+#[derive(Copy, Clone, Eq, PartialEq, Hash)]
+enum Compared {
+    Arguments,
+    Directives,
 }
 
 /// The selections of a field, or of equal fields, or of a fragment.
@@ -152,7 +162,8 @@ impl<'a> FieldUse<'a> {
         self.meta(ctx)?.concrete_type(ctx.registry)
     }
 
-    /// Whether the two only differ in their arguments and in what they select.
+    /// Whether the two only differ in their arguments, their directives and what they
+    /// select.
     fn is_same_field(&self, other: &Self) -> bool {
         self.name == other.name
             && self.parent_addr() == other.parent_addr()
@@ -743,26 +754,39 @@ impl<'a> OverlappingFieldsCanBeMerged<'a> {
 
     /// Whether two fields only differ in what they select.
     fn is_same(&mut self, a: &FieldUse<'a>, b: &FieldUse<'a>) -> bool {
-        a.is_same_field(b) && self.has_same_arguments(&a.field.node, &b.field.node)
+        let (a_field, b_field) = (&a.field.node, &b.field.node);
+        a.is_same_field(b)
+            && self.has_same(Compared::Arguments, a_field, b_field)
+            && self.has_same(Compared::Directives, a_field, b_field)
     }
 
-    /// Whether two fields have the same arguments, in any order. This takes a step
-    /// for each value that is compared, and says no once there are too few left.
-    fn has_same_arguments(&mut self, a: &'a Field, b: &'a Field) -> bool {
+    /// Whether two fields have the same arguments, in any order, or the same custom
+    /// directives, in one order. This takes a step for each value that is compared, and
+    /// says no once there are too few left.
+    fn has_same(&mut self, what: Compared, a: &'a Field, b: &'a Field) -> bool {
         /// What takes more steps is not compared again.
         const LONG: usize = 16;
 
-        if a.arguments.is_empty() && b.arguments.is_empty() || std::ptr::eq(a, b) {
+        let is_empty = match what {
+            Compared::Arguments => a.arguments.is_empty() && b.arguments.is_empty(),
+            Compared::Directives => a.directives.is_empty() && b.directives.is_empty(),
+        };
+        if is_empty || std::ptr::eq(a, b) {
             return true;
         }
-        let key = (std::ptr::from_ref(a).addr(), std::ptr::from_ref(b).addr());
-        if let Some(same) = self.same_arguments.get(&key) {
+        let addr = |field: &Field| std::ptr::from_ref(field).addr();
+        let key = (what, addr(a), addr(b));
+        if let Some(same) = self.same.get(&key) {
             return *same;
         }
         let before = self.steps;
-        let same = same_arguments(a, b, &mut |steps| self.spend(steps));
+        let spend = &mut |steps| self.spend(steps);
+        let same = match what {
+            Compared::Arguments => same_arguments(&a.arguments, &b.arguments, spend),
+            Compared::Directives => same_directives(a, b, spend),
+        };
         if before - self.steps > LONG {
-            self.same_arguments.insert(key, same);
+            self.same.insert(key, same);
         }
         same
     }
@@ -778,13 +802,20 @@ impl<'a> OverlappingFieldsCanBeMerged<'a> {
                         crate::echo(&field.node.name.node)
                     )
                 });
-            } else if !self.has_same_arguments(&first.node, &field.node) {
+                continue;
+            }
+            for (what, reason) in [
+                (Compared::Arguments, "they have differing arguments"),
+                (Compared::Directives, "they have differing directives"),
+            ] {
+                if self.has_same(what, &first.node, &field.node) {
+                    continue;
+                }
                 if self.is_exhausted {
                     return;
                 }
-                self.report(name, first, field, || {
-                    "they have differing arguments".to_string()
-                });
+                self.report(name, first, field, || reason.to_string());
+                break;
             }
         }
     }
@@ -816,12 +847,7 @@ impl<'a> OverlappingFieldsCanBeMerged<'a> {
         if self.reported.insert((addr(first), addr(field))) {
             self.errors.push(RuleError::new(
                 vec![first.pos, field.pos],
-                format!(
-                    "Fields \"{}\" conflict because {}. Use different aliases on the fields to \
-                     fetch both if this was intentional.",
-                    crate::echo(&name),
-                    reason()
-                ),
+                conflict(name, &reason()),
             ));
         }
     }
@@ -838,64 +864,6 @@ fn same_shape(registry: &Registry, a: &str, b: &str) -> bool {
             a == b || (is_composite(a) && is_composite(b))
         }
         _ => false,
-    }
-}
-
-/// The steps to compare a text, which are more for a long one.
-fn steps_of(text: &[u8]) -> usize {
-    1 + text.len() / 64
-}
-
-/// Whether the arguments of two fields are the same, in any order. `spend` is asked
-/// before anything is compared, and if it says no, so does this.
-fn same_arguments(a: &Field, b: &Field, spend: &mut dyn FnMut(usize) -> bool) -> bool {
-    let (a, b) = (&a.arguments, &b.arguments);
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut in_order = a.iter().zip(b);
-    if in_order.all(|((a, _), (b, _))| spend(steps_of(a.node.as_bytes())) && a.node == b.node) {
-        return a
-            .iter()
-            .zip(b)
-            .all(|((_, a), (_, b))| same_value(&a.node, &b.node, spend));
-    }
-    if !spend(b.len()) {
-        return false;
-    }
-    let b = b
-        .iter()
-        .map(|(name, value)| (&name.node, &value.node))
-        .collect::<HashMap<_, _>>();
-    a.iter().all(|(name, a)| {
-        spend(steps_of(name.node.as_bytes()))
-            && b.get(&name.node)
-                .is_some_and(|b| same_value(&a.node, b, spend))
-    })
-}
-
-fn same_value(a: &Value, b: &Value, spend: &mut dyn FnMut(usize) -> bool) -> bool {
-    let steps = match a {
-        Value::Variable(text) | Value::Enum(text) => steps_of(text.as_bytes()),
-        Value::String(text) => steps_of(text.as_bytes()),
-        Value::Binary(bytes) => steps_of(bytes),
-        Value::Null | Value::Number(_) | Value::Boolean(_) | Value::List(_) | Value::Object(_) => 1,
-    };
-    if !spend(steps) {
-        return false;
-    }
-    match (a, b) {
-        (Value::List(a), Value::List(b)) => {
-            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same_value(a, b, spend))
-        }
-        (Value::Object(a), Value::Object(b)) => {
-            a.len() == b.len()
-                && a.iter().all(|(name, a)| {
-                    spend(steps_of(name.as_bytes()))
-                        && b.get(name).is_some_and(|b| same_value(a, b, spend))
-                })
-        }
-        _ => a == b,
     }
 }
 
@@ -1065,6 +1033,62 @@ mod tests {
             let query = format!("{{ value({a}) value({b}) }}");
             assert_eq!(steps(&query).1, conflicts, "{query}");
         }
+    }
+
+    #[test]
+    fn custom_directives_have_to_be_the_same() {
+        for (a, b, conflicts) in [
+            ("", "@x", 1),
+            ("@x", "", 1),
+            ("@x", "@x", 0),
+            ("@x", "@y", 1),
+            ("@x @y", "@x @y", 0),
+            ("@x @y", "@y @x", 1),
+            ("@x", "@x @x", 1),
+            ("@x(a: 1, b: [2])", "@x(b: [2], a: 1)", 0),
+            ("@x(a: 1)", "@x(a: 2)", 1),
+            ("@x(a: 1)", "@x", 1),
+            // These say whether each of the two is there.
+            ("@include(if: $a)", "", 0),
+            ("@include(if: $a) @x", "@x @skip(if: $b)", 0),
+            ("@include(if: $a)", "@x @skip(if: $b)", 1),
+        ] {
+            for query in [
+                format!("{{ value {a} value {b} }}"),
+                format!("{{ value {a} ...F }} fragment F on Query {{ value {b} }}"),
+                format!("{{ a {a} {{ value }} a {b} {{ value }} }}"),
+                format!("{{ a {{ a {a} {{ value }} }} a {{ a {b} {{ value }} }} }}"),
+            ] {
+                assert_eq!(steps(&query).1, conflicts, "{query}");
+            }
+        }
+        // The arguments of the field are looked at first, and one error is enough.
+        assert_eq!(steps("{ value(number: 1) value @x }").1, 1);
+        // Fields of different objects do not meet.
+        expect_passes_rule!(
+            factory,
+            "{ pet { ... on Dog { name @x } ... on Cat { name } } }",
+        );
+    }
+
+    /// Equal directives with a long argument, which meet again in many fragments.
+    #[test]
+    fn the_arguments_of_directives_take_steps() {
+        const LONG: usize = 1_000;
+        let list = "1 ".repeat(LONG);
+        let wrappers = many(50, |i| {
+            format!("fragment H{i} on Query {{ t{i}: __typename ...F ...G }} ")
+        });
+        let spreads = many(50, |i| format!("...H{i} "));
+        let query = format!(
+            "query Warm {{ {spreads} }} query Cold {{ {spreads} }} {wrappers} \
+             fragment F on Query {{ value @x(of: [{list}]) }} \
+             fragment G on Query {{ value @x(of: [{list}]) }}"
+        );
+        assert_eq!(steps_within(&query, LONG), None);
+        // The two are compared once.
+        let steps = steps_within(&query, 5 * LONG);
+        assert!(matches!(steps, Some((LONG.., 0))), "{steps:?}");
     }
 
     fn many(count: usize, text: impl Fn(usize) -> String) -> String {
@@ -1289,7 +1313,7 @@ mod tests {
                     self.same_response_shape(*a, *b)
                         && (!is_same_parent && is_object(a.0) && is_object(b.0)
                             || a.1.name.node == b.1.name.node
-                                && same_arguments(a.1, b.1, &mut |_| true)
+                                && same_arguments(&a.1.arguments, &b.1.arguments, &mut |_| true)
                                 && self.fields_in_set_can_be_merged(&self.merged([*a, *b])))
                 })
             })
