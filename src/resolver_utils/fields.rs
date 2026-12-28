@@ -2107,7 +2107,10 @@ fn write_ready<F: Form>(
     // It is written from where it is. To move it first takes longer than to look at it.
     let rest = match call.returned() {
         Some(returned) => match write_settled(returned, mark, planned, scope, &ctx, out)? {
-            None => return Ok(()),
+            None => {
+                call.done();
+                return Ok(());
+            }
             rest => rest,
         },
         None => None,

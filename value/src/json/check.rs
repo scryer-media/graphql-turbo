@@ -8,6 +8,7 @@
 //! that is kept as text.
 
 use super::{Error, ErrorKind, MAX_DEPTH, Result};
+use crate::escape;
 
 /// Checks that a text is one JSON value that can be read.
 pub(crate) fn check(json: &[u8]) -> Result<()> {
@@ -53,8 +54,9 @@ pub(crate) fn check(json: &[u8]) -> Result<()> {
 /// `true` when a library would go that deep into it.
 pub(super) fn is_too_deep(json: &[u8]) -> bool {
     let mut depth = 0_usize;
-    let mut bytes = json.iter();
-    while let Some(byte) = bytes.next() {
+    let mut rest = json;
+    while let Some((byte, after)) = rest.split_first() {
+        rest = after;
         match byte {
             b'[' | b'{' => {
                 depth += 1;
@@ -63,21 +65,24 @@ pub(super) fn is_too_deep(json: &[u8]) -> bool {
                 }
             }
             b']' | b'}' => depth = depth.saturating_sub(1),
-            b'"' => {
-                while let Some(byte) = bytes.next() {
-                    match byte {
-                        b'"' => break,
-                        b'\\' => {
-                            bytes.next();
-                        }
-                        _ => {}
-                    }
-                }
-            }
+            b'"' => rest = after_string(rest),
             _ => {}
         }
     }
     false
+}
+
+/// What comes after the string that these bytes are in.
+pub(super) fn after_string(mut rest: &[u8]) -> &[u8] {
+    while let Some((byte, after)) = rest.split_first() {
+        rest = match byte {
+            b'"' => return after,
+            // Many of them may be next to each other.
+            b'\\' => after.get(1..).unwrap_or_default(),
+            _ => after.get(escape::skip(after).len..).unwrap_or_default(),
+        };
+    }
+    rest
 }
 
 /// Whether a `\u` has something else than four digits after it.
@@ -259,7 +264,10 @@ impl Scanner<'_> {
                     self.escape()?;
                 }
                 0..=0x1f => return Err(ErrorKind::Syntax),
-                _ => self.at += 1,
+                _ => {
+                    let rest = self.text.get(self.at..).unwrap_or_default();
+                    self.at += escape::skip(rest).len;
+                }
             }
         }
         self.at += 1;
