@@ -725,6 +725,12 @@ mod tests {
                 baseline::write(out, value.as_bytes());
             }
         }));
+        // The tests are for these more than for the others, so not without them.
+        #[cfg(any(
+            all(target_arch = "aarch64", target_endian = "little"),
+            target_arch = "x86_64",
+        ))]
+        assert!(kernels.len() > 2, "built without the code for vectors");
         #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
         {
             if std::arch::is_x86_feature_detected!("avx2") {
@@ -795,9 +801,9 @@ mod tests {
     #[test]
     fn every_length() {
         // Where another way to write begins or ends: with one byte, with numbers of four and
-        // of eight, with a vector of each width, with two, and with four.
+        // of eight, with a vector of each width, with two, with three, and with four.
         const EDGES: &[usize] = &[
-            0, 1, 3, 4, 7, 8, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129,
+            0, 1, 3, 4, 7, 8, 15, 16, 17, 31, 32, 33, 47, 48, 49, 63, 64, 65, 80, 127, 128, 129,
         ];
 
         let kernels = kernels();

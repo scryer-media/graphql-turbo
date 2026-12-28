@@ -236,6 +236,9 @@ mod tests {
             #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
             ("sse2", sse2::find),
         ];
+        // The tests are for these more than for the others, so not without them.
+        #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+        assert!(kernels.len() > 2, "built without the code for vectors");
         kernels.to_vec()
     }
 
