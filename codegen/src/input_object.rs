@@ -495,12 +495,12 @@ fn expand(
             return static_desc::input_object(&crate_name, names, &input, fields);
         }
         let desc = static_desc::input_object_desc(&crate_name, names, &input, fields)?;
-        let (qualified, description) = (&desc.qualified, &desc.description);
+        let (listed, description) = (&desc.listed, &desc.description);
         let more = desc.more_or(&crate_name, false);
         let allow = allow_unsafe(object_args.internal);
         Some(
-            code! {[crate_name, allow, ident, qualified, description, entries, more]
-                #crate_name::__read_object! { #ident #allow #qualified #description #entries #more }
+            code! {[crate_name, allow, ident, listed, description, entries, more]
+                #crate_name::__read_object! { #ident #allow #listed #description #entries #more }
             },
         )
     });

@@ -27,7 +27,7 @@ pub use coordinate::{SchemaCoordinate, SchemaCoordinateError, SchemaElement};
 pub use export_sdl::SDLExportOptions;
 pub use static_desc::*;
 #[doc(hidden)]
-pub(crate) use static_desc::{Kept, Texts};
+pub(crate) use static_desc::{Kept, Texts, name_in_list};
 #[doc(hidden)]
 pub use type_index::TypeIndex;
 
@@ -71,8 +71,14 @@ pub(crate) fn non_null_name(name: &str) -> Text {
 }
 
 /// The name of a list, which is not nullable, of items of this type.
+/// The name of a list. Those of the scalars that most lists are of are there.
 pub(crate) fn list_name(item: &str) -> Text {
-    Text::Owned(["[", item, "]!"].concat())
+    Text::Borrowed(match item {
+        "String!" => "[String!]!",
+        "Int!" => "[Int!]!",
+        "ID!" => "[ID!]!",
+        item => return Text::Owned(["[", item, "]!"].concat()),
+    })
 }
 
 fn strip_brackets(type_name: &str) -> Option<&str> {

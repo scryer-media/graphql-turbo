@@ -415,7 +415,7 @@ fn enum_table(
     let description = static_desc::doc_literal(&enum_args.attrs).ok()?;
     let description = static_desc::type_description(description.as_deref());
     let ident = &enum_args.ident;
-    let qualified = format!("{type_name}!");
+    let listed = format!("[{type_name}!]!");
     let values = variants.iter().map(|variant| &variant.ident);
     let texts = descriptions
         .iter()
@@ -423,7 +423,7 @@ fn enum_table(
         .map(Option::unwrap_or_default);
     let texts = (descriptions.iter().any(Option::is_some)).then(|| quote!(#(#texts)*));
     let table = quote! {
-        #ident #qualified #description [ #(#names)* ] [ #(#values)* ] [ #texts ]
+        #ident #listed #description [ #(#names)* ] [ #(#values)* ] [ #texts ]
     };
     let described = if all_plain {
         None

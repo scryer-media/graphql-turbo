@@ -625,7 +625,7 @@ pub struct HeldMore(pub &'static [(usize, FieldExtra)], pub ObjectDesc);
 #[doc(hidden)]
 pub const unsafe fn held_table<const N: usize, S, P: HeldPlaces, const M: usize>(
     this: &'static HeldTable<N>,
-    [rust_typename, qualified, description, texts]: [&'static str; 4],
+    [rust_typename, listed, description, texts]: [&'static str; 4],
     more: [&'static HeldMore; M],
     object: *const S,
     places: P,
@@ -638,11 +638,11 @@ pub const unsafe fn held_table<const N: usize, S, P: HeldPlaces, const M: usize>
     HeldTable {
         head: Sealed::new(HeldHead {
             table: ObjectTable {
-                name: ObjectName::Qualified(qualified),
+                name: ObjectName::Listed(listed),
                 fields,
                 ..ObjectTable::EMPTY
             },
-            ty: TypeTable::of(rust_typename, qualified, description, &this.head.get().kind),
+            ty: TypeTable::of(rust_typename, listed, description, &this.head.get().kind),
             kind: TypeKind::ObjectOf(ObjectFields::Held(fields), desc),
         }),
         // SAFETY: as the caller says.
@@ -2146,7 +2146,7 @@ struct HeadOf<T>(PhantomData<T>);
 
 impl<T: super::EnumType> HeadOf<T> {
     const HEAD: &'static EnumHead =
-        &EnumHead::of::<T>(enum_ref::<T>(), ObjectName::Qualified(T::TABLE.qualified));
+        &EnumHead::of::<T>(enum_ref::<T>(), ObjectName::Listed(T::TABLE.listed));
 }
 
 /// Not one more function for each step: the compiler goes through them for each enum.
@@ -2287,7 +2287,7 @@ pub const unsafe fn read_table<
     const G: usize,
 >(
     this: &'static ReadTable<N>,
-    [rust_typename, qualified, description, descriptions]: [&'static str; 4],
+    [rust_typename, listed, description, descriptions]: [&'static str; 4],
     more: [&'static InputObjectDesc; M],
     has_drop: bool,
     object: *mut S,
@@ -2300,7 +2300,7 @@ pub const unsafe fn read_table<
     let fields: [ReadField; N] = unsafe { read_fields(object, names, places, given, skipped) };
     let how = How::Object {
         ty: TypeRef::new(&this.head.get().ty),
-        name: ObjectName::Qualified(qualified),
+        name: ObjectName::Listed(listed),
         fields: Sealed::all(&this.fields),
         flattened: gives_flattened(&given),
     };
@@ -2310,7 +2310,7 @@ pub const unsafe fn read_table<
         } else {
             ReadOps::of::<S>(how)
         },
-        ty: TypeTable::of(rust_typename, qualified, description, &this.head.get().kind),
+        ty: TypeTable::of(rust_typename, listed, description, &this.head.get().kind),
         kind: TypeKind::InputObjectOf(
             InputFields::Read(ReadColumns::new(Sealed::all(&this.fields), descriptions)),
             match more.as_slice() {
@@ -3583,7 +3583,7 @@ macro_rules! __held_fields {
 ///     value: bool,
 /// }
 /// graphql_turbo::__held_object! {
-///     Small 1 "Small!" "" "%value " [] [{__Places1 [value &]}] std::mem::zeroed()
+///     Small 1 "[Small!]!" "" "%value " [] [{__Places1 [value &]}] std::mem::zeroed()
 /// }
 /// # fn main() {}
 /// ```
@@ -3599,7 +3599,7 @@ macro_rules! __held_fields {
 /// const unsafe fn odd(at: *mut bool) -> Places1<bool> {
 ///     Places1(at)
 /// }
-/// graphql_turbo::__held_object! { Small 1 "Small!" "" "%value " [] [{odd [value &]}] }
+/// graphql_turbo::__held_object! { Small 1 "[Small!]!" "" "%value " [] [{odd [value &]}] }
 /// # fn main() {}
 /// ```
 ///
@@ -3610,7 +3610,7 @@ macro_rules! __held_fields {
 ///     number: u64,
 ///     text: &'static str,
 /// }
-/// graphql_turbo::__held_object! { Either 1 "Either!" "" "$text " [] [{__Places1 [text &]}] }
+/// graphql_turbo::__held_object! { Either 1 "[Either!]!" "" "$text " [] [{__Places1 [text &]}] }
 /// # fn main() {}
 /// ```
 #[doc(hidden)]
@@ -3912,7 +3912,7 @@ macro_rules! __read_fields {
 ///     value: u8,
 /// }
 /// graphql_turbo::__read_object! {
-///     Small "Small!" "" 1 ["value"] "" [] [{__Places1 [value &]}] [] [__Places0] std::mem::zeroed()
+///     Small "[Small!]!" "" 1 ["value"] "" [] [{__Places1 [value &]}] [] [__Places0] std::mem::zeroed()
 /// }
 /// # fn main() {}
 /// ```
@@ -3923,7 +3923,7 @@ macro_rules! __read_fields {
 ///     other: u8,
 /// }
 /// graphql_turbo::__read_object! {
-///     Small "Small!" "" 1 ["value"] "" [] [{__Places1 [value &]}] [] [__Places0]
+///     Small "[Small!]!" "" 1 ["value"] "" [] [{__Places1 [value &]}] [] [__Places0]
 /// }
 /// # fn main() {}
 /// ```
@@ -3931,7 +3931,7 @@ macro_rules! __read_fields {
 #[macro_export]
 macro_rules! __read_object {
     (
-        $ty:tt $(#[allow($allow:ident)])? $qualified:literal $description:literal
+        $ty:tt $(#[allow($allow:ident)])? $listed:literal $description:literal
         $count:literal [$($name:literal)*] $descriptions:literal
         [$($then:tt)?] [$({$places:tt $([$($field:tt $and:tt)*])+})+] [$($all:ident $([$at:tt $given:tt $($slot:tt)+]($($options:tt)+))+)?]
         [$($more_places:ident $($skipped:ident)*);+] $($more:expr)?
@@ -3969,7 +3969,7 @@ macro_rules! __read_object {
                     unsafe {
                         $crate::resolver_utils::read_table(
                             &__GQL_TABLE,
-                            [$crate::__rust_name!($ty), $qualified, $description, $descriptions],
+                            [$crate::__rust_name!($ty), $listed, $description, $descriptions],
                             __gql_more,
                             $crate::resolver_utils::Dropped::<$ty>::BY_ITSELF,
                             __gql_object,

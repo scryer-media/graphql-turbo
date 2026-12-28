@@ -544,7 +544,7 @@ impl Table {
         if more.as_ref().is_some_and(static_desc::mentions_self) {
             return None;
         }
-        let (name, description) = (&desc.qualified, &desc.description);
+        let (name, description) = (&desc.listed, &desc.description);
         let count = Literal::usize_unsuffixed(self.entries.len());
         let places = places(self.entries.iter().map(|it| (&it.field, it.at)));
         let allow = allow_unsafe(internal);

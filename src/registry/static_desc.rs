@@ -194,6 +194,11 @@ impl TypeRef {
         self.table().name()
     }
 
+    /// The name of a list of the type, if there is a text of it.
+    fn listed(self) -> Option<&'static str> {
+        self.has_table().then(|| self.table().listed)
+    }
+
     const fn has_table(self) -> bool {
         self.wrappers == 0 && self.table().code.is_none()
     }
@@ -267,8 +272,8 @@ impl AnyType {
 /// which for most types is to the same constant.
 #[doc(hidden)]
 pub struct TypeTable {
-    /// The type's name as a type that is not null: with a `!` at the end.
-    qualified: &'static str,
+    /// The name of a list of the type, `[Name!]!`, which has the other names of it in it.
+    listed: &'static str,
     /// The Rust type, for the name conflict check.
     rust_typename: &'static str,
     /// Empty if there is none, and [`EMPTY`] if there is one that is empty.
@@ -816,12 +821,12 @@ impl TypeTable {
     /// A type that has everything in `kind`.
     pub const fn of(
         rust_typename: &'static str,
-        qualified: &'static str,
+        listed: &'static str,
         description: &'static str,
         kind: &'static TypeKind,
     ) -> Self {
         Self {
-            qualified,
+            listed,
             rust_typename,
             description,
             texts: "",
@@ -834,12 +839,12 @@ impl TypeTable {
     /// An object with these fields and nothing else. `texts` is as in [`Columns`].
     pub const fn object<T: OutputTypes>(
         rust_typename: &'static str,
-        qualified: &'static str,
+        listed: &'static str,
         description: &'static str,
         texts: &'static str,
     ) -> Self {
         Self {
-            qualified,
+            listed,
             rust_typename,
             description,
             texts,
@@ -852,13 +857,13 @@ impl TypeTable {
     /// The same with what most have not.
     pub const fn object_with<T: OutputTypes>(
         rust_typename: &'static str,
-        qualified: &'static str,
+        listed: &'static str,
         description: &'static str,
         texts: &'static str,
         kind: &'static TypeKind,
     ) -> Self {
         Self {
-            qualified,
+            listed,
             rust_typename,
             description,
             texts,
@@ -871,12 +876,12 @@ impl TypeTable {
     /// An input object with these fields and nothing else.
     pub const fn input_object<T: InputTypes>(
         rust_typename: &'static str,
-        qualified: &'static str,
+        listed: &'static str,
         description: &'static str,
         texts: &'static str,
     ) -> Self {
         Self {
-            qualified,
+            listed,
             rust_typename,
             description,
             texts,
@@ -889,13 +894,13 @@ impl TypeTable {
     /// The same with what most have not.
     pub const fn input_object_with<T: InputTypes>(
         rust_typename: &'static str,
-        qualified: &'static str,
+        listed: &'static str,
         description: &'static str,
         texts: &'static str,
         kind: &'static TypeKind,
     ) -> Self {
         Self {
-            qualified,
+            listed,
             rust_typename,
             description,
             texts,
@@ -905,12 +910,24 @@ impl TypeTable {
         }
     }
 
-    /// The macros put the `!` there.
     const fn name(&self) -> &'static str {
-        match self.qualified.as_bytes() {
-            [name @ .., b'!'] => self.qualified.split_at(name.len()).0,
-            _ => self.qualified,
+        name_in_list(self.listed)
+    }
+
+    /// The name as a type that is not null: with a `!` at the end.
+    const fn qualified(&self) -> &'static str {
+        match self.listed.as_bytes() {
+            [b'[', name @ .., b']', b'!'] => self.listed.split_at(1).1.split_at(name.len()).0,
+            _ => self.listed,
         }
+    }
+}
+
+/// `Name` in the `[Name!]!` that the macros write.
+pub(crate) const fn name_in_list(listed: &'static str) -> &'static str {
+    match listed.as_bytes() {
+        [b'[', name @ .., b'!', b']', b'!'] => listed.split_at(1).1.split_at(name.len()).0,
+        _ => listed,
     }
 }
 
@@ -1039,11 +1056,13 @@ impl Registry {
     #[doc(hidden)]
     pub fn create_type_by_ref(&mut self, ty: TypeRef) -> Text {
         if let Some((wrapper, inner)) = ty.unwrap() {
-            let inner = self.create_type_by_ref(inner);
+            let name = self.create_type_by_ref(inner);
             return match wrapper {
-                Wrapper::Nullable => nullable(inner),
-                Wrapper::List => list_name(&inner),
-                Wrapper::Secret => inner,
+                Wrapper::Nullable => nullable(name),
+                Wrapper::List => inner
+                    .listed()
+                    .map_or_else(|| list_name(&name), Text::Borrowed),
+                Wrapper::Secret => name,
             };
         }
         let table = ty.table();
@@ -1060,7 +1079,7 @@ impl Registry {
                 _ => Identity::Table(std::ptr::from_ref(table).addr()),
             },
         );
-        Text::Borrowed(table.qualified)
+        Text::Borrowed(table.qualified())
     }
 
     fn create_members(&mut self, members: &[TypeRef]) -> IndexSet<Text> {
@@ -1089,8 +1108,12 @@ impl Registry {
         match ty.around() {
             Around::Nullable(inner) => nullable(self.create_any_type(inner)),
             Around::List(inner) => {
-                let inner = self.create_any_type(inner);
-                Text::Owned(format!("[{inner}]!"))
+                let name = self.create_any_type(inner);
+                let listed = match inner.around() {
+                    Around::Nothing(ty) => ty.listed(),
+                    _ => None,
+                };
+                listed.map_or_else(|| list_name(&name), Text::Borrowed)
             }
             Around::Nothing(ty) => self.create_type_by_ref(ty),
         }
@@ -1337,23 +1360,23 @@ mod tests {
     const OBJECT: TypeRef = TypeRef::new(const { &TypeTable::code_object(code) });
 
     const fn object(
-        qualified: &'static str,
+        listed: &'static str,
         texts: &'static str,
         types: &'static [TypeRef],
     ) -> TypeTable {
         TypeTable {
             texts,
             types,
-            ..TypeTable::of(qualified, qualified, "", TypeKind::PLAIN_OBJECT)
+            ..TypeTable::of(listed, listed, "", TypeKind::PLAIN_OBJECT)
         }
     }
 
     /// Two objects that refer to each other.
-    static LEFT: TypeTable = object("Left!", "%right ", &[TypeRef::new(&RIGHT).nullable()]);
-    static RIGHT: TypeTable = object("Right!", "%lefts ", &[TypeRef::new(&LEFT).list()]);
+    static LEFT: TypeTable = object("[Left!]!", "%right ", &[TypeRef::new(&RIGHT).nullable()]);
+    static RIGHT: TypeTable = object("[Right!]!", "%lefts ", &[TypeRef::new(&LEFT).list()]);
 
     const fn either(kind: &'static TypeKind) -> TypeTable {
-        TypeTable::of("Either", "Either!", "", kind)
+        TypeTable::of("Either", "[Either!]!", "", kind)
     }
 
     static EITHER: TypeTable = either(&TypeKind::Union(UnionDesc {
@@ -1398,7 +1421,7 @@ mod tests {
         fn is_sync<T: Sync>(_: &T) {}
         // Nobody's word is taken for the parts, and none is left out.
         let TypeTable {
-            qualified,
+            listed,
             rust_typename,
             description,
             texts,
@@ -1406,7 +1429,7 @@ mod tests {
             kind,
             code,
         } = &LEFT;
-        for text in [qualified, rust_typename, description, texts] {
+        for text in [listed, rust_typename, description, texts] {
             is_sync(text);
         }
         is_sync(types);
@@ -1431,6 +1454,25 @@ mod tests {
         };
         assert_eq!(field("Left", "right"), ("Right".to_owned(), true));
         assert_eq!(field("Right", "lefts"), ("[Left!]!".to_owned(), true));
+        assert!(matches!(
+            registry.types["Right"].field_by_name("lefts").unwrap().ty,
+            Text::Borrowed("[Left!]!")
+        ));
+    }
+
+    #[test]
+    fn names_of_lists() {
+        let name = |ty| Registry::default().create_type_by_ref(ty).into_owned();
+        let left = TypeRef::new(&LEFT);
+        assert_eq!(name(left), "Left!");
+        assert_eq!(name(left.nullable()), "Left");
+        assert_eq!(name(left.list()), "[Left!]!");
+        assert_eq!(name(left.list().nullable()), "[Left!]");
+        assert_eq!(name(left.nullable().list()), "[Left]!");
+        assert_eq!(name(left.list().list()), "[[Left!]!]!");
+        assert_eq!(name(CODE.list()), "[Some!]!");
+        assert_eq!(name_in_list("[A!]!"), "A");
+        assert_eq!(name_in_list(""), "");
     }
 
     #[test]

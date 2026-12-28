@@ -196,7 +196,7 @@ pub struct Desc {
     /// The variant of `TypeKind`.
     kind: &'static str,
     rust_name: String,
-    pub qualified: String,
+    pub listed: String,
     pub description: String,
     /// What the fields are, if it has any.
     fields: Option<FieldTable>,
@@ -222,7 +222,7 @@ impl Desc {
         Self {
             kind,
             rust_name: rust_name.to_owned(),
-            qualified: format!("{name}!"),
+            listed: format!("[{name}!]!"),
             description: type_description(description),
             fields: fields.cloned(),
             more,
@@ -270,10 +270,10 @@ impl Desc {
         let (types, texts) = (columns.tuple()?, &columns.texts);
         let extra = self.kind(crate_name, columns);
         let make = Ident::new(make, Span::call_site());
-        let (qualified, description) = (&self.qualified, &self.description);
+        let (listed, description) = (&self.listed, &self.description);
         Some(
-            code! {[crate_name, make, ident, qualified, description, texts, types, members, extra]
-                #crate_name::#make! { #ident #qualified #description #texts #types #members #extra }
+            code! {[crate_name, make, ident, listed, description, texts, types, members, extra]
+                #crate_name::#make! { #ident #listed #description #texts #types #members #extra }
             },
         )
     }
@@ -284,7 +284,7 @@ impl Desc {
         let Self {
             kind,
             rust_name,
-            qualified,
+            listed,
             description,
             fields,
             more,
@@ -302,7 +302,7 @@ impl Desc {
                 let make = Ident::new(make, Span::call_site());
                 let (types, texts) = (columns.tuple(), &columns.texts);
                 let extra = extra.map(|extra| quote!(, #extra));
-                code!([make, types, rust_name, qualified, description, texts, extra] #make::<#types>(#rust_name, #qualified, #description, #texts #extra))
+                code!([make, types, rust_name, listed, description, texts, extra] #make::<#types>(#rust_name, #listed, #description, #texts #extra))
             }
             fields => {
                 let variant = match fields {
@@ -315,10 +315,10 @@ impl Desc {
                     Some(fields) => quote!(#fields, &#more),
                     None => more,
                 };
-                code! {[rust_name, qualified, description, crate_name, variant, parts]
+                code! {[rust_name, listed, description, crate_name, variant, parts]
                     of(
                         #rust_name,
-                        #qualified,
+                        #listed,
                         #description,
                         &#crate_name::registry::TypeKind::#variant(#parts)
                     )
