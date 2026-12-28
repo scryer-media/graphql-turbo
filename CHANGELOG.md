@@ -189,6 +189,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   literal of `#[graphql(default = …)]` counts before it is made. For `default_with` and
   `#[graphql(default)]` the first value counts before, and the rest of it right after. A
   field with `#[graphql(skip)]` counts nothing.
+- Dynamic schemas: the defaults that are filled in for the fields of an input object count
+  towards `limit_input_values`, each with its name, before they are copied. So do the
+  defaults inside of defaults, and the default of an argument if such a field is missing in
+  it. A few input objects with two such fields of the next type could make millions of
+  objects from `{}`.
 
 ### Added
 

@@ -326,17 +326,19 @@ fn complete_given<'a>(
     {
         check_scalars(schema, definition, value)?;
     }
-    let complete = |value: &mut Cow<'a, Value>| {
-        if is_complete(schema, definition, value) {
-            return Ok(());
-        }
-        complete(completing, definition, value.to_mut())
-    };
     if let Some(value) = values.get_mut(name) {
-        complete(value)?;
+        if !is_complete(schema, definition, value) {
+            complete(completing, definition, value.to_mut())?;
+        }
     } else if let Some(default) = &definition.default_value {
         let mut value = Cow::Borrowed(default);
-        complete(&mut value)?;
+        if !is_complete(schema, definition, default) {
+            // It is copied then, which counts. Otherwise it is lent.
+            if !completing.values.spend(default) {
+                return Err(Refused::TooMany);
+            }
+            complete(completing, definition, value.to_mut())?;
+        }
         values.insert(Name::new(name), value);
     } else if !definition.ty.is_nullable() {
         return Err(Refused::Missing(definition));
@@ -353,6 +355,11 @@ fn complete_field<'a>(
     if let Some(value) = values.get_mut(name) {
         complete(completing, definition, value)?;
     } else if let Some(default) = &definition.default_value {
+        // The name counts as well.
+        let counted = completing.values;
+        if !(counted.add(1) && counted.spend(default)) {
+            return Err(Refused::TooMany);
+        }
         let mut value = default.clone();
         complete(completing, definition, &mut value)?;
         values.insert(Name::new(name), value);

@@ -269,7 +269,9 @@ impl SchemaBuilder {
     /// argument for each object whose field has it, so a request can read a lot more
     /// than it has. What it has itself does not count towards the limit. Text
     /// counts for each 64 bytes, and an input object for each 4 fields of its type
-    /// as well. A field whose arguments take more has an error with the code
+    /// as well. A single value for a list counts for each list that is made around it,
+    /// and the default of a field for each input object that leaves the field out.
+    /// A field whose arguments take more has an error with the code
     /// [`ErrorCode::TooManyInputValues`](crate::ErrorCode::TooManyInputValues), and
     /// the request is refused if its validation does. The requests of a batch
     /// count together.
