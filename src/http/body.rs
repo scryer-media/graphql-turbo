@@ -8,13 +8,15 @@ use futures_util::{
     future::BoxFuture,
     io::{AsyncRead, AsyncReadExt},
 };
-use graphql_turbo_value::{Variables, json};
+use graphql_turbo_value::{
+    Variables,
+    json::{self, Limited, Refused},
+};
 
 #[cfg(feature = "multipart")]
 use super::multipart;
 use super::{
     RequestOptions,
-    json_values::has_more_values,
     query_string::{self, ParameterError, decode},
     request_options::BodyType,
 };
@@ -248,15 +250,17 @@ pub(crate) fn parse_batch(
             });
         }
     };
-    if has_more_values(data.as_bytes(), opts.max_json_values) {
-        return Err(ParseRequestError::TooManyValues(opts.max_json_values));
-    }
+    let data = Limited::new(data, opts.max_json_values).map_err(|err| match err {
+        Refused::TooManyValues => ParseRequestError::TooManyValues(opts.max_json_values),
+        Refused::Json(err) => invalid(err),
+    })?;
     let mut refusal = None;
     let visitor = BatchVisitor {
         max: opts.allow_batch.then_some(opts.max_batch_size),
         refusal: &mut refusal,
     };
-    json::from_str_with(data, visitor).map_err(|err| refusal.unwrap_or_else(|| invalid(err)))
+    data.read(visitor)
+        .map_err(|err| refusal.unwrap_or_else(|| invalid(err)))
 }
 
 #[cfg(test)]

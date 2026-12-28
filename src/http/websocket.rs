@@ -13,17 +13,14 @@ use std::{
 };
 
 use futures_util::{FutureExt, StreamExt, future::BoxFuture, stream::Stream};
-use graphql_turbo_value::json;
+use graphql_turbo_value::json::{self, Limited, Refused};
 use pin_project_lite::pin_project;
 use serde_core::de::{Error as _, IgnoredAny, MapAccess, Visitor};
 
 use crate::{
     AnyExecutor, Data, Error, ErrorCode, Executor, Request, Response, Result, ServerError, Value,
     document_cache::size_of_request,
-    http::{
-        json_values::{MAX_JSON_VALUES, has_more_values},
-        operations::Operations,
-    },
+    http::{json_values::MAX_JSON_VALUES, operations::Operations},
     members::OneOf,
     persisted_queries::only_hash,
     runtime::Timer as RtTimer,
@@ -160,9 +157,10 @@ enum Unread {
 
 /// `max_values` is how many values it may have.
 fn read(message: &[u8], max_values: usize) -> Received {
-    if has_more_values(message, max_values) {
-        return Err(Unread::TooLarge);
-    }
+    let message = Limited::from_slice(message, max_values).map_err(|err| match err {
+        Refused::TooManyValues => Unread::TooLarge,
+        Refused::Json(err) => Unread::Invalid(err),
+    })?;
     ClientMessage::parse(message).map_err(Unread::Invalid)
 }
 
@@ -856,13 +854,13 @@ impl ClientMessage {
     where
         T: AsRef<[u8]>,
     {
-        Self::parse(message.as_ref())
+        Self::parse(Limited::with_any_values(message.as_ref())?)
     }
 
-    fn parse(message: &[u8]) -> json::Result<Self> {
+    fn parse(message: Limited<'_>) -> json::Result<Self> {
         let mut ty = None;
         loop {
-            match json::from_slice_with(message, Message { ty })? {
+            match message.read(Message { ty })? {
                 Read::Message(message) => return Ok(message),
                 Read::Again(known) => ty = Some(known),
             }

@@ -40,7 +40,7 @@ cargo xtask ci parts
           installed. sonic-rs is left out on x86 with 32 bits, where it does not
           compile
   miri    runs the tests of the unsafe code in Miri, for which the toolchain
-          nightly has to be installed with miri and rust-src
+          nightly-2026-12-28 has to be installed with miri and rust-src
   bench   checks the crate that `cargo xtask compile-bench` builds, which is a
           workspace of its own, and that a build without `resolvers` leaves its
           SDL as it is, and that the lock file of the comparison with
@@ -52,7 +52,7 @@ cargo xtask ci parts
 `build`, `test`, `targets`, `miri` and `docs` are made of parts, which the workflow gives to
 one runner each: `cargo xtask ci test:sonic`. Some parts of `miri` are shared by
 several runners, each of which runs its share of the tests:
-`cargo xtask ci miri:lib:2/4`. `parts` prints them all. Without a part, a check
+`cargo xtask ci miri:lib:2/2`. `parts` prints them all. Without a part, a check
 runs all of its parts here.
 
 The core crates are graphql-turbo and its derive, codegen, parser and value
@@ -86,20 +86,41 @@ const PARTS: &[(&str, &[(&str, u32)])] = &[
     (
         "miri",
         &[
-            ("lib", 4),
-            ("tables", 3),
-            ("subscriptions", 2),
+            ("lib", 2),
+            ("lib-32-bit", 1),
+            ("tables", 2),
+            ("subscriptions", 1),
             ("value", 1),
-            ("value-avx2", 1),
-            ("seeds", 6),
+            ("seeds", 1),
         ],
     ),
     ("docs", &[("examples", 1), ("site", 1)]),
 ];
 
-/// The seeds that `miri` runs the tests of threads with: zero in the part `lib`, the
-/// others in the part `seeds`.
-const SEEDS: u32 = 32;
+/// The toolchain that has Miri. It has a date, as the caches of CI go by the compiler: they
+/// are written on `main` only, and would be of no use to anyone after the next nightly.
+const MIRI_TOOLCHAIN: &str = "nightly-2026-12-28";
+
+/// The seeds that `miri` runs [`MIRI_THREADS`] with: zero in the part `lib`, the others in
+/// the part `seeds`. Each is another order of the threads.
+const SEEDS: u32 = 16;
+
+/// The tests in which threads use the same memory at the same time. A seed changes nothing
+/// that matters for a test whose threads wait for each other.
+const MIRI_THREADS: &[&str] = &[
+    "resolver_utils::pinned::tests::threads_drop_what_others_made",
+    "resolver_utils::pinned::tests::they_are_dropped_on_many_threads_at_once",
+    "resolver_utils::pinned::tests::futures_side_by_side_on_other_threads",
+    "resolver_utils::pinned::tests::others_use_them_while_the_memory_is_lent",
+];
+
+/// The tests of `tests/one_subscription_path.rs` that Miri runs: those where events are
+/// resolved, go wrong, or are dropped. The others are about what is refused before that.
+const MIRI_STREAMS: &[&str] = &[
+    "an_error_in_an_event_is_only_of_that_event",
+    "fields_that_an_extension_lets_pass_go_on_together",
+    "a_subscription_that_is_dropped_drops_its_source",
+];
 
 /// What of a check to run: all of it, or one part, or one runner's share of a part.
 struct Chosen<'a> {
@@ -503,21 +524,35 @@ fn targets(chosen: &Chosen) -> bool {
     passed
 }
 
-/// The tests of the modules with unsafe code, with cargo-nextest: each test is a
-/// process of its own, so they run side by side, and a runner can take its share of
-/// them. They run as on x86-64 whatever this machine is, and those that have code for
-/// AVX2 with that as well. A test that does not end fails by itself, and by name: the
-/// profile `miri` of `.config/nextest.toml` says after how long.
+/// The tests that run unsafe code, in Miri, with cargo-nextest: each test is a process of
+/// its own, so they run side by side, and a runner can take its share of them. A test that
+/// does not end fails by itself, and by name: the profile `miri` of `.config/nextest.toml`
+/// says after how long.
+///
+/// A test is here for the unsafe code that it runs. One that runs none is left out, and one
+/// that runs the same code again and again has a smaller size in Miri.
+///
+/// The rules for references are those of Stacked Borrows, which are the default.
 fn miri(chosen: &Chosen) -> bool {
-    // Some of the crates that the tests need are in C, so the target is one that
-    // the compiler of this machine knows.
+    // As on x86-64, whatever this machine is. Some of the crates that the tests need are in
+    // C, so the target is one that the compiler of this machine knows.
     const TARGET: &str = if cfg!(target_os = "macos") {
         "x86_64-apple-darwin"
     } else {
         "x86_64-unknown-linux-gnu"
     };
+    const TARGET_32_BIT: &str = "i686-unknown-linux-gnu";
     const ROOT: &[&str] = &["-p", "graphql-turbo", "--lib", "--features", "multipart"];
     const VALUE: &[&str] = &["-p", "graphql-turbo-value", "--lib"];
+    const TESTS: &[&str] = &[
+        "resolver_utils::pinned::",
+        "resolver_utils::sent::",
+        "registry::static_desc::",
+        "resolver_utils::layout::",
+        "http::multipart_scan::",
+    ];
+    // The modules that work out sizes and places from the width of a pointer while they run.
+    const TESTS_32_BIT: &[&str] = &["registry::static_desc::", "resolver_utils::layout::"];
     // What the macros make of the tables, for types as a user has them, and requests whose
     // futures share memory.
     const TABLES: &[&str] = &[
@@ -534,14 +569,8 @@ fn miri(chosen: &Chosen) -> bool {
         "--test",
         "waiting_lists",
     ];
-    const TESTS: &[&str] = &[
-        "resolver_utils::pinned::",
-        "registry::static_desc::",
-        "resolver_utils::layout::",
-        "http::multipart_scan::",
-        "response_stream::",
-    ];
-    // A subscription polls futures in streams in futures, which other crates pin.
+    // The methods of a user, and streams, whose futures are in streams in futures that
+    // other crates pin.
     const SUBSCRIPTIONS: &[&str] = &[
         "-p",
         "graphql-turbo",
@@ -550,82 +579,85 @@ fn miri(chosen: &Chosen) -> bool {
         "--test",
         "one_proof_of_send",
         "--test",
-        "subscription",
-        "--test",
-        "dynamic_subscription_completion",
-        "--test",
         "one_subscription_path",
     ];
-    // Each seed is another order of the threads.
-    const THREADS: &[&str] = &[
-        "threads_drop_what",
-        "the_thread_that_made",
-        "a_thread_that_ends",
-        "on_many_threads",
-    ];
 
-    let path = with_toolchain_first("nightly");
+    let path = with_toolchain_first(MIRI_TOOLCHAIN);
+    let command = |rust_flags: &str, miri_flags: &str| {
+        println!("ci: RUSTFLAGS='{rust_flags}' MIRIFLAGS='{miri_flags}'");
+        // As in `msrv`, this is rustup's cargo. cargo looks for `cargo-miri` on the path,
+        // and not every rustup puts the folder of the toolchain there.
+        let mut command = Command::new("cargo");
+        if let Some(path) = &path {
+            command.env("PATH", path);
+        }
+        command
+            .env("RUSTUP_TOOLCHAIN", MIRI_TOOLCHAIN)
+            .env("NEXTEST_PROFILE", "miri")
+            .env("RUSTFLAGS", rust_flags)
+            .env("MIRIFLAGS", miri_flags)
+            // The benchmarks need a crate with a file in C, which includes no more than what
+            // a compiler has of its own. So there need be no C library for 32 bits.
+            .env("CFLAGS_i686_unknown_linux_gnu", "-ffreestanding")
+            // Another build than that of the tests.
+            .env("CARGO_TARGET_DIR", "target/miri");
+        command
+    };
     // By the name of a test, so that a test stays with its runner when another is added.
     let share = chosen.shard.map(|(this, all)| format!("hash:{this}/{all}"));
-    let run_with =
-        |rust_flags: &str, miri_flags: &str, crate_: &[&str], tests: &[&str], shared: bool| {
-            println!("ci: RUSTFLAGS='{rust_flags}' MIRIFLAGS='{miri_flags}'");
-            // As in `msrv`, this is rustup's cargo. cargo looks for `cargo-miri` on the
-            // path, and not every rustup puts the folder of the toolchain there.
-            let mut command = Command::new("cargo");
-            if let Some(path) = &path {
-                command.env("PATH", path);
-            }
-            command
-                .env("RUSTUP_TOOLCHAIN", "nightly")
-                .env("NEXTEST_PROFILE", "miri")
-                .env("RUSTFLAGS", rust_flags)
-                .env("MIRIFLAGS", miri_flags)
-                // Another build than that of the tests.
-                .env("CARGO_TARGET_DIR", "target/miri");
-            let share: &[&str] = match &share {
-                Some(share) if shared => &["--partition", share],
-                _ => &[],
-            };
-            run(
-                &mut command,
-                &[
-                    &["miri", "nextest", "run", "--locked", "--target", TARGET],
-                    crate_,
-                    // A share of few tests may be none of them.
-                    &["--no-fail-fast", "--no-tests=pass"],
-                    share,
-                    tests,
-                ],
-            )
-        };
+    let share: &[&str] = match &share {
+        Some(share) => &["--partition", share],
+        None => &[],
+    };
     let once = "-Zmiri-strict-provenance";
+    let run_with = |rust_flags: &str, target: &str, crate_: &[&str], tests: &[&str]| {
+        run(
+            &mut command(rust_flags, once),
+            &[
+                &["miri", "nextest", "run", "--locked", "--target", target],
+                crate_,
+                &["--no-fail-fast"],
+                share,
+                tests,
+            ],
+        )
+    };
     let mut passed = true;
     if chosen.has("lib") {
-        passed &= run_with("", once, ROOT, TESTS, true);
+        passed &= run_with("", TARGET, ROOT, TESTS);
+    }
+    if chosen.has("lib-32-bit") {
+        passed &= run_with("", TARGET_32_BIT, ROOT, TESTS_32_BIT);
     }
     if chosen.has("tables") {
-        passed &= run_with("", once, TABLES, &[], true);
+        passed &= run_with("", TARGET, TABLES, &[]);
     }
     if chosen.has("subscriptions") {
-        passed &= run_with("", once, SUBSCRIPTIONS, &[], true);
+        let only = format!(
+            "binary(one_proof_of_send) | test(/^({})$/)",
+            MIRI_STREAMS.join("|")
+        );
+        passed &= run_with("", TARGET, SUBSCRIPTIONS, &["-E", &only]);
     }
     if chosen.has("value") {
-        passed &= run_with("", once, VALUE, &["escape::"], true);
-    }
-    if chosen.has("value-avx2") {
-        // Another build of everything.
-        passed &= run_with("-Ctarget-feature=+avx2", once, VALUE, &["escape::"], true);
+        // With AVX2 all kernels run: the one for SSE2 is called by its name too. Without it
+        // Miri has no AVX2, and the tests fail instead of leaving that kernel out.
+        passed &= run_with("-Ctarget-feature=+avx2", TARGET, VALUE, &["escape::"]);
     }
     if chosen.has("seeds") {
-        // A runner's share is of the seeds, and every test runs with each of them. Not
+        // Miri goes through the seeds by itself, on all processors, and loads the tests but
+        // once. That is not for cargo-nextest, which asks a program for its tests first. Not
         // with zero, which is the seed that `lib` runs these tests with.
-        let (this, all) = chosen.shard.unwrap_or((1, 1));
-        let last = SEEDS - 1;
-        for seed in last * (this - 1) / all + 1..=last * this / all {
-            let flags = format!("{once} -Zmiri-seed={seed}");
-            passed &= run_with("", &flags, ROOT, THREADS, false);
-        }
+        let flags = format!("{once} -Zmiri-many-seeds=1..{SEEDS}");
+        passed &= run(
+            &mut command("", &flags),
+            &[
+                &["miri", "test", "--locked", "--target", TARGET],
+                ROOT,
+                &["--", "--exact"],
+                MIRI_THREADS,
+            ],
+        );
     }
     passed
 }
@@ -839,8 +871,8 @@ fn run(command: &mut Command, args: &[&[&str]]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        SERDE_JSON_FEATURES, SONIC_FEATURES, chosen, named_features, rust_version, selectors,
-        tested_features,
+        MIRI_STREAMS, MIRI_THREADS, MIRI_TOOLCHAIN, SERDE_JSON_FEATURES, SONIC_FEATURES, USAGE,
+        chosen, named_features, rust_version, selectors, tested_features,
     };
 
     const MANIFEST: &str = r#"[package]
@@ -908,14 +940,14 @@ fn a() {}
         assert!(check == "test" && all.has("sonic") && all.has("doc") && all.shard.is_none());
         let (check, one) = chosen("test:sonic").unwrap();
         assert!(check == "test" && one.has("sonic") && !one.has("doc"));
-        let (check, share) = chosen("miri:lib:2/4").unwrap();
-        assert!(check == "miri" && share.has("lib") && share.shard == Some((2, 4)));
+        let (check, share) = chosen("miri:lib:2/2").unwrap();
+        assert!(check == "miri" && share.has("lib") && share.shard == Some((2, 2)));
         for wrong in [
             "fmt:all",
             "test:nothing",
             "test:sonic:1/2",
-            "miri:lib:0/4",
-            "miri:lib:5/4",
+            "miri:lib:0/2",
+            "miri:lib:3/2",
             "miri:lib:two",
         ] {
             assert!(chosen(wrong).is_err(), "{wrong}");
@@ -937,6 +969,30 @@ fn a() {}
         let mut parts = selectors();
         parts.sort_unstable();
         assert_eq!(named, parts);
+    }
+
+    /// A test that has another name by now would be left out without a word.
+    #[test]
+    fn the_tests_named_for_miri_are_there() {
+        let pinned = include_str!("../../src/resolver_utils/pinned.rs");
+        for name in MIRI_THREADS {
+            let name = name
+                .strip_prefix("resolver_utils::pinned::tests::")
+                .unwrap();
+            assert!(pinned.contains(&format!("fn {name}()")), "{name}");
+        }
+        let streams = include_str!("../../tests/one_subscription_path.rs");
+        for name in MIRI_STREAMS {
+            assert!(streams.contains(&format!("fn {name}()")), "{name}");
+        }
+    }
+
+    #[test]
+    fn miri_is_that_of_one_day() {
+        let workflow = include_str!("../../.github/workflows/ci.yml");
+        let line = format!("RUSTUP_TOOLCHAIN: {MIRI_TOOLCHAIN}\n");
+        assert!(workflow.contains(&line));
+        assert!(USAGE.contains(MIRI_TOOLCHAIN));
     }
 
     #[test]

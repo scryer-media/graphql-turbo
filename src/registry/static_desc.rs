@@ -1427,6 +1427,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "it runs no unsafe code")]
     fn tables_can_be_shared() {
         fn is_sync<T: Sync>(_: &T) {}
         // Nobody's word is taken for the parts, and none is left out.

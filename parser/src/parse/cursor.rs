@@ -209,6 +209,12 @@ impl<'a> Cursor<'a> {
         self.input.as_bytes().get(at).copied()
     }
 
+    /// How much of the text was read, and how much is left.
+    #[inline]
+    pub(super) const fn progress(&self) -> (usize, usize) {
+        (self.at, self.input.len().saturating_sub(self.at))
+    }
+
     /// The first byte of the next token.
     pub(super) fn peek(&self) -> Option<u8> {
         self.byte(self.at)
