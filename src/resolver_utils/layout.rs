@@ -2840,6 +2840,9 @@ impl CodedObject {
         let error = unsafe { check(at) };
         if error.is_none() {
             std::mem::forget(object);
+        } else {
+            // As in `read_all`: before the error is returned.
+            drop(object);
         }
         error
     }
@@ -4538,7 +4541,26 @@ mod tests {
         )*};
     }
 
-    tracked!(Tracked Nothing);
+    /// The drop of it panics if it says so.
+    #[derive(Debug)]
+    struct Panicky(bool);
+
+    impl Panicky {
+        fn new(text: &str) -> Self {
+            LIVE.fetch_add(1, Ordering::Relaxed);
+            MADE.fetch_add(1, Ordering::Relaxed);
+            Self(text == "panic later")
+        }
+    }
+
+    impl Drop for Panicky {
+        fn drop(&mut self) {
+            LIVE.fetch_sub(1, Ordering::Relaxed);
+            assert!(!self.0, "asked for");
+        }
+    }
+
+    tracked!(Tracked Nothing Panicky);
 
     /// Reads `value`, of which `made` parts are made, and all are dropped if it is not there.
     fn check_drops<T: InputType>(value: Value, made: usize, is_there: bool) {
@@ -4808,6 +4830,46 @@ mod tests {
         );
         assert_eq!(list_of(&names).ok(), Some(vec![Large::One, Large::Most]));
         assert!(list_of::<Only>(&names).is_err());
+    }
+
+    #[expect(clippy::unnecessary_wraps, reason = "it is a validator")]
+    fn refuse_all(object: &DropPanics) -> Result<(), &'static str> {
+        if object.refuse.is_some() {
+            return Err("not this one");
+        }
+        Ok(())
+    }
+
+    #[derive(InputObject)]
+    #[graphql(internal, validator = "refuse_all")]
+    #[allow(dead_code)]
+    struct DropPanics {
+        refuse: Option<i32>,
+        a: Panicky,
+        b: Panicky,
+        c: Panicky,
+    }
+
+    /// The others are dropped all the same, and so is the error.
+    #[test]
+    fn a_refused_object_whose_drop_panics() {
+        let _all = ALL.lock().unwrap();
+        let right = value!({"a": "", "b": "", "c": ""});
+        for (value, made) in [
+            (
+                value!({"refuse": 1, "a": "panic later", "b": "", "c": ""}),
+                3,
+            ),
+            (
+                value!({"refuse": 1, "a": "", "b": "panic later", "c": ""}),
+                3,
+            ),
+            // Before there is an object to refuse.
+            (value!({"a": "panic later", "b": "", "c": 1}), 2),
+            (value!({"a": "", "b": "panic later", "c": 1}), 2),
+        ] {
+            check_drops_in_all::<DropPanics>(&value, made, false, (&right, 3));
+        }
     }
 
     // Miri takes minutes for the sizes that fill a stack, and has no use for them: what it
