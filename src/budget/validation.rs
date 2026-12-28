@@ -5,14 +5,11 @@
 
 use crate::validation::Limits;
 
-/// Says that what is done for the validation of a document was counted.
-#[derive(Copy, Clone, Debug)]
+/// Says that what is done for the validation of a document was counted. It is for doing it
+/// once.
+#[derive(Debug)]
+#[must_use]
 pub(crate) struct Stepped(());
-
-impl Stepped {
-    /// For what is done once at most for each thing in a document.
-    pub(crate) const ONCE: Self = Self(());
-}
 
 /// How many steps of one kind the validation of a document may still take. One task
 /// validates a document, so these are plain numbers.

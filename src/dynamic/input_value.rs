@@ -11,7 +11,7 @@ use crate::hash::IndexMap;
 use crate::{
     Any, Context, CustomValidator, ErrorCode, InputType, InputValueError, Name, PathSegment,
     ServerError, ServerResult, ValidationMode, Value,
-    budget::{Charged, Values, input::TOO_MANY},
+    budget::{Values, input::TOO_MANY},
     dynamic::{ObjectAccessor, Schema, Type, TypeRef},
     error::InputErrorParts,
     registry::Text,
@@ -461,10 +461,6 @@ fn integer_zero(value: &mut Value) {
     }
 }
 
-fn list_of_one(value: Value, _charged: Charged) -> Value {
-    Value::List(vec![value])
-}
-
 fn complete_value<'a>(
     completing: Completing<'a>,
     ty: &'a TypeRef,
@@ -489,9 +485,9 @@ fn complete_value<'a>(
         }
         (TypeRef::List(item_ty), value) => {
             // A single value is a list with that value, which counts as well.
-            let charged = counted.add(1).ok_or(Refused::TooMany)?;
+            let _ = counted.add(1).ok_or(Refused::TooMany)?;
             complete_value(completing, item_ty, value).map_err(|refused| refused.within(ty))?;
-            *value = list_of_one(std::mem::take(value), charged);
+            *value = Value::List(vec![std::mem::take(value)]);
         }
         (TypeRef::Named(name), value @ Value::Number(_)) if name == TypeRef::ID => {
             integer_zero(value);

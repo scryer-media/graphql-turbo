@@ -276,11 +276,12 @@ impl Reached {
     }
 
     /// Goes on from another definition. What was reached before is not again.
+    // It needs no step: a definition is gone into once, however often this is called.
     pub(crate) fn follow(&mut self, usage: &Usage<'_>, from: usize) {
-        self.go_from(usage, from, Stepped::ONCE);
+        self.go_from(usage, from);
     }
 
-    fn go_from(&mut self, usage: &Usage<'_>, from: usize, _stepped: Stepped) {
+    fn go_from(&mut self, usage: &Usage<'_>, from: usize) {
         self.from = None;
         self.only = None;
         self.seen.resize(usage.definitions.len(), false);
@@ -307,11 +308,12 @@ impl Reached {
     ) -> &[usize] {
         // Most documents have one operation, which several rules ask for.
         if self.from != Some(from) {
-            let stepped = self.walked.go_on(usage.total(), limits);
-            let Some(stepped) = stepped.filter(|_| !self.is_exhausted) else {
+            // All that was seen is forgotten here, so this is where it is asked whether it
+            // may be gone through again.
+            if self.walked.go_on(usage.total(), limits).is_none() || self.is_exhausted {
                 self.is_exhausted = true;
                 return &[];
-            };
+            }
             if usage.spreads.is_empty() {
                 self.only = Some([from]);
                 self.walked.add(usage.len(from));
@@ -319,7 +321,7 @@ impl Reached {
                 for index in self.order.drain(..) {
                     self.seen[index] = false;
                 }
-                self.go_from(usage, from, stepped);
+                self.go_from(usage, from);
             }
             self.from = Some(from);
         }

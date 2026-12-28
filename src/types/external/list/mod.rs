@@ -85,7 +85,7 @@ fn for_each_item(
         Some(error)
     };
     let (counted, charged) = (value.values(), value.charged());
-    let supplied = |from| Supplied::new(from, counted, charged);
+    let supplied = |from| Supplied::new(from, counted, charged.part());
     match &mut value.from {
         Source::Lent(Value::List(values)) => values
             .iter()

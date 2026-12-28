@@ -60,9 +60,9 @@ pub(crate) struct Values<'a> {
     variables: Option<&'a Variables>,
 }
 
-/// Says that the [`Values`] have counted what is read. What copies a value, or makes room
-/// for one, asks for it. It is for a whole value, so it can be used for each part of it.
-#[derive(Copy, Clone, Debug)]
+/// Says that the [`Values`] have counted what is read. What copies a value takes it, so a
+/// value that was counted once is copied once.
+#[derive(Debug)]
 #[must_use]
 pub(crate) struct Charged(());
 
@@ -70,6 +70,12 @@ impl Charged {
     /// For what no request has a say in, and for what was counted in another step. That
     /// is said at each use.
     pub(crate) const ELSEWHERE: Self = Self(());
+
+    /// For something in the value, which was counted with it.
+    #[inline]
+    pub(crate) const fn part(&self) -> Self {
+        Self(())
+    }
 
     #[inline]
     pub(crate) fn copy(self, value: &Value) -> Value {

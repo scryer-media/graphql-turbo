@@ -87,12 +87,14 @@ impl<'a> Source<'a> {
             Self::Lent(value) => Some(value.clone()),
             Self::Owned(value) => Some(value),
             Self::WrittenList(items, env) => {
-                let copies = items.iter().map(|item| copy_of_written(item, env, charged));
+                let copies = items
+                    .iter()
+                    .map(|item| copy_of_written(item, env, charged.part()));
                 Some(Value::List(copies.map(Option::unwrap_or_default).collect()))
             }
             Self::WrittenObject(fields, env) => {
                 let copies = fields.iter().filter_map(|(name, value)| {
-                    copy_of_written(value, env, charged).map(|value| (name.clone(), value))
+                    copy_of_written(value, env, charged.part()).map(|value| (name.clone(), value))
                 });
                 Some(Value::Object(copies.collect()))
             }
@@ -135,13 +137,13 @@ impl<'a> Supplied<'a> {
     where
         'a: 'p,
     {
-        Supplied::new(from, self.values, self.charged)
+        Supplied::new(from, self.values, self.charged.part())
     }
 
-    /// That this has counted.
+    /// That this has counted, for what is part of it.
     #[inline]
     pub(crate) const fn charged(&self) -> Charged {
-        self.charged
+        self.charged.part()
     }
 
     /// One whose values belong to no request.
@@ -170,7 +172,7 @@ impl<'a> Supplied<'a> {
     /// The value for one that needs it whole, which copies what is lent. Nothing is
     /// left of it.
     pub fn take(&mut self) -> Option<Value> {
-        take(&mut self.from).into_value(self.charged)
+        take(&mut self.from).into_value(self.charged.part())
     }
 
     /// Whether it is left out or null.

@@ -374,7 +374,7 @@ pub(crate) fn is_valid_input_value(
                     }
 
                     // The Rust type has room for all fields, whichever there are.
-                    let _charged = values.add(input_fields.len() / FIELDS_PER_VALUE)?;
+                    let _ = values.add(input_fields.len() / FIELDS_PER_VALUE)?;
 
                     // A type may have a lot more fields than are written. Each is
                     // looked up once, as long as there is nothing wrong.

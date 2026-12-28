@@ -885,7 +885,7 @@ fn read_other_value<'v>(
         check_variables(value, pos, variable)?;
         *into = Source::written(value, env);
     } else {
-        *into = Source::from(resolve_input_value(value, pos, variable, charged)?);
+        *into = Source::from(resolve_input_value(value, pos, variable, charged.part())?);
     }
     Ok(charged)
 }
@@ -917,8 +917,8 @@ pub(crate) fn copy_of_written(
     charged: Charged,
 ) -> Option<Value> {
     let variable: &FindVariable<'_, '_> =
-        &|name, _| Ok(env.value_of(name).map(|value| (value, charged)));
-    resolve_input_value(value, Pos::default(), variable, charged)
+        &|name, _| Ok(env.value_of(name).map(|value| (value, charged.part())));
+    resolve_input_value(value, Pos::default(), variable, charged.part())
         .ok()
         .flatten()
 }
@@ -957,7 +957,7 @@ fn resolve_input_list(
     let mut values = Vec::with_capacity(items.len());
     for item in items {
         // Lists still need a concrete slot value, so omitted entries become `null`.
-        values.push(resolve_input_value(item, pos, variable, charged)?.unwrap_or_default());
+        values.push(resolve_input_value(item, pos, variable, charged.part())?.unwrap_or_default());
     }
     Ok(Value::List(values))
 }
@@ -972,7 +972,7 @@ fn resolve_input_object(
     let mut values = IndexMap::with_capacity_and_hasher(fields.len(), Default::default());
     for (name, value) in fields {
         // Omit object fields whose variables were not provided.
-        if let Some(value) = resolve_input_value(value, pos, variable, charged)? {
+        if let Some(value) = resolve_input_value(value, pos, variable, charged.part())? {
             values.insert(name.clone(), value);
         }
     }

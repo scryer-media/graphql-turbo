@@ -6,7 +6,7 @@ use std::slice;
 use crate::hash::{HashMap, HashSet};
 use crate::{
     Name, Positioned,
-    budget::{Stepped, Walked},
+    budget::Walked,
     parser::types::{
         Directive, FragmentDefinition, OperationDefinition, OperationType, Selection, SelectionSet,
     },
@@ -83,12 +83,17 @@ impl<'a> Visitor<'a> for SingleRootField<'a> {
         if operation_definition.node.ty != OperationType::Subscription {
             return;
         }
-        let Some(stepped) = ctx.reached.go_on(&self.walked, self.most, &ctx.limits) else {
+        // The only place that goes through an operation.
+        if ctx
+            .reached
+            .go_on(&self.walked, self.most, &ctx.limits)
+            .is_none()
+        {
             return;
-        };
+        }
         let before = self.walked.steps();
         let selection_set = &operation_definition.node.selection_set.node;
-        self.check(ctx, name, selection_set, stepped);
+        self.check(ctx, name, selection_set);
         self.most = self.most.max(self.walked.steps() - before);
     }
 }
@@ -99,7 +104,6 @@ impl<'a> SingleRootField<'a> {
         ctx: &mut VisitorContext<'a>,
         name: Option<&'a Name>,
         selection_set: &'a SelectionSet,
-        _stepped: Stepped,
     ) {
         let mut response_key = None;
         // Those that were gone into.

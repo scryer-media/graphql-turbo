@@ -29,7 +29,7 @@ use crate::{
 };
 use crate::{
     InputType, InputValueError, InputValueResult, Name, Output, OutputType, PathSegment, Value,
-    budget::{Charged, text_weight, weight},
+    budget::{text_weight, weight},
     error::InputErrorParts,
     hash::IndexMap,
     registry::{
@@ -1547,7 +1547,7 @@ impl Preset {
     ///
     /// It is for a type of this size, and there is room for one at `to`.
     #[inline]
-    unsafe fn write(self, to: *mut u8, size: usize, _charged: Charged) {
+    unsafe fn write(self, to: *mut u8, size: usize) {
         // SAFETY: as above.
         unsafe {
             match self {
@@ -2818,15 +2818,14 @@ unsafe fn put_default(
         Role::Skipped => Some(0),
         _ => options.weight(),
     };
-    let charged = match known {
-        Some(0) => value.charged(),
-        _ => match value.spend(known.unwrap_or(1)) {
-            Ok(charged) => charged,
-            Err(error) => return Some(error),
-        },
-    };
+    // The only place that puts a default there, so this is where they all count.
+    if known != Some(0)
+        && let Err(error) = value.spend(known.unwrap_or(1))
+    {
+        return Some(error);
+    }
     // SAFETY: as for this.
-    unsafe { preset.write(at, ops.size, charged) };
+    unsafe { preset.write(at, ops.size) };
     filled.fields = with_it;
     if known.is_some() {
         return None;
@@ -2860,7 +2859,7 @@ impl Room {
     /// Makes room for one more, and more than that if there are to be `all` of them.
     /// `false` if there cannot be.
     #[inline(never)]
-    fn grow(&mut self, all: usize, _charged: Charged) -> bool {
+    fn grow(&mut self, all: usize) -> bool {
         /// A list that takes no more than this many bytes gets them at once. For a
         /// longer one, whoever sent it has to send what is right first.
         const FIRST: usize = 1024;
@@ -2893,10 +2892,11 @@ impl Room {
         true
     }
 
-    /// Reads one more, which has counted.
+    /// Reads one more. It has counted with the list it is in, or as the list that is made
+    /// around it, so the room for it has as well.
     #[inline]
     fn read(&mut self, all: usize, value: &mut Supplied<'_>) -> Option<Box<InputErrorParts>> {
-        if self.len == self.room && !self.grow(all, value.charged()) {
+        if self.len == self.room && !self.grow(all) {
             return Some(InputErrorParts::new(
                 "There are too many items.".to_owned(),
                 None,
@@ -3120,7 +3120,7 @@ unsafe fn read_list(
         })
     };
     let (counted, charged) = (value.values(), value.charged());
-    let supplied = |from| Supplied::new(from, counted, charged);
+    let supplied = |from| Supplied::new(from, counted, charged.part());
     let error = match &mut value.from {
         Source::Lent(Value::List(values)) => values
             .iter()

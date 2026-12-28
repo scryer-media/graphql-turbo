@@ -9,12 +9,15 @@ use crate::{Pos, ServerError, Value, error::InputErrorParts};
 pub(crate) struct Values<'a>(std::marker::PhantomData<&'a ()>);
 
 /// Says that something was counted, and there is nothing to count.
-#[derive(Copy, Clone)]
 #[must_use]
 pub(crate) struct Charged(());
 
 impl Charged {
     pub(crate) const ELSEWHERE: Self = Self(());
+
+    pub(crate) const fn part(&self) -> Self {
+        Self(())
+    }
 }
 
 impl Values<'_> {

@@ -66,7 +66,7 @@ fn levenshtein_distance(
     column.clear();
     column.extend(0..=s1.len());
     for (x, rx) in s2.bytes().enumerate() {
-        left.take(s1.len())?;
+        let _ = left.take(s1.len())?;
         #[cfg(test)]
         LETTERS_COMPARED.set(LETTERS_COMPARED.get() + s1.len());
         column[0] = x + 1;
@@ -102,7 +102,7 @@ fn make_suggestion(
     let mut column = Vec::new();
 
     for opt in options {
-        left.take(1)?;
+        let _ = left.take(1)?;
         // One that is this much shorter is never close enough, and a client can
         // send a very long name.
         if input.len() >= opt.len().saturating_mul(2) {
