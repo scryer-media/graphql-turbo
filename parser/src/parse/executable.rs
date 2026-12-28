@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
-use graphql_turbo_value::DeserializerError;
+use graphql_turbo_value::{DeserializerError, indexmap::map::VacantEntry};
 
 use super::*;
 
@@ -34,7 +34,7 @@ fn executable_document(cursor: &mut Cursor<'_>) -> Result<ExecutableDocument> {
     let mut fragments: IndexMap<Name, Positioned<FragmentDefinition>> = IndexMap::default();
 
     loop {
-        cursor.count_item()?;
+        let counted = cursor.count_item()?;
         let description = cursor.description()?;
         let pos = cursor.pos();
         let ty = match cursor.peek_word() {
@@ -53,7 +53,7 @@ fn executable_document(cursor: &mut Cursor<'_>) -> Result<ExecutableDocument> {
                         });
                     }
                     Entry::Vacant(entry) => {
-                        entry.insert(Positioned::new(fragment, pos));
+                        add_definition(entry, Positioned::new(fragment, pos), counted);
                     }
                 }
                 if cursor.peek().is_none() {
@@ -95,9 +95,7 @@ fn executable_document(cursor: &mut Cursor<'_>) -> Result<ExecutableDocument> {
                     second: pos,
                 });
             }
-            Some(Entry::Vacant(entry)) => {
-                entry.insert(operation);
-            }
+            Some(Entry::Vacant(entry)) => add_definition(entry, operation, counted),
         }
         if cursor.peek().is_none() {
             break;
@@ -112,6 +110,11 @@ fn executable_document(cursor: &mut Cursor<'_>) -> Result<ExecutableDocument> {
         },
         fragments,
     })
+}
+
+#[inline]
+fn add_definition<T>(entry: VacantEntry<'_, Name, T>, definition: T, _counted: Counted) {
+    entry.insert(definition);
 }
 
 impl Cursor<'_> {

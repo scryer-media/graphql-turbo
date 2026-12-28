@@ -10,9 +10,8 @@ mod cursor;
 mod executable;
 mod service;
 
-use std::iter;
-
 pub use budget::ItemBudget;
+use budget::{Counted, CountedLists, Unfinished, only};
 use cursor::{Cursor, Word};
 pub use executable::{parse_query, parse_query_within};
 use graphql_turbo_value::{ConstValue, Name, Number, Value, hash::IndexMap, indexmap::map::Entry};
@@ -89,29 +88,29 @@ any_value!(ConstValue, const_values, None);
 /// complete goes to memory of just its size, once.
 #[derive(Default)]
 struct Lists {
-    selections: Vec<Positioned<Selection>>,
-    variables: Vec<Positioned<VariableDefinition>>,
-    directives: Vec<Positioned<Directive>>,
-    const_directives: Vec<Positioned<ConstDirective>>,
+    selections: Unfinished<Positioned<Selection>>,
+    variables: Unfinished<Positioned<VariableDefinition>>,
+    directives: Unfinished<Positioned<Directive>>,
+    const_directives: Unfinished<Positioned<ConstDirective>>,
     values: ValueLists<Value>,
     const_values: ValueLists<ConstValue>,
-    fields: Vec<Positioned<FieldDefinition>>,
-    inputs: Vec<Positioned<InputValueDefinition>>,
-    enum_values: Vec<Positioned<EnumValueDefinition>>,
+    fields: Unfinished<Positioned<FieldDefinition>>,
+    inputs: Unfinished<Positioned<InputValueDefinition>>,
+    enum_values: Unfinished<Positioned<EnumValueDefinition>>,
 }
 
 struct ValueLists<V> {
-    arguments: Vec<(Positioned<Name>, Positioned<V>)>,
-    items: Vec<V>,
-    fields: Vec<(Positioned<Name>, V)>,
+    arguments: Unfinished<(Positioned<Name>, Positioned<V>)>,
+    items: Unfinished<V>,
+    fields: Unfinished<(Positioned<Name>, V)>,
 }
 
 impl<V> Default for ValueLists<V> {
     fn default() -> Self {
         Self {
-            arguments: Vec::new(),
-            items: Vec::new(),
-            fields: Vec::new(),
+            arguments: Unfinished::default(),
+            items: Unfinished::default(),
+            fields: Unfinished::default(),
         }
     }
 }
@@ -130,18 +129,8 @@ pub fn parse_const_value<T: AsRef<str>>(input: T) -> Result<ConstValue> {
     }
 }
 
-/// More of them are not copied to where they stay.
-const LONG_LIST: usize = 1024;
-
-/// Takes what a list has from `start` on.
-#[inline]
-fn taken<T, C: FromIterator<T>>(list: &mut Vec<T>, start: usize) -> C {
-    if start == 0 && list.len() > LONG_LIST {
-        // A `Vec` is made of the same memory again.
-        list.shrink_to_fit();
-        return std::mem::take(list).into_iter().collect();
-    }
-    list.drain(start..).collect()
+fn list_of(ty: Type, _counted: Counted) -> BaseType {
+    BaseType::List(Box::new(ty))
 }
 
 impl Cursor<'_> {
@@ -152,7 +141,7 @@ impl Cursor<'_> {
         &mut self,
         open: u8,
         close: u8,
-        list: impl Fn(&mut Lists) -> &mut Vec<T>,
+        list: impl Fn(&mut Lists) -> &mut Unfinished<T>,
         item: impl Fn(&mut Self) -> Result<T>,
     ) -> Result<C> {
         match self.peek() == Some(open) {
@@ -166,23 +155,23 @@ impl Cursor<'_> {
         &mut self,
         open: u8,
         close: u8,
-        list: impl Fn(&mut Lists) -> &mut Vec<T>,
+        list: impl Fn(&mut Lists) -> &mut Unfinished<T>,
         item: impl Fn(&mut Self) -> Result<T>,
     ) -> Result<C> {
         let start = list(&mut self.lists).len();
         self.expect(open)?;
         loop {
-            self.count_item()?;
+            let counted = self.count_item()?;
             let item = item(self)?;
             let is_last = self.eat(close);
             let items = list(&mut self.lists);
             if is_last && items.len() == start {
                 // The only one is not put into the list of the others.
-                return Ok(iter::once(item).collect());
+                return Ok(only(item, counted));
             }
-            items.push(item);
+            items.push(item, counted);
             if is_last {
-                return Ok(taken(items, start));
+                return Ok(items.taken(start));
             }
         }
     }
@@ -192,17 +181,17 @@ impl Cursor<'_> {
         &mut self,
         open: u8,
         close: u8,
-        list: impl Fn(&mut Lists) -> &mut Vec<T>,
+        list: impl Fn(&mut Lists) -> &mut Unfinished<T>,
         item: impl Fn(&mut Self) -> Result<T>,
     ) -> Result<C> {
         let start = list(&mut self.lists).len();
         self.expect(open)?;
         while !self.eat(close) {
-            self.count_item()?;
+            let counted = self.count_item()?;
             let item = item(self)?;
-            list(&mut self.lists).push(item);
+            list(&mut self.lists).push(item, counted);
         }
-        Ok(taken(list(&mut self.lists), start))
+        Ok(list(&mut self.lists).taken(start))
     }
 
     fn description(&mut self) -> Result<Option<Positioned<String>>> {
@@ -221,13 +210,12 @@ impl Cursor<'_> {
 
     fn ty(&mut self) -> Result<Positioned<Type>> {
         let pos = self.pos();
-        let mut lists = 0;
+        let mut lists = CountedLists::default();
         while self.peek() == Some(b'[') {
-            if lists == MAX_TYPE_DEPTH {
+            if lists.len() == MAX_TYPE_DEPTH {
                 return Err(self.too_deep());
             }
-            self.count_item()?;
-            lists += 1;
+            lists.add(self.count_item()?);
             self.eat(b'[');
         }
         if !self.at_name() {
@@ -239,12 +227,11 @@ impl Cursor<'_> {
                 base,
                 nullable: !self.eat(b'!'),
             };
-            if lists == 0 {
+            let Some(counted) = lists.next() else {
                 return Ok(Positioned::new(ty, pos));
-            }
+            };
             self.expect(b']')?;
-            lists -= 1;
-            base = BaseType::List(Box::new(ty));
+            base = list_of(ty, counted);
         }
     }
 
@@ -252,7 +239,7 @@ impl Cursor<'_> {
     #[inline(always)]
     fn all_directives<T, V, A, C>(
         &mut self,
-        list: impl Fn(&mut Lists) -> &mut Vec<T>,
+        list: impl Fn(&mut Lists) -> &mut Unfinished<T>,
         directive: impl Fn(Pos, Positioned<Name>, A) -> T,
     ) -> Result<C>
     where
@@ -269,7 +256,7 @@ impl Cursor<'_> {
     #[inline(never)]
     fn some_directives<T, V, A, C>(
         &mut self,
-        list: impl Fn(&mut Lists) -> &mut Vec<T>,
+        list: impl Fn(&mut Lists) -> &mut Unfinished<T>,
         directive: impl Fn(Pos, Positioned<Name>, A) -> T,
     ) -> Result<C>
     where
@@ -279,14 +266,14 @@ impl Cursor<'_> {
     {
         let start = list(&mut self.lists).len();
         while self.peek() == Some(b'@') {
-            self.count_item()?;
+            let counted = self.count_item()?;
             let pos = self.pos();
             self.eat(b'@');
             let name = self.name()?;
             let arguments = self.arguments::<V, A>()?;
-            list(&mut self.lists).push(directive(pos, name, arguments));
+            list(&mut self.lists).push(directive(pos, name, arguments), counted);
         }
-        Ok(taken(list(&mut self.lists), start))
+        Ok(list(&mut self.lists).taken(start))
     }
 
     fn directives(&mut self) -> Result<Shared<Positioned<Directive>>> {
@@ -331,13 +318,15 @@ impl Cursor<'_> {
         let start = V::lists(&mut self.lists).fields.len();
         self.expect(b'{')?;
         while !self.eat(b'}') {
-            self.count_item()?;
+            let counted = self.count_item()?;
             let name = self.name()?;
             self.expect(b':')?;
             let value = value(self)?;
-            V::lists(&mut self.lists).fields.push((name, value));
+            V::lists(&mut self.lists)
+                .fields
+                .push((name, value), counted);
         }
-        let read = V::lists(&mut self.lists).fields.drain(start..);
+        let read = V::lists(&mut self.lists).fields.drain(start);
         let mut fields = IndexMap::with_capacity_and_hasher(read.len(), Default::default());
         for (name, value) in read {
             match fields.entry(name.node) {

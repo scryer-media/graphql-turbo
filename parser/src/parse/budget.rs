@@ -43,17 +43,87 @@ impl ItemBudget {
         self.left
     }
 
-    /// Counts one more, and says whether there may be one.
+    /// Counts one more, if there may be one.
     #[inline]
-    pub(super) fn take(&mut self) -> bool {
-        match self.left.checked_sub(1) {
-            Some(left) => {
-                self.left = left;
-                true
-            }
-            None => false,
-        }
+    pub(super) fn take(&mut self) -> Option<Counted> {
+        self.left = self.left.checked_sub(1)?;
+        Some(Counted(()))
     }
+}
+
+/// Says that an item was counted. What an item takes memory in asks for one, and only
+/// [`ItemBudget::take`] makes it, so none is kept that was not counted.
+#[derive(Debug)]
+#[must_use]
+pub(super) struct Counted(());
+
+/// The lists of a type that were counted and are not made yet.
+#[derive(Default)]
+pub(super) struct CountedLists(usize);
+
+impl CountedLists {
+    pub(super) const fn len(&self) -> usize {
+        self.0
+    }
+
+    #[inline]
+    pub(super) fn add(&mut self, Counted(()): Counted) {
+        self.0 += 1;
+    }
+
+    /// The one that is to be made next.
+    #[inline]
+    pub(super) fn next(&mut self) -> Option<Counted> {
+        self.0 = self.0.checked_sub(1)?;
+        Some(Counted(()))
+    }
+}
+
+/// Lists of one kind that are not read to their end yet, see [`Lists`](super::Lists).
+pub(super) struct Unfinished<T>(Vec<T>);
+
+impl<T> Default for Unfinished<T> {
+    fn default() -> Self {
+        Self(Vec::new())
+    }
+}
+
+/// More of them are not copied to where they stay.
+const LONG_LIST: usize = 1024;
+
+impl<T> Unfinished<T> {
+    #[inline]
+    pub(super) const fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    #[inline]
+    pub(super) fn push(&mut self, item: T, Counted(()): Counted) {
+        self.0.push(item);
+    }
+
+    /// Takes those from `start` on, one after the other.
+    #[inline]
+    pub(super) fn drain(&mut self, start: usize) -> std::vec::Drain<'_, T> {
+        self.0.drain(start..)
+    }
+
+    /// Takes what a list has from `start` on.
+    #[inline]
+    pub(super) fn taken<C: FromIterator<T>>(&mut self, start: usize) -> C {
+        if start == 0 && self.0.len() > LONG_LIST {
+            // A `Vec` is made of the same memory again.
+            self.0.shrink_to_fit();
+            return std::mem::take(&mut self.0).into_iter().collect();
+        }
+        self.0.drain(start..).collect()
+    }
+}
+
+/// A list of one item.
+#[inline]
+pub(super) fn only<T, C: FromIterator<T>>(item: T, Counted(()): Counted) -> C {
+    std::iter::once(item).collect()
 }
 
 impl Default for ItemBudget {

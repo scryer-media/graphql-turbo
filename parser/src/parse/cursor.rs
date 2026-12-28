@@ -7,7 +7,7 @@ use std::iter;
 
 use graphql_turbo_value::{Name, Number, ParseNumberError};
 
-use super::{ItemBudget, Lists};
+use super::{ItemBudget, Lists, budget::Counted};
 use crate::{
     Error, Expected, Result, SyntaxError,
     pos::{Pos, Positioned},
@@ -607,10 +607,10 @@ impl<'a> Cursor<'a> {
     /// Counts an item that begins with the next token. This comes before it is read, so
     /// nothing is allocated for one that is too many.
     #[inline]
-    pub(super) fn count_item(&mut self) -> Result<()> {
+    pub(super) fn count_item(&mut self) -> Result<Counted> {
         match self.budget.take() {
-            true => Ok(()),
-            false => Err(self.too_many()),
+            Some(counted) => Ok(counted),
+            None => Err(self.too_many()),
         }
     }
 
