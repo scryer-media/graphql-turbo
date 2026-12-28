@@ -75,11 +75,19 @@ Resolver 用 [`Context::insert_http_header`](context.md#响应头) 设置头。`
 
 ## 自己的服务器
 
-集成中的代码很少。`http::check_request` 根据方法和请求头决定是否读取请求，并说明 GraphQL 请求在哪里：`RequestSource::QueryString`、`Json` 或 `Multipart`。`http::parse_query_string` 和 `http::receive_batch_body` 读取它。`BatchResponse::into_http` 给出状态、响应头和正文。
+集成只转换各自服务器的类型。本章和 [WebSocket](websockets.md) 一章所说的一切都在 `graphql-turbo` 中，因此支持另一个服务器只需要一个转换类型的文件。
+
+对于 HTTP，`http::IncomingRequest` 以 `RequestHead` 接收方法、查询字符串和请求头，以流接收正文。只有请求头被接受时才读取正文。`Exchange::execute` 返回状态、响应头和正文。如果客户端请求 `multipart/mixed`，正文就是一个流：
 
 ```rust
 # extern crate graphql_turbo;
-use graphql_turbo::{http::parse_query_string, *};
+# extern crate tokio;
+use graphql_turbo::{
+    futures_util::{StreamExt, stream},
+    http::{IncomingRequest, RequestHead, RequestOptions, ResponseBody},
+    runtime::TokioTimer,
+    *,
+};
 
 struct Query;
 
@@ -93,10 +101,27 @@ impl Query {
 # #[tokio::main]
 # async fn main() {
 let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
-let query = "query=query($a:Int!){add(a:$a,b:2)}&variables={\"a\":1}";
-let request = parse_query_string(query).unwrap();
-let response = BatchResponse::from(schema.execute(request).await).into_http();
+let head = RequestHead {
+    method: "POST",
+    query: "",
+    authority: None,
+    headers: [("content-type", "application/json")],
+};
+let body = || stream::iter([Ok(r#"{"query":"{ add(a: 1, b: 2) }"}"#.into())]).boxed();
+
+let response = match IncomingRequest::new(&head, RequestOptions::default(), body) {
+    Ok(request) => match request.exchange().await {
+        Ok(exchange) => exchange.execute(schema, TokioTimer::default()).await,
+        Err(refusal) => refusal.to_http(),
+    },
+    Err(refusal) => refusal.to_http(),
+};
 assert_eq!(response.status(), 200);
-assert_eq!(response.body(), br#"{"data":{"add":3}}"#);
+let ResponseBody::Full(body) = response.into_body() else {
+    panic!("the client asked for no stream");
+};
+assert_eq!(body, br#"{"data":{"add":3}}"#);
 # }
 ```
+
+对于 WebSocket，请为服务器的套接字实现 `http::WsTransport`：下一个帧、是否有空间放一条消息，以及发送消息。`WebSocketOptions::accept` 检查请求并选择协议，`WebSocketConnection::serve` 完成其余的工作，包括所有限制、计时器和关闭代码。`WsTransport` 的文档中有步骤和示例。

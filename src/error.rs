@@ -567,6 +567,8 @@ impl From<parser::Error> for ServerError {
     fn from(e: parser::Error) -> Self {
         let code = match e {
             parser::Error::TooManyItems { .. } => ErrorCode::TooManyDocumentItems,
+            parser::Error::TooManyNestedSelections { .. } => ErrorCode::TooManyNestedSelections,
+            parser::Error::RecursionLimitExceeded { .. } => ErrorCode::RecursionLimitExceeded,
             _ => ErrorCode::ParseFailed,
         };
         Self::coded(code, e.to_string(), None).with_locations(e.positions().collect())

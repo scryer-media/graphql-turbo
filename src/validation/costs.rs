@@ -56,6 +56,7 @@ impl Limits {
 pub(crate) struct Measured {
     pub(crate) aliases: usize,
     pub(crate) recursive_depth: usize,
+    pub(crate) nested_selections: usize,
     /// The most in one place.
     pub(crate) directives: usize,
     pub(crate) nested_directives: usize,
@@ -119,7 +120,7 @@ pub(super) fn calculate<'a>(
         ty: ctx.root_type(operation.node.ty),
         is_entity: false,
     };
-    let measure = walk.selection_set(&operation.node.selection_set, place, 0)?;
+    let measure = walk.selection_set(&operation.node.selection_set, place, Level::default())?;
     if let Some(err) = walk
         .refused_directives
         .or(walk.refused_nested)
@@ -140,7 +141,8 @@ pub(super) fn calculate<'a>(
         },
         measured: Measured {
             aliases: measure.aliases,
-            recursive_depth: measure.levels,
+            recursive_depth: measure.inside.fields,
+            nested_selections: measure.inside.all,
             directives: walk.most_directives,
             nested_directives: measure.directives,
             introspection_depth: measure.introspection_lists,
@@ -163,11 +165,46 @@ struct Place<'a> {
     is_entity: bool,
 }
 
+/// How many selection sets are in each other.
+#[derive(Copy, Clone, Default)]
+struct Level {
+    /// Those of fields.
+    fields: usize,
+    /// Those of fields and of fragments.
+    all: usize,
+}
+
+impl Level {
+    /// With the selection set of one more field.
+    const fn in_field(self) -> Self {
+        Self {
+            fields: self.fields + 1,
+            all: self.all + 1,
+        }
+    }
+
+    /// With the selection set of one more fragment.
+    const fn in_fragment(self) -> Self {
+        Self {
+            all: self.all + 1,
+            ..self
+        }
+    }
+
+    fn max(self, other: Self) -> Self {
+        Self {
+            fields: self.fields.max(other.fields),
+            all: self.all.max(other.all),
+        }
+    }
+}
+
 /// What is in a selection set, with its fragments.
 #[derive(Copy, Clone, Default)]
 struct Measure {
-    /// How many selection sets are in each other below this one.
-    levels: usize,
+    /// How many selection sets are in each other below this one. The two may be of
+    /// different ways down.
+    inside: Level,
     aliases: usize,
     selections: usize,
     /// How many lists of the types of a schema are in each other.
@@ -206,6 +243,19 @@ struct Walk<'a, 'w> {
     visited: usize,
 }
 
+/// The error for the selection sets that are nested deeper than the limit, whether the
+/// parser finds them or this walk. The parser does not go by fragments that are spread.
+#[cold]
+pub(crate) fn too_many_nested_selections(limits: &Limits, pos: Pos) -> ServerError {
+    let limit = limits.nested_selections;
+    ServerError::coded(
+        ErrorCode::TooManyNestedSelections,
+        format!("The selection sets of the query cannot be nested deeper than `{limit}`"),
+        Some(pos),
+    )
+    .with_limit(LimitKind::NestedSelections, limits, None)
+}
+
 /// The complexity of a field that has no other.
 fn default_complexity(child: usize) -> usize {
     child.saturating_add(1)
@@ -217,16 +267,19 @@ impl<'a> Walk<'a, '_> {
         &mut self,
         selection_set: &'a Positioned<SelectionSet>,
         place: Place<'a>,
-        level: usize,
+        level: Level,
     ) -> ServerResult<Measure> {
         let max_level = self.limits.recursive_depth;
-        if level > max_level {
+        if level.fields > max_level {
             return Err(ServerError::coded(
                 ErrorCode::RecursionLimitExceeded,
                 format!("The recursion depth of the query cannot be greater than `{max_level}`"),
                 Some(selection_set.pos),
             )
             .with_limit(LimitKind::RecursiveDepth, self.limits, None));
+        }
+        if level.all > self.limits.nested_selections {
+            return Err(too_many_nested_selections(self.limits, selection_set.pos));
         }
         self.cache_object(place);
 
@@ -252,8 +305,8 @@ impl<'a> Walk<'a, '_> {
                         None => place,
                     };
                     let mut measure =
-                        self.selection_set(&fragment.selection_set, place, level + 1)?;
-                    measure.levels += 1;
+                        self.selection_set(&fragment.selection_set, place, level.in_fragment())?;
+                    measure.inside = measure.inside.in_fragment();
                     measure
                 }
                 Selection::FragmentSpread(spread) => {
@@ -272,7 +325,7 @@ impl<'a> Walk<'a, '_> {
                     }
                 }
             };
-            sum.levels = sum.levels.max(measure.levels);
+            sum.inside = sum.inside.max(measure.inside);
             sum.depth = sum.depth.max(measure.depth);
             sum.introspection_lists = sum.introspection_lists.max(measure.introspection_lists);
             sum.directives = sum.directives.max(measure.directives);
@@ -304,7 +357,7 @@ impl<'a> Walk<'a, '_> {
         &mut self,
         fragment: &'a FragmentDefinition,
         place: Place<'a>,
-        level: usize,
+        level: Level,
         pos: Pos,
     ) -> ServerResult<Measure> {
         let place = self.narrow(place, &fragment.type_condition.node);
@@ -318,15 +371,18 @@ impl<'a> Walk<'a, '_> {
             let is_refused = self.limits.aliases.is_some_and(|max| aliases > max)
                 && self.refused_aliases.is_none();
             // If it does not fit here, it is gone into for where that is.
-            if level + measure.levels <= self.limits.recursive_depth && !is_refused {
+            let fits = level.fields + measure.inside.fields <= self.limits.recursive_depth
+                && level.all + measure.inside.all <= self.limits.nested_selections;
+            if fits && !is_refused {
                 self.count_selections(measure.selections, pos)?;
                 self.aliases = aliases;
                 return Ok(measure);
             }
         }
         // One that spreads itself is never done, and ends at the limit.
-        let mut measure = self.selection_set(&fragment.selection_set, place, level + 1)?;
-        measure.levels += 1;
+        let mut measure =
+            self.selection_set(&fragment.selection_set, place, level.in_fragment())?;
+        measure.inside = measure.inside.in_fragment();
         self.fragments.insert(key, measure);
         Ok(measure)
     }
@@ -431,7 +487,7 @@ impl<'a> Walk<'a, '_> {
         &mut self,
         field: &'a Positioned<Field>,
         place: Place<'a>,
-        level: usize,
+        level: Level,
     ) -> ServerResult<Measure> {
         let node = &field.node;
         self.directives(&node.directives, field.pos, || {
@@ -465,8 +521,8 @@ impl<'a> Walk<'a, '_> {
                 ty,
                 is_entity: ty.is_some_and(MetaType::is_entity_union),
             };
-            measure = self.selection_set(&node.selection_set, inside, level + 1)?;
-            measure.levels += 1;
+            measure = self.selection_set(&node.selection_set, inside, level.in_field())?;
+            measure.inside = measure.inside.in_field();
             measure.introspection_lists =
                 self.introspection_lists(field, place, measure.introspection_lists)?;
         }
@@ -709,6 +765,7 @@ mod tests {
         errors: MAX_ERRORS,
         comparisons: usize::MAX,
         recursive_depth: 1000,
+        nested_selections: 1000,
         selections: usize::MAX,
         document_items: usize::MAX,
         introspection_depth: usize::MAX,
@@ -971,11 +1028,11 @@ mod tests {
     }
 
     #[test]
-    fn recursive_depth_of_chained_fragments() {
+    fn nesting_of_chained_fragments() {
         let limits = Limits {
             errors: MAX_ERRORS,
             comparisons: usize::MAX,
-            recursive_depth: 41,
+            nested_selections: 41,
             ..NO_LIMITS
         };
         assert!(costs_in_time(doubling(40, "a"), limits).is_ok());
@@ -984,7 +1041,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             message,
-            "The recursion depth of the query cannot be greater than `41`"
+            "The selection sets of the query cannot be nested deeper than `41`"
         );
     }
 
@@ -993,7 +1050,7 @@ mod tests {
         let limits = Limits {
             errors: MAX_ERRORS,
             comparisons: usize::MAX,
-            recursive_depth: 32,
+            nested_selections: 128,
             ..NO_LIMITS
         };
         let query = "{ obj { ...F } } fragment F on MyObj { ...F ...F }";
@@ -1003,21 +1060,26 @@ mod tests {
     #[test]
     fn a_fragment_that_fits_once_may_not_fit_deeper() {
         let query = "{ obj { ...F c { c { ...F } } } } fragment F on MyObj { c { a } }";
-        let limits = |recursive_depth| Limits {
-            errors: MAX_ERRORS,
+        let fields = |recursive_depth| Limits {
             recursive_depth,
             ..NO_LIMITS
         };
-        assert!(costs_of(query, None, &limits(5)).is_ok());
-        let err = costs_of(query, None, &limits(4)).err().unwrap();
-        // The selections of `c` in the fragment.
-        assert_eq!(
-            err.locations(),
-            [Pos {
-                line: 1,
-                column: 59
-            }]
-        );
+        let all = |nested_selections| Limits {
+            nested_selections,
+            ..NO_LIMITS
+        };
+        for (fits, too_deep) in [(fields(4), fields(3)), (all(5), all(4))] {
+            assert!(costs_of(query, None, &fits).is_ok());
+            let err = costs_of(query, None, &too_deep).err().unwrap();
+            // The selections of `c` in the fragment.
+            assert_eq!(
+                err.locations(),
+                [Pos {
+                    line: 1,
+                    column: 59
+                }]
+            );
+        }
     }
 
     #[test]

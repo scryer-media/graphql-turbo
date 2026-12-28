@@ -35,7 +35,7 @@ graphql-turbo-axum = { path = "../../integrations/axum", features = ["ws"] }
 graphql-turbo-actix-web = { path = "../../integrations/actix-web", features = ["ws"] }
 
 # Crates referenced directly in book examples
-axum = { version = "0.8.1" }
+axum = { version = "0.8.9" }
 # Without its defaults for cookies and HTTP/2, which no example uses.
 actix-web = { version = "4.5.1", default-features = false, features = [
     "macros",

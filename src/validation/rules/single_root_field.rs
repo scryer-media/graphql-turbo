@@ -260,7 +260,10 @@ mod tests {
     use futures_util::stream::{self, Stream};
 
     use super::*;
-    use crate::{EmptyMutation, Object, Schema, Subscription, ValidationMode, parser::parse_query};
+    use crate::{
+        EmptyMutation, Object, Schema, Subscription, ValidationMode,
+        parser::{ItemBudget, MAX_NESTED_SELECTIONS, parse_query_within},
+    };
 
     struct Query;
 
@@ -292,7 +295,8 @@ mod tests {
 
     fn validate(query: &str, max_errors: usize) -> Outcome {
         let schema = Schema::new(Query, EmptyMutation, Events).unwrap();
-        let document = parse_query(query).unwrap();
+        let mut items = ItemBudget::new(1_000_000);
+        let document = parse_query_within(query, &mut items, MAX_NESTED_SELECTIONS).unwrap();
         let mut ctx = VisitorContext::new(&schema.0.env.registry, &document, None, None);
         ctx.limits.errors = max_errors;
         let mut rule = SingleRootField::default();
@@ -377,6 +381,7 @@ mod tests {
         for mode in [ValidationMode::Strict, ValidationMode::Fast] {
             let schema = Schema::build(Query, EmptyMutation, Events)
                 .validation_mode(mode)
+                .limit_document_items(100_000)
                 .finish()
                 .unwrap();
             let request = crate::Request::new(query.as_str()).operation_name("Q");

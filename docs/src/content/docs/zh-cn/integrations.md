@@ -7,4 +7,4 @@ title: 集成
 - [axum](integrations_to_axum.md)，使用 [graphql-turbo-axum](https://crates.io/crates/graphql-turbo-axum)
 - [actix-web](integrations_to_actix_web.md)，使用 [graphql-turbo-actix-web](https://crates.io/crates/graphql-turbo-actix-web)
 
-两者共用 [HTTP 请求选项](http_requests.md)。启用 `ws` 特性后，都支持 [WebSocket](websockets.md)。使用其他框架时，可以用 [HTTP 辅助函数](http_requests.md#自己的服务器)实现相同的请求检查和响应处理。
+两者共用 [HTTP 请求选项](http_requests.md)。启用 `ws` 特性后，都支持 [WebSocket](websockets.md)。两者的行为相同，因为这些都在 `graphql-turbo` 中。使用其他框架时，见[自己的服务器](http_requests.md#自己的服务器)。

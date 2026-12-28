@@ -224,262 +224,26 @@ async fn test_count() {
     );
 }
 
+/// A handler can have options of its own, which come before those of the application.
 #[actix_rt::test]
-async fn test_invalid_requests() {
-    let srv = test::init_service(
-        App::new()
-            .app_data(Data::new(
-                Schema::new(AddQueryRoot, EmptyMutation, EmptySubscription).unwrap(),
-            ))
-            .service(web::resource("/").to(gql_handle_schema::<
-                AddQueryRoot,
-                EmptyMutation,
-                EmptySubscription,
-            >)),
-    )
-    .await;
-    let post = || test::TestRequest::post().insert_header(("content-type", "application/json"));
-    for (request, status, message) in [
-        (
-            test::TestRequest::with_uri("/?variables=%7Bhunter2")
-                .insert_header(("x-graphql-turbo-preflight", "1")),
-            400,
-            "Invalid request: the parameter `variables` is invalid: ",
-        ),
-        (
-            test::TestRequest::with_uri("/?query=hunter2"),
-            400,
-            "This request could come from any web page.",
-        ),
-        (post().set_payload("{hunter2"), 400, "Invalid request: "),
-        (
-            post().set_payload(r#"[{"query":"{ hunter2 }"},"#),
-            422,
-            "Batch requests are not supported",
-        ),
-        (
-            test::TestRequest::post().set_payload("{hunter2"),
-            415,
-            "The content type has to be ",
-        ),
-        (
-            test::TestRequest::post()
-                .insert_header(("content-type", "text/plain"))
-                .set_payload("{hunter2"),
-            415,
-            "The content type has to be ",
-        ),
-        (
-            test::TestRequest::put(),
-            405,
-            "GraphQL only supports GET and POST requests",
-        ),
-        (post().insert_header(("accept", "text/html")), 406, ""),
-    ] {
-        let response = srv.call(request.to_request()).await.unwrap();
-        assert_eq!(response.status(), status);
-        assert_eq!(
-            response
-                .headers()
-                .get("allow")
-                .map(|value| value.as_bytes()),
-            (status == 405).then_some(&b"GET, POST"[..])
-        );
-        let body = actix_web::body::to_bytes(response.into_body()).await;
-        let body = String::from_utf8(body.unwrap().to_vec()).unwrap();
-        assert!(
-            body.starts_with(&format!(r#"{{"errors":[{{"message":"{message}"#)),
-            "{body}"
-        );
-        assert!(!body.contains("hunter2"), "{body}");
-    }
-}
-
-#[actix_rt::test]
-async fn test_get_only_executes_queries() {
-    let schema = Schema::build(CountQueryRoot, CountMutation, EmptySubscription)
-        .data(Count::default())
-        .finish()
-        .unwrap();
-    let srv = test::init_service(
-        App::new().service(web::resource("/").to(graphql_turbo_actix_web::GraphQL::new(schema))),
-    )
-    .await;
-    for accept in [
-        "application/json",
-        r#"multipart/mixed;boundary="graphql";subscriptionSpec="1.0""#,
-    ] {
-        for (query, status) in [
-            ("%7Bcount%7D", 200),
-            ("mutation%7BaddCount(count:10)%7D", 405),
-        ] {
-            let request = test::TestRequest::with_uri(&format!("/?query={query}"))
-                .insert_header(("accept", accept))
-                .insert_header(("x-graphql-turbo-preflight", "1"))
-                .to_request();
-            let response = srv.call(request).await.unwrap();
-            assert_eq!(response.status(), status);
-            assert_eq!(
-                response
-                    .headers()
-                    .get("allow")
-                    .map(|value| value.as_bytes()),
-                (status == 405).then_some(&b"POST"[..])
-            );
-            let body = actix_web::body::to_bytes(response.into_body()).await;
-            let body = String::from_utf8(body.unwrap().to_vec()).unwrap();
-            if status == 200 {
-                assert!(body.contains(r#"{"data":{"count":0}}"#), "{body}");
-            } else {
-                assert!(!body.contains("data"), "{body}");
-            }
-        }
-    }
-}
-
-/// The status, the content type and the body follow the header `Accept`.
-#[actix_rt::test]
-async fn test_accept() {
-    const NEW: &str = "application/graphql-response+json; charset=utf-8";
-    const OLD: &str = "application/json; charset=utf-8";
-    const SENT: &str = "application/json";
-
-    struct Query;
-
-    #[Object]
-    impl Query {
-        async fn value(&self, a: Option<i32>) -> i32 {
-            a.unwrap_or(1)
-        }
-
-        async fn fails(&self) -> Result<Option<i32>> {
-            Err("no".into())
-        }
-    }
-
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
-    let srv = test::init_service(
-        App::new().service(web::resource("/").to(graphql_turbo_actix_web::GraphQL::new(schema))),
-    )
-    .await;
-    // The type of a response with data, and of an error.
-    for (accept, data_type, error_type) in [
-        (Some("application/graphql-response+json"), NEW, NEW),
-        (
-            Some("application/graphql-response+json, application/json;q=0.9"),
-            NEW,
-            NEW,
-        ),
-        (Some("application/json"), OLD, OLD),
-        (Some("*/*"), OLD, NEW),
-        (None, OLD, NEW),
-    ] {
-        for (method, sent, body, status, code) in [
-            (Method::POST, SENT, r#"{"query":"{ value }"}"#, 200, None),
-            (Method::POST, SENT, r#"{"query":"{ fails }"}"#, 200, None),
-            (
-                Method::POST,
-                SENT,
-                r#"{"query":"{"}"#,
-                400,
-                Some("GRAPHQL_PARSE_FAILED"),
-            ),
-            (
-                Method::POST,
-                SENT,
-                r#"{"query":"{ no }"}"#,
-                422,
-                Some("GRAPHQL_VALIDATION_FAILED"),
-            ),
-            (
-                Method::POST,
-                SENT,
-                r#"{"query":"query($a:Int!){ value(a:$a) }"}"#,
-                422,
-                Some("BAD_USER_INPUT"),
-            ),
-            (
-                Method::POST,
-                SENT,
-                r#"{"query":"{ value }","operationName":"A"}"#,
-                422,
-                Some("OPERATION_RESOLUTION_FAILURE"),
-            ),
-            (Method::POST, SENT, "{", 400, Some("INVALID_JSON")),
-            (Method::POST, SENT, "{}", 422, Some("BAD_REQUEST")),
-            (Method::PUT, SENT, "{}", 405, Some("METHOD_NOT_ALLOWED")),
-            (
-                Method::POST,
-                "text/plain",
-                "{}",
-                415,
-                Some("UNSUPPORTED_MEDIA_TYPE"),
-            ),
-        ] {
-            let mut request = test::TestRequest::default()
-                .method(method)
-                .insert_header(("content-type", sent))
-                .set_payload(body);
-            if let Some(accept) = accept {
-                request = request.insert_header(("accept", accept));
-            }
-            let response = srv.call(request.to_request()).await.unwrap();
-            assert_eq!(response.status(), status, "{accept:?} {body}");
-            assert_eq!(
-                response.headers().get("content-type").unwrap(),
-                if code.is_none() {
-                    data_type
-                } else {
-                    error_type
-                }
-            );
-            let bytes = actix_web::body::to_bytes(response.into_body()).await;
-            let read: serde_json::Value = serde_json::from_slice(&bytes.unwrap()).unwrap();
-            assert_eq!(read.get("data").is_some(), code.is_none(), "{read}");
-            assert_eq!(
-                read["errors"][0]["extensions"]["code"].as_str(),
-                code,
-                "{read}"
-            );
-        }
-    }
-}
-
-/// The options for multipart requests are used where there are no others.
-#[actix_rt::test]
-async fn test_multipart_options() {
-    async fn count(request: graphql_turbo_actix_web::GraphQLBatchRequest) -> String {
-        request.into_inner().iter().count().to_string()
-    }
-
-    const BODY: &str = "--b\r\nContent-Disposition: form-data; name=\"operations\"\r\n\r\n{\"query\":\"{a}\"}\r\n\
-        --b\r\nContent-Disposition: form-data; name=\"map\"\r\n\r\n{}\r\n--b--\r\n";
-    let request = || {
-        test::TestRequest::post()
-            .insert_header(("content-type", "multipart/form-data; boundary=b"))
-            .insert_header(("x-graphql-turbo-preflight", "1"))
-            .set_payload(BODY)
-            .to_request()
-    };
-    let limits = http::MultipartOptions::default().max_num_parts(1);
-
-    let app = App::new().app_data(limits).route("/", web::to(count));
-    let srv = test::init_service(app).await;
-    let response = srv.call(request()).await.unwrap();
-    assert_eq!(response.status(), 413);
-    let body = actix_web::body::to_bytes(response.into_body()).await;
-    let body: serde_json::Value = serde_json::from_slice(&body.unwrap()).unwrap();
-    assert_eq!(
-        body["errors"][0]["extensions"],
-        json!({"code": "UPLOAD_LIMIT_EXCEEDED", "limit": 1})
-    );
-
+async fn options_of_the_handler_come_before_those_of_the_application() {
+    let schema = Schema::new(Sets, EmptyMutation, EmptySubscription).unwrap();
+    let limited = |max| http::RequestOptions::default().max_json_size(max);
+    let handler = graphql_turbo_actix_web::GraphQL::new(schema);
+    let own = handler.clone().options(limited(1000));
     let app = App::new()
-        .app_data(limits)
-        .app_data(http::RequestOptions::default())
-        .route("/", web::to(count));
+        .app_data(limited(4))
+        .route("/", web::to(handler))
+        .route("/own", web::to(own));
     let srv = test::init_service(app).await;
-    assert_eq!(srv.call(request()).await.unwrap().status(), 200);
+    for (uri, status) in [("/", 413), ("/own", 200)] {
+        let request = test::TestRequest::post()
+            .uri(uri)
+            .insert_header(("content-type", "application/json"))
+            .set_payload(r#"{"query":"{ value }"}"#);
+        let response = srv.call(request.to_request()).await.unwrap();
+        assert_eq!(response.status(), status, "{uri}");
+    }
 }
 
 #[actix_rt::test]
@@ -602,112 +366,28 @@ impl Sets {
         1
     }
 
-    #[graphql(cache_control(max_age = 60))]
-    async fn cached(&self) -> i32 {
-        1
-    }
-
-    async fn fails(&self) -> Result<Option<i32>> {
-        Err("no".into())
-    }
-
-    async fn shares(&self, ctx: &Context<'_>) -> i32 {
-        ctx.insert_http_header("cache-control", "public, max-age=60");
-        1
-    }
-
-    #[graphql(cache_control(max_age = 60))]
     async fn sets(&self, ctx: &Context<'_>) -> i32 {
         ctx.append_http_header("set-cookie", "a=1");
         ctx.append_http_header("set-cookie", "b=2");
-        ctx.insert_http_header("vary", "x-tenant");
-        ctx.insert_http_header("content-length", "1");
         1
     }
 }
 
-const MIXED: &str = r#"multipart/mixed;boundary="graphql";subscriptionSpec="1.0""#;
-
-/// The values of the headers that `names` has, one list for each.
-async fn headers_of<const N: usize>(
-    request: test::TestRequest,
-    names: [&str; N],
-) -> (u16, [Vec<String>; N]) {
+/// A header can come more than once, in the request and in the response.
+#[actix_rt::test]
+async fn headers_are_lists() {
     let schema = Schema::new(Sets, EmptyMutation, EmptySubscription).unwrap();
     let handler = graphql_turbo_actix_web::GraphQL::new(schema);
-    let app = App::new().service(web::resource("/").to(handler));
-    let app = test::init_service(app).await;
+    let app = test::init_service(App::new().route("/", web::to(handler))).await;
+    let mixed = r#"multipart/mixed;boundary="graphql";subscriptionSpec="1.0""#;
+    let request = test::TestRequest::with_uri("/?query=%7Bsets%7D")
+        .append_header(("accept", "text/html"))
+        .append_header(("accept", mixed))
+        .insert_header(("x-graphql-turbo-preflight", "1"));
     let response = app.call(request.to_request()).await.unwrap();
-    let headers = names.map(|name| {
-        let values = response.headers().get_all(name);
-        values
-            .map(|value| value.to_str().unwrap().to_string())
-            .collect()
-    });
-    (response.status().as_u16(), headers)
-}
-
-#[actix_rt::test]
-async fn parts_have_the_headers_of_the_json() {
-    type Values = &'static [&'static str];
-    let none: Values = &[];
-    for (field, cache_control, vary, cookies) in [
-        ("cached", &["max-age=60"][..], &["accept"][..], none),
-        ("value", &["no-store"], &["accept"], none),
-        ("fails", &["no-store"], &["accept"], none),
-        ("shares%20fails", &["no-store"], &["accept"], none),
-        (
-            "sets",
-            &["max-age=60"],
-            &["x-tenant", "accept"],
-            &["a=1", "b=2"],
-        ),
-    ] {
-        let get = |accept: &str| {
-            test::TestRequest::with_uri(&format!("/?query=%7B{field}%7D"))
-                .insert_header(("accept", accept))
-                .insert_header(("x-graphql-turbo-preflight", "1"))
-        };
-        for accept in ["application/json", MIXED] {
-            let names = ["cache-control", "vary", "set-cookie"];
-            let (status, headers) = headers_of(get(accept), names).await;
-            assert_eq!(status, 200);
-            assert_eq!(headers[0], cache_control, "{field} {accept}");
-            assert_eq!(headers[1], vary, "{field} {accept}");
-            assert_eq!(headers[2], cookies, "{field} {accept}");
-        }
-        let (_, headers) = headers_of(get(MIXED), ["content-type", "content-length"]).await;
-        assert_eq!(headers[0], ["multipart/mixed; boundary=graphql"]);
-        assert_eq!(headers[1], none);
-    }
-}
-
-#[actix_rt::test]
-async fn the_headers_accept_count_together() {
-    const JSON: &str = "application/json; charset=utf-8";
-    const RESPONSE: &str = "application/graphql-response+json; charset=utf-8";
-    const PARTS: &str = "multipart/mixed; boundary=graphql";
-    let less = format!("{MIXED};q=0.1");
-    let post = || {
-        test::TestRequest::post()
-            .insert_header(("content-type", "application/json"))
-            .set_payload(r#"{"query":"{ value }"}"#)
-    };
-    for (accept, content_type) in [
-        (["application/json", &less], JSON),
-        ([&less, "application/json"], JSON),
-        (["text/html", MIXED], PARTS),
-        (["application/json;q=0.05", &less], PARTS),
-        (["application/graphql-response+json", &less], RESPONSE),
-        (["application/graphql-response+json;q=0", &less], PARTS),
-    ] {
-        let request = post()
-            .append_header(("accept", accept[0]))
-            .append_header(("accept", accept[1]));
-        let (status, [found]) = headers_of(request, ["content-type"]).await;
-        assert_eq!((status, found), (200, vec![content_type.to_string()]));
-    }
-    let request = post().insert_header(("accept", format!("{MIXED};q=0")));
-    let (status, _) = headers_of(request, []).await;
-    assert_eq!(status, 406);
+    let headers = response.headers();
+    let content_type = headers.get("content-type").unwrap();
+    assert_eq!(content_type, "multipart/mixed; boundary=graphql");
+    let cookies: Vec<_> = headers.get_all("set-cookie").collect();
+    assert_eq!(cookies, ["a=1", "b=2"]);
 }

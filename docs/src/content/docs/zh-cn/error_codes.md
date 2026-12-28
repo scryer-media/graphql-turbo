@@ -61,7 +61,8 @@ assert_eq!(ErrorCode::from_wire("QUERY_TOO_DEEP"), Some(ErrorCode::QueryTooDeep)
 | --- | --- | --- |
 | `QUERY_TOO_DEEP` | 422 | `limit_depth` |
 | `QUERY_TOO_COMPLEX` | 422 | `limit_complexity` |
-| `RECURSION_LIMIT_EXCEEDED` | 422 | `limit_recursive_depth` |
+| `RECURSION_LIMIT_EXCEEDED` | 422 | `limit_recursive_depth`。文档中的值或类型的[嵌套过深](limits.md#固定的限制)、解析器无法读取时也是如此，此时没有 `limit` |
+| `TOO_MANY_NESTED_SELECTIONS` | 422 | `limit_nested_selections` |
 | `ALIAS_LIMIT_EXCEEDED` | 422 | `limit_aliases` |
 | `DIRECTIVE_LIMIT_EXCEEDED` | 422 | `limit_directives` |
 | `TOO_MANY_NESTED_DIRECTIVES` | 422 | `limit_nested_directives` |
@@ -77,7 +78,7 @@ assert_eq!(ErrorCode::from_wire("QUERY_TOO_DEEP"), Some(ErrorCode::QueryTooDeep)
 | `RESPONSE_TOO_LARGE` | 422 | `limit_response_bytes` |
 | `TOO_MANY_LOOKAHEAD_SELECTIONS` | 422 | `limit_response_bytes`，针对 resolver 查看的选择 |
 | `BATCH_TOO_LARGE` | 422 | `max_batch_size` |
-| `TOO_MANY_OPERATIONS` | — | WebSocket 的 `max_operations` 和 `max_operations_size` |
+| `TOO_MANY_OPERATIONS` | — | `WebSocketOptions` 的 `max_operations` 和 `max_operations_size` |
 
 ## HTTP
 

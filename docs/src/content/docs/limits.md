@@ -15,20 +15,23 @@ These are methods of `SchemaBuilder`, for static and dynamic schemas alike:
 | `limit_depth` | none | none | `QUERY_TOO_DEEP` | Fields on the longest path from the root. |
 | `limit_complexity` | none | none | `QUERY_TOO_COMPLEX` | What the fields cost, [as you set it](depth_and_complexity.md). |
 | `limit_aliases` | none | none | `ALIAS_LIMIT_EXCEEDED` | The aliases of a query. |
-| `limit_recursive_depth` | 32 | 32 | `RECURSION_LIMIT_EXCEEDED` | Nested selection sets, including those in fragments. |
-| `limit_selections` | 250,000 | 500,000 | `TOO_MANY_SELECTIONS` | The fields and fragments of the operation, or of those of a batch together. A fragment counts each time it is spread. Selections on an interface or a union count again for each type of object that the data has there. |
-| `limit_document_items` | 250,000 | 1,000,000 | `TOO_MANY_DOCUMENT_ITEMS` | What the text of a document is made of, counted while it is parsed: definitions, selections, variables, arguments, directives, items of lists, fields of input objects and lists of a type. The documents that are parsed for a batch count together. |
+| `limit_recursive_depth` | 32 | 32 | `RECURSION_LIMIT_EXCEEDED` | Fields with selections that are in each other. A field in a fragment is as deep as with the fragment written out. |
+| `limit_nested_selections` | 128 | 128 | `TOO_MANY_NESTED_SELECTIONS` | Nested selection sets, of fields, inline fragments and fragments that are spread. It can be 128 at most: `finish` returns `SchemaError::LimitTooLarge` for more. The parser holds each definition of the document to 128 as well. |
+| `limit_selections` | 50,000 | 500,000 | `TOO_MANY_SELECTIONS` | The fields and fragments of the operation, or of those of a batch together. A fragment counts each time it is spread. Selections on an interface or a union count again for each type of object that the data has there. |
+| `limit_document_items` | 50,000 | 1,000,000 | `TOO_MANY_DOCUMENT_ITEMS` | What the text of a document is made of, counted while it is parsed: definitions, selections, variables, arguments, directives, items of lists, fields of input objects and lists of a type. The documents that are parsed for a batch count together. |
 | `limit_directives` | 32 | none | `DIRECTIVE_LIMIT_EXCEEDED` | The directives in one place: on a field, a fragment, a spread of one, a variable or the operation. |
 | `limit_nested_directives` | 64 | 64 | `TOO_MANY_NESTED_DIRECTIVES` | Custom directives along a field path. Excludes `@include` and `@skip`. |
 | `limit_introspection_depth` | 2 | none | `INTROSPECTION_TOO_DEEP` | Nested occurrences of `fields`, `interfaces`, `possibleTypes` and `inputFields` in an introspection query. |
 | `limit_field_comparisons` | 1,000,000 | 10,000,000 | `TOO_MANY_FIELD_COMPARISONS` | Fields compared during validation because they share a response name, the values of their arguments, and the fragments that lead to them. A field that is selected on an interface counts one for each further object that [calculates its complexity](depth_and_complexity.md#the-complexity-of-a-field). If these are too many, the code is `TOO_MANY_COMPLEXITY_CALCULATIONS`. |
 | `limit_validation_errors` | 100 | 100,000 | `TOO_MANY_VALIDATION_ERRORS` | The validation errors in a response. |
-| `limit_input_values` | 10,000,000 | 10,000,000 | `TOO_MANY_INPUT_VALUES` | The input values that the operation, or the batch, reads and does not have itself: a variable is read wherever it is used, and an argument for each object whose field has it. A list that is made around a single value counts as well, and so does the default of a field that an input object leaves out. An input object counts for each 64 bytes that its Rust type takes in a list, in a `Box` or as an argument. A `BigDecimal` with an exponent counts as the digits that it stands for. |
-| `limit_execution_errors` | 100,000 | 500,000 | `TOO_MANY_EXECUTION_ERRORS` | The errors of fields in a response, or in the responses of a batch together. |
-| `limit_response_bytes` | 256 MiB | 256 MiB | `RESPONSE_TOO_LARGE` | The length of a response with its errors, or of the responses of a batch together. A selection that a resolver [looks at](context.md#selection--lookahead) counts a byte too, after the first 1,048,576 of a request. If the response has room but these do not, the code is `TOO_MANY_LOOKAHEAD_SELECTIONS`. |
-| `limit_waiting` | 16,384 | 16,384 | none | The fields and items of a request, or of a batch, that wait at once. This never refuses a request. While so many wait, it holds back the next field of an object or item of a list, and the response is the same. It also bounds [the batches of a `DataLoader`](dataloader.md#when-it-loads). |
+| `limit_input_values` | 250,000 | 10,000,000 | `TOO_MANY_INPUT_VALUES` | The input values that the operation, or the batch, reads and does not have itself: a variable is read wherever it is used, and an argument for each object whose field has it. A list that is made around a single value counts as well, and so does the default of a field that an input object leaves out. An input object counts for each 64 bytes that its Rust type takes in a list, in a `Box` or as an argument. A `BigDecimal` with an exponent counts as the digits that it stands for. |
+| `limit_execution_errors` | 10,000 | 500,000 | `TOO_MANY_EXECUTION_ERRORS` | The errors of fields in a response, or in the responses of a batch together. |
+| `limit_response_bytes` | 64 MiB | 256 MiB | `RESPONSE_TOO_LARGE` | The length of a response with its errors, or of the responses of a batch together. A selection that a resolver [looks at](context.md#selection--lookahead) counts a byte too, after the first 1,048,576 of a request. If the response has room but these do not, the code is `TOO_MANY_LOOKAHEAD_SELECTIONS`. |
+| `limit_waiting` | 2,048 | 2,048 | none | The fields and items of a request, or of a batch, that wait at once. This never refuses a request. While so many wait, it holds back the next field of an object or item of a list, and the response is the same. It also bounds [the batches of a `DataLoader`](dataloader.md#when-it-loads). |
 | `limit_decoded_bytes` | 16 MiB | 4 GiB | `BAD_USER_INPUT` | The bytes that the text of one [`Bytes`](custom_scalars.md#bytes) stands for. |
 | `limit_big_number_digits` | 4,096 | 1,000,000 | `BAD_USER_INPUT` | The digits of one [`BigInt` or `BigDecimal`](custom_scalars.md#numbers-of-any-size). |
+
+The defaults are chosen to keep what the library holds for one request near 256 MiB. What your resolvers return or hold themselves comes on top. For larger exports or longer lists of input, raise the limit that the request reaches, and test how much memory it takes.
 
 Exceeding `limit_execution_errors` or `limit_response_bytes` stops the operation, and so does exceeding `limit_selections` with the types in the data. The response contains the limit error and omits `data`. For a subscription these limits apply per event. An affected event has `data: null` and the stream can continue.
 
@@ -66,7 +69,7 @@ Set depth and complexity limits to match the cost of your fields. If you control
 
 A schema holds each request to its limits, which is `LimitMode::Strict`. With `LimitMode::SafeMax` a request is held to the safe maximum of each limit instead, or to what the setter says if that is more. This is for development, or for requests of people that you trust with more.
 
-The safe maximum is not the same as no limit. It is as far as one request can go without ending the process: no panic, no stack overflow, and about 2 GiB of memory, or 2.7 GiB in the worst case, if one of these limits alone is used up. The numbers were measured with optimizations on a 64-bit target. Such a request can still take long, and many of them at once can take more memory than there is. A setter that says more than the safe maximum is not lowered, and what it allows is yours to test.
+The safe maximum is not the same as no limit. It is meant to be as far as one request can go without ending the process: no panic and no stack overflow. Such a request takes much more memory than one within the defaults; how much is being measured again. It can also take long, and many of them at once can take more memory than there is. A setter that says more than the safe maximum is not lowered, and what it allows is yours to test. `limit_nested_selections` cannot say more.
 
 A request has the mode that the first of these says:
 
@@ -158,6 +161,16 @@ assert_eq!(
 
 A request that is refused before it runs has the limit in its error, and no report. The report tells whoever reads the response how far a request can go, so leave it to development or to people who may know that. To count in your own way, implement `Extension::limits_used`.
 
+## Fixed limits
+
+No setting changes these:
+
+| What | Most | Error |
+| --- | --- | --- |
+| Lists and objects in each other in a value of a document | 127 | `RECURSION_LIMIT_EXCEEDED` |
+| Lists in each other in the type of a variable | 128 | `RECURSION_LIMIT_EXCEEDED` |
+| Lists and objects in each other in the JSON of a request, with the request itself | 127 | 400 `INVALID_JSON` |
+
 ## Requests over HTTP
 
 These are methods of `http::RequestOptions`, which the integrations take:
@@ -165,7 +178,7 @@ These are methods of `http::RequestOptions`, which the integrations take:
 | Method | Default | Status and code | What it counts |
 | --- | --- | --- | --- |
 | `max_json_size` | 16 MiB | 413 `PAYLOAD_TOO_LARGE` | The bytes of the JSON after decompression. Also those of a message over a WebSocket. |
-| `max_json_values` | 1,000,000 | 413 `TOO_MANY_JSON_VALUES` | The values in the variables and extensions of a body. |
+| `max_json_values` | 250,000 | 413 `TOO_MANY_JSON_VALUES` | The values in the variables and extensions of a body. |
 | `max_batch_size` | 1,000 | 422 `BATCH_TOO_LARGE` | The requests of a batch. `allow_batch(false)` refuses all batches. |
 
 `http::MultipartOptions` has those for uploads. `RequestOptions::multipart` takes them:
@@ -187,6 +200,6 @@ The limits of a connection are on the page of [WebSockets](websockets.md#limits)
 
 ## Stack and memory
 
-The levels of a query are futures inside of each other, so a deep query takes stack. A build without optimisations takes several times as much of it as a release build. `limit_recursive_depth`, `limit_nested_directives` and `limit_depth` bound it. Raise the first two only together with a test that runs a query as deep as they allow, on a thread with the stack of your server: a thread of `tokio` has 2 MiB, unless `thread_stack_size` of its runtime says more. A stack that is not enough ends the whole process.
+The fields of a query are futures inside of each other, so a deep query takes stack. An extension with `resolve` runs around every field, so each one adds to what every level takes, about as much as a level takes without it. Fragments take stack only while the document is read and checked. A build without optimisations takes several times as much of it as a release build. `limit_recursive_depth`, `limit_nested_directives` and `limit_depth` bound it. Raise the first two only together with a test that runs a query as deep as they allow, on a thread with the stack of your server: a thread of `tokio` has 2 MiB, unless `thread_stack_size` of its runtime says more. A stack that is not enough ends the whole process.
 
 A value in the variables takes more memory than its text: up to some 180 bytes for a small one. `max_json_values` bounds that for one request. Multiply it by the number of requests that you let in at once, which is not a setting of this library: use a layer of your web server.

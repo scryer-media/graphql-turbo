@@ -8,7 +8,7 @@
 //! it takes to read it.
 
 /// How many values the JSON of a request may have if nothing else is set.
-pub(crate) const MAX_JSON_VALUES: usize = 1_000_000;
+pub(crate) const MAX_JSON_VALUES: usize = 250_000;
 
 /// Whether a text of JSON has more than `max` values, for one that is read by what has no
 /// such limit.

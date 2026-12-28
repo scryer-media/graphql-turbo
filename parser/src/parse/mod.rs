@@ -25,9 +25,14 @@ use crate::{
 
 type Argument<V> = (Positioned<Name>, Positioned<V>);
 
-/// How deep selection sets nest in that of an operation, and lists and objects
-/// in a value.
-const MAX_RECURSION_DEPTH: usize = 64;
+/// How deep selection sets nest in that of an operation or of a fragment. Each level takes up
+/// to 7.4 KiB of the stack without optimizations: with a value as deep as can be in the last
+/// one that is 1.5 MiB, of the 2 MiB of a thread.
+#[doc(hidden)] // For `graphql-turbo`, whose limit is as large.
+pub const MAX_NESTED_SELECTIONS: usize = 128;
+
+/// How deep lists and objects nest in a value, which is as deep as in JSON.
+const MAX_VALUE_DEPTH: usize = 127;
 
 /// How deep lists nest in a type.
 const MAX_TYPE_DEPTH: usize = 128;
@@ -332,7 +337,7 @@ impl Cursor<'_> {
 
     fn positioned_value<V: AnyValue>(&mut self) -> Result<Positioned<V>> {
         let pos = self.pos();
-        Ok(Positioned::new(self.value(MAX_RECURSION_DEPTH)?, pos))
+        Ok(Positioned::new(self.value(MAX_VALUE_DEPTH)?, pos))
     }
 
     /// Reads an `=` and the value after it, if there is an `=`.

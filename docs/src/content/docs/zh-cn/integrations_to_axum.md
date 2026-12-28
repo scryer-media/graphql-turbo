@@ -21,7 +21,7 @@ let app: Router = Router::new()
 
 ## HTTP 请求中的数据
 
-`GraphQL::request_data` 和 `GraphQLSubscription::request_data` 接受一个函数。它能看到正文之前的内容，例如请求头、URI 和某个层设置的扩展，并把数据放进请求或连接。Resolver 用 `Context::data` 取得它。`on_connection_init` 返回的内容会加到连接的数据中，并代替相同类型的数据。后者需要特性 `ws`：
+`GraphQL::request_data` 和 `GraphQLSubscription::request_data` 接受一个函数。它能看到正文之前的内容，例如请求头、URI 和某个层设置的扩展，并把数据放进请求或连接。Resolver 用 `Context::data` 取得它。`WebSocketOptions::on_connection_init` 返回的内容会加到连接的数据中，并代替相同类型的数据。后者需要特性 `ws`：
 
 ```rust
 # extern crate graphql_turbo_axum;
@@ -36,7 +36,7 @@ let app: Router = Router::new()
 #     }
 # }
 # let schema = Schema::build(Query, EmptyMutation, EmptySubscription).finish().unwrap();
-use graphql_turbo::{Data, Value};
+use graphql_turbo::{Data, Value, http::WebSocketOptions};
 use graphql_turbo_axum::{GraphQL, GraphQLSubscription};
 use axum::{Router, http::{header::AUTHORIZATION, request::Parts}};
 
@@ -61,7 +61,7 @@ async fn on_connection_init(payload: Value) -> Result<Data> {
 
 let subscriptions = GraphQLSubscription::new(schema.clone())
     .request_data(token)
-    .on_connection_init(on_connection_init);
+    .options(WebSocketOptions::default().on_connection_init(on_connection_init));
 let app: Router = Router::new()
     .route_service("/", GraphQL::new(schema).request_data(token))
     .route_service("/ws", subscriptions);
@@ -160,6 +160,6 @@ let app: Router = Router::new()
     .route_service("/ws", GraphQLSubscription::new(schema));
 ```
 
-协议、限制以及改变它们的方法见 [WebSocket](websockets.md)。默认只有同一主机的网页可以建立连接，见[其他网站的页面](websockets.md#其他网站的页面)。
+协议、限制以及改变它们的 `WebSocketOptions` 见 [WebSocket](websockets.md)。默认只有同一主机的网页可以建立连接，见[其他网站的页面](websockets.md#其他网站的页面)。
 
 `GraphQL` 也可以通过 HTTP 执行订阅。如果客户端在 `Accept` 头中优先选择 `multipart/mixed;boundary=graphql;subscriptionSpec=1.0` 而不是 JSON 类型，每个事件就作为响应的一个部分发送，结果在 `payload` 中：`{"payload":{"data":{"value":1}}}`。查询的响应只有一个这样的部分。

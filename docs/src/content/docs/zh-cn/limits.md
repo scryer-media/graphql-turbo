@@ -15,20 +15,23 @@ title: 限制
 | `limit_depth` | 无 | 无 | `QUERY_TOO_DEEP` | 从根开始的最长路径上的字段数。 |
 | `limit_complexity` | 无 | 无 | `QUERY_TOO_COMPLEX` | 字段的代价，[由你设置](depth_and_complexity.md)。 |
 | `limit_aliases` | 无 | 无 | `ALIAS_LIMIT_EXCEEDED` | 查询中的别名。 |
-| `limit_recursive_depth` | 32 | 32 | `RECURSION_LIMIT_EXCEEDED` | 嵌套选择集的层数，包括片段中的选择集。 |
-| `limit_selections` | 250,000 | 500,000 | `TOO_MANY_SELECTIONS` | 操作的字段和片段，或者一个批量请求中所有操作的总数。片段每展开一次就计算一次。对接口或联合类型的选择，数据中出现的每种对象类型都会再计算一次。 |
-| `limit_document_items` | 250,000 | 1,000,000 | `TOO_MANY_DOCUMENT_ITEMS` | 文档文本的组成部分，在解析时计算：定义、选择、变量、参数、指令、列表的元素、输入对象的字段和类型中的列表。为一个批量请求解析的文档一起计算。 |
+| `limit_recursive_depth` | 32 | 32 | `RECURSION_LIMIT_EXCEEDED` | 相互嵌套的、带有选择集的字段数。片段中的字段按片段展开后的层数计算。 |
+| `limit_nested_selections` | 128 | 128 | `TOO_MANY_NESTED_SELECTIONS` | 嵌套选择集的层数，包括字段、内联片段和展开的片段。最大只能是 128：超过时 `finish` 返回 `SchemaError::LimitTooLarge`。解析器对文档的每个定义也限制为 128 层。 |
+| `limit_selections` | 50,000 | 500,000 | `TOO_MANY_SELECTIONS` | 操作的字段和片段，或者一个批量请求中所有操作的总数。片段每展开一次就计算一次。对接口或联合类型的选择，数据中出现的每种对象类型都会再计算一次。 |
+| `limit_document_items` | 50,000 | 1,000,000 | `TOO_MANY_DOCUMENT_ITEMS` | 文档文本的组成部分，在解析时计算：定义、选择、变量、参数、指令、列表的元素、输入对象的字段和类型中的列表。为一个批量请求解析的文档一起计算。 |
 | `limit_directives` | 32 | 无 | `DIRECTIVE_LIMIT_EXCEEDED` | 一处的指令：字段、片段、片段的展开、变量或操作上的指令。 |
 | `limit_nested_directives` | 64 | 64 | `TOO_MANY_NESTED_DIRECTIVES` | 字段路径上的自定义指令数，不包括 `@include` 和 `@skip`。 |
 | `limit_introspection_depth` | 2 | 无 | `INTROSPECTION_TOO_DEEP` | 内省查询中 `fields`、`interfaces`、`possibleTypes` 和 `inputFields` 列表的嵌套层数。 |
 | `limit_field_comparisons` | 1,000,000 | 10,000,000 | `TOO_MANY_FIELD_COMPARISONS` | 校验时因响应名称相同而需要比较的字段、其参数的值，以及通向这些字段的片段。在接口上选择的字段，每多一个计算其复杂度的对象就计一次；因这类对象过多而超限时，错误码为 `TOO_MANY_COMPLEXITY_CALCULATIONS`。 |
 | `limit_validation_errors` | 100 | 100,000 | `TOO_MANY_VALIDATION_ERRORS` | 响应中的校验错误。 |
-| `limit_input_values` | 10,000,000 | 10,000,000 | `TOO_MANY_INPUT_VALUES` | 操作或批量请求读取的、不是写在它自身之中的输入值：变量每使用一次就读取一次，参数则为每个带有该参数的字段所在的对象读取一次。为单个值补上的列表也计算在内，输入对象省略的字段所用的默认值同样计算在内。输入对象在列表、`Box` 或参数中按其 Rust 类型所占的内存计算，每 64 字节计一个。带指数的 `BigDecimal` 按展开后的位数计算。 |
-| `limit_execution_errors` | 100,000 | 500,000 | `TOO_MANY_EXECUTION_ERRORS` | 一个响应中字段的错误，或者一个批量请求的所有响应中的总数。 |
-| `limit_response_bytes` | 256 MiB | 256 MiB | `RESPONSE_TOO_LARGE` | 响应连同其错误的长度，或者一个批量请求的所有响应的总长度。Resolver [查看](context.md#选择集和-lookahead)的选择也计入其中：一个请求的前 1,048,576 个不计，之后每个计一个字节。响应本身未超限、加上这些选择才超限时，错误码为 `TOO_MANY_LOOKAHEAD_SELECTIONS`。 |
-| `limit_waiting` | 16,384 | 16,384 | 无 | 一个请求（或一个批量请求）中同时等待的字段和列表项。它不会拒绝任何请求：达到该数量时，只是推迟开始对象的下一个字段或列表的下一项，响应不变。它也会限制 [`DataLoader` 的批次](dataloader.md#何时加载)大小。 |
+| `limit_input_values` | 250,000 | 10,000,000 | `TOO_MANY_INPUT_VALUES` | 操作或批量请求读取的、不是写在它自身之中的输入值：变量每使用一次就读取一次，参数则为每个带有该参数的字段所在的对象读取一次。为单个值补上的列表也计算在内，输入对象省略的字段所用的默认值同样计算在内。输入对象在列表、`Box` 或参数中按其 Rust 类型所占的内存计算，每 64 字节计一个。带指数的 `BigDecimal` 按展开后的位数计算。 |
+| `limit_execution_errors` | 10,000 | 500,000 | `TOO_MANY_EXECUTION_ERRORS` | 一个响应中字段的错误，或者一个批量请求的所有响应中的总数。 |
+| `limit_response_bytes` | 64 MiB | 256 MiB | `RESPONSE_TOO_LARGE` | 响应连同其错误的长度，或者一个批量请求的所有响应的总长度。Resolver [查看](context.md#选择集和-lookahead)的选择也计入其中：一个请求的前 1,048,576 个不计，之后每个计一个字节。响应本身未超限、加上这些选择才超限时，错误码为 `TOO_MANY_LOOKAHEAD_SELECTIONS`。 |
+| `limit_waiting` | 2,048 | 2,048 | 无 | 一个请求（或一个批量请求）中同时等待的字段和列表项。它不会拒绝任何请求：达到该数量时，只是推迟开始对象的下一个字段或列表的下一项，响应不变。它也会限制 [`DataLoader` 的批次](dataloader.md#何时加载)大小。 |
 | `limit_decoded_bytes` | 16 MiB | 4 GiB | `BAD_USER_INPUT` | 一个 [`Bytes`](custom_scalars.md#字节) 的文本所代表的字节。 |
 | `limit_big_number_digits` | 4,096 | 1,000,000 | `BAD_USER_INPUT` | 一个 [`BigInt` 或 `BigDecimal`](custom_scalars.md#任意大小的数字) 的位数。 |
+
+默认值的选择是为了让本库为单个请求占用的内存保持在 256 MiB 左右。Resolver 返回或自身持有的数据另计。如果需要更大的导出或更长的输入列表，请调高该请求所达到的限制，并测试它占用多少内存。
 
 超过 `limit_execution_errors` 或 `limit_response_bytes`，或者按数据中的类型计算后超过 `limit_selections` 时，操作停止，响应包含超限错误并省略 `data`。订阅按事件单独计算。超限事件返回 `data: null`，后续事件仍可继续发送。
 
@@ -66,7 +69,7 @@ assert_eq!(response.errors[0].sent_code().as_deref(), Some("ALIAS_LIMIT_EXCEEDED
 
 默认情况下，模式按自身的限制检查每个请求，即 `LimitMode::Strict`。使用 `LimitMode::SafeMax` 时，请求改为受每项限制的安全上限约束；如果设置方法给出的值更大，则以该值为准。它适用于开发环境，或者你信任其发送者的请求。
 
-安全上限并不等于没有限制。它是单个请求在不导致进程终止的前提下所能达到的最大值：不会 panic，不会栈溢出，并且在仅用尽其中一项限制时，占用的内存约为 2 GiB，最坏情况下为 2.7 GiB。这些数值是在 64 位目标上以优化构建测得的。这样的请求仍可能耗时很长，许多这样的请求同时执行时，所需内存也可能超过可用内存。如果设置方法给出的值大于安全上限，该值不会被降低，它所允许的请求需要由你自行测试。
+安全上限并不等于没有限制。它的目标是单个请求在不导致进程终止的前提下所能达到的最大值：不会 panic，也不会栈溢出。这样的请求占用的内存远多于默认限制之内的请求，具体数值正在重新测量。它也可能耗时很长，许多这样的请求同时执行时，所需内存也可能超过可用内存。如果设置方法给出的值大于安全上限，该值不会被降低，它所允许的请求需要由你自行测试。`limit_nested_selections` 不能大于安全上限。
 
 请求的模式取以下各项中第一个有设置的：
 
@@ -158,6 +161,16 @@ assert_eq!(
 
 在执行前就被拒绝的请求没有报告，其错误中有相应的限制。报告会告诉响应的读者一个请求最多能用多少，因此请只在开发环境中使用，或只提供给可以了解这些信息的人。如果要自行统计，请实现 `Extension::limits_used`。
 
+## 固定的限制
+
+以下限制没有对应的设置：
+
+| 内容 | 最大值 | 错误 |
+| --- | --- | --- |
+| 文档的一个值中相互嵌套的列表和对象 | 127 | `RECURSION_LIMIT_EXCEEDED` |
+| 变量类型中相互嵌套的列表 | 128 | `RECURSION_LIMIT_EXCEEDED` |
+| 请求的 JSON 中相互嵌套的列表和对象，包括请求本身 | 127 | 400 `INVALID_JSON` |
+
 ## 通过 HTTP 的请求
 
 以下是 `http::RequestOptions` 的方法，集成接受它：
@@ -165,7 +178,7 @@ assert_eq!(
 | 方法 | 默认值 | 状态和错误码 | 计算什么 |
 | --- | --- | --- | --- |
 | `max_json_size` | 16 MiB | 413 `PAYLOAD_TOO_LARGE` | JSON 解压之后的字节。也包括 WebSocket 消息的字节。 |
-| `max_json_values` | 1,000,000 | 413 `TOO_MANY_JSON_VALUES` | 一个正文的变量和扩展中的值。 |
+| `max_json_values` | 250,000 | 413 `TOO_MANY_JSON_VALUES` | 一个正文的变量和扩展中的值。 |
 | `max_batch_size` | 1,000 | 422 `BATCH_TOO_LARGE` | 一个批量请求中的请求。`allow_batch(false)` 拒绝所有批量请求。 |
 
 上传的限制在 `http::MultipartOptions` 中，用 `RequestOptions::multipart` 设置：
@@ -187,6 +200,6 @@ assert_eq!(
 
 ## 栈和内存
 
-查询的各层是相互包含的 future，因此很深的查询需要栈。未经优化的构建所需的栈是 release 构建的几倍。`limit_recursive_depth`、`limit_nested_directives` 和 `limit_depth` 限制了它。如果要提高前两个，请同时编写测试，在与服务端的栈大小相同的线程上执行它们所允许的最深的查询：`tokio` 的线程有 2 MiB，除非其运行时的 `thread_stack_size` 另有设置。栈不够会使整个进程结束。
+查询的各个字段是相互包含的 future，因此很深的查询需要栈。带有 `resolve` 的扩展在每个字段外层运行，所以每增加一个这样的扩展，每一层所需的栈都会增加，约相当于没有扩展时一层所需的栈。片段只在读取和检查文档时占用栈。未经优化的构建所需的栈是 release 构建的几倍。`limit_recursive_depth`、`limit_nested_directives` 和 `limit_depth` 限制了它。如果要提高前两个，请同时编写测试，在与服务端的栈大小相同的线程上执行它们所允许的最深的查询：`tokio` 的线程有 2 MiB，除非其运行时的 `thread_stack_size` 另有设置。栈不够会使整个进程结束。
 
 变量中的值占用的内存比它的文本多：一个很小的值最多约 180 字节。`max_json_values` 对一个请求限制了这一点。请把它乘以你同时允许的请求数量，后者不是本库的设置：请使用 Web 服务器的层。

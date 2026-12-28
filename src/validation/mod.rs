@@ -15,7 +15,7 @@ mod usage;
 mod utils;
 mod visitor;
 
-pub(crate) use costs::Measured;
+pub(crate) use costs::{Measured, too_many_nested_selections};
 #[cfg(test)]
 pub(crate) use limits::MAX_ERRORS;
 pub use limits::{LimitMode, ValidationMode};
@@ -297,7 +297,10 @@ fn refused<'a>(
     doc: &'a ExecutableDocument,
     err: ServerError,
 ) -> Vec<ServerError> {
-    if err.code == Some(ErrorCode::RecursionLimitExceeded) {
+    if matches!(
+        err.code,
+        Some(ErrorCode::RecursionLimitExceeded | ErrorCode::TooManyNestedSelections)
+    ) {
         visit(&mut VisitorNil.with(rules::NoFragmentCycles), &mut ctx, doc);
     }
     match ctx.errors.is_empty() {

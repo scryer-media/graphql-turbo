@@ -43,7 +43,7 @@ pub struct RequestOptions {
     /// server decoded the body, so a small body that is large when it is
     /// decompressed is refused as well. No more than this is read.
     pub max_json_size: usize,
-    /// The maximum number of values in the JSON of a request, 1,000,000 by default.
+    /// The maximum number of values in the JSON of a request, 250,000 by default.
     ///
     /// It holds for what [`max_json_size`](RequestOptions::max_json_size) holds for, and
     /// counts each value, list and object. One takes up to about 180 bytes of memory,
@@ -449,7 +449,7 @@ fn check(
                 .iter()
                 .any(|preflight| preflight.eq_ignore_ascii_case(name));
     }
-    let content_type = content_type.and_then(|value| std::str::from_utf8(value).ok());
+    let content_type = content_type.and_then(text);
 
     let (source, preflighted) = match method {
         "GET" => (
@@ -468,6 +468,13 @@ fn check(
     } else {
         Err(ParseRequestError::MissingPreflightHeader)
     }
+}
+
+/// The value of a header as a text. One with other characters than those of ASCII is none.
+pub(super) fn text(value: &[u8]) -> Option<&str> {
+    std::str::from_utf8(value)
+        .ok()
+        .filter(|text| text.is_ascii())
 }
 
 /// If a value of the header `Content-Encoding` leaves the body as it is.

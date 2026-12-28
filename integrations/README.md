@@ -4,47 +4,31 @@ This directory provides various integrations for `graphql-turbo` to various crat
 
 ## Requirements for an HTTP integration
 
-This is a list of criteria for HTTP integrations with `graphql-turbo` in order to make sure all
-integrations are implemented consistently.
+An integration converts the types of its server, and nothing else. What a request may be, the
+protocols, the limits, the timers and the headers of a response are in `graphql-turbo`, so that all
+servers behave the same. An integration has no queue, no timer and no limit of its own. If its
+server forces a difference, the documentation says so.
 
-Integrations may provide additional functionality to better integrate with the specific library, but
-they must all internally use the below functions.
-
-- Conversion from HTTP library's request to `graphql_turbo::BatchRequest`:
+- Requests over HTTP:
 	1. Get the `graphql_turbo::http::RequestOptions` that the application has set, or their default.
-	1. Call `graphql_turbo::http::response_format` with all values of the `Accept` header. It tells
-	   the content type of the response, or refuses a client that takes neither.
-	1. Call `graphql_turbo::http::check_request` with the method and all headers. It tells where the
-	   GraphQL request is, and refuses what browsers send without asking the server first, and a
-	   body that is still compressed.
-	1. If it is in the query string, return what `graphql_turbo::http::parse_query_string` makes of it,
-	   after `Request::conditional` with all headers and the options.
-	1. If it is a JSON body, give each piece of it to a `graphql_turbo::http::JsonBody` and return what
-	   `JsonBody::parse` makes of it.
-	1. If it is a multipart body, call `graphql_turbo::http::receive_batch_body` with the `Content-Type`
-	   header, the body and the options.
-	1. An error of the body that is not one of the connection is
-	   an `io::Error::other` of `ParseRequestError::BodyTooLarge`, if a layer in front has a limit,
-	   or of `ParseRequestError::InvalidBodyEncoding`, if it cannot be decompressed.
-	1. Set the content type of the response with `BatchRequest::response_format`.
-	1. Convert any `ParseRequestError` to a GraphQL response with `RequestRefusal::to_response`, and
-	   that one to a response as below.
-- Conversion from HTTP library's request to `graphql_turbo::Request`:
-	1. Call the above function with `RequestOptions::allow_batch(false)`.
-	1. Call `BatchRequest::into_single` on the result.
-	1. Convert all errors as above.
-- Conversion from `graphql_turbo::BatchResponse` to HTTP library's response:
-	1. Call `BatchResponse::into_http`, which has the status, all headers and the body.
-- GraphQL over websocket support:
-	1. Create an `graphql_turbo::http::WebSocket` using `graphql_turbo::http::WebSocket::new`.
-	1. Set a `connection_init_timeout`, by default `DEFAULT_CONNECTION_INIT_TIMEOUT`.
-	1. Support the basics of the websocket protocol:
-		- Respond to ping messages with pong messages.
-		- Treat continuation messages identically to data messages.
-	1. Stream all websocket messages that send data (bytes/text/continuations) to the
-	   `graphql_turbo::http::WebSocket`.
-	1. Convert all text messages to websocket text messages, and close the connection with the code
-	   and the reason of a close message.
+	1. Make a `graphql_turbo::http::RequestHead` of the method, the query string and all headers, and
+	   give it to `graphql_turbo::http::IncomingRequest::new`, with a function that returns the body.
+	1. An error of the body that is not one of the connection is `ParseRequestError::BodyTooLarge`, if
+	   a layer in front has a limit, or `ParseRequestError::InvalidBodyEncoding`, if it cannot be
+	   decompressed.
+	1. In an extractor, call `IncomingRequest::single` or `batch`. In a handler, call `exchange` and
+	   send what `Exchange::execute` returns.
+	1. Send a `RequestRefusal` with `RequestRefusal::to_http`.
+	1. Send a `graphql_turbo::BatchResponse` of a handler with `BatchResponse::into_http`.
+- GraphQL over WebSockets:
+	1. Call `graphql_turbo::http::WebSocketOptions::accept` with the head of the request. It checks the
+	   origin and chooses the protocol.
+	1. Tell the server the `frame_limit` of the options.
+	1. Implement `graphql_turbo::http::WsTransport` for the socket of the server.
+	1. Run what `graphql_turbo::http::WebSocketConnection::serve` returns until it ends.
+
+`tests/any_server.rs` and `tests/any_server_http.rs` have such a server that is only in memory, and
+test there what is the same for all. The tests of an integration are for its conversions.
 
 ## Integration Status
 

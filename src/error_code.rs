@@ -24,6 +24,7 @@ macro_rules! wire_names {
             $($(#[$doc])* $variant,)*
         }
 
+        #[allow(dead_code, reason = "a list of this crate alone may not need all of it")]
         impl $list {
             /// All of them.
             pub const ALL: &[Self] = &[$(Self::$variant),*];
@@ -48,6 +49,9 @@ macro_rules! wire_names {
         }
     };
 }
+
+#[cfg(feature = "resolvers")]
+pub(crate) use wire_names;
 
 wire_names! {
     /// What went wrong, for a client to decide on.
@@ -150,9 +154,13 @@ wire_names! {
     /// The query costs more than `limit_complexity` allows. The extensions have
     /// the `limit` and the `actual` complexity.
     QueryTooComplex = "QUERY_TOO_COMPLEX",
-    /// The selection sets are nested deeper than `limit_recursive_depth`
-    /// allows. The extensions have the `limit`.
+    /// The fields are nested deeper than `limit_recursive_depth` allows, and then the
+    /// extensions have the `limit`. Or a value or a type in the document is nested deeper
+    /// than the parser reads, which no setting changes.
     RecursionLimitExceeded = "RECURSION_LIMIT_EXCEEDED",
+    /// The selection sets of fields and of fragments are nested deeper than
+    /// `limit_nested_selections` allows. The extensions have the `limit`.
+    TooManyNestedSelections = "TOO_MANY_NESTED_SELECTIONS",
     /// An operation has more selections, with its fragments written out, than
     /// `limit_selections` allows. The extensions have the `limit`.
     TooManySelections = "TOO_MANY_SELECTIONS",
@@ -275,8 +283,11 @@ wire_names! {
     Depth = "DEPTH",
     /// The aliases of an operation, of `limit_aliases`.
     Aliases = "ALIASES",
-    /// How deep the selection sets are nested, of `limit_recursive_depth`.
+    /// How many fields with selections are in each other, of `limit_recursive_depth`.
     RecursiveDepth = "RECURSIVE_DEPTH",
+    /// How many selection sets are in each other, of fields and of fragments, of
+    /// `limit_nested_selections`.
+    NestedSelections = "NESTED_SELECTIONS",
     /// The selections of an operation with its fragments written out, of
     /// `limit_selections`.
     Selections = "SELECTIONS",
@@ -312,6 +323,7 @@ impl LimitKind {
             Self::Depth => ErrorCode::QueryTooDeep,
             Self::Aliases => ErrorCode::AliasLimitExceeded,
             Self::RecursiveDepth => ErrorCode::RecursionLimitExceeded,
+            Self::NestedSelections => ErrorCode::TooManyNestedSelections,
             Self::Selections => ErrorCode::TooManySelections,
             Self::DocumentItems => ErrorCode::TooManyDocumentItems,
             Self::Directives => ErrorCode::DirectiveLimitExceeded,
@@ -339,6 +351,7 @@ impl ErrorCode {
             Self::QueryTooDeep => LimitKind::Depth,
             Self::QueryTooComplex => LimitKind::Complexity,
             Self::RecursionLimitExceeded => LimitKind::RecursiveDepth,
+            Self::TooManyNestedSelections => LimitKind::NestedSelections,
             Self::TooManySelections => LimitKind::Selections,
             Self::TooManyDocumentItems => LimitKind::DocumentItems,
             Self::IntrospectionTooDeep => LimitKind::IntrospectionDepth,
@@ -468,6 +481,7 @@ impl ErrorCode {
             | Self::QueryTooDeep
             | Self::QueryTooComplex
             | Self::RecursionLimitExceeded
+            | Self::TooManyNestedSelections
             | Self::TooManySelections
             | Self::TooManyDocumentItems
             | Self::IntrospectionTooDeep

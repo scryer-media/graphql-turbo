@@ -2031,7 +2031,7 @@ Nothing warns you about these. "Who" says where the difference shows.
 | [Each part of a subscription over HTTP has a `payload`](integrations_to_axum.md#subscriptions) | Clients that read `multipart/mixed` themselves | Read the result from `payload` |
 | [More guards are asked](#guards) | Federation and flattened objects | Check these guards |
 | [Limits count the operation that runs](#limits-on-queries) | Documents with several operations | Nothing |
-| [Queries and responses have limits](#limits-on-queries) | Introspection by tools with deep queries, responses over 256 MiB | Set the limits of `SchemaBuilder` |
+| [Queries and responses have limits](#limits-on-queries) | Introspection by tools with deep queries, responses over 64 MiB, long lists of input | Set the limits of `SchemaBuilder` |
 | [Loaders wait for no time](#dataloader-delay) | Resolvers that wait before they load, and `block_on` in a resolver | Set a delay |
 | [`HashMapCache` has a limit](#dataloader-cache) | Loaders that keep over 10,000 entries | Set `max_entries` |
 | [Spans have no personal data](#the-extension-tracing) | Dashboards that read the document or messages in `Tracing` or `OpenTelemetry` | Turn them on, or use the codes |
@@ -2474,7 +2474,9 @@ subscription Tick { tick { __typename } }
 
 ### Limits on queries
 
-`limit_depth`, `limit_complexity`, `limit_recursive_depth`, `limit_directives`, `limit_nested_directives` and `limit_aliases` count the operation that runs, with its fragments. The other operations of the document do not count. These limits are checked first, so a request that passes one has that error only. `limit_directives` is for each place that can have directives: a field, a fragment, a spread of one, a variable and the operation, and not only a field, and is 32 unless you set it. An error about a limit has the `limit` in its extensions.
+`limit_depth`, `limit_complexity`, `limit_recursive_depth`, `limit_nested_selections`, `limit_directives`, `limit_nested_directives` and `limit_aliases` count the operation that runs, with its fragments. The other operations of the document do not count. These limits are checked first, so a request that passes one has that error only. `limit_directives` is for each place that can have directives: a field, a fragment, a spread of one, a variable and the operation, and not only a field, and is 32 unless you set it. An error about a limit has the `limit` in its extensions.
+
+`limit_recursive_depth` counts fields only. Inline fragments and fragments that are spread do not count, but have a limit together with the fields, `limit_nested_selections`, which is 128 unless you set it and can be no more.
 
 Some limits have a default now, see [Limits](limits.md).
 
@@ -2713,7 +2715,9 @@ fn endpoint(schema: AppSchema) -> GraphQL {
 }
 ```
 
-`http::WebSocket`, for an integration of your own, only has the type of its stream: `WebSocket<S>` in place of `WebSocket<S, E, OnInit, OnPing>`. `http::ClientMessage` does not implement `Deserialize`: read one with `ClientMessage::from_bytes`. The stream and the sink of `GraphQLWebSocket` in axum have to be `Send + 'static`.
+**A WebSocket for an integration of your own.** Implement `http::WsTransport` for the socket of the server, and serve it with `http::WebSocketConnection`, which has the limits, the timers and the close codes that an integration had to write itself. `http::IncomingRequest` does the same for a request over HTTP. See [a server of your own](http_requests.md#a-server-of-your-own).
+
+`http::WebSocket` is still there for a stream of messages, and only has the type of its stream: `WebSocket<S>` in place of `WebSocket<S, E, OnInit, OnPing>`. `http::ClientMessage` does not implement `Deserialize`: read one with `ClientMessage::from_bytes`. `WsMessage::Close` has a `WsCloseCode` in place of a number, whose `code()` is the number, and `into_text` and `into_close` return an `Option` in place of `unwrap_text` and `unwrap_close`. `keepalive_timeout` is `keepalive_interval`. The stream and the sink of `GraphQLWebSocket` in axum have to be `Send + 'static`.
 
 ### What a real port ran into
 
@@ -2752,6 +2756,8 @@ let service = GraphQL::new(schema).request_data(|parts, data| {
 let app: Router = Router::new().route("/graphql", post_service(service));
 ```
 
+**The settings of WebSockets.** They are in `http::WebSocketOptions`, for both integrations, and `GraphQLSubscription::options` takes them: `on_connection_init`, `on_ping`, `keepalive_interval`, which was `keepalive_timeout`, and [all others](websockets.md#limits).
+
 **Callbacks of a subscription in actix-web.** `GraphQLSubscription` serves any number of connections, so it calls `on_connection_init` and `on_ping` more than once: they are `Fn`, and clone what they give to their future. `with_data` is an argument of `start_with_data`. It can also be built once, given to `web::get().to(..)`, and take data from the HTTP request with `request_data`.
 
 Before:
@@ -2770,14 +2776,15 @@ Now:
 # extern crate graphql_turbo;
 # extern crate actix_web;
 # use actix_web::{HttpRequest, HttpResponse, web};
-# use graphql_turbo::*;
+# use graphql_turbo::{*, http::WebSocketOptions};
 # use graphql_turbo_actix_web::GraphQLSubscription;
 # #[derive(Clone)]
 # struct Pool;
 # async fn connect(_: Pool, _: Value) -> Result<Data> { Ok(Data::default()) }
 # fn start(schema: impl Executor, pool: Pool, data: Data, request: HttpRequest, payload: web::Payload) -> actix_web::Result<HttpResponse> {
+let options = WebSocketOptions::default();
 GraphQLSubscription::new(schema)
-    .on_connection_init(move |payload| connect(pool.clone(), payload))
+    .options(options.on_connection_init(move |payload| connect(pool.clone(), payload)))
     .start_with_data(&request, payload, data)
 # }
 ```
@@ -3028,7 +3035,7 @@ These had no limit unless you set one:
 | Limit | Default | Setter |
 | --- | --- | --- |
 | JSON of a request, and the `operations` and the `map` of an upload | 16 MiB | `RequestOptions::max_json_size` |
-| Values in that JSON | 1,000,000 | `RequestOptions::max_json_values` |
+| Values in that JSON | 250,000 | `RequestOptions::max_json_values` |
 | Requests in a batch | 1,000 | `RequestOptions::max_batch_size`, `RequestOptions::allow_batch` |
 | One uploaded file | 256 MiB | `MultipartOptions::max_file_size` |
 | Files of a request | 64 | `MultipartOptions::max_num_files` |
@@ -3058,8 +3065,8 @@ With the protocol `graphql-transport-ws`:
 
 | Close code | When | Before |
 | --- | --- | --- |
-| 1009 | A message with more than `max_json_values` values | |
-| 3008 | Nothing from the client in the time of `keepalive_timeout` | It could stay connected |
+| 1009 | A message with more than `max_json_size` bytes or `max_json_values` values | |
+| 3008 | Nothing from the client in the time of `keepalive_interval`, 30 seconds by default | It could stay connected |
 | 4400 | A message that is not of the protocol, has no `query`, or has an id of more than 1,024 bytes | 1002 |
 | 4401 | `subscribe` before the connection is accepted | 1011 |
 | 4403 | `on_connection_init` returned an error | 1002 |
@@ -3067,13 +3074,13 @@ With the protocol `graphql-transport-ws`:
 | 4409 | An id that is in use | The new operation took its place |
 | 4429 | A second `connection_init` | |
 
-- The time for `connection_init` is 3 seconds in both integrations and with both protocols. `connection_init_timeout` of `GraphQLSubscription`, or of `GraphQLWebSocket` in axum, changes it.
+- The time for `connection_init` is 3 seconds in both integrations and with both protocols. `WebSocketOptions::connection_init_timeout` changes it.
 - An operation that is refused ends with one `error` message, and no longer with a `next` and a `complete`.
 - A connection has at most 10,000 operations at once, set with `max_operations`. One more ends with an `error` message with the code `TOO_MANY_OPERATIONS`.
 - The requests of these operations hold at most about 64 MiB together, set with `max_operations_size`. One more ends in the same way, and its error has the `unit` `BYTES`. For a query, 40 bytes are counted for each of its bytes, as its document stays until the operation ends.
-- With `GraphQLSubscription`, a message has at most `max_json_size` of the `RequestOptions`, which is 16 MiB. In axum it was 64 MiB.
-- A web page of another host or port than that of the request is refused with status 403. Set `GraphQLSubscription::origin_policy` if [your pages are elsewhere](websockets.md#pages-of-other-sites). There was no check.
-- With the older protocol `graphql-ws`, `keepalive_timeout` is the time between two `ka` messages. It closed the connection of a client that sent nothing.
+- With `GraphQLSubscription`, a message has at most `max_json_size` of the `RequestOptions`, which is 16 MiB. In axum it was 64 MiB. A message that is sent as one frame has at most 1 MiB, where axum had 16 MiB. [`WebSocketOptions::max_frame_size`](websockets.md#the-size-of-a-message) raises this.
+- A web page of another host or port than that of the request is refused with status 403. Set `WebSocketOptions::origin_policy` if [your pages are elsewhere](websockets.md#pages-of-other-sites). There was no check.
+- The server asks a client [every 30 seconds](websockets.md#clients-that-are-gone) whether it is there, and closes the connection if no answer comes. A client of `graphql-transport-ws` has to answer `ping` with `pong`, as its protocol says. `keepalive_interval(None)` turns this off. actix-web sent a ping frame every 5 seconds and waited 10 seconds for the answer. With the older protocol `graphql-ws` the server also sends `ka` messages.
 
 A client that takes longer for `connection_init`, before and now:
 
@@ -3088,11 +3095,13 @@ GraphQLWebSocket::new(stream, schema, protocol).serve()
 # use std::time::Duration;
 # use axum::extract::ws::WebSocket;
 # use graphql_turbo::Executor;
+use graphql_turbo::http::WebSocketOptions;
 use graphql_turbo_axum::{GraphQLProtocol, GraphQLWebSocket};
 
 async fn serve(stream: WebSocket, schema: impl Executor, protocol: GraphQLProtocol) {
+    let options = WebSocketOptions::default().connection_init_timeout(Duration::from_secs(10));
     GraphQLWebSocket::new(stream, schema, protocol)
-        .connection_init_timeout(Duration::from_secs(10))
+        .options(&options)
         .serve()
         .await
 }
@@ -3105,7 +3114,7 @@ This is for code that uses `graphql-turbo-parser` itself, or `graphql_turbo::par
 | Before | Now |
 | --- | --- |
 | `Error::Syntax { message, start, end }` | `Error::Syntax { kind, pos }`. The text is that of `kind` |
-| `Error::RecursionLimitExceeded` | It has a `pos` |
+| `Error::RecursionLimitExceeded` | It has a `pos`, and is for values and types. Selection sets have `Error::TooManyNestedSelections` |
 | `Pos { line: usize, column: usize }` | Both are `u32` |
 | A `Vec` for directives, arguments and selections | A `Shared`, which reads like a slice. `Shared::to_mut` gives the `Vec` to change |
 | `HashMap` for fragments and operations | An `IndexMap` in the order of the document, see [Maps](#maps) |
