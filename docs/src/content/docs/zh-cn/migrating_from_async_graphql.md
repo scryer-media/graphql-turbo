@@ -2554,10 +2554,11 @@ let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
 # struct Query;
 # #[Object]
 # impl Query { async fn version(&self) -> &str { "1.0" } }
-use graphql_turbo::extensions::Tracing;
+use graphql_turbo::extensions::{TellOptions, Tracing};
 
+let options = TellOptions::new().with_document(true).with_error_messages(true);
 let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
-    .extension(Tracing::config().with_document(true).with_error_messages(true))
+    .extension(Tracing::with_options(options))
     .finish()
     .unwrap();
 ```
@@ -2575,10 +2576,12 @@ OpenTelemetry::new(tracer)
 现在，同样的效果：
 
 ```rust,ignore
-OpenTelemetry::new(tracer)
-    .with_document(true)
-    .with_variables(true)
-    .with_error_messages(true)
+OpenTelemetry::new(tracer).with_options(
+    TellOptions::new()
+        .with_document(true)
+        .with_variables(true)
+        .with_error_messages(true),
+)
 ```
 
 ### 联邦
@@ -2993,7 +2996,7 @@ let app = App::new()
 | 422 | 文档、变量或操作名称不符合要求，超过了某个限制，或 JSON 不是 GraphQL 请求 |
 | 405 | 用 `GET` 发送变更或订阅，或使用 `GET` 和 `POST` 以外的方法 |
 | 406 | 客户端既不接受 `application/json`，也不接受 `application/graphql-response+json` |
-| 413 | JSON 或文件超过限制 |
+| 413 | JSON 或文件超过限制，或者值、文件、部分或头过多 |
 | 415 | 内容类型不是 JSON，或者是 `multipart/form-data` 但没有启用相应特性，或请求体经过编码 |
 
 - `POST` 需要内容类型 `application/json`。以前任何内容类型，甚至没有内容类型，都会当作 JSON 读取。

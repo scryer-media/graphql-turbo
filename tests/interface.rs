@@ -640,3 +640,29 @@ pub mod test_interface_docs {
         MyObj(MyObj),
     }
 }
+
+macro_rules! generate_interface {
+    ($name:ident, $member:ty) => {
+        #[derive(Interface)]
+        #[graphql(field(name = "val", ty = "&i32"))]
+        pub enum $name {
+            Val($member),
+        }
+    };
+}
+
+#[test]
+pub fn test_macro_generated_interface() {
+    pub struct IntObj(i32);
+
+    #[Object]
+    impl IntObj {
+        async fn val(&self) -> &i32 {
+            &self.0
+        }
+    }
+
+    generate_interface!(MyInterface, IntObj);
+
+    let _ = MyInterface::Val(IntObj(1));
+}

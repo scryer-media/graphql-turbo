@@ -5,10 +5,9 @@
 use std::io;
 use std::{fmt, sync::Arc};
 
-use graphql_turbo_value::json::{self, Limited, Refused};
 use serde_core::de::{DeserializeSeed, Deserializer, Error, MapAccess, SeqAccess, Visitor};
 
-use super::{MultipartOptions, RequestOptions, multipart_reader::MultipartReader};
+use super::{MultipartOptions, RequestOptions, body::within, multipart_reader::MultipartReader};
 #[cfg(feature = "tempfile")]
 use crate::types::{FileWriter, UploadFile};
 use crate::{BatchRequest, MultipartError, ParseRequestError, UploadValue, hash::HashMap};
@@ -66,9 +65,7 @@ async fn receive(
                 if let Some(content_type) = &part.content_type
                     && content_type.type_() == mime::MULTIPART
                 {
-                    return Err(ParseRequestError::InvalidRequest(
-                        "a multipart request inside a multipart request".into(),
-                    ));
+                    return Err(MultipartError::NestedRequest.into());
                 }
                 let body = multipart.content(max_json_size).await?;
                 request = Some(super::parse_batch(&body, request_opts)?);
@@ -233,17 +230,8 @@ fn take_paths(map: &mut FilesMap, name: &str) -> Result<Vec<String>, MultipartEr
 }
 
 fn read_map(body: &[u8], opts: &RequestOptions) -> Result<FilesMap, ParseRequestError> {
-    let max_values = opts.max_json_values;
-    let body = match std::str::from_utf8(body) {
-        Ok(text) => Limited::new(text, max_values).map_err(|err| match err {
-            Refused::TooManyValues => ParseRequestError::TooManyValues(max_values),
-            Refused::Json(err) => ParseRequestError::InvalidFilesMap(Box::new(err)),
-        })?,
-        Err(_) if json::has_more_values(body, max_values) => {
-            return Err(ParseRequestError::TooManyValues(max_values));
-        }
-        Err(err) => return Err(ParseRequestError::InvalidFilesMap(Box::new(err))),
-    };
+    let invalid = |err| ParseRequestError::InvalidFilesMap(Box::new(err));
+    let body = within(body, opts, invalid)?;
     // The error of a visitor is one of the JSON library, which has no place for
     // this one.
     let mut refusal = None;
@@ -253,7 +241,7 @@ fn read_map(body: &[u8], opts: &RequestOptions) -> Result<FilesMap, ParseRequest
     };
     body.read(entries).map_err(|e| match refusal {
         Some(err) => err.into(),
-        None => ParseRequestError::InvalidFilesMap(Box::new(e)),
+        None => invalid(e),
     })
 }
 

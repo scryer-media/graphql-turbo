@@ -124,7 +124,7 @@ fn each_error_has_the_limit_of_its_kind() {
             LimitKind::Aliases => vec![(
                 errors(build().limit_aliases(1), "{ a: value b: value }"),
                 ErrorCode::AliasLimitExceeded,
-                r#"{"code":"ALIAS_LIMIT_EXCEEDED","limit":1}"#,
+                r#"{"code":"ALIAS_LIMIT_EXCEEDED","actual":2,"limit":1}"#,
             )],
             LimitKind::RecursiveDepth => vec![(
                 errors(build().limit_recursive_depth(1), nested),
@@ -163,7 +163,7 @@ fn each_error_has_the_limit_of_its_kind() {
                     "{ nested @a { value @a } }",
                 ),
                 ErrorCode::TooManyNestedDirectives,
-                r#"{"code":"TOO_MANY_NESTED_DIRECTIVES","limit":1}"#,
+                r#"{"code":"TOO_MANY_NESTED_DIRECTIVES","actual":2,"limit":1}"#,
             )],
             LimitKind::IntrospectionDepth => vec![(
                 errors(

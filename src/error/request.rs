@@ -59,6 +59,9 @@ pub enum MultipartError {
     /// `Content-Transfer-Encoding`.
     DuplicateHeader,
 
+    /// The part `operations` is itself a multipart request.
+    NestedRequest,
+
     /// The `Content-Disposition` of a part is malformed, or is not `form-data`.
     InvalidDisposition,
 
@@ -114,6 +117,7 @@ impl Display for MultipartError {
             Self::NameTooLong(_) => "the name of a part is too long",
             Self::InvalidHeader => "a header of a part is invalid",
             Self::DuplicateHeader => "a header of a part is there twice",
+            Self::NestedRequest => "a multipart request is inside a multipart request",
             Self::InvalidDisposition => "the content disposition of a part is invalid",
             Self::UnsupportedTransferEncoding(_) => {
                 "a part has a content transfer encoding, which is not supported"
@@ -150,6 +154,7 @@ impl MultipartError {
             | Self::InvalidDelimiter
             | Self::InvalidHeader
             | Self::DuplicateHeader
+            | Self::NestedRequest
             | Self::InvalidDisposition
             | Self::UnsupportedTransferEncoding(_)
             | Self::DuplicatePart(_)
@@ -179,7 +184,7 @@ pub enum ParseRequestError {
     /// An IO error occurred.
     Io(std::io::Error),
 
-    /// The request's syntax was invalid.
+    /// The request is not JSON.
     InvalidRequest(Box<dyn std::error::Error + Send + Sync>),
 
     /// The syntax is right, but it is not a GraphQL request: for example it has no
@@ -277,47 +282,22 @@ pub enum ParseRequestError {
 
 impl ParseRequestError {
     /// The status of the HTTP response to a request that is refused with this
-    /// error.
+    /// error. It is that of its [`code`](ParseRequestError::code).
     ///
     /// The response with the status 405 also needs the header `Allow` with
     /// [`ParseRequestError::ALLOWED_METHODS`].
     #[must_use]
     pub fn http_status(&self) -> http::StatusCode {
-        match self {
-            Self::PayloadTooLarge(_)
-            | Self::TooManyValues(_)
-            | Self::BodyTooLarge
-            | Self::TooManyFiles(_) => http::StatusCode::PAYLOAD_TOO_LARGE,
-            Self::NotAcceptable => http::StatusCode::NOT_ACCEPTABLE,
-            Self::UnsupportedMultipart
-            | Self::UnsupportedContentType
-            | Self::UnsupportedContentEncoding => http::StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            Self::UnsupportedMethod => http::StatusCode::METHOD_NOT_ALLOWED,
-            // These could be read, but are nothing that the server takes.
-            Self::NotARequest(_) | Self::UnsupportedBatch | Self::BatchTooLarge(_) => {
-                http::StatusCode::UNPROCESSABLE_ENTITY
-            }
-            Self::Io(_)
-            | Self::InvalidBodyEncoding
-            | Self::InvalidRequest(_)
-            | Self::InvalidFilesMap(_)
-            | Self::MissingOperatorsPart
-            | Self::MissingMapPart
-            | Self::NotUpload
-            | Self::MissingFile(_)
-            | Self::MissingPreflightHeader => http::StatusCode::BAD_REQUEST,
-            #[cfg(feature = "multipart")]
-            Self::InvalidMultipart(_) => http::StatusCode::BAD_REQUEST,
-            #[cfg(feature = "tempfile")]
-            Self::UploadStorage(_) => http::StatusCode::INTERNAL_SERVER_ERROR,
-        }
+        self.code().refusal_status()
     }
 
     /// The code of this error.
     #[must_use]
     pub fn code(&self) -> ErrorCode {
         match self {
-            Self::Io(_) | Self::InvalidRequest(_) | Self::NotARequest(_) => ErrorCode::BadRequest,
+            Self::Io(_) => ErrorCode::BodyNotReceived,
+            Self::InvalidRequest(_) => ErrorCode::InvalidJson,
+            Self::NotARequest(_) => ErrorCode::BadRequest,
             Self::InvalidFilesMap(_)
             | Self::MissingOperatorsPart
             | Self::MissingMapPart
@@ -344,7 +324,7 @@ impl ParseRequestError {
             Self::UploadStorage(_) => ErrorCode::UploadStorageFailed,
             Self::InvalidBodyEncoding => ErrorCode::InvalidBodyEncoding,
             Self::PayloadTooLarge(_) | Self::BodyTooLarge => ErrorCode::PayloadTooLarge,
-            Self::TooManyValues(_) => ErrorCode::TooManyInputValues,
+            Self::TooManyValues(_) => ErrorCode::TooManyJsonValues,
             Self::TooManyFiles(_) => ErrorCode::UploadLimitExceeded,
             Self::UnsupportedBatch => ErrorCode::BatchNotSupported,
             Self::BatchTooLarge(_) => ErrorCode::BatchTooLarge,
@@ -419,7 +399,7 @@ impl ParseRequestError {
         if let Some(part) = self.part() {
             err = err.with_extension("part", crate::echo(&part).to_string());
         }
-        let mut response = Response::refused_with(self.http_status(), err).format(format);
+        let mut response = Response::refused_with(err).format(format);
         let header = match self {
             Self::UnsupportedMethod => Some((http::header::ALLOW, Self::ALLOWED_METHODS)),
             Self::UnsupportedContentEncoding => Some((http::header::ACCEPT_ENCODING, "identity")),

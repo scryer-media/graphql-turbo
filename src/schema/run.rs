@@ -17,6 +17,8 @@ use futures_util::{
 use super::{Checks, ErrorMapper, IntrospectionMode, Kind, Schema, SchemaEnvInner, SchemaInner};
 #[cfg(feature = "persisted-queries")]
 use crate::persisted_queries::{LoadError, PersistedQueryManifest};
+#[cfg(feature = "dynamic-schema")]
+use crate::validation::ValidationMode;
 use crate::{
     AnyExecutor, BatchRequest, BatchResponse, CacheControl, ContextBase, ErrorCode,
     ErrorExtensionValues, Executor, ObjectType, QueryEnv, QueryPathSegment, Request, Response,
@@ -168,7 +170,7 @@ impl SchemaInner {
         let checks = &self.checks;
         // No request marks a list, so it is held to what the schema says.
         let in_force = checks.in_force(&self.env, None);
-        checks.persisted.load(manifest, &self.env, in_force)
+        checks.persisted.load(manifest, in_force)
     }
 
     fn create_extensions(&self, session_data: SharedData) -> Extensions {
@@ -643,13 +645,16 @@ impl Request {
     }
 }
 
-/// How a request says which limits it is held to, if it does: itself, or in its data, or
-/// else in that of its session. For a batch it is settled by [`share_limits`] already.
+/// How a request says which limits it is held to, if it does: in its data, or else in that
+/// of its session. The requests of a batch use up the limits together, so for them
+/// [`share_limits`] settled it: an extension can hold one of them to those of the schema,
+/// and not free it of them.
 fn marked(request: &Request, extensions: &Extensions) -> Option<LimitMode> {
-    if request.batch.is_some() {
-        return request.limit_mode;
+    let own = extensions.limit_mode();
+    match &request.batch {
+        Some(batch) if own != Some(LimitMode::Strict) => batch.limit_mode,
+        _ => own,
     }
-    request.limit_mode.or_else(|| extensions.limit_mode())
 }
 
 /// See [`QueryEnvInner::has_many_fields`]. Fewer than these are no more than that
@@ -680,20 +685,7 @@ async fn prepare_request(
     checks: &Checks,
 ) -> PreparedRequest {
     if !extensions.is_empty() {
-        // The requests of a batch use up the limits together. So an extension can hold one
-        // of them to those of the schema, and not free it of them.
-        let settled = request
-            .batch
-            .is_some()
-            .then(|| request.limit_mode.unwrap_or(checks.limit_mode));
         extensions.prepare_request(request).await?;
-        if let Some(settled) = settled {
-            request.limit_mode = Some(if request.is_marked_strict() {
-                LimitMode::Strict
-            } else {
-                settled
-            });
-        }
     }
     // Later the cache may have the text.
     let query_bytes = u32::try_from(request.query.len()).unwrap_or(u32::MAX);
@@ -750,10 +742,12 @@ async fn prepare_request(
         let limits = InForce::new(schema_env, mode).limits;
         if let Some(known) = &known {
             let text = matches!(origin, Origin::Text).then_some(&*request.query);
-            return parsed_before(known, limits, text);
+            return parsed_before(&known.document, known.items, limits, text);
         }
-        if let Some(document) = parsed_query {
-            return Ok(document);
+        if let Some(ahead) = parsed_query {
+            // One that the server parsed itself is not counted.
+            let items = ahead.items.unwrap_or(0);
+            return parsed_before(&ahead.document, items, limits, Some(&request.query));
         }
         let batch = request.batch.as_deref();
         let (document, items) = parse_document(&request.query, limits, batch)?;
@@ -811,6 +805,8 @@ async fn prepare_request(
     });
 
     // check rules
+    #[cfg(feature = "dynamic-schema")]
+    let mut is_checked = false;
     let validate = || {
         let in_force = InForce::new(schema_env, mode);
         let result = request.count_values(query_bytes, in_force.limits, |values| {
@@ -836,6 +832,10 @@ async fn prepare_request(
             && let Err(err) = &variables_checked
         {
             return Err(vec![(**err).clone()]);
+        }
+        #[cfg(feature = "dynamic-schema")]
+        {
+            is_checked = result.is_ok() && matches!(checks.validation_mode, ValidationMode::Strict);
         }
         result.map(|checked| checked.costs)
     };
@@ -909,11 +909,16 @@ async fn prepare_request(
     let batch = request.batch.as_deref();
     let meter = batch.map_or(Meter::new(&answer.counters, &requested), Batch::meter);
     meter.add_own_values(query_bytes, &request.variables);
+    #[cfg(feature = "dynamic-schema")]
+    let is_unchecked = !is_checked && !schema_env.types.is_empty();
+    #[cfg(not(feature = "dynamic-schema"))]
+    let is_unchecked = false;
     // Looked at first, so that a request without any of it does not make one.
     let has_seldom = known_schema.is_some()
         || !request.uploads.is_empty()
         || request.introspection_mode != IntrospectionMode::default()
         || has_many_fields
+        || is_unchecked
         || used.is_some();
     let seldom = has_seldom.then(|| {
         Box::new(Seldom {
@@ -921,6 +926,8 @@ async fn prepare_request(
             uploads: std::mem::take(&mut request.uploads),
             introspection_mode: request.introspection_mode,
             has_many_fields,
+            #[cfg(feature = "dynamic-schema")]
+            is_unchecked,
             limits_used: used,
         })
     });

@@ -5,7 +5,7 @@
 
 use proc_macro2::{Ident, TokenStream};
 use quote::quote;
-use syn::Generics;
+use syn::{GenericParam, Generics, PredicateType, Type, WherePredicate};
 
 use crate::{args::ConcreteType, code::code, utils::get_crate_path};
 
@@ -44,6 +44,37 @@ pub fn assert_kind(
             };
         }
     }
+}
+
+/// The parameters of a type for an item that is in no `impl` of it, without the angle
+/// brackets: the lifetimes are left out, and what the `where` clause says of a parameter is
+/// with it.
+pub fn parameters(generics: &Generics) -> TokenStream {
+    let bounds_of = |ident: &Ident| {
+        let predicates = generics.where_clause.iter().flat_map(|it| &it.predicates);
+        let bounds = predicates.filter_map(|predicate| match predicate {
+            WherePredicate::Type(PredicateType {
+                bounded_ty: Type::Path(ty),
+                bounds,
+                ..
+            }) if ty.path.is_ident(ident) => Some(bounds),
+            _ => None,
+        });
+        bounds.flatten().cloned().collect::<Vec<_>>()
+    };
+    let parameters = generics.params.iter().filter_map(|parameter| {
+        let mut parameter = parameter.clone();
+        match &mut parameter {
+            GenericParam::Lifetime(_) => return None,
+            GenericParam::Type(ty) => {
+                ty.bounds.extend(bounds_of(&ty.ident));
+                ty.default = None;
+            }
+            GenericParam::Const(parameter) => parameter.default = None,
+        }
+        Some(parameter)
+    });
+    quote!(#(#parameters),*)
 }
 
 /// What another derive macro makes of the same type.

@@ -213,21 +213,13 @@ impl<'a> __Type<'a> {
         if let TypeDetail::Named(registry::MetaType::InputObject { input_fields, .. }) =
             &self.detail
         {
-            Some(
-                input_fields
-                    .values()
-                    .filter(|input_value| {
-                        include_deprecated || !input_value.deprecation().is_deprecated()
-                    })
-                    .filter(|input_value| is_visible(ctx, input_value.visible()))
-                    .filter(|input_value| has_visible_type(self.visible_types, input_value.ty()))
-                    .map(|input_value| __InputValue {
-                        registry: self.registry,
-                        visible_types: self.visible_types,
-                        input_value,
-                    })
-                    .collect(),
-            )
+            Some(__InputValue::visible(
+                self.registry,
+                self.visible_types,
+                input_fields,
+                ctx,
+                include_deprecated,
+            ))
         } else {
             None
         }

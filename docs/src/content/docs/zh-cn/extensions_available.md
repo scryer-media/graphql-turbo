@@ -25,13 +25,15 @@ title: 可用的扩展列表
 
 ## Logger
 
-它把每个查询和每个错误写入 crate [log](https://crates.io/crates/log)，级别是 `info`，target 是 `graphql-turbo`。查询中有它的参数和变量的值，标记为 [`secret`](define_input_object.md#隐藏敏感数据) 的除外，因此请考虑谁可以读取日志。
+它把每个操作的类型和名称，以及每个错误的 `code` 和 `path`，写入 crate [log](https://crates.io/crates/log)，级别是 `info`，target 是 `graphql-turbo`。被拒绝的请求的错误也在其中。
+
+其中没有来自客户端或 Resolver 的值，因为这些可能是个人数据。`Logger::with_options` 接受这些扩展共用的 `TellOptions`：`with_document` 写入文档及其参数和变量，标记为 [`secret`](define_input_object.md#隐藏敏感数据) 的除外；`with_variables` 按发送时的样子写入变量；`with_error_messages` 写入错误的文本。打开其中任何一项之前，请考虑谁可以读取日志。
 
 ## OpenTelemetry
 
 它为 crate [opentelemetry](https://crates.io/crates/opentelemetry) 生成请求、请求的各个步骤及其 Resolver 的 span。设置方法见 [`graphql-turbo-extras` 的 README](https://github.com/scryer-media/graphql-turbo/tree/main/extras)。
 
-它的 span 中没有来自客户端或 Resolver 的值，因为这些可能是个人数据。`with_document`、`with_variables` 和 `with_error_messages` 可以添加它们。如果请求没有被采样，因此请求的 span 不作记录，就没有其他 span。
+它的 span 中没有来自客户端或 Resolver 的值，因为这些可能是个人数据。`with_options` 接受 `TellOptions`，其中的 `with_document`、`with_variables` 和 `with_error_messages` 可以添加它们。如果请求没有被采样，因此请求的 span 不作记录，就没有其他 span。
 
 ## Tracing
 
@@ -52,17 +54,17 @@ title: 可用的扩展列表
 # struct Query;
 # #[Object]
 # impl Query { async fn version(&self) -> &str { "1.0" } }
-use graphql_turbo::extensions::Tracing;
+use graphql_turbo::extensions::{TellOptions, Tracing};
 
-let tracing = Tracing::config()
+let options = TellOptions::new()
     // The document with its arguments and variables, as `source` of `parse`.
     .with_document(true)
     // The text of an error, as `error` of its event.
     .with_error_messages(true)
     // Spans for scalars and enums as well.
-    .with_trace_scalars(true);
+    .with_scalars(true);
 let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
-    .extension(tracing)
+    .extension(Tracing::with_options(options))
     .finish()
     .unwrap();
 ```

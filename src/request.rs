@@ -17,15 +17,15 @@ use crate::http::RequestOptions;
 #[cfg(feature = "persisted-queries")]
 use crate::persisted_queries::QueryHash;
 use crate::{
-    Data, ErrorCode, Extensions, LimitKind, ParseRequestError, ServerError, ServerResult,
-    UploadValue, Value, Variables,
+    Data, ErrorCode, Extensions, ParseRequestError, ServerError, ServerResult, UploadValue, Value,
+    Variables,
     budget::Batch,
-    document_cache::KnownDocument,
     http::{Condition, ResponseFormat},
     members::read_members,
     parser::{self, ItemBudget, parse_query_within, types::ExecutableDocument},
     persisted_queries::{Received, Sent},
     schema::IntrospectionMode,
+    types::FileMarker,
     validation::{LimitMode, Limits, PerMode, too_many_nested_selections},
 };
 
@@ -67,7 +67,8 @@ pub struct Request {
     #[cfg_attr(docsrs, doc(cfg(feature = "persisted-queries")))]
     pub persisted_query: Option<QueryHash>,
 
-    pub(crate) parsed_query: Option<Arc<ExecutableDocument>>,
+    /// Boxed, as hardly any request has it.
+    pub(crate) parsed_query: Option<Box<ParsedAhead>>,
 
     /// Sets the introspection mode for this request (defaults to
     /// [IntrospectionMode::Enabled]).
@@ -88,9 +89,14 @@ pub struct Request {
 
     /// What the requests of its batch use up together.
     pub(crate) batch: Option<Arc<Batch>>,
+}
 
-    /// Which limits it is held to, where the server says so. A client has no way to.
-    pub(crate) limit_mode: Option<LimitMode>,
+/// The document of a request that was there before a schema has the request.
+#[derive(Debug)]
+pub(crate) struct ParsedAhead {
+    pub(crate) document: Arc<ExecutableDocument>,
+    /// How many items the parser counted in it, if it was one of ours that did.
+    pub(crate) items: Option<usize>,
 }
 
 impl Serialize for Request {
@@ -157,13 +163,8 @@ impl Request {
             introspection_mode: IntrospectionMode::Enabled,
             queries_only: false,
             response_format: ResponseFormat::default(),
-            #[allow(
-                clippy::default_constructed_unit_structs,
-                reason = "it has a field with the feature `persisted-queries`"
-            )]
             condition: Condition::default(),
             batch: None,
-            limit_mode: None,
         }
     }
 
@@ -277,49 +278,45 @@ impl Request {
     }
 
     /// Set which limits of the schema this request is held to. Without it the
-    /// [`LimitMode`] in its [data](Request#structfield.data) counts, then that in the data
-    /// of its session, and then the schema's own.
+    /// [`LimitMode`] in the data of its session counts, and then the schema's own.
     ///
-    /// Nothing that a client sends sets it.
+    /// This is the same as a [`LimitMode`] in its [data](Request#structfield.data), so of
+    /// the two the last one counts. Nothing that a client sends sets it.
     #[must_use]
-    pub fn limit_mode(mut self, limit_mode: LimitMode) -> Self {
-        self.limit_mode = Some(limit_mode);
-        self
+    pub fn limit_mode(self, limit_mode: LimitMode) -> Self {
+        self.data(limit_mode)
     }
 
-    /// The limits that it is marked with, itself or in its data.
+    /// The limits that it is marked with.
     fn own_limit_mode(&self) -> Option<LimitMode> {
-        self.limit_mode.or_else(|| self.limit_mode_of_data())
-    }
-
-    fn limit_mode_of_data(&self) -> Option<LimitMode> {
         let data = self.data.get(&TypeId::of::<LimitMode>())?;
         data.downcast_ref().copied()
     }
 
-    /// Whether either of the two marks is [`LimitMode::Strict`], which is enough in a batch.
-    pub(crate) fn is_marked_strict(&self) -> bool {
-        let marks = [self.limit_mode, self.limit_mode_of_data()];
-        marks.contains(&Some(LimitMode::Strict))
-    }
-
-    #[inline]
     /// Performs parsing of query ahead of execution.
     ///
     /// This effectively allows to inspect query information, before passing
-    /// request to schema for execution as long as query is valid. It has at most as many
-    /// items as a schema allows without
-    /// [`limit_document_items`](crate::SchemaBuilder::limit_document_items).
+    /// request to schema for execution as long as query is valid.
+    ///
+    /// No schema is known here, so the document can have at most as many items, and be
+    /// nested as deep, as one allows that says nothing about it. A schema that allows less
+    /// refuses the request once it has it. For one that allows more, parse the query with
+    /// [`parse_query`](crate::parser::parse_query), and give it to
+    /// [`set_parsed_query`](Request::set_parsed_query).
     pub fn parsed_query(&mut self) -> Result<&ExecutableDocument, ServerError> {
         static LIMITS: PerMode<Limits> = Limits::DEFAULT.by_mode();
         let parsed = match self.parsed_query.take() {
             Some(parsed) => parsed,
             None => {
                 let limits = LIMITS.of(self.own_limit_mode().unwrap_or_default());
-                Arc::new(parse_document(&self.query, limits, None)?.0)
+                let (document, items) = parse_document(&self.query, limits, None)?;
+                Box::new(ParsedAhead {
+                    document: Arc::new(document),
+                    items: Some(items),
+                })
             }
         };
-        Ok(self.parsed_query.insert(parsed))
+        Ok(&self.parsed_query.insert(parsed).document)
     }
 
     /// Sets the parsed query into the request.
@@ -327,8 +324,14 @@ impl Request {
     /// This is useful special with dynamic schema when the query has been
     /// parsed ahead of time. It can reduce performance overhead of parsing
     /// the query again.
+    ///
+    /// How many items it has is not counted again, so what parses it has to have a limit
+    /// for them.
     pub fn set_parsed_query(&mut self, doc: ExecutableDocument) {
-        self.parsed_query = Some(Arc::new(doc));
+        self.parsed_query = Some(Box::new(ParsedAhead {
+            document: Arc::new(doc),
+            items: None,
+        }));
     }
 
     /// Set a variable to an upload value.
@@ -362,8 +365,9 @@ impl Request {
             Some(variable) => variable,
             None => return false,
         };
+        let marker = FileMarker(self.uploads.len());
         self.uploads.push(upload.into());
-        *variable = Value::String(format!("#__graphql_file__:{}", self.uploads.len() - 1));
+        *variable = marker.to_value();
         true
     }
 }
@@ -405,8 +409,9 @@ pub(crate) fn parse_document(
     let items = allowed - budget.left();
     match document {
         Ok(document) => Ok((document, items)),
-        Err(err) if matches!(err, parser::Error::TooManyItems { .. }) => {
-            Err(ServerError::from(err).with_limit(LimitKind::DocumentItems, limits, None))
+        Err(err @ parser::Error::TooManyItems { pos, .. }) => {
+            let code = ErrorCode::TooManyDocumentItems;
+            Err(limits.refuse(code, err.to_string(), Some(pos), None))
         }
         Err(parser::Error::TooManyNestedSelections { pos }) => {
             Err(too_many_nested_selections(limits, pos))
@@ -415,13 +420,14 @@ pub(crate) fn parse_document(
     }
 }
 
-/// The document of a request that was parsed with other limits, if it has no more items
+/// The document of a request that was parsed with other limits, if its `items` are no more
 /// than these allow. `text` is what it was parsed from, if that is there. Only a request
 /// that is refused parses it again, up to where there are too many: that is the position
 /// of the error.
 #[inline]
 pub(crate) fn parsed_before(
-    known: &KnownDocument,
+    document: &Arc<ExecutableDocument>,
+    items: usize,
     limits: &Limits,
     text: Option<&str>,
 ) -> ServerResult<Arc<ExecutableDocument>> {
@@ -431,17 +437,13 @@ pub(crate) fn parsed_before(
             return err;
         }
         let message = "the document has too many items";
-        ServerError::coded(ErrorCode::TooManyDocumentItems, message, None).with_limit(
-            LimitKind::DocumentItems,
-            limits,
-            None,
-        )
+        limits.refuse(ErrorCode::TooManyDocumentItems, message, None, None)
     }
 
-    if known.items > limits.document_items {
+    if items > limits.document_items {
         return Err(refused(limits, text));
     }
-    Ok(known.document.clone())
+    Ok(document.clone())
 }
 
 /// Batch support for GraphQL requests, which is either a single query, or an
@@ -461,11 +463,9 @@ pub enum BatchRequest {
 /// Has the requests of a batch use up the limits of a schema together, as they come
 /// in one body. So they are held to the same ones as well.
 pub(crate) fn share_limits(requests: Vec<Request>) -> impl Iterator<Item = Request> {
-    let batch = Arc::<Batch>::default();
-    let limit_mode = shared_limit_mode(&requests);
+    let batch = Arc::new(Batch::new(shared_limit_mode(&requests)));
     requests.into_iter().map(move |request| Request {
         batch: Some(batch.clone()),
-        limit_mode,
         ..request
     })
 }
@@ -476,10 +476,11 @@ pub(crate) fn share_limits(requests: Vec<Request>) -> impl Iterator<Item = Reque
 fn shared_limit_mode(requests: &[Request]) -> Option<LimitMode> {
     let mut all_marked = true;
     for request in requests {
-        if request.is_marked_strict() {
-            return Some(LimitMode::Strict);
+        match request.own_limit_mode() {
+            Some(LimitMode::Strict) => return Some(LimitMode::Strict),
+            Some(LimitMode::SafeMax) => {}
+            None => all_marked = false,
         }
-        all_marked &= request.own_limit_mode().is_some();
     }
     (all_marked && !requests.is_empty()).then_some(LimitMode::SafeMax)
 }
@@ -554,11 +555,8 @@ impl BatchRequest {
     /// Set which limits of the schema each request is held to. See
     /// [`Request::limit_mode`].
     #[must_use]
-    pub fn limit_mode(mut self, limit_mode: LimitMode) -> Self {
-        for request in self.iter_mut() {
-            request.limit_mode = Some(limit_mode);
-        }
-        self
+    pub fn limit_mode(self, limit_mode: LimitMode) -> Self {
+        self.data(limit_mode)
     }
 
     /// Disable introspection queries for each request.

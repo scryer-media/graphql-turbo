@@ -9,6 +9,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `http::parse_query_string` takes the `RequestOptions` as its second argument.
+- `Request::limit_mode` and `BatchRequest::limit_mode` put the `LimitMode` into the data of
+  the request, and are no setting beside it. If a request has both, the last one counts;
+  the method used to go before the data.
+- The errors `ALIAS_LIMIT_EXCEEDED` and `TOO_MANY_NESTED_DIRECTIVES` have `actual` beside
+  `limit` in their `extensions`, as those of the depth and the complexity do.
+- `RequestOptions::conditional_get`, `Request::conditional` and the settings for headers with
+  credentials are there without the feature `persisted-queries`.
+- `ApolloTracing` measures with a clock that is never set back. `startTime` and `endTime` are
+  the time of day as before, and each `duration` is a number, never `null` or negative.
+- The message for a `OneofObject` with none or several of its fields is "Oneof input objects
+  require exactly one field".
+- `registry::Registry::create_fake_output_type` and `create_fake_input_type` return an
+  `Option`, and `create_fake_subscription_type` is gone.
+- `registry::MetaType::scalar` is gone. `registry::ScalarParts { .. }.build()` makes the
+  same, with a name for each part.
+- The extensions `Logger`, `Tracing` and `OpenTelemetry` have one type for what they tell,
+  `extensions::TellOptions`, and take it with `with_options`.
+  `Tracing::config().with_document(true).with_trace_scalars(true)` is
+  `Tracing::with_options(TellOptions::new().with_document(true).with_scalars(true))`,
+  and `TracingConfig` is gone, as are the four setters of `OpenTelemetry`. `Tracing` can
+  tell the variables too.
+- `Logger` writes no values of a client or a resolver by default: `[Execute]` has the type
+  and the name of each operation, and `[Error]` the `code` and the `path`. The document and
+  the text of an error are there with `Logger::with_options`.
+- JSON that cannot be read has the code `INVALID_JSON`, and a body that did not arrive as a
+  whole `BODY_NOT_RECEIVED`, both with status 400. `BAD_REQUEST`, which they had, is for JSON
+  that is no GraphQL request, with status 422.
+- JSON with more values than `max_json_values` has the code `TOO_MANY_JSON_VALUES`, still
+  with status 413. `TOO_MANY_INPUT_VALUES` is only for `limit_input_values`.
+- `UPLOAD_LIMIT_EXCEEDED` has status 413 in place of 400, as any other body that is larger
+  than allowed.
+- `MultipartError::NestedRequest` is new, for a part `operations` that is itself a
+  multipart request.
+- The type of a variant of a `Union` or a `OneofObject` that is no path is an error at that
+  type, with the same text as for an `Interface`.
+- `registry::MetaField::compute_complexity` is gone.
 - Limits have lower defaults, chosen to keep what the library holds for one request near
   256 MiB. A request that was within the old ones may be refused. Set the old number where
   your clients need it:
@@ -308,6 +345,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `RequestOptions::max_json_values` holds for the `variables` and the `extensions` in the URL
+  of a `GET` request as well.
+- A document that `Request::parsed_query` parsed ahead is held to `limit_document_items` of the
+  schema that runs it.
+- What a macro cannot read is an error at that place, where the macro panicked: a directive
+  that is not applied as `name::apply(..)`, and a member of a `Union` with
+  `concrete` whose type is written as a macro.
+- A dynamic schema checks the values of a request where it reads them if an extension
+  answers for the validation without running it, or if the validation is not `Strict`.
+- The function for the complexity of a field in a dynamic schema has the arguments that the
+  resolver has: with their defaults, and with a list around a single value.
+- `Logger` writes the errors of parsing and validation, and those of a subscription. It wrote
+  only those of a field.
+- `Analyzer` adds its result to the first response of a subscription. It added none.
+- An `Interface` or a `OneofObject` that a `macro_rules!` macro makes can have the type of a
+  variant from an argument of that macro, as a `Union` can.
+- A `Union` with bounds in a `where` clause compiles if its members need them.
 - `multipart/mixed`: the boundary after a part is sent with the part, not with the next one.
   A client that takes a part once it has read that boundary now gets each event of a
   subscription when it is sent, and not with the next event or heartbeat. The body as a
@@ -573,6 +627,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `ServerError::path_text` has the path of an error as text, as in `users.0.name`.
 - The feature `grow-stack`, off by default, for requests that are nested deeper than the
   stack of a thread has room for. With it `limit_recursive_depth` can be up to 256 and
   `limit_nested_selections` up to 512, and a request that has little stack left gets more.

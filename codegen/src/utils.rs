@@ -260,6 +260,14 @@ impl Named {
     }
 }
 
+/// A type without the group that it is in if it comes from another macro.
+pub fn ungrouped(mut ty: &Type) -> &Type {
+    while let Type::Group(group) = ty {
+        ty = &group.elem;
+    }
+    ty
+}
+
 /// The name of a type that is no more than one, such as `i32`.
 pub fn simple_name(ty: &Type) -> Option<String> {
     if let Some(text) = Text::of(ty) {
@@ -635,31 +643,40 @@ pub fn remove_graphql_attrs(attrs: &mut Vec<Attribute>) {
 }
 
 pub fn get_type_path_and_name(ty: &Type) -> GeneratorResult<(&Type, String)> {
-    match ty {
-        Type::Path(path) => Ok((
-            ty,
-            path.path
-                .segments
-                .last()
-                .map(|s| s.ident.to_string())
-                .unwrap(),
-        )),
-        Type::Group(TypeGroup { elem, .. }) => get_type_path_and_name(elem),
-        Type::TraitObject(trait_object) => Ok((
-            ty,
-            trait_object
-                .bounds
-                .iter()
-                .find_map(|bound| match bound {
-                    TypeParamBound::Trait(t) => {
-                        Some(t.path.segments.last().map(|s| s.ident.to_string()).unwrap())
-                    }
-                    _ => None,
-                })
-                .unwrap(),
-        )),
-        _ => Err(Error::new_spanned(ty, "Invalid type").into()),
+    let path = match ty {
+        Type::Path(path) => Some(&path.path),
+        Type::Group(TypeGroup { elem, .. }) => return get_type_path_and_name(elem),
+        Type::TraitObject(object) => object.bounds.iter().find_map(|bound| match bound {
+            TypeParamBound::Trait(bound) => Some(&bound.path),
+            _ => None,
+        }),
+        _ => None,
+    };
+    match path.and_then(|path| path.segments.last()) {
+        Some(last) => Ok((ty, last.ident.to_string())),
+        None => Err(Error::new_spanned(ty, "Invalid type").into()),
     }
+}
+
+/// The type without the parameters it is written with, as `Name` for `Name<T>`.
+pub fn without_parameters(ty: &Type) -> Type {
+    let mut ty = ty.clone();
+    let path = match &mut ty {
+        Type::Path(path) => Some(&mut path.path),
+        Type::TraitObject(object) => object
+            .bounds
+            .iter_mut()
+            .rev()
+            .find_map(|bound| match bound {
+                TypeParamBound::Trait(bound) => Some(&mut bound.path),
+                _ => None,
+            }),
+        _ => None,
+    };
+    if let Some(last) = path.and_then(|path| path.segments.last_mut()) {
+        last.arguments = PathArguments::None;
+    }
+    ty
 }
 
 pub fn visible_fn(visible: &Option<Visible>) -> TokenStream {
@@ -750,12 +767,9 @@ pub fn gen_deprecation(deprecation: &Deprecation, crate_name: &syn::Path) -> Tok
     }
 }
 
-fn is_context(reference: &TypeReference) -> bool {
-    let mut ty = &*reference.elem;
-    while let Type::Group(group) = ty {
-        ty = &group.elem;
-    }
-    match ty {
+/// Whether a reference is one to a `Context`.
+pub fn is_context(reference: &TypeReference) -> bool {
+    match ungrouped(&reference.elem) {
         Type::Path(path) => path
             .path
             .segments
@@ -796,10 +810,7 @@ pub fn extract_input_args(
                 .into());
             }
 
-            let ty = match &*pat.ty {
-                Type::Group(group) => &*group.elem,
-                ty => ty,
-            };
+            let ty = ungrouped(&pat.ty);
             Text::check(ty)?;
             match (&*pat.pat, ty) {
                 (_, Type::Reference(reference)) if is_context(reference) => {
@@ -836,7 +847,7 @@ pub fn extract_input_args(
     }
 
     if create_ctx {
-        let arg = syn::parse2::<FnArg>(quote! { _: &#crate_name::Context<'_> }).unwrap();
+        let arg: FnArg = parse_quote!(_: &#crate_name::Context<'_>);
         method.sig.inputs.insert(1, arg);
     }
 
@@ -876,21 +887,24 @@ pub fn gen_directive_calls(
     crate_name: &syn::Path,
     directive_calls: &[Expr],
     location: TypeDirectiveLocation,
-) -> Vec<TokenStream> {
+) -> GeneratorResult<Vec<TokenStream>> {
     directive_calls
         .iter()
         .map(|directive| {
-            let directive_path = extract_directive_call_path(directive).expect(
-                "Directive invocation expression format must be [<directive_path>::]<directive_name>::apply(<args>)",
-            );
+            let directive_path = extract_directive_call_path(directive).ok_or_else(|| {
+                Error::new_spanned(
+                    directive,
+                    "A directive is applied as `[path::]directive_name::apply(arguments)`.",
+                )
+            })?;
             let identifier = location.location_trait_identifier();
-            code!([directive_path, crate_name, identifier, directive] {
+            Ok(code!([directive_path, crate_name, identifier, directive] {
                 <#directive_path as #crate_name::registry::location_traits::#identifier>::check();
                 <#directive_path as #crate_name::TypeDirective>::register(&#directive_path, registry);
                 registry.directive_call(#directive)
-            })
+            }))
         })
-        .collect::<Vec<_>>()
+        .collect()
 }
 
 pub fn extract_directive_call_path(directive: &Expr) -> Option<syn::Path> {

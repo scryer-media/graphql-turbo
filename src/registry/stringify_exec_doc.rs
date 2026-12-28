@@ -16,7 +16,10 @@ use crate::{
         },
         with_stack,
     },
-    registry::{MetaInputValue, MetaType, MetaTypeName, Registry, Text, export_sdl::escape_string},
+    registry::{
+        MetaInputValue, MetaType, MetaTypeName, Registry, Text, export_sdl::escape_string,
+        federation,
+    },
 };
 
 /// How many bytes the values of variables may take where they are written again.
@@ -274,7 +277,7 @@ impl<'a> Printer<'a> {
         let is_unmarked = registry.entity_params.is_empty()
             && registry
                 .types
-                .get("_Entity")
+                .get(federation::ENTITY)
                 .is_some_and(|entity| entity.is_possible_type(typename));
         if is_unmarked {
             Place::default()
@@ -570,7 +573,7 @@ impl<'a> Printer<'a> {
                     }
                     write!(output, "{}", field.name.node)?;
                     let meta = parent_type.and_then(|ty| ty.field_by_name(&field.name.node));
-                    let are_representations = field.name.node == "_entities"
+                    let are_representations = field.name.node == federation::ENTITIES_FIELD
                         && parent_type.is_some_and(|ty| ty.name() == self.registry.query_type);
                     self.arguments(
                         output,

@@ -16,7 +16,7 @@ use std::{
 use futures_util::{Stream, StreamExt, stream};
 use graphql_turbo::{
     ComplexObject, Context, EmptyMutation, Error, Object, Request, Schema, SimpleObject,
-    Subscription, Variables, json, value,
+    Subscription, Variables, extensions::TellOptions, json, value,
 };
 use graphql_turbo_extras::extensions::OpenTelemetry;
 use opentelemetry::{
@@ -204,7 +204,11 @@ async fn there_are_no_values_by_default() {
 
 #[tokio::test]
 async fn values_are_there_if_they_are_asked_for() {
-    let document = told(|extension| extension.with_document(true), request()).await;
+    let document = told(
+        |extension| extension.with_options(TellOptions::new().with_document(true)),
+        request(),
+    )
+    .await;
     let source: Vec<_> = document
         .iter()
         .filter(|line| line.contains("graphql.source="))
@@ -214,12 +218,20 @@ async fn values_are_there_if_they_are_asked_for() {
     assert!(!document.concat().contains("hunter2"), "{document:?}");
     assert!(!document.concat().contains("graphql.variables"));
 
-    let variables = told(|extension| extension.with_variables(true), request()).await;
+    let variables = told(
+        |extension| extension.with_options(TellOptions::new().with_variables(true)),
+        request(),
+    )
+    .await;
     let expected = json::to_string(&request().variables).unwrap();
     let expected = format!("parse: has graphql.variables={expected}");
     assert!(variables.contains(&expected), "{variables:?}");
 
-    let errors = told(|extension| extension.with_error_messages(true), request()).await;
+    let errors = told(
+        |extension| extension.with_options(TellOptions::new().with_error_messages(true)),
+        request(),
+    )
+    .await;
     let expected =
         "fails: error graphql.error.path=fails graphql.error=ann@example.com is not here";
     assert!(errors.iter().any(|line| line == expected), "{errors:?}");
@@ -248,11 +260,13 @@ async fn a_span_that_does_not_record_is_the_only_one() {
     let notes = Notes::default();
     let schema = Schema::build(Query, EmptyMutation, Events)
         .extension(
-            OpenTelemetry::new(notes.clone())
-                .with_document(true)
-                .with_variables(true)
-                .with_error_messages(true)
-                .with_trace_scalars(true),
+            OpenTelemetry::new(notes.clone()).with_options(
+                TellOptions::new()
+                    .with_document(true)
+                    .with_variables(true)
+                    .with_error_messages(true)
+                    .with_scalars(true),
+            ),
         )
         .finish()
         .unwrap();

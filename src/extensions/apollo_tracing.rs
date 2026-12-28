@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
-use std::sync::Arc;
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use chrono::{DateTime, Utc};
 use futures_util::lock::Mutex;
@@ -21,9 +24,8 @@ struct ResolveState {
     field_name: String,
     parent_type: String,
     return_type: String,
-    start_time: DateTime<Utc>,
-    end_time: DateTime<Utc>,
-    start_offset: i64,
+    start_offset: Duration,
+    duration: Duration,
 }
 
 impl Serialize for ResolveState {
@@ -33,13 +35,14 @@ impl Serialize for ResolveState {
         map.serialize_entry("fieldName", &self.field_name)?;
         map.serialize_entry("parentType", &self.parent_type)?;
         map.serialize_entry("returnType", &self.return_type)?;
-        map.serialize_entry("startOffset", &self.start_offset)?;
-        map.serialize_entry(
-            "duration",
-            &(self.end_time - self.start_time).num_nanoseconds(),
-        )?;
+        map.serialize_entry("startOffset", &nanoseconds(self.start_offset))?;
+        map.serialize_entry("duration", &nanoseconds(self.duration))?;
         map.end()
     }
+}
+
+fn nanoseconds(time: Duration) -> u64 {
+    u64::try_from(time.as_nanos()).unwrap_or(u64::MAX)
 }
 
 /// Apollo tracing extension for performance tracing
@@ -61,6 +64,7 @@ impl ExtensionFactory for ApolloTracing {
         Arc::new(ApolloTracingExtension {
             inner: Mutex::new(Inner {
                 start_time: Utc::now(),
+                start: Instant::now(),
                 started: 0,
                 resolves: Default::default(),
             }),
@@ -73,6 +77,9 @@ const MAX_RESOLVERS: usize = 10_000;
 
 struct Inner {
     start_time: DateTime<Utc>,
+    /// The same time. What takes how long goes by it, as the clock of the machine may be
+    /// set in between.
+    start: Instant,
     /// How many resolvers of this response there are so far, up to `MAX_RESOLVERS`.
     started: usize,
     resolves: Vec<ResolveState>,
@@ -93,13 +100,14 @@ impl Extension for ApolloTracingExtension {
             {
                 let mut inner = self.inner.lock().await;
                 inner.start_time = Utc::now();
+                inner.start = Instant::now();
                 inner.started = 0;
                 inner.resolves.clear();
             }
             let resp = next.run(ctx, operation_name).await;
 
             let mut inner = self.inner.lock().await;
-            let end_time = Utc::now();
+            let (end_time, duration) = (Utc::now(), inner.start.elapsed());
             // A subscription has the same extension for the next response.
             let mut resolves = std::mem::take(&mut inner.resolves);
             resolves.sort_by_key(|resolve| resolve.start_offset);
@@ -109,7 +117,7 @@ impl Extension for ApolloTracingExtension {
                     "version": 1,
                     "startTime": inner.start_time.to_rfc3339(),
                     "endTime": end_time.to_rfc3339(),
-                    "duration": (end_time - inner.start_time).num_nanoseconds(),
+                    "duration": nanoseconds(duration),
                     "execution": {
                         "resolvers": resolves
                     }
@@ -129,7 +137,7 @@ impl Extension for ApolloTracingExtension {
                 let mut inner = self.inner.lock().await;
                 let measured = inner.started < MAX_RESOLVERS;
                 inner.started += usize::from(measured);
-                measured.then_some(inner.start_time)
+                measured.then_some(inner.start)
             };
             let Some(started) = started else {
                 return next.run(ctx, info).await;
@@ -138,20 +146,18 @@ impl Extension for ApolloTracingExtension {
             let field_name = info.path_node.field_name().to_string();
             let parent_type = info.parent_type.to_string();
             let return_type = info.return_type.to_string();
-            let start_time = Utc::now();
-            let start_offset = (start_time - started).num_nanoseconds().unwrap_or(i64::MAX);
+            let start = Instant::now();
 
             let res = next.run(ctx, info).await;
-            let end_time = Utc::now();
+            let duration = start.elapsed();
 
             self.inner.lock().await.resolves.push(ResolveState {
                 path,
                 field_name,
                 parent_type,
                 return_type,
-                start_time,
-                end_time,
-                start_offset,
+                start_offset: start.duration_since(started),
+                duration,
             });
             res
         })

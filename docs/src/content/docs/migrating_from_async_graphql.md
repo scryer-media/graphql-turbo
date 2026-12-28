@@ -2554,10 +2554,11 @@ Now, for the same:
 # struct Query;
 # #[Object]
 # impl Query { async fn version(&self) -> &str { "1.0" } }
-use graphql_turbo::extensions::Tracing;
+use graphql_turbo::extensions::{TellOptions, Tracing};
 
+let options = TellOptions::new().with_document(true).with_error_messages(true);
 let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
-    .extension(Tracing::config().with_document(true).with_error_messages(true))
+    .extension(Tracing::with_options(options))
     .finish()
     .unwrap();
 ```
@@ -2575,10 +2576,12 @@ OpenTelemetry::new(tracer)
 Now, for the same:
 
 ```rust,ignore
-OpenTelemetry::new(tracer)
-    .with_document(true)
-    .with_variables(true)
-    .with_error_messages(true)
+OpenTelemetry::new(tracer).with_options(
+    TellOptions::new()
+        .with_document(true)
+        .with_variables(true)
+        .with_error_messages(true),
+)
 ```
 
 ### Federation
@@ -2993,7 +2996,7 @@ A request that was executed has status 200, also with errors in it. One that is 
 | 422 | The document, the variables or the name of the operation do not fit, a limit is passed, or the JSON is no GraphQL request |
 | 405 | A mutation or a subscription with `GET`, or a method other than `GET` and `POST` |
 | 406 | The client accepts neither `application/json` nor `application/graphql-response+json` |
-| 413 | The JSON or a file is larger than its limit |
+| 413 | The JSON or a file is larger than its limit, or there are too many values, files, parts or headers |
 | 415 | The content type is not JSON, or `multipart/form-data` without the feature for it, or the body is encoded |
 
 - A `POST` needs the content type `application/json`. Any type, and none, was read as JSON.

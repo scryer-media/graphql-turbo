@@ -1,12 +1,42 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
+#[cfg(feature = "resolvers")]
+use crate::{
+    Context,
+    hash::IndexMap,
+    registry::{has_visible_type, is_visible},
+};
 use crate::{Object, Result, hash::HashSet, model::__Type, registry};
 
 pub struct __InputValue<'a> {
     pub registry: &'a registry::Registry,
     pub visible_types: &'a HashSet<&'a str>,
     pub input_value: &'a registry::MetaInputValue,
+}
+
+#[cfg(feature = "resolvers")]
+impl<'a> __InputValue<'a> {
+    /// Those that the request may see, of arguments or of the fields of an input object.
+    pub(super) fn visible(
+        registry: &'a registry::Registry,
+        visible_types: &'a HashSet<&'a str>,
+        values: &'a IndexMap<registry::Text, registry::MetaInputValue>,
+        ctx: &Context<'_>,
+        include_deprecated: bool,
+    ) -> Vec<Self> {
+        values
+            .values()
+            .filter(|value| include_deprecated || !value.deprecation().is_deprecated())
+            .filter(|value| is_visible(ctx, value.visible()))
+            .filter(|value| has_visible_type(visible_types, value.ty()))
+            .map(|input_value| Self {
+                registry,
+                visible_types,
+                input_value,
+            })
+            .collect()
+    }
 }
 
 /// Arguments provided to Fields or Directives and the input fields of an

@@ -10,7 +10,7 @@ mod limit_report;
 mod limit_usage;
 #[cfg(feature = "log")]
 mod logger;
-
+mod tell;
 #[cfg(feature = "tracing")]
 mod tracing;
 
@@ -37,8 +37,9 @@ pub use self::limit_usage::LimitUsage;
 pub(crate) use self::limit_usage::LimitsUsed;
 #[cfg(feature = "log")]
 pub use self::logger::Logger;
+pub use self::tell::TellOptions;
 #[cfg(feature = "tracing")]
-pub use self::tracing::{Tracing, TracingConfig};
+pub use self::tracing::Tracing;
 #[cfg(feature = "dynamic-schema")]
 use crate::dynamic::KeptRoot;
 use crate::{
