@@ -865,6 +865,28 @@ macro_rules! shared_setters {
             self
         }
 
+        /// Make the Federation SDL include subscriptions.
+        ///
+        /// Note: Not included by default, in order to be compatible with Apollo
+        /// Server.
+        #[must_use]
+        pub fn enable_subscription_in_federation(mut self) -> Self {
+            self.$($settings).+.federation_subscription = true;
+            self
+        }
+
+        /// Sort the fields of all types by their names, in introspection and the SDL.
+        pub fn with_sorted_fields(mut self) -> Self {
+            self.$($settings).+.sorted_fields = true;
+            self
+        }
+
+        /// Sort the values of all enums by their names, in introspection and the SDL.
+        pub fn with_sorted_enums(mut self) -> Self {
+            self.$($settings).+.sorted_enums = true;
+            self
+        }
+
         /// Register a directive that queries can use, which runs around the resolvers
         /// of the fields that have it. See [`CustomDirective`](crate::CustomDirective).
         ///

@@ -140,16 +140,6 @@ impl<Query, Mutation, Subscription> SchemaBuilder<Query, Mutation, Subscription>
 
     shared_setters!(parts.settings, parts.add_directive);
 
-    /// Make the Federation SDL include subscriptions.
-    ///
-    /// Note: Not included by default, in order to be compatible with Apollo
-    /// Server.
-    #[must_use]
-    pub fn enable_subscription_in_federation(mut self) -> Self {
-        self.parts.settings.federation_subscription = true;
-        self
-    }
-
     /// Override the name of the specified input type.
     #[must_use]
     pub fn override_input_type_description<T: InputType>(mut self, desc: &'static str) -> Self {
@@ -161,18 +151,6 @@ impl<Query, Mutation, Subscription> SchemaBuilder<Query, Mutation, Subscription>
     #[must_use]
     pub fn override_output_type_description<T: OutputType>(mut self, desc: &'static str) -> Self {
         self.parts.registry.set_description(&*T::type_name(), desc);
-        self
-    }
-
-    /// Make all fields sorted on introspection queries.
-    pub fn with_sorted_fields(mut self) -> Self {
-        self.parts.settings.sorted_fields = true;
-        self
-    }
-
-    /// Make all enum variants sorted on introspection queries.
-    pub fn with_sorted_enums(mut self) -> Self {
-        self.parts.settings.sorted_enums = true;
         self
     }
 

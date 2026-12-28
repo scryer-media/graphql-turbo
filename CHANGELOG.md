@@ -315,6 +315,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Dynamic schemas: `SchemaBuilder::enable_subscription_in_federation`,
+  `with_sorted_fields` and `with_sorted_enums`, as for a schema of Rust types.
 - `Response::take_headers_beside_body`, for an integration that sends a response in
   a body of another type than JSON.
 - `http::accepts_multipart_mixed`, which takes every value of `Accept`.

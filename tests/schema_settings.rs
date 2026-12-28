@@ -6,6 +6,7 @@
 
 #![cfg(all(feature = "dynamic-schema", feature = "big-numbers"))]
 
+use futures_util::Stream;
 use graphql_turbo::{
     Bytes, CustomDirective, Directive, EmptyMutation, EmptySubscription, Enum, ErrorCode, Executor,
     ID, IntWidth, PathSegment, Request, Response, SDLExportOptions, SchemaError, SimpleObject,
@@ -450,25 +451,153 @@ struct Shirt {
     color: String,
 }
 
+/// `Shirt`, with nothing in the order of its name.
+fn shirt() -> [dynamic::Type; 2] {
+    [
+        dynamic::Enum::new("Size")
+            .item("SMALL")
+            .item("LARGE")
+            .into(),
+        dynamic::Object::new("Shirt")
+            .field(field("size", TypeRef::named_nn("Size"), value!(null)))
+            .field(field(
+                "color",
+                TypeRef::named_nn(TypeRef::STRING),
+                value!(""),
+            ))
+            .into(),
+    ]
+}
+
 /// Those of a type that is registered after it are too.
 #[test]
 fn all_fields_and_enum_values_are_sorted() {
-    let build = || graphql_turbo::Schema::build(Users, EmptyMutation, EmptySubscription);
-    for builder in [
-        build()
+    const AS_WRITTEN: &str = "type Query {\n\tone: Int!\n}\n\n\
+        type Shirt {\n\tsize: Size!\n\tcolor: String!\n}\n\n\
+        enum Size {\n\tSMALL\n\tLARGE\n}\n\n";
+    const SORTED: &str = "type Query {\n\tone: Int!\n}\n\n\
+        type Shirt {\n\tcolor: String!\n\tsize: Size!\n}\n\n\
+        enum Size {\n\tLARGE\n\tSMALL\n}\n\n";
+
+    let of_types = || graphql_turbo::Schema::build(One, EmptyMutation, EmptySubscription);
+    let made = || {
+        let one = dynamic::Object::new("Query");
+        dynamic::Schema::build("Query", None, None).register(one.field(field(
+            "one",
+            TypeRef::named_nn(TypeRef::INT),
+            value!(1),
+        )))
+    };
+    let with_shirt = |builder: dynamic::SchemaBuilder| {
+        let register = dynamic::SchemaBuilder::register;
+        shirt().into_iter().fold(builder, register)
+    };
+
+    for sdl in [
+        of_types()
+            .register_output_type::<Shirt>()
+            .finish()
+            .unwrap()
+            .sdl(),
+        with_shirt(made()).finish().unwrap().sdl(),
+    ] {
+        assert_eq!(sdl, AS_WRITTEN);
+    }
+    for sdl in [
+        of_types()
             .register_output_type::<Shirt>()
             .with_sorted_fields()
-            .with_sorted_enums(),
-        build()
+            .with_sorted_enums()
+            .finish()
+            .unwrap()
+            .sdl(),
+        of_types()
             .with_sorted_fields()
             .with_sorted_enums()
-            .register_output_type::<Shirt>(),
+            .register_output_type::<Shirt>()
+            .finish()
+            .unwrap()
+            .sdl(),
+        with_shirt(made())
+            .with_sorted_fields()
+            .with_sorted_enums()
+            .finish()
+            .unwrap()
+            .sdl(),
+        with_shirt(made().with_sorted_fields().with_sorted_enums())
+            .finish()
+            .unwrap()
+            .sdl(),
     ] {
-        let sdl = builder.finish().unwrap().sdl();
-        assert!(sdl.contains("enum Size {\n\tLARGE\n\tSMALL\n}"), "{sdl}");
-        assert!(
-            sdl.contains("type Shirt {\n\tcolor: String!\n\tsize: Size!\n}"),
-            "{sdl}"
+        assert_eq!(sdl, SORTED);
+    }
+}
+
+struct One;
+
+#[graphql_turbo::Object(name = "Query")]
+impl One {
+    async fn one(&self) -> i32 {
+        1
+    }
+}
+
+struct Ticks;
+
+#[graphql_turbo::Subscription(name = "Subscription")]
+impl Ticks {
+    async fn ticks(&self) -> impl Stream<Item = i32> {
+        futures_util::stream::iter([1])
+    }
+}
+
+/// The SDL for federation leaves it out unless it is asked for.
+#[test]
+fn the_subscription_is_in_the_sdl_for_federation_if_asked_for() {
+    const LINK: &str = r#"extend schema @link(
+	url: "https://specs.apollo.dev/federation/v2.5",
+	import: ["@key", "@tag", "@shareable", "@inaccessible", "@override", "@external", "@provides", "@requires", "@composeDirective", "@interfaceObject", "@requiresScopes"]
+)
+"#;
+
+    let of_types = || graphql_turbo::Schema::build(One, EmptyMutation, Ticks);
+    let made = || {
+        let int = || TypeRef::named_nn(TypeRef::INT);
+        let ticks = dynamic::SubscriptionField::new("ticks", int(), |_| {
+            dynamic::SubscriptionFieldFuture::new(async {
+                Ok(futures_util::stream::iter([Ok(Value::from(1))]))
+            })
+        });
+        dynamic::Schema::build("Query", None, Some("Subscription"))
+            .register(dynamic::Object::new("Query").field(field("one", int(), value!(1))))
+            .register(dynamic::Subscription::new("Subscription").field(ticks))
+    };
+    let federation = || SDLExportOptions::new().federation();
+
+    for sdl in [
+        of_types().finish().unwrap().sdl_with_options(federation()),
+        made().finish().unwrap().sdl_with_options(federation()),
+    ] {
+        assert_eq!(sdl, format!("type Query {{\n\tone: Int!\n}}\n\n{LINK}"));
+    }
+    for sdl in [
+        of_types()
+            .enable_subscription_in_federation()
+            .finish()
+            .unwrap()
+            .sdl_with_options(federation()),
+        made()
+            .enable_subscription_in_federation()
+            .finish()
+            .unwrap()
+            .sdl_with_options(federation()),
+    ] {
+        assert_eq!(
+            sdl,
+            format!(
+                "type Query {{\n\tone: Int!\n}}\n\n\
+                 type Subscription {{\n\tticks: Int!\n}}\n\n{LINK}"
+            )
         );
     }
 }
