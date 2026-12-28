@@ -15,8 +15,6 @@ use futures_util::{
 };
 
 use super::{Checks, ErrorMapper, Kind, Schema, SchemaInner};
-#[cfg(feature = "dynamic-schema")]
-use crate::dynamic::{resolve_root, run_dynamic_subscription};
 #[cfg(feature = "persisted-queries")]
 use crate::persisted_queries::{LoadError, PersistedQueryManifest};
 use crate::{
@@ -42,6 +40,11 @@ use crate::{
     subscription::{Begun, Responses, run_subscription},
     types::introspection_only,
     validation::{Definitions, Input, check_rules, is_valid_input_value},
+};
+#[cfg(feature = "dynamic-schema")]
+use crate::{
+    dynamic::{Named, resolve_root},
+    subscription::RootSubscription,
 };
 
 impl<Query, Mutation, Subscription> Schema<Query, Mutation, Subscription>
@@ -362,7 +365,10 @@ impl SchemaInner {
                     run_subscription(&self.env, &env, &*objects.subscription).await;
                 }
                 #[cfg(feature = "dynamic-schema")]
-                Kind::Dynamic(types) => run_dynamic_subscription(types, &self.env, &env).await,
+                Kind::Dynamic(types) => {
+                    let root: &dyn RootSubscription<Named> = types;
+                    run_subscription(&self.env, &env, root).await;
+                }
             }
         }
     }

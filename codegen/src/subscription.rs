@@ -2,7 +2,7 @@
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
 use proc_macro2::{Span, TokenStream};
-use quote::{quote, quote_spanned};
+use quote::{ToTokens, quote, quote_spanned};
 use syn::{
     Error, Ident, ImplItem, ItemImpl, Type, TypeImplTrait, TypeParamBound, ext::IdentExt,
     spanned::Spanned,
@@ -21,8 +21,8 @@ use crate::{
     utils::{
         GeneratorResult, Named, Names, allow_async, allow_signatures, description,
         extract_input_args, gen_complexity, gen_directive_calls, get_cfg_attrs, get_crate_path,
-        get_rustdoc, get_type_path_and_name, parse_graphql_attrs, remove_graphql_attrs, some_text,
-        type_name_of, visible_fn, without_lifetimes,
+        get_rustdoc, get_type_path_and_name, mentions, parse_graphql_attrs, remove_graphql_attrs,
+        some_text, type_name_of, visible_fn, without_lifetimes,
     },
 };
 
@@ -201,11 +201,9 @@ pub fn generate(
             }
 
             let params = arguments.params;
-            let read_args = read_args(
-                &crate_name,
-                &Ident::new("Subscribed", Span::call_site()),
-                &params,
-            );
+            let read = |outcome, args: &[_]| {
+                read_args(&crate_name, &Ident::new(outcome, Span::call_site()), args)
+            };
             let use_params = params.iter().map(|arg| &arg.ident.ident);
             let at = Span::call_site().located_at(ty.value_type().span());
             let mut its_name = ident.clone();
@@ -222,18 +220,31 @@ pub fn generate(
             };
             let subscribe = match field.guard.as_ref().or(subscription_args.guard.as_ref()) {
                 Some(guard) => {
+                    // Who is refused is not told what is wrong with the arguments, but for
+                    // those that the guard asks for.
+                    let asked = guard.to_token_stream();
+                    let (first, rest): (Vec<_>, Vec<_>) = (params.iter().cloned())
+                        .partition(|arg| mentions(asked.clone(), &arg.ident.ident));
+                    let (first, rest) = (read("NotStarted", &first), read("NotStarted", &rest));
                     let check = check(&crate_name, guard);
-                    let constructor = constructor("try_subscribe");
+                    let constructor = constructor("subscribe_guarded");
                     let result = if fallible {
-                        code!([call] #call.await.map_err(::std::convert::Into::into))
+                        code! {[call, crate_name]
+                            #call.await.map_err(|err| {
+                                #crate_name::resolver_utils::NotStarted::Refused(
+                                    ::std::convert::Into::into(err)
+                                )
+                            })
+                        }
                     } else {
-                        quote!(#crate_name::Result::Ok(#call.await))
+                        quote!(::std::result::Result::Ok(#call.await))
                     };
-                    code! {[crate_name, constructor, check, result, its]
+                    code! {[constructor, first, check, rest, result, its]
                         #constructor(#its, async move {
+                            #first
                             #check
-                            let result: #crate_name::Result<_> = #result;
-                            result
+                            #rest
+                            #result
                         })
                     }
                 }
@@ -243,13 +254,16 @@ pub fn generate(
                     } else {
                         "subscribe"
                     });
-                    quote!(#constructor(#its, #call))
+                    let read_args = read("Subscribed", &params);
+                    code!([read_args, constructor, its, call]
+                        #read_args
+                        #constructor(#its, #call)
+                    )
                 }
             };
-            subscribes.push(code! {[field_name, read_args, subscribe; cfg_attrs]
+            subscribes.push(code! {[field_name, subscribe; cfg_attrs]
                 #(#cfg_attrs)*
                 #field_name => {
-                    #read_args
                     #subscribe
                 }
             });

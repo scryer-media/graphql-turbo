@@ -1,20 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
-use std::{
-    fmt,
-    fmt::Debug,
-    mem::take,
-    sync::{Arc, atomic::AtomicU64},
-};
+use std::{fmt, fmt::Debug, mem::take, sync::Arc};
 
 use futures_util::{
-    Future, FutureExt, Stream, StreamExt, TryStreamExt,
-    future::{BoxFuture, Either},
-    stream::{BoxStream, select_all},
+    Future, FutureExt, Stream, StreamExt, TryStreamExt, future::BoxFuture, stream::BoxStream,
 };
-
-use graphql_turbo_value::{key_len, object_len};
 
 use super::{
     Directive,
@@ -24,24 +15,22 @@ use super::{
     insert,
 };
 use crate::{
-    Context, Data, Error, Positioned, QueryEnv, QueryPathNode, QueryPathSegment, Response, Result,
-    SchemaEnv, ServerError, ServerResult, Value,
+    Context, ContextSelectionSet, Positioned, Result, ServerResult, Value,
+    apart::boxed,
     dynamic::{
         FieldValue, InputValue, ObjectAccessor, ResolverContext, SchemaError, Type, TypeRef, Types,
         input_value::move_meta_arguments,
         read::read_arguments,
         request::root_value,
-        resolve::{Groups, Merged, collect_fields, resolve},
+        resolve::{Groups, resolve},
     },
-    extensions::ResolveInfo,
-    hash::{HashSet, IndexMap, map_for},
-    merged_fields::differing_root,
+    hash::{IndexMap, map_for},
     parser::types::Field,
     registry::Text,
     registry::{Deprecation, MetaField, MetaType, Registry, SchemaCoordinate},
-    resolver_utils::{pin, resolve_event_with_hooks},
-    response_stream::{ResponseStream, send},
+    resolver_utils::Told,
     schema::no_object,
+    subscription::{EventKind, Message, Messages, NotStarted, RootSubscription, Start},
 };
 
 type BoxResolveFut<'a> = BoxFuture<'a, Result<BoxStream<'a, Result<FieldValue<'a>>>>>;
@@ -269,253 +258,108 @@ impl Subscription {
 
         Ok(())
     }
+}
 
-    /// What a subscription needs until it ends.
-    fn run<'a>(
+impl SubscriptionField {
+    /// Asks the guards, reads the arguments and waits for the resolver to return its
+    /// stream.
+    async fn start<'a>(
         &'a self,
         types: &'a Types,
-        schema_env: &'a SchemaEnv,
-        env: &'a QueryEnv,
-    ) -> impl Future<Output = ()> + Send + 'a {
-        let mut fields = self.root_fields(schema_env, env);
-        // An operation that passed the checks has one field.
-        let single = match &mut fields {
-            Ok(fields) if fields.len() == 1 => fields.pop(),
-            _ => None,
+        ctx: &'a Context<'a>,
+    ) -> Result<Messages<'a, NamedEvent<'a>>, NotStarted> {
+        self.guards.check(ctx).await?;
+        let args = match read_arguments(types, ctx, &self.arguments) {
+            Ok(args) => args,
+            Err(err) => return NotStarted::fail(err),
         };
-        match single {
-            Some((definition, field)) => {
-                Either::Left(run_field(types, schema_env, env, definition, field))
-            }
-            None => Either::Right(pin(run_together(types, schema_env, env, fields))),
-        }
-    }
-
-    fn root_fields(&self, schema_env: &SchemaEnv, env: &QueryEnv) -> ServerResult<RootFields<'_>> {
-        let selection_set = &env.prepared.operation.node.selection_set;
-        let ctx = env.create_context(schema_env, None, selection_set, None);
-        let mut grouped = IndexMap::default();
-        collect_fields(&mut grouped, &self.name, &ctx, &mut HashSet::default())?;
-        for Merged {
-            field, conflict, ..
-        } in grouped.values()
-        {
-            if let Some(difference) = *conflict {
-                return Err(differing_root(field, difference));
-            }
-        }
-        let fields = grouped.into_values().filter_map(|Merged { field, .. }| {
-            let definition = self.fields.get(field.node.name.node.as_str())?;
-            Some((definition, Box::new(field)))
+        let started = (self.resolver_fn)(ResolverContext {
+            ctx,
+            args,
+            parent_value: root_value(ctx.query_env),
         });
-        Ok(fields.collect())
+        let stream = started.0.await?;
+        let ty = &self.ty;
+        Ok(Box::pin(stream.map(move |value| Message {
+            is_last: value.is_err(),
+            value: NamedEvent { types, ty, value },
+        })))
     }
 }
 
-/// Has `send` take the responses of a subscription until it ends.
-pub(crate) async fn run_dynamic_subscription(
-    types: &Types,
-    schema_env: &SchemaEnv,
-    env: &QueryEnv,
-) {
-    let name = schema_env.registry.subscription_type.as_ref();
-    let root = name.and_then(|name| types.by_name.get(name));
-    match root.and_then(Type::as_subscription) {
-        Some(root) => root.run(types, schema_env, env).await,
-        None => send(Response::from_request_errors(vec![no_object()])).await,
-    }
-}
-
-type RootFields<'a> = Vec<(&'a SubscriptionField, Box<Positioned<Field>>)>;
-
-async fn run_together(
-    types: &Types,
-    schema_env: &SchemaEnv,
-    env: &QueryEnv,
-    fields: ServerResult<RootFields<'_>>,
-) {
-    let fields = match fields {
-        Ok(fields) => fields,
-        Err(err) => {
-            let response = Response::from_request_errors(vec![err]);
-            return send(response).await;
-        }
-    };
-    let mut responses = select_all(fields.into_iter().map(|(definition, field)| {
-        Box::pin(ResponseStream::new(run_field(
-            types, schema_env, env, definition, field,
-        )))
-    }));
-    while let Some(response) = responses.next().await {
-        send(response).await;
-    }
-}
-
-/// Each field that waits for a message holds the state of this, so there is nothing in
-/// it that only a message needs.
-// Not an `async fn`, which has its arguments twice: as they came, and as variables.
-#[expect(
-    clippy::manual_async_fn,
-    reason = "an `async fn` holds its arguments twice"
-)]
-fn run_field<'a>(
-    types: &'a Types,
-    schema_env: &'a SchemaEnv,
-    env: &'a QueryEnv,
-    definition: &'a SubscriptionField,
-    field: Box<Positioned<Field>>,
-) -> impl Future<Output = ()> + Send + 'a {
-    async move {
-        let path = QueryPathNode {
-            parent: None,
-            segment: QueryPathSegment::Name(&field.node.response_key().node),
+/// The root is the one of these types that the registry names.
+impl RootSubscription<Named> for Types {
+    fn subscribe<'a>(&'a self, ctx: &'a Context<'a>) -> Start<'a, Named> {
+        let name = ctx.schema_env.registry.subscription_type.as_ref();
+        let root = name.and_then(|name| self.by_name.get(name));
+        let Some(root) = root.and_then(Type::as_subscription) else {
+            return Start::Failed(Box::new(no_object()));
         };
-        let ctx = env.create_context(schema_env, Some(path), &*field, None);
-        let mut messages = {
-            let started = pin(start(types, definition, &ctx)).await;
-            match started {
-                Ok(messages) => messages,
+        match root.fields.get(ctx.item.node.name.node.as_str()) {
+            Some(field) => Start::Later(Box::pin(field.start(self, ctx))),
+            None => Start::Unknown,
+        }
+    }
+}
+
+/// The events of a schema whose types have names. An event says nothing of its type,
+/// which its field has.
+pub(crate) enum Named {}
+
+pub(crate) struct NamedEvent<'a> {
+    types: &'a Types,
+    ty: &'a TypeRef,
+    value: Result<FieldValue<'a>>,
+}
+
+impl EventKind for Named {
+    type Event<'a> = NamedEvent<'a>;
+
+    fn resolve<'a>(
+        event: &'a Self::Event<'_>,
+        ctx: &'a ContextSelectionSet<'_>,
+        field: &'a Positioned<Field>,
+        told: &'a Told<'_>,
+    ) -> impl Future<Output = ServerResult<Value>> + Send + 'a {
+        event.resolve(ctx, field, told.unwanted)
+    }
+
+    /// All that is in it was noted, but a null is not.
+    fn noted(value: &Value) -> usize {
+        match value {
+            Value::Null => 0,
+            value => value.uncharged(),
+        }
+    }
+}
+
+impl NamedEvent<'_> {
+    /// Resolves it with the selection set of its field. The `unwanted` extensions are not
+    /// told of the items in it.
+    fn resolve<'a>(
+        &'a self,
+        ctx: &'a ContextSelectionSet<'_>,
+        field: &'a Positioned<Field>,
+        unwanted: u32,
+    ) -> BoxFuture<'a, ServerResult<Value>> {
+        boxed(move || async move {
+            let value = match &self.value {
+                Ok(value) => value,
                 Err(err) => {
-                    // There is no stream, so this is the only response.
-                    let send = pin(async {
-                        let response = Response::from_request_errors(vec![err]);
-                        send(response).await;
-                    });
-                    return send.await;
+                    let err = err.clone().into_server_error(field.pos);
+                    return Err(ctx.set_error_path(err));
                 }
-            }
-        };
-        loop {
-            let (is_last, respond) = {
-                let Some(value) = messages.next().await else {
-                    break;
-                };
-                // The stream ends with an error of its own.
-                let is_last = value.is_err();
-                let value = value.map_err(|err| place(&ctx, err));
-                let ctx = &ctx;
-                let field = MessageField {
-                    types,
-                    ctx,
-                    definition,
-                };
-                (is_last, pin(field.respond(value)))
             };
-            respond.await;
-            if is_last {
-                break;
-            }
-        }
-    }
-}
-
-fn place(ctx: &Context<'_>, err: Error) -> ServerError {
-    ctx.set_error_path(err.into_server_error(ctx.item.pos))
-}
-
-/// Waits for the resolver to return its stream.
-async fn start<'a>(
-    types: &'a Types,
-    definition: &'a SubscriptionField,
-    ctx: &'a Context<'a>,
-) -> ServerResult<BoxStream<'a, Result<FieldValue<'a>>>> {
-    let guards = &definition.guards;
-    guards.check(ctx).await.map_err(|err| place(ctx, err))?;
-    let args = read_arguments(types, ctx, &definition.arguments)?;
-    let started = (definition.resolver_fn)(ResolverContext {
-        ctx,
-        args,
-        parent_value: root_value(ctx.query_env),
-    });
-    started.0.await.map_err(|err| place(ctx, err))
-}
-
-/// A field of the root whose messages have a response each.
-struct MessageField<'a> {
-    types: &'a Types,
-    ctx: &'a Context<'a>,
-    definition: &'a SubscriptionField,
-}
-
-impl<'a> MessageField<'a> {
-    /// The response to a message, which is executed like a query of its own.
-    async fn respond(self, message: ServerResult<FieldValue<'a>>) {
-        let (field, message) = (&self, &message);
-        let run = |data: Option<Data>| async move { field.execute(message, data.as_ref()).await };
-        let env = self.ctx.query_env;
-        let response = env
-            .extensions
-            .execute(env.prepared.name.as_deref(), run)
-            .await;
-        send(response).await;
-    }
-
-    async fn execute(
-        &self,
-        message: &ServerResult<FieldValue<'_>>,
-        execute_data: Option<&Data>,
-    ) -> Response {
-        let field = self.ctx.item;
-        let ty = &self.definition.ty;
-        // Other fields go on at the same time, and their errors are not of this one.
-        let mut env = self.ctx.query_env.clone();
-        env.start_event();
-        let mut ctx = self.ctx.clone();
-        ctx.query_env = &env;
-        ctx.execute_data = execute_data;
-
-        let key = &field.node.response_key().node;
-        let registry = &self.ctx.schema_env.registry;
-        let info = ResolveInfo {
-            path_node: &QueryPathNode {
-                parent: None,
-                segment: QueryPathSegment::Name(key),
-            },
-            parent_type: registry.subscription_type.as_deref().unwrap_or_default(),
-            return_type: &ty.to_string(),
-            name: field.node.name.node.as_str(),
-            alias: field.node.alias.as_ref().map(|alias| alias.node.as_str()),
-            is_for_introspection: false,
-            field: &field.node,
-        };
-        let unwanted =
-            env.extensions
-                .unwanted(&AtomicU64::new(0), info.parent_type, info.name, false);
-        // An event's explicit null is absent output, not the object placeholder
-        // supported by query resolvers.
-        let groups = Groups::default();
-        let mut resolve = std::pin::pin!(async {
-            let value = message.as_ref().map_err(Clone::clone)?;
-            let value = (value.as_value() != Some(&Value::Null)).then_some(value);
-            resolve(self.types, &ctx, &groups, ty, value, unwanted).await
-        });
-        let result = resolve_event_with_hooks(&ctx, unwanted, info, &mut resolve).await;
-        let result = match result {
-            Err(err) if ty.is_nullable() => {
-                ctx.add_error(err);
-                Ok(None)
-            }
-            result => result,
-        };
-
-        // All that is in the value was noted when it was made.
-        let (mut response, uncounted) = match result {
-            Ok(value) => {
-                let value = value.unwrap_or_default();
-                let len = if matches!(value, Value::Null) {
-                    Value::Null.json_len()
-                } else {
-                    0
-                };
-                let mut map = IndexMap::default();
-                map.insert(key.clone(), value);
-                let around = object_len(1) + key_len(key);
-                (Response::new(Value::Object(map)), around + len)
-            }
-            Err(err) => (Response::from_errors(vec![err]), 0),
-        };
-        env.finish(self.ctx.schema_env, &mut response, uncounted);
-        response
+            let env = ctx.query_env;
+            let ctx = env.create_context(ctx.schema_env, ctx.path_node, field, ctx.execute_data);
+            let groups = Groups::default();
+            // A null is no event of an object without a value, as it would be for the
+            // resolver of a query, but null.
+            let is_null = value.as_value() == Some(&Value::Null);
+            let value = (!is_null).then_some(value);
+            let value = resolve(self.types, &ctx, &groups, self.ty, value, unwanted).await?;
+            Ok(value.unwrap_or_default())
+        })
     }
 }
 

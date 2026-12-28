@@ -157,6 +157,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   also with a larger `max_batch_size`. The representations of `_entities` are such a list.
   Fields with a `batch` resolver, and fields beside them, count as well: each is one field
   for all objects of the list. A list began all of them at once.
+- Dynamic schemas: a subscription runs as in a schema of Rust types.
+  - A field that the subscription does not have, in a document that `ValidationMode::Fast`
+    or an extension lets pass, is the error `Cannot query field "x" on type
+    "Subscription".`, with the code `GRAPHQL_VALIDATION_FAILED`. The stream ended without
+    a response.
+  - The `data` of an event is text that is JSON already, as that of a query is. Code that
+    matches on `Value::Object` calls `Value::into_tree` first.
+- A field of a `#[Subscription]` asks its guard before it reads its arguments, as a field of
+  an object does: where both fail, the error is that of the guard. Arguments that the guard
+  uses are read before it.
 
 ### Fixed
 

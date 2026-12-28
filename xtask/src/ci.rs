@@ -553,6 +553,8 @@ fn miri(chosen: &Chosen) -> bool {
         "subscription",
         "--test",
         "dynamic_subscription_completion",
+        "--test",
+        "one_subscription_path",
     ];
     // Each seed is another order of the threads.
     const THREADS: &[&str] = &[

@@ -618,7 +618,7 @@ impl Lists {
 mod named {
     use std::{future::ready, hint::black_box};
 
-    use futures_util::FutureExt;
+    use futures_util::{FutureExt, StreamExt, stream};
     use graphql_turbo::{ScalarType, Value, dynamic::*};
 
     use super::Held;
@@ -736,10 +736,21 @@ mod named {
             .field(rows("called", "Called"))
             .field(rows("nested", "Nesting"))
             .field(rows("arguments", "Arguments"));
+        // 100 events.
+        let events = SubscriptionField::new("held", TypeRef::named_nn("Held"), |ctx| {
+            SubscriptionFieldFuture::new(async move {
+                let rows = ctx.data::<Vec<Held>>()?.iter();
+                Ok(stream::iter(
+                    rows.map(|row| Ok(FieldValue::borrowed_any(row))),
+                ))
+            })
+        });
+        let builder = Schema::build("Query", None, Some("Events"));
         let schema = [held(), called(), nesting(), arguments(), query]
             .into_iter()
-            .fold(Schema::build("Query", None, None), SchemaBuilder::register)
+            .fold(builder, SchemaBuilder::register)
             .register(sent())
+            .register(Subscription::new("Events").field(events))
             .data(vec![row.clone(); 100])
             .document_cache(super::cache())
             .finish()
@@ -762,6 +773,11 @@ mod named {
                 assert!(response.is_ok(), "{:?}", response.errors);
             });
         }
+        super::measure("dyn-events", 1000, || {
+            let events = schema.execute_stream("subscription { held { a b c } }");
+            let events = events.filter(|event| ready(event.is_ok())).count();
+            assert_eq!(events.now_or_never(), Some(100));
+        });
     }
 }
 
