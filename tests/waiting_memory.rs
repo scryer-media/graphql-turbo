@@ -207,7 +207,7 @@ fn a_row_that_waits_takes_little_memory() {
     ] {
         let (_, peak) = run(16 * KB, query);
         println!("{query}: {} bytes for each row", peak / ROWS);
-        assert!(peak <= 640 * ROWS, "{query}: {} bytes", peak / ROWS);
+        assert!(peak <= 624 * ROWS, "{query}: {} bytes", peak / ROWS);
     }
 }
 
