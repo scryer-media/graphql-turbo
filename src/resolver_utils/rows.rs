@@ -887,6 +887,12 @@ async fn resolve_objects<'a>(
     )
     .await;
 
+    let written = Written {
+        objects,
+        plan,
+        serial,
+        scope: &scope,
+    };
     let mut out = JsonWriter::default();
     let mut room = Room::new(0, rows.len());
     let mut cells = Vec::with_capacity(rows.len());
@@ -900,30 +906,19 @@ async fn resolve_objects<'a>(
         let from = out.mark();
         let late_before = late.len();
         let mut wait = |planned, hole| late.push(LateField { at, planned, hole });
-        cells.push(
-            match write_object(
-                objects,
-                at,
-                plan,
-                serial,
-                &scope,
-                &mut columns,
-                &mut out,
-                &mut wait,
-            ) {
-                Ok(()) => Cell::Text(from, out.mark()),
-                Err(err) => {
-                    // The places of its late fields go with its text. The next
-                    // object may get places with the same numbers.
-                    out.rollback(before);
-                    late.truncate(late_before);
-                    let (planned, err) = *err;
-                    // One of the whole column has no path yet.
-                    let ctx = field_context(&place.base, path, planned);
-                    Cell::Error(Box::new(ctx.complete_error_path(err)))
-                }
-            },
-        );
+        cells.push(match written.write(at, &mut columns, &mut out, &mut wait) {
+            Ok(()) => Cell::Text(from, out.mark()),
+            Err(err) => {
+                // The places of its late fields go with its text. The next
+                // object may get places with the same numbers.
+                out.rollback(before);
+                late.truncate(late_before);
+                let (planned, err) = *err;
+                // One of the whole column has no path yet.
+                let ctx = field_context(&place.base, path, planned);
+                Cell::Error(Box::new(ctx.complete_error_path(err)))
+            }
+        });
         if scope.check(&mut out).is_err() {
             return Column::nulls(picks.len());
         }
@@ -1081,37 +1076,44 @@ async fn resolve_columns<'r>(
     futures_util::future::join_all(columns).await
 }
 
-/// Writes one of the objects. An error comes with the field it is in.
-fn write_object<'r>(
-    objects: &[ObjectRef<'_>],
-    at: usize,
+/// The objects that are written one after the other, and what is the same for them.
+struct Written<'r, 'o> {
+    objects: &'r [ObjectRef<'o>],
     plan: &'r Plan,
     serial: bool,
-    scope: &WriteScope<'_>,
-    columns: &mut [Column],
-    out: &mut JsonWriter,
-    wait: &mut dyn FnMut(&'r PlannedField, usize),
-) -> Result<(), Box<(&'r PlannedField, ServerError)>> {
-    let mut columns = columns.iter_mut();
-    for planned in &plan.fields {
-        begin_field(planned, out);
-        match planned.source {
-            Source::Typename => out.string(&plan.type_name),
-            Source::Now(slot) if !serial => {
-                let mark = out.mark();
-                if !write_held(&objects[at], planned, slot, scope, out) {
-                    out.rollback(mark);
-                    wait(planned, out.hole());
+    scope: &'r WriteScope<'r>,
+}
+
+impl<'r> Written<'r, '_> {
+    /// Writes one of the objects. An error comes with the field it is in.
+    fn write(
+        &self,
+        at: usize,
+        columns: &mut [Column],
+        out: &mut JsonWriter,
+        wait: &mut dyn FnMut(&'r PlannedField, usize),
+    ) -> Result<(), Box<(&'r PlannedField, ServerError)>> {
+        let mut columns = columns.iter_mut();
+        for planned in &self.plan.fields {
+            begin_field(planned, out);
+            match planned.source {
+                Source::Typename => out.string(&self.plan.type_name),
+                Source::Now(slot) if !self.serial => {
+                    let mark = out.mark();
+                    if !write_held(&self.objects[at], planned, slot, self.scope, out) {
+                        out.rollback(mark);
+                        wait(planned, out.hole());
+                    }
                 }
+                _ => match columns.next() {
+                    Some(column) => column
+                        .write(at, out)
+                        .map_err(|err| Box::new((planned, err)))?,
+                    None => out.null(),
+                },
             }
-            _ => match columns.next() {
-                Some(column) => column
-                    .write(at, out)
-                    .map_err(|err| Box::new((planned, err)))?,
-                None => out.null(),
-            },
         }
+        end_object(self.plan, out);
+        Ok(())
     }
-    end_object(plan, out);
-    Ok(())
 }
