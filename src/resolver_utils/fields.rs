@@ -4,7 +4,7 @@
 use std::{
     future::{Future, poll_fn},
     pin::Pin,
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::atomic::{AtomicU32, AtomicUsize, Ordering},
     task::{Poll, Waker, ready},
 };
 
@@ -31,7 +31,7 @@ use crate::{
         turns::{BLOCK, Turns},
         value::{Wrote, write_leaf, write_now, write_view},
     },
-    spent::{Ahead, Kept, Noted, Spent, Waits},
+    spent::{Ahead, Kept, Noted, Spent},
     types::introspection_only,
 };
 
@@ -68,6 +68,7 @@ pub(crate) async fn resolve_object<'a>(
         },
         each: every || hooks,
         every,
+        waiting: AtomicU32::new(0),
         // Not kept beside, where the future would have room for it twice.
         scope: WriteScope::new(ctx),
         plan,
@@ -83,7 +84,7 @@ pub(crate) async fn resolve_object<'a>(
     let rows = Row::<Context<'a>>::bytes(listed);
     // The resolvers of plain fields borrow these. An object has one most often.
     let (one, many);
-    let mut fields = Fields::new(parallel, set.scope.spent());
+    let mut fields = Fields::new(parallel);
     fields.together = if straight {
         Together::beside(rows, Ahead::NONE)
     } else {
@@ -564,13 +565,10 @@ struct Fields<'a> {
     late_left: u32,
     /// The values in the slots.
     kept: Kept,
-    /// The fields that wait, but for one: the item of a list that the object is counts
-    /// for that.
-    waits: Waits<'a>,
 }
 
 impl<'a> Fields<'a> {
-    const fn new(parallel: bool, spent: &'a Spent) -> Self {
+    const fn new(parallel: bool) -> Self {
         Fields {
             step: Step::Start,
             parallel,
@@ -587,7 +585,6 @@ impl<'a> Fields<'a> {
             beside: None,
             kept: Kept::new(),
             together: Together::beside(0, Ahead::NONE),
-            waits: Waits::new(spent),
         }
     }
 
@@ -623,7 +620,7 @@ impl<'a> Fields<'a> {
             if self.unresolved > 0 {
                 // Of those that run one after the other only one was begun.
                 if self.parallel {
-                    self.waits.add_others(self.unresolved);
+                    set.count_waiting(self.unresolved);
                 }
                 self.check_kept(set)?;
                 return Poll::Pending;
@@ -635,7 +632,7 @@ impl<'a> Fields<'a> {
         if self.late_left == 0 {
             Poll::Ready(self.finish(set))
         } else {
-            self.waits.add_others(self.late_left as usize);
+            set.count_waiting(self.late_left as usize);
             self.check_kept(set)?;
             Poll::Pending
         }
@@ -1292,9 +1289,31 @@ struct Set<'a> {
     each: bool,
     /// Whether it is all of them.
     every: bool,
+    /// How many fields the request counts as waiting, see [`Self::count_waiting`]. It is
+    /// here as there is room next to these.
+    waiting: AtomicU32,
+}
+
+impl Drop for Set<'_> {
+    #[inline]
+    fn drop(&mut self) {
+        self.scope.spent().remove_others(*self.waiting.get_mut());
+    }
 }
 
 impl<'a> Set<'a> {
+    /// Counts the fields that wait until the object is done, but for one: the item of a
+    /// list that the object is counts for that.
+    #[inline]
+    fn count_waiting(&self, fields: usize) {
+        // Only the task of the object is here.
+        let counted = self.waiting.load(Ordering::Relaxed);
+        if fields > counted as usize + 1 {
+            let counted = self.scope.spent().add_others(counted, fields);
+            self.waiting.store(counted, Ordering::Relaxed);
+        }
+    }
+
     fn context(&self, planned: &'a PlannedField) -> Context<'a> {
         self.scope.context(self.ctx.path_node.as_ref(), planned)
     }

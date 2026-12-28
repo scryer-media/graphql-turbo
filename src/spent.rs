@@ -105,6 +105,24 @@ pub(crate) fn parse_document(
 }
 
 impl Spent {
+    /// Counts all but one of the `waiting` that wait together, of which `counted` are
+    /// already. Returns how many are then, for [`Self::remove_others`].
+    #[inline(never)]
+    pub(crate) fn add_others(&self, counted: u32, waiting: usize) -> u32 {
+        // More do not fit in memory.
+        let others = u32::try_from(waiting.saturating_sub(1)).unwrap_or(u32::MAX);
+        let more = others.saturating_sub(counted);
+        self.pending.fetch_add(more, Ordering::Relaxed);
+        counted + more
+    }
+
+    #[inline]
+    pub(crate) fn remove_others(&self, counted: u32) {
+        if counted > 0 {
+            self.pending.fetch_sub(counted, Ordering::Relaxed);
+        }
+    }
+
     /// Notes some more of the response of one request, which one task writes.
     #[inline]
     pub(crate) fn add_own_bytes(&self, count: usize) {
@@ -275,26 +293,15 @@ impl<'a> Waits<'a> {
     #[inline]
     pub(crate) fn add_others(&mut self, count: usize) {
         if count > self.count as usize + 1 {
-            self.add_up_to(count - 1);
+            self.count = self.spent.add_others(self.count, count);
         }
-    }
-
-    #[inline(never)]
-    fn add_up_to(&mut self, count: usize) {
-        // More do not fit in memory.
-        let count = u32::try_from(count).unwrap_or(u32::MAX);
-        let more = count.saturating_sub(self.count);
-        self.count += more;
-        self.spent.pending.fetch_add(more, Ordering::Relaxed);
     }
 }
 
 impl Drop for Waits<'_> {
     #[inline]
     fn drop(&mut self) {
-        if self.count > 0 {
-            self.spent.pending.fetch_sub(self.count, Ordering::Relaxed);
-        }
+        self.spent.remove_others(self.count);
     }
 }
 
