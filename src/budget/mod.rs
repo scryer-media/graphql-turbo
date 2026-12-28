@@ -12,11 +12,7 @@ use graphql_turbo_value::{Value as InputValue, Variables};
 
 use crate::{
     ErrorCode, PathSegment, Pos, Response, ServerError, ServerResult, Value,
-    document_cache::PreparedOperation,
-    error::InputErrorParts,
-    error_order,
-    parser::{self, ItemBudget, parse_query_within, types::ExecutableDocument},
-    validation::Limits,
+    document_cache::PreparedOperation, error::InputErrorParts, error_order, validation::Limits,
 };
 
 /// What only the requests of a batch count together.
@@ -76,31 +72,15 @@ impl Batch {
         )
         .with_limit(limit, None))
     }
-}
 
-/// Parses the document of a request. All that are parsed for a batch have no more items
-/// together than one may have.
-pub(crate) fn parse_document(
-    query: &str,
-    limit: usize,
-    batch: Option<&Batch>,
-) -> ServerResult<ExecutableDocument> {
-    let before = batch.map_or(0, |batch| batch.items.load(Ordering::Relaxed));
-    let allowed = limit.saturating_sub(before);
-    let mut budget = ItemBudget::new(allowed);
-    let document = parse_query_within(query, &mut budget);
-    if let Some(batch) = batch {
-        let taken = allowed - budget.left();
-        batch.items.fetch_add(taken, Ordering::Relaxed);
+    /// How many items a document may have, if one may have so many without the others.
+    pub(crate) fn items_left(&self, limit: usize) -> usize {
+        limit.saturating_sub(self.items.load(Ordering::Relaxed))
     }
-    document.map_err(|err| {
-        let is_limit = matches!(err, parser::Error::TooManyItems { .. });
-        let err = ServerError::from(err);
-        match is_limit {
-            true => err.with_limit(limit, None),
-            false => err,
-        }
-    })
+
+    pub(crate) fn add_items(&self, count: usize) {
+        self.items.fetch_add(count, Ordering::Relaxed);
+    }
 }
 
 impl Spent {
@@ -805,7 +785,10 @@ mod tests {
     use futures_util::FutureExt;
 
     use super::*;
-    use crate::{EmptyMutation, EmptySubscription, Name, Object, Request, Schema, value};
+    use crate::{
+        EmptyMutation, EmptySubscription, Name, Object, Request, Schema, request::parse_document,
+        value,
+    };
 
     /// Reads a list of so many numbers in so many fields, and says how many were
     /// weighed for it.

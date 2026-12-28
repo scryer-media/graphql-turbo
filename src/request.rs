@@ -17,11 +17,11 @@ use crate::http::RequestOptions;
 #[cfg(feature = "persisted-queries")]
 use crate::persisted_queries::QueryHash;
 use crate::{
-    Data, Extensions, ParseRequestError, ServerError, UploadValue, Value, Variables,
-    budget::{Batch, parse_document},
+    Data, Extensions, ParseRequestError, ServerError, ServerResult, UploadValue, Value, Variables,
+    budget::Batch,
     http::{Condition, ResponseFormat},
     members::read_members,
-    parser::{ItemBudget, types::ExecutableDocument},
+    parser::{self, ItemBudget, parse_query_within, types::ExecutableDocument},
     persisted_queries::{Received, Sent},
     schema::IntrospectionMode,
 };
@@ -352,6 +352,29 @@ impl Debug for Request {
         request.field("persisted_query", &self.persisted_query);
         request.finish()
     }
+}
+
+/// Parses the document of a request. All that are parsed for a batch have no more items
+/// together than one may have.
+pub(crate) fn parse_document(
+    query: &str,
+    limit: usize,
+    batch: Option<&Batch>,
+) -> ServerResult<ExecutableDocument> {
+    let allowed = batch.map_or(limit, |batch| batch.items_left(limit));
+    let mut budget = ItemBudget::new(allowed);
+    let document = parse_query_within(query, &mut budget);
+    if let Some(batch) = batch {
+        batch.add_items(allowed - budget.left());
+    }
+    document.map_err(|err| {
+        let is_limit = matches!(err, parser::Error::TooManyItems { .. });
+        let err = ServerError::from(err);
+        match is_limit {
+            true => err.with_limit(limit, None),
+            false => err,
+        }
+    })
 }
 
 /// Batch support for GraphQL requests, which is either a single query, or an
