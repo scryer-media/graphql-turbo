@@ -211,7 +211,7 @@ fn deep_arguments_of_deep_queries() {
         r#"{"list":"#.repeat(levels - 1),
         "}".repeat(levels - 1)
     );
-    let variables = Variables::from_json(serde_json::from_str(&json).unwrap());
+    let variables: Variables = serde_json::from_str(&json).unwrap();
     let request = Request::new(format!("query($nest: Nest!) {query}")).variables(variables);
     let response = execute(2048, &schema(true), request);
     assert_eq!(response.errors, []);

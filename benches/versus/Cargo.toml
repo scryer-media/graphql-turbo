@@ -10,6 +10,7 @@ publish = false
 graphql-turbo = { path = "../..", default-features = false, features = [
   "dataloader",
   "dynamic-schema",
+  "multipart",
   "serde_json",
   "tokio",
 ] }
