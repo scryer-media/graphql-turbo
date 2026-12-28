@@ -313,6 +313,8 @@ impl Cursor<'_> {
             let pos = self.pos();
             self.eat(b'@');
             let name = self.name()?;
+            #[cfg(feature = "incremental-delivery")]
+            self.budget.note_directive(&name.node);
             let arguments = self.arguments::<V, A>()?;
             self.push(&list, directive(pos, name, arguments), counted);
         }

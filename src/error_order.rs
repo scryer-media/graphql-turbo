@@ -195,7 +195,13 @@ mod tests {
 
     fn sorted(errors: &[(&str, &str)]) -> String {
         let query = "{ first rows { b ...F a } last } fragment F on Row { c a b { d } }";
-        let operation = PreparedOperation::new(parse_query(query).unwrap(), None, None);
+        let operation = PreparedOperation::new(
+            parse_query(query).unwrap(),
+            None,
+            None,
+            #[cfg(feature = "incremental-delivery")]
+            true,
+        );
         let mut errors: Vec<_> = errors.iter().map(|(path, name)| at(path, name)).collect();
         sort_errors(&mut errors, &operation.ok().unwrap());
         let names: Vec<_> = errors.iter().map(|error| error.message.as_str()).collect();

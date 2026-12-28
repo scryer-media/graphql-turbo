@@ -419,6 +419,25 @@ pub(crate) fn parse_document(
     limits: &Limits,
     batch: Option<&Batch>,
 ) -> ServerResult<(ExecutableDocument, usize)> {
+    let read = read_document(query, limits, batch)?;
+    Ok((read.document, read.items))
+}
+
+/// What there is to know of a document once it is parsed.
+pub(crate) struct Read {
+    pub(crate) document: ExecutableDocument,
+    pub(crate) items: usize,
+    /// Whether it has a `@defer` or a `@stream` somewhere.
+    #[cfg(feature = "incremental-delivery")]
+    pub(crate) has_later: bool,
+}
+
+/// [`parse_document`] for who asks for more of it.
+pub(crate) fn read_document(
+    query: &str,
+    limits: &Limits,
+    batch: Option<&Batch>,
+) -> ServerResult<Read> {
     let limit = limits.document_items;
     let allowed = batch.map_or(limit, |batch| batch.items_left(limit));
     let mut budget = ItemBudget::new(allowed);
@@ -428,7 +447,12 @@ pub(crate) fn parse_document(
     }
     let items = allowed - budget.left();
     match document {
-        Ok(document) => Ok((document, items)),
+        Ok(document) => Ok(Read {
+            document,
+            items,
+            #[cfg(feature = "incremental-delivery")]
+            has_later: budget.has_later(),
+        }),
         Err(err @ parser::Error::TooManyItems { pos, .. }) => {
             let code = ErrorCode::TooManyDocumentItems;
             Err(limits.refuse(code, err.to_string(), Some(pos), None))

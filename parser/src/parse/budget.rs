@@ -21,6 +21,8 @@
 #[derive(Debug)]
 pub struct ItemBudget {
     left: usize,
+    #[cfg(feature = "incremental-delivery")]
+    has_later: bool,
 }
 
 impl ItemBudget {
@@ -30,7 +32,25 @@ impl ItemBudget {
     /// Allows so many items, for all documents together that it is used for.
     #[must_use]
     pub const fn new(items: usize) -> Self {
-        Self { left: items }
+        Self {
+            left: items,
+            #[cfg(feature = "incremental-delivery")]
+            has_later: false,
+        }
+    }
+
+    /// Whether one of the documents has a `@defer` or a `@stream`.
+    #[cfg(feature = "incremental-delivery")]
+    #[must_use]
+    pub const fn has_later(&self) -> bool {
+        self.has_later
+    }
+
+    /// Notes the name of a directive.
+    #[cfg(feature = "incremental-delivery")]
+    #[inline]
+    pub(super) fn note_directive(&mut self, name: &str) {
+        self.has_later |= matches!(name, "defer" | "stream");
     }
 
     /// For text that no client has a say in.

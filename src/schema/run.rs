@@ -39,7 +39,7 @@ use crate::{
     },
     persisted_queries::{Lookup, Origin, PersistedQueryError},
     registry::Registry,
-    request::{parse_document, parsed_before, share_limits},
+    request::{parsed_before, read_document, share_limits},
     resolver_utils::{Root, View, resolve_object},
     response_stream::ResponseStream,
     subscription::{Begun, Responses, run_subscription},
@@ -804,6 +804,10 @@ async fn prepare_request(
     // cache of documents have it.
     let mut parsed: Option<Box<Parsed>> = None;
 
+    // Unless the parser says that nothing in the document comes later, it is looked for.
+    #[cfg(feature = "incremental-delivery")]
+    let mut may_have_later = true;
+
     let parsed_query = request.parsed_query.take();
     let was_parsed = parsed_query.is_some();
     let parse = || {
@@ -818,8 +822,13 @@ async fn prepare_request(
             return parsed_before(&ahead.document, items, limits, Some(&request.query));
         }
         let batch = request.batch.as_deref();
-        let (document, items) = parse_document(&request.query, limits, batch)?;
-        let document = Arc::new(document);
+        let read = read_document(&request.query, limits, batch)?;
+        #[cfg(feature = "incremental-delivery")]
+        {
+            // An extension may put another document in its place.
+            may_have_later = read.has_later || !extensions.is_empty();
+        }
+        let (document, items) = (Arc::new(read.document), read.items);
         if documents.is_some() || used.is_some() {
             parsed = Some(Box::new(Parsed {
                 document: document.clone(),
@@ -967,6 +976,8 @@ async fn prepare_request(
             Arc::unwrap_or_clone(document),
             operation_name,
             Some(&request.variables),
+            #[cfg(feature = "incremental-delivery")]
+            may_have_later,
         )
         .map(Prepared::once),
     }?;

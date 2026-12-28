@@ -301,6 +301,8 @@ impl KnownDocument {
             selected.operation.clone(),
             self.document.fragments.clone(),
             variables,
+            #[cfg(feature = "incremental-delivery")]
+            true,
         )?);
         if prepared.len() == MAX_PREPARED {
             prepared.remove(0);
@@ -414,6 +416,7 @@ impl PreparedOperation {
         document: ExecutableDocument,
         operation_name: Option<&str>,
         variables: Option<&Variables>,
+        #[cfg(feature = "incremental-delivery")] may_have_later: bool,
     ) -> Result<Self, ServerError> {
         let ExecutableDocument {
             operations,
@@ -432,7 +435,14 @@ impl PreparedOperation {
             }
         };
         let (name, operation) = selected.ok_or_else(|| no_operation(operation_name))?;
-        Self::of(name, operation, fragments, variables)
+        Self::of(
+            name,
+            operation,
+            fragments,
+            variables,
+            #[cfg(feature = "incremental-delivery")]
+            may_have_later,
+        )
     }
 
     /// The same for an operation that was found already.
@@ -441,6 +451,8 @@ impl PreparedOperation {
         mut operation: Positioned<OperationDefinition>,
         mut fragments: IndexMap<Name, Positioned<FragmentDefinition>>,
         variables: Option<&Variables>,
+        // If not, nothing in it comes later, and it is not looked for.
+        #[cfg(feature = "incremental-delivery")] may_have_later: bool,
     ) -> Result<Self, ServerError> {
         // The maps are not shared with the document.
         let mut size = size_of::<Self>() + size::map(&fragments);
@@ -477,10 +489,11 @@ impl PreparedOperation {
         let variables = DefinitionIndex::new(&operation.node.variable_definitions);
         size += variables.size();
         #[cfg(feature = "incremental-delivery")]
-        let has_later = has_later(&operation.node.selection_set.node)
-            || fragments
-                .values()
-                .any(|fragment| has_later(&fragment.node.selection_set.node));
+        let has_later = may_have_later
+            && (has_later(&operation.node.selection_set.node)
+                || fragments
+                    .values()
+                    .any(|fragment| has_later(&fragment.node.selection_set.node)));
         Ok(Self {
             #[cfg(feature = "incremental-delivery")]
             in_one: has_later.then(OnceLock::new),
