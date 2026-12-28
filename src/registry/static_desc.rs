@@ -173,8 +173,7 @@ impl TypeRef {
     #[cfg(not(feature = "resolvers"))]
     /// The names of its fields, if these are in its table.
     pub(crate) fn field_names(self) -> impl Iterator<Item = &'static str> {
-        let names = self.table().texts.split('\0').step_by(2);
-        names.map(|name| name.split(DEFAULT).next().unwrap_or_default())
+        Texts(self.table().texts).step_by(Inputs::TEXTS)
     }
 
     /// Whether this refers to a type described by a table.
@@ -562,21 +561,46 @@ const fn joined<const N: usize>(first: &[TypeRef], then: &[TypeRef]) -> [TypeRef
     all
 }
 
+/// Several texts in one. How many bytes a text has is before it, as the character that is
+/// so many after a space, so that nobody looks for its end. The macros write them.
+#[derive(Clone, Copy)]
+pub(crate) struct Texts(pub(crate) &'static str);
+
+impl Iterator for Texts {
+    type Item = &'static str;
+
+    #[inline]
+    fn next(&mut self) -> Option<&'static str> {
+        let mut rest = self.0.chars();
+        let mut length = 0;
+        loop {
+            let after = rest.next()?;
+            // There are no characters for the surrogates.
+            let before = if after < '\u{e000}' { 0x20 } else { 0x820 };
+            length += (after as usize).saturating_sub(before);
+            // The last one stands for that many and for what the next one says.
+            if after != char::MAX {
+                break;
+            }
+        }
+        let (text, rest) = rest.as_str().split_at_checked(length)?;
+        self.0 = rest;
+        Some(text)
+    }
+}
+
 /// Fields or arguments, with the parts that all of them have next to each other: the
 /// compiler has one text and one list of types to work on, and not a value for each.
 #[doc(hidden)]
 pub struct Columns<M: 'static>(
-    /// The name and the description of each, and a `\0` between any two of these. The
-    /// name may have a [`DEFAULT`] after it, and the default value after that.
+    /// The name and the description of each, and the default value of an argument, which
+    /// is empty if there is none. Each has its length before it, see [`Texts`].
     pub &'static str,
     /// The type of each.
     pub &'static [TypeRef],
     /// What some have beside that, each with the index of the one it is for.
     pub &'static [(usize, M)],
 );
-
-/// See [`Columns`].
-const DEFAULT: char = '\u{1}';
 
 /// The fields of an object, a subscription or an interface.
 pub type Fields = Columns<FieldMore>;
@@ -592,9 +616,8 @@ impl<M> Clone for Columns<M> {
 impl<M> Copy for Columns<M> {}
 
 /// One of [`Columns`].
-struct Entry<M: 'static> {
-    name: &'static str,
-    description: &'static str,
+struct Entry<const TEXTS: usize, M: 'static> {
+    texts: [&'static str; TEXTS],
     ty: TypeRef,
     more: Option<&'static M>,
 }
@@ -602,15 +625,30 @@ struct Entry<M: 'static> {
 impl<M> Columns<M> {
     const NONE: Self = Self("", &[], &[]);
 
-    fn entries(self) -> impl Iterator<Item = Entry<M>> {
-        let mut texts = self.0.split('\0');
+    /// Each with its `TEXTS`, of which there are as many for all of one kind.
+    fn entries_with<const TEXTS: usize>(self) -> impl Iterator<Item = Entry<TEXTS, M>> {
+        let mut texts = Texts(self.0);
         let mut more = self.2.iter().peekable();
         self.1.iter().enumerate().map(move |(index, ty)| Entry {
-            name: texts.next().unwrap_or_default(),
-            description: texts.next().unwrap_or_default(),
+            texts: [(); TEXTS].map(|()| texts.next().unwrap_or_default()),
             ty: *ty,
             more: more.next_if(|(of, _)| *of == index).map(|(_, more)| more),
         })
+    }
+}
+
+impl Fields {
+    fn entries(self) -> impl Iterator<Item = Entry<2, FieldMore>> {
+        self.entries_with()
+    }
+}
+
+impl Inputs {
+    /// The name, the description and the default value.
+    const TEXTS: usize = 3;
+
+    fn entries(self) -> impl Iterator<Item = Entry<{ Inputs::TEXTS }, InputMore>> {
+        self.entries_with()
     }
 }
 
@@ -1071,14 +1109,13 @@ impl Registry {
             ObjectFields::Described(fields) => {
                 for field in fields.entries() {
                     let ty = AnyType::Ref(field.ty);
-                    let texts = [field.name, field.description];
                     let (args, extra) = match field.more {
                         None => (Columns::NONE, None),
                         Some(FieldMore::Args(args)) => (*args, None),
                         Some(FieldMore::Extra(extra)) => (Columns::NONE, Some(*extra)),
                         Some(FieldMore::Both(args, extra)) => (*args, Some(*extra)),
                     };
-                    self.add_desc_field(&mut map, texts, ty, args, extra);
+                    self.add_desc_field(&mut map, field.texts, ty, args, extra);
                 }
             }
             ObjectFields::Held(fields) => {
@@ -1248,12 +1285,11 @@ impl Registry {
         for input in inputs.entries() {
             let ty = AnyType::Ref(input.ty);
             let mut more = *input.more.unwrap_or(&InputMore::DEFAULT);
-            let mut name = input.name;
-            if let Some((before, default)) = name.split_once(DEFAULT) {
-                name = before;
+            let [name, description, default] = input.texts;
+            if let Some(default) = text(default) {
                 more.default_value = Some(DefaultValue::Text(default));
             }
-            self.add_desc_input_value(values, [name, input.description], ty, more);
+            self.add_desc_input_value(values, [name, description], ty, more);
         }
     }
 
@@ -1306,8 +1342,8 @@ mod tests {
     }
 
     /// Two objects that refer to each other.
-    static LEFT: TypeTable = object("Left!", "right", &[TypeRef::new(&RIGHT).nullable()]);
-    static RIGHT: TypeTable = object("Right!", "lefts", &[TypeRef::new(&LEFT).list()]);
+    static LEFT: TypeTable = object("Left!", "%right ", &[TypeRef::new(&RIGHT).nullable()]);
+    static RIGHT: TypeTable = object("Right!", "%lefts ", &[TypeRef::new(&LEFT).list()]);
 
     const fn either(kind: &'static TypeKind) -> TypeTable {
         TypeTable::of("Either", "Either!", "", kind)
@@ -1327,6 +1363,28 @@ mod tests {
         possible_types: &[TypeRef::new(&LEFT), TypeRef::new(&WITH_ITSELF)],
         ..UnionDesc::DEFAULT
     }));
+
+    #[test]
+    fn texts_have_their_length_before_them() {
+        let read = |texts: &'static str| Texts(texts).collect::<Vec<_>>();
+        assert_eq!(read("\"é #a\0b"), ["é", "", "a\0b"]);
+        assert_eq!(read(""), [""; 0]);
+        // Too short, and in the middle of a character. The macros write neither.
+        assert_eq!(read("!a#bc"), ["a"]);
+        assert_eq!(read("!é"), [""; 0]);
+        let lengths = |length: &str, count: usize| {
+            let text = [length, &"x".repeat(count), "!y"].concat();
+            let read = Texts(Box::leak(text.into_boxed_str())).map(str::len);
+            assert_eq!(read.collect::<Vec<_>>(), [count, 1], "{count}");
+        };
+        lengths("~", 94);
+        lengths("\u{7f}", 95);
+        lengths("\u{d7ff}", 0xd7df);
+        lengths("\u{e000}", 0xd7e0);
+        lengths("\u{10fffe}", 0x10_f7de);
+        lengths("\u{10ffff} ", 0x10_f7df);
+        lengths("\u{10ffff}\"", 0x10_f7e1);
+    }
 
     #[test]
     fn tables_can_be_shared() {

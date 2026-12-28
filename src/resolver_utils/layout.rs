@@ -34,7 +34,7 @@ use crate::{
     hash::IndexMap,
     registry::{
         DefaultValue, FieldExtra, InputFields, InputMore, InputObjectDesc, InputValueExtra, Kept,
-        ObjectDesc, ObjectFields, Text, TypeKind, TypeRef, TypeTable,
+        ObjectDesc, ObjectFields, Text, Texts, TypeKind, TypeRef, TypeTable,
     },
     resolver_utils::{
         ObjectName, ObjectTable, Source, Supplied, View,
@@ -125,7 +125,7 @@ impl HeldColumns {
 
     /// The names of the fields.
     pub(super) fn names(&self) -> impl Iterator<Item = &'static str> {
-        let names = self.texts.split('\0').step_by(2);
+        let names = Texts(self.texts).step_by(2);
         names.zip(self.fields).map(|(name, _)| name)
     }
 
@@ -133,7 +133,7 @@ impl HeldColumns {
     pub(crate) fn describe(
         self,
     ) -> impl Iterator<Item = ([&'static str; 2], AnyType, Option<&'static FieldExtra>)> {
-        let mut texts = self.texts.split('\0');
+        let mut texts = Texts(self.texts);
         let mut more = self.more.iter().peekable();
         self.fields.iter().enumerate().map(move |(index, field)| {
             let texts = [(); 2].map(|()| texts.next().unwrap_or_default());
@@ -986,7 +986,7 @@ where
                             },
                         ]
                     },
-                    "node\0\0cursor\0",
+                    "$node &cursor ",
                     &[],
                 ),
                 ..ObjectTable::EMPTY
@@ -1066,7 +1066,7 @@ where
             let (fields, _) = fields.split_at(if S::NODES { 3 } else { 2 });
             &ObjectTable {
                 name: ObjectName::Code(<Connection<C, T, F, E, N, M, S> as TypeName>::type_name),
-                fields: HeldColumns::new(fields, "pageInfo\0\0edges\0\0nodes\0", &[]),
+                fields: HeldColumns::new(fields, "(pageInfo %edges %nodes ", &[]),
                 ..ObjectTable::EMPTY
             }
         },
@@ -1277,7 +1277,8 @@ pub struct ReadField {
 #[derive(Clone, Copy)]
 pub struct ReadColumns {
     fields: &'static [ReadField],
-    /// Their descriptions, with a `\0` between any two. Nothing if none has one.
+    /// Their descriptions, as in [`Columns`](crate::registry::Columns). Nothing if none has
+    /// one.
     descriptions: &'static str,
 }
 
@@ -1296,7 +1297,7 @@ impl ReadColumns {
     /// The name and the description of each field in the schema, its type, and what most
     /// do not have.
     pub(crate) fn describe(self) -> impl Iterator<Item = ([&'static str; 2], AnyType, InputMore)> {
-        let mut descriptions = self.descriptions.split('\0');
+        let mut descriptions = Texts(self.descriptions);
         self.fields.iter().filter_map(move |field| {
             let ReadOptions {
                 role,
@@ -3459,7 +3460,7 @@ macro_rules! __made_places {
 ///
 /// impl Size {
 ///     const FIELDS: Fields<Self, HeldColumns> = graphql_turbo::__held_fields!(
-///         2 [] [{__Places2 [width & height &]}] "width\0\0height\0" []
+///         2 [] [{__Places2 [width & height &]}] "%width &height " []
 ///     );
 /// }
 /// # fn main() {
@@ -3494,7 +3495,7 @@ macro_rules! __made_places {
 ///
 /// impl Small {
 ///     const FIELDS: Fields<Large, HeldColumns> =
-///         graphql_turbo::__held_fields!(1 [] [{__Places1 [value &]}] "value\0" []);
+///         graphql_turbo::__held_fields!(1 [] [{__Places1 [value &]}] "%value " []);
 /// }
 /// ```
 ///
@@ -3509,7 +3510,7 @@ macro_rules! __made_places {
 ///
 /// impl Either {
 ///     const FIELDS: Fields<Self, HeldColumns> =
-///         graphql_turbo::__held_fields!(1 [] [{__Places1 [text &]}] "text\0" []);
+///         graphql_turbo::__held_fields!(1 [] [{__Places1 [text &]}] "$text " []);
 /// }
 /// ```
 ///
@@ -3523,7 +3524,7 @@ macro_rules! __made_places {
 ///
 /// impl Small {
 ///     const FIELDS: Fields<Self, HeldColumns> =
-///         graphql_turbo::__held_fields!(2 [] [{__Places1 [value &]}] "value\0" []);
+///         graphql_turbo::__held_fields!(2 [] [{__Places1 [value &]}] "%value " []);
 /// }
 /// # fn main() {
 /// Small::FIELDS.entries();
@@ -3582,7 +3583,7 @@ macro_rules! __held_fields {
 ///     value: bool,
 /// }
 /// graphql_turbo::__held_object! {
-///     Small 1 "Small!" "" "value\0" [] [{__Places1 [value &]}] std::mem::zeroed()
+///     Small 1 "Small!" "" "%value " [] [{__Places1 [value &]}] std::mem::zeroed()
 /// }
 /// # fn main() {}
 /// ```
@@ -3598,7 +3599,7 @@ macro_rules! __held_fields {
 /// const unsafe fn odd(at: *mut bool) -> Places1<bool> {
 ///     Places1(at)
 /// }
-/// graphql_turbo::__held_object! { Small 1 "Small!" "" "value\0" [] [{odd [value &]}] }
+/// graphql_turbo::__held_object! { Small 1 "Small!" "" "%value " [] [{odd [value &]}] }
 /// # fn main() {}
 /// ```
 ///
@@ -3609,7 +3610,7 @@ macro_rules! __held_fields {
 ///     number: u64,
 ///     text: &'static str,
 /// }
-/// graphql_turbo::__held_object! { Either 1 "Either!" "" "text\0" [] [{__Places1 [text &]}] }
+/// graphql_turbo::__held_object! { Either 1 "Either!" "" "$text " [] [{__Places1 [text &]}] }
 /// # fn main() {}
 /// ```
 #[doc(hidden)]

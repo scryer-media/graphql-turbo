@@ -381,14 +381,15 @@ fn expand(
             quote_spanned!(at=> [#and #given #all.#slot](#options))
         });
         let all = (!read_options.is_empty()).then(|| quote!(__gql_all));
-        let descriptions = if descriptions.iter().all(String::is_empty) {
-            String::new()
-        } else {
-            descriptions.join("\0")
-        };
+        let mut texts = String::new();
+        if !descriptions.iter().all(String::is_empty) {
+            for description in &descriptions {
+                static_desc::push_text(&mut texts, description);
+            }
+        }
         let fields = places(read_fields.iter().copied());
         let skipped = made_places(&skipped);
-        quote!(#count [#(#read_names)*] #descriptions #fields [#all #(#options)*] #skipped)
+        quote!(#count [#(#read_names)*] #texts #fields [#all #(#options)*] #skipped)
     };
     let in_one = tabled
         && mode == Mode::Full

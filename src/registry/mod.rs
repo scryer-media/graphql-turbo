@@ -26,7 +26,7 @@ pub use check::SchemaError;
 pub use coordinate::{SchemaCoordinate, SchemaCoordinateError, SchemaElement};
 pub use export_sdl::SDLExportOptions;
 #[doc(hidden)]
-pub(crate) use static_desc::Kept;
+pub(crate) use static_desc::{Kept, Texts};
 pub use static_desc::*;
 #[doc(hidden)]
 pub use type_index::TypeIndex;

@@ -516,16 +516,16 @@ impl Table {
     /// The names and the descriptions of the fields that it holds, and an entry for each
     /// that has something else.
     fn held_texts(&self) -> (String, Vec<TokenStream>) {
-        let texts: Vec<_> = self
-            .entries
-            .iter()
-            .map(|it| format!("{}\0{}", it.name, it.description))
-            .collect();
+        let mut texts = String::new();
+        for it in &self.entries {
+            static_desc::push_text(&mut texts, &it.name);
+            static_desc::push_text(&mut texts, &it.description);
+        }
         let more = self.entries.iter().enumerate().filter_map(|(index, it)| {
             let (index, extra) = (Literal::usize_unsuffixed(index), it.extra.as_ref()?);
             Some(quote!((#index, #extra)))
         });
-        (texts.join("\0"), more.collect())
+        (texts, more.collect())
     }
 
     /// All there is to an object that only holds its fields and is described with these,

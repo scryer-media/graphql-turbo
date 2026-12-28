@@ -749,6 +749,8 @@ What a crate that implements the traits of the library itself has to change:
   are `&str`.
 - `sdl` goes through a description once if it is one line of plain text, and makes room
   for the whole text at the start. A schema of 1,600 types takes half the instructions.
+- The texts of a type that the macros describe have their lengths before them, and
+  building a schema does not look for where each one ends.
 - `cargo xtask run-bench` counts the instructions of requests with the default codegen
   units and with one, and the book has a page on the settings of the release profile.
 - Fields whose resolvers do not wait, and fields without a resolver, are written

@@ -426,9 +426,31 @@ fn opt_ref(value: Option<TokenStream>) -> TokenStream {
     }
 }
 
+/// Adds a text to those of a table. How many bytes it has is before it, as the character
+/// that is so many after a space, so that nobody looks for the end of a text. The library
+/// reads them with `Texts`.
+pub fn push_text(texts: &mut String, text: &str) {
+    /// All characters from the space on, without the surrogates.
+    const MOST: usize = 0x10_f7df;
+    let mut left = text.len();
+    loop {
+        let after = left.min(MOST) + 0x20;
+        let after = after + if after < 0xd800 { 0 } else { 0x800 };
+        let length = u32::try_from(after).ok().and_then(char::from_u32);
+        texts.push(length.unwrap_or(char::MAX));
+        // The last character stands for that many and for what the next one says.
+        match left.checked_sub(MOST) {
+            Some(more) => left = more,
+            None => break,
+        }
+    }
+    texts.push_str(text);
+}
+
 /// A field or an argument in a table.
 pub struct Column {
-    /// The name and the description, with a `\0` between them.
+    /// The name and the description, and the default value of an argument, see
+    /// [`push_text`].
     texts: String,
     ty: TokenStream,
     /// What else there is, if there is something.
@@ -436,25 +458,22 @@ pub struct Column {
 }
 
 impl Column {
-    /// `None` if the table cannot say it: no text has a `\0` in it, and there is no
-    /// difference between an empty description and none.
+    /// `None` if the table cannot say it: there is no difference between an empty
+    /// description and none.
     fn new(
         [name, description]: [Option<&str>; 2],
         ty: TokenStream,
         more: Option<TokenStream>,
     ) -> Option<Self> {
-        let (name, text) = (name?, description.unwrap_or_default());
-        let is_text = |text: &str| !text.contains('\0');
-        (description != Some("") && is_text(name) && is_text(text)).then(|| Self {
-            texts: format!("{name}\0{text}"),
-            ty,
-            more,
-        })
+        if description == Some("") {
+            return None;
+        }
+        let mut texts = String::new();
+        push_text(&mut texts, name?);
+        push_text(&mut texts, description.unwrap_or_default());
+        Some(Self { texts, ty, more })
     }
 }
-
-/// What is between the name and the default value of an argument in a table.
-const DEFAULT: char = '\u{1}';
 
 /// How many types the tuples may have that the library has a list of types for.
 pub const MOST_IN_TUPLE: usize = 16;
@@ -523,9 +542,6 @@ fn columns(crate_name: &syn::Path, columns: &[Column], input: bool) -> Columns {
     let mut texts = String::new();
     let mut more = Vec::new();
     for (index, column) in columns.iter().enumerate() {
-        if index > 0 {
-            texts.push('\0');
-        }
         texts.push_str(&column.texts);
         if let Some(entry) = &column.more {
             more.push(quote!((#index, #entry)));
@@ -591,14 +607,9 @@ pub fn input_value(
         default_value,
         extra,
     } = input_parts(crate_name, value, ty)?;
-    // Nearly every default is a literal, which goes in the text.
-    let in_text = |text: &&String| !text.contains('\0') && !value.name.contains(DEFAULT);
-    let default = (value.default.as_ref())
-        .and(value.default_text.as_ref())
-        .filter(in_text);
+    // Nearly every default is a literal, which goes in the texts. None is empty.
+    let default = value.default.as_ref().and(value.default_text.as_ref());
     let default_value = default_value.filter(|_| default.is_none());
-    let named = default.map(|text| format!("{}{DEFAULT}{text}", value.name));
-    let name = named.as_deref().unwrap_or(value.name);
     let more = (extra.is_some() || default_value.is_some()).then(|| {
         let default_value = default_value.unwrap_or_else(|| opt_str(None));
         entry(
@@ -606,7 +617,9 @@ pub fn input_value(
             &[("default_value", default_value), ("extra", opt_ref(extra))],
         )
     });
-    Column::new([Some(name), description], ty.clone(), more)
+    let mut column = Column::new([Some(value.name), description], ty.clone(), more)?;
+    push_text(&mut column.texts, default.map_or("", String::as_str));
+    Some(column)
 }
 
 /// The `FieldExtra` of a field, and `None` in it if it is at its default. `None` when
@@ -941,4 +954,36 @@ pub fn type_info(
             #create
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::push_text;
+
+    #[test]
+    fn the_length_of_a_text_is_before_it() {
+        let with_length = |length: usize| {
+            let mut texts = String::new();
+            push_text(&mut texts, &"x".repeat(length));
+            texts.trim_end_matches('x').to_owned()
+        };
+        for (length, expected) in [
+            (0, " "),
+            (1, "!"),
+            (94, "~"),
+            (95, "\u{7f}"),
+            (0xd7df, "\u{d7ff}"),
+            (0xd7e0, "\u{e000}"),
+            (0x10_f7de, "\u{10fffe}"),
+            (0x10_f7df, "\u{10ffff} "),
+            (0x10_f7e1, "\u{10ffff}\""),
+        ] {
+            assert_eq!(with_length(length), expected, "{length}");
+        }
+        let mut texts = String::new();
+        for text in ["é", "", "a\0b"] {
+            push_text(&mut texts, text);
+        }
+        assert_eq!(texts, "\"é #a\0b");
+    }
 }
