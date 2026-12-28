@@ -3,7 +3,7 @@
 
 use std::fmt::Write;
 
-use crate::hash::HashMap;
+use crate::{hash::HashMap, spent::Steps};
 
 const MAX_SUGGESTIONS: usize = 5;
 
@@ -15,7 +15,7 @@ const MAX_LETTERS: usize = 1 << 21;
 /// The suggestions for the errors of one document.
 pub(crate) struct Suggestions<'a> {
     /// How many more pairs of letters may be compared.
-    left: usize,
+    left: Steps,
     /// What was found, by what the name was looked for in, and the name.
     found: HashMap<(usize, &'a str), String>,
 }
@@ -23,7 +23,7 @@ pub(crate) struct Suggestions<'a> {
 impl Default for Suggestions<'_> {
     fn default() -> Self {
         Self {
-            left: MAX_LETTERS,
+            left: Steps::new(MAX_LETTERS),
             found: HashMap::default(),
         }
     }
@@ -54,13 +54,6 @@ thread_local! {
     pub(crate) static LETTERS_COMPARED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// Uses up some of what is left. If that is not enough, nothing is left.
-fn spend(left: &mut usize, letters: usize) -> Option<()> {
-    let rest = left.checked_sub(letters);
-    *left = rest.unwrap_or(0);
-    rest.map(drop)
-}
-
 /// How many letters are to be changed, or `threshold` if it is not less than that.
 /// `None` if there are more to compare than `left`.
 fn levenshtein_distance(
@@ -68,12 +61,12 @@ fn levenshtein_distance(
     s2: &str,
     threshold: usize,
     column: &mut Vec<usize>,
-    left: &mut usize,
+    left: &mut Steps,
 ) -> Option<usize> {
     column.clear();
     column.extend(0..=s1.len());
     for (x, rx) in s2.bytes().enumerate() {
-        spend(left, s1.len())?;
+        left.take(s1.len())?;
         #[cfg(test)]
         LETTERS_COMPARED.set(LETTERS_COMPARED.get() + s1.len());
         column[0] = x + 1;
@@ -102,14 +95,14 @@ fn make_suggestion(
     prefix: &str,
     options: &mut dyn Iterator<Item = &str>,
     input: &str,
-    left: &mut usize,
+    left: &mut Steps,
 ) -> Option<String> {
     // The closest one is first, and those that are as close are in their order.
     let mut selected = Vec::<(usize, &str)>::new();
     let mut column = Vec::new();
 
     for opt in options {
-        spend(left, 1)?;
+        left.take(1)?;
         // One that is this much shorter is never close enough, and a client can
         // send a very long name.
         if input.len() >= opt.len().saturating_mul(2) {
@@ -159,7 +152,7 @@ mod tests {
     #[test]
     fn suggests_the_closest_names_first() {
         let suggest = |names: &[&str], input| {
-            let mut left = MAX_LETTERS;
+            let mut left = Steps::new(MAX_LETTERS);
             make_suggestion("Is it", &mut names.iter().copied(), input, &mut left)
                 .unwrap_or_default()
         };

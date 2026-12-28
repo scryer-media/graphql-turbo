@@ -22,7 +22,7 @@ use crate::{
     },
     registry::{self, MetaDirective, MetaField, MetaInputValue, MetaType, MetaTypeName},
     resolver_utils::Supplied,
-    spent::Values,
+    spent::{Steps, Values},
     validation::suggestion::Suggestions,
     validation::usage::{Definition, DefinitionIndex, Reached, Usage, VariablePosition},
     validation::utils::InvalidValue,
@@ -52,10 +52,8 @@ pub struct VisitorContext<'a> {
     pub(crate) max_errors: usize,
     /// Whether there was one more.
     stopped: bool,
-    /// How many steps the comparison of fields may take.
-    pub(crate) max_comparisons: usize,
-    /// Whether it would have taken more.
-    pub(crate) too_many_comparisons: bool,
+    /// The steps that the comparison of fields may take.
+    pub(crate) comparisons: Steps,
     /// Which right values of variables may still not fit where they are used.
     pub(crate) misfits: Misfits,
     /// What the definitions that were visited use.
@@ -204,8 +202,7 @@ impl<'a> VisitorContext<'a> {
             errors: Default::default(),
             max_errors: super::MAX_ERRORS,
             stopped: false,
-            max_comparisons: super::MAX_COMPARISONS,
-            too_many_comparisons: false,
+            comparisons: Steps::new(super::MAX_COMPARISONS),
             misfits: Misfits::None,
             usage: Default::default(),
             reached: Default::default(),

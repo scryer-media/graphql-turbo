@@ -22,6 +22,7 @@ use crate::{
         VariableDefinition,
     },
     registry::MetaTypeName,
+    spent::{Stepped, Walked},
 };
 
 #[derive(Copy, Clone)]
@@ -238,12 +239,6 @@ impl<'a> Usage<'a> {
     }
 }
 
-/// How much may be gone through for the operations of a document, which can all
-/// lead to the same fragments. A document with one operation needs one step for
-/// each thing in it.
-const MIN_STEPS: usize = 1_000_000;
-const STEPS_PER_ENTRY: usize = 8;
-
 /// Finds the fragments that definitions lead to.
 #[derive(Default)]
 pub(crate) struct Reached {
@@ -256,20 +251,30 @@ pub(crate) struct Reached {
     /// The definition that all of them are reached from, if it is one.
     from: Option<usize>,
     /// How much the definitions that were reached use.
-    steps: usize,
-    pub(crate) is_exhausted: bool,
+    walked: Walked,
+    is_exhausted: bool,
 }
 
 impl Reached {
-    /// Notes that `steps` were taken for operations by a rule that counts its own,
-    /// and `most` of them for one operation. Returns whether that is too much.
-    pub(crate) fn is_too_much(&mut self, steps: usize, most: usize) -> bool {
-        self.is_exhausted |= steps > MIN_STEPS.saturating_add(STEPS_PER_ENTRY.saturating_mul(most));
+    /// Whether too much was gone through.
+    pub(crate) const fn is_exhausted(&self) -> bool {
         self.is_exhausted
+    }
+
+    /// Lets a rule go on that counts what it `walked` itself, and at least `entries` of
+    /// it for one operation.
+    pub(crate) fn go_on(&mut self, walked: &Walked, entries: usize) -> Option<Stepped> {
+        let stepped = walked.go_on(entries);
+        self.is_exhausted |= stepped.is_none();
+        stepped.filter(|_| !self.is_exhausted)
     }
 
     /// Goes on from another definition. What was reached before is not again.
     pub(crate) fn follow(&mut self, usage: &Usage<'_>, from: usize) {
+        self.go_from(usage, from, Stepped::ONCE);
+    }
+
+    fn go_from(&mut self, usage: &Usage<'_>, from: usize, _stepped: Stepped) {
         self.from = None;
         self.only = None;
         self.seen.resize(usage.definitions.len(), false);
@@ -279,7 +284,7 @@ impl Reached {
                 continue;
             }
             self.order.push(index);
-            self.steps += usage.len(index);
+            self.walked.add(usage.len(index));
             let spreads = usage.spreads(index).iter().rev();
             self.pending
                 .extend(spreads.filter_map(|spread| spread.fragment));
@@ -291,18 +296,19 @@ impl Reached {
     pub(crate) fn only_from(&mut self, usage: &Usage<'_>, from: usize) -> &[usize] {
         // Most documents have one operation, which several rules ask for.
         if self.from != Some(from) {
-            self.is_exhausted |= self.steps > MIN_STEPS + STEPS_PER_ENTRY * usage.total();
-            if self.is_exhausted {
+            let stepped = self.walked.go_on(usage.total());
+            let Some(stepped) = stepped.filter(|_| !self.is_exhausted) else {
+                self.is_exhausted = true;
                 return &[];
-            }
+            };
             if usage.spreads.is_empty() {
                 self.only = Some([from]);
-                self.steps += usage.len(from);
+                self.walked.add(usage.len(from));
             } else {
                 for index in self.order.drain(..) {
                     self.seen[index] = false;
                 }
-                self.follow(usage, from);
+                self.go_from(usage, from, stepped);
             }
             self.from = Some(from);
         }

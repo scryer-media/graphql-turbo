@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
-use std::{cmp::Reverse, ops::Range, slice};
+use std::{
+    cmp::Reverse,
+    ops::{Deref, DerefMut, Range},
+    slice,
+};
 
 use crate::hash::{HashMap, HashSet};
 use crate::{
@@ -9,6 +13,7 @@ use crate::{
     merged_fields::{conflict, same_arguments, same_directives},
     parser::types::{ExecutableDocument, Field, Selection, SelectionSet},
     registry::{MetaField, MetaType, MetaTypeName, Registry},
+    spent::{Stepped, Steps},
     validation::{
         usage::Definition,
         visitor::{RuleError, Visitor, VisitorContext},
@@ -47,7 +52,7 @@ pub struct OverlappingFieldsCanBeMerged<'a> {
     /// The selection sets of the parts.
     selection_sets: Vec<&'a SelectionSet>,
     /// The fields of the parts, by name.
-    fields: Vec<FieldUse<'a>>,
+    fields: Collected<'a>,
     /// The fragments that the parts spread.
     spreads: Vec<usize>,
     /// For each fragment the last part that was found to spread it, counted from 1.
@@ -73,8 +78,40 @@ pub struct OverlappingFieldsCanBeMerged<'a> {
     group: Vec<FieldUse<'a>>,
     ranges: Vec<Fields>,
     /// How many more steps may be taken.
-    steps: usize,
-    is_exhausted: bool,
+    steps: Steps,
+}
+
+/// The fields that were collected. Each one that is put here takes a step.
+#[derive(Default)]
+struct Collected<'a>(Vec<FieldUse<'a>>);
+
+impl<'a> Collected<'a> {
+    fn push(&mut self, field: FieldUse<'a>, _stepped: Stepped) {
+        self.0.push(field);
+    }
+
+    /// Puts those of a range here once more.
+    fn repeat(&mut self, fields: Range<usize>, _stepped: Stepped) {
+        self.0.extend_from_within(fields);
+    }
+
+    fn truncate(&mut self, len: usize) {
+        self.0.truncate(len);
+    }
+}
+
+impl<'a> Deref for Collected<'a> {
+    type Target = [FieldUse<'a>];
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl DerefMut for Collected<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
 }
 
 /// What the fields with one name in a response have to agree on.
@@ -224,10 +261,10 @@ impl<'a> Visitor<'a> for OverlappingFieldsCanBeMerged<'a> {
         if !self.may_meet {
             return;
         }
-        self.steps = ctx.max_comparisons;
+        self.steps = std::mem::take(&mut ctx.comparisons);
         self.parts.reserve(self.selection_set_count);
         self.selection_sets.reserve(self.selection_set_count);
-        self.fields.reserve(self.selection_count);
+        self.fields.0.reserve(self.selection_count);
         let fragments = ctx.usage.fragments();
         self.found = vec![0; fragments.len()];
         self.reached = vec![0; fragments.len()];
@@ -263,8 +300,8 @@ impl<'a> Visitor<'a> for OverlappingFieldsCanBeMerged<'a> {
             self.check(ctx, index);
         }
 
-        if self.is_exhausted {
-            ctx.too_many_comparisons = true;
+        ctx.comparisons = std::mem::take(&mut self.steps);
+        if ctx.comparisons.is_exhausted() {
             return;
         }
         let mut errors = std::mem::take(&mut self.errors);
@@ -300,7 +337,7 @@ impl<'a> OverlappingFieldsCanBeMerged<'a> {
         while let Some((check, start)) = self.pending.pop() {
             parts.clear();
             parts.extend(self.pending_parts.drain(start..));
-            if self.is_exhausted || self.errors.len() > ctx.max_errors {
+            if self.steps.is_exhausted() || self.errors.len() > ctx.max_errors {
                 self.pending.clear();
                 self.pending_parts.clear();
                 return;
@@ -403,19 +440,20 @@ impl<'a> OverlappingFieldsCanBeMerged<'a> {
                     stack.pop();
                     continue;
                 };
-                if !self.spend(1) {
+                let Some(stepped) = self.steps.take(1) else {
                     break;
-                }
+                };
                 match &item.node {
                     Selection::Field(field) => {
                         let name = field.node.response_key().node.as_str();
-                        self.fields.push(FieldUse {
+                        let field = FieldUse {
                             name,
                             start: start_of(name),
                             field,
                             parent: on_type,
                             part: None,
-                        });
+                        };
+                        self.fields.push(field, stepped);
                     }
                     Selection::InlineFragment(fragment) => {
                         let on_type = match &fragment.node.type_condition {
@@ -510,15 +548,15 @@ impl<'a> OverlappingFieldsCanBeMerged<'a> {
             let start = self.fields.len();
             for part in found {
                 let fields = self.own(ctx, part).fields;
-                if !self.spend(fields.len()) {
+                let Some(stepped) = self.steps.take(fields.len()) else {
                     break;
-                }
-                self.fields.extend_from_within(fields);
+                };
+                self.fields.repeat(fields, stepped);
             }
             if let Some(rest) = rest
-                && self.spend(rest.len())
+                && let Some(stepped) = self.steps.take(rest.len())
             {
-                self.fields.extend_from_within(rest);
+                self.fields.repeat(rest, stepped);
             }
             sort_equal(&mut self.fields[start..]);
             let mut end = start;
@@ -562,7 +600,7 @@ impl<'a> OverlappingFieldsCanBeMerged<'a> {
             } else {
                 self.own(ctx, member.part).fields
             };
-            if self.is_exhausted {
+            if self.steps.is_exhausted() {
                 break;
             }
             ranges.push((Reverse(fields.len()), *member, fields.start));
@@ -578,7 +616,7 @@ impl<'a> OverlappingFieldsCanBeMerged<'a> {
         fields: &mut Vec<FieldUse<'a>>,
         members: &mut Vec<Fields>,
     ) {
-        if self.is_exhausted {
+        if self.steps.is_exhausted() {
             return;
         }
         // Sets that share the large ones begin with the same.
@@ -660,7 +698,7 @@ impl<'a> OverlappingFieldsCanBeMerged<'a> {
             group.dedup_by(|a, b| std::ptr::eq(a.field, b.field));
         }
         self.check_fields(ctx, check, group);
-        !self.is_exhausted && self.errors.len() <= ctx.max_errors
+        !self.steps.is_exhausted() && self.errors.len() <= ctx.max_errors
     }
 
     fn check_fields(&mut self, ctx: &VisitorContext<'a>, check: Check, group: &[FieldUse<'a>]) {
@@ -745,11 +783,7 @@ impl<'a> OverlappingFieldsCanBeMerged<'a> {
 
     /// Uses up some of the steps. Returns `false` if there are too few left.
     fn spend(&mut self, steps: usize) -> bool {
-        match self.steps.checked_sub(steps) {
-            Some(left) => self.steps = left,
-            None => self.is_exhausted = true,
-        }
-        !self.is_exhausted
+        self.steps.take(steps).is_some()
     }
 
     /// Whether two fields only differ in what they select.
@@ -779,13 +813,13 @@ impl<'a> OverlappingFieldsCanBeMerged<'a> {
         if let Some(same) = self.same.get(&key) {
             return *same;
         }
-        let before = self.steps;
+        let before = self.steps.left();
         let spend = &mut |steps| self.spend(steps);
         let same = match what {
             Compared::Arguments => same_arguments(&a.arguments, &b.arguments, spend),
             Compared::Directives => same_directives(a, b, spend),
         };
-        if before - self.steps > LONG {
+        if before - self.steps.left() > LONG {
             self.same.insert(key, same);
         }
         same
@@ -811,7 +845,7 @@ impl<'a> OverlappingFieldsCanBeMerged<'a> {
                 if self.has_same(what, &first.node, &field.node) {
                     continue;
                 }
-                if self.is_exhausted {
+                if self.steps.is_exhausted() {
                     return;
                 }
                 self.report(name, first, field, || reason.to_string());
@@ -960,10 +994,10 @@ mod tests {
             crate::Schema::new(Query, crate::EmptyMutation, crate::EmptySubscription).unwrap();
         let document = crate::parser::parse_query(query).unwrap();
         let mut ctx = VisitorContext::new(&schema.0.env.registry, &document, None, None);
-        ctx.max_comparisons = most;
+        ctx.comparisons = Steps::new(most);
         let mut rule = OverlappingFieldsCanBeMerged::default();
         crate::validation::visitor::visit(&mut rule, &mut ctx, &document);
-        (!ctx.too_many_comparisons).then(|| (most - rule.steps, ctx.errors.len()))
+        (!ctx.comparisons.is_exhausted()).then(|| (most - ctx.comparisons.left(), ctx.errors.len()))
     }
 
     /// Each operation leads to another part of one chain of fragments.

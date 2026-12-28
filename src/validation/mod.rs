@@ -27,7 +27,7 @@ use crate::{
     parser::types::ExecutableDocument,
     registry::Registry,
     schema::Checks,
-    spent::Values,
+    spent::{Steps, Values},
 };
 
 /// Validation results.
@@ -94,7 +94,7 @@ pub(crate) fn check_rules(
     let mut ctx = VisitorContext::new(registry, doc, variables, operation_name);
     ctx.max_errors = limits.errors;
     ctx.values = values;
-    ctx.max_comparisons = limits.comparisons;
+    ctx.comparisons = Steps::new(limits.comparisons);
     let (costs, is_exact, cost_errors) = match (costs_known, operation) {
         (Some(costs), _) => (costs, true, Vec::new()),
         (None, Some(operation)) => {
@@ -108,7 +108,7 @@ pub(crate) fn check_rules(
             {
                 known.set_costs(operation, costs.result);
             }
-            ctx.max_comparisons = ctx.max_comparisons.saturating_sub(costs.steps);
+            ctx.comparisons = costs.steps;
             let is_exact = variables.is_some() || !costs.computed;
             (costs.result, is_exact, costs.errors)
         }
@@ -156,14 +156,14 @@ pub(crate) fn check_document(
         ..checks.limits
     };
     ctx.max_errors = limits.errors;
-    ctx.max_comparisons = limits.comparisons;
+    ctx.comparisons = Steps::new(limits.comparisons);
     for (_, operation) in doc.operations.iter() {
         let checked = costs::calculate(&ctx, operation, &limits).and_then(|costs| {
             limits.check(&costs.result, false)?;
             Ok(costs.steps)
         });
         match checked {
-            Ok(steps) => ctx.max_comparisons = ctx.max_comparisons.saturating_sub(steps),
+            Ok(steps) => ctx.comparisons = steps,
             Err(err) => return Err(refused(ctx, doc, err)),
         }
     }
@@ -224,14 +224,14 @@ fn too_many_comparisons(limits: &Limits, message: &'static str) -> ServerError {
 
 /// What the rules found.
 fn outcome(ctx: VisitorContext<'_>, limits: &Limits) -> Result<Misfits, Vec<ServerError>> {
-    if ctx.reached.is_exhausted {
+    if ctx.reached.is_exhausted() {
         return Err(vec![ServerError::coded(
             ErrorCode::ValidationFailed,
             "Too many operations use the same fragments.",
             None,
         )]);
     }
-    if ctx.too_many_comparisons {
+    if ctx.comparisons.is_exhausted() {
         return Err(vec![too_many_comparisons(
             limits,
             "Too many combinations of fields that are merged with each other.",

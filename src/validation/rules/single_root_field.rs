@@ -9,6 +9,7 @@ use crate::{
     parser::types::{
         Directive, FragmentDefinition, OperationDefinition, OperationType, Selection, SelectionSet,
     },
+    spent::{Stepped, Walked},
     validation::visitor::{Visitor, VisitorContext},
 };
 
@@ -24,7 +25,7 @@ use crate::{
 pub struct SingleRootField<'a> {
     fragments: HashMap<&'a str, Content<'a>>,
     /// How many selections of fragments were gone through for operations.
-    steps: usize,
+    walked: Walked,
     /// The most of them for one operation, which the document has at least.
     most: usize,
     /// How many selections were looked at, for any reason.
@@ -79,14 +80,16 @@ impl<'a> Visitor<'a> for SingleRootField<'a> {
         name: Option<&'a Name>,
         operation_definition: &'a Positioned<OperationDefinition>,
     ) {
-        if operation_definition.node.ty != OperationType::Subscription
-            || ctx.reached.is_too_much(self.steps, self.most)
-        {
+        if operation_definition.node.ty != OperationType::Subscription {
             return;
         }
-        let before = self.steps;
-        self.check(ctx, name, &operation_definition.node.selection_set.node);
-        self.most = self.most.max(self.steps - before);
+        let Some(stepped) = ctx.reached.go_on(&self.walked, self.most) else {
+            return;
+        };
+        let before = self.walked.steps();
+        let selection_set = &operation_definition.node.selection_set.node;
+        self.check(ctx, name, selection_set, stepped);
+        self.most = self.most.max(self.walked.steps() - before);
     }
 }
 
@@ -96,6 +99,7 @@ impl<'a> SingleRootField<'a> {
         ctx: &mut VisitorContext<'a>,
         name: Option<&'a Name>,
         selection_set: &'a SelectionSet,
+        _stepped: Stepped,
     ) {
         let mut response_key = None;
         // Those that were gone into.
@@ -111,7 +115,7 @@ impl<'a> SingleRootField<'a> {
             }
             let directives = selection.node.directives();
             if !fragments.is_empty() {
-                self.steps += 1 + directives.len();
+                self.walked.add(1 + directives.len());
             }
             #[cfg(test)]
             {
@@ -296,7 +300,7 @@ mod tests {
         Outcome {
             errors: errors.collect(),
             visited: rule.visited,
-            is_exhausted: ctx.reached.is_exhausted,
+            is_exhausted: ctx.reached.is_exhausted(),
         }
     }
 

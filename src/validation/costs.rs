@@ -15,6 +15,7 @@ use crate::{
         TypeCondition,
     },
     registry::{MetaField, MetaType},
+    spent::Steps,
     validation::{
         Limits, ValidationResult, too_many_comparisons,
         visitor::{RuleError, VisitorContext},
@@ -48,8 +49,8 @@ pub(super) struct Costs {
     pub(super) result: ValidationResult,
     /// Whether a field computed its complexity, which may read variables.
     pub(super) computed: bool,
-    /// What it took of [`Limits::comparisons`].
-    pub(super) steps: usize,
+    /// What it left of [`Limits::comparisons`].
+    pub(super) steps: Steps,
     /// What kept fields from computing their complexity.
     pub(super) errors: Vec<RuleError>,
     /// How many selections were visited.
@@ -80,7 +81,7 @@ pub(super) fn calculate<'a>(
         refused_aliases: None,
         cache_control: CacheControl::default(),
         computed: false,
-        steps: 0,
+        steps: ctx.comparisons.clone(),
         errors: Vec::new(),
         #[cfg(test)]
         visited: 0,
@@ -167,8 +168,8 @@ struct Walk<'a, 'w> {
     /// The lowest max age, and the scope, that were met.
     cache_control: CacheControl,
     computed: bool,
-    /// How many complexities were calculated for further objects of an interface.
-    steps: usize,
+    /// One for each complexity that is calculated for a further object of an interface.
+    steps: Steps,
     errors: Vec<RuleError>,
     #[cfg(test)]
     visited: usize,
@@ -490,14 +491,11 @@ impl<'a> Walk<'a, '_> {
         };
         for (at, meta_field) in fields.enumerate() {
             // The first one is what a field of an object takes as well.
-            if at > 0 {
-                self.steps += 1;
-                if self.steps > self.ctx.max_comparisons {
-                    return Err(too_many_comparisons(
-                        self.limits,
-                        "Too many objects calculate the complexity of the fields of interfaces.",
-                    ));
-                }
+            if at > 0 && self.steps.take(1).is_none() {
+                return Err(too_many_comparisons(
+                    self.limits,
+                    "Too many objects calculate the complexity of the fields of interfaces.",
+                ));
             }
             match self.compute(meta_field, node, child) {
                 Some(Ok(complexity)) => greatest = greatest.max(complexity),
