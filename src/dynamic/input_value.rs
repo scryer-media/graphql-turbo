@@ -145,24 +145,16 @@ impl InputValue {
             Vec<Directive>,
         ),
     ) -> MetaInputValue {
-        MetaInputValue {
-            name: self.name.clone(),
-            description,
-            ty: self.ty.to_text(),
-            type_index: Default::default(),
-            deprecation,
-            default_value: self
-                .default_value
-                .as_ref()
-                .map(|it| Text::Owned(it.to_string())),
-            visible: self.visible,
-            inaccessible: self.inaccessible,
-            tags,
-            is_secret: self.secret,
-            pattern: None,
-            directive_invocations: to_meta_directive_invocation(directives),
-            name_is_checked: false,
-        }
+        let mut meta = MetaInputValue::described(self.name.clone(), description, self.ty.to_text());
+        let default = self.default_value.as_ref();
+        meta.set_default_value(default.map(|it| Text::Owned(it.to_string())));
+        meta.set_is_secret(self.secret);
+        meta.set_deprecation(deprecation);
+        meta.set_visible(self.visible);
+        meta.set_inaccessible(self.inaccessible);
+        meta.set_tags(tags);
+        meta.set_directive_invocations(to_meta_directive_invocation(directives));
+        meta
     }
 
     /// The name for an object that is made with a value of this.

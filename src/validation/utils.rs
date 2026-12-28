@@ -185,7 +185,7 @@ impl<'a> Fields<'a> {
 }
 
 fn is_required(field: &MetaInputValue) -> bool {
-    field.default_value.is_none() && field.ty.ends_with('!')
+    field.default_value().is_none() && field.ty().ends_with('!')
 }
 
 /// Says what is wrong with the default of an argument or input field.
@@ -196,13 +196,13 @@ pub(crate) fn invalid_default(
 ) -> Option<String> {
     let path_node = QueryPathNode {
         parent: None,
-        segment: QueryPathSegment::Name(&definition.name),
+        segment: QueryPathSegment::Name(definition.name()),
     };
     is_valid_input_value(
         registry,
         None,
         Values::UNCOUNTED,
-        &definition.ty,
+        definition.ty(),
         definition.concrete_type(registry),
         Input::Const(default),
         path_node,
@@ -382,18 +382,18 @@ pub(crate) fn is_valid_input_value(
                         required += usize::from(is_required(field));
                         let path_node = QueryPathNode {
                             parent: Some(&path_node),
-                            segment: QueryPathSegment::Name(&field.name),
+                            segment: QueryPathSegment::Name(field.name()),
                         };
                         if let Some(mut invalid) = is_valid_input_value(
                             registry,
                             variables,
                             values,
-                            &field.ty,
+                            field.ty(),
                             field.concrete_type(registry),
                             value,
                             path_node,
                         ) {
-                            if field.is_secret {
+                            if field.is_secret() {
                                 invalid.hide_value();
                             }
                             return Some(invalid);
@@ -403,13 +403,14 @@ pub(crate) fn is_valid_input_value(
                     if all_required.clone().count() != required
                         && let Some(field) = all_required
                             .into_iter()
-                            .find(|field| fields.get(&field.name).is_none())
+                            .find(|field| fields.get(field.name()).is_none())
                     {
                         return Some(valid_error(
                             &path_node,
                             format!(
                                 r#"field "{}" of type "{}" is required but not provided"#,
-                                field.name, field.ty,
+                                field.name(),
+                                field.ty(),
                             ),
                         ));
                     }

@@ -12,8 +12,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A name that no schema can have is an error of the compiler where a macro sees it: that of
   a type, a field, an argument, a directive or an enum item, given with `name` or made from
   the one in Rust. It was `SchemaError::InvalidName` or `ReservedName` from `finish`, which
-  is still so for `name_type` and for a dynamic schema. `MetaField`, `MetaInputValue` and
-  `MetaEnumValue` have a new hidden field, `name_is_checked`: use `new` to make one.
+  is still so for `name_type` and for a dynamic schema.
+- `registry::MetaField`, `MetaInputValue` and `MetaEnumValue` are read with functions and
+  have no public fields. What an extension reads of a field as `info.field.name` in
+  `wants`, and a program from the registry of a dynamic schema, is `info.field.name()` now.
+  `new` makes one, and what is not in it is set with a function: `field.tags = tags` is
+  `field.set_tags(tags)`, and `field.args.insert(..)` is `field.args_mut().insert(..)`. A
+  text is a `&str`, and a list a slice. A custom directive changes the types of the
+  registry in `register` as before.
 - axum, actix-web: each part of a `multipart/mixed` response has its result as the
   `payload`, as the protocol `subscriptionSpec=1.0` says: `{"payload":{"data":…}}`, and
   not `{"data":…}`. This is so for results with errors and for the one part of a query
@@ -795,7 +801,7 @@ What a crate that implements the traits of the library itself has to change:
   too, merged objects, lists and options of them, and connections, also when a
   field has a complexity or a directive of its own. An object of a hand-written
   `OutputType` has a future of its own, as nothing says what it returns.
-- `registry::MetaField` has a new hidden field, `sure`, which says whether that is
+- `registry::MetaField` has the hidden function `is_sure`, which says whether that is
   known of a field, and `registry::TypeRefKind` the variants `Object` and `OneOf`.
 - What a resolver returns after it waited is written in place.
 - The fields of an object that are there at once, or before others in front of

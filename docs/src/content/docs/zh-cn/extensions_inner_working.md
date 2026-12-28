@@ -221,6 +221,20 @@ fn wants(&self, field: &FieldInfo<'_>) -> bool {
 # }
 ```
 
+schema 中的字段是 `field.field`，用函数读取：
+
+```rust
+# extern crate graphql_turbo;
+# use graphql_turbo::extensions::*;
+# struct MyExtension;
+# impl Extension for MyExtension {
+/// 只对 `User` 中名称以 `secret` 开头的字段调用 `resolve`。
+fn wants(&self, field: &FieldInfo<'_>) -> bool {
+    field.parent_type == "User" && field.field.name().starts_with("secret")
+}
+# }
+```
+
 ### subscribe
 
 对订阅来说，它相当于 `request`，得到的是响应的流。

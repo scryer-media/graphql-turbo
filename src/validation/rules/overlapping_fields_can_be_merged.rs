@@ -187,7 +187,7 @@ impl<'a> FieldUse<'a> {
         if self.field.node.name.node.as_str() == "__typename" {
             return Some("String!");
         }
-        self.meta(ctx).map(|field| &*field.ty)
+        self.meta(ctx).map(|field| field.ty())
     }
 
     fn meta(&self, ctx: &VisitorContext<'a>) -> Option<&'a MetaField> {
@@ -1297,7 +1297,7 @@ mod tests {
 
         fn ty(&self, (parent, field): (Option<&'a MetaType>, &'a Field)) -> &'a str {
             let field = parent.unwrap().field_by_name(&field.name.node);
-            &field.unwrap().ty
+            field.unwrap().ty()
         }
 
         fn merged(&self, fields: [(Option<&'a MetaType>, &'a Field); 2]) -> Fields<'a> {

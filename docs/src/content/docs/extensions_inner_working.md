@@ -221,6 +221,20 @@ fn wants(&self, field: &FieldInfo<'_>) -> bool {
 # }
 ```
 
+The field of the schema is `field.field`, which is read with functions:
+
+```rust
+# extern crate graphql_turbo;
+# use graphql_turbo::extensions::*;
+# struct MyExtension;
+# impl Extension for MyExtension {
+/// `resolve` is only called for the fields of `User` whose names start with `secret`.
+fn wants(&self, field: &FieldInfo<'_>) -> bool {
+    field.parent_type == "User" && field.field.name().starts_with("secret")
+}
+# }
+```
+
 ### subscribe
 
 It is what `request` is, for a subscription, and gets the stream of responses.

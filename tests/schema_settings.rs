@@ -10,11 +10,15 @@ use std::borrow::Cow;
 
 use futures_util::Stream;
 use graphql_turbo::{
-    Bytes, CustomDirective, Directive, EmptyMutation, EmptySubscription, Enum, ErrorCode, Executor,
-    ID, InputType, InputValueError, InputValueResult, IntWidth, PathSegment, Request, Response,
-    SDLExportOptions, SchemaError, SimpleObject, TypeName, Value, Variables,
+    Bytes, ContextDirective, CustomDirective, CustomDirectiveFactory, Directive, EmptyMutation,
+    EmptySubscription, Enum, ErrorCode, Executor, ID, InputType, InputValueError, InputValueResult,
+    IntWidth, PathSegment, Request, Response, SDLExportOptions, SchemaError, ServerResult,
+    SimpleObject, TypeName, Value, Variables,
     dynamic::{self, FieldFuture, FieldValue, InputValue, TypeRef},
-    registry::{__DirectiveLocation, MetaDirectiveInvocation, MetaType, Registry, Text},
+    registry::{
+        __DirectiveLocation, MetaDirective, MetaDirectiveInvocation, MetaField, MetaInputValue,
+        MetaType, ObjectBuilder, Registry, Text,
+    },
     value,
 };
 
@@ -58,6 +62,116 @@ impl Query {
 struct Plain;
 
 impl CustomDirective for Plain {}
+
+/// `@edits(by: String! = "me")`, which adds a type and a field, and changes `value`.
+struct Edits;
+
+impl CustomDirectiveFactory for Edits {
+    fn name(&self) -> Cow<'static, str> {
+        "edits".into()
+    }
+
+    fn register(&self, registry: &mut Registry) {
+        let mut by = MetaInputValue::new("by", "String!");
+        by.set_default_value(Some("\"me\"".into()));
+        registry.add_directive(MetaDirective {
+            name: "edits".into(),
+            description: None,
+            locations: vec![__DirectiveLocation::FIELD],
+            args: [("by".into(), by)].into_iter().collect(),
+            is_repeatable: false,
+            deprecation: Default::default(),
+            visible: None,
+            composable: None,
+        });
+        let mut at = MetaField::new("at", "String");
+        at.set_description(Some("When".into()));
+        let fields = [("at".into(), at)].into_iter().collect();
+        let edit = ObjectBuilder::new("Edit", fields).build();
+        registry.types.insert("Edit".into(), edit);
+        let Some(MetaType::Object { fields, .. }) = registry.types.get_mut("Query") else {
+            panic!("it is an object");
+        };
+        fields.insert("edit".into(), MetaField::new("edit".to_owned(), "Edit"));
+        let value = fields.get_mut("value").unwrap();
+        value.set_description(Some(format!("Edited {}", value.name()).into()));
+        value.set_tags(vec!["edited".into()]);
+        let limit = MetaInputValue::new("limit", "Int");
+        value.args_mut().insert("limit".into(), limit);
+    }
+
+    fn create(
+        &self,
+        _ctx: &ContextDirective<'_>,
+        _directive: &graphql_turbo::parser::types::Directive,
+    ) -> ServerResult<Box<dyn CustomDirective>> {
+        Ok(Box::new(Plain))
+    }
+}
+
+/// A directive changes what is registered, of the program and of a dynamic schema, and
+/// the registry of the latter is read.
+#[tokio::test]
+async fn a_directive_edits_the_registry() {
+    struct Small;
+
+    #[graphql_turbo::Object(name = "Query")]
+    impl Small {
+        async fn value(&self) -> i32 {
+            1
+        }
+    }
+
+    const SDL: &str = r#"type Edit {
+	"""
+	When
+	"""
+	at: String
+}
+
+type Query {
+	"""
+	Edited value
+	"""
+	value(limit: Int): Int!
+	edit: Edit
+}
+
+directive @edits(by: String! = "me") on FIELD
+"#;
+    let of_types = graphql_turbo::Schema::build(Small, EmptyMutation, EmptySubscription)
+        .directive(Edits)
+        .finish()
+        .unwrap();
+    assert_eq!(of_types.sdl(), SDL);
+    let value = dynamic::Field::new("value", TypeRef::named_nn(TypeRef::INT), |_| {
+        FieldFuture::new(async { Ok(Some(FieldValue::value(1))) })
+    });
+    let made = dynamic::Schema::build("Query", None, None)
+        .register(dynamic::Object::new("Query").field(value))
+        .directive(Edits)
+        .finish()
+        .unwrap();
+    assert_eq!(made.sdl(), SDL);
+
+    let field = made.registry().types["Query"]
+        .field_by_name("value")
+        .unwrap();
+    assert_eq!((field.name(), field.ty()), ("value", "Int!"));
+    assert_eq!(field.description(), Some("Edited value"));
+    assert_eq!(field.tags(), ["edited"]);
+    assert_eq!(field.args()["limit"].ty(), "Int");
+    assert!(!field.deprecation().is_deprecated() && field.directive_invocations().is_empty());
+
+    const REQUEST: &str = "{ value(limit: 2) @edits __type(name: \"Edit\") { fields { name } } }";
+    for response in [of_types.execute(REQUEST).await, made.execute(REQUEST).await] {
+        assert_eq!(response.errors, []);
+        assert_eq!(
+            response.data,
+            value!({ "value": 1, "__type": { "fields": [{ "name": "at" }] } })
+        );
+    }
+}
 
 #[Directive(location = "Field")]
 fn plain() -> impl CustomDirective {

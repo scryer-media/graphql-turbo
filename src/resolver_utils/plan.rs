@@ -241,7 +241,7 @@ impl<'a> WriteScope<'a> {
                 planned.guard = false;
             }
             let field = ty.and_then(|ty| ty.field_by_name(&planned.field.node.name.node));
-            planned.nullable = field.is_some_and(|field| !field.ty.ends_with('!'));
+            planned.nullable = field.is_some_and(|field| !field.ty().ends_with('!'));
             planned.types = field.map_or(0, |field| self.types_in(field));
             fields.push(planned);
         };
@@ -389,9 +389,9 @@ impl<'a> WriteScope<'a> {
     /// several Rust types.
     fn types_in(self, field: &MetaField) -> usize {
         let registry = &self.schema_env.registry;
-        let name = MetaTypeName::concrete_typename(&field.ty);
+        let name = MetaTypeName::concrete_typename(field.ty());
         let shared = &registry.ignore_name_conflicts;
-        if !field.sure || shared.contains(name) {
+        if !field.is_sure() || shared.contains(name) {
             return 0;
         }
         match field.concrete_type(registry) {

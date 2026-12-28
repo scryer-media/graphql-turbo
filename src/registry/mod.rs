@@ -6,6 +6,7 @@ mod cache_control;
 mod check;
 mod coordinate;
 mod export_sdl;
+mod rows;
 #[allow(unsafe_code)]
 mod static_desc;
 #[cfg(feature = "resolvers")]
@@ -25,6 +26,7 @@ pub use check::SchemaError;
 use check::{INTROSPECTION_TYPES, is_of_introspection};
 pub use coordinate::{SchemaCoordinate, SchemaCoordinateError, SchemaElement};
 pub use export_sdl::SDLExportOptions;
+pub use rows::{MetaEnumValue, MetaField, MetaInputValue};
 pub use static_desc::*;
 #[doc(hidden)]
 pub(crate) use static_desc::{Kept, Texts, name_in_list};
@@ -228,61 +230,6 @@ pub fn add_directive_argument<T: InputType>(
     directive.add_argument(name, value.to_value())
 }
 
-/// Input value metadata
-#[derive(Clone)]
-pub struct MetaInputValue {
-    /// The name of the input value
-    pub name: Text,
-    /// The description of the input value
-    pub description: Option<Text>,
-    /// The type of the input value
-    pub ty: Text,
-    #[doc(hidden)]
-    pub type_index: TypeIndex,
-    /// Field deprecation
-    pub deprecation: Deprecation,
-    /// The default value of the input value
-    pub default_value: Option<Text>,
-    /// A function that uses to check if the input value should be exported to
-    /// schemas
-    pub visible: Option<MetaVisibleFn>,
-    /// Indicate that an input object is not accessible from a supergraph when
-    /// using Apollo Federation
-    pub inaccessible: bool,
-    /// Arbitrary string metadata that will be propagated to the supergraph when
-    /// using Apollo Federation. This attribute is repeatable
-    pub tags: Vec<Text>,
-    /// Indicate that an input object is secret
-    pub is_secret: bool,
-    /// The pattern of its `regex` validator, which the check of the schema compiles
-    pub pattern: Option<Text>,
-    /// Custom directive invocations
-    pub directive_invocations: Vec<MetaDirectiveInvocation>,
-    /// Whether a macro has seen that the name is one, so that nobody looks again.
-    #[doc(hidden)]
-    pub name_is_checked: bool,
-}
-
-impl MetaInputValue {
-    pub fn new(name: impl Into<Text>, ty: impl Into<Text>) -> Self {
-        Self {
-            name: name.into(),
-            description: None,
-            ty: ty.into(),
-            type_index: TypeIndex::default(),
-            deprecation: Deprecation::NoDeprecated,
-            default_value: None,
-            visible: None,
-            inaccessible: false,
-            tags: Vec::new(),
-            is_secret: false,
-            pattern: None,
-            directive_invocations: Vec::new(),
-            name_is_checked: false,
-        }
-    }
-}
-
 type ComputeComplexityFn = fn(
     &VisitorContext<'_>,
     &[Positioned<VariableDefinition>],
@@ -331,71 +278,6 @@ impl Deprecation {
     }
 }
 
-/// Field metadata
-#[derive(Clone)]
-pub struct MetaField {
-    /// The name of the field
-    pub name: Text,
-    /// The description of the field
-    pub description: Option<Text>,
-    /// The arguments of the field
-    pub args: IndexMap<Text, MetaInputValue>,
-    /// The type of the field
-    pub ty: Text,
-    #[doc(hidden)]
-    pub type_index: TypeIndex,
-    /// Field deprecation
-    pub deprecation: Deprecation,
-    /// Used to create HTTP `Cache-Control` header
-    pub cache_control: CacheControl,
-    /// Mark a field as owned by another service. This allows service A to use
-    /// fields from service B while also knowing at runtime the types of that
-    /// field.
-    pub external: bool,
-    /// Annotate the required input fieldset from a base type for a resolver. It
-    /// is used to develop a query plan where the required fields may not be
-    /// needed by the client, but the service may need additional information
-    /// from other services.
-    pub requires: Option<Text>,
-    /// Annotate the expected returned fieldset from a field on a base type that
-    /// is guaranteed to be selectable by the gateway.
-    pub provides: Option<Text>,
-    /// A function that uses to check if the field should be exported to
-    /// schemas
-    pub visible: Option<MetaVisibleFn>,
-    /// Indicate that an object type's field is allowed to be resolved by
-    /// multiple subgraphs
-    pub shareable: bool,
-    /// Indicate that an object is not accessible from a supergraph when using
-    /// Apollo Federation
-    pub inaccessible: bool,
-    /// Arbitrary string metadata that will be propagated to the supergraph when
-    /// using Apollo Federation. This attribute is repeatable
-    pub tags: Vec<Text>,
-    /// Mark the field as overriding a field currently present on another
-    /// subgraph. It is used to migrate fields between subgraphs.
-    pub override_from: Option<Text>,
-    /// A constant or function to get the complexity
-    pub compute_complexity: Option<ComputeComplexityFn>,
-    /// The same, for a field of a dynamic schema.
-    #[cfg(feature = "dynamic-schema")]
-    pub dynamic_complexity: Option<DynamicComplexityFn>,
-    /// Custom directive invocations
-    pub directive_invocations: Vec<MetaDirectiveInvocation>,
-    /// Indicates to composition that the target element is accessible only to
-    /// the authenticated supergraph users with the appropriate JWT scopes
-    /// when using Apollo Federation.
-    pub requires_scopes: Vec<Text>,
-    /// Whether the objects in it are sure to be of the types that `ty` stands
-    /// for. That goes for the types of the macros and of the library. An
-    /// `OutputType` that is written by hand may give any object.
-    #[doc(hidden)]
-    pub sure: bool,
-    /// Whether a macro has seen that the name is one, so that nobody looks again.
-    #[doc(hidden)]
-    pub name_is_checked: bool,
-}
-
 /// Inserts a field into a type's field map and returns it for further setup.
 pub(crate) fn add_field<'a>(
     fields: &'a mut IndexMap<Text, MetaField>,
@@ -432,75 +314,8 @@ pub fn add_input<'a, T: InputType>(
     let value = add_input_value(values, name, ty);
     value.type_index = type_index;
     value.name_is_checked = true;
-    value.is_secret = T::TYPE_REF.is_secret();
+    value.set_is_secret(T::TYPE_REF.is_secret());
     value
-}
-
-impl MetaField {
-    /// Whether the schema has a way to calculate the complexity of the field.
-    pub(crate) fn calculates_complexity(&self) -> bool {
-        #[cfg(feature = "dynamic-schema")]
-        if self.dynamic_complexity.is_some() {
-            return true;
-        }
-        self.compute_complexity.is_some()
-    }
-
-    pub fn new(name: impl Into<Text>, ty: impl Into<Text>) -> Self {
-        Self {
-            name: name.into(),
-            description: None,
-            args: IndexMap::default(),
-            ty: ty.into(),
-            type_index: TypeIndex::default(),
-            deprecation: Deprecation::NoDeprecated,
-            cache_control: Default::default(),
-            external: false,
-            requires: None,
-            provides: None,
-            visible: None,
-            shareable: false,
-            inaccessible: false,
-            tags: Vec::new(),
-            override_from: None,
-            compute_complexity: None,
-            #[cfg(feature = "dynamic-schema")]
-            dynamic_complexity: None,
-            directive_invocations: Vec::new(),
-            requires_scopes: Vec::new(),
-            sure: false,
-            name_is_checked: false,
-        }
-    }
-}
-
-#[derive(Clone)]
-pub struct MetaEnumValue {
-    pub name: Text,
-    pub description: Option<Text>,
-    pub deprecation: Deprecation,
-    pub visible: Option<MetaVisibleFn>,
-    pub inaccessible: bool,
-    pub tags: Vec<Text>,
-    pub directive_invocations: Vec<MetaDirectiveInvocation>,
-    /// Whether a macro has seen that the name is one, so that nobody looks again.
-    #[doc(hidden)]
-    pub name_is_checked: bool,
-}
-
-impl MetaEnumValue {
-    pub fn new(name: impl Into<Text>) -> Self {
-        Self {
-            name: name.into(),
-            description: None,
-            deprecation: Deprecation::NoDeprecated,
-            visible: None,
-            inaccessible: false,
-            tags: Vec::new(),
-            directive_invocations: Vec::new(),
-            name_is_checked: false,
-        }
-    }
 }
 
 type MetaVisibleFn = fn(&Context<'_>) -> bool;
@@ -546,21 +361,19 @@ pub const fn enum_value(name: &'static str, description: &'static str) -> EnumVa
 pub fn enum_values(defs: &[EnumValueDef]) -> IndexMap<Text, MetaEnumValue> {
     defs.iter()
         .map(|def| {
-            let value = MetaEnumValue {
-                name: Text::Borrowed(def.name),
-                description: def.description.map(Text::Borrowed),
-                deprecation: match def.deprecation {
-                    None => Deprecation::NoDeprecated,
-                    Some(reason) => Deprecation::Deprecated {
-                        reason: reason.map(Text::Borrowed),
-                    },
-                },
-                visible: def.visible,
-                inaccessible: def.inaccessible,
-                tags: def.tags.iter().copied().map(Text::Borrowed).collect(),
-                directive_invocations: Vec::new(),
-                name_is_checked: true,
-            };
+            let mut value = MetaEnumValue::described(
+                Text::Borrowed(def.name),
+                def.description.map(Text::Borrowed),
+            );
+            if let Some(reason) = def.deprecation {
+                value.set_deprecation(Deprecation::Deprecated {
+                    reason: reason.map(Text::Borrowed),
+                });
+            }
+            value.set_visible(def.visible);
+            value.set_inaccessible(def.inaccessible);
+            value.set_tags(def.tags.iter().copied().map(Text::Borrowed).collect());
+            value.name_is_checked = true;
             (Text::Borrowed(def.name), value)
         })
         .collect()
@@ -1255,34 +1068,90 @@ impl InputObjectBuilder {
     }
 }
 
+/// What every type has.
+macro_rules! of_each {
+    ($ty:expr, $part:ident) => {
+        match $ty {
+            MetaType::Scalar { $part, .. }
+            | MetaType::Object { $part, .. }
+            | MetaType::Interface { $part, .. }
+            | MetaType::Union { $part, .. }
+            | MetaType::Enum { $part, .. }
+            | MetaType::InputObject { $part, .. } => $part,
+        }
+    };
+}
+
 impl MetaType {
     /// The directives of the type itself.
-    pub(crate) fn directive_invocations(&self) -> &[MetaDirectiveInvocation] {
+    #[must_use]
+    pub fn directive_invocations(&self) -> &[MetaDirectiveInvocation] {
+        of_each!(self, directive_invocations)
+    }
+
+    /// The description of the type.
+    #[must_use]
+    pub fn description(&self) -> Option<&str> {
+        of_each!(self, description).as_deref()
+    }
+
+    pub fn set_description(&mut self, text: Option<Text>) {
+        *of_each!(self, description) = text;
+    }
+
+    /// A function that says for a request whether the type is there for it.
+    #[must_use]
+    pub fn visible(&self) -> Option<MetaVisibleFn> {
+        *of_each!(self, visible)
+    }
+
+    /// Indicate that the type is not accessible from a supergraph when using
+    /// Apollo Federation
+    #[must_use]
+    pub fn inaccessible(&self) -> bool {
+        *of_each!(self, inaccessible)
+    }
+
+    /// Arbitrary string metadata that will be propagated to the supergraph when
+    /// using Apollo Federation.
+    #[must_use]
+    pub fn tags(&self) -> &[Text] {
+        of_each!(self, tags)
+    }
+
+    /// Indicates to composition that the type is accessible only to the
+    /// authenticated supergraph users with the appropriate JWT scopes when using
+    /// Apollo Federation. A union and an input object have none.
+    #[must_use]
+    pub fn requires_scopes(&self) -> &[Text] {
         match self {
             MetaType::Scalar {
-                directive_invocations,
-                ..
+                requires_scopes, ..
             }
             | MetaType::Object {
-                directive_invocations,
-                ..
+                requires_scopes, ..
             }
             | MetaType::Interface {
-                directive_invocations,
-                ..
-            }
-            | MetaType::Union {
-                directive_invocations,
-                ..
+                requires_scopes, ..
             }
             | MetaType::Enum {
-                directive_invocations,
-                ..
+                requires_scopes, ..
+            } => requires_scopes,
+            MetaType::Union { .. } | MetaType::InputObject { .. } => &[],
+        }
+    }
+
+    /// The keys of an object or an interface, if it is an entity.
+    #[must_use]
+    pub fn keys(&self) -> &[Text] {
+        match self {
+            MetaType::Object { keys, .. } | MetaType::Interface { keys, .. } => {
+                keys.as_deref().unwrap_or_default()
             }
-            | MetaType::InputObject {
-                directive_invocations,
-                ..
-            } => directive_invocations,
+            MetaType::Scalar { .. }
+            | MetaType::Union { .. }
+            | MetaType::Enum { .. }
+            | MetaType::InputObject { .. } => &[],
         }
     }
 
@@ -1342,27 +1211,12 @@ impl MetaType {
     #[cfg(feature = "resolvers")]
     #[inline]
     pub fn is_visible(&self, ctx: &Context<'_>) -> bool {
-        let visible = match self {
-            MetaType::Scalar { visible, .. } => visible,
-            MetaType::Object { visible, .. } => visible,
-            MetaType::Interface { visible, .. } => visible,
-            MetaType::Union { visible, .. } => visible,
-            MetaType::Enum { visible, .. } => visible,
-            MetaType::InputObject { visible, .. } => visible,
-        };
-        is_visible(ctx, visible)
+        is_visible(ctx, self.visible())
     }
 
     #[inline]
     pub fn name(&self) -> &str {
-        match self {
-            MetaType::Scalar { name, .. } => &name,
-            MetaType::Object { name, .. } => name,
-            MetaType::Interface { name, .. } => name,
-            MetaType::Union { name, .. } => name,
-            MetaType::Enum { name, .. } => name,
-            MetaType::InputObject { name, .. } => name,
-        }
+        of_each!(self, name)
     }
 
     #[inline]
@@ -1442,14 +1296,7 @@ impl MetaType {
     }
 
     pub fn rust_typename(&self) -> Option<&'static str> {
-        match self {
-            MetaType::Scalar { rust_typename, .. } => *rust_typename,
-            MetaType::Object { rust_typename, .. } => *rust_typename,
-            MetaType::Interface { rust_typename, .. } => *rust_typename,
-            MetaType::Union { rust_typename, .. } => *rust_typename,
-            MetaType::Enum { rust_typename, .. } => *rust_typename,
-            MetaType::InputObject { rust_typename, .. } => *rust_typename,
-        }
+        *of_each!(self, rust_typename)
     }
 }
 
@@ -1473,8 +1320,8 @@ impl MetaDirective {
             && self.args.len() == other.args.len()
             && self.args.iter().zip(&other.args).all(|(own, other)| {
                 own.0 == other.0
-                    && own.1.ty == other.1.ty
-                    && own.1.default_value == other.1.default_value
+                    && own.1.ty() == other.1.ty()
+                    && own.1.default_value() == other.1.default_value()
             })
     }
 }
@@ -1673,6 +1520,17 @@ impl Registry {
     }
 
     fn add_system_types(&mut self) {
+        fn argument(
+            name: &'static str,
+            description: &'static str,
+            ty: &'static str,
+        ) -> IndexMap<Text, MetaInputValue> {
+            let mut args = IndexMap::default();
+            let argument = add_input_value(&mut args, name, Text::Borrowed(ty));
+            argument.set_description(Some(Text::Borrowed(description)));
+            args
+        }
+
         self.add_directive(MetaDirective {
             name: Text::Borrowed("skip"),
             description: Some(Text::Borrowed("Directs the executor to skip this field or fragment when the `if` argument is true.")),
@@ -1681,25 +1539,7 @@ impl Registry {
                 __DirectiveLocation::FRAGMENT_SPREAD,
                 __DirectiveLocation::INLINE_FRAGMENT
             ],
-            args: {
-                let mut args = IndexMap::default();
-                args.insert(Text::Borrowed("if"), MetaInputValue {
-                    name: Text::Borrowed("if"),
-                    description: Some(Text::Borrowed("Skipped when true.")),
-                    ty: Text::Borrowed("Boolean!"),
-                    type_index: Default::default(),
-                    deprecation: Deprecation::NoDeprecated,
-                    default_value: None,
-                    visible: None,
-                    inaccessible: false,
-                    tags: Default::default(),
-                    is_secret: false,
-                    pattern: None,
-                    directive_invocations: vec![],
-                    name_is_checked: false,
-                });
-                args
-            },
+            args: argument("if", "Skipped when true.", "Boolean!"),
             is_repeatable: false,
             deprecation: Deprecation::NoDeprecated,
             visible: None,
@@ -1714,25 +1554,7 @@ impl Registry {
                 __DirectiveLocation::FRAGMENT_SPREAD,
                 __DirectiveLocation::INLINE_FRAGMENT
             ],
-            args: {
-                let mut args = IndexMap::default();
-                args.insert(Text::Borrowed("if"), MetaInputValue {
-                    name: Text::Borrowed("if"),
-                    description: Some(Text::Borrowed("Included when true.")),
-                    ty: Text::Borrowed("Boolean!"),
-                    type_index: Default::default(),
-                    deprecation: Deprecation::NoDeprecated,
-                    default_value: None,
-                    visible: None,
-                    inaccessible: false,
-                    tags: Default::default(),
-                    is_secret: false,
-                    pattern: None,
-                    directive_invocations: vec![],
-                    name_is_checked: false,
-                });
-                args
-            },
+            args: argument("if", "Included when true.", "Boolean!"),
             is_repeatable: false,
             deprecation: Deprecation::NoDeprecated,
             visible: None,
@@ -1752,28 +1574,13 @@ impl Registry {
                 __DirectiveLocation::DIRECTIVE_DEFINITION,
             ],
             args: {
-                let mut args = IndexMap::default();
-                args.insert(
-                    Text::Borrowed("reason"),
-                    MetaInputValue {
-                        name: Text::Borrowed("reason"),
-                        description: Some(
-                            "A reason for why it is deprecated, formatted using Markdown syntax"
-                                .into(),
-                        ),
-                        ty: Text::Borrowed("String!"),
-                        type_index: Default::default(),
-                        deprecation: Deprecation::NoDeprecated,
-                        default_value: Some(r#""No longer supported""#.into()),
-                        visible: None,
-                        inaccessible: false,
-                        tags: Default::default(),
-                        is_secret: false,
-                        pattern: None,
-                        directive_invocations: vec![],
-                        name_is_checked: false,
-                    },
+                let mut args = argument(
+                    "reason",
+                    "A reason for why it is deprecated, formatted using Markdown syntax",
+                    "String!",
                 );
+                let default = Text::Borrowed("\"No longer supported\"");
+                args[0].set_default_value(Some(default));
                 args
             },
             is_repeatable: false,
@@ -1786,28 +1593,7 @@ impl Registry {
             name: Text::Borrowed("specifiedBy"),
             description: Some(Text::Borrowed("Provides a scalar specification URL for specifying the behavior of custom scalar types.")),
             locations: vec![__DirectiveLocation::SCALAR],
-            args: {
-                let mut args = IndexMap::default();
-                args.insert(
-                    Text::Borrowed("url"),
-                    MetaInputValue {
-                        name: Text::Borrowed("url"),
-                        description: Some(Text::Borrowed("URL that specifies the behavior of this scalar.")),
-                        ty: Text::Borrowed("String!"),
-                        type_index: Default::default(),
-                        deprecation: Deprecation::NoDeprecated,
-                        default_value: None,
-                        visible: None,
-                        inaccessible: false,
-                        tags: Default::default(),
-                        is_secret: false,
-                        pattern: None,
-                        directive_invocations: vec![],
-                        name_is_checked: false,
-                    },
-                );
-                args
-            },
+            args: argument("url", "URL that specifies the behavior of this scalar.", "String!"),
             is_repeatable: false,
             deprecation: Deprecation::NoDeprecated,
             visible: None,
@@ -2058,7 +1844,7 @@ impl Registry {
     ) {
         if let MetaType::InputObject { input_fields, .. } = ty {
             for (name, mut field) in input_fields {
-                field.is_secret |= is_secret;
+                field.set_is_secret(field.is_secret() || is_secret);
                 if fields.contains_key(&name) {
                     self.clash(name.clone());
                 }
@@ -2152,8 +1938,9 @@ impl Registry {
                 }
             }
             for (name, field) in fields {
-                if let Some(other) = merged.insert(name, field) {
-                    clash.get_or_insert(other.name);
+                let (at, other) = merged.insert_full(name, field);
+                if other.is_some() && clash.is_none() {
+                    clash = merged.get_index(at).map(|(name, _)| name.clone());
                 }
             }
         }
@@ -2213,16 +2000,20 @@ impl Registry {
 
     /// Gives a field the max age of the object it is in, unless it has one.
     fn set_max_age(&self, field: &mut MetaField, max_age: i32) {
-        if field.cache_control.max_age != 0 {
+        if field.cache_control().max_age != 0 {
             return;
         }
-        field.cache_control.max_age = match self.concrete_type_by_name(&field.ty) {
+        let max_age = match self.concrete_type_by_name(field.ty()) {
             // An object answers for the field, and so does its lack of a max age.
             Some(MetaType::Object { cache_control, .. }) if cache_control.max_age == 0 => 0,
             Some(MetaType::Object { cache_control, .. }) => cache_control.max_age.min(max_age),
             Some(ty) if ty.is_composite() => 0,
             _ => max_age,
         };
+        field.set_cache_control(CacheControl {
+            max_age,
+            ..*field.cache_control()
+        });
     }
 
     /// Adds the type of a field and the field, and returns the latter for further
@@ -2368,9 +2159,9 @@ impl Registry {
             values: &'a IndexMap<Text, MetaInputValue>,
         ) -> impl Iterator<Item = (Option<&'a str>, Defined<'a>)> {
             values.values().flat_map(|value| {
-                let at = Some(&*value.name);
-                let ty = Defined::Type(MetaTypeName::concrete_typename(&value.ty));
-                applied(at, &value.directive_invocations).chain([(at, ty)])
+                let at = Some(value.name());
+                let ty = Defined::Type(MetaTypeName::concrete_typename(value.ty()));
+                applied(at, value.directive_invocations()).chain([(at, ty)])
             })
         }
 
@@ -2379,31 +2170,29 @@ impl Registry {
                 .directives
                 .get(name)
                 .map(|directive| inputs(&directive.args).collect()),
-            Defined::Type(name) => {
-                self.types.get(name).map(|ty| match ty {
-                    MetaType::Scalar {
-                        directive_invocations,
-                        ..
-                    } => applied(None, directive_invocations).collect(),
-                    MetaType::Enum {
-                        enum_values,
-                        directive_invocations,
-                        ..
-                    } => applied(None, directive_invocations)
-                        .chain(enum_values.values().flat_map(|value| {
-                            applied(Some(&value.name), &value.directive_invocations)
-                        }))
-                        .collect(),
-                    MetaType::InputObject {
-                        input_fields,
-                        directive_invocations,
-                        ..
-                    } => applied(None, directive_invocations)
-                        .chain(inputs(input_fields))
-                        .collect(),
-                    _ => Vec::new(),
-                })
-            }
+            Defined::Type(name) => self.types.get(name).map(|ty| match ty {
+                MetaType::Scalar {
+                    directive_invocations,
+                    ..
+                } => applied(None, directive_invocations).collect(),
+                MetaType::Enum {
+                    enum_values,
+                    directive_invocations,
+                    ..
+                } => applied(None, directive_invocations)
+                    .chain(enum_values.values().flat_map(|value| {
+                        applied(Some(value.name()), value.directive_invocations())
+                    }))
+                    .collect(),
+                MetaType::InputObject {
+                    input_fields,
+                    directive_invocations,
+                    ..
+                } => applied(None, directive_invocations)
+                    .chain(inputs(input_fields))
+                    .collect(),
+                _ => Vec::new(),
+            }),
         }
         .unwrap_or_default()
     }
@@ -2530,13 +2319,14 @@ impl Registry {
         let mut known = self.entity_params.remove(ty).unwrap_or_default();
         for param in params {
             let mut value = MetaInputValue::new(param.name, param.ty.clone());
-            value.is_secret = param.is_secret;
+            value.set_is_secret(param.is_secret);
             // Two resolvers for one type may take the same one. A representation does
             // not say which of them it is for.
             if let Some(other) = known.get(param.name) {
-                value.is_secret |= other.is_secret || !self.is_alike(&other.ty, &value.ty);
+                let is_secret = other.is_secret() || !self.is_alike(other.ty(), value.ty());
+                value.set_is_secret(value.is_secret() || is_secret);
             }
-            known.insert(value.name.clone(), value);
+            known.insert(Text::Borrowed(param.name), value);
         }
         self.entity_params.insert(ty.clone(), known);
     }
@@ -2597,7 +2387,7 @@ impl Registry {
             within.push(ty);
             keys.push_str(" { ");
             for field in input_fields.values() {
-                self.write_key(keys, &field.name, &field.ty, within);
+                self.write_key(keys, field.name(), field.ty(), within);
             }
             keys.push_str(" }");
             within.pop();
@@ -2625,7 +2415,7 @@ impl Registry {
                     _ => none,
                 };
                 let mut fields = ty.fields().into_iter().flat_map(IndexMap::values);
-                of_type != none || fields.any(|field| field.cache_control != none)
+                of_type != none || fields.any(|field| *field.cache_control() != none)
             });
     }
 
@@ -2722,33 +2512,7 @@ impl Registry {
 
         // Without it the check of the roots has the error.
         if let Some(MetaType::Object { fields, .. }) = self.types.get_mut(&self.query_type) {
-            fields.insert(
-                Text::Borrowed("_service"),
-                MetaField {
-                    name: Text::Borrowed("_service"),
-                    description: None,
-                    args: Default::default(),
-                    ty: Text::Borrowed("_Service!"),
-                    type_index: Default::default(),
-                    deprecation: Default::default(),
-                    cache_control: Default::default(),
-                    external: false,
-                    requires: None,
-                    provides: None,
-                    shareable: false,
-                    inaccessible: false,
-                    tags: Default::default(),
-                    override_from: None,
-                    visible: None,
-                    compute_complexity: None,
-                    #[cfg(feature = "dynamic-schema")]
-                    dynamic_complexity: None,
-                    directive_invocations: vec![],
-                    requires_scopes: vec![],
-                    sure: false,
-                    name_is_checked: false,
-                },
-            );
+            add_field(fields, "_service", Text::Borrowed("_Service!"));
         }
 
         if !possible_types.is_empty() {
@@ -2767,54 +2531,9 @@ impl Registry {
             );
 
             if let Some(MetaType::Object { fields, .. }) = self.types.get_mut(&self.query_type) {
-                fields.insert(
-                    Text::Borrowed("_entities"),
-                    MetaField {
-                        name: Text::Borrowed("_entities"),
-                        description: None,
-                        args: {
-                            let mut args = IndexMap::default();
-                            args.insert(
-                                Text::Borrowed("representations"),
-                                MetaInputValue {
-                                    name: Text::Borrowed("representations"),
-                                    description: None,
-                                    ty: Text::Borrowed("[_Any!]!"),
-                                    type_index: Default::default(),
-                                    deprecation: Deprecation::NoDeprecated,
-                                    default_value: None,
-                                    visible: None,
-                                    inaccessible: false,
-                                    tags: Default::default(),
-                                    is_secret: false,
-                                    pattern: None,
-                                    directive_invocations: vec![],
-                                    name_is_checked: false,
-                                },
-                            );
-                            args
-                        },
-                        ty: Text::Borrowed("[_Entity]!"),
-                        type_index: Default::default(),
-                        deprecation: Default::default(),
-                        cache_control: Default::default(),
-                        external: false,
-                        requires: None,
-                        provides: None,
-                        shareable: false,
-                        visible: None,
-                        inaccessible: false,
-                        tags: Default::default(),
-                        override_from: None,
-                        compute_complexity: None,
-                        #[cfg(feature = "dynamic-schema")]
-                        dynamic_complexity: None,
-                        directive_invocations: vec![],
-                        requires_scopes: vec![],
-                        sure: false,
-                        name_is_checked: false,
-                    },
-                );
+                let entities = add_field(fields, "_entities", Text::Borrowed("[_Entity]!"));
+                let args = entities.args_mut();
+                add_input_value(args, "representations", Text::Borrowed("[_Any!]!"));
             }
         }
     }
@@ -2864,201 +2583,67 @@ impl Registry {
 
         if let Some(MetaType::Object { fields, .. }) = self.types.get_mut(&self.query_type) {
             fields.reserve_exact(2);
-            fields.insert(
-                Text::Borrowed("__schema"),
-                MetaField {
-                    name: Text::Borrowed("__schema"),
-                    description: Some(Text::Borrowed(
-                        "Access the current type schema of this server.",
-                    )),
-                    args: Default::default(),
-                    ty: Text::Borrowed("__Schema!"),
-                    type_index: Default::default(),
-                    deprecation: Default::default(),
-                    cache_control: Default::default(),
-                    external: false,
-                    requires: None,
-                    provides: None,
-                    shareable: false,
-                    inaccessible: false,
-                    tags: Default::default(),
-                    visible: None,
-                    compute_complexity: None,
-                    #[cfg(feature = "dynamic-schema")]
-                    dynamic_complexity: None,
-                    override_from: None,
-                    directive_invocations: vec![],
-                    requires_scopes: vec![],
-                    sure: false,
-                    name_is_checked: false,
-                },
-            );
-
-            fields.insert(
-                Text::Borrowed("__type"),
-                MetaField {
-                    name: Text::Borrowed("__type"),
-                    description: Some(Text::Borrowed(
-                        "Request the type information of a single type.",
-                    )),
-                    args: {
-                        let mut args = IndexMap::default();
-                        args.insert(
-                            Text::Borrowed("name"),
-                            MetaInputValue {
-                                name: Text::Borrowed("name"),
-                                description: None,
-                                ty: Text::Borrowed("String!"),
-                                type_index: Default::default(),
-                                deprecation: Deprecation::NoDeprecated,
-                                default_value: None,
-                                visible: None,
-                                inaccessible: false,
-                                tags: Default::default(),
-                                is_secret: false,
-                                pattern: None,
-                                directive_invocations: vec![],
-                                name_is_checked: false,
-                            },
-                        );
-                        args
-                    },
-                    ty: Text::Borrowed("__Type"),
-                    type_index: Default::default(),
-                    deprecation: Default::default(),
-                    cache_control: Default::default(),
-                    external: false,
-                    requires: None,
-                    provides: None,
-                    shareable: false,
-                    inaccessible: false,
-                    tags: Default::default(),
-                    override_from: None,
-                    visible: None,
-                    compute_complexity: None,
-                    #[cfg(feature = "dynamic-schema")]
-                    dynamic_complexity: None,
-                    directive_invocations: vec![],
-                    requires_scopes: vec![],
-                    sure: false,
-                    name_is_checked: false,
-                },
-            );
+            let schema = add_field(fields, "__schema", Text::Borrowed("__Schema!"));
+            schema.set_description(Some(Text::Borrowed(
+                "Access the current type schema of this server.",
+            )));
+            let ty = add_field(fields, "__type", Text::Borrowed("__Type"));
+            ty.set_description(Some(Text::Borrowed(
+                "Request the type information of a single type.",
+            )));
+            add_input_value(ty.args_mut(), "name", Text::Borrowed("String!"));
         }
     }
 
     pub(crate) fn create_federation_types(&mut self) {
         <Any as InputType>::create_type_info(self);
 
-        self.types.insert(
-            Text::Borrowed("_Service"),
-            MetaType::Object {
-                name: Text::Borrowed("_Service"),
-                description: None,
-                fields: {
-                    let mut fields = IndexMap::default();
-                    fields.insert(
-                        Text::Borrowed("sdl"),
-                        MetaField {
-                            name: Text::Borrowed("sdl"),
-                            description: None,
-                            args: Default::default(),
-                            ty: Text::Borrowed("String!"),
-                            type_index: Default::default(),
-                            deprecation: Default::default(),
-                            cache_control: Default::default(),
-                            external: false,
-                            requires: None,
-                            provides: None,
-                            shareable: false,
-                            visible: None,
-                            inaccessible: false,
-                            tags: Default::default(),
-                            override_from: None,
-                            compute_complexity: None,
-                            #[cfg(feature = "dynamic-schema")]
-                            dynamic_complexity: None,
-                            directive_invocations: vec![],
-                            requires_scopes: vec![],
-                            sure: false,
-                            name_is_checked: false,
-                        },
-                    );
-                    fields
-                },
-                cache_control: Default::default(),
-                extends: false,
-                shareable: false,
-                resolvable: true,
-                interface_object: false,
-                keys: None,
-                visible: None,
-                inaccessible: false,
-                tags: Default::default(),
-                is_subscription: false,
-                rust_typename: Some("graphql_turbo::federation::Service"),
-                directive_invocations: vec![],
-                requires_scopes: vec![],
-            },
-        );
+        let mut fields = IndexMap::default();
+        add_field(&mut fields, "sdl", Text::Borrowed("String!"));
+        let service = ObjectBuilder::new("_Service", fields)
+            .rust_typename("graphql_turbo::federation::Service")
+            .build();
+        self.types.insert(Text::Borrowed("_Service"), service);
 
         self.create_entity_type_and_root_field();
     }
 
     pub fn names(&self) -> Vec<String> {
+        fn inputs(values: &IndexMap<Text, MetaInputValue>) -> impl Iterator<Item = &str> {
+            values.values().map(MetaInputValue::name)
+        }
+
         let mut names = HashSet::default();
 
-        for d in self.directives.values() {
-            names.insert(d.name.clone());
-            names.extend(d.args.values().map(|arg| arg.name.clone()));
+        for directive in self.directives.values() {
+            names.insert(directive.name.as_ref());
+            names.extend(inputs(&directive.args));
         }
 
         for ty in self.types.values() {
+            names.insert(ty.name());
+            for field in ty.fields().into_iter().flat_map(IndexMap::values) {
+                names.insert(field.name());
+                names.extend(inputs(field.args()));
+            }
             match ty {
-                MetaType::Scalar { name, .. } | MetaType::Union { name, .. } => {
-                    names.insert(name.clone());
+                MetaType::Enum { enum_values, .. } => {
+                    names.extend(enum_values.values().map(MetaEnumValue::name));
                 }
-                MetaType::Object { name, fields, .. }
-                | MetaType::Interface { name, fields, .. } => {
-                    names.insert(name.clone());
-                    names.extend(
-                        fields
-                            .values()
-                            .map(|field| {
-                                std::iter::once(field.name.clone())
-                                    .chain(field.args.values().map(|arg| arg.name.clone()))
-                            })
-                            .flatten(),
-                    );
-                }
-                MetaType::Enum {
-                    name, enum_values, ..
-                } => {
-                    names.insert(name.clone());
-                    names.extend(enum_values.values().map(|value| value.name.clone()));
-                }
-                MetaType::InputObject {
-                    name, input_fields, ..
-                } => {
-                    names.insert(name.clone());
-                    names.extend(input_fields.values().map(|field| field.name.clone()));
-                }
+                MetaType::InputObject { input_fields, .. } => names.extend(inputs(input_fields)),
+                MetaType::Scalar { .. }
+                | MetaType::Object { .. }
+                | MetaType::Interface { .. }
+                | MetaType::Union { .. } => {}
             }
         }
 
-        names.into_iter().map(Text::into_owned).collect()
+        names.into_iter().map(str::to_owned).collect()
     }
 
     pub fn set_description(&mut self, name: impl AsRef<str>, desc: impl Into<Text>) {
-        let desc = desc.into();
-        match self.types.get_mut(name.as_ref()) {
-            Some(MetaType::Scalar { description, .. }) => *description = Some(desc),
-            Some(MetaType::Object { description, .. }) => *description = Some(desc),
-            Some(MetaType::Interface { description, .. }) => *description = Some(desc),
-            Some(MetaType::Union { description, .. }) => *description = Some(desc),
-            Some(MetaType::Enum { description, .. }) => *description = Some(desc),
-            Some(MetaType::InputObject { description, .. }) => *description = Some(desc),
-            None => {}
+        if let Some(ty) = self.types.get_mut(name.as_ref()) {
+            ty.set_description(Some(desc.into()));
         }
     }
 
@@ -3102,15 +2687,15 @@ impl Registry {
         };
         for ty in self.types.values() {
             if let MetaType::InputObject { input_fields, .. } = ty {
-                input_fields.values().for_each(|field| look(&field.ty));
+                input_fields.values().for_each(|field| look(field.ty()));
             }
             for field in ty.fields().into_iter().flat_map(IndexMap::values) {
-                look(&field.ty);
-                field.args.values().for_each(|arg| look(&arg.ty));
+                look(field.ty());
+                field.args().values().for_each(|arg| look(arg.ty()));
             }
         }
         for directive in self.directives.values() {
-            directive.args.values().for_each(|arg| look(&arg.ty));
+            directive.args.values().for_each(|arg| look(arg.ty()));
         }
         found
     }
@@ -3125,17 +2710,17 @@ impl Registry {
             visible_types: &mut HashSet<&'a str>,
             field: &'a MetaField,
         ) {
-            if !is_visible(ctx, &field.visible) {
+            if !is_visible(ctx, field.visible()) {
                 return;
             }
 
-            let type_name = MetaTypeName::concrete_typename(&field.ty);
+            let type_name = MetaTypeName::concrete_typename(field.ty());
             traverse_type(ctx, registry, visible_types, type_name);
             // Without its type the field is left out, and its arguments are with it.
             if !visible_types.contains(type_name) {
                 return;
             }
-            for arg in field.args.values() {
+            for arg in field.args().values() {
                 traverse_input_value(ctx, registry, visible_types, arg);
             }
         }
@@ -3146,7 +2731,7 @@ impl Registry {
             visible_types: &mut HashSet<&'a str>,
             input_value: &'a MetaInputValue,
         ) {
-            if !is_visible(ctx, &input_value.visible) {
+            if !is_visible(ctx, input_value.visible()) {
                 return;
             }
 
@@ -3154,7 +2739,7 @@ impl Registry {
                 ctx,
                 registry,
                 visible_types,
-                MetaTypeName::concrete_typename(&input_value.ty),
+                MetaTypeName::concrete_typename(input_value.ty()),
             );
         }
 
@@ -3211,7 +2796,7 @@ impl Registry {
         }
 
         for directive in self.directives.values() {
-            if is_visible(ctx, &directive.visible) {
+            if is_visible(ctx, directive.visible) {
                 for arg in directive.args.values() {
                     traverse_input_value(ctx, self, &mut visible_types, arg);
                 }
@@ -3272,7 +2857,7 @@ pub(crate) fn has_visible_type(visible_types: &HashSet<&str>, ty: &str) -> bool 
     visible_types.contains(MetaTypeName::concrete_typename(ty))
 }
 
-pub(crate) fn is_visible(ctx: &Context<'_>, visible: &Option<MetaVisibleFn>) -> bool {
+pub(crate) fn is_visible(ctx: &Context<'_>, visible: Option<MetaVisibleFn>) -> bool {
     match visible {
         Some(f) => f(ctx),
         None => true,

@@ -59,8 +59,8 @@ fn add_with(
 ) -> TokenStream {
     let variable = Ident::new(variable, Span::call_site());
     let set = parts.into_iter().filter_map(|(part, value)| {
-        let part = Ident::new(part, Span::call_site());
-        value.map(|value| quote!(#variable.#part = #value;))
+        let set = Ident::new(&format!("set_{part}"), Span::call_site());
+        value.map(|value| quote!(#variable.#set(#value);))
     });
     let set: TokenStream = set.collect();
     if set.is_empty() && first.is_empty() {
@@ -133,14 +133,14 @@ impl InputValue<'_> {
             .computed_text(crate_name, &ty)
             .map(|text| code!([text] ::std::option::Option::Some(#text)));
         let map = match map {
-            InputMap::Field => quote!(field.args),
-            InputMap::Directive => quote!(args),
-            InputMap::Object => quote!(fields),
+            InputMap::Field => quote!(field.args_mut()),
+            InputMap::Directive => quote!(&mut args),
+            InputMap::Object => quote!(&mut fields),
         };
         add_with(
             "arg",
             code! {[crate_name, ty, map, name]
-                #crate_name::registry::add_input::<#ty>(&mut #map, registry, #name)
+                #crate_name::registry::add_input::<#ty>(#map, registry, #name)
             },
             &[],
             vec![

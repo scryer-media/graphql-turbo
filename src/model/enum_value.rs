@@ -14,21 +14,21 @@ pub struct __EnumValue<'a> {
 impl __EnumValue<'_> {
     #[inline]
     async fn name(&self) -> &str {
-        &self.value.name
+        self.value.name()
     }
 
     #[inline]
     async fn description(&self) -> Option<&str> {
-        self.value.description.as_deref()
+        self.value.description()
     }
 
     #[inline]
     async fn is_deprecated(&self) -> bool {
-        self.value.deprecation.is_deprecated()
+        self.value.deprecation().is_deprecated()
     }
 
     #[inline]
     async fn deprecation_reason(&self) -> Option<&str> {
-        self.value.deprecation.reason()
+        self.value.deprecation().reason()
     }
 }

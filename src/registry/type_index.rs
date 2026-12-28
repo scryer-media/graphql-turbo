@@ -61,7 +61,7 @@ impl MetaField {
     /// The type of the field without the lists and non-nulls around it.
     #[inline]
     pub(crate) fn concrete_type<'a>(&self, registry: &'a Registry) -> Option<&'a MetaType> {
-        registry.type_at(self.type_index, &self.ty)
+        registry.type_at(self.type_index, self.ty())
     }
 }
 
@@ -69,7 +69,7 @@ impl MetaInputValue {
     /// The type of the value without the lists and non-nulls around it.
     #[inline]
     pub(crate) fn concrete_type<'a>(&self, registry: &'a Registry) -> Option<&'a MetaType> {
-        registry.type_at(self.type_index, &self.ty)
+        registry.type_at(self.type_index, self.ty())
     }
 }
 
@@ -132,7 +132,7 @@ impl Registry {
             }
             for field in ty.fields().into_iter().flat_map(IndexMap::values) {
                 walk.add(field.type_index);
-                walk.add_inputs(&field.args);
+                walk.add_inputs(field.args());
             }
             if let MetaType::InputObject { input_fields, .. } = ty {
                 walk.add_inputs(input_fields);
@@ -198,8 +198,8 @@ impl Registry {
                 self.find_types(input_fields, &mut found);
             }
             for field in ty.fields().into_iter().flat_map(IndexMap::values) {
-                found.push(self.index_from(field.type_index, &field.ty));
-                self.find_types(&field.args, &mut found);
+                found.push(self.index_from(field.type_index, field.ty()));
+                self.find_types(field.args(), &mut found);
             }
         }
 
@@ -212,7 +212,7 @@ impl Registry {
         let types = self.types.values().map(|ty| match ty {
             MetaType::InputObject { input_fields, .. } => input_fields.len(),
             MetaType::Object { fields, .. } | MetaType::Interface { fields, .. } => {
-                fields.values().map(|field| 1 + field.args.len()).sum()
+                fields.values().map(|field| 1 + field.args().len()).sum()
             }
             MetaType::Scalar { .. } | MetaType::Union { .. } | MetaType::Enum { .. } => 0,
         });
@@ -230,7 +230,7 @@ impl Registry {
                 MetaType::Object { fields, .. } | MetaType::Interface { fields, .. } => {
                     for field in fields.values_mut() {
                         call(&mut field.type_index);
-                        each_input(&mut field.args, call);
+                        each_input(field.args_mut(), call);
                     }
                 }
                 MetaType::Scalar { .. } | MetaType::Union { .. } | MetaType::Enum { .. } => {}
@@ -239,7 +239,7 @@ impl Registry {
     }
 
     fn find_types(&self, values: &IndexMap<Text, MetaInputValue>, found: &mut Vec<TypeIndex>) {
-        let index = |value: &MetaInputValue| self.index_from(value.type_index, &value.ty);
+        let index = |value: &MetaInputValue| self.index_from(value.type_index, value.ty());
         found.extend(values.values().map(index));
     }
 
@@ -307,20 +307,20 @@ mod tests {
         };
         for ty in registry.types.values() {
             for field in ty.fields().into_iter().flat_map(IndexMap::values) {
-                check(field.type_index, &field.ty);
-                for arg in field.args.values() {
-                    check(arg.type_index, &arg.ty);
+                check(field.type_index, field.ty());
+                for arg in field.args().values() {
+                    check(arg.type_index, arg.ty());
                 }
             }
             if let MetaType::InputObject { input_fields, .. } = ty {
                 for field in input_fields.values() {
-                    check(field.type_index, &field.ty);
+                    check(field.type_index, field.ty());
                 }
             }
         }
         for directive in registry.directives.values() {
             for arg in directive.args.values() {
-                check(arg.type_index, &arg.ty);
+                check(arg.type_index, arg.ty());
             }
         }
         assert!(registry.types.keys().is_sorted());

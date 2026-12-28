@@ -127,13 +127,13 @@ fn create_type_info(
         let mut fields = Default::default();
         let ty = registry.create_type_by_ref(node);
         let field = add_field(&mut fields, "node", ty);
-        field.description = Some("The item at the end of the edge".into());
+        field.set_description(Some("The item at the end of the edge".into()));
         field.sure = node.is_sure();
         let more = registry.fields_of(additional_fields);
         registry.join_fields(&mut fields, more);
         registry
             .add_field(&mut fields, "cursor", <String as OutputType>::TYPE_REF)
-            .description = Some("A cursor for use in pagination".into());
+            .set_description(Some("A cursor for use in pagination".into()));
         ObjectBuilder::new(name.clone(), fields)
             .description(description())
             .shareable(true)
