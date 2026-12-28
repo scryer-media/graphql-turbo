@@ -436,7 +436,7 @@ impl List {
         }
         let (document, items) = parse_document(&operation.body, in_force.limits, None)
             .map_err(ManifestErrorCause::Syntax)?;
-        let misfits = check_document(&env.registry, &document, in_force.limits)
+        let (misfits, compared) = check_document(&env.registry, &document, in_force.limits)
             .map_err(ManifestErrorCause::Invalid)?;
         self.longest = self.longest.max(operation.body.len());
         let known = KnownDocument::new(Passed {
@@ -444,6 +444,7 @@ impl List {
             misfits,
             mode: in_force.mode,
             items,
+            compared,
         });
         let query_len = operation.body.len();
         self.documents.insert(hash, (Arc::new(known), query_len));

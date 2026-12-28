@@ -249,11 +249,15 @@ fn the_costs_for_both_modes_are_counted() {
                 misfits: Misfits::None,
                 mode: LimitMode::Strict,
                 items: 0,
+                compared: 0,
             },
             0,
         );
         known.base_size - text
     };
     let each = (measured(200) - measured(100)) / 100;
-    assert!(each >= 2 * size_of::<ValidationResult>(), "{each} bytes");
+    assert!(
+        each >= 2 * size_of::<(ValidationResult, Measured)>(),
+        "{each} bytes"
+    );
 }

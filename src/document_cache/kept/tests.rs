@@ -20,6 +20,7 @@ fn document(query: &str) -> Passed {
         misfits: Misfits::None,
         mode: LimitMode::Strict,
         items: 0,
+        compared: 0,
     }
 }
 

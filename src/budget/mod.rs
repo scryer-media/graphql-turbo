@@ -119,6 +119,15 @@ impl Batch {
         limit.saturating_sub(self.items.load(Ordering::Relaxed))
     }
 
+    /// How many selections and how many items there were so far.
+    pub(crate) fn document_totals(&self) -> (usize, usize) {
+        let [selections, items] = [&self.selections, &self.items];
+        (
+            selections.load(Ordering::Relaxed),
+            items.load(Ordering::Relaxed),
+        )
+    }
+
     pub(crate) fn add_items(&self, count: usize) {
         self.items.fetch_add(count, Ordering::Relaxed);
     }

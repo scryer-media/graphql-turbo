@@ -19,7 +19,9 @@ use crate::{
         Directive, DocumentOperations, ExecutableDocument, FragmentDefinition, OperationDefinition,
         Selection, SelectionSet, VariableDefinition,
     },
-    validation::{DefinitionIndex, Definitions, LimitMode, Misfits, PerMode, ValidationResult},
+    validation::{
+        DefinitionIndex, Definitions, LimitMode, Measured, Misfits, PerMode, ValidationResult,
+    },
 };
 
 mod conditions;
@@ -88,6 +90,8 @@ pub(crate) struct Passed {
     pub(crate) mode: LimitMode,
     /// How many items the parser counted in it.
     pub(crate) items: usize,
+    /// How many steps the rules took to compare its fields.
+    pub(crate) compared: usize,
 }
 
 /// A document that passed validation, and its operations as they were run, with
@@ -98,6 +102,8 @@ pub(crate) struct KnownDocument {
     pub(crate) misfits: Misfits,
     /// How many items the parser counted in it.
     pub(crate) items: usize,
+    /// How many steps the rules took to compare its fields.
+    pub(crate) compared: usize,
     /// Whether it passed the limits of a mode. It is checked as a new one with those that
     /// it did not pass yet.
     passed: PerMode<AtomicBool>,
@@ -115,7 +121,7 @@ pub(crate) struct KnownDocument {
     prepared: Mutex<Vec<(PreparedKey, Arc<PreparedOperation>)>>,
 }
 
-type OperationCosts = PerMode<Option<ValidationResult>>;
+type OperationCosts = PerMode<Option<(ValidationResult, Measured)>>;
 
 /// Where the size of a document is counted, while it is in a table.
 #[derive(Default)]
@@ -139,10 +145,12 @@ impl KnownDocument {
             misfits,
             mode,
             items,
+            compared,
         } = passed;
         let known = Self {
             misfits,
             items,
+            compared,
             passed: PerMode::default(),
             costs: Mutex::default(),
             conditions: ConditionIndex::new(&document),
@@ -184,7 +192,27 @@ impl KnownDocument {
         operation: &Positioned<OperationDefinition>,
         mode: LimitMode,
     ) -> Option<ValidationResult> {
-        *lock(&self.costs).get(&operation.pos)?.of(mode)
+        let known = lock(&self.costs);
+        known.get(&operation.pos)?.of(mode).map(|(costs, _)| costs)
+    }
+
+    /// What else was found with these costs.
+    pub(crate) fn measured_costs(
+        &self,
+        operation: &Positioned<OperationDefinition>,
+        mode: LimitMode,
+    ) -> Option<Measured> {
+        let known = lock(&self.costs);
+        let costs = known.get(&operation.pos)?.of(mode);
+        costs.map(|(_, measured)| measured)
+    }
+
+    /// With the steps of the rules, which are those of all operations together.
+    pub(crate) fn with_compared(&self, measured: Measured) -> Measured {
+        Measured {
+            comparisons: measured.comparisons.saturating_add(self.compared),
+            ..measured
+        }
     }
 
     pub(crate) fn set_costs(
@@ -192,9 +220,10 @@ impl KnownDocument {
         operation: &Positioned<OperationDefinition>,
         mode: LimitMode,
         costs: ValidationResult,
+        measured: Measured,
     ) {
         let mut known = lock(&self.costs);
-        *known.entry(operation.pos).or_default().of_mut(mode) = Some(costs);
+        *known.entry(operation.pos).or_default().of_mut(mode) = Some((costs, measured));
     }
 
     /// Counts it in a table that it is in from now on.

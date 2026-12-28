@@ -144,6 +144,17 @@ impl Values<'_> {
         values > self.limit.saturating_add(own).saturating_add(variables)
     }
 
+    /// How many were read beyond those that the request has itself, which is what the limit
+    /// is for.
+    pub(crate) fn used(&self) -> usize {
+        self.counts.map_or(0, |(counters, requested)| {
+            let own = requested.own_values.load(Ordering::Relaxed) as usize;
+            let variables = self.variables.map_or(0, weight_of_all);
+            let values = counters.values.load(Ordering::Relaxed);
+            values.saturating_sub(own).saturating_sub(variables)
+        })
+    }
+
     /// Counts a value, if it may be read. The caller makes the error, as a result with one
     /// in it takes longer to hand over than the rest.
     // One call less for each argument: left to itself, the compiler makes it one if the

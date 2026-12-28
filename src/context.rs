@@ -30,7 +30,7 @@ use crate::{
     budget::{Answer, Batch, Charged, Counters, Meter, Requested, Values, text_weight},
     document_cache::Prepared,
     error::{InputErrorParts, input_server_error},
-    extensions::Extensions,
+    extensions::{Extensions, LimitsUsed},
     hash::{HashSet, IndexMap},
     int_width::InputRules,
     introspection::KnownSchema,
@@ -40,7 +40,7 @@ use crate::{
     },
     resolver_utils::{Source, Supplied},
     schema::{IntrospectionMode, SchemaEnv},
-    validation::Limits,
+    validation::{Limits, ValidationResult},
 };
 
 /// Context for `SelectionSet`
@@ -81,6 +81,8 @@ pub struct Seldom {
     pub(crate) introspection_mode: IntrospectionMode,
     /// See [`QueryEnvInner::has_many_fields`].
     pub(crate) has_many_fields: bool,
+    /// What it used of the limits before it ran, if an extension wants to know that.
+    pub(crate) limits_used: Option<Box<LimitsUsed>>,
 }
 
 #[doc(hidden)]
@@ -217,6 +219,34 @@ impl QueryEnv {
         let (counters, is_event) = (self.counters(), self.1.is_some());
         self.answer()
             .finish(response, uncounted, counters, limits, operation, is_event);
+        if let Some(seldom) = &self.seldom
+            && let Some(used) = &seldom.limits_used
+        {
+            self.tell_limits_used(used);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn tell_limits_used(&self, used: &LimitsUsed) {
+        let meter = self.meter();
+        let values = meter.values(self.limits.input_values, &self.variables);
+        let batch = self.batch.as_deref().map(Batch::document_totals);
+        let (selections, items) = batch.unwrap_or_default();
+        self.extensions.limits_used(&LimitsUsed {
+            mode: used.mode,
+            is_shared: batch.is_some(),
+            costs: ValidationResult {
+                selections: used.costs.selections.max(selections),
+                ..used.costs
+            },
+            measured: used.measured,
+            // Those of a document that is known are not counted for a batch.
+            items: used.items.map(|own| own.max(items)),
+            input_values: used.input_values.max(values.used()),
+            execution_errors: meter.counters.errors() as usize,
+            response_bytes: meter.counters.bytes(),
+        });
     }
 
     #[doc(hidden)]

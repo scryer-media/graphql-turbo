@@ -27,7 +27,7 @@ use crate::{
     context::{Data, QueryEnvInner, QueryPathNode, Seldom, SharedData},
     document_cache::{Passed, Prepared, PreparedOperation, selected_operation},
     executor::DynExecutor,
-    extensions::Extensions,
+    extensions::{Extensions, LimitsUsed},
     http::ResponseFormat,
     int_width::{InputRules, OwnRules, OwnRulesStream},
     parser::{
@@ -42,7 +42,7 @@ use crate::{
     subscription::{Begun, Responses, run_subscription},
     types::introspection_only,
     validation::{
-        Definitions, InForce, Input, InputCheck, LimitMode, Limits, check_rules,
+        Asked, Definitions, InForce, Input, InputCheck, LimitMode, Limits, Misfits, check_rules,
         is_valid_input_value,
     },
 };
@@ -650,6 +650,13 @@ fn call<T>(f: impl FnOnce() -> T) -> T {
     f()
 }
 
+/// A document that was parsed for this request, and what the rules found in it once they ran.
+struct Parsed {
+    document: Arc<ExecutableDocument>,
+    items: usize,
+    found: Option<(Misfits, usize)>,
+}
+
 /// The future of a request has room for this one in it, so it holds little: there is
 /// only a pointer to what an extension or a store does.
 async fn prepare_request(
@@ -702,6 +709,11 @@ async fn prepare_request(
         .in_force(schema_env, marked(request, &extensions))
         .mode;
 
+    // Boxed, as hardly any request has it.
+    let mut used = extensions
+        .want_limits_used()
+        .then(|| Box::new(LimitsUsed::new(mode)));
+
     // A document that is there already says nothing about the query text.
     let documents = checks
         .documents
@@ -714,8 +726,9 @@ async fn prepare_request(
         #[cfg(feature = "persisted-queries")]
         Origin::New { .. } => None,
     };
-    // What to remember if this one turns out valid.
-    let mut parsed = None;
+    // What to remember if this one turns out valid. Boxed, as only a few requests with a
+    // cache of documents have it.
+    let mut parsed: Option<Box<Parsed>> = None;
 
     let parsed_query = request.parsed_query.take();
     let was_parsed = parsed_query.is_some();
@@ -731,8 +744,12 @@ async fn prepare_request(
         let batch = request.batch.as_deref();
         let (document, items) = parse_document(&request.query, limits, batch)?;
         let document = Arc::new(document);
-        if documents.is_some() {
-            parsed = Some((document.clone(), items));
+        if documents.is_some() || used.is_some() {
+            parsed = Some(Box::new(Parsed {
+                document: document.clone(),
+                items,
+                found: None,
+            }));
         }
         Ok(document)
     };
@@ -747,7 +764,14 @@ async fn prepare_request(
     // An extension may have put another document in its place. That one says
     // nothing about the query text, and nothing is known about it.
     let known = known.filter(|known| Arc::ptr_eq(&known.document, &document));
-    let parsed = parsed.filter(|(parsed, _)| Arc::ptr_eq(parsed, &document));
+    let mut parsed = parsed.filter(|parsed| Arc::ptr_eq(&parsed.document, &document));
+    if let Some(used) = &mut used {
+        let known = known.as_ref().map(|known| known.items);
+        used.items = known.or(parsed.as_ref().map(|parsed| parsed.items));
+        if documents.is_none() {
+            parsed = None;
+        }
+    }
 
     // Boxed, as most requests have no such error.
     let variables_checked = call(|| {
@@ -762,30 +786,39 @@ async fn prepare_request(
                 }
                 let (registry, rules) = (&schema_env.registry, limits.input);
                 let variables = &request.variables;
-                check_variables(registry, rules, &document, definitions, variables, values)
+                let checked =
+                    check_variables(registry, rules, &document, definitions, variables, values);
+                if let Some(used) = &mut used {
+                    used.note(values);
+                }
+                checked
             })
             .map_err(Box::new)
     });
 
     // check rules
-    // What to look for in the variables of one that passed.
-    let mut passed = None;
     let validate = || {
         let in_force = InForce::new(schema_env, mode);
         let result = request.count_values(query_bytes, in_force.limits, |values| {
-            check_rules(
-                in_force,
-                &document,
+            let asked = Asked {
+                document: &document,
+                operation_name: request.operation_name.as_deref(),
                 // Wrong ones say nothing about the document, whose errors go first.
-                variables_checked.is_ok().then_some(&request.variables),
-                request.operation_name.as_deref(),
-                checks,
-                known.as_deref(),
-                values,
-            )
+                variables: variables_checked.is_ok().then_some(&request.variables),
+                known: known.as_deref(),
+            };
+            let measured = used.as_mut().map(|used| &mut used.measured);
+            let result = check_rules(in_force, asked, checks, values, measured);
+            if let Some(used) = &mut used {
+                used.note(values);
+            }
+            result
         });
-        passed = result.as_ref().ok().map(|checked| checked.misfits);
-        if passed.is_some()
+        if let Some(parsed) = &mut parsed {
+            let checked = result.as_ref().ok();
+            parsed.found = checked.map(|checked| (checked.misfits, checked.compared));
+        }
+        if result.is_ok()
             && let Err(err) = &variables_checked
         {
             return Err(vec![(**err).clone()]);
@@ -801,6 +834,9 @@ async fn prepare_request(
         batch.add_selections(costs.selections, InForce::new(schema_env, mode).limits)?;
     }
     let cache_control = costs.cache_control;
+    if let Some(used) = &mut used {
+        used.costs = costs;
+    }
     let has_many_fields = costs.selections > MANY_FIELDS;
     // Only of a document that is known to be the one of the text.
     let is_text = matches!(origin, Origin::Text)
@@ -815,16 +851,17 @@ async fn prepare_request(
     let mut keep = None;
     let known = if known.is_none()
             && let Some(documents) = documents
-            && let Some((parsed, items)) = parsed
+            && let Some(parsed) = parsed
             // An extension may also have answered without running the rules.
-            && let Some(misfits) = passed
+            && let Some((misfits, compared)) = parsed.found
     {
         let query = std::mem::take(&mut request.query);
         let passed = Passed {
-            document: parsed,
+            document: parsed.document,
             misfits,
             mode,
-            items,
+            items: parsed.items,
+            compared,
         };
         let (known, store) =
             checks
@@ -862,13 +899,15 @@ async fn prepare_request(
     let has_seldom = known_schema.is_some()
         || !request.uploads.is_empty()
         || request.introspection_mode != IntrospectionMode::default()
-        || has_many_fields;
+        || has_many_fields
+        || used.is_some();
     let seldom = has_seldom.then(|| {
         Box::new(Seldom {
             known_schema,
             uploads: std::mem::take(&mut request.uploads),
             introspection_mode: request.introspection_mode,
             has_many_fields,
+            limits_used: used,
         })
     });
     let env = QueryEnvInner {

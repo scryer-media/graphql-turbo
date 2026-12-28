@@ -45,8 +45,23 @@ impl Limits {
     }
 }
 
+/// What the limits of a document are compared with, beside what is in the
+/// [`ValidationResult`]. Each number is refused if it is larger than the limit.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Measured {
+    pub(crate) aliases: usize,
+    pub(crate) recursive_depth: usize,
+    /// The most in one place.
+    pub(crate) directives: usize,
+    pub(crate) nested_directives: usize,
+    pub(crate) introspection_depth: usize,
+    /// The steps of [`Limits::comparisons`] that were taken.
+    pub(crate) comparisons: usize,
+}
+
 pub(super) struct Costs {
     pub(super) result: ValidationResult,
+    pub(super) measured: Measured,
     /// Whether a field computed its complexity, which may read variables.
     pub(super) computed: bool,
     /// What it left of [`Limits::comparisons`].
@@ -76,6 +91,7 @@ pub(super) fn calculate<'a>(
         fragments: HashMap::default(),
         aliases: 0,
         selections: 0,
+        most_directives: 0,
         refused_directives: None,
         refused_nested: None,
         refused_aliases: None,
@@ -116,6 +132,14 @@ pub(super) fn calculate<'a>(
             complexity: measure.complexity,
             depth: measure.depth,
             selections: measure.selections,
+        },
+        measured: Measured {
+            aliases: measure.aliases,
+            recursive_depth: measure.levels,
+            directives: walk.most_directives,
+            nested_directives: measure.directives,
+            introspection_depth: measure.introspection_lists,
+            comparisons: ctx.comparisons.left() - walk.steps.left(),
         },
         computed: walk.computed,
         steps: walk.steps,
@@ -162,6 +186,8 @@ struct Walk<'a, 'w> {
     aliases: usize,
     /// How many selections there are so far.
     selections: usize,
+    /// How many directives there are in the place with the most of them.
+    most_directives: usize,
     refused_directives: Option<ServerError>,
     refused_nested: Option<ServerError>,
     refused_aliases: Option<ServerError>,
@@ -307,6 +333,7 @@ impl<'a> Walk<'a, '_> {
         pos: Pos,
         place: impl FnOnce() -> String,
     ) {
+        self.most_directives = self.most_directives.max(directives.len());
         let max_directives = self.limits.directives;
         if directives.len() > max_directives && self.refused_directives.is_none() {
             self.refused_directives = Some(

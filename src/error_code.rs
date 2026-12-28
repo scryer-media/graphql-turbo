@@ -296,6 +296,29 @@ wire_names! {
     ResponseBytes = "RESPONSE_BYTES",
 }
 
+impl LimitKind {
+    /// The code of a request that is past the limit. Two of them have a second code for a
+    /// part of what they count, which is not told apart here.
+    pub(crate) const fn error_code(self) -> ErrorCode {
+        match self {
+            Self::Complexity => ErrorCode::QueryTooComplex,
+            Self::Depth => ErrorCode::QueryTooDeep,
+            Self::Aliases => ErrorCode::AliasLimitExceeded,
+            Self::RecursiveDepth => ErrorCode::RecursionLimitExceeded,
+            Self::Selections => ErrorCode::TooManySelections,
+            Self::DocumentItems => ErrorCode::TooManyDocumentItems,
+            Self::Directives => ErrorCode::DirectiveLimitExceeded,
+            Self::NestedDirectives => ErrorCode::TooManyNestedDirectives,
+            Self::IntrospectionDepth => ErrorCode::IntrospectionTooDeep,
+            Self::FieldComparisons => ErrorCode::TooManyFieldComparisons,
+            Self::ValidationErrors => ErrorCode::TooManyValidationErrors,
+            Self::InputValues => ErrorCode::TooManyInputValues,
+            Self::ExecutionErrors => ErrorCode::TooManyExecutionErrors,
+            Self::ResponseBytes => ErrorCode::ResponseTooLarge,
+        }
+    }
+}
+
 impl ErrorCode {
     /// The limit of the schema that this error is about, or `None` for any other error, also
     /// for one about a limit of a transport or of a validator.
@@ -489,6 +512,7 @@ mod tests {
         }
         for kind in LimitKind::ALL {
             assert_eq!(LimitKind::from_wire(kind.as_str()), Some(*kind));
+            assert_eq!(kind.error_code().limit_kind(), Some(*kind));
         }
         for unknown in ["", "NO_SUCH_CODE", "bad_request"] {
             assert_eq!(ErrorCode::from_wire(unknown), None);

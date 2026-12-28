@@ -34,6 +34,11 @@ impl Counters {
         self.bytes.fetch_add(count, Ordering::Relaxed);
     }
 
+    /// How long the response is so far.
+    pub(crate) fn bytes(&self) -> usize {
+        self.bytes.load(Ordering::Relaxed)
+    }
+
     /// How many errors of fields there were.
     pub(crate) fn errors(&self) -> u32 {
         self.errors.load(Ordering::Relaxed)
