@@ -80,8 +80,11 @@ cargo xtask compile-bench versus [--sizes <names>] [--runs <n>] [--release] [--j
     instructions.
     --sizes <names>  s, m, l, xl and xxl, with commas between
 
-cargo xtask compile-bench generate
-    Writes the sources of benches/compile-schema.
+cargo xtask compile-bench generate [--types <n> --to <directory>]
+    Writes the sources of benches/compile-schema. With `--types`, writes those of a
+    schema of that many types to a directory instead, for a look at another size:
+    1600 is that of a large application. A copy of the manifest of
+    benches/compile-schema builds them.
 
 The sizes do not depend on what else the machine is doing. The times do.";
 
@@ -263,7 +266,11 @@ pub fn compile_bench(args: impl Iterator<Item = String>) -> ExitCode {
     }
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let result = match args[..] {
-        ["generate"] => generate(),
+        ["generate"] => generate(schema::TYPES, &root().join(CONSUMER_DIR).join("src")),
+        ["generate", "--types", types, "--to", to] => match types.parse() {
+            Ok(types) if types >= 20 => generate(types, Path::new(to)),
+            _ => Err(format!("{types} is not a number of types from 20 on")),
+        },
         ["features", ref names @ ..] => features::report(names),
         ["versus", ref rest @ ..] => versus::report(rest),
         ["ir-report", "--binary", ref rest @ ..] | ["ir-report", ref rest @ .., "--binary"] => {
@@ -424,10 +431,9 @@ fn root() -> PathBuf {
         .to_path_buf()
 }
 
-fn generate() -> Step {
-    let src = root().join(CONSUMER_DIR).join("src");
-    fs::create_dir_all(&src).map_err(|error| at(&src, error))?;
-    for (name, text) in schema::files() {
+fn generate(types: usize, src: &Path) -> Step {
+    fs::create_dir_all(src).map_err(|error| at(src, error))?;
+    for (name, text) in schema::files(types) {
         let path = src.join(name);
         fs::write(&path, text).map_err(|error| at(&path, error))?;
     }
@@ -933,7 +939,7 @@ fn conditions(consumer: Consumer) -> Step<Vec<(&'static str, String)>> {
             .unwrap_or("unknown")
             .to_owned()
     };
-    let bytes: usize = schema::files()
+    let bytes: usize = schema::files(schema::TYPES)
         .iter()
         .filter(|(file, _)| consumer.builds(file))
         .map(|(_, text)| text.len())

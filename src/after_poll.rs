@@ -191,10 +191,13 @@ pub(crate) fn poll<T>(
     cx: &mut Context<'_>,
     poll: impl FnOnce(&mut Context<'_>) -> T,
 ) -> T {
+    /// Where the request is kept while it is not polled, and the one that it is in.
+    type Around<'a> = (&'a mut Option<Arc<Request>>, Option<Arc<Request>>);
+
     struct Leave<'a> {
         before: State,
         /// None if the futures of this request belong to the other one.
-        own: Option<(&'a mut Option<Arc<Request>>, Option<Arc<Request>>)>,
+        own: Option<Around<'a>>,
         waker: &'a Waker,
     }
 

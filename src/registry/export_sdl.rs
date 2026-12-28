@@ -150,7 +150,7 @@ impl SDLExportOptions {
 
 impl Registry {
     pub(crate) fn export_sdl(&self, options: SDLExportOptions) -> String {
-        let mut sdl = String::new();
+        let mut sdl = String::with_capacity(self.sdl_size(&options));
 
         for ty in self.types.values() {
             if ty.name().starts_with("__") {
@@ -216,6 +216,81 @@ impl Registry {
         self.export_schema(&mut sdl, &options);
 
         sdl
+    }
+
+    /// About how long the SDL is, and seldom less than that: what has a name, a type or a
+    /// description, with what is always around these. A text that starts short is copied
+    /// each time it grows, and may end with twice the memory that it needs.
+    fn sdl_size(&self, options: &SDLExportOptions) -> usize {
+        let step = match options.use_space_ident {
+            true => usize::from(options.indent_width),
+            false => 1,
+        };
+        // Quotes and ends of lines, and it is on three lines.
+        let of_text = |text: &Option<Text>, level: usize| {
+            text.as_ref()
+                .map_or(0, |text| text.len() + 9 + 3 * level * step)
+        };
+        let of_value = |value: &MetaInputValue, level: usize| {
+            let default = value.default_value.as_ref().map_or(0, |it| it.len() + 3);
+            of_text(&value.description, level)
+                + (level * step + value.name.len() + value.ty.len() + default + 4)
+        };
+        let of_type = |ty: &MetaType| match ty {
+            MetaType::Scalar { description, .. } => of_text(description, 0),
+            MetaType::Object {
+                description,
+                fields,
+                ..
+            }
+            | MetaType::Interface {
+                description,
+                fields,
+                ..
+            } => {
+                let fields = fields.values().map(|field| {
+                    let args = field.args.values().map(|arg| of_value(arg, 2));
+                    of_text(&field.description, 1)
+                        + (2 * step + field.name.len() + field.ty.len() + 6)
+                        + args.sum::<usize>()
+                });
+                of_text(description, 0) + fields.sum::<usize>()
+            }
+            MetaType::InputObject {
+                description,
+                input_fields,
+                ..
+            } => {
+                let fields = input_fields.values().map(|field| of_value(field, 1));
+                of_text(description, 0) + fields.sum::<usize>()
+            }
+            MetaType::Enum {
+                description,
+                enum_values,
+                ..
+            } => {
+                let values = enum_values
+                    .values()
+                    .map(|value| of_text(&value.description, 1) + step + value.name.len() + 1);
+                of_text(description, 0) + values.sum::<usize>()
+            }
+            MetaType::Union {
+                description,
+                possible_types,
+                ..
+            } => {
+                let members = possible_types.iter().map(|name| name.len() + 3);
+                of_text(description, 0) + members.sum::<usize>()
+            }
+        };
+        let types = self
+            .types
+            .iter()
+            .filter(|(name, _)| !name.starts_with("__"))
+            .map(|(name, ty)| name.len() + 16 + of_type(ty));
+        // The rest is for the directives, for lines in descriptions, and for what few have.
+        let size = types.sum::<usize>();
+        size + size / 32 + 512
     }
 
     /// Writes the schema definition, if it says something that the other
@@ -792,6 +867,16 @@ fn write_description(
     description: &str,
 ) {
     indent(sdl, options, level);
+    // Nearly all are such a line, for which there is nothing to look for in it.
+    if !options.prefer_single_line_descriptions && is_plain_line(description) {
+        sdl.push_str("\"\"\"\n");
+        indent(sdl, options, level);
+        sdl.push_str(description);
+        sdl.push('\n');
+        indent(sdl, options, level);
+        sdl.push_str("\"\"\"\n");
+        return;
+    }
     if (options.prefer_single_line_descriptions && !description.contains('\n'))
         || !is_block_string(description)
     {
@@ -813,6 +898,38 @@ fn write_description(
     }
     indent(sdl, options, level);
     sdl.push_str("\"\"\"\n");
+}
+
+/// Whether this is one line of printable ASCII without a quote, which is not empty and does
+/// not start with a space: it is the same in a block string. A backslash is one there.
+fn is_plain_line(text: &str) -> bool {
+    /// The highest bit of each byte is set that is not allowed. With a carry from one byte
+    /// to the next there are others, but none without one that is not allowed.
+    const fn refused(word: u64) -> u64 {
+        const ONES: u64 = u64::from_ne_bytes([1; 8]);
+        const SPACES: u64 = u64::from_ne_bytes([b' '; 8]);
+        const QUOTES: u64 = u64::from_ne_bytes([b'"'; 8]);
+        const HIGHEST: u64 = u64::from_ne_bytes([0x80; 8]);
+        let quotes = word ^ QUOTES;
+        let is_quote = quotes.wrapping_sub(ONES) & !quotes;
+        let is_control = word.wrapping_sub(SPACES) & !word;
+        let is_delete = word.wrapping_add(ONES);
+        (word | is_delete | is_control | is_quote) & HIGHEST
+    }
+
+    let bytes = text.as_bytes();
+    if matches!(bytes.first(), None | Some(b' ')) {
+        return false;
+    }
+    let (words, rest) = bytes.as_chunks();
+    let refused = |found, word: &[u8; 8]| found | refused(u64::from_ne_bytes(*word));
+    match bytes.last_chunk() {
+        // The last word has the rest, and some of the one before that again.
+        Some(last) => words.iter().fold(refused(0, last), refused) == 0,
+        None => rest
+            .iter()
+            .all(|byte| matches!(byte, b' '..=b'~') && *byte != b'"'),
+    }
 }
 
 /// Whether this is still the same when it is read as a block string, which has no
@@ -981,6 +1098,64 @@ mod tests {
     }
 
     #[test]
+    fn a_description_is_the_same_wherever_a_byte_is_in_it() {
+        let options = SDLExportOptions::new();
+        let write = |description: &str| {
+            let mut sdl = String::new();
+            write_description(&mut sdl, &options, 0, description);
+            sdl
+        };
+        let block = |text: &str| format!("\"\"\"\n{text}\n\"\"\"\n");
+        let quoted = |text: &str| format!("\"{text}\"\n");
+        let plain = "abcdefghijklmnopqrstuvwxyz";
+        assert_eq!(write(""), "\"\"\n");
+        for length in 1..=plain.len() {
+            assert_eq!(write(&plain[..length]), block(&plain[..length]));
+        }
+        for at in 0..=16 {
+            let (before, after) = plain[..24].split_at(at);
+            for after in [after, "", "z"] {
+                let with = |text: &str| format!("{before}{text}{after}");
+                // What a block string has as it is.
+                for text in ["\"", "\\", "~", "é", "\u{a0}", "日本", "\\n"] {
+                    assert_eq!(write(&with(text)), block(&with(text)), "{text:?} at {at}");
+                }
+                // A space is as well, but at the start it would be taken for an indent.
+                let of_space = match at {
+                    0 => quoted(&with(" ")),
+                    _ => block(&with(" ")),
+                };
+                assert_eq!(write(&with(" ")), of_space);
+                for (text, escaped) in [
+                    ("\u{0}", "\\u0000"),
+                    ("\u{1f}", "\\u001f"),
+                    ("\u{7f}", "\\u007f"),
+                    ("\r", "\\r"),
+                    ("\u{85}", "\\u0085"),
+                ] {
+                    assert_eq!(
+                        write(&with(text)),
+                        quoted(&with(escaped)),
+                        "{text:?} at {at}"
+                    );
+                }
+                assert_eq!(write(&with("\"\"\"")), block(&with("\\\"\"\"")));
+                // A blank first or last line would be left out.
+                let of_line = match at > 0 && !after.is_empty() {
+                    true => block(&with("\n")),
+                    false => quoted(&with("\\n")),
+                };
+                assert_eq!(write(&with("\n")), of_line, "a line at {at}");
+            }
+        }
+        // Two next to each other, of which one alone is nothing special.
+        assert_eq!(write("a \"\" b!\u{7f}"), quoted("a \\\"\\\" b!\\u007f"));
+        assert_eq!(write("ends with \"\"\""), block("ends with \\\"\"\""));
+        assert_eq!(write("ends with \\"), block("ends with \\"));
+        assert_eq!(write("!!!!!!!!!!!!!!!!!"), block("!!!!!!!!!!!!!!!!!"));
+    }
+
+    #[test]
     fn test_compose_directive_dsl() {
         let expected = r#"directive @custom_type_directive on FIELD_DEFINITION
 extend schema @link(
@@ -1067,6 +1242,7 @@ extend schema @link(
                         is_secret: false,
                         pattern: None,
                         directive_invocations: vec![],
+                        name_is_checked: false,
                     },
                 ),
                 (
@@ -1084,6 +1260,7 @@ extend schema @link(
                         is_secret: false,
                         pattern: None,
                         directive_invocations: vec![],
+                        name_is_checked: false,
                     },
                 ),
             ]
@@ -1268,6 +1445,7 @@ schema {
                     is_secret: false,
                     pattern: None,
                     directive_invocations: invocations(&value.directives),
+                    name_is_checked: false,
                 };
                 (text_of(&value.name), input)
             })

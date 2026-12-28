@@ -456,6 +456,7 @@ fn create_registry(
         (root.create)(&mut registry);
     }
 
+    registry.create_introspection_types();
     registry.inherit_interfaces();
     registry.remove_unused_types();
     registry

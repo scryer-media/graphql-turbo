@@ -478,7 +478,7 @@ async fn introspection_leaves_out_a_field_that_is_not_visible() {
     for schema in both!() {
         let response = schema.execute(query.into()).await;
         assert_eq!(response.errors, []);
-        let data = response.data.into_json().unwrap();
+        let data = serde_json::to_value(&response.data).unwrap();
         let fields = data["__schema"]["subscriptionType"]["fields"].as_array();
         let names: Vec<_> = fields.unwrap().iter().map(|field| &field["name"]).collect();
         assert!(names.contains(&&"guarded".into()), "{names:?}");
@@ -565,7 +565,7 @@ async fn fields_that_an_extension_lets_pass_go_on_together() {
         // Those of one field are in their order.
         for key in ["ticks", "other"] {
             let of_it = answered.iter().filter_map(|response| {
-                let data = response.data.clone().into_json().unwrap();
+                let data = serde_json::to_value(&response.data).unwrap();
                 data.get(key).cloned()
             });
             assert_eq!(of_it.collect::<Vec<_>>(), [1, 2]);

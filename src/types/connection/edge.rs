@@ -129,8 +129,8 @@ fn create_type_info(
         let field = add_field(&mut fields, "node", ty);
         field.description = Some("The item at the end of the edge".into());
         field.sure = node.is_sure();
-        let more = registry.merged_fields(&[additional_fields]).0;
-        registry.join_fields(&mut fields, more.into_iter().collect());
+        let more = registry.fields_of(additional_fields);
+        registry.join_fields(&mut fields, more);
         registry
             .add_field(&mut fields, "cursor", <String as OutputType>::TYPE_REF)
             .description = Some("A cursor for use in pagination".into());

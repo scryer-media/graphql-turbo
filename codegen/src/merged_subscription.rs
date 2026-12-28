@@ -11,7 +11,9 @@ use crate::{
     code::code,
     entry::Object,
     static_desc,
-    utils::{GeneratorResult, description, get_crate_path, member, type_name_of, visible_fn},
+    utils::{
+        GeneratorResult, Named, description, get_crate_path, member, type_name_of, visible_fn,
+    },
 };
 
 pub fn generate(
@@ -26,7 +28,13 @@ pub fn generate(
         .name
         .clone()
         .unwrap_or_else(|| RenameTarget::Type.rename(ident.to_string()));
-    let gql_typename = type_name_of(&crate_name, object_args.name_type, &type_name);
+    let gql_typename = type_name_of(
+        &crate_name,
+        Named::ty(object_args.internal),
+        object_args.name_type,
+        &type_name,
+        ident,
+    )?;
 
     let desc = description(&object_args.attrs)?;
 

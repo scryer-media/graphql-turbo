@@ -16,7 +16,7 @@ use crate::{
     schema_only, static_desc,
     table::{Method, ObjectImpl, Table, object_name},
     utils::{
-        GeneratorResult, Names, Text, allow_async, allow_signatures, extract_input_args,
+        GeneratorResult, Named, Names, Text, allow_async, allow_signatures, extract_input_args,
         gen_directive_calls, get_cfg_attrs, get_crate_path, get_rustdoc, get_type_path_and_name,
         is_trait_object, odd_name, parse_graphql_attrs, quiet, remove_graphql_attrs, some_text,
         type_name_of, while_checked,
@@ -44,7 +44,13 @@ pub fn generate(
         .name
         .clone()
         .unwrap_or_else(|| RenameTarget::Type.rename(self_name.clone()));
-    let gql_typename = type_name_of(&crate_name, object_args.name_type, &type_name);
+    let gql_typename = type_name_of(
+        &crate_name,
+        Named::ty(object_args.internal),
+        object_args.name_type,
+        &type_name,
+        &self_ty,
+    )?;
 
     let mut find_entities = Vec::new();
     let mut add_keys = Vec::new();
@@ -73,7 +79,7 @@ pub fn generate(
         rename_args: object_args.rename_args,
         guard: object_args.guard.as_ref(),
         complex: false,
-        names: Names::of("a field"),
+        names: Names::of(Named::Field),
         table: Table::new(&crate_name, mode),
         fields: Vec::new(),
         entries,
@@ -444,6 +450,7 @@ pub fn generate(
                 return Err(Error::new_spanned(self_ty, message).into());
             }
             let gql_typename = &concrete.name;
+            Named::Type.check(gql_typename, &self_ty)?;
             let params = &concrete.params.0;
             let ty = {
                 let s = quote!(#self_ty).to_string();

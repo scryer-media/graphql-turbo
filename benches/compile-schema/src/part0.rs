@@ -5,537 +5,318 @@
 use graphql_turbo::*;
 #[cfg(feature = "resolvers")]
 use graphql_turbo::dataloader::DataLoader;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 
-use crate::common::*;
+use crate::{common::*, types::*};
 
-/// Record 0 of part 0.
-#[derive(SimpleObject, Clone, Default)]
-#[graphql(complex)]
-pub struct Record0x0 {
-    /// Value 0 of the record.
-    pub value_0: ID,
-    /// Value 1 of the record.
-    pub value_1: String,
-    /// Value 2 of the record.
-    pub value_2: Option<String>,
-    /// Value 3 of the record.
-    pub value_3: i32,
-    /// Value 4 of the record.
-    pub value_4: bool,
-    /// Value 5 of the record.
-    pub value_5: Vec<String>,
-    /// Value 6 of the record.
-    pub value_6: Option<i64>,
-    /// Value 7 of the record.
-    pub value_7: f64,
-    /// Value 8 of the record.
-    pub value_8: DateTime<Utc>,
-    pub kind: Option<Kind0>,
+/// The estuary cinder crystal orchard crystal cobalt larch clover plateau birch cedar.
+#[derive(SimpleObject, Default)]
+pub struct AmberAmberAmberSummary {
+    /// The beacon tundra driftwood.
+    pub ledge_saffron: Vec<LanternOrchardFjordSummary>,
+    /// The birch basin pine reef glacier basin willow ridge ravine granite.
+    pub garnet: i32,
+    /// The ridge saffron ravine indigo lagoon pine cinder dune breeze heather birch slate.
+    pub fjord: Option<bool>,
+    /// The ravine amber copper fjord ember ledge delta lagoon fern canyon beacon juniper orchard kelp tundra larch tundra island willow tundra.
+    pub moss: ID,
+    /// The indigo.
+    pub basalt_lichen: Option<DateTime<Utc>>,
+    /// The willow cinder tundra.
+    pub harbor_estuary: String,
+    /// The plateau hazel basin copper.
+    pub quartz_slate: Option<String>,
+    /// The harbor amber fern nectar pine prairie.
+    pub fern_copper_crystal: String,
+    /// The larch lichen flint cobalt
+    /// fern kelp larch dune cinder.
+    pub zephyr_orchard_zephyr: Option<String>,
+    /// The basin anchor clover estuary quartz granite ember breeze island.
+    pub nectar: i32,
+    /// The slate copper slate lagoon plateau beacon anchor ivory prairie amber crystal hazel.
+    pub ochre: Option<bool>,
+    /// The fern pine boulder kelp zephyr driftwood pebble orchard copper ivory copper orchard lagoon coral basalt flint indigo indigo ridge.
+    pub clover: bool,
+    /// The quartz.
+    pub larch_glacier: Vec<ID>,
 }
 
-/// Record 1 of part 0.
-#[derive(SimpleObject, Clone, Default)]
-pub struct Record0x1 {
-    /// Value 0 of the record.
-    pub value_0: ID,
-    /// Value 1 of the record.
-    pub value_1: String,
-    /// Value 2 of the record.
-    pub value_2: Option<String>,
-    /// Value 3 of the record.
-    pub value_3: i32,
-    /// Value 4 of the record.
-    pub value_4: bool,
-    /// Value 5 of the record.
-    pub value_5: Vec<String>,
-    /// Value 6 of the record.
-    pub value_6: Option<i64>,
-    /// Value 7 of the record.
-    #[graphql(guard = "RoleGuard::new(Role::Admin)")]
-    pub value_7: f64,
-    /// Value 8 of the record.
-    pub value_8: DateTime<Utc>,
-    pub children: Vec<Record0x0>,
+/// The glacier tundra driftwood pine crystal kelp fern anchor hollow ridge.
+#[derive(SimpleObject, Default)]
+pub struct BasinMarbleMossEntry {
+    /// The glacier zephyr cedar saffron pebble spruce basin oasis plateau tundra lagoon pebble.
+    pub copper: ID,
+    /// The birch meadow dune willow dune crystal quartz zephyr ledge spruce lantern copper tundra hollow hollow coral kelp meadow breeze saffron mesa larch birch dune basalt marble delta.
+    pub cobalt: Option<DateTime<Utc>>,
+    /// The ravine basin.
+    pub lantern_tundra: f64,
 }
 
-/// Record 2 of part 0.
-#[derive(SimpleObject, Clone, Default)]
-pub struct Record0x2 {
-    /// Value 0 of the record.
-    pub value_0: ID,
-    /// Value 1 of the record.
-    pub value_1: String,
-    /// Value 2 of the record.
-    pub value_2: Option<String>,
-    /// Value 3 of the record.
-    pub value_3: i32,
-    /// Value 4 of the record.
-    pub value_4: bool,
-    /// Value 5 of the record.
-    pub value_5: Vec<String>,
-    /// Value 6 of the record.
-    pub value_6: Option<i64>,
-    /// Value 7 of the record.
-    pub value_7: f64,
-    /// Value 8 of the record.
-    pub value_8: DateTime<Utc>,
-    pub children: Vec<Record0x1>,
+/// The ravine mesa cobalt delta dune nectar moss island ivory breeze oasis.
+#[derive(SimpleObject, Default)]
+pub struct BreezeEmberGraniteDetails {
+    /// The cinder breeze zephyr lantern ridge
+    /// garnet moss beacon clover harbor.
+    pub dune: String,
+    /// The mesa beacon copper lantern glacier heather harbor cinder clover birch basin tundra.
+    pub ember: Option<String>,
+    /// The spruce boulder larch willow birch fjord amber garnet estuary birch amber tundra coral kelp ember island clover cove cedar reef heather lagoon island.
+    pub basalt: i32,
+    /// The meadow indigo.
+    pub indigo_heather: Option<bool>,
 }
 
-/// Record 3 of part 0.
-#[derive(SimpleObject, Clone, Default)]
-pub struct Record0x3 {
-    /// Value 0 of the record.
-    pub value_0: ID,
-    /// Value 1 of the record.
-    pub value_1: String,
-    /// Value 2 of the record.
-    pub value_2: Option<String>,
-    /// Value 3 of the record.
-    pub value_3: i32,
-    /// Value 4 of the record.
-    pub value_4: bool,
-    /// Value 5 of the record.
-    pub value_5: Vec<String>,
-    /// Value 6 of the record.
-    pub value_6: Option<i64>,
-    /// Value 7 of the record.
-    pub value_7: f64,
-    /// Value 8 of the record.
-    pub value_8: DateTime<Utc>,
-    pub children: Vec<Record0x2>,
+/// The birch ledge nectar fern coral pebble cove reef oasis fjord cobalt spruce kelp meadow saffron breeze spruce mesa hazel moss flint saffron cinder amber coral juniper moss prairie oasis ochre ledge fjord garnet plateau slate harbor spruce plateau ravine ridge estuary cedar birch ledge.
+#[derive(SimpleObject, Default)]
+pub struct CinderWillowCanyonEntry {
+    /// The anchor beacon anchor larch orchard.
+    pub breeze_pebble: SlateLarchIvoryView,
+    /// The prairie anchor crystal fjord willow spruce island flint boulder zephyr ridge cinder tundra zephyr larch estuary fern.
+    pub tundra: Option<ID>,
+    /// The willow.
+    pub ravine_spruce: Long,
+    /// The juniper basalt glacier.
+    pub boulder_glacier: Option<String>,
+    /// The reef delta oasis pebble willow.
+    pub coral_meadow: String,
 }
 
-/// Record 4 of part 0.
-#[derive(SimpleObject, Clone, Default)]
-pub struct Record0x4 {
-    /// Value 0 of the record.
-    pub value_0: ID,
-    /// Value 1 of the record.
-    pub value_1: String,
-    /// Value 2 of the record.
-    pub value_2: Option<String>,
-    /// Value 3 of the record.
-    pub value_3: i32,
-    /// Value 4 of the record.
-    pub value_4: bool,
-    /// Value 5 of the record.
-    pub value_5: Vec<String>,
-    /// Value 6 of the record.
-    pub value_6: Option<i64>,
-    /// Value 7 of the record.
-    pub value_7: f64,
-    /// Value 8 of the record.
-    pub value_8: DateTime<Utc>,
-    pub children: Vec<Record0x3>,
+/// The quartz spruce meadow zephyr delta oasis saffron breeze amber lagoon estuary prairie breeze.
+#[derive(SimpleObject, Default)]
+pub struct CoralLedgeQuartzDetails {
+    /// The crystal nectar harbor marble.
+    pub glacier_ridge: Vec<AnchorBoulderBreezeSummary>,
+    /// The zephyr nectar.
+    pub heather_moss: FernDuneLichenKind,
 }
 
-/// Record 5 of part 0.
-#[derive(SimpleObject, Clone, Default)]
-pub struct Record0x5 {
-    /// Value 0 of the record.
-    pub value_0: ID,
-    /// Value 1 of the record.
-    pub value_1: String,
-    /// Value 2 of the record.
-    pub value_2: Option<String>,
-    /// Value 3 of the record.
-    pub value_3: i32,
-    /// Value 4 of the record.
-    pub value_4: bool,
-    /// Value 5 of the record.
-    pub value_5: Vec<String>,
-    /// Value 6 of the record.
-    pub value_6: Option<i64>,
-    /// Value 7 of the record.
-    pub value_7: f64,
-    /// Value 8 of the record.
-    pub value_8: DateTime<Utc>,
-    pub children: Vec<Record0x4>,
+/// The lichen pebble hollow.
+#[derive(SimpleObject, Default)]
+pub struct DriftwoodDriftwoodKelpView {
+    /// The copper lagoon nectar.
+    pub hazel_larch: bool,
+    /// The ledge delta estuary cedar breeze.
+    pub dune_lantern: RavineLagoonHarborKind,
+    /// The marble heather granite saffron cobalt.
+    pub amber_spruce_tundra: ID,
+    /// The spruce moss harbor estuary oasis ochre kelp basalt.
+    pub pine: CinderLanternOchreState,
 }
 
-#[ComplexObject]
-impl Record0x0 {
-    /// The name, loaded with those of other records.
-    async fn name(&self, ctx: &Context<'_>) -> Result<Option<String>> {
-        let names = ctx.data::<DataLoader<NameLoader>>()?;
-        Ok(names.load_one(self.value_3).await?)
-    }
-
-    async fn count(&self, ctx: &Context<'_>) -> Result<i32> {
-        let store = ctx.data::<Store>()?;
-        Ok(store.count(&self.value_1).await?)
-    }
-
-    async fn label(&self) -> String {
-        format!("{} {}", self.value_1, self.value_3)
-    }
+/// The glacier beacon pine granite marble juniper.
+#[derive(SimpleObject, Default)]
+pub struct EstuarySpruceDeltaSummary {
+    /// The hazel.
+    pub harbor_juniper: String,
+    /// The island willow
+    /// hollow.
+    pub saffron_cobalt: Vec<i32>,
+    /// The prairie birch lagoon fjord.
+    pub pine_clover: bool,
+    /// The fjord ivory plateau tundra beacon zephyr.
+    pub clover_boulder: BirchBreezeCobaltState,
+    /// The heather meadow ivory nectar lagoon spruce plateau.
+    pub boulder_ridge_larch: ID,
+    /// The boulder boulder amber slate driftwood reef ridge oasis fern clover.
+    pub island: LagoonMarbleCoveKind,
+    /// The canyon beacon zephyr ridge marble clover ledge coral moss indigo hazel tundra.
+    pub hazel: ID,
 }
 
-pub struct Node0x0 {
-    pub id: i32,
-    pub name: String,
+/// The ravine fern orchard prairie.
+#[derive(SimpleObject, Default)]
+pub struct GarnetLanternZephyrSummary {
+    /// The fern spruce basalt nectar lagoon beacon flint lantern lantern mesa ravine.
+    pub island: Option<Long>,
+    /// The island pine tundra fjord ravine lichen cedar clover estuary harbor oasis saffron cobalt.
+    pub nectar: String,
+    /// The pine.
+    pub basin: Option<String>,
+    /// The hollow cedar breeze.
+    pub island_copper: String,
+    /// The orchard glacier marble mesa.
+    pub flint_heather: Option<i32>,
+    /// The copper nectar zephyr ivory juniper.
+    pub cedar_fjord: i32,
+    /// The driftwood oasis juniper lichen ivory dune birch.
+    pub indigo_cinder_beacon: Option<bool>,
+    /// The fern heather amber island nectar zephyr cinder basalt zephyr.
+    pub estuary: ID,
 }
 
-/// Node 0 of part 0.
-#[Object]
-impl Node0x0 {
-    /// The id.
-    fn id(&self) -> i32 {
-        self.id
-    }
-
-    /// The name.
-    fn name(&self) -> &str {
-        &self.name
-    }
-
-    async fn note(&self) -> Option<String> {
-        (self.id > 0).then(|| self.name.clone())
-    }
-
-    /// A sum of its arguments.
-    async fn sum(
-        &self,
-        #[graphql(desc = "The first.")] first: i32,
-        #[graphql(default = 3)] second: i32,
-    ) -> Result<i32> {
-        first
-            .checked_add(second)
-            .ok_or_else(|| Error::new("too large"))
-    }
-
-    async fn count(&self, ctx: &Context<'_>, name: Option<String>) -> Result<i32> {
-        let store = ctx.data::<Store>()?;
-        Ok(store.count(name.as_deref().unwrap_or(&self.name)).await?)
-    }
-
-    async fn names(
-        &self,
-        ctx: &Context<'_>,
-        #[graphql(default = 25)] limit: i32,
-        #[graphql(default)] offset: i32,
-    ) -> Result<Vec<String>> {
-        let store = ctx.data::<Store>()?;
-        Ok(store.names(limit, offset).await?)
-    }
-
-    /// Only for administrators.
-    #[graphql(guard = "RoleGuard::new(Role::Admin)")]
-    async fn secret(&self, ctx: &Context<'_>) -> Result<Record0x0> {
-        let count = ctx.data::<Store>()?.count(&self.name).await?;
-        Ok(Record0x0 {
-            value_3: count,
-            ..Default::default()
-        })
-    }
-
-    async fn records(
-        &self,
-        ctx: &Context<'_>,
-        filter: Option<Filter0>,
-    ) -> Result<Vec<Record0x0>> {
-        let limit = filter.map_or(10, |filter| filter.value_3);
-        let names = ctx.data::<Store>()?.names(limit, self.id).await?;
-        Ok(names
-            .into_iter()
-            .map(|name| Record0x0 {
-                value_1: name,
-                ..Default::default()
-            })
-            .collect())
-    }
-
-    async fn kind(&self, kinds: Vec<Kind0>) -> Option<Kind0> {
-        kinds.first().copied()
-    }
-
-    async fn last(&self) -> Option<Record0x5> {
-        None
-    }
+/// The island cobalt marble granite amber birch lantern granite slate clover lantern.
+#[derive(SimpleObject, Default)]
+pub struct HazelCrystalMossEntry {
+    /// The dune boulder flint ridge cedar anchor.
+    pub amber_quartz: Option<String>,
+    /// The lichen meadow heather kelp hollow willow basalt.
+    pub crystal_mesa_oasis: String,
+    /// The island anchor island indigo willow lichen saffron moss basalt.
+    pub pine: Option<String>,
+    /// The fern coral
+    /// estuary.
+    pub heather_fjord: Option<EmberBreezeGraniteView>,
+    /// The crystal clover orchard dune lichen cedar orchard flint cobalt canyon boulder.
+    pub lagoon: i32,
+    /// The pebble ravine canyon garnet prairie crystal tundra boulder ridge coral slate ridge ravine spruce canyon lantern.
+    pub flint: Option<bool>,
+    /// The tundra.
+    pub island: bool,
 }
 
-pub struct Node0x1 {
-    pub id: i32,
-    pub name: String,
+/// The copper clover willow granite.
+#[derive(Union)]
+pub enum CrystalPlateauBeaconEntry {
+    AmberAmberAmberSummary(AmberAmberAmberSummary),
+    PlateauDuneBreezeSummary(PlateauDuneBreezeSummary),
+    LedgeLanternCoralSummary(LedgeLanternCoralSummary),
+    HarborRidgeEstuaryDetails(HarborRidgeEstuaryDetails),
+    DeltaCobaltHazelDetails(DeltaCobaltHazelDetails),
 }
 
-/// Node 1 of part 0.
-#[Object]
-impl Node0x1 {
-    /// The id.
-    fn id(&self) -> i32 {
-        self.id
-    }
-
-    /// The name.
-    fn name(&self) -> &str {
-        &self.name
-    }
-
-    async fn note(&self) -> Option<String> {
-        (self.id > 0).then(|| self.name.clone())
-    }
-
-    /// A sum of its arguments.
-    async fn sum(
-        &self,
-        #[graphql(desc = "The first.")] first: i32,
-        #[graphql(default = 3)] second: i32,
-    ) -> Result<i32> {
-        first
-            .checked_add(second)
-            .ok_or_else(|| Error::new("too large"))
-    }
-
-    async fn count(&self, ctx: &Context<'_>, name: Option<String>) -> Result<i32> {
-        let store = ctx.data::<Store>()?;
-        Ok(store.count(name.as_deref().unwrap_or(&self.name)).await?)
-    }
-
-    async fn names(
-        &self,
-        ctx: &Context<'_>,
-        #[graphql(default = 25)] limit: i32,
-        #[graphql(default)] offset: i32,
-    ) -> Result<Vec<String>> {
-        let store = ctx.data::<Store>()?;
-        Ok(store.names(limit, offset).await?)
-    }
-
-    /// Only for administrators.
-    #[graphql(guard = "RoleGuard::new(Role::Admin)")]
-    async fn secret(&self, ctx: &Context<'_>) -> Result<Record0x1> {
-        let count = ctx.data::<Store>()?.count(&self.name).await?;
-        Ok(Record0x1 {
-            value_3: count,
-            ..Default::default()
-        })
-    }
-
-    async fn records(
-        &self,
-        ctx: &Context<'_>,
-        filter: Option<Filter0>,
-    ) -> Result<Vec<Record0x1>> {
-        let limit = filter.map_or(10, |filter| filter.value_3);
-        let names = ctx.data::<Store>()?.names(limit, self.id).await?;
-        Ok(names
-            .into_iter()
-            .map(|name| Record0x1 {
-                value_1: name,
-                ..Default::default()
-            })
-            .collect())
-    }
-
-    async fn kind(&self, kinds: Vec<Kind0>) -> Option<Kind0> {
-        kinds.first().copied()
-    }
-
-    async fn last(&self) -> Option<Record0x5> {
-        None
-    }
-}
-
-pub struct Node0x2 {
-    pub id: i32,
-    pub name: String,
-}
-
-/// Node 2 of part 0.
-#[Object]
-impl Node0x2 {
-    /// The id.
-    fn id(&self) -> i32 {
-        self.id
-    }
-
-    /// The name.
-    fn name(&self) -> &str {
-        &self.name
-    }
-
-    async fn note(&self) -> Option<String> {
-        (self.id > 0).then(|| self.name.clone())
-    }
-
-    /// A sum of its arguments.
-    async fn sum(
-        &self,
-        #[graphql(desc = "The first.")] first: i32,
-        #[graphql(default = 3)] second: i32,
-    ) -> Result<i32> {
-        first
-            .checked_add(second)
-            .ok_or_else(|| Error::new("too large"))
-    }
-
-    async fn count(&self, ctx: &Context<'_>, name: Option<String>) -> Result<i32> {
-        let store = ctx.data::<Store>()?;
-        Ok(store.count(name.as_deref().unwrap_or(&self.name)).await?)
-    }
-
-    async fn names(
-        &self,
-        ctx: &Context<'_>,
-        #[graphql(default = 25)] limit: i32,
-        #[graphql(default)] offset: i32,
-    ) -> Result<Vec<String>> {
-        let store = ctx.data::<Store>()?;
-        Ok(store.names(limit, offset).await?)
-    }
-
-    /// Only for administrators.
-    #[graphql(guard = "RoleGuard::new(Role::Admin)")]
-    async fn secret(&self, ctx: &Context<'_>) -> Result<Record0x2> {
-        let count = ctx.data::<Store>()?.count(&self.name).await?;
-        Ok(Record0x2 {
-            value_3: count,
-            ..Default::default()
-        })
-    }
-
-    async fn records(
-        &self,
-        ctx: &Context<'_>,
-        filter: Option<Filter0>,
-    ) -> Result<Vec<Record0x2>> {
-        let limit = filter.map_or(10, |filter| filter.value_3);
-        let names = ctx.data::<Store>()?.names(limit, self.id).await?;
-        Ok(names
-            .into_iter()
-            .map(|name| Record0x2 {
-                value_1: name,
-                ..Default::default()
-            })
-            .collect())
-    }
-
-    async fn kind(&self, kinds: Vec<Kind0>) -> Option<Kind0> {
-        kinds.first().copied()
-    }
-
-    async fn last(&self) -> Option<Record0x5> {
-        None
-    }
-}
-
-pub struct Node0x3 {
-    pub id: i32,
-    pub name: String,
-}
-
-/// Node 3 of part 0.
-#[Object]
-impl Node0x3 {
-    /// The id.
-    fn id(&self) -> i32 {
-        self.id
-    }
-
-    /// The name.
-    fn name(&self) -> &str {
-        &self.name
-    }
-
-    async fn note(&self) -> Option<String> {
-        (self.id > 0).then(|| self.name.clone())
-    }
-
-    /// A sum of its arguments.
-    async fn sum(
-        &self,
-        #[graphql(desc = "The first.")] first: i32,
-        #[graphql(default = 3)] second: i32,
-    ) -> Result<i32> {
-        first
-            .checked_add(second)
-            .ok_or_else(|| Error::new("too large"))
-    }
-
-    async fn count(&self, ctx: &Context<'_>, name: Option<String>) -> Result<i32> {
-        let store = ctx.data::<Store>()?;
-        Ok(store.count(name.as_deref().unwrap_or(&self.name)).await?)
-    }
-
-    async fn names(
-        &self,
-        ctx: &Context<'_>,
-        #[graphql(default = 25)] limit: i32,
-        #[graphql(default)] offset: i32,
-    ) -> Result<Vec<String>> {
-        let store = ctx.data::<Store>()?;
-        Ok(store.names(limit, offset).await?)
-    }
-
-    /// Only for administrators.
-    #[graphql(guard = "RoleGuard::new(Role::Admin)")]
-    async fn secret(&self, ctx: &Context<'_>) -> Result<Record0x3> {
-        let count = ctx.data::<Store>()?.count(&self.name).await?;
-        Ok(Record0x3 {
-            value_3: count,
-            ..Default::default()
-        })
-    }
-
-    async fn records(
-        &self,
-        ctx: &Context<'_>,
-        filter: Option<Filter0>,
-    ) -> Result<Vec<Record0x3>> {
-        let limit = filter.map_or(10, |filter| filter.value_3);
-        let names = ctx.data::<Store>()?.names(limit, self.id).await?;
-        Ok(names
-            .into_iter()
-            .map(|name| Record0x3 {
-                value_1: name,
-                ..Default::default()
-            })
-            .collect())
-    }
-
-    async fn kind(&self, kinds: Vec<Kind0>) -> Option<Kind0> {
-        kinds.first().copied()
-    }
-
-    async fn last(&self) -> Option<Record0x5> {
-        None
-    }
-}
-
-/// Selects records of part 0.
+/// The copper cinder mesa prairie slate nectar larch willow coral coral flint.
 #[derive(InputObject)]
-pub struct Filter0 {
-    /// Value 0 of the filter.
-    pub value_0: ID,
-    #[graphql(validator(max_length = 200))]
-    pub value_1: String,
-    /// Value 2 of the filter.
-    pub value_2: Option<String>,
-    #[graphql(default = 25)]
-    pub value_3: i32,
-    #[graphql(default)]
-    pub value_4: bool,
-    /// Value 5 of the filter.
-    pub value_5: Vec<String>,
-    /// Value 6 of the filter.
-    pub value_6: Option<i64>,
-    /// Value 7 of the filter.
-    pub value_7: f64,
-    /// Value 8 of the filter.
-    pub value_8: DateTime<Utc>,
-    pub kind: Option<Kind0>,
+pub struct BeaconAnchorBirchInput {
+    /// The hazel canyon moss copper glacier canyon nectar juniper ochre fern breeze breeze canyon crystal garnet lagoon.
+    pub ledge: bool,
+    /// The driftwood reef cedar driftwood driftwood fern breeze meadow lantern saffron nectar delta dune estuary prairie heather dune cinder birch glacier oasis larch boulder estuary estuary cedar willow indigo delta garnet hazel crystal.
+    pub basalt: Option<i32>,
+    /// The mesa reef
+    /// ivory.
+    pub delta_boulder: Option<Vec<MarblePebbleHarborInput>>,
 }
 
-/// The kinds of part 0.
-#[derive(Enum, Clone, Copy, PartialEq, Eq)]
-pub enum Kind0 {
-    New,
-    Open,
-    Waiting,
-    Running,
-    Paused,
-    Done,
+/// The plateau granite willow.
+#[derive(InputObject)]
+pub struct BreezeMeadowPebbleChange {
+    /// The dune ravine copper driftwood beacon ivory fjord.
+    pub tundra_nectar_pebble: Vec<SaffronCedarBasinChange>,
+    /// The ember dune fern anchor saffron anchor ledge indigo lichen basalt.
+    pub oasis: Option<Vec<IndigoSaffronGlacierChange>>,
+}
+
+/// The moss lagoon basin hollow cobalt ember hollow hollow ridge.
+#[derive(InputObject)]
+pub struct CloverEstuaryIndigoChange {
+    /// The ravine willow zephyr spruce marble pine reef granite ravine garnet lichen estuary moss hollow cobalt tundra juniper.
+    pub lantern: String,
+    /// The driftwood breeze pine beacon harbor ivory anchor basalt lantern flint cedar estuary crystal meadow cove hazel delta ember amber spruce amber spruce cedar orchard kelp flint glacier orchard beacon ochre tundra lantern heather canyon ochre cinder garnet estuary quartz boulder cobalt.
+    pub orchard: Vec<ReefMeadowJuniperState>,
+}
+
+/// The basalt ember delta birch moss ledge willow quartz driftwood willow mesa boulder ochre coral ledge slate mesa kelp breeze.
+#[derive(InputObject)]
+pub struct CoralZephyrCopperChange {
+    /// The glacier spruce island spruce breeze ivory larch orchard garnet ravine.
+    pub spruce: Option<String>,
+    /// The plateau glacier driftwood kelp mesa basin hazel dune mesa coral spruce mesa crystal basalt.
+    #[graphql(validator(max_length = 200))]
+    pub granite: String,
+    /// The garnet slate breeze clover island glacier spruce reef heather juniper willow basalt oasis orchard plateau ravine.
+    pub tundra: Option<String>,
+    /// The amber heather basin cinder ochre willow cove flint reef estuary slate larch beacon heather
+    /// island canyon juniper birch nectar ember glacier nectar delta willow plateau lantern cedar
+    /// lichen fern oasis hazel fjord ochre cove.
+    pub lagoon: ID,
+    /// The heather cinder.
+    pub larch_lagoon: Option<ID>,
+    /// The ridge tundra basalt cedar.
+    pub cinder_fjord: Option<Vec<bool>>,
+    /// The meadow zephyr delta driftwood tundra.
+    pub basin_larch: Option<i32>,
+    /// The cinder island island larch
+    /// breeze slate ledge clover.
+    pub prairie_zephyr_flint: Vec<Json<Value>>,
+    /// The cove ochre harbor island ember meadow clover estuary lichen spruce.
+    pub cove: Option<String>,
+    /// The garnet hollow moss ravine mesa indigo ember basalt pine breeze ledge indigo oasis plateau.
+    pub meadow: Option<BoulderCopperDuneKind>,
+    /// The spruce indigo beacon spruce copper estuary glacier hollow cobalt tundra crystal harbor ivory ridge cobalt estuary.
+    pub glacier: Option<String>,
+    /// The cedar delta fern willow heather cobalt pebble orchard slate marble ridge slate flint quartz
+    /// delta nectar ledge basalt harbor coral mesa cove moss quartz ridge ravine hollow beacon meadow
+    /// larch ivory ridge lantern zephyr.
+    pub flint: Option<DriftwoodLichenSlateKind>,
+    /// The flint breeze.
+    pub mesa_clover: Option<String>,
+    /// The ridge moss nectar flint.
+    pub garnet_clover: MesaWillowMarbleState,
+    /// The orchard kelp reef reef flint ivory.
+    pub island_harbor: ID,
+}
+
+/// The island glacier willow.
+#[derive(Enum, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RavineLagoonHarborKind {
+    /// The oasis dune cove hollow estuary.
+    #[default]
+    ZephyrGarnetPrairie,
+    /// The plateau basin oasis crystal tundra.
+    OrchardCedarQuartz,
+    /// The ochre coral lichen larch ledge dune fjord indigo.
+    Reef,
+}
+
+/// The lantern heather copper hazel lichen cobalt fern.
+#[derive(Enum, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SlateCoveCinderKind {
+    /// The tundra willow basalt mesa lagoon cobalt meadow estuary willow kelp crystal pebble hazel harbor clover lichen anchor estuary moss.
+    #[default]
+    TundraNectar,
+    /// The mesa boulder.
+    OchreCobalt,
+}
+
+/// The ember.
+#[derive(Enum, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WillowRidgeRavineState {
+    /// The spruce amber copper larch.
+    #[default]
+    WillowLichen,
+    /// The reef cove canyon canyon basin.
+    RidgeLichenAmber,
+}
+
+/// The basin slate driftwood dune lantern orchard.
+#[derive(Enum, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BasaltJuniperLagoonKind {
+    /// The breeze reef copper saffron coral beacon ridge boulder cobalt.
+    #[default]
+    Fern,
+    /// The copper crystal ochre hollow basin granite cobalt cinder ridge dune spruce ochre basin indigo beacon.
+    Cedar,
+    /// The lagoon.
+    BasaltCobalt,
+    /// The kelp nectar kelp.
+    PebbleNectar,
+    /// The canyon amber plateau.
+    GarnetSpruce,
+    /// The plateau crystal anchor cinder.
+    WillowCrystalIvory,
+    /// The clover harbor cedar beacon beacon lichen.
+    Fjord,
+    /// The hollow birch slate ivory lantern indigo basalt.
+    Breeze,
+    /// The glacier basalt lichen fern plateau anchor hollow marble.
+    Marble,
+    /// The ridge slate mesa pebble boulder coral granite indigo birch ochre heather copper clover hazel prairie.
+    Meadow,
+}
+
+/// The ochre basin pine reef plateau cobalt.
+#[derive(Enum, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BoulderCopperDuneKind {
+    /// The fjord ochre island.
+    #[default]
+    CobaltDune,
+    /// The pebble oasis cinder ridge.
+    CanyonCoralHollow,
+    /// The slate flint basalt island indigo.
+    JuniperCanyonWillow,
+    /// The cedar cedar dune heather canyon spruce oasis.
+    Dune,
+    /// The island fern larch copper dune heather canyon harbor reef.
+    Driftwood,
+    /// The cobalt cobalt boulder clover delta coral hollow juniper moss anchor.
+    Beacon,
 }

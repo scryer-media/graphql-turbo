@@ -286,8 +286,8 @@ pub struct ObjectTable {
 #[derive(Clone, Copy)]
 pub enum ObjectName {
     Static(&'static str),
-    /// The same with a `!` at the end, as the schema has it.
-    Qualified(&'static str),
+    /// The same in the name of a list, `[Name!]!`, which the macros write.
+    Listed(&'static str),
     Code(fn() -> Cow<'static, str>),
 }
 
@@ -295,7 +295,7 @@ impl ObjectName {
     pub(super) fn get(self) -> Cow<'static, str> {
         match self {
             Self::Static(name) => Cow::Borrowed(name),
-            Self::Qualified(name) => Cow::Borrowed(name.strip_suffix('!').unwrap_or(name)),
+            Self::Listed(name) => Cow::Borrowed(crate::registry::name_in_list(name)),
             Self::Code(name) => name(),
         }
     }
