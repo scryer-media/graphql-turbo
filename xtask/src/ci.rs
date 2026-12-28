@@ -30,7 +30,10 @@ cargo xtask ci parts
           JSON library and with both, and with each hasher, and their
           documentation examples; and those of the root crate with few
           features: with its default ones, for which its benchmarks are checked
-          too, its unit tests with sonic-rs alone, and without `resolvers`.
+          too, its unit tests with sonic-rs alone, and without `resolvers`. The
+          part `neon` has the tests of the code for vectors alone, and needs a
+          processor of ARM with 64 bits: elsewhere it fails, and is left out of
+          a run of all parts.
           It fails if their code names a feature that no manifest declares
   msrv    checks the core crates and the integrations with the oldest Rust
           version that Cargo.toml allows, for which that has to be installed
@@ -79,6 +82,7 @@ const PARTS: &[(&str, &[(&str, u32)])] = &[
             ("sonic", 1),
             ("few", 1),
             ("schema-only", 1),
+            ("neon", 1),
             ("doc", 1),
         ],
     ),
@@ -91,6 +95,7 @@ const PARTS: &[(&str, &[(&str, u32)])] = &[
             ("tables", 2),
             ("subscriptions", 1),
             ("value", 1),
+            ("neon", 1),
             ("seeds", 1),
         ],
     ),
@@ -121,6 +126,13 @@ const MIRI_STREAMS: &[&str] = &[
     "fields_that_an_extension_lets_pass_go_on_together",
     "a_subscription_that_is_dropped_drops_its_source",
 ];
+
+/// The crates that have code for vectors, as the tests of it need them, and the names that
+/// these tests begin with.
+const MULTIPART_LIB: &[&str] = &["-p", "graphql-turbo", "--lib", "--features", "multipart"];
+const MULTIPART_KERNELS: &str = "http::multipart_scan::";
+const VALUE_LIB: &[&str] = &["-p", "graphql-turbo-value", "--lib"];
+const VALUE_KERNELS: &str = "escape::";
 
 /// What of a check to run: all of it, or one part, or one runner's share of a part.
 struct Chosen<'a> {
@@ -454,6 +466,23 @@ fn test(chosen: &Chosen) -> bool {
             &["--no-fail-fast"],
         ]);
     }
+    if chosen.has("neon") {
+        if cfg!(target_arch = "aarch64") {
+            for (crate_, tests) in [
+                (MULTIPART_LIB, MULTIPART_KERNELS),
+                (VALUE_LIB, VALUE_KERNELS),
+            ] {
+                passed &= cargo(&[
+                    &["nextest", "run", "--locked"],
+                    crate_,
+                    &["--no-fail-fast", tests],
+                ]);
+            }
+        } else {
+            eprintln!("ci: test:neon is NOT RUN: this processor has no NEON");
+            passed &= chosen.part.is_none();
+        }
+    }
     if chosen.has("doc") {
         // The examples in the documentation are compiled by rustdoc, one program each.
         // cargo-nextest does not run them.
@@ -542,14 +571,18 @@ fn miri(chosen: &Chosen) -> bool {
         "x86_64-unknown-linux-gnu"
     };
     const TARGET_32_BIT: &str = "i686-unknown-linux-gnu";
-    const ROOT: &[&str] = &["-p", "graphql-turbo", "--lib", "--features", "multipart"];
-    const VALUE: &[&str] = &["-p", "graphql-turbo-value", "--lib"];
+    // Miri has the vectors of ARM on any machine, but the crates in C need a compiler for it.
+    const TARGET_NEON: &str = if cfg!(target_os = "macos") {
+        "aarch64-apple-darwin"
+    } else {
+        "aarch64-unknown-linux-gnu"
+    };
     const TESTS: &[&str] = &[
         "resolver_utils::pinned::",
         "resolver_utils::sent::",
         "registry::static_desc::",
         "resolver_utils::layout::",
-        "http::multipart_scan::",
+        MULTIPART_KERNELS,
     ];
     // The modules that work out sizes and places from the width of a pointer while they run.
     const TESTS_32_BIT: &[&str] = &["registry::static_desc::", "resolver_utils::layout::"];
@@ -624,10 +657,10 @@ fn miri(chosen: &Chosen) -> bool {
     };
     let mut passed = true;
     if chosen.has("lib") {
-        passed &= run_with("", TARGET, ROOT, TESTS);
+        passed &= run_with("", TARGET, MULTIPART_LIB, TESTS);
     }
     if chosen.has("lib-32-bit") {
-        passed &= run_with("", TARGET_32_BIT, ROOT, TESTS_32_BIT);
+        passed &= run_with("", TARGET_32_BIT, MULTIPART_LIB, TESTS_32_BIT);
     }
     if chosen.has("tables") {
         passed &= run_with("", TARGET, TABLES, &[]);
@@ -642,7 +675,17 @@ fn miri(chosen: &Chosen) -> bool {
     if chosen.has("value") {
         // With AVX2 all kernels run: the one for SSE2 is called by its name too. Without it
         // Miri has no AVX2, and the tests fail instead of leaving that kernel out.
-        passed &= run_with("-Ctarget-feature=+avx2", TARGET, VALUE, &["escape::"]);
+        passed &= run_with(
+            "-Ctarget-feature=+avx2",
+            TARGET,
+            VALUE_LIB,
+            &[VALUE_KERNELS],
+        );
+    }
+    if chosen.has("neon") {
+        // The tests fail if they were built without the kernels for NEON.
+        passed &= run_with("", TARGET_NEON, MULTIPART_LIB, &[MULTIPART_KERNELS]);
+        passed &= run_with("", TARGET_NEON, VALUE_LIB, &[VALUE_KERNELS]);
     }
     if chosen.has("seeds") {
         // Miri goes through the seeds by itself, on all processors, and loads the tests but
@@ -653,7 +696,7 @@ fn miri(chosen: &Chosen) -> bool {
             &mut command("", &flags),
             &[
                 &["miri", "test", "--locked", "--target", TARGET],
-                ROOT,
+                MULTIPART_LIB,
                 &["--", "--exact"],
                 MIRI_THREADS,
             ],

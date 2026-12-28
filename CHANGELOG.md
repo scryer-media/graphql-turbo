@@ -1113,7 +1113,8 @@ What a crate that implements the traits of the library itself has to change:
   taken before.
 - The complexity of a query stops at the greatest number instead of wrapping
   around. A complexity expression is given a `child_complexity` of at most
-  `u32::MAX`.
+  `u32::MAX`, and of at most 65,535 where a pointer has 32 bits, so that it has as
+  much room again to multiply it.
 - A long chain of fragments that no operation uses no longer overflows the stack.
 - Validation goes through a document in its order, and so do the errors about
   variables and fragments. Theirs was random.
