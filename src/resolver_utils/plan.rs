@@ -88,7 +88,7 @@ impl<'a> WriteScope<'a> {
     }
 
     /// What the request has used up.
-    pub(super) fn spent(&self) -> &'a Spent {
+    pub(crate) fn spent(&self) -> &'a Spent {
         self.query_env.spent()
     }
 

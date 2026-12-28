@@ -30,6 +30,9 @@ pub(crate) struct Spent {
     bytes: AtomicUsize,
     /// The errors of fields. More than fit here do not fit in memory.
     errors: AtomicU32,
+    /// How many fields and items of a schema made at run time wait for something.
+    #[cfg(feature = "dynamic-schema")]
+    pending: AtomicU32,
     /// The input values that were read, see [`Values`].
     values: AtomicUsize,
     /// How many of these are there because the request has them itself, without those
@@ -91,6 +94,21 @@ impl Spent {
             self.ahead.fetch_add(size, Ordering::Relaxed);
         }
         takes
+    }
+
+    #[cfg(feature = "dynamic-schema")]
+    pub(crate) fn pending(&self) -> u32 {
+        self.pending.load(Ordering::Relaxed)
+    }
+
+    #[cfg(feature = "dynamic-schema")]
+    pub(crate) fn add_pending(&self) {
+        self.pending.fetch_add(1, Ordering::Relaxed);
+    }
+
+    #[cfg(feature = "dynamic-schema")]
+    pub(crate) fn remove_pending(&self, count: u32) {
+        self.pending.fetch_sub(count, Ordering::Relaxed);
     }
 
     pub(crate) fn bytes_left(&self, limits: &Limits) -> usize {
@@ -381,10 +399,11 @@ impl Answer {
     }
 
     /// Moves the errors to the response, in the order of the query, and refuses it
-    /// if there are too many of them or if it is too long.
+    /// if there are too many of them or if it is too long with the `uncounted` bytes.
     pub(crate) fn finish(
         &self,
         response: &mut Response,
+        uncounted: usize,
         spent: &Spent,
         limits: &Limits,
         operation: &PreparedOperation,
@@ -393,7 +412,7 @@ impl Answer {
         if let Some(errors) = self.errors.get() {
             response.errors.append(&mut errors.lock().unwrap());
         }
-        spent.add_bytes(response.data.take_uncharged());
+        spent.add_bytes(uncounted);
         if let Err(err) = spent.check(limits) {
             // The error may be there already, from where the work ended.
             response.errors.retain(|other| other.code != err.code);

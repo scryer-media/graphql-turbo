@@ -801,3 +801,80 @@ pub async fn test_a_hook_passes_on_a_query_of_its_own() {
     assert_eq!(data, value!({ "value": 10 }));
     assert_eq!(*comment.0.lock().unwrap(), ["{ value }", "{ value } #"]);
 }
+
+/// Refuses the second item of every list.
+#[cfg(feature = "dynamic-schema")]
+struct NoSecond;
+
+#[cfg(feature = "dynamic-schema")]
+impl ExtensionFactory for NoSecond {
+    fn create(&self) -> Arc<dyn Extension> {
+        Arc::new(Self)
+    }
+}
+
+#[cfg(feature = "dynamic-schema")]
+impl Extension for NoSecond {
+    fn resolve<'a>(
+        &'a self,
+        ctx: &'a ExtensionContext<'_>,
+        info: ResolveInfo<'a>,
+        next: NextResolve<'a>,
+    ) -> BoxFuture<'a, ServerResult<Option<ConstValue>>> {
+        Box::pin(async move {
+            if let QueryPathSegment::Index(1) = info.path_node.segment {
+                return Err(ServerError::new("no", Some(info.field.name.pos)));
+            }
+            next.run(ctx, info).await
+        })
+    }
+}
+
+#[cfg(feature = "dynamic-schema")]
+#[track_caller]
+fn check_errors_at_items(all: &[(Response, Value, &[&str])]) {
+    for (response, data, paths) in all {
+        assert_eq!(response.data, *data);
+        let found = response.errors.iter().map(|err| {
+            assert_eq!(err.message, "no");
+            let path = err.path().iter().map(|segment| match segment {
+                PathSegment::Field(name) => name.to_string(),
+                PathSegment::Index(index) => index.to_string(),
+            });
+            path.collect::<Vec<_>>().join(".")
+        });
+        assert_eq!(found.collect::<Vec<_>>(), *paths);
+    }
+}
+
+#[cfg(feature = "dynamic-schema")]
+#[tokio::test]
+async fn an_error_at_an_item_of_a_dynamic_schema() {
+    use graphql_turbo::dynamic::{Field, FieldFuture, Object, Schema, TypeRef};
+
+    let list = |name: &str, ty: TypeRef| {
+        Field::new(name, ty, |_| {
+            FieldFuture::from_value(Some(value!([1, 2, 3])))
+        })
+    };
+    let query = Object::new("Query")
+        .field(list("shown", TypeRef::named_list_nn(TypeRef::INT)))
+        .field(list("needed", TypeRef::named_nn_list(TypeRef::INT)));
+    let schema = Schema::build("Query", None, None)
+        .register(query)
+        .extension(NoSecond)
+        .finish()
+        .unwrap();
+    check_errors_at_items(&[
+        (
+            schema.execute("{ shown }").await,
+            value!({ "shown": [1, null, 3] }),
+            &["shown.1"],
+        ),
+        (
+            schema.execute("{ needed }").await,
+            value!({ "needed": null }),
+            &["needed.1"],
+        ),
+    ]);
+}

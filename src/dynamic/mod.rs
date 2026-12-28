@@ -47,6 +47,7 @@ mod request;
 mod resolve;
 mod scalar;
 mod schema;
+mod side_by_side;
 mod subscription;
 mod r#type;
 mod type_ref;

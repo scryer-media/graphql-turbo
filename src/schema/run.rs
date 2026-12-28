@@ -180,7 +180,8 @@ impl SchemaInner {
         }
         .http_headers(env.take_http_headers());
 
-        env.finish(&self.env, &mut resp);
+        let uncounted = resp.data.take_uncharged();
+        env.finish(&self.env, &mut resp, uncounted);
         resp
     }
 

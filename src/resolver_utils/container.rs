@@ -3,9 +3,6 @@
 
 use std::{any::Any, borrow::Cow, future::Future, pin::Pin, sync::atomic::AtomicU64};
 
-#[cfg(feature = "dynamic-schema")]
-use indexmap::map::Entry;
-
 use crate::{
     Context, ContextBase, ContextSelectionSet, ErrorCode, Name, Positioned, ServerError,
     ServerResult, Value,
@@ -800,44 +797,6 @@ pub(crate) fn resolve_output<'a>(
     told: Option<&'a Told<'a>>,
 ) -> Pin<Box<dyn Future<Output = ServerResult<Value>> + Send + 'a>> {
     Box::pin(async move { resolve_view(&value.viewed(), ctx, field, told).await })
-}
-
-#[cfg(feature = "dynamic-schema")]
-pub(crate) fn create_value_object(values: Vec<(Name, Value)>) -> Value {
-    let mut map = IndexMap::with_capacity_and_hasher(values.len(), Default::default());
-    for (name, value) in values {
-        insert_value(&mut map, name, value);
-    }
-    Value::Object(map)
-}
-
-#[cfg(feature = "dynamic-schema")]
-fn insert_value(target: &mut IndexMap<Name, Value>, name: Name, value: Value) {
-    match target.entry(name) {
-        Entry::Vacant(entry) => {
-            entry.insert(value);
-        }
-        Entry::Occupied(entry) => merge_value(entry.into_mut(), value),
-    }
-}
-
-/// Merges the value of a field that was selected twice into the first one.
-#[cfg(feature = "dynamic-schema")]
-#[cold]
-fn merge_value(prev_value: &mut Value, value: Value) {
-    match (prev_value, value) {
-        (Value::Object(target_map), Value::Object(obj)) => {
-            for (key, value) in obj {
-                insert_value(target_map, key, value);
-            }
-        }
-        (Value::List(target_list), Value::List(list)) => {
-            for (prev_value, value) in target_list.iter_mut().zip(list) {
-                merge_value(prev_value, value);
-            }
-        }
-        _ => {}
-    }
 }
 
 /// Runs a field's resolver through the request's extensions and the field's

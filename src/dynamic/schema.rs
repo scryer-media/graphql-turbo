@@ -23,8 +23,12 @@ use crate::{
     document_cache::{DocumentCache, DocumentCacheOptions},
     dynamic::{
         DynamicRequest, FieldFuture, FieldValue, Object, ResolverContext, Scalar, SchemaError,
-        Subscription, TypeRef, Union, field::BoxResolverFn, request::NULL_ROOT,
-        resolve::resolve_container, scalar::NATIVE, r#type::Type,
+        Subscription, TypeRef, Union,
+        field::BoxResolverFn,
+        request::NULL_ROOT,
+        resolve::{Groups, resolve_container},
+        scalar::NATIVE,
+        r#type::Type,
     },
     extensions::{ExtensionFactory, Extensions},
     hash::{HashMap, HashSet, IndexMap},
@@ -697,6 +701,7 @@ impl Schema {
         execute_data: Option<&Data>,
     ) -> Response {
         // execute
+        let groups = Groups::default();
         let ctx = env.create_context(
             &self.0.env,
             None,
@@ -709,7 +714,7 @@ impl Schema {
             OperationType::Subscription => return no_stream(),
         };
         let res = match root {
-            Ok(root) => resolve_container(self, root, &ctx, root_value, serial).await,
+            Ok(root) => resolve_container(self, root, &ctx, &groups, root_value, serial).await,
             Err(err) => Err(err),
         };
 
@@ -719,7 +724,8 @@ impl Schema {
         }
         .http_headers(env.take_http_headers());
 
-        env.finish(&self.0.env, &mut resp);
+        // All of the data was noted when it was made.
+        env.finish(&self.0.env, &mut resp, 0);
         resp
     }
 

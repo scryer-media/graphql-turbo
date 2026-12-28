@@ -5,9 +5,12 @@
 
 #![cfg(feature = "resolvers")]
 
-use std::sync::{
-    Arc,
-    atomic::{AtomicUsize, Ordering},
+use std::{
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+    task::{Poll, Waker},
 };
 
 use futures_util::stream::{self, Stream, StreamExt};
@@ -319,13 +322,59 @@ async fn the_work_ends_with_too_many_errors() {
 /// The same for schemas that are made at run time.
 #[cfg(feature = "dynamic-schema")]
 mod dynamic {
+    use futures_util::{future::poll_fn, poll};
     use graphql_turbo::dynamic::{
-        Field, FieldFuture, FieldValue, InputValue, Object, Schema, SchemaBuilder, Subscription,
-        SubscriptionField, SubscriptionFieldFuture, TypeRef,
+        Enum, Field, FieldFuture, FieldValue, InputValue, Object, Schema, SchemaBuilder,
+        Subscription, SubscriptionField, SubscriptionFieldFuture, TypeRef, Union,
     };
     use graphql_turbo::*;
 
     use super::*;
+
+    /// Holds fields back, and counts those that wait.
+    #[derive(Clone)]
+    struct Gate {
+        /// `None` once it is open.
+        waiting: Arc<Mutex<Option<Vec<Waker>>>>,
+        live: Arc<AtomicUsize>,
+        most: Arc<AtomicUsize>,
+    }
+
+    /// One that waits.
+    struct Live(Gate);
+
+    impl Gate {
+        fn closed() -> Self {
+            Self {
+                waiting: Arc::new(Mutex::new(Some(Vec::new()))),
+                live: Arc::default(),
+                most: Arc::default(),
+            }
+        }
+
+        fn open(&self) {
+            let waiting = self.waiting.lock().unwrap().take();
+            waiting.into_iter().flatten().for_each(Waker::wake);
+        }
+
+        fn enter(&self) -> Live {
+            let live = self.live.fetch_add(1, Ordering::Relaxed) + 1;
+            self.most.fetch_max(live, Ordering::Relaxed);
+            Live(self.clone())
+        }
+    }
+
+    impl Drop for Live {
+        fn drop(&mut self) {
+            self.0.live.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+
+    fn of(name: &str, ty: TypeRef, value: Value) -> Field {
+        Field::new(name, ty, move |_| {
+            FieldFuture::from_value(Some(value.clone()))
+        })
+    }
 
     fn build() -> SchemaBuilder {
         let items = |list: TypeRef| {
@@ -340,6 +389,7 @@ mod dynamic {
             .argument(InputValue::new("count", TypeRef::named_nn(TypeRef::INT)))
         };
         let item = Object::new("Item")
+            .key("id")
             .field(items(TypeRef::named_nn_list_nn("Item")))
             .field(Field::new(
                 "text",
@@ -356,6 +406,63 @@ mod dynamic {
                     Calls::add(ctx.ctx);
                     Err::<Option<Value>, _>("no".into())
                 })
+            }))
+            .field(Field::new("starts", TypeRef::named(TypeRef::INT), |ctx| {
+                FieldFuture::new(async move {
+                    Calls::add(ctx.ctx);
+                    tokio::task::yield_now().await;
+                    Ok(None::<Value>)
+                })
+            }))
+            .field(Field::new(
+                "waits",
+                TypeRef::named_nn(TypeRef::INT),
+                |ctx| {
+                    let gate = ctx.data_unchecked::<Gate>();
+                    let live = gate.enter();
+                    FieldFuture::new(async move {
+                        let _live = live;
+                        poll_fn(|cx| {
+                            let mut waiting = gate.waiting.lock().unwrap();
+                            let Some(waiting) = &mut *waiting else {
+                                return Poll::Ready(());
+                            };
+                            waiting.push(cx.waker().clone());
+                            Poll::Pending
+                        })
+                        .await;
+                        Ok(Some(Value::from(1)))
+                    })
+                },
+            ))
+            .field(of("whole", TypeRef::named_nn(TypeRef::INT), value!(-1234)))
+            .field(of("part", TypeRef::named(TypeRef::FLOAT), value!(0.25)))
+            .field(of("no", TypeRef::named(TypeRef::BOOLEAN), value!(false)))
+            .field(of("yes", TypeRef::named_nn(TypeRef::BOOLEAN), value!(true)))
+            .field(of("id", TypeRef::named_nn(TypeRef::ID), value!(123_456)))
+            .field(of("null", TypeRef::named(TypeRef::INT), Value::Null))
+            .field(of(
+                "color",
+                TypeRef::named_nn("Color"),
+                Value::Enum(Name::new("INFRARED")),
+            ))
+            .field(of(
+                "colors",
+                TypeRef::named_list("Color"),
+                value!(["INFRARED", null, "INFRARED"]),
+            ))
+            .field(of(
+                "none",
+                TypeRef::named_list(TypeRef::INT),
+                Value::List(Vec::new()),
+            ))
+            .field(of(
+                "matrix",
+                TypeRef::List(Box::new(TypeRef::named_nn_list(TypeRef::INT))),
+                value!([[1, 22], [], null, [333]]),
+            ))
+            .field(Field::new("any", TypeRef::named("Any"), |_| {
+                FieldFuture::Value(Some(FieldValue::value(1).with_type("Item")))
             }));
         let query = Object::new("Query").field(items(TypeRef::named_nn_list_nn("Item")));
         let subscription = Subscription::new("Subscription").field(SubscriptionField::new(
@@ -371,8 +478,126 @@ mod dynamic {
         ));
         Schema::build("Query", None, Some("Subscription"))
             .register(item)
+            .register(Enum::new("Color").item("INFRARED"))
+            .register(Union::new("Any").possible_type("Item"))
             .register(query)
             .register(subscription)
+            .entity_resolver(|ctx| {
+                FieldFuture::new(async move {
+                    let count = ctx.args.try_get("representations")?.list()?.len();
+                    let item = || FieldValue::value(1).with_type("Item");
+                    Ok(Some(FieldValue::list((0..count).map(|_| item()))))
+                })
+            })
+    }
+
+    const MANY_NAMES: &str = "a: __typename b: __typename c: __typename d: __typename";
+
+    /// The limit is as exact as that of a static schema.
+    #[tokio::test]
+    async fn a_response_is_so_long_only() {
+        let entities = r#"{ _entities(representations: [{ __typename: "Item", id: 1 }, { __typename: "Item", id: 2 }]) { __typename ... on Item { id color } } }"#;
+        for query in [
+            "{ __typename }",
+            "{ items(count: 0) { __typename } }",
+            "{ items(count: 100) { __typename a: __typename } }",
+            "{ items(count: 100) { text starts broken: null } }",
+            "{ items(count: 3) { whole part no yes id null color colors none matrix } }",
+            "{ items(count: 3) { any { __typename ... on Item { a: id items(count: 2) { color } } } } }",
+            "{ __schema { queryType { name } } __type(name: \"Item\") { kind } none: __type(name: \"None\") { kind } }",
+            "{ _service { sdl } }",
+            entities,
+            "subscription { items { __typename color null } }",
+        ] {
+            let run = |schema: Schema| async move {
+                let request = Request::new(query).data(Calls::default());
+                schema.execute_stream(request).next().await.unwrap()
+            };
+            let response = run(build().enable_federation().finish().unwrap()).await;
+            assert_eq!(response.errors, [], "{query}");
+            let len = serde_json::to_vec(&response).unwrap().len();
+
+            let schema = build().enable_federation().limit_response_bytes(len - 9);
+            let same = run(schema.finish().unwrap()).await;
+            assert_eq!(same.errors, [], "{query}");
+            assert_eq!(same.data, response.data);
+
+            let schema = build().enable_federation().limit_response_bytes(len - 10);
+            let response = run(schema.finish().unwrap()).await;
+            assert_too_large(&response, len - 10);
+        }
+    }
+
+    /// Everything counts when it is made, also what no resolver is called for.
+    #[tokio::test]
+    async fn names_of_types_end_it() {
+        let schema = build().limit_response_bytes(1024).finish().unwrap();
+        let calls = Calls::default();
+        for fields in [
+            MANY_NAMES.to_owned(),
+            format!("{MANY_NAMES} starts"),
+            format!("starts {MANY_NAMES}"),
+            "color starts".to_owned(),
+            "null starts".to_owned(),
+            "matrix starts".to_owned(),
+            "items(count: 0) { null } starts".to_owned(),
+        ] {
+            let query = format!("{{ items(count: 1000) {{ {fields} }} }}");
+            let request = Request::new(&query).data(calls.clone());
+            assert_too_large(&schema.execute(request).await, 1024);
+            let count = calls.take();
+            assert!(count <= 60, "{query}: {count}");
+        }
+
+        let query = format!("subscription {{ items {{ {MANY_NAMES} e: __typename }} }}");
+        let mut events = schema.execute_stream(query);
+        for is_too_large in [false, true, false] {
+            let event = events.next().await.unwrap();
+            assert_eq!(event.errors.len(), usize::from(is_too_large));
+        }
+    }
+
+    /// A long list of objects with many fields does not have all of them wait at once.
+    #[tokio::test]
+    async fn so_many_fields_wait_only() {
+        // `PENDING_AT_ONCE`, and one for each object on the way to it.
+        const MOST: usize = 16 * 1024 + 3;
+        let schema = build().limit_selections(usize::MAX).finish().unwrap();
+        for (items, fields) in [(300, 100), (20_000, 1), (2, 10_000)] {
+            let names = (0..fields).map(|at| format!("f{at}: waits "));
+            let names = names.collect::<String>();
+            let query = format!("{{ items(count: {items}) {{ {names} }} }}");
+            let gate = Gate::closed();
+            let request = Request::new(query)
+                .data(Calls::default())
+                .data(gate.clone());
+            let mut run = std::pin::pin!(schema.execute(request));
+            assert!(poll!(run.as_mut()).is_pending());
+            assert!(gate.live.load(Ordering::Relaxed) > 0);
+            gate.open();
+            let response = run.await;
+            assert_eq!(response.errors, []);
+            let most = gate.most.load(Ordering::Relaxed);
+            assert!(most <= MOST, "{items} * {fields}: {most}");
+            let Value::Object(data) = &response.data else {
+                panic!("an object");
+            };
+            let Some(Value::List(all)) = data.get("items") else {
+                panic!("a list");
+            };
+            assert_eq!(all.len(), items);
+            for item in all {
+                let Value::Object(item) = item else {
+                    panic!("an object");
+                };
+                assert!(
+                    item.keys()
+                        .enumerate()
+                        .all(|(at, name)| *name == format!("f{at}"))
+                );
+                assert_eq!(item.len(), fields);
+            }
+        }
     }
 
     #[tokio::test]

@@ -13,6 +13,8 @@ use futures_util::{
     stream::{BoxStream, select_all},
 };
 
+use graphql_turbo_value::{key_len, object_len};
+
 use super::{
     Directive,
     checks::Guards,
@@ -26,7 +28,7 @@ use crate::{
     dynamic::{
         FieldValue, InputValue, ObjectAccessor, ResolverContext, Schema, SchemaError, TypeRef,
         input_value::coerce_arguments,
-        resolve::{Merged, collect_fields, resolve},
+        resolve::{Groups, Merged, collect_fields, resolve},
     },
     extensions::ResolveInfo,
     hash::{HashSet, IndexMap},
@@ -286,7 +288,10 @@ impl Subscription {
         let ctx = env.create_context(&schema.0.env, None, selection_set, None);
         let mut grouped = IndexMap::default();
         collect_fields(&mut grouped, &self.name, &ctx, &mut HashSet::default())?;
-        for Merged { field, conflict } in grouped.values() {
+        for Merged {
+            field, conflict, ..
+        } in grouped.values()
+        {
             if let Some(difference) = *conflict {
                 return Err(differing_root(field, difference));
             }
@@ -456,10 +461,11 @@ impl<'a> MessageField<'a> {
                 .unwanted(&AtomicU64::new(0), info.parent_type, info.name, false);
         // An event's explicit null is absent output, not the object placeholder
         // supported by query resolvers.
+        let groups = Groups::default();
         let mut resolve = std::pin::pin!(async {
             let value = message.as_ref().map_err(Clone::clone)?;
             let value = (value.as_value() != Some(&Value::Null)).then_some(value);
-            resolve(self.schema, &ctx, ty, value, unwanted).await
+            resolve(self.schema, &ctx, &groups, ty, value, unwanted).await
         });
         let result = resolve_event_with_hooks(&ctx, unwanted, info, &mut resolve).await;
         let result = match result {
@@ -470,15 +476,23 @@ impl<'a> MessageField<'a> {
             result => result,
         };
 
-        let mut response = match result {
+        // All that is in the value was noted when it was made.
+        let (mut response, uncounted) = match result {
             Ok(value) => {
+                let value = value.unwrap_or_default();
+                let len = if matches!(value, Value::Null) {
+                    Value::Null.json_len()
+                } else {
+                    0
+                };
                 let mut map = IndexMap::default();
-                map.insert(key.clone(), value.unwrap_or_default());
-                Response::new(Value::Object(map))
+                map.insert(key.clone(), value);
+                let around = object_len(1) + key_len(key);
+                (Response::new(Value::Object(map)), around + len)
             }
-            Err(err) => Response::from_errors(vec![err]),
+            Err(err) => (Response::from_errors(vec![err]), 0),
         };
-        env.finish(&self.schema.0.env, &mut response);
+        env.finish(&self.schema.0.env, &mut response, uncounted);
         response
     }
 }

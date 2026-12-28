@@ -70,6 +70,29 @@ impl Parts {
     }
 }
 
+/// How long the JSON of a list is without its items: a bracket, and a comma or the other
+/// bracket after each item.
+#[doc(hidden)]
+#[must_use]
+pub fn list_len(items: usize) -> usize {
+    1 + items.max(1)
+}
+
+/// How long the JSON of an object is without its fields.
+#[doc(hidden)]
+#[must_use]
+pub fn object_len(fields: usize) -> usize {
+    1 + usize::from(fields == 0)
+}
+
+/// How long a key is in JSON, with its colon and with the comma or the brace after its
+/// value.
+#[doc(hidden)]
+#[must_use]
+pub fn key_len(name: &str) -> usize {
+    name.len() + 4
+}
+
 fn length_of(holes: &[Hole]) -> usize {
     holes.iter().map(|hole| hole.value.json_len()).sum()
 }
@@ -995,46 +1018,61 @@ impl ConstValue {
         }
     }
 
-    /// How long the JSON is, about: what is escaped in a string, and most numbers,
-    /// take a little more.
+    /// How long the JSON is, but for what is escaped in a string: that takes a little
+    /// more.
     #[doc(hidden)]
     #[must_use]
     pub fn json_len(&self) -> usize {
+        self.len_with(&|rendered| rendered.len())
+    }
+
+    /// The same without the text that was noted, as [`JsonWriter::uncharged`] is.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn uncharged(&self) -> usize {
+        self.len_with(&|Rendered(parts)| parts.len().saturating_sub(parts.charged))
+    }
+
+    fn len_with(&self, len_of: &dyn Fn(&Rendered) -> usize) -> usize {
         match self {
-            ConstValue::Null | ConstValue::Boolean(_) => 4,
-            ConstValue::Number(_) => 1,
+            ConstValue::Null => 4,
+            ConstValue::Boolean(value) => 5 - usize::from(*value),
+            ConstValue::Number(number) => number.with_text(str::len),
             ConstValue::String(text) => text.len() + 2,
             ConstValue::Enum(name) => name.len() + 2,
-            ConstValue::Binary(bytes) => 2 + 2 * bytes.len(),
-            ConstValue::Rendered(rendered) => rendered.len(),
+            ConstValue::Binary(bytes) => {
+                let digits = |byte: &u8| 1 + usize::from(*byte > 9) + usize::from(*byte > 99);
+                list_len(bytes.len()) + bytes.iter().map(digits).sum::<usize>()
+            }
+            ConstValue::Rendered(rendered) => len_of(rendered),
             ConstValue::List(items) => {
-                2 + items.len() + items.iter().map(Self::json_len).sum::<usize>()
+                let items_len = items.iter().map(|item| item.len_with(len_of));
+                list_len(items.len()) + items_len.sum::<usize>()
             }
             ConstValue::Object(fields) => {
-                let fields = fields.iter();
-                2 + fields
-                    .map(|(name, value)| name.len() + 4 + value.json_len())
-                    .sum::<usize>()
+                let fields_len = fields
+                    .iter()
+                    .map(|(name, value)| key_len(name) + value.len_with(len_of));
+                object_len(fields.len()) + fields_len.sum::<usize>()
             }
         }
     }
 
-    /// Takes how much of the text was not noted, as [`JsonWriter::uncharged`] is,
-    /// and forgets what was. The value may become part of another response.
+    /// Takes how much of the text was not noted, and forgets what was. The value may
+    /// become part of another response.
     #[doc(hidden)]
     pub fn take_uncharged(&mut self) -> usize {
+        let len = self.uncharged();
+        self.forget_charged();
+        len
+    }
+
+    fn forget_charged(&mut self) {
         match self {
-            ConstValue::Rendered(Rendered(parts)) => parts
-                .len()
-                .saturating_sub(std::mem::take(&mut parts.charged)),
-            // The one around the fields of the operation.
-            ConstValue::Object(fields) => {
-                let fields = fields.iter_mut();
-                2 + fields
-                    .map(|(name, value)| name.len() + 4 + value.take_uncharged())
-                    .sum::<usize>()
-            }
-            _ => 0,
+            ConstValue::Rendered(Rendered(parts)) => parts.charged = 0,
+            ConstValue::List(items) => items.iter_mut().for_each(Self::forget_charged),
+            ConstValue::Object(fields) => fields.values_mut().for_each(Self::forget_charged),
+            _ => {}
         }
     }
 
@@ -1522,5 +1560,45 @@ mod tests {
             rendered.into_tree().unwrap(),
             serde_json::from_str::<ConstValue>(json).unwrap()
         );
+    }
+
+    #[test]
+    fn how_long_the_json_is() {
+        use crate::value;
+
+        let mut charged = JsonWriter::default();
+        charged.string("known");
+        charged.charge();
+        let values = [
+            value!(null),
+            value!([true, false, [], {}, [[]], {"a": {}}]),
+            value!([
+                0,
+                9,
+                10,
+                -1,
+                -1234,
+                0.25,
+                1e300,
+                18_446_744_073_709_551_615_u64
+            ]),
+            value!({"a": 1, "bcd": "text", "e": {"f": [null, "g"]}}),
+            ConstValue::Enum(Name::new("RED")),
+            ConstValue::Binary(vec![0, 9, 10, 99, 100, 255].into()),
+            ConstValue::Binary(Vec::new().into()),
+            ConstValue::List(vec![charged.0.clone().into(), value!(1)]),
+        ];
+        for mut value in values {
+            let mut json = Vec::new();
+            value.write_json(&mut json);
+            assert_eq!(value.json_len(), json.len(), "{value}");
+            let known = match &value {
+                ConstValue::List(items) if matches!(items[0], ConstValue::Rendered(_)) => 7,
+                _ => 0,
+            };
+            assert_eq!(value.uncharged(), json.len() - known);
+            assert_eq!(value.take_uncharged(), json.len() - known);
+            assert_eq!(value.take_uncharged(), json.len());
+        }
     }
 }

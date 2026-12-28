@@ -288,6 +288,7 @@ fn a_query_that_is_dropped() {
             assert_eq!(expected.is_ok(), *is_ok && limit > 40, "{expected:?}");
             let expected = text(&expected);
             live.assert_none(query);
+            // One that is too long may end before anything waits.
             let polls = sweep(query, |polls| {
                 let response = poll_for(schema.execute(*query), polls);
                 let done = response.is_some();
@@ -298,7 +299,7 @@ fn a_query_that_is_dropped() {
                 assert_eq!(text(&next), expected, "after {polls} polls");
                 done
             });
-            assert!(polls > 1);
+            assert!(polls > usize::from(limit > 40));
         }
     }
 }

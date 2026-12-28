@@ -198,12 +198,12 @@ impl QueryEnv {
     }
 
     /// Moves the errors of the fields to the response, or refuses it if there is
-    /// more than the schema allows.
-    pub(crate) fn finish(&self, schema_env: &SchemaEnv, response: &mut Response) {
+    /// more than the schema allows. `uncounted` is how much of the data was not noted.
+    pub(crate) fn finish(&self, schema_env: &SchemaEnv, response: &mut Response, uncounted: usize) {
         let (limits, operation) = (&schema_env.limits, &self.0.prepared);
         let (spent, is_event) = (self.spent(), self.1.is_some());
         self.answer()
-            .finish(response, spent, limits, operation, is_event);
+            .finish(response, uncounted, spent, limits, operation, is_event);
     }
 
     #[doc(hidden)]

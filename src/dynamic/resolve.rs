@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
-use std::{borrow::Cow, pin::Pin, sync::atomic::AtomicU64};
-
-use futures_util::{
-    Future, FutureExt,
-    future::{BoxFuture, ready, try_join_all},
+use std::{
+    borrow::Cow,
+    sync::{OnceLock, atomic::AtomicU64},
 };
+
+use futures_util::future::{BoxFuture, ready};
 use graphql_turbo_parser::{Positioned, types::Field};
+use graphql_turbo_value::{key_len, list_len, object_len};
 
 use crate::{
     Context, ContextSelectionSet, Error, ErrorCode, Name, ServerError, ServerResult, Value,
@@ -16,6 +17,7 @@ use crate::{
         FieldFuture, FieldValue, Object, ObjectAccessor, ResolverContext, Schema, Type, TypeRef,
         field::FieldValueInner,
         input_value::{coerce_arguments, given_arguments},
+        side_by_side::{Child, one_by_one, side_by_side},
     },
     extensions::ResolveInfo,
     hash::{HashSet, IndexMap},
@@ -25,7 +27,7 @@ use crate::{
         Selection,
         plan::{Difference, QueryField},
     },
-    resolver_utils::{INT_TOO_WIDE, WriteScope, create_value_object, resolve_field_with_hooks},
+    resolver_utils::{INT_TOO_WIDE, WriteScope, resolve_field_with_hooks},
     types::{
         check_introspection, introspection_only, resolve_schema, resolve_service, resolve_type,
     },
@@ -38,29 +40,91 @@ pub(super) struct Merged {
     /// What is not the same for one of the others. Then it is an error, as there is one
     /// value for all of them.
     pub conflict: Option<Difference>,
+    /// The fields of its objects.
+    groups: Groups,
 }
 
-type BoxFieldFuture<'a> = Pin<Box<dyn Future<Output = ServerResult<(Name, Value)>> + 'a + Send>>;
+/// The fields that are selected on the objects of a field, for each type of object that
+/// it gave so far. They are the same for all objects of a type.
+#[derive(Default)]
+pub(crate) struct Groups(OnceLock<Box<Group>>);
 
-pub(crate) async fn resolve_container(
-    schema: &Schema,
-    object: &Object,
-    ctx: &ContextSelectionSet<'_>,
-    parent_value: &FieldValue<'_>,
+struct Group {
+    /// Where the type of the objects is.
+    object: usize,
+    fields: IndexMap<Name, Merged>,
+    /// Of other types.
+    next: Groups,
+}
+
+impl Groups {
+    fn of(
+        &self,
+        object: &Object,
+        ctx: &ContextSelectionSet<'_>,
+    ) -> ServerResult<&IndexMap<Name, Merged>> {
+        let address = std::ptr::from_ref(object).addr();
+        let mut groups = self;
+        loop {
+            match groups.0.get() {
+                Some(group) if group.object == address => return Ok(&group.fields),
+                Some(group) => groups = &group.next,
+                None => {
+                    let group = Box::new(Group {
+                        object: address,
+                        fields: group_fields(object, ctx)?,
+                        next: Self::default(),
+                    });
+                    // If there is one by now, it is looked at next.
+                    let _ = groups.0.set(group);
+                }
+            }
+        }
+    }
+}
+
+/// Notes some more of the response.
+fn note(ctx: &Context<'_>, len: usize) -> ServerResult<()> {
+    WriteScope::new(ctx).add_bytes(len).map_err(|err| *err)
+}
+
+pub(crate) async fn resolve_container<'a>(
+    schema: &'a Schema,
+    object: &'a Object,
+    ctx: &'a ContextSelectionSet<'a>,
+    groups: &'a Groups,
+    parent_value: &'a FieldValue<'a>,
     serial: bool,
 ) -> ServerResult<Option<Value>> {
-    let grouped_fields = group_fields(object, ctx)?;
-    let fields = field_futures(schema, object, ctx, parent_value, &grouped_fields);
-    let res = if !serial {
-        apart(|| try_join_all(fields)).await?
-    } else {
-        let mut results = Vec::with_capacity(fields.len());
-        for field in fields {
-            results.push(field.await?);
-        }
-        results
+    let fields = groups.of(object, ctx)?;
+    let scope = WriteScope::new(ctx);
+    scope
+        .add_bytes(object_len(fields.len()))
+        .map_err(|err| *err)?;
+    let container = Container {
+        schema,
+        object,
+        ctx,
+        parent_value,
+        is_query: object.name == ctx.schema_env.registry.query_type,
+        closed: introspection_only(ctx.schema_env, ctx.query_env),
     };
-    Ok(Some(create_value_object(res)))
+    let begin = &mut |at: usize| match fields.get_index(at) {
+        Some((_, merged)) => container.begin(merged),
+        None => Ok(Child::Nothing),
+    };
+    let values = if serial {
+        apart(|| one_by_one(fields.len(), begin)).await?
+    } else {
+        apart(|| side_by_side(scope.spent(), fields.len(), begin)).await?
+    };
+    let mut map = IndexMap::with_capacity_and_hasher(values.len(), Default::default());
+    for (name, value) in fields.keys().zip(values) {
+        if let Some(value) = value {
+            map.insert(name.clone(), value);
+        }
+    }
+    Ok(Some(Value::Object(map)))
 }
 
 #[cfg_attr(unoptimized, inline(never))]
@@ -73,57 +137,135 @@ fn group_fields(
     Ok(fields)
 }
 
-fn collect_typename_field<'a>(
-    fields: &mut Vec<BoxFieldFuture<'a>>,
-    object: &'a Object,
-    field: &'a Positioned<Field>,
-) {
-    fields.push(
-        async move {
-            Ok((
-                field.node.response_key().node.clone(),
-                Value::from(object.name.as_ref()),
-            ))
-        }
-        .boxed(),
-    )
-}
-
-/// A field that every query object has. Directives and extensions are around it as they
-/// are around the others.
-fn collect_query_field<'a>(
-    fields: &mut Vec<BoxFieldFuture<'a>>,
+/// An object whose fields are resolved.
+struct Container<'a> {
     schema: &'a Schema,
     object: &'a Object,
-    ctx: &ContextSelectionSet<'a>,
-    parent_value: &'a FieldValue,
-    query_field: QueryField,
-    field: &'a Positioned<Field>,
-) {
-    let ctx = ctx.clone();
-    fields.push(boxed(|| async move {
-        let ctx = &ctx.with_field(field);
-        // Where nobody may ask for the schema, the query object has no such field that
-        // extensions could be told of.
-        let allowed = if query_field.is_introspection() {
-            check_introspection(ctx)
+    ctx: &'a ContextSelectionSet<'a>,
+    parent_value: &'a FieldValue<'a>,
+    is_query: bool,
+    /// Whether the request may only ask for the schema.
+    closed: bool,
+}
+
+impl<'a> Container<'a> {
+    /// Begins a field, and notes its key before that.
+    #[cfg_attr(unoptimized, inline(never))]
+    fn begin(&self, merged: &'a Merged) -> ServerResult<Child<'a>> {
+        let Merged {
+            field, conflict, ..
+        } = merged;
+        let name = field.node.name.node.as_str();
+        let key = key_len(&field.node.response_key().node);
+        let note = |len| {
+            let scope = WriteScope::new(self.ctx);
+            scope.add_bytes(len).map_err(|err| *err)
+        };
+        if name == "__typename" && conflict.is_none() {
+            let value = Value::from(self.object.name.as_ref());
+            note(key + value.json_len())?;
+            return Ok(Child::Done(value));
+        }
+
+        let query_field = if self.is_query {
+            self.ctx.schema_env.registry.query_field(name)
         } else {
-            Ok(())
+            None
         };
-        let result = match allowed {
-            Ok(()) => {
-                let known = &AtomicU64::new(0);
-                let resolve_fut = apart(|| {
-                    run_query_field(schema, object, ctx, parent_value, query_field, known)
-                });
-                futures_util::pin_mut!(resolve_fut);
-                let type_name = Cow::Borrowed(object.name.as_ref());
-                apart(|| resolve_field_with_hooks(ctx, type_name, known, &mut resolve_fut)).await
-            }
-            Err(err) => Err(err),
+
+        // Before anything that could give the field a value.
+        if self.closed && !query_field.is_some_and(QueryField::is_introspection) {
+            note(key + Value::Null.json_len())?;
+            return Ok(Child::Done(Value::Null));
+        }
+
+        let field_def = self.object.fields.get(name);
+        if let Some(difference) = *conflict {
+            let nullable = match query_field {
+                Some(query_field) => is_nullable(query_field),
+                None => field_def.is_some_and(|field| field.ty.is_nullable()),
+            };
+            note(key)?;
+            let err = differing(field, difference);
+            return finish_field(Err(err), &self.ctx.with_field(field), nullable).map(Child::Done);
+        }
+
+        if let Some(query_field) = query_field {
+            note(key)?;
+            return Ok(Child::Waits(self.begin_query_field(query_field, merged)));
+        }
+
+        let Some(field_def) = field_def else {
+            return Ok(Child::Nothing);
         };
-        finish_field(result, ctx, is_nullable(query_field))
-    }));
+        note(key)?;
+        Ok(Child::Waits(self.begin_field(field_def, merged)))
+    }
+
+    /// A field that every query object has. Directives and extensions are around it as
+    /// they are around the others.
+    fn begin_query_field(
+        &self,
+        query_field: QueryField,
+        merged: &'a Merged,
+    ) -> BoxFuture<'a, ServerResult<Value>> {
+        let (schema, object, parent_value) = (self.schema, self.object, self.parent_value);
+        let ctx = self.ctx.with_field(&merged.field);
+        let groups = &merged.groups;
+        boxed(|| async move {
+            let ctx = &ctx;
+            // Where nobody may ask for the schema, the query object has no such field that
+            // extensions could be told of.
+            let allowed = if query_field.is_introspection() {
+                check_introspection(ctx)
+            } else {
+                Ok(())
+            };
+            let result = match allowed {
+                Ok(()) => {
+                    let known = &AtomicU64::new(0);
+                    let resolve_fut = apart(|| {
+                        run_query_field(
+                            schema,
+                            object,
+                            ctx,
+                            groups,
+                            parent_value,
+                            query_field,
+                            known,
+                        )
+                    });
+                    futures_util::pin_mut!(resolve_fut);
+                    let type_name = Cow::Borrowed(object.name.as_ref());
+                    apart(|| resolve_field_with_hooks(ctx, type_name, known, &mut resolve_fut))
+                        .await
+                }
+                Err(err) => Err(err),
+            };
+            finish_field(result, ctx, is_nullable(query_field))
+        })
+    }
+
+    fn begin_field(
+        &self,
+        field_def: &'a crate::dynamic::Field,
+        merged: &'a Merged,
+    ) -> BoxFuture<'a, ServerResult<Value>> {
+        let (schema, object, parent_value) = (self.schema, self.object, self.parent_value);
+        let ctx = self.ctx.with_field(&merged.field);
+        let groups = &merged.groups;
+        boxed(|| async move {
+            let ctx = &ctx;
+            let known = &AtomicU64::new(0);
+            let resolve_fut =
+                apart(|| run_field(schema, object, ctx, groups, parent_value, field_def, known));
+            futures_util::pin_mut!(resolve_fut);
+            let type_name = Cow::Borrowed(object.name.as_ref());
+            let result =
+                apart(|| resolve_field_with_hooks(ctx, type_name, known, &mut resolve_fut)).await;
+            finish_field(result, ctx, field_def.ty.is_nullable())
+        })
+    }
 }
 
 fn is_nullable(field: QueryField) -> bool {
@@ -137,14 +279,15 @@ async fn run_query_field<'a>(
     schema: &'a Schema,
     object: &'a Object,
     ctx: &'a Context<'a>,
+    groups: &'a Groups,
     parent_value: &'a FieldValue<'a>,
     query_field: QueryField,
     known: &'a AtomicU64,
 ) -> ServerResult<Option<Value>> {
-    match query_field {
-        QueryField::Schema => resolve_schema(ctx).await.map(Some),
-        QueryField::Type => resolve_type(ctx).await.map(Some),
-        QueryField::Service => resolve_service(ctx).await.map(Some),
+    let mut value = match query_field {
+        QueryField::Schema => resolve_schema(ctx).await?,
+        QueryField::Type => resolve_type(ctx).await?,
+        QueryField::Service => resolve_service(ctx).await?,
         QueryField::Entities => {
             let value = apart(|| call_entity_resolver(schema, ctx, parent_value)).await?;
             let unwanted = ctx.query_env.extensions.unwanted(
@@ -154,9 +297,14 @@ async fn run_query_field<'a>(
                 ctx.is_for_introspection,
             );
             let ty = TypeRef::named_list_nn("_Entity");
-            resolve(schema, ctx, &ty, value.as_ref(), unwanted).await
+            return resolve(schema, ctx, groups, &ty, value.as_ref(), unwanted).await;
         }
+    };
+    // `finish_field` notes a null.
+    if !matches!(value, Value::Null) {
+        note(ctx, value.take_uncharged())?;
     }
+    Ok(Some(value))
 }
 
 async fn call_entity_resolver<'a>(
@@ -182,33 +330,12 @@ async fn call_entity_resolver<'a>(
     }
 }
 
-fn collect_field<'a>(
-    fields: &mut Vec<BoxFieldFuture<'a>>,
-    schema: &'a Schema,
-    object: &'a Object,
-    ctx: &ContextSelectionSet<'a>,
-    parent_value: &'a FieldValue,
-    field_def: &'a crate::dynamic::Field,
-    field: &'a Positioned<Field>,
-) {
-    let ctx = ctx.clone();
-    fields.push(boxed(|| async move {
-        let ctx = &ctx.with_field(field);
-        let known = &AtomicU64::new(0);
-        let resolve_fut = apart(|| run_field(schema, object, ctx, parent_value, field_def, known));
-        futures_util::pin_mut!(resolve_fut);
-        let type_name = Cow::Borrowed(object.name.as_ref());
-        let result =
-            apart(|| resolve_field_with_hooks(ctx, type_name, known, &mut resolve_fut)).await;
-        finish_field(result, ctx, field_def.ty.is_nullable())
-    }));
-}
-
 /// Calls the resolver of a field, and resolves what it returns.
 async fn run_field<'a>(
     schema: &'a Schema,
     object: &'a Object,
     ctx: &'a Context<'a>,
+    groups: &'a Groups,
     parent_value: &'a FieldValue<'a>,
     field_def: &'a crate::dynamic::Field,
     known: &'a AtomicU64,
@@ -220,7 +347,7 @@ async fn run_field<'a>(
         &field_def.name,
         ctx.is_for_introspection,
     );
-    resolve(schema, ctx, &field_def.ty, value.as_ref(), unwanted).await
+    resolve(schema, ctx, groups, &field_def.ty, value.as_ref(), unwanted).await
 }
 
 async fn call_field<'a>(
@@ -244,27 +371,18 @@ async fn call_field<'a>(
     }
 }
 
-/// What a field is in the response.
+/// What a field or an item is in the response. A null is noted here, and any other value
+/// where it is made.
 #[cfg_attr(unoptimized, inline(never))]
 fn finish_field(
     result: ServerResult<Option<Value>>,
     ctx: &Context<'_>,
     nullable: bool,
-) -> ServerResult<(Name, Value)> {
-    let name = &ctx.item.node.response_key().node;
+) -> ServerResult<Value> {
     let value = match result {
-        Ok(value) => {
-            WriteScope::new(ctx)
-                .add_bytes(name.len() + 4)
-                .map_err(|err| *err)?;
-            value.unwrap_or_default()
-        }
+        Ok(value) => value.unwrap_or_default(),
         Err(err) => {
-            let err = if err.path().is_empty() {
-                ctx.set_error_path(err)
-            } else {
-                err
-            };
+            let err = ctx.complete_error_path(err);
             if !nullable {
                 return Err(err);
             }
@@ -272,70 +390,10 @@ fn finish_field(
             Value::Null
         }
     };
-    Ok((name.clone(), value))
-}
-
-fn field_futures<'a>(
-    schema: &'a Schema,
-    object: &'a Object,
-    ctx: &ContextSelectionSet<'a>,
-    parent_value: &'a FieldValue,
-    grouped_fields: &'a IndexMap<Name, Merged>,
-) -> Vec<BoxFieldFuture<'a>> {
-    let mut fields = Vec::with_capacity(grouped_fields.len());
-    let into = &mut fields;
-    let registry = &ctx.schema_env.registry;
-    let is_query = object.name == registry.query_type;
-    let closed = introspection_only(ctx.schema_env, ctx.query_env);
-    for Merged { field, conflict } in grouped_fields.values() {
-        if field.node.name.node == "__typename" && conflict.is_none() {
-            collect_typename_field(into, object, field);
-            continue;
-        }
-
-        let query_field = if is_query {
-            registry.query_field(&field.node.name.node)
-        } else {
-            None
-        };
-
-        // Before anything that could give the field a value.
-        if closed && !query_field.is_some_and(QueryField::is_introspection) {
-            into.push(
-                async move { Ok((field.node.response_key().node.clone(), Value::Null)) }.boxed(),
-            );
-            continue;
-        }
-
-        if let Some(difference) = *conflict {
-            let nullable = match query_field {
-                Some(query_field) => is_nullable(query_field),
-                None => object
-                    .fields
-                    .get(field.node.name.node.as_str())
-                    .is_some_and(|field| field.ty.is_nullable()),
-            };
-            let ctx = ctx.clone();
-            into.push(
-                async move {
-                    let err = differing(field, difference);
-                    finish_field(Err(err), &ctx.with_field(field), nullable)
-                }
-                .boxed(),
-            );
-            continue;
-        }
-
-        if let Some(query_field) = query_field {
-            collect_query_field(into, schema, object, ctx, parent_value, query_field, field);
-            continue;
-        }
-
-        if let Some(field_def) = object.fields.get(field.node.name.node.as_str()) {
-            collect_field(into, schema, object, ctx, parent_value, field_def, field);
-        }
+    if matches!(value, Value::Null) {
+        note(ctx, value.json_len())?;
     }
-    fields
+    Ok(value)
 }
 
 pub(super) fn collect_fields(
@@ -369,6 +427,7 @@ pub(super) fn collect_fields(
                     let merged = Merged {
                         field: field.clone(),
                         conflict: None,
+                        groups: Groups::default(),
                     };
                     fields.insert(field.node.response_key().node.clone(), merged);
                 }
@@ -435,13 +494,14 @@ pub(super) fn collect_fields(
 pub(crate) fn resolve<'a>(
     schema: &'a Schema,
     ctx: &'a Context<'a>,
+    groups: &'a Groups,
     type_ref: &'a TypeRef,
     value: Option<&'a FieldValue>,
     unwanted: u32,
 ) -> BoxFuture<'a, ServerResult<Option<Value>>> {
     match (type_ref, value) {
         (TypeRef::NonNull(type_ref), value) => boxed(|| async move {
-            let value = resolve(schema, ctx, type_ref, value, unwanted).await?;
+            let value = resolve(schema, ctx, groups, type_ref, value, unwanted).await?;
             not_null(value, ctx)
         }),
         (_, None | Some(FieldValue(FieldValueInner::Value(Value::Null)))) => {
@@ -452,19 +512,19 @@ pub(crate) fn resolve<'a>(
                 Completed::Leaf(value) => Ok(Some(value)),
                 Completed::Object(object, value) => {
                     let ctx = &ctx.with_selection_set(&ctx.item.node.selection_set);
-                    apart(|| resolve_container(schema, object, ctx, value, false)).await
+                    apart(|| resolve_container(schema, object, ctx, groups, value, false)).await
                 }
             }
         }),
         (TypeRef::List(type_ref), Some(FieldValue(FieldValueInner::List(values)))) => {
-            boxed(|| resolve_list(schema, ctx, type_ref, values, unwanted))
+            boxed(|| resolve_list(schema, ctx, groups, type_ref, values, unwanted))
         }
         (
             TypeRef::List(type_ref),
             Some(FieldValue(FieldValueInner::Value(Value::List(values)))),
         ) => boxed(|| async move {
             let values: Vec<_> = values.iter().cloned().map(FieldValue::value).collect();
-            apart(|| resolve_list(schema, ctx, type_ref, &values, unwanted)).await
+            apart(|| resolve_list(schema, ctx, groups, type_ref, &values, unwanted)).await
         }),
         (TypeRef::List(_), Some(_)) => {
             boxed(|| async move { Err(internal(ctx, "internal: expects an array")) })
@@ -493,39 +553,71 @@ fn internal(ctx: &Context<'_>, message: impl Into<String>) -> ServerError {
 async fn resolve_list<'a>(
     schema: &'a Schema,
     ctx: &'a Context<'a>,
+    groups: &'a Groups,
     type_ref: &'a TypeRef,
     values: &'a [FieldValue<'a>],
     unwanted: u32,
 ) -> ServerResult<Option<Value>> {
-    let item = |(idx, value)| {
-        let ctx_item = ctx.with_index(idx);
-        apart(|| resolve_item(schema, ctx_item, type_ref, value, unwanted))
+    note(ctx, list_len(values.len()))?;
+    let is_told = ctx.query_env.extensions.tells(unwanted);
+    let begin = &mut |at: usize| {
+        let Some(value) = values.get(at) else {
+            return Ok(Child::Nothing);
+        };
+        let ctx = ctx.with_index(at);
+        if !is_told && let Some(result) = resolve_now(schema, &ctx, type_ref, value) {
+            return finish_field(result, &ctx, type_ref.is_nullable()).map(Child::Done);
+        }
+        Ok(Child::Waits(boxed(|| {
+            resolve_item(schema, ctx, groups, type_ref, value, unwanted)
+        })))
     };
-    let values = apart(|| try_join_all(values.iter().enumerate().map(item))).await?;
-    Ok(Some(Value::List(values)))
+    let spent = WriteScope::new(ctx).spent();
+    let items = apart(|| side_by_side(spent, values.len(), begin)).await?;
+    Ok(Some(Value::List(items.into_iter().flatten().collect())))
+}
+
+/// An item that has nothing to wait for: a null, a scalar or an enum.
+#[cfg_attr(unoptimized, inline(never))]
+fn resolve_now(
+    schema: &Schema,
+    ctx: &Context<'_>,
+    type_ref: &TypeRef,
+    value: &FieldValue<'_>,
+) -> Option<ServerResult<Option<Value>>> {
+    match type_ref {
+        TypeRef::NonNull(type_ref) => {
+            let result = resolve_now(schema, ctx, type_ref, value)?;
+            Some(result.and_then(|value| not_null(value, ctx)))
+        }
+        _ if matches!(value.0, FieldValueInner::Value(Value::Null)) => Some(Ok(None)),
+        TypeRef::Named(type_name) => match &schema.0.types[type_name.as_ref()] {
+            ty @ (Type::Scalar(_) | Type::Enum(_)) => match complete(schema, ctx, ty, value) {
+                Ok(Completed::Leaf(value)) => Some(Ok(Some(value))),
+                Ok(Completed::Object(..)) => None,
+                Err(err) => Some(Err(err)),
+            },
+            _ => None,
+        },
+        TypeRef::List(_) => None,
+    }
 }
 
 async fn resolve_item<'a>(
     schema: &'a Schema,
     ctx: Context<'a>,
+    groups: &'a Groups,
     type_ref: &'a TypeRef,
     value: &'a FieldValue<'a>,
     unwanted: u32,
 ) -> ServerResult<Value> {
-    let resolve = resolve(schema, &ctx, type_ref, Some(value), unwanted);
+    let resolve = resolve(schema, &ctx, groups, type_ref, Some(value), unwanted);
     let result = if ctx.query_env.extensions.tells(unwanted) {
         apart(|| tell_item(&ctx, type_ref, resolve, unwanted)).await
     } else {
         resolve.await
     };
-    match result {
-        Ok(value) => Ok(value.unwrap_or_default()),
-        Err(err) if type_ref.is_nullable() => {
-            ctx.add_error_for_null(ctx.complete_error_path(err))?;
-            Ok(Value::Null)
-        }
-        Err(err) => Err(err),
-    }
+    finish_field(result, &ctx, type_ref.is_nullable())
 }
 
 /// Resolves an item, and tells the extensions of it.
@@ -574,15 +666,15 @@ fn complete<'a>(
         (Type::Scalar(scalar), FieldValueInner::Value(value))
             if InputRules::UNLIMITED.apply(|| scalar.validate(value)) =>
         {
-            let len = value.json_len();
-            WriteScope::new(ctx).add_bytes(len).map_err(|err| *err)?;
-            Ok(Completed::Leaf(match value {
-                // An ID is always text in a response.
+            // An ID is always text in a response.
+            let id = match value {
                 Value::Number(number) if scalar.name == TypeRef::ID => {
-                    Value::String(number.to_string())
+                    Some(Value::String(number.to_string()))
                 }
-                value => value.clone(),
-            }))
+                _ => None,
+            };
+            note(ctx, id.as_ref().unwrap_or(value).json_len())?;
+            Ok(Completed::Leaf(id.unwrap_or_else(|| value.clone())))
         }
         (Type::Scalar(scalar), _) => Err(internal(
             ctx,
@@ -606,7 +698,11 @@ fn complete<'a>(
                 _ => None,
             };
             match name.filter(|name| e.enum_values.contains_key(name.as_str())) {
-                Some(name) => Ok(Completed::Leaf(Value::Enum(name))),
+                Some(name) => {
+                    let value = Value::Enum(name);
+                    note(ctx, value.json_len())?;
+                    Ok(Completed::Leaf(value))
+                }
                 None => Err(internal(
                     ctx,
                     format!("internal: invalid item for enum \"{}\"", e.name),

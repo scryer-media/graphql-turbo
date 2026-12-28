@@ -318,7 +318,8 @@ impl<'a> MessageField<'a> {
             Ok(value) => Response::new(object(key, value.unwrap_or_default())),
             Err(err) => Response::from_errors(vec![err]),
         };
-        env.finish(self.ctx.schema_env, &mut response);
+        let uncounted = response.data.take_uncharged();
+        env.finish(self.ctx.schema_env, &mut response, uncounted);
         response
     }
 

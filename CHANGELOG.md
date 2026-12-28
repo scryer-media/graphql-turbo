@@ -46,6 +46,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An `OpaqueCursor` that a client sends is refused if its JSON has more than 10,000 values,
   before it is read. Reading one had no limit but the length of its text. The error is the
   new `connection::OpaqueCursorError`, also for what is not base64, where it was a text.
+- Dynamic schemas: `limit_response_bytes` counts everything that a response has, before
+  it is made: the keys, `__typename`, enums, nulls and what is around lists and objects.
+  Those were not counted for the objects of a list, so a list with many `__typename` had
+  no limit. A response that was above your limit without being refused is refused now.
+- Dynamic schemas: no further field or item of a request is begun while 16,384 of them
+  wait. All of them were begun at once, each with a future of its own, whatever the size
+  of the list. The order and the results are the same. A `DataLoader` that is asked by
+  more fields than that gets the keys in several batches.
 
 ### Fixed
 
@@ -200,6 +208,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The plans of a request share the long names of its fields with the document. Each place
   that a fragment is used in had a copy of the names in it, so one long alias could take
   many times the size of the request.
+- Dynamic schemas: an error of `Extension::resolve` for an item of a list has the path of
+  the item, and makes only the item null if it may be that. It made the whole list null
+  and had the path of the list.
 
 ### Added
 
