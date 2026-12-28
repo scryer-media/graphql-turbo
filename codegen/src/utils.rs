@@ -6,9 +6,9 @@ use std::{borrow::Cow, collections::HashSet, fmt};
 use proc_macro2::{Group, Literal, Span, TokenStream, TokenTree};
 use quote::{ToTokens, quote, quote_spanned};
 use syn::{
-    Attribute, Error, Expr, FnArg, GenericArgument, Ident, ImplItemFn, Lifetime, Lit, LitStr, Pat,
-    PatIdent, PathArguments, Type, TypeGroup, TypeParamBound, TypeReference, ext::IdentExt,
-    parse_quote,
+    Attribute, Error, Expr, FnArg, GenericArgument, Ident, ImplItemFn, Lifetime, Lit, LitStr, Meta,
+    Pat, PatIdent, PathArguments, Token, Type, TypeGroup, TypeParamBound, TypeReference,
+    ext::IdentExt, parse_quote,
 };
 
 use crate::{
@@ -532,25 +532,39 @@ pub fn get_cfg_attrs(attrs: &[Attribute]) -> Vec<Attribute> {
         .collect()
 }
 
+fn is_graphql(attr: &Attribute) -> bool {
+    attr.path().is_ident("graphql")
+}
+
+/// Reads all `#[graphql(...)]` of an item as one.
 pub fn parse_graphql_attrs<T: FromMeta + Default>(
     attrs: &[Attribute],
 ) -> GeneratorResult<Option<T>> {
+    let mut attrs = attrs.iter().filter(|attr| is_graphql(attr));
+    let Some(first) = attrs.next() else {
+        return Ok(None);
+    };
+    let mut meta = first.meta.clone();
     for attr in attrs {
-        if attr.path().is_ident("graphql") {
-            return Ok(Some(T::from_meta(&attr.meta)?));
+        let more = &attr.meta.require_list()?.tokens;
+        if let Meta::List(list) = &mut meta
+            && !more.is_empty()
+        {
+            let items = &list.tokens;
+            let is_ended = items.is_empty()
+                || matches!(
+                    items.clone().into_iter().last(),
+                    Some(TokenTree::Punct(end)) if end.as_char() == ','
+                );
+            let comma = (!is_ended).then(<Token![,]>::default);
+            list.tokens = quote!(#items #comma #more);
         }
     }
-    Ok(None)
+    Ok(Some(T::from_meta(&meta)?))
 }
 
 pub fn remove_graphql_attrs(attrs: &mut Vec<Attribute>) {
-    if let Some((idx, _)) = attrs
-        .iter()
-        .enumerate()
-        .find(|(_, a)| a.path().is_ident("graphql"))
-    {
-        attrs.remove(idx);
-    }
+    attrs.retain(|attr| !is_graphql(attr));
 }
 
 pub fn get_type_path_and_name(ty: &Type) -> GeneratorResult<(&Type, String)> {

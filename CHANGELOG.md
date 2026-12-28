@@ -155,6 +155,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A method or an argument can have more than one `#[graphql(...)]` in `#[Object]`,
+  `#[ComplexObject]`, `#[Subscription]` and directives, as fields of the derive macros can.
+  Only the first was read, and the second was an attribute that does not exist.
 - `finish` of a dynamic schema with `enable_federation`, and without the query object that
   it names, returns `SchemaError::UnknownType`. It was a panic.
 - A list whose items have a `batch` field keeps no path for each field of each item, and

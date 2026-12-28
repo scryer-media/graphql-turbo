@@ -381,6 +381,44 @@ fn only_text_is_borrowed() {
     assert_eq!(errors(MacroKind::Object, "", item), [""; 0]);
 }
 
+/// They are read as one, wherever they are.
+#[test]
+fn two_attributes_on_one_item() {
+    use MacroKind::*;
+    let twice = |method: &str| {
+        format!(
+            "impl A {{ #[graphql(name = \"b\",)] #[graphql()] #[graphql(deprecation = \"x\")] {method} }}"
+        )
+    };
+    let argument = "async fn a(&self, #[graphql(name = \"c\")] #[graphql(default = 1)] b: i32)";
+    for (kind, of) in [(Object, "i32"), (ComplexObject, "i32"), (Subscription, "S")] {
+        let item = twice(&format!("{argument} -> {of} {{ x }}"));
+        let expansion = expand(
+            kind,
+            Mode::Full,
+            TokenStream::new(),
+            item.parse().expect("an item is tokens"),
+            || parse_quote!(::graphql_turbo),
+        )
+        .expect("there is nothing wrong with it");
+        let expansion = expansion.to_string();
+        assert!(!expansion.contains("# [graphql"), "{kind:?}: {expansion}");
+    }
+    for (attributes, expected) in [
+        (
+            "#[graphql(name = \"b\")] #[graphql(name = \"c\")]",
+            "Duplicate field `name`",
+        ),
+        (
+            "#[graphql(name = \"b\")] #[graphql(nam = \"c\")]",
+            "Unknown option: `nam`. Did you mean `name`?",
+        ),
+    ] {
+        let item = format!("impl A {{ {attributes} async fn a(&self) -> i32 {{ 1 }} }}");
+        assert_eq!(errors(Object, "", &item), [expected]);
+    }
+}
+
 /// The last one would take the place of the first otherwise.
 #[test]
 fn two_of_the_same_name() {
