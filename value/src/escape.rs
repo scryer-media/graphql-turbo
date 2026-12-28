@@ -34,6 +34,94 @@ use neon as baseline;
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 use sse2 as baseline;
 
+/// Goes through bytes once, and finds out on the way whether they are UTF-8: only those
+/// that are not all ASCII are looked at again for that.
+pub(crate) struct Utf8<'a> {
+    bytes: &'a [u8],
+    /// How many are done.
+    at: usize,
+    /// Where those start that still have to be checked, of the ones that are done. What is
+    /// before them is UTF-8, unless `is_text` says that something was not.
+    unchecked: Option<usize>,
+    is_text: bool,
+}
+
+impl<'a> Utf8<'a> {
+    pub(crate) fn new(bytes: &'a [u8]) -> Self {
+        Self {
+            bytes,
+            at: 0,
+            unchecked: None,
+            is_text: true,
+        }
+    }
+
+    /// For bytes that nobody asks this about, or that are known to be UTF-8. There is no
+    /// text at the end.
+    pub(crate) fn unasked(bytes: &'a [u8]) -> Self {
+        Self {
+            is_text: false,
+            ..Self::new(bytes)
+        }
+    }
+
+    pub(crate) fn rest(&self) -> &'a [u8] {
+        self.bytes.get(self.at..).unwrap_or_default()
+    }
+
+    /// The next `N` bytes, the ones after each of them, and whether one of the `N` is a
+    /// mark. `None` if there are not more than `N`.
+    #[inline(always)]
+    pub(crate) fn block<const N: usize>(
+        &mut self,
+        is_mark: impl Fn(u8) -> bool,
+    ) -> Option<(&'a [u8; N], &'a [u8; N], bool)> {
+        let rest = self.rest();
+        let next = rest.get(1..)?.first_chunk()?;
+        let block = rest.first_chunk()?;
+        let (marks, all) = block.iter().fold((0, 0), |(marks, all), byte| {
+            (marks | u8::from(is_mark(*byte)), all | *byte)
+        });
+        self.pass(N, all.is_ascii());
+        Some((block, next, marks != 0))
+    }
+
+    /// `is_ascii` has to be true only if the next `len` bytes are.
+    #[inline(always)]
+    fn pass(&mut self, len: usize, is_ascii: bool) {
+        if !is_ascii {
+            self.unchecked.get_or_insert(self.at);
+        } else if self.unchecked.is_some() {
+            self.check();
+        }
+        self.at += len;
+    }
+
+    /// Checks those that have to be. ASCII comes after them, so no character goes on there.
+    #[cold]
+    #[inline(never)]
+    fn check(&mut self) {
+        if let Some(start) = self.unchecked.take() {
+            let bytes = self.bytes.get(start..self.at).unwrap_or_default();
+            self.is_text = self.is_text && std::str::from_utf8(bytes).is_ok();
+        }
+    }
+
+    /// All of the bytes, if they are UTF-8.
+    pub(crate) fn finish(self) -> Option<&'a str> {
+        let start = self.unchecked.unwrap_or(self.at);
+        let rest = self.bytes.get(start..).unwrap_or_default();
+        if !self.is_text || std::str::from_utf8(rest).is_err() {
+            return None;
+        }
+        // SAFETY: the bytes before `start` are pieces that are each UTF-8: `pass` was told
+        // that they are ASCII, by the methods of this type, which looked at each byte, or
+        // `check` found that they are. The rest was checked here. Such pieces one after
+        // the other are UTF-8.
+        Some(unsafe { std::str::from_utf8_unchecked(self.bytes) })
+    }
+}
+
 /// Writes a string, with quotes and escapes.
 #[inline]
 pub(crate) fn write_string(out: &mut Vec<u8>, value: &str) {
@@ -741,6 +829,48 @@ mod tests {
             }
         }
         kernels
+    }
+
+    #[test]
+    fn text_is_what_is_utf_8() {
+        const N: usize = 16;
+
+        let of = |bytes: &[u8]| {
+            let (mut utf8, mut blocks) = (Utf8::new(bytes), 0);
+            while let Some((block, next, has_mark)) = utf8.block::<N>(|byte| byte == b'!') {
+                let at = blocks * N;
+                assert_eq!(block, &bytes[at..at + N]);
+                assert_eq!(next, &bytes[at + 1..at + 1 + N]);
+                assert_eq!(has_mark, block.contains(&b'!'));
+                blocks += 1;
+            }
+            assert_eq!(utf8.rest(), &bytes[blocks * N..]);
+            let text = utf8.finish();
+            assert_eq!(text, std::str::from_utf8(bytes).ok(), "{bytes:?}");
+        };
+        for len in (0..=4 * N + 3).step_by(EACH.min(7)) {
+            let clean = vec![b'a'; len];
+            of(&clean);
+            for at in (0..len).step_by(EACH.min(5)) {
+                for char in ["!", "é", "€", "😀"] {
+                    // All of it, and each part of it that is no character.
+                    for from in 0..char.len() {
+                        for to in from + 1..=char.len() {
+                            let mut bytes = clean.clone();
+                            let there = &char.as_bytes()[from..to];
+                            let end = len.min(at + there.len());
+                            bytes[at..end].copy_from_slice(&there[..end - at]);
+                            of(&bytes);
+                            // With others that are right in another block.
+                            bytes.extend("aaaé".repeat(N).bytes());
+                            of(&bytes);
+                        }
+                    }
+                }
+            }
+        }
+        // There is none for bytes that nobody asked it about.
+        assert_eq!(Utf8::unasked(b"text").finish(), None);
     }
 
     #[test]

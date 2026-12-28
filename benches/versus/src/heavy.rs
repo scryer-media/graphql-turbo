@@ -495,7 +495,7 @@ fn limit_cases(cases: &mut Cases) {
         }),
         ("strings of 8 to 32 bytes", |size| {
             let text = "one, two and three, four and five";
-            let texts = many(48_000 * size, |at| {
+            let texts = many(40_000 * size, |at| {
                 format!("{}\",\"", &text[..8 + at * 7 % 25])
             });
             texts.trim_end_matches("\",\"").to_owned()

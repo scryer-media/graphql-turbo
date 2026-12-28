@@ -240,17 +240,14 @@ pub(crate) fn parse_batch(
         json::ErrorKind::Structure => ParseRequestError::NotARequest(Box::new(err)),
         _ => ParseRequestError::InvalidRequest(Box::new(err)),
     };
-    let data = match std::str::from_utf8(data) {
-        Ok(data) => data,
-        // For where it is not UTF-8.
-        Err(err) => {
-            return Err(match json::from_slice::<crate::Value>(data) {
+    let data = Limited::from_slice(data, opts.max_json_values).map_err(|err| match err {
+        // That it is not UTF-8 is what is wrong, however many there are.
+        Refused::TooManyValues if std::str::from_utf8(data).is_err() => {
+            match Limited::with_any_values(data) {
                 Err(err) => invalid(err),
-                Ok(_) => ParseRequestError::InvalidRequest(Box::new(err)),
-            });
+                Ok(_) => ParseRequestError::TooManyValues(opts.max_json_values),
+            }
         }
-    };
-    let data = Limited::new(data, opts.max_json_values).map_err(|err| match err {
         Refused::TooManyValues => ParseRequestError::TooManyValues(opts.max_json_values),
         Refused::Json(err) => invalid(err),
     })?;
