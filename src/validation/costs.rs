@@ -401,20 +401,21 @@ impl<'a> Walk<'a, '_> {
             .and_then(|ty| self.ctx.field_by_name(ty, &node.name.node));
         let uses_cache_control = self.ctx.registry.uses_cache_control;
         let ty = meta_field
-            .filter(|_| has_selections || uses_cache_control)
+            .filter(|_| has_selections)
             .and_then(|field| field.concrete_type(self.ctx.registry));
-        if uses_cache_control
-            && let Some(parent) = place.ty
-            && let Some(meta_field) = meta_field
-        {
-            self.cache_field(parent, meta_field, ty);
+        if uses_cache_control && let Some(parent) = place.ty {
+            if let Some(meta_field) = meta_field {
+                self.cache(self.ctx.registry.field_cache_control(parent, meta_field));
+            }
+            let name = &node.name.node;
+            self.cache(self.ctx.registry.cache_control_of_objects(parent, name));
         }
 
         let mut measure = Measure::default();
         if has_selections {
             let inside = Place {
                 ty,
-                is_entity: ty.is_some_and(is_entity_union),
+                is_entity: ty.is_some_and(MetaType::is_entity_union),
             };
             measure = self.selection_set(&node.selection_set, inside, level + 1)?;
             measure.levels += 1;
@@ -492,40 +493,17 @@ impl<'a> Walk<'a, '_> {
             return;
         };
         if let MetaType::Object { cache_control, .. } = ty {
-            self.cache_control = self.cache_control.merge(cache_control);
+            self.cache(*cache_control);
         }
         // The objects of `_entities` answer for the field.
-        if place.is_entity && !is_entity_union(ty) && lacks_max_age(ty) {
-            self.cache_control = self.cache_control.merge(&registry.max_age_if_unset());
+        if place.is_entity && !ty.is_entity_union() && ty.lacks_max_age() {
+            self.cache(registry.max_age_if_unset());
         }
     }
 
-    fn cache_field(&mut self, parent: &MetaType, field: &MetaField, ty: Option<&MetaType>) {
-        let registry = self.ctx.registry;
-        self.cache_control = self.cache_control.merge(&field.cache_control);
-        if field.cache_control.has_max_age() {
-            return;
-        }
-        let answered = match ty {
-            Some(ty) if ty.is_composite() => is_entity_union(ty) || !lacks_max_age(ty),
-            _ => !registry.is_root(parent.name()) || !lacks_max_age(parent),
-        };
-        if !answered {
-            self.cache_control = self.cache_control.merge(&registry.max_age_if_unset());
-        }
+    fn cache(&mut self, met: CacheControl) {
+        self.cache_control = self.cache_control.merge(&met);
     }
-}
-
-/// Whether this type leaves it to its fields to have a max age.
-fn lacks_max_age(ty: &MetaType) -> bool {
-    match ty {
-        MetaType::Object { cache_control, .. } => !cache_control.has_max_age(),
-        _ => true,
-    }
-}
-
-fn is_entity_union(ty: &MetaType) -> bool {
-    ty.name() == "_Entity"
 }
 
 #[cfg(test)]

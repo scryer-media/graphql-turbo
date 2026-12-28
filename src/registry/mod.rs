@@ -19,6 +19,7 @@ use std::{
     sync::Arc,
 };
 
+use abstract_types::AbstractType;
 pub use cache_control::CacheControl;
 pub use check::SchemaError;
 pub use coordinate::{SchemaCoordinate, SchemaCoordinateError, SchemaElement};
@@ -1357,6 +1358,19 @@ impl MetaType {
         )
     }
 
+    /// Whether this type leaves it to its fields to have a max age.
+    pub(crate) fn lacks_max_age(&self) -> bool {
+        match self {
+            MetaType::Object { cache_control, .. } => !cache_control.has_max_age(),
+            _ => true,
+        }
+    }
+
+    /// Whether this is the union of the entities of a subgraph.
+    pub(crate) fn is_entity_union(&self) -> bool {
+        self.name() == "_Entity"
+    }
+
     #[inline]
     pub fn is_possible_type(&self, type_name: &str) -> bool {
         match self {
@@ -1453,6 +1467,9 @@ pub struct Registry {
     pub federation_subscription: bool,
     pub ignore_name_conflicts: HashSet<Text>,
     pub enable_suggestions: bool,
+    /// What counts for selections on interfaces and unions, by their names. It is there
+    /// once the schema is finished.
+    pub(crate) abstract_types: HashMap<Text, AbstractType>,
     /// What the resolvers for entities take, by the name of the type. It is not in the
     /// schema, but what is secret among it must not be in a log either.
     pub(crate) entity_params: HashMap<Text, IndexMap<Text, MetaInputValue>>,

@@ -27,6 +27,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the second place were ignored. With `ValidationMode::Fast` the field is an error with
   the code `GRAPHQL_VALIDATION_FAILED`, and is not resolved. Give one of the two an
   alias.
+- A field that is selected on an interface is cached as the strictest of the objects
+  allows that implement it: `private`, `no_cache` and the lowest `max_age` of the
+  objects and of their fields count, as they do in `... on Object`. The same holds for
+  `__typename` on an interface or a union. Only what the field said that has the
+  interface counted, so a response with something private could be sent as public. Such
+  responses may have a stricter `Cache-Control` than before.
 
 ### Fixed
 

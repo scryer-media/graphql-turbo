@@ -453,6 +453,7 @@ impl SchemaBuilder {
             federation_subscription: false,
             ignore_name_conflicts: Default::default(),
             enable_suggestions: self.enable_suggestions,
+            abstract_types: Default::default(),
             entity_params: Default::default(),
             error: None,
             clash: None,

@@ -67,6 +67,7 @@ impl Registry {
         self.check()?;
         self.inherit_secrets();
         self.find_cache_control();
+        self.find_abstract_types();
         Ok(())
     }
 

@@ -1184,6 +1184,7 @@ fn create_registry(
         federation_subscription: false,
         ignore_name_conflicts,
         enable_suggestions: true,
+        abstract_types: Default::default(),
         entity_params: Default::default(),
         error: None,
         clash: None,
