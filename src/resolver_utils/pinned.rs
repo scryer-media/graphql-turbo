@@ -1278,6 +1278,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "it runs no unsafe code")]
     fn sizes_are_rounded_up() {
         let of = |size, align| {
             let layout = Layout::from_size_align(size, align).unwrap();
@@ -1349,7 +1350,11 @@ mod tests {
 
     #[test]
     fn many_of_many_sizes() {
-        let mut all: Vec<Number> = (0..500)
+        // Miri takes long for the bytes of the large ones. It has ten of each size.
+        const MANY: usize = if cfg!(miri) { 60 } else { 500 };
+        const MORE: usize = if cfg!(miri) { 20 } else { 100 };
+
+        let mut all: Vec<Number> = (0..MANY)
             .map(|at| match at % 6 {
                 0 => number::<0>(at),
                 1 => number::<1>(at),
@@ -1365,9 +1370,9 @@ mod tests {
             assert_eq!(poll(future), at - 1);
             at % 3 != 0
         });
-        all.extend((0..100).map(number::<50>));
-        for (at, future) in all.iter_mut().rev().take(100).enumerate() {
-            assert_eq!(poll(future), 99 - at);
+        all.extend((0..MORE).map(number::<50>));
+        for (at, future) in all.iter_mut().rev().take(MORE).enumerate() {
+            assert_eq!(poll(future), MORE - 1 - at);
         }
     }
 
