@@ -639,6 +639,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   place of the field. It was line 0 and column 0.
 - With `ValidationMode::Fast`, the error for a `OneofObject` that does not have exactly one
   field has `<secret>` for the value if a variant is marked `secret`.
+- A deep query takes less of the stack. For an object in an object it is some 500 bytes less
+  for each level in a release build, of 3,100 before, and 2,500 less with an extension that
+  has `resolve`, of 7,100.
 - An argument of a dynamic schema takes some 600 bytes less of the stack for each level of its
   value in a release build, of 1,700 before.
 - The check of an argument takes less of the stack for each level of its value: 320 bytes

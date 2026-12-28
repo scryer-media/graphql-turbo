@@ -1,7 +1,14 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
-use std::{any::Any, borrow::Cow, future::Future, pin::Pin, sync::atomic::AtomicU64};
+use std::{
+    any::Any,
+    borrow::Cow,
+    future::{Future, poll_fn},
+    pin::{Pin, pin as pin_here},
+    sync::atomic::AtomicU64,
+    task::Poll,
+};
 
 #[cfg(feature = "dynamic-schema")]
 use crate::dynamic::NamedObject;
@@ -13,7 +20,7 @@ use crate::{
     merged_fields::differing,
     parser::types::{
         Field,
-        plan::{PlannedField, Source},
+        plan::{PlannedField, QueryField, Source},
     },
     resolver_utils::{
         HeldColumns, HeldObject,
@@ -931,7 +938,7 @@ pub(super) fn resolve_field<'a>(
     if tells || !planned.field.node.directives.is_empty() {
         return pin(async move {
             let told = tells.then(|| told_of(&ctx, planned, way)).flatten();
-            let mut future = Box::pin(run_field(object, planned, way, &ctx, told.as_ref()));
+            let mut future = run_on_heap(object, planned, way, &ctx, told.as_ref());
             let hooks =
                 resolve_field_with_hooks(&ctx, way.type_name, &planned.unwanted, &mut future);
             std::pin::pin!(hooks)
@@ -970,6 +977,26 @@ fn told_of<'a>(ctx: &Context<'a>, planned: &PlannedField, way: Way<'_>) -> Optio
     })
 }
 
+/// Polls a future in a frame of its own, which is gone when it is ready.
+#[inline(never)]
+fn polled<F: Future>(future: Pin<&mut F>, cx: &mut std::task::Context<'_>) -> Poll<F::Output> {
+    future.poll(cx)
+}
+
+/// [`run_field`] for what goes around it. This is apart so that the future is not on the
+/// stack below the field: the frame that makes it has room for all of it, and the frames of
+/// fields inside of each other are on the stack together.
+#[inline(never)]
+fn run_on_heap<'a>(
+    object: ObjectRef<'a>,
+    planned: &'a PlannedField,
+    way: Way<'a>,
+    ctx: &'a Context<'a>,
+    told: Option<&'a Told<'a>>,
+) -> Pin<Box<impl Future<Output = ServerResult<Option<Value>>> + Send + 'a>> {
+    Box::pin(run_field(object, planned, way, ctx, told))
+}
+
 async fn run_field<'a>(
     object: ObjectRef<'a>,
     planned: &'a PlannedField,
@@ -977,7 +1004,8 @@ async fn run_field<'a>(
     ctx: &'a Context<'a>,
     told: Option<&'a Told<'a>>,
 ) -> ServerResult<Option<Value>> {
-    match std::pin::pin!(call_field(object, planned, way, ctx, told)).await {
+    let mut call = pin_here!(call_field(object, planned, way, ctx, told));
+    match poll_fn(|cx| polled(call.as_mut(), cx)).await {
         Ok(Called::Done(value)) => return Ok(value),
         Ok(Called::Returned(returned, batch)) => resolve_called!(returned, batch, ctx, told),
         Err(err) => Err(err),
@@ -1006,7 +1034,7 @@ async fn call_field<'a>(
         Source::Unknown => return Ok(Called::Done(None)),
         Source::Conflict(difference) => return Err(differing(&planned.field, difference)),
         Source::OfQuery(field) => {
-            let value = Box::pin(resolve_query_field(object, ctx, field, told)).await?;
+            let value = query_field_on_heap(object, ctx, field, told).await?;
             return Ok(Called::Done(Some(value)));
         }
         Source::Typename => return Ok(Called::Done(Some(Value::from(way.type_name)))),
@@ -1020,6 +1048,18 @@ async fn call_field<'a>(
     };
     let returned = call_slot(part, found, slot, planned.guard, ctx).await?;
     Ok(Called::Returned(returned, matches!(found, Found::Batch)))
+}
+
+/// [`resolve_query_field`], which only the query root has, so that nothing of it is on the
+/// stack for the other fields.
+#[inline(never)]
+fn query_field_on_heap<'a>(
+    object: ObjectRef<'a>,
+    ctx: &'a Context<'a>,
+    field: QueryField,
+    told: Option<&'a Told<'a>>,
+) -> Pin<Box<dyn Future<Output = ServerResult<Value>> + Send + 'a>> {
+    Box::pin(resolve_query_field(object, ctx, field, told))
 }
 
 /// Calls what gives the field at a slot. Every guard of a field that is not resolved
@@ -1160,6 +1200,7 @@ pub(crate) fn resolve_entity<'a>(
 
 /// Resolves a value with the selection set of its field. `told` is what
 /// extensions are told of its items.
+#[inline(never)] // Its future would be on the stack below what is in it.
 pub(crate) fn resolve_output<'a>(
     value: &'a dyn Viewed,
     ctx: &'a ContextSelectionSet<'a>,
