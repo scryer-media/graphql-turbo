@@ -1068,10 +1068,10 @@ mod tests {
             let text = utf8.finish();
             assert_eq!(text, std::str::from_utf8(bytes).ok(), "{bytes:?}");
         };
-        for len in (0..=4 * N + 3).step_by(EACH.min(7)) {
+        for len in (0..=4 * N + 3).step_by(EACH.min(17)) {
             let clean = vec![b'a'; len];
             of(&clean);
-            for at in (0..len).step_by(EACH.min(5)) {
+            for at in (0..len).step_by(EACH.min(13)) {
                 for char in ["!", "é", "€", "😀"] {
                     // All of it, and each part of it that is no character.
                     for from in 0..char.len() {
@@ -1199,9 +1199,16 @@ mod tests {
     fn a_string_is_skipped_up_to_every_byte_at_every_place() {
         let skips = skips();
         let lens = [1, 15, 16, 17, 31, 32, 33, 64, 80, 95, 129, 200];
+        // Miri takes minutes for all of them: it has the bytes on each side of what stops, at
+        // places on each side of the edges of a vector.
+        let bytes_of_miri = [0, 0x1f, 0x20, b'"', b'\\', 0x7f, 0x80, 0xff];
+        let each_byte = |byte: &u8| !cfg!(miri) || bytes_of_miri.contains(byte);
+        let each_at = |at: &usize, len: usize| {
+            !cfg!(miri) || matches!(at % 16, 0 | 1 | 15) && (*at < 34 || *at + 18 > len)
+        };
         for len in lens.into_iter().step_by(EACH.min(5)) {
-            for at in (0..len).step_by(EACH.min(7)) {
-                for byte in (0..=u8::MAX).step_by(EACH.min(3)) {
+            for at in (0..len).filter(|at| each_at(at, len)) {
+                for byte in (0..=u8::MAX).filter(each_byte) {
                     let mut bytes = vec![b'a'; len];
                     bytes[at] = byte;
                     let stops = byte < 0x20 || byte == b'"' || byte == b'\\';
