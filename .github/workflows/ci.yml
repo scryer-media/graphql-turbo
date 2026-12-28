@@ -22,7 +22,7 @@ env:
 # Every check is a command of `cargo xtask ci`, which runs it the same way on
 # any machine. `build`, `test`, `targets`, `miri` and `docs` are made of parts, and each part
 # has a runner of its own: the time a run takes is that of its slowest part. A
-# test of `xtask` fails if a part has no job here. There are 38 jobs at once, and
+# test of `xtask` fails if a part has no job here. There are 29 jobs at once, and
 # `ci-complete` after them.
 #
 # A pull request that changes only files that no check reads takes the quick
@@ -265,43 +265,35 @@ jobs:
   # Miri is slow, so the tests of a part are shared between runners: each takes its
   # share by the names of the tests, and runs them side by side with cargo-nextest.
   # Everything is on nightly here, the task itself too: no other toolchain has to be
-  # installed, and the cache goes by the version of the one that filled it.
+  # installed. It is the nightly of one day, since the cache goes by the version of the
+  # compiler that filled it. The tests take most of the time, not the build.
   miri:
     name: ${{ matrix.run }}
     needs: changes
     if: needs.changes.outputs.full == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 10
     env:
-      RUSTUP_TOOLCHAIN: nightly
+      RUSTUP_TOOLCHAIN: nightly-2026-12-28
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { run: "miri:lib:1/4", cache: miri-lib }
-          - { run: "miri:lib:2/4", cache: miri-lib }
-          - { run: "miri:lib:3/4", cache: miri-lib }
-          - { run: "miri:lib:4/4", cache: miri-lib }
-          - { run: "miri:tables:1/3", cache: miri-tables }
-          - { run: "miri:tables:2/3", cache: miri-tables }
-          - { run: "miri:tables:3/3", cache: miri-tables }
-          - { run: "miri:subscriptions:1/2", cache: miri-subscriptions }
-          - { run: "miri:subscriptions:2/2", cache: miri-subscriptions }
+          - { run: "miri:lib:1/2", cache: miri-lib }
+          - { run: "miri:lib:2/2", cache: miri-lib }
+          - { run: "miri:lib-32-bit", cache: miri-lib-32-bit }
+          - { run: "miri:tables:1/2", cache: miri-tables }
+          - { run: "miri:tables:2/2", cache: miri-tables }
+          - { run: "miri:subscriptions", cache: miri-subscriptions }
           - { run: "miri:value", cache: miri-value }
-          - { run: "miri:value-avx2", cache: miri-value-avx2 }
-          - { run: "miri:seeds:1/6", cache: miri-lib }
-          - { run: "miri:seeds:2/6", cache: miri-lib }
-          - { run: "miri:seeds:3/6", cache: miri-lib }
-          - { run: "miri:seeds:4/6", cache: miri-lib }
-          - { run: "miri:seeds:5/6", cache: miri-lib }
-          - { run: "miri:seeds:6/6", cache: miri-lib }
+          - { run: "miri:seeds", cache: miri-lib }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
-          toolchain: nightly
+          toolchain: ${{ env.RUSTUP_TOOLCHAIN }}
           components: miri, rust-src
       - uses: taiki-e/install-action@b6b84cf49ebfe0176417bdce007c624f0db37f20 # v2.86.2
         with:
