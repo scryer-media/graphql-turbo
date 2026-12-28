@@ -86,8 +86,10 @@ let subscriptions = GraphQLSubscription::new(schema).options(options);
 | `connection_init_timeout` | 3 seconds | The connection is closed. |
 | `keepalive_interval` | 30 seconds | [See above](#clients-that-are-gone). |
 | `write_timeout` | 30 seconds | [See above](#clients-that-take-nothing). |
-| `max_operations` | 10,000 | The new operation is refused with an `error` of the code `TOO_MANY_OPERATIONS`. The others go on. |
+| `max_operations` | 200 | The new operation is refused with an `error` of the code `TOO_MANY_OPERATIONS`. The others go on. |
 | `max_operations_size` | 64 MiB | The same. It counts the requests of the operations that run. One alone is never refused for this. |
+
+With [`LimitMode::SafeMax`](limits.md#the-safe-maximum) a connection has 10,000 operations, or what `max_operations` says if that is more. The mode is a `LimitMode` in the data of the connection, or else that of the schema. An executor of your own that is around a schema has to pass on its `Executor::limit_mode`.
 
 An operation of the client has an `id` of at most 1,024 bytes. A message has the limits `max_json_size` and `max_json_values` of a [request](limits.md#requests-over-http), and the operation those of the schema.
 

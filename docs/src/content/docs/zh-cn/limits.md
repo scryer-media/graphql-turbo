@@ -196,7 +196,7 @@ assert_eq!(
 
 前四个接受 `None`，表示没有限制。过大的请求错误码是 `PAYLOAD_TOO_LARGE`，文件、部分或头过多的请求是 `UPLOAD_LIMIT_EXCEEDED`。
 
-连接的限制见 [WebSocket](websockets.md#限制)。
+连接的限制见 [WebSocket](websockets.md#限制)。一个连接最多同时有 200 个操作，使用 `LimitMode::SafeMax` 时为 10,000 个。
 
 ## 栈和内存
 

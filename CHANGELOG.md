@@ -77,6 +77,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   several frames can have `max_json_size`, which is 16 MiB. If your clients send longer
   messages without splitting them, set `WebSocketOptions::max_frame_size`.
   The code is 1009, as for a message that is too long.
+- A WebSocket connection has at most 200 operations at once, and one more is refused with
+  `TOO_MANY_OPERATIONS`. It had 10,000, which `WebSocketOptions::max_operations(10_000)`
+  gives back. With `LimitMode::SafeMax`, in the data of the connection or else of the
+  schema, it has 10,000 or what was set if that is more. `Executor` has the method
+  `limit_mode` for this: an executor around a schema has to pass it on, and has the
+  limits of `Strict` if it does not.
 - axum, actix-web: a WebSocket connection ends, with all of its operations, when the client
   takes nothing of a message for 30 seconds. A slow client that takes some of it stays. The
   server used to wait without an end. `WebSocketOptions::write_timeout` sets the time, and

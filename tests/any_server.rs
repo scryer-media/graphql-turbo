@@ -15,7 +15,8 @@ use std::{
 use futures_channel::mpsc;
 use futures_util::{Stream, StreamExt, stream, task::AtomicWaker};
 use graphql_turbo::{
-    Data, EmptyMutation, EmptySubscription, Object, ParseRequestError, Schema, Subscription, Value,
+    Data, EmptyMutation, EmptySubscription, LimitMode, Object, ParseRequestError, Schema,
+    Subscription, Value,
     http::{
         DEFAULT_CONNECTION_INIT_TIMEOUT, DEFAULT_KEEPALIVE_INTERVAL, DEFAULT_WRITE_TIMEOUT,
         HttpResponse, IncomingRequest, OriginPolicy, RequestHead, RequestOptions, ResponseBody,
@@ -416,6 +417,70 @@ async fn a_client_that_takes_a_message_slowly_stays() {
         let start = Instant::now();
         client.server.await.unwrap();
         assert!((timeout..timeout * 2).contains(&start.elapsed()));
+    }
+}
+
+/// How many operations there are is up to the mode: that of the connection, or else that
+/// of the schema.
+#[tokio::test(start_paused = true)]
+async fn the_limit_of_operations_goes_by_the_mode() {
+    use LimitMode::{SafeMax, Strict};
+    for (schema_mode, connection_mode, set, expected) in [
+        (Strict, None, None, 200),
+        (Strict, None, Some(3), 3),
+        (Strict, None, Some(300), 300),
+        (SafeMax, None, None, 10_000),
+        (SafeMax, None, Some(3), 10_000),
+        (SafeMax, None, Some(10_010), 10_010),
+        (SafeMax, Some(Strict), None, 200),
+        (Strict, Some(SafeMax), Some(3), 10_000),
+    ] {
+        let running = Arc::new(AtomicUsize::new(0));
+        let schema = Schema::build(Query, EmptyMutation, Silent(running.clone()))
+            .limit_mode(schema_mode)
+            .finish()
+            .unwrap();
+        for protocol in PROTOCOLS {
+            let mut options = WebSocketOptions::default();
+            if let Some(set) = set {
+                options = options.max_operations(set);
+            }
+            let mut data = Data::default();
+            if let Some(mode) = connection_mode {
+                data.insert(mode);
+            }
+            let connection = WebSocketConnection::new(schema.clone(), protocol)
+                .options(&options)
+                .connection_data(data);
+            let mut client = Client::connect(connection);
+            client.send(INIT);
+            assert_eq!(client.text().await, ACK);
+            for id in 0..=expected {
+                client.send(&subscribe(protocol, id, "subscription { silent }"));
+            }
+            let refused = loop {
+                let text = client.text().await;
+                if !text.contains(r#""type":"ka""#) {
+                    break text;
+                }
+            };
+            assert!(
+                refused.contains(&format!(r#""id":"{expected}""#)),
+                "{refused}"
+            );
+            assert!(
+                refused.contains(r#""code":"TOO_MANY_OPERATIONS""#),
+                "{refused}"
+            );
+            assert!(
+                refused.contains(&format!(r#""limit":{expected}"#)),
+                "{refused}"
+            );
+            assert_eq!(running.load(Ordering::SeqCst), expected);
+            client.frames.close_channel();
+            client.server.await.unwrap();
+            assert_eq!(running.load(Ordering::SeqCst), 0);
+        }
     }
 }
 

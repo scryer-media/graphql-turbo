@@ -196,7 +196,7 @@ These are methods of `http::RequestOptions`, which the integrations take:
 
 The first four take `None` for no limit. A request that is too large has the code `PAYLOAD_TOO_LARGE`, and one with too many files, parts or headers `UPLOAD_LIMIT_EXCEEDED`.
 
-The limits of a connection are on the page of [WebSockets](websockets.md#limits).
+The limits of a connection are on the page of [WebSockets](websockets.md#limits). It has 200 operations at once, and 10,000 with `LimitMode::SafeMax`.
 
 ## Stack and memory
 

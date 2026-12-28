@@ -8,8 +8,8 @@ use std::{fmt, future::Future, sync::Arc, time::Duration};
 use futures_util::future::BoxFuture;
 
 use super::{
-    DEFAULT_CONNECTION_INIT_TIMEOUT, DEFAULT_KEEPALIVE_INTERVAL, DEFAULT_MAX_OPERATIONS,
-    DEFAULT_MAX_OPERATIONS_SIZE, Protocols,
+    DEFAULT_CONNECTION_INIT_TIMEOUT, DEFAULT_KEEPALIVE_INTERVAL, DEFAULT_MAX_OPERATIONS_SIZE,
+    Protocols,
 };
 use crate::{
     Data, Result, Value,
@@ -60,7 +60,7 @@ pub(super) struct Settings {
     pub(super) keepalive_interval: Option<Duration>,
     pub(super) connection_init_timeout: Option<Duration>,
     pub(super) write_timeout: Option<Duration>,
-    pub(super) max_operations: usize,
+    pub(super) max_operations: Option<usize>,
     pub(super) max_operations_size: usize,
     max_frame_size: usize,
     read_buffer_size: usize,
@@ -75,7 +75,7 @@ impl Default for WebSocketOptions {
             keepalive_interval: Some(DEFAULT_KEEPALIVE_INTERVAL),
             connection_init_timeout: Some(DEFAULT_CONNECTION_INIT_TIMEOUT),
             write_timeout: Some(DEFAULT_WRITE_TIMEOUT),
-            max_operations: DEFAULT_MAX_OPERATIONS,
+            max_operations: None,
             max_operations_size: DEFAULT_MAX_OPERATIONS_SIZE,
             max_frame_size: DEFAULT_MAX_FRAME_SIZE,
             read_buffer_size: DEFAULT_READ_BUFFER_SIZE,
@@ -176,11 +176,15 @@ impl WebSocketOptions {
     }
 
     /// Sets how many operations a connection has at once. The default is
-    /// [`DEFAULT_MAX_OPERATIONS`], and one more is answered with an `error`
-    /// message.
+    /// [`DEFAULT_MAX_OPERATIONS`](crate::http::DEFAULT_MAX_OPERATIONS), and one more is
+    /// answered with an `error` message.
+    ///
+    /// A connection with [`LimitMode::SafeMax`](crate::LimitMode::SafeMax) has the larger
+    /// of this and 10,000. The mode is that in the data of the connection, or else that of
+    /// the schema.
     #[must_use]
     pub fn max_operations(mut self, max: usize) -> Self {
-        self.settings_mut().max_operations = max;
+        self.settings_mut().max_operations = Some(max);
         self
     }
 

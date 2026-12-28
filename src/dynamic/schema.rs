@@ -9,7 +9,8 @@ use futures_util::{future::BoxFuture, stream::BoxStream};
 use crate::persisted_queries::{LoadError, PersistedQueryManifest};
 use crate::{
     AnyExecutor, BatchRequest, BatchResponse, CustomDirectiveFactory, Data, Executor, ID,
-    InputValueError, Request, Response, SDLExportOptions, TypeDirective, ValidationMode, Value,
+    InputValueError, LimitMode, Request, Response, SDLExportOptions, TypeDirective, ValidationMode,
+    Value,
     dynamic::{
         DynamicRequest, FieldFuture, ResolverContext, Scalar, SchemaError, TypeRef, Union,
         field::BoxResolverFn,
@@ -304,6 +305,10 @@ impl Executor for Schema {
         self.0
             .clone()
             .start_stream(request, session_data.unwrap_or_default())
+    }
+
+    fn limit_mode(&self) -> LimitMode {
+        self.0.checks.limit_mode
     }
 
     fn into_any(self) -> AnyExecutor {

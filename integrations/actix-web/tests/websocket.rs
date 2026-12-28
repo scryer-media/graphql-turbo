@@ -296,7 +296,8 @@ async fn many_messages_at_once_are_read_without_a_pause() {
     tokio::time::pause();
     let started = Arc::new(AtomicUsize::new(0));
     let schema = Schema::new(Query, EmptyMutation, Silent(started.clone())).unwrap();
-    let handler = GraphQLSubscription::new(schema);
+    let handler = GraphQLSubscription::new(schema)
+        .options(WebSocketOptions::default().max_operations(OPERATIONS));
     let ask = |id: usize, query: &str| {
         let ask = format!(r#"{{"type":"subscribe","id":"{id}","payload":{{"query":"{query}"}}}}"#);
         frame(LAST | TEXT, ask.as_bytes())
