@@ -18,6 +18,7 @@ use crate::{
     context::Argument,
     resolver_utils::{
         ContainerType, HeldObject, ObjectRef,
+        container::RustObject,
         layout::{Shows, Slice},
         list::Items,
         not_finite,
@@ -284,14 +285,14 @@ impl<'a> View<'a> {
     #[doc(hidden)]
     #[must_use]
     pub fn object(value: &'a dyn ContainerType) -> Self {
-        Self::of(Kind::Object(ObjectRef::Dyn(value)))
+        Self::of(Kind::Object(ObjectRef::Rust(RustObject::Dyn(value))))
     }
 
     /// An object that only holds its fields.
     #[doc(hidden)]
     #[must_use]
     pub fn plain(value: HeldObject<'a>) -> Self {
-        Self::of(Kind::Object(ObjectRef::Plain(value)))
+        Self::of(Kind::Object(ObjectRef::Rust(RustObject::Plain(value))))
     }
 
     /// An object behind a reference to a trait object, which cannot be turned
@@ -440,7 +441,7 @@ impl<'a> View<'a> {
     pub(crate) fn as_object(&self) -> Option<ObjectRef<'_>> {
         match &self.kind {
             Kind::Object(object) => Some(*object),
-            Kind::OwnedObject(object) => Some(ObjectRef::Dyn(&**object)),
+            Kind::OwnedObject(object) => Some(ObjectRef::Rust(RustObject::Dyn(&**object))),
             Kind::Borrowed(view) => view.as_object(),
             _ => None,
         }

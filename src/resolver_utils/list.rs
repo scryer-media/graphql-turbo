@@ -24,7 +24,8 @@ use crate::{
     extensions::ResolveInfo,
     parser::types::Field,
     resolver_utils::{
-        WriteScope,
+        ObjectRef, WriteScope,
+        container::OfRust,
         layout::Slice,
         output::{Kind, List, View},
         pinned::{Batch, Lender},
@@ -461,7 +462,9 @@ pub(super) fn begin_items(
         };
         let wrote = match item.kind {
             // These are most of them, and have nothing to drop either.
-            Kind::Object(object) => write_in(&object, item.nullable, scope, Some(&at), field, out),
+            Kind::Object(ObjectRef::Rust(object)) => {
+                write_in::<OfRust>(&object, item.nullable, scope, Some(&at), field, out)
+            }
             _ => write_inner(&item, scope, Some(&at), field, out),
         };
         match wrote {

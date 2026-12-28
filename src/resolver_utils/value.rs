@@ -10,7 +10,7 @@ use crate::{
     parser::types::Field,
     resolver_utils::{
         WriteScope,
-        container::ObjectRef,
+        container::{Form, ObjectRef, OfRust, RustObject},
         fields::write_object_now,
         list::{Items, Told},
         output::{Kind, Leaf, Returned, View, Viewed, signed_fits, unsigned_fits},
@@ -40,7 +40,7 @@ impl<'a> Inside<'a> {
         }
         let inside = match &view.kind {
             Kind::Object(object) => Self::Object(*object),
-            Kind::OwnedObject(object) => Self::Object(ObjectRef::Dyn(&**object)),
+            Kind::OwnedObject(object) => Self::Object(ObjectRef::Rust(RustObject::Dyn(&**object))),
             Kind::Owned(output) => Self::Output(output.get()),
             _ => match view.as_items() {
                 Some(items) => Self::Items(items),
@@ -72,8 +72,12 @@ macro_rules! resolve_inside {
         let (view, ctx, field, told) = ($view, $ctx, $field, $told);
         let (inside, nullable) = value::Inside::of(view);
         let result = match inside {
-            value::Inside::Object(object) => {
-                value::resolve_inside!(@future $how fields::resolve_object(ctx, object, None)).await
+            value::Inside::Object($crate::resolver_utils::ObjectRef::Rust(object)) => {
+                value::resolve_inside!(@future $how fields::resolve_object::<container::OfRust>(ctx, object, None)).await
+            }
+            #[cfg(feature = "dynamic-schema")]
+            value::Inside::Object($crate::resolver_utils::ObjectRef::Named(object)) => {
+                value::resolve_inside!(@future $how fields::resolve_object::<container::OfNames>(ctx, object, None)).await
             }
             value::Inside::Items(items) => {
                 let items = value::resolve_inside!(
@@ -251,10 +255,23 @@ pub(super) fn write_inner(
             return Wrote::Waits;
         }
         Kind::Value(value) => out.value(value),
-        Kind::Object(object) => return write_in(object, view.nullable, scope, at, field, out),
+        Kind::Object(ObjectRef::Rust(object)) => {
+            return write_in::<OfRust>(object, view.nullable, scope, at, field, out);
+        }
+        #[cfg(feature = "dynamic-schema")]
+        Kind::Object(ObjectRef::Named(object)) => {
+            return write_in::<crate::resolver_utils::container::OfNames>(
+                object,
+                view.nullable,
+                scope,
+                at,
+                field,
+                out,
+            );
+        }
         Kind::OwnedObject(object) => {
-            return write_in(
-                &ObjectRef::Dyn(&**object),
+            return write_in::<OfRust>(
+                &RustObject::Dyn(&**object),
                 view.nullable,
                 scope,
                 at,
@@ -303,7 +320,9 @@ fn write_now_inner(
 ) -> bool {
     let wrote = match view.kind {
         // These are most of them, and have nothing to drop either.
-        Kind::Object(object) => write_in(&object, view.nullable, scope, None, field, out),
+        Kind::Object(ObjectRef::Rust(object)) => {
+            write_in::<OfRust>(&object, view.nullable, scope, None, field, out)
+        }
         Kind::List(list, len) => write_items(Items::List(list, len), scope, field, out),
         Kind::Slice(items) => write_items(Items::Slice(items), scope, field, out),
         _ => write_inner(&view, scope, None, field, out),
@@ -345,8 +364,8 @@ fn write_scalar(leaf: &dyn Leaf, nullable: bool, out: &mut JsonWriter) -> bool {
     false
 }
 
-pub(super) fn write_in(
-    object: &ObjectRef<'_>,
+pub(super) fn write_in<F: Form>(
+    object: &F::Object<'_>,
     nullable: bool,
     scope: &WriteScope<'_>,
     at: Option<&QueryPathNode<'_>>,
@@ -354,10 +373,10 @@ pub(super) fn write_in(
     out: &mut JsonWriter,
 ) -> Wrote {
     if !nullable {
-        return write_object_now(object, scope, at, field, out);
+        return write_object_now::<F>(object, scope, at, field, out);
     }
     let mark = out.mark();
-    match write_object_now(object, scope, at, field, out) {
+    match write_object_now::<F>(object, scope, at, field, out) {
         Wrote::Failed(err) => {
             out.rollback(mark);
             out.null();

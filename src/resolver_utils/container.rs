@@ -150,27 +150,256 @@ impl<T: ContainerType + ?Sized> ContainerType for &T {
 }
 
 /// An object of any type, as what resolves it gets it.
-///
-/// Most only hold their fields. Those come without a trait object, so the compiler
-/// makes no code for each such type that nothing here would ever call.
 #[doc(hidden)]
 #[derive(Clone, Copy)]
 pub enum ObjectRef<'a> {
-    Plain(HeldObject<'a>),
-    Dyn(&'a dyn ContainerType),
+    Rust(RustObject<'a>),
     /// One of a dynamic schema, whose fields are known by their names.
     #[cfg(feature = "dynamic-schema")]
     Named(NamedObject<'a>),
 }
 
-impl<'a> ObjectRef<'a> {
-    /// What the macros say of the fields. Of an object without them there is nothing to
-    /// say here, see [`locate_in`].
+/// An object of a Rust type.
+///
+/// Most only hold their fields. Those come without a trait object, so the compiler
+/// makes no code for each such type that nothing here would ever call.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub enum RustObject<'a> {
+    Plain(HeldObject<'a>),
+    Dyn(&'a dyn ContainerType),
+}
+
+/// What gives the fields that an object holds.
+pub(crate) trait Holds: Copy + Send + Sync + 'static {
+    type Object<'a>: Copy + Send + Sync;
+
+    fn held(object: Self::Object<'_>, slot: u16) -> View<'_>;
+
+    /// The same for a field that is in a part of the object. `None` if there is no such
+    /// part.
+    fn held_in_part<'a>(
+        object: Self::Object<'a>,
+        planned: &PlannedField,
+        slot: u16,
+    ) -> Option<View<'a>>;
+}
+
+/// Which of the forms of [`ObjectRef`] an object has. What goes over the fields of an
+/// object is told once, before the first one, and does not ask for each of them.
+// Without a lifetime, which the compiler could not tell to be `Send` in a future.
+pub(crate) trait Form: Holds {
+    /// The same object, borrowed for less long.
+    fn near<'b, 'a: 'b>(object: Self::Object<'a>) -> Self::Object<'b>;
+
+    fn any(object: Self::Object<'_>) -> ObjectRef<'_>;
+
+    /// See [`ObjectRef::key`].
+    fn key(object: Self::Object<'_>) -> usize;
+
+    /// The object if all that it can do is to hold its fields.
+    fn as_held(object: Self::Object<'_>) -> Option<HeldObject<'_>>;
+
+    fn call<'a>(object: Self::Object<'a>, slot: u16, ctx: &'a Context<'a>) -> Call<'a>;
+
+    /// Goes to the part of the object that a field is in which is not in the object
+    /// itself. Says whether there is one.
+    fn enter_part(object: &mut Self::Object<'_>, planned: &PlannedField) -> bool;
+}
+
+/// [`ObjectRef::Rust`].
+#[derive(Clone, Copy)]
+pub(crate) struct OfRust;
+
+impl Holds for OfRust {
+    type Object<'a> = RustObject<'a>;
+
+    #[inline]
+    fn held(object: Self::Object<'_>, slot: u16) -> View<'_> {
+        match object {
+            RustObject::Plain(object) => object.held(slot),
+            RustObject::Dyn(object) => object.held(slot),
+        }
+    }
+
+    #[inline]
+    fn held_in_part<'a>(
+        mut object: Self::Object<'a>,
+        planned: &PlannedField,
+        slot: u16,
+    ) -> Option<View<'a>> {
+        Self::enter_part(&mut object, planned).then(|| Self::held(object, slot))
+    }
+}
+
+/// A [`HeldObject`].
+#[derive(Clone, Copy)]
+pub(super) struct OfHeld;
+
+impl Holds for OfHeld {
+    type Object<'a> = HeldObject<'a>;
+
+    #[inline]
+    fn held(object: Self::Object<'_>, slot: u16) -> View<'_> {
+        object.held(slot)
+    }
+
+    /// It has no parts.
+    #[inline]
+    fn held_in_part<'a>(
+        _object: Self::Object<'a>,
+        _planned: &PlannedField,
+        _slot: u16,
+    ) -> Option<View<'a>> {
+        None
+    }
+}
+
+impl Form for OfRust {
+    #[inline]
+    fn near<'b, 'a: 'b>(object: Self::Object<'a>) -> Self::Object<'b> {
+        object
+    }
+
+    #[inline]
+    fn any(object: Self::Object<'_>) -> ObjectRef<'_> {
+        ObjectRef::Rust(object)
+    }
+
+    #[inline]
+    fn key(object: Self::Object<'_>) -> usize {
+        object.table().address()
+    }
+
+    #[inline]
+    fn as_held(object: Self::Object<'_>) -> Option<HeldObject<'_>> {
+        match object {
+            RustObject::Plain(object) => Some(object),
+            RustObject::Dyn(_) => None,
+        }
+    }
+
+    #[inline]
+    fn call<'a>(object: Self::Object<'a>, slot: u16, ctx: &'a Context<'a>) -> Call<'a> {
+        match object {
+            RustObject::Plain(_) => Call::none(),
+            RustObject::Dyn(object) => object.call(slot, ctx),
+        }
+    }
+
+    #[inline(never)]
+    fn enter_part(object: &mut Self::Object<'_>, planned: &PlannedField) -> bool {
+        for part in &planned.parts {
+            let Kind::Object(ObjectRef::Rust(part)) = object.part(*part).kind else {
+                return false;
+            };
+            *object = part;
+        }
+        Self::key(*object) == planned.table
+    }
+}
+
+/// [`ObjectRef::Named`].
+#[cfg(feature = "dynamic-schema")]
+#[derive(Clone, Copy)]
+pub(crate) struct OfNames;
+
+#[cfg(feature = "dynamic-schema")]
+impl Holds for OfNames {
+    type Object<'a> = NamedObject<'a>;
+
+    /// It has data for its resolvers, and no fields.
+    #[inline]
+    fn held(_object: Self::Object<'_>, _slot: u16) -> View<'_> {
+        View::null()
+    }
+
+    #[inline]
+    fn held_in_part<'a>(
+        _object: Self::Object<'a>,
+        _planned: &PlannedField,
+        _slot: u16,
+    ) -> Option<View<'a>> {
+        None
+    }
+}
+
+#[cfg(feature = "dynamic-schema")]
+impl Form for OfNames {
+    #[inline]
+    fn near<'b, 'a: 'b>(object: Self::Object<'a>) -> Self::Object<'b> {
+        object
+    }
+
+    #[inline]
+    fn any(object: Self::Object<'_>) -> ObjectRef<'_> {
+        ObjectRef::Named(object)
+    }
+
+    #[inline]
+    fn key(object: Self::Object<'_>) -> usize {
+        object.key()
+    }
+
+    #[inline]
+    fn as_held(_object: Self::Object<'_>) -> Option<HeldObject<'_>> {
+        None
+    }
+
+    #[inline]
+    fn call<'a>(object: Self::Object<'a>, slot: u16, ctx: &'a Context<'a>) -> Call<'a> {
+        object.call(slot, ctx)
+    }
+
+    #[inline]
+    fn enter_part(_object: &mut Self::Object<'_>, _planned: &PlannedField) -> bool {
+        false
+    }
+}
+
+impl<'a> RustObject<'a> {
+    /// What the macros say of the fields.
     #[inline]
     fn table(self) -> &'static ObjectTable {
         match self {
             Self::Plain(object) => object.table(),
             Self::Dyn(object) => object.table(),
+        }
+    }
+
+    fn part(self, number: u16) -> View<'a> {
+        match self {
+            Self::Plain(_) => View::null(),
+            Self::Dyn(object) => object.part(number),
+        }
+    }
+}
+
+impl<'a> ObjectRef<'a> {
+    /// The object of a Rust type that it is, if it is one.
+    #[inline]
+    pub(super) fn as_rust(&self) -> Option<&RustObject<'a>> {
+        match self {
+            Self::Rust(object) => Some(object),
+            #[cfg(feature = "dynamic-schema")]
+            Self::Named(_) => None,
+        }
+    }
+
+    /// The same if it has methods beside its fields.
+    fn as_dyn(self) -> Option<&'a dyn ContainerType> {
+        match self.as_rust()? {
+            RustObject::Dyn(object) => Some(*object),
+            RustObject::Plain(_) => None,
+        }
+    }
+
+    /// What the macros say of the fields. Of an object without them there is nothing to
+    /// say here, see [`locate_in`].
+    #[inline]
+    fn table(self) -> &'static ObjectTable {
+        match self {
+            Self::Rust(object) => object.table(),
             #[cfg(feature = "dynamic-schema")]
             Self::Named(_) => const { &ObjectTable::EMPTY },
         }
@@ -182,18 +411,18 @@ impl<'a> ObjectRef<'a> {
     #[inline]
     pub(super) fn key(self) -> usize {
         match self {
+            Self::Rust(object) => OfRust::key(object),
             #[cfg(feature = "dynamic-schema")]
             Self::Named(object) => object.key(),
-            object => object.table().address(),
         }
     }
 
     /// The name of its type. Only the root that stands in for the query has none.
     pub(super) fn type_name(self) -> Cow<'a, str> {
         match self {
+            Self::Rust(object) => object.table().name.get(),
             #[cfg(feature = "dynamic-schema")]
             Self::Named(object) => Cow::Borrowed(object.type_name()),
-            object => object.table().name.get(),
         }
     }
 
@@ -212,21 +441,17 @@ impl<'a> ObjectRef<'a> {
             })
     }
 
-    #[inline]
     pub(super) fn held(self, slot: u16) -> View<'a> {
         match self {
-            Self::Plain(object) => object.held(slot),
-            Self::Dyn(object) => object.held(slot),
+            Self::Rust(object) => OfRust::held(object, slot),
             #[cfg(feature = "dynamic-schema")]
-            Self::Named(_) => View::null(),
+            Self::Named(object) => OfNames::held(object, slot),
         }
     }
 
-    #[inline]
-    pub(super) fn call(self, slot: u16, ctx: &'a Context<'a>) -> Call<'a> {
+    fn call(self, slot: u16, ctx: &'a Context<'a>) -> Call<'a> {
         match self {
-            Self::Plain(_) => Call::none(),
-            Self::Dyn(object) => object.call(slot, ctx),
+            Self::Rust(object) => OfRust::call(object, slot, ctx),
             #[cfg(feature = "dynamic-schema")]
             Self::Named(object) => object.call(slot, ctx),
         }
@@ -234,8 +459,8 @@ impl<'a> ObjectRef<'a> {
 
     pub(super) fn guard(self, slot: u16, ctx: &'a Context<'a>) -> Call<'a> {
         match self {
-            Self::Plain(_) => Call::refuse(ctx),
-            Self::Dyn(object) => object.guard(slot, ctx),
+            Self::Rust(RustObject::Plain(_)) => Call::refuse(ctx),
+            Self::Rust(RustObject::Dyn(object)) => object.guard(slot, ctx),
             #[cfg(feature = "dynamic-schema")]
             Self::Named(object) => object.guard(slot, ctx),
         }
@@ -247,38 +472,27 @@ impl<'a> ObjectRef<'a> {
         objects: &'a [ObjectRef<'a>],
         ctx: &'a Context<'a>,
     ) -> Call<'a> {
-        match self {
-            Self::Plain(_) => Call::none(),
-            Self::Dyn(object) => object.batch(slot, objects, ctx),
-            #[cfg(feature = "dynamic-schema")]
-            Self::Named(_) => Call::none(),
+        match self.as_dyn() {
+            Some(object) => object.batch(slot, objects, ctx),
+            None => Call::none(),
         }
     }
 
     pub(super) fn as_any(self) -> Option<&'a dyn Any> {
-        match self {
-            Self::Plain(_) => None,
-            Self::Dyn(object) => object.as_any(),
-            #[cfg(feature = "dynamic-schema")]
-            Self::Named(_) => None,
-        }
+        self.as_dyn()?.as_any()
     }
 
     pub(super) fn part(self, number: u16) -> View<'a> {
-        match self {
-            Self::Plain(_) => View::null(),
-            Self::Dyn(object) => object.part(number),
-            #[cfg(feature = "dynamic-schema")]
-            Self::Named(_) => View::null(),
+        match self.as_rust() {
+            Some(object) => object.part(number),
+            None => View::null(),
         }
     }
 
     fn flattened(self, number: u16, ctx: &'a Context<'a>) -> Call<'a> {
-        match self {
-            Self::Plain(_) => Call::none(),
-            Self::Dyn(object) => object.flattened(number, ctx),
-            #[cfg(feature = "dynamic-schema")]
-            Self::Named(_) => Call::none(),
+        match self.as_dyn() {
+            Some(object) => object.flattened(number, ctx),
+            None => Call::none(),
         }
     }
 
@@ -291,7 +505,7 @@ impl<'a> ObjectRef<'a> {
     ) -> Result<Call<'a>, Vec<crate::Any>> {
         match self {
             Self::Named(object) => Ok(object.entities(representations, ctx)),
-            Self::Plain(_) | Self::Dyn(_) => Err(representations),
+            Self::Rust(_) => Err(representations),
         }
     }
 
@@ -301,24 +515,16 @@ impl<'a> ObjectRef<'a> {
         typename: &str,
         params: &'a IndexMap<Name, Value>,
     ) -> Option<Call<'a>> {
-        match self {
-            Self::Plain(_) => None,
-            Self::Dyn(object) => object.find_entity(ctx, typename, params),
-            #[cfg(feature = "dynamic-schema")]
-            Self::Named(_) => None,
-        }
+        self.as_dyn()?.find_entity(ctx, typename, params)
     }
 
     /// Where the object is. Nothing for one without a size, which may be in the
     /// same place as others, or for one that no resolver takes with others.
     pub(super) fn address(self) -> Option<usize> {
-        match self {
-            Self::Plain(object) => Some(object.address()),
-            Self::Dyn(object) => {
-                (size_of_val(object) > 0).then(|| std::ptr::from_ref(object).cast::<()>() as usize)
-            }
-            #[cfg(feature = "dynamic-schema")]
-            Self::Named(_) => None,
+        match self.as_rust()? {
+            RustObject::Plain(object) => Some(object.address()),
+            RustObject::Dyn(object) => (size_of_val(*object) > 0)
+                .then(|| std::ptr::from_ref(*object).cast::<()>() as usize),
         }
     }
 }
@@ -535,23 +741,23 @@ fn locate_in(
 /// The part of an object that a planned field is in. `None` if this object is
 /// not like the one the plan was made with.
 #[inline]
-pub(super) fn part_of<'a>(object: ObjectRef<'a>, planned: &PlannedField) -> Option<ObjectRef<'a>> {
-    if planned.parts.is_empty() {
-        Some(object)
-    } else {
-        inner_part(object, planned)
-    }
+pub(super) fn part_of<'a, F: Form>(
+    mut object: F::Object<'a>,
+    planned: &PlannedField,
+) -> Option<F::Object<'a>> {
+    (planned.parts.is_empty() || F::enter_part(&mut object, planned)).then_some(object)
 }
 
-#[inline(never)]
-fn inner_part<'a>(mut object: ObjectRef<'a>, planned: &PlannedField) -> Option<ObjectRef<'a>> {
-    for part in &planned.parts {
-        let Kind::Object(part) = object.part(*part).kind else {
-            return None;
-        };
-        object = part;
+/// The same for an object of any form.
+pub(super) fn any_part_of<'a>(
+    object: ObjectRef<'a>,
+    planned: &PlannedField,
+) -> Option<ObjectRef<'a>> {
+    match object {
+        ObjectRef::Rust(object) => part_of::<OfRust>(object, planned).map(ObjectRef::Rust),
+        #[cfg(feature = "dynamic-schema")]
+        ObjectRef::Named(object) => part_of::<OfNames>(object, planned).map(ObjectRef::Named),
     }
-    (object.key() == planned.table).then_some(object)
 }
 
 #[doc(hidden)]
@@ -727,7 +933,7 @@ async fn call_field<'a>(
         Source::Quick(slot) | Source::Ready(slot) | Source::Call(slot) => (Found::Call, slot),
         Source::Batch(slot) | Source::BatchOfOne(slot) => (Found::Batch, slot),
     };
-    let Some(part) = part_of(object, planned) else {
+    let Some(part) = any_part_of(object, planned) else {
         return run_named(object, ctx, told).await.map(Called::Done);
     };
     let returned = call_slot(part, found, slot, planned.guard, ctx).await?;

@@ -24,7 +24,7 @@ use crate::{
     },
     resolver_utils::{
         WriteScope,
-        container::{FieldFuture, ObjectRef, Way, part_of, resolve_field},
+        container::{FieldFuture, ObjectRef, OfRust, Way, any_part_of, resolve_field},
         fields::{begin_field, end_object, note_size, write_held, write_quick},
         list::Items,
         output::{Kind, View},
@@ -337,7 +337,7 @@ impl Distinct {
 /// Whether the query selects a field of an object that has a batch resolver.
 fn selects_batch(object: ObjectRef<'_>, scope: &WriteScope<'_>, field: &Positioned<Field>) -> bool {
     scope
-        .plan(&field.node.selection_set.node, object)
+        .plan_of(&field.node.selection_set.node, object.key(), || object)
         .is_ok_and(|plan| plan.batches)
 }
 
@@ -983,10 +983,14 @@ struct EachField<'r> {
 
 impl<'r> Each<'r> for EachField<'r> {
     fn write_now(&mut self, at: usize, out: &mut JsonWriter) -> Wrote {
-        let (object, scope) = (self.objects[at], WriteScope::new(&self.base));
+        let scope = WriteScope::new(&self.base);
+        // The others have no resolvers for many objects, and are not resolved here.
+        let Some(object) = self.objects[at].as_rust() else {
+            return Wrote::Waits;
+        };
         match self.planned.source {
             Source::Now(slot) | Source::Nested(slot)
-                if write_held(&object, self.planned, slot, &scope, out) =>
+                if write_held::<OfRust>(object, self.planned, slot, &scope, out) =>
             {
                 Wrote::Done
             }
@@ -997,7 +1001,14 @@ impl<'r> Each<'r> for EachField<'r> {
                         path_node: Some(path),
                         ..self.base.clone()
                     };
-                    wrote = match write_quick(&object, self.planned, slot, &scope, &ctx, out) {
+                    wrote = match write_quick::<OfRust>(
+                        object,
+                        self.planned,
+                        slot,
+                        &scope,
+                        &ctx,
+                        out,
+                    ) {
                         Ok(()) => Wrote::Done,
                         Err(err) => Wrote::Failed(err),
                     };
@@ -1068,7 +1079,7 @@ async fn resolve_objects<'a>(
     };
     let scope = place.scope();
     let selection_set = &place.base.item.node.selection_set.node;
-    let plan = match scope.plan(selection_set, *first) {
+    let plan = match scope.plan_of(selection_set, first.key(), || *first) {
         Ok(plan) => plan,
         Err(err) => {
             let column = Column {
@@ -1338,7 +1349,7 @@ impl<'r> Futures for Columns<'r> {
                 // Objects of a type that cannot be told apart from others at run
                 // time are resolved one by one.
                 let parts: Option<Vec<_>> = (!planned.parts.is_empty()).then(|| {
-                    let parts = objects.iter().map(|object| part_of(*object, planned));
+                    let parts = objects.iter().map(|object| any_part_of(*object, planned));
                     parts.collect::<Option<_>>().unwrap_or_default()
                 });
                 let given = parts.as_deref().unwrap_or(objects);
@@ -1397,7 +1408,10 @@ impl<'r> Written<'r, '_> {
                 Source::Typename => out.string(&self.plan.type_name),
                 Source::Now(slot) if !self.serial => {
                     let mark = out.mark();
-                    if !write_held(&self.objects[at], planned, slot, self.scope, out) {
+                    let object = self.objects[at].as_rust();
+                    if !object.is_some_and(|object| {
+                        write_held::<OfRust>(object, planned, slot, self.scope, out)
+                    }) {
                         out.rollback(mark);
                         wait(planned, out.hole());
                     }

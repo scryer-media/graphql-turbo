@@ -37,7 +37,7 @@ use crate::{
     persisted_queries::{Lookup, Origin, PersistedQueryError},
     registry::Registry,
     request::{parse_document, share_limits},
-    resolver_utils::{Root, resolve_object},
+    resolver_utils::{ObjectRef, OfRust, Root, resolve_object},
     response_stream::ResponseStream,
     subscription::{Begun, Responses, run_subscription},
     types::introspection_only,
@@ -195,7 +195,13 @@ impl SchemaInner {
             }
         };
         let res = match view.as_object() {
-            Some(object) => resolve_object(&ctx, object, Some(root)).await,
+            Some(ObjectRef::Rust(object)) => {
+                resolve_object::<OfRust>(&ctx, object, Some(root)).await
+            }
+            #[cfg(feature = "dynamic-schema")]
+            Some(ObjectRef::Named(object)) => {
+                resolve_object::<crate::resolver_utils::OfNames>(&ctx, object, Some(root)).await
+            }
             None => Err(no_object()),
         };
 

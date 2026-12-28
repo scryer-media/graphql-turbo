@@ -20,7 +20,7 @@ use crate::{
         },
     },
     registry::{MetaField, MetaType, MetaTypeName},
-    resolver_utils::container::{Found, Located, ObjectRef, locate},
+    resolver_utils::container::{Form, Found, Located, ObjectRef, locate},
     validation::{Limits, UniqueNames},
 };
 
@@ -177,16 +177,27 @@ impl<'a> WriteScope<'a> {
 
     /// How a selection set runs on an object.
     #[inline]
-    pub(super) fn plan<'s>(
+    pub(super) fn plan<'s, F: Form>(
         &self,
         selection_set: &'s SelectionSet,
-        object: ObjectRef<'_>,
+        object: F::Object<'_>,
+    ) -> ServerResult<&'s Plan> {
+        self.plan_of(selection_set, F::key(object), || F::any(object))
+    }
+
+    /// The same for an object of any form, with its [`ObjectRef::key`].
+    #[inline]
+    pub(super) fn plan_of<'s, 'o>(
+        &self,
+        selection_set: &'s SelectionSet,
+        key: usize,
+        object: impl FnOnce() -> ObjectRef<'o>,
     ) -> ServerResult<&'s Plan> {
         // A table has the name of its type, or the code that tells it, so the
         // name is only asked for once per table.
-        match selection_set.plans.of_table(object.key()) {
+        match selection_set.plans.of_table(key) {
             Some(plan) => Ok(plan),
-            None => self.first_plan(selection_set, object),
+            None => self.first_plan(selection_set, object()),
         }
     }
 
