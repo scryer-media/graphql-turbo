@@ -24,6 +24,8 @@ use crate::{
 
 /// Parse a GraphQL request from the query string of a `GET` request.
 ///
+/// An empty `variables`, `extensions` or `operationName` is as good as none.
+///
 /// Such a request can only have a query, never a mutation or a subscription. See
 /// [`Request::queries_only`](Request#structfield.queries_only).
 pub fn parse_query_string(input: &str) -> Result<Request, ParseRequestError> {
@@ -330,6 +332,29 @@ mod tests {
             request.variables,
             Variables::from_value(value!({ "a" : 10 }))
         );
+    }
+
+    /// What has no value is not there. A name can be any text but none.
+    #[test]
+    fn test_empty_parameters() {
+        let plain = parse_query_string("query={a}").unwrap();
+        for empty in [
+            "variables=",
+            "extensions=",
+            "operationName=",
+            "operation_name",
+            "variables",
+        ] {
+            let request = parse_query_string(&format!("query={{a}}&{empty}")).unwrap();
+            assert_eq!(request.query.as_str(), "{a}");
+            assert_eq!(request.operation_name, None, "{empty}");
+            assert_eq!(request.variables, plain.variables, "{empty}");
+            assert!(request.extensions.is_empty(), "{empty}");
+        }
+        let request = parse_query_string("query={a}&operationName=null").unwrap();
+        assert_eq!(request.operation_name.as_deref(), Some("null"));
+        // Without the text or the hash of a query there is still none.
+        assert!(parse_query_string("extensions=").is_err());
     }
 
     #[test]

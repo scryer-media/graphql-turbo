@@ -288,3 +288,19 @@ async fn options_are_a_layer_after_others() {
         }
     }
 }
+
+#[tokio::test]
+async fn an_empty_parameter_is_as_good_as_none() {
+    for (parameters, status) in [
+        ("&variables=&extensions=&operationName=", 200),
+        ("&operationName=null", 422),
+    ] {
+        let request = Request::get(format!("/?query=%7Bvalue%7D{parameters}"))
+            .header("x-graphql-turbo-preflight", "1")
+            .body(Body::empty())
+            .unwrap();
+        let mut service = GraphQL::new(Schema::new(Query, EmptyMutation, Numbers).unwrap());
+        let response = service.call(request).await.unwrap();
+        assert_eq!(response.status(), status, "{parameters}");
+    }
+}

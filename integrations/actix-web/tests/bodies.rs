@@ -308,3 +308,17 @@ async fn a_content_type_that_is_no_text_is_not_json() {
     let (status, body) = read(test::call_service(&app, request).await).await;
     assert_eq!(status, 415, "{body}");
 }
+
+#[actix_rt::test]
+async fn an_empty_parameter_is_as_good_as_none() {
+    let service = test::init_service(App::new().service(web::resource("/").to(handler()))).await;
+    for (parameters, status) in [
+        ("&variables=&extensions=&operationName=", 200),
+        ("&operationName=null", 422),
+    ] {
+        let request = test::TestRequest::with_uri(&format!("/?query=%7Bvalue%7D{parameters}"))
+            .insert_header(("x-graphql-turbo-preflight", "1"));
+        let response = service.call(request.to_request()).await.unwrap();
+        assert_eq!(response.status(), status, "{parameters}");
+    }
+}
