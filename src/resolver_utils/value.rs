@@ -435,7 +435,8 @@ impl Room {
         let left = left.saturating_add(left / 8 + 64);
         // No more than what the response may have, and so that it can get longer than
         // that.
-        let unused = scope.bytes_left().saturating_sub(out.uncharged());
+        let unused = scope.bytes_left().saturating_add(out.charged_ahead());
+        let unused = unused.saturating_sub(out.uncharged());
         let most = unused.saturating_add(CHARGED_AT_ONCE);
         out.reserve_exact(
             left.min(FIRST_ROOM.max(written.saturating_mul(3)))

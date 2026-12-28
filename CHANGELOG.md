@@ -111,6 +111,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A list whose items have a `batch` field keeps no path for each field of each item, and
+  the keys of the fields count for `limit_response_bytes` before their resolvers are
+  called: a response that is too long with the keys alone is refused with
+  `RESPONSE_TOO_LARGE`, and none of them runs.
 - A list whose items have a `batch` field no longer panics when one of its items
   is null because of an error in a field, and another field of that item could not
   be written at once, such as a float that is not a number.

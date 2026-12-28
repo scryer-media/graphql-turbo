@@ -841,6 +841,13 @@ impl JsonWriter {
         self.0.0.charged += len;
     }
 
+    /// How much was noted for what is not written yet.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn charged_ahead(&self) -> usize {
+        self.0.0.charged.saturating_sub(self.0.0.len())
+    }
+
     /// Whether nothing but `null` was written since `mark`.
     #[doc(hidden)]
     #[must_use]

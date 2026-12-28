@@ -36,12 +36,63 @@ type BoxColumn<'a> = Pin<Box<dyn Future<Output = Column> + Send + 'a>>;
 /// Stands for `null` where a row says which value it has.
 const NONE: u32 = u32::MAX;
 
+/// The paths of many values. Each is made when it is asked for: kept, they would take
+/// memory for each field of each row before there is any value.
+#[derive(Clone, Copy)]
+enum Paths<'a> {
+    /// Those of the items of a list.
+    Items {
+        list: Option<&'a QueryPathNode<'a>>,
+        len: usize,
+    },
+    /// Those of one field in many objects.
+    Field {
+        objects: &'a [QueryPathNode<'a>],
+        name: &'a str,
+    },
+    /// Some of others, by their places.
+    Some { of: &'a Paths<'a>, at: &'a [u32] },
+}
+
+impl<'a> Paths<'a> {
+    fn of_field(objects: &'a [QueryPathNode<'a>], planned: &'a PlannedField) -> Self {
+        let name = &planned.field.node.response_key().node;
+        Self::Field { objects, name }
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            Self::Items { len, .. } => *len,
+            Self::Field { objects, .. } => objects.len(),
+            Self::Some { at, .. } => at.len(),
+        }
+    }
+
+    fn at(&self, row: usize) -> QueryPathNode<'a> {
+        match *self {
+            Self::Items { list, .. } => QueryPathNode {
+                parent: list,
+                segment: QueryPathSegment::Index(row),
+            },
+            Self::Field { objects, name } => QueryPathNode {
+                parent: Some(&objects[row]),
+                segment: QueryPathSegment::Name(name),
+            },
+            Self::Some { of, at } => of.at(at[row] as usize),
+        }
+    }
+
+    fn first(&self) -> Option<QueryPathNode<'a>> {
+        (self.len() > 0).then(|| self.at(0))
+    }
+}
+
 /// Where rows are in the query.
 #[derive(Clone)]
 struct Place<'a> {
     base: ContextBase<'a, &'a Positioned<Field>>,
     /// The path of the field in each row.
-    paths: &'a [QueryPathNode<'a>],
+    paths: Paths<'a>,
 }
 
 impl<'a> Place<'a> {
@@ -52,7 +103,7 @@ impl<'a> Place<'a> {
     /// The context to resolve the value of a row in.
     fn context(&self, row: u32) -> ContextSelectionSet<'a> {
         ContextBase {
-            path_node: Some(self.paths[row as usize]),
+            path_node: Some(self.paths.at(row as usize)),
             ..self
                 .base
                 .with_selection_set(&self.base.item.node.selection_set)
@@ -329,15 +380,12 @@ pub(super) fn resolve_list_rows<'a>(
     items: Items<'a>,
 ) -> BoxValue<'a> {
     pin(async move {
-        let paths: Vec<_> = (0..items.len())
-            .map(|idx| QueryPathNode {
-                parent: ctx.path_node.as_ref(),
-                segment: QueryPathSegment::Index(idx),
-            })
-            .collect();
         let place = Place {
             base: with_field(ctx, field),
-            paths: &paths,
+            paths: Paths::Items {
+                list: ctx.path_node.as_ref(),
+                len: items.len(),
+            },
         };
         let views = (0..items.len()).map(|index| items.at(index)).collect();
         let scope = place.scope();
@@ -378,7 +426,7 @@ struct Batch<'a> {
     objects: &'a [ObjectRef<'a>],
     distinct: Option<&'a Distinct>,
     /// The path of the field in each object.
-    paths: &'a [QueryPathNode<'a>],
+    paths: Paths<'a>,
 }
 
 /// Asks the guard of a field for each object, and calls its resolver once with those
@@ -469,12 +517,8 @@ async fn call_batch<'a>(batch: Batch<'a>, some: Option<&[u32]>, ctx: &'a Context
         distinct,
         paths,
     } = batch;
-    let paths_of_some: Vec<_>;
     let paths = match some {
-        Some(some) => {
-            paths_of_some = some.iter().map(|at| paths[*at as usize]).collect();
-            &*paths_of_some
-        }
+        Some(at) => Paths::Some { of: &paths, at },
         None => paths,
     };
     let distinct_of_some;
@@ -494,7 +538,7 @@ async fn call_batch<'a>(batch: Batch<'a>, some: Option<&[u32]>, ctx: &'a Context
         None => objects,
     };
     let ctx = &ContextBase {
-        path_node: paths.first().copied(),
+        path_node: paths.first(),
         ..ctx.clone()
     };
     let Some(first) = objects.first() else {
@@ -522,21 +566,16 @@ async fn call_batch<'a>(batch: Batch<'a>, some: Option<&[u32]>, ctx: &'a Context
 /// The column of a field that has the same error in every object, which has no path. If
 /// the field may be `null`, it is reported for each. Otherwise each object fails with it.
 #[cold]
-fn all_failed(
-    ctx: &Context<'_>,
-    nullable: bool,
-    err: ServerError,
-    paths: &[QueryPathNode<'_>],
-) -> Column {
+fn all_failed(ctx: &Context<'_>, nullable: bool, err: ServerError, paths: Paths<'_>) -> Column {
     if !nullable {
         return Column {
             cells: vec![Cell::Error(Box::new(err))],
             ..Column::nulls(paths.len())
         };
     }
-    for path in paths {
+    for row in 0..paths.len() {
         let ctx = ContextBase {
-            path_node: Some(*path),
+            path_node: Some(paths.at(row)),
             ..ctx.clone()
         };
         ctx.add_error(ctx.complete_error_path(err.clone()));
@@ -608,7 +647,7 @@ impl<'a> Each<'a> for EachValue<'a> {
         write_view(
             self.values[at],
             &self.place.scope(),
-            Some(&self.place.paths[self.rows[at] as usize]),
+            Some(&self.place.paths.at(self.rows[at] as usize)),
             self.place.base.item,
             out,
         )
@@ -777,7 +816,7 @@ struct EachField<'r> {
     planned: &'r PlannedField,
     way: Way<'r>,
     base: ContextBase<'r, &'r Positioned<Field>>,
-    paths: &'r [QueryPathNode<'r>],
+    paths: Paths<'r>,
 }
 
 impl<'r> Each<'r> for EachField<'r> {
@@ -791,7 +830,7 @@ impl<'r> Each<'r> for EachField<'r> {
             }
             Source::Quick(slot) => {
                 let ctx = ContextBase {
-                    path_node: Some(self.paths[at]),
+                    path_node: Some(self.paths.at(at)),
                     ..self.base.clone()
                 };
                 match write_quick(&object, self.planned, slot, &scope, &ctx, out) {
@@ -805,7 +844,7 @@ impl<'r> Each<'r> for EachField<'r> {
 
     fn start(&self, at: usize) -> BoxValue<'r> {
         let ctx = ContextBase {
-            path_node: Some(self.paths[at]),
+            path_node: Some(self.paths.at(at)),
             ..self.base.clone()
         };
         let future = resolve_field(self.objects[at], self.planned, self.way, ctx);
@@ -818,7 +857,7 @@ struct EachGuard<'r> {
     objects: &'r [ObjectRef<'r>],
     slot: u16,
     base: &'r Context<'r>,
-    paths: &'r [QueryPathNode<'r>],
+    paths: Paths<'r>,
 }
 
 impl<'r> Each<'r> for EachGuard<'r> {
@@ -834,7 +873,7 @@ impl<'r> Each<'r> for EachGuard<'r> {
     fn start(&self, at: usize) -> BoxValue<'r> {
         let (object, slot) = (self.objects[at], self.slot);
         let ctx = ContextBase {
-            path_node: Some(self.paths[at]),
+            path_node: Some(self.paths.at(at)),
             ..self.base.clone()
         };
         pin(async move {
@@ -881,29 +920,30 @@ async fn resolve_objects<'a>(
     };
     let serial = objects.first().is_some_and(|first| first.table().serial);
     let distinct = Distinct::of(objects);
-    let objects_at: Vec<_> = rows.iter().map(|row| place.paths[*row as usize]).collect();
+    let objects_at: Vec<_> = rows
+        .iter()
+        .map(|row| place.paths.at(*row as usize))
+        .collect();
     let others: Vec<_> = plan
         .fields
         .iter()
         .filter(|planned| !is_beside(planned, serial))
-        .map(|planned| {
-            let name = &planned.field.node.response_key().node;
-            let paths: Vec<_> = objects_at
-                .iter()
-                .map(|parent| QueryPathNode {
-                    parent: Some(parent),
-                    segment: QueryPathSegment::Name(name),
-                })
-                .collect();
-            (planned, paths)
-        })
         .collect();
+    // A column takes memory for each row. The keys of all the values are known to be in the
+    // response, so they are noted before there is any: this many cells are never made for a
+    // response that is too long with the keys alone.
+    let keys: usize = others.iter().map(|planned| planned.key.json_len()).sum();
+    let keys = keys.saturating_mul(rows.len());
+    if scope.add_bytes(keys).is_err() {
+        return Column::nulls(picks.len());
+    }
     let mut columns = resolve_columns(
         objects,
         distinct.as_ref(),
         serial,
         way,
         &place.base,
+        &objects_at,
         &others,
     )
     .await;
@@ -915,6 +955,7 @@ async fn resolve_objects<'a>(
         scope: &scope,
     };
     let mut out = JsonWriter::default();
+    out.add_charged(keys);
     let mut room = Room::new(0, rows.len());
     let mut cells = Vec::with_capacity(rows.len());
     let mut late = Vec::new();
@@ -1045,23 +1086,25 @@ async fn resolve_columns<'r>(
     serial: bool,
     way: Way<'r>,
     base: &ContextBase<'r, &'r Positioned<Field>>,
-    fields: &'r [(&'r PlannedField, Vec<QueryPathNode<'r>>)],
+    objects_at: &'r [QueryPathNode<'r>],
+    fields: &'r [&'r PlannedField],
 ) -> Vec<Column> {
-    let columns = fields.iter().map(|(planned, paths)| -> BoxColumn<'r> {
+    let columns = fields.iter().map(|planned| -> BoxColumn<'r> {
+        let paths = Paths::of_field(objects_at, planned);
         let ctx = ContextBase {
-            path_node: Some(paths[0]),
+            path_node: paths.first(),
             ..with_field(base, &planned.field)
         };
-        if let Source::Batch(slot) = planned.source {
-            // Objects of a type that cannot be told apart from others at run
-            // time are resolved one by one.
-            let same: Option<Vec<_>> = objects
-                .iter()
-                .map(|object| part_of(*object, planned))
-                .map(|object| object.filter(|object| object.as_any().is_some()))
-                .collect();
-            if let Some(objects) = same {
-                return Box::pin(async move {
+        Box::pin(async move {
+            if let Source::Batch(slot) = planned.source {
+                // Objects of a type that cannot be told apart from others at run
+                // time are resolved one by one.
+                let same: Option<Vec<_>> = objects
+                    .iter()
+                    .map(|object| part_of(*object, planned))
+                    .map(|object| object.filter(|object| object.as_any().is_some()))
+                    .collect();
+                if let Some(objects) = same {
                     let batch = Batch {
                         slot,
                         planned,
@@ -1069,18 +1112,16 @@ async fn resolve_columns<'r>(
                         distinct,
                         paths,
                     };
-                    resolve_batch(batch, &ctx).await
-                });
+                    return resolve_batch(batch, &ctx).await;
+                }
             }
-        }
-        let each = EachField {
-            objects,
-            planned,
-            way,
-            base: ctx,
-            paths,
-        };
-        Box::pin(async move {
+            let each = EachField {
+                objects,
+                planned,
+                way,
+                base: ctx,
+                paths,
+            };
             let scope = WriteScope::new(&each.base);
             let mut column = resolve_each(&each, &scope, paths.len()).await;
             column.picks = (0..paths.len() as u32).collect();
