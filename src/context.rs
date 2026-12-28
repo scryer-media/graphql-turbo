@@ -27,7 +27,7 @@ pub use path::{Parents, QueryPathNode, QueryPathSegment};
 use crate::{
     Error, ErrorCode, InputType, InputValueError, Lookahead, Name, OneofObjectType, OutputType,
     PathSegment, Pos, Positioned, Response, Result, ServerError, ServerResult, UploadValue, Value,
-    budget::{Answer, Batch, Charged, Spent, Values, text_weight},
+    budget::{Answer, Batch, Charged, Counters, Meter, Requested, Values, text_weight},
     document_cache::Prepared,
     error::{InputErrorParts, input_server_error},
     extensions::Extensions,
@@ -108,6 +108,7 @@ pub struct QueryEnvInner {
     /// at after each, and not only after each item of a list.
     pub(crate) has_many_fields: bool,
     pub(crate) answer: Answer,
+    pub(crate) requested: Requested,
     /// What the other requests of the same batch use up as well.
     pub(crate) batch: Option<Arc<Batch>>,
 }
@@ -159,54 +160,55 @@ impl QueryEnv {
         QueryEnv(Arc::new(inner), None)
     }
 
-    // Share request metadata/uploads, but never another event's completion errors,
-    // or what it used up.
-    pub(crate) fn with_fresh_answer(&self) -> Self {
-        let answer = Answer::for_event(&self.0.answer);
-        Self(self.0.clone(), Some(Arc::new(answer)))
-    }
-
-    /// Has the same environment for the next event. Nothing of the last one is there
-    /// any more: its context was borrowed from here.
-    pub(crate) fn restart_answer(&self) {
-        self.answer().restart();
+    /// Starts the answer to an event. It is of the same request, but has neither the
+    /// errors of another event nor what that used up.
+    pub(crate) fn start_event(&mut self) {
+        let fresh = Answer::default();
+        // The last event is over, so its memory is free unless something kept it.
+        match self.1.as_mut().and_then(Arc::get_mut) {
+            Some(answer) => *answer = fresh,
+            None => self.1 = Some(Arc::new(fresh)),
+        }
     }
 
     fn answer(&self) -> &Answer {
         self.1.as_deref().unwrap_or(&self.0.answer)
     }
 
-    /// Where it is counted what is used up.
-    pub(crate) fn spent(&self) -> &Spent {
+    /// Where it is counted what is used up. No other place chooses. An event is never of a
+    /// request in a batch.
+    #[inline]
+    pub(crate) fn meter(&self) -> Meter<'_> {
         match (&self.1, &self.0.batch) {
-            (Some(answer), _) => &answer.spent,
-            (None, Some(batch)) => &batch.spent,
-            (None, None) => &self.0.answer.spent,
+            (None, Some(batch)) => batch.meter(),
+            _ => Meter::new(&self.answer().counters, &self.0.requested),
         }
     }
 
-    /// Notes some more of the response.
+    /// What the answer has used up.
     #[inline]
-    pub(crate) fn add_bytes(&self, count: usize) {
-        match (&self.1, &self.0.batch) {
-            (Some(answer), _) => answer.spent.add_own_bytes(count),
-            (None, Some(batch)) => batch.spent.add_bytes(count),
-            (None, None) => self.0.answer.spent.add_own_bytes(count),
-        }
+    pub(crate) fn counters(&self) -> &Counters {
+        self.meter().counters
+    }
+
+    /// What the request counts for as long as it goes on.
+    #[inline]
+    pub(crate) fn requested(&self) -> &Requested {
+        self.meter().requested
     }
 
     pub(crate) fn add_error(&self, schema_env: &SchemaEnv, error: ServerError) {
         let limits = &schema_env.limits;
-        self.answer().add_error(self.spent(), limits, error);
+        self.answer().add_error(self.counters(), limits, error);
     }
 
     /// Moves the errors of the fields to the response, or refuses it if there is
     /// more than the schema allows. `uncounted` is how much of the data was not noted.
     pub(crate) fn finish(&self, schema_env: &SchemaEnv, response: &mut Response, uncounted: usize) {
         let (limits, operation) = (&schema_env.limits, &self.0.prepared);
-        let (spent, is_event) = (self.spent(), self.1.is_some());
+        let (counters, is_event) = (self.counters(), self.1.is_some());
         self.answer()
-            .finish(response, uncounted, spent, limits, operation, is_event);
+            .finish(response, uncounted, counters, limits, operation, is_event);
     }
 
     #[doc(hidden)]
@@ -322,7 +324,7 @@ impl<'a, T> ContextBase<'a, T> {
     #[cold]
     pub(crate) fn add_error_for_null(&self, error: ServerError) -> ServerResult<()> {
         self.add_error(error);
-        self.query_env.spent().check(&self.schema_env.limits)
+        self.query_env.counters().check(&self.schema_env.limits)
     }
 
     /// Gets the global data defined in the `Context` or `Schema`.
@@ -783,13 +785,7 @@ impl QueryEnv {
 
     #[inline]
     pub(crate) fn values(&self, limits: &Limits) -> Values<'_> {
-        let (spent, variables) = match (&self.1, &self.0.batch) {
-            (Some(answer), _) => (&answer.spent, Some(&self.variables)),
-            // Those of a batch are counted when it starts.
-            (None, Some(batch)) => (&batch.spent, None),
-            (None, None) => (&self.0.answer.spent, Some(&self.variables)),
-        };
-        Values::new(spent, limits.input_values, variables)
+        self.meter().values(limits.input_values, &self.variables)
     }
 
     fn resolve_input_value(
@@ -1417,8 +1413,8 @@ impl<'a> SelectedFragment<'a> {
     /// The selections directly in the fragment.
     pub fn selections(&self) -> impl Iterator<Item = Selected<'a>> + use<'a> {
         let around = *self;
-        let spent = around.context.query_env.spent();
-        spent.add_looked_at(around.items.len(), &around.context.schema_env.limits);
+        let counters = around.context.query_env.counters();
+        counters.add_looked_at(around.items.len(), &around.context.schema_env.limits);
         around.items.iter().filter_map(move |item| {
             let (condition, selection_set) = match &item.node {
                 Selection::Field(field) => {
@@ -1472,8 +1468,8 @@ struct SelectionFieldsIter<'a> {
 
 impl<'a> SelectionFieldsIter<'a> {
     fn enter(&mut self, items: &'a [Positioned<Selection>]) {
-        let spent = self.context.query_env.spent();
-        spent.add_looked_at(items.len(), &self.context.schema_env.limits);
+        let counters = self.context.query_env.counters();
+        counters.add_looked_at(items.len(), &self.context.schema_env.limits);
         self.iter.push(items.iter());
     }
 }

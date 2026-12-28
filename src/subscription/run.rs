@@ -117,15 +117,14 @@ fn run_field<'a>(
                 }
             }
         };
-        // Other fields go on at the same time, and their errors are not of this one.
-        let env = env.with_fresh_answer();
+        let mut env = env.clone();
         let told = told_of(&ctx, &root.type_name());
         loop {
             let (is_last, respond) = {
                 let Some(Message { is_last, value }) = messages.next().await else {
                     break;
                 };
-                env.restart_answer();
+                env.start_event();
                 let (ctx, env) = (&ctx, &env);
                 // In memory that the thread uses again, for the time of one response.
                 let respond = pin(MessageField {

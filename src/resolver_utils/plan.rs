@@ -8,7 +8,7 @@ use graphql_turbo_value::Key;
 use crate::{
     Context, ContextBase, Data, ErrorCode, JsonWriter, Name, Positioned, QueryPathNode,
     QueryPathSegment, SchemaEnv, ServerError, ServerResult, Value,
-    budget::{CHARGED_ALONE, CHARGED_AT_ONCE, Noted, Spent},
+    budget::{CHARGED_ALONE, CHARGED_AT_ONCE, Counters, Meter, Noted, Requested},
     context::{QueryEnv, is_same_name},
     hash::{HashMap, IndexSet},
     merged_fields::difference,
@@ -69,19 +69,32 @@ impl<'a> WriteScope<'a> {
 
     /// Whether the response is refused already.
     pub(super) fn is_over(&self) -> bool {
-        self.query_env.spent().is_over(&self.schema_env.limits)
+        self.query_env.counters().is_over(&self.schema_env.limits)
     }
 
     /// The error if it is.
     #[cold]
     pub(super) fn check_over(&self) -> Result<(), Box<ServerError>> {
-        let spent = self.query_env.spent();
-        spent.check(&self.schema_env.limits).map_err(Box::new)
+        let counters = self.query_env.counters();
+        counters.check(&self.schema_env.limits).map_err(Box::new)
     }
 
-    /// What the request has used up.
-    pub(crate) fn spent(&self) -> &'a Spent {
-        self.query_env.spent()
+    /// Where it is counted what is used up.
+    #[inline]
+    pub(super) fn meter(&self) -> Meter<'a> {
+        self.query_env.meter()
+    }
+
+    /// What the answer has used up.
+    #[inline]
+    pub(super) fn counters(&self) -> &'a Counters {
+        self.query_env.counters()
+    }
+
+    /// What the request counts for as long as it goes on.
+    #[inline]
+    pub(crate) fn requested(&self) -> &'a Requested {
+        self.query_env.requested()
     }
 
     /// What it may use up.
@@ -91,7 +104,9 @@ impl<'a> WriteScope<'a> {
 
     /// How much longer the response may get.
     pub(super) fn bytes_left(&self) -> usize {
-        self.query_env.spent().bytes_left(&self.schema_env.limits)
+        self.query_env
+            .counters()
+            .bytes_left(&self.schema_env.limits)
     }
 
     /// Notes how long the text is, once there is some more. It is an error if the
@@ -115,8 +130,9 @@ impl<'a> WriteScope<'a> {
 
     /// Notes some of the response that is no text yet.
     pub(crate) fn add_bytes(&self, len: usize) -> Result<Noted, Box<ServerError>> {
-        self.query_env.add_bytes(len);
-        self.query_env.spent().noted(&self.schema_env.limits)
+        let meter = self.query_env.meter();
+        meter.add_bytes(len);
+        meter.counters.noted(&self.schema_env.limits)
     }
 
     /// Notes text that is kept while something is waited for: there may be many that are

@@ -75,7 +75,7 @@ pub(crate) async fn resolve_schema(ctx: &Context<'_>) -> ServerResult<Value> {
     // every time.
     let is_first = ctx.path_node.is_some_and(|node| node.parent.is_none());
     let known = known.filter(|_| is_first && !ctx.query_env.extensions.has_resolve_hooks());
-    let errors = ctx.query_env.spent().errors();
+    let errors = ctx.query_env.counters().errors();
     if let Some(value) = known.and_then(KnownSchema::value) {
         return Ok(value);
     }
@@ -86,7 +86,7 @@ pub(crate) async fn resolve_schema(ctx: &Context<'_>) -> ServerResult<Value> {
     let value = resolve_output(&schema, &ctx_obj, ctx.item, None).await?;
     // An error is not in the value. With `ValidationMode::Fast` there may be some.
     if let Some(known) = known
-        && ctx.query_env.spent().errors() == errors
+        && ctx.query_env.counters().errors() == errors
     {
         known.keep(&value);
     }
@@ -142,9 +142,9 @@ pub(crate) async fn resolve_query_field(
                 let entity = find_entity(root, ctx.with_index(at), &item.0);
                 Ok(Child::Waits(Box::pin(entity)))
             };
-            let (spent, limits) = (ctx.query_env.spent(), &ctx.schema_env.limits);
+            let (requested, limits) = (ctx.query_env.requested(), &ctx.schema_env.limits);
             let len = representations.len();
-            let entities = side_by_side(spent, limits, Siblings::Items, len, find).await?;
+            let entities = side_by_side(requested, limits, Siblings::Items, len, find).await?;
             Ok(Value::List(
                 entities
                     .into_iter()

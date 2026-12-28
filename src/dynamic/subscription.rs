@@ -442,7 +442,8 @@ impl<'a> MessageField<'a> {
         let field = self.ctx.item;
         let ty = &self.definition.ty;
         // Other fields go on at the same time, and their errors are not of this one.
-        let env = self.ctx.query_env.with_fresh_answer();
+        let mut env = self.ctx.query_env.clone();
+        env.start_event();
         let mut ctx = self.ctx.clone();
         ctx.query_env = &env;
         ctx.execute_data = execute_data;

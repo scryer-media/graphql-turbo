@@ -958,7 +958,7 @@ impl<'a> Fields<'a> {
                 Ok(value) => {
                     let noted = self
                         .kept
-                        .add(&value, set.scope.spent(), set.scope.limits())
+                        .add(&value, set.scope.meter(), set.scope.limits())
                         .map_err(|err| *err)?;
                     self.slots[at] = Slot::Done(value, noted);
                     self.unresolved -= 1;
@@ -1353,7 +1353,9 @@ struct Set<'a> {
 impl Drop for Set<'_> {
     #[inline]
     fn drop(&mut self) {
-        self.scope.spent().remove_others(*self.waiting.get_mut());
+        self.scope
+            .requested()
+            .remove_others(*self.waiting.get_mut());
     }
 }
 
@@ -1365,7 +1367,7 @@ impl<'a> Set<'a> {
         // Only the task of the object is here.
         let counted = self.waiting.load(Ordering::Relaxed);
         if fields.saturating_sub(1) != counted {
-            let counted = self.scope.spent().count_others(counted, fields);
+            let counted = self.scope.requested().count_others(counted, fields);
             self.waiting.store(counted, Ordering::Relaxed);
         }
     }
@@ -1376,7 +1378,7 @@ impl<'a> Set<'a> {
     fn has_room(&self, waiting: u32) -> bool {
         waiting == 0 || {
             self.count_waiting(waiting);
-            self.scope.spent().has_room(self.scope.limits())
+            self.scope.requested().has_room(self.scope.limits())
         }
     }
 
@@ -1667,7 +1669,7 @@ const LEAST_ROOM: usize = 512;
 /// it waits, with thousands of others. So each that is begun leaves the next one half of
 /// the room, until one is done and says how long it was. However many wait, all of them
 /// together have no more than twice [`MOST_ROOM`] beyond [`LEAST_ROOM`] for each. A
-/// request with thousands of plans has [`Spent::take_ahead`] for all of them.
+/// request with thousands of plans has [`Counters::take_ahead`] for all of them.
 #[inline]
 fn take_room(size: &AtomicUsize, scope: &WriteScope<'_>) -> Ahead {
     let room = room_of(size, scope);
@@ -1682,7 +1684,9 @@ fn take_room(size: &AtomicUsize, scope: &WriteScope<'_>) -> Ahead {
 #[inline]
 fn room_of(size: &AtomicUsize, scope: &WriteScope<'_>) -> Ahead {
     let size = size.load(Ordering::Relaxed);
-    scope.spent().take_ahead(size, LEAST_ROOM, scope.limits())
+    scope
+        .counters()
+        .take_ahead(size, LEAST_ROOM, scope.limits())
 }
 
 /// Notes how long the text of an object is, for the room the next one gets.

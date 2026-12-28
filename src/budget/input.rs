@@ -7,25 +7,39 @@ use std::sync::atomic::Ordering;
 
 use graphql_turbo_value::{Value as InputValue, Variables};
 
-use super::Spent;
+use super::{Counters, Meter, Requested};
 use crate::{ErrorCode, Pos, ServerError, Value, error::InputErrorParts};
 
-impl Spent {
+impl<'a> Meter<'a> {
     /// Notes what a request has itself, for each of the steps that reads it: the
     /// check of the variables, the validation, and the fields. To read it once takes
     /// no more than the request.
     ///
     /// The variables are only counted for a batch. Otherwise the [`Values`] have them,
     /// as hardly any request gets as far as the limit without them.
-    // Without a batch it is one addition, which takes less than a call.
+    // Without a batch it is little more than one addition, which takes less than a call.
     #[inline]
-    pub(crate) fn add_own_values(&self, query_bytes: u32, batched: Option<&Variables>) {
+    pub(crate) fn add_own_values(self, query_bytes: u32, variables: &Variables) {
         // A value takes at least one byte there.
         let mut own = query_bytes as usize;
-        if let Some(variables) = batched {
+        if self.is_shared {
             own = own.saturating_add(weight_of_all(variables));
         }
-        self.own_values.fetch_add(own, Ordering::Relaxed);
+        let own = u32::try_from(own).unwrap_or(u32::MAX);
+        let add = |others: u32| Some(others.saturating_add(own));
+        // It never fails.
+        let _ = (self.requested.own_values).fetch_update(Ordering::Relaxed, Ordering::Relaxed, add);
+    }
+
+    /// Counts the input values that a request with these `variables` reads.
+    #[inline]
+    pub(crate) fn values(self, limit: usize, variables: &'a Variables) -> Values<'a> {
+        Values {
+            counts: Some((self.counters, self.requested)),
+            limit,
+            // Those of a batch are counted when it starts.
+            variables: (!self.is_shared).then_some(variables),
+        }
     }
 }
 
@@ -36,10 +50,10 @@ impl Spent {
 #[derive(Copy, Clone)]
 pub(crate) struct Values<'a> {
     /// `None` if nothing is counted.
-    spent: Option<&'a Spent>,
+    counts: Option<(&'a Counters, &'a Requested)>,
     limit: usize,
     /// The variables of the request if it is not in a batch, for which
-    /// [`Spent::add_own_values`] did not count them.
+    /// [`Meter::add_own_values`] did not count them.
     variables: Option<&'a Variables>,
 }
 
@@ -60,64 +74,59 @@ impl Charged {
     }
 }
 
-impl<'a> Values<'a> {
+impl Values<'_> {
     pub(crate) const UNCOUNTED: Self = Self {
-        spent: None,
+        counts: None,
         limit: usize::MAX,
         variables: None,
     };
-
-    pub(crate) fn new(spent: &'a Spent, limit: usize, variables: Option<&'a Variables>) -> Self {
-        Self {
-            spent: Some(spent),
-            limit,
-            variables,
-        }
-    }
 
     /// Counts some that are read, if there may be as many. However few they are, they may
     /// be read for each of a lot of objects.
     // This is all there is for most arguments, so it is where they are read.
     #[inline]
     pub(crate) fn add(self, count: usize) -> Option<Charged> {
-        let Some(spent) = self.spent else {
+        let Some((counters, requested)) = self.counts else {
             return Some(Charged(()));
         };
         let values = if self.variables.is_some() {
             // One task reads all values of a request that is not in a batch.
-            let values = spent.values.load(Ordering::Relaxed).saturating_add(count);
-            spent.values.store(values, Ordering::Relaxed);
+            let values = counters
+                .values
+                .load(Ordering::Relaxed)
+                .saturating_add(count);
+            counters.values.store(values, Ordering::Relaxed);
             values
         } else {
-            spent
+            counters
                 .values
                 .fetch_add(count, Ordering::Relaxed)
                 .saturating_add(count)
         };
-        (values <= self.limit || !self.is_beyond_own(spent, values)).then_some(Charged(()))
+        (values <= self.limit || !self.is_beyond_own(requested, values)).then_some(Charged(()))
     }
 
     #[inline]
     pub(crate) fn is_used_up(self) -> bool {
-        self.spent.is_some_and(|spent| {
-            let values = spent.values.load(Ordering::Relaxed);
-            values > self.limit && self.is_beyond_own(spent, values)
+        self.counts.is_some_and(|(counters, requested)| {
+            let values = counters.values.load(Ordering::Relaxed);
+            values > self.limit && self.is_beyond_own(requested, values)
         })
     }
 
     #[cold]
-    fn is_beyond_own(self, spent: &Spent, values: usize) -> bool {
+    fn is_beyond_own(self, requested: &Requested, values: usize) -> bool {
         let variables = self.variables.map_or(0, |variables| {
-            let known = spent.variables.load(Ordering::Relaxed);
+            let known = requested.variables.load(Ordering::Relaxed);
             if known != 0 {
                 return known;
             }
             // Whoever else counts them gets the same number.
             let count = weight_of_all(variables);
-            spent.variables.store(count, Ordering::Relaxed);
+            requested.variables.store(count, Ordering::Relaxed);
             count
         });
-        let own = spent.own_values.load(Ordering::Relaxed);
+        let own = requested.own_values.load(Ordering::Relaxed) as usize;
         values > self.limit.saturating_add(own).saturating_add(variables)
     }
 

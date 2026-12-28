@@ -8,7 +8,7 @@ use std::task::{Context, Poll};
 
 use futures_util::future::{BoxFuture, poll_fn};
 
-use super::{Spent, Waits, turns::Turns};
+use super::{Requested, Waits, turns::Turns};
 use crate::{ServerError, ServerResult, Value, validation::Limits};
 
 /// A field or an item that was begun.
@@ -47,7 +47,7 @@ pub(crate) type Begin<'b, 'a> = &'b mut (dyn FnMut(usize) -> ServerResult<Child<
 /// The values of `len` fields or items in their order, or the first error there is. They
 /// are begun in order as well, and no more than may wait at once.
 pub(crate) async fn side_by_side(
-    spent: &Spent,
+    requested: &Requested,
     limits: &Limits,
     siblings: Siblings,
     len: usize,
@@ -59,7 +59,7 @@ pub(crate) async fn side_by_side(
         first: 0,
         siblings,
         waiting: 0,
-        waits: Waits::new(spent),
+        waits: Waits::new(requested),
         limits,
         turns: Turns::new(),
         begin,

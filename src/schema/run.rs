@@ -21,7 +21,7 @@ use crate::{
     AnyExecutor, BatchRequest, BatchResponse, CacheControl, ContextBase, ErrorCode,
     ErrorExtensionValues, Executor, ObjectType, QueryEnv, QueryPathSegment, Request, Response,
     ServerError, ServerResult, SubscriptionType, Value, Variables,
-    budget::{Answer, Spent, Values},
+    budget::{Answer, Batch, Counters, Meter, Requested, Values},
     context::{Data, QueryEnvInner, QueryPathNode, Seldom, SharedData},
     document_cache::{Passed, Prepared, PreparedOperation, selected_operation},
     executor::DynExecutor,
@@ -549,15 +549,11 @@ impl Request {
     /// Has a step count the input values it reads, with those of the batch if the
     /// request is in one.
     fn count_values<T>(&self, checks: &Checks, step: impl FnOnce(Values<'_>) -> T) -> T {
-        let own = Spent::default();
+        let own = (Counters::default(), Requested::default());
         let batch = self.batch.as_deref();
-        let spent = batch.map_or(&own, |batch| &batch.spent);
-        let (batched, single) = match batch {
-            Some(_) => (Some(&self.variables), None),
-            None => (None, Some(&self.variables)),
-        };
-        spent.add_own_values(self.query_bytes, batched);
-        step(Values::new(spent, checks.limits.input_values, single))
+        let meter = batch.map_or(Meter::new(&own.0, &own.1), Batch::meter);
+        meter.add_own_values(self.query_bytes, &self.variables);
+        step(meter.values(checks.limits.input_values, &self.variables))
     }
 }
 
@@ -750,11 +746,10 @@ pub(crate) async fn prepare_request(
         return Err(Refusal::NeedsPost);
     }
 
-    let answer = Answer::default();
+    let (answer, requested) = (Answer::default(), Requested::default());
     let batch = request.batch.as_deref();
-    let spent = batch.map_or(&answer.spent, |batch| &batch.spent);
-    let batched = batch.is_some().then_some(&request.variables);
-    spent.add_own_values(request.query_bytes, batched);
+    let meter = batch.map_or(Meter::new(&answer.counters, &requested), Batch::meter);
+    meter.add_own_values(request.query_bytes, &request.variables);
     let env = QueryEnvInner {
         extensions,
         variables: std::mem::take(&mut request.variables),
@@ -764,6 +759,7 @@ pub(crate) async fn prepare_request(
         introspection_mode: request.introspection_mode,
         has_many_fields,
         answer,
+        requested,
         batch: request.batch.take(),
     };
     Ok((QueryEnv::new(env), cache_control))

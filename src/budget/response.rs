@@ -5,23 +5,30 @@
 
 use std::sync::{Mutex, OnceLock, atomic::Ordering};
 
-use super::Spent;
+use super::{Counters, Meter};
 use crate::{
     ErrorCode, PathSegment, Response, ServerError, ServerResult, Value,
     document_cache::PreparedOperation, error_order, validation::Limits,
 };
 
-impl Spent {
-    /// Notes some more of the response of one request, which one task writes.
+impl Meter<'_> {
+    /// Notes some more of the response.
     #[inline]
-    pub(crate) fn add_own_bytes(&self, count: usize) {
-        let bytes = self.bytes.load(Ordering::Relaxed);
-        self.bytes
-            .store(bytes.saturating_add(count), Ordering::Relaxed);
+    pub(crate) fn add_bytes(self, count: usize) {
+        let bytes = &self.counters.bytes;
+        if self.is_shared {
+            bytes.fetch_add(count, Ordering::Relaxed);
+        } else {
+            // One task writes the response.
+            let before = bytes.load(Ordering::Relaxed);
+            bytes.store(before.saturating_add(count), Ordering::Relaxed);
+        }
     }
+}
 
-    /// The same where the requests of a batch may do so at once.
-    pub(crate) fn add_bytes(&self, count: usize) {
+impl Counters {
+    /// Notes some more of the response where another task may do so as well.
+    pub(super) fn add_bytes(&self, count: usize) {
         self.bytes.fetch_add(count, Ordering::Relaxed);
     }
 
@@ -149,7 +156,7 @@ impl Kept {
     pub(crate) fn add(
         &mut self,
         value: &Value,
-        spent: &Spent,
+        meter: Meter<'_>,
         limits: &Limits,
     ) -> Result<Noted, Box<ServerError>> {
         let len = usize::from(self.unnoted).saturating_add(value.uncharged());
@@ -162,8 +169,8 @@ impl Kept {
         self.unnoted = 0;
         let noted = u32::try_from(len).unwrap_or(u32::MAX);
         self.noted = self.noted.saturating_add(noted);
-        spent.add_bytes(len);
-        spent.noted(limits)
+        meter.add_bytes(len);
+        meter.counters.noted(limits)
     }
 
     /// How much was noted for a value that now goes into a text.
@@ -177,42 +184,23 @@ impl Kept {
     }
 }
 
-/// What comes with the data of a response, or of one event of a subscription.
+/// What comes with the data of a response, or of one event of a subscription. Each event
+/// has a new one, so nothing of one is there for the next.
 #[derive(Debug, Default)]
 pub(crate) struct Answer {
     /// Most have none, so there is only a pointer until there is one.
     errors: OnceLock<Box<Mutex<Vec<ServerError>>>>,
-    pub(crate) spent: Spent,
+    pub(crate) counters: Counters,
 }
 
 /// How many of the errors a response has that is refused for having too many.
 const FEW_ERRORS: usize = 10;
 
 impl Answer {
-    /// Each event reads the arguments again, and counts them for itself.
-    pub(crate) fn for_event(subscription: &Self) -> Self {
-        let own = subscription.spent.own_values.load(Ordering::Relaxed);
-        let answer = Self::default();
-        answer.spent.own_values.store(own, Ordering::Relaxed);
-        answer
-    }
-
-    /// Forgets the last event, also what is left of one that did not finish.
-    pub(crate) fn restart(&self) {
-        if let Some(errors) = self.errors.get() {
-            errors.lock().unwrap().clear();
-        }
-        self.spent.bytes.store(0, Ordering::Relaxed);
-        self.spent.errors.store(0, Ordering::Relaxed);
-        self.spent.values.store(0, Ordering::Relaxed);
-        self.spent.ahead.store(0, Ordering::Relaxed);
-        self.spent.looked_at.store(0, Ordering::Relaxed);
-    }
-
-    /// `spent` may be that of a batch.
-    pub(crate) fn add_error(&self, spent: &Spent, limits: &Limits, error: ServerError) {
-        spent.add_bytes(length_of(&error));
-        if (spent.errors.fetch_add(1, Ordering::Relaxed) as usize) < limits.execution_errors {
+    /// The `counters` may be those of a batch.
+    pub(crate) fn add_error(&self, counters: &Counters, limits: &Limits, error: ServerError) {
+        counters.add_bytes(length_of(&error));
+        if (counters.errors.fetch_add(1, Ordering::Relaxed) as usize) < limits.execution_errors {
             let errors = self.errors.get_or_init(Default::default);
             errors.lock().unwrap().push(error);
         }
@@ -224,7 +212,7 @@ impl Answer {
         &self,
         response: &mut Response,
         uncounted: usize,
-        spent: &Spent,
+        counters: &Counters,
         limits: &Limits,
         operation: &PreparedOperation,
         is_event: bool,
@@ -232,8 +220,8 @@ impl Answer {
         if let Some(errors) = self.errors.get() {
             response.errors.append(&mut errors.lock().unwrap());
         }
-        spent.add_bytes(uncounted);
-        if let Err(err) = spent.check(limits) {
+        counters.add_bytes(uncounted);
+        if let Err(err) = counters.check(limits) {
             // The error may be there already, from where the work ended.
             response.errors.retain(|other| other.code != err.code);
             error_order::sort_errors(&mut response.errors, operation);

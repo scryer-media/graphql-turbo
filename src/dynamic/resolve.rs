@@ -120,7 +120,16 @@ pub(crate) async fn resolve_container<'a>(
     let values = if serial {
         apart(|| one_by_one(fields.len(), begin)).await?
     } else {
-        apart(|| side_by_side(scope.spent(), limits, Siblings::Fields, fields.len(), begin)).await?
+        apart(|| {
+            side_by_side(
+                scope.requested(),
+                limits,
+                Siblings::Fields,
+                fields.len(),
+                begin,
+            )
+        })
+        .await?
     };
     Ok(Some(object_of(fields, values, noted)))
 }
@@ -586,8 +595,9 @@ async fn resolve_list<'a>(
             resolve_item(schema, ctx, groups, type_ref, value, unwanted)
         })))
     };
-    let (spent, limits) = (ctx.query_env.spent(), &ctx.schema_env.limits);
-    let items = apart(|| side_by_side(spent, limits, Siblings::Items, values.len(), begin)).await?;
+    let (requested, limits) = (ctx.query_env.requested(), &ctx.schema_env.limits);
+    let items =
+        apart(|| side_by_side(requested, limits, Siblings::Items, values.len(), begin)).await?;
     Ok(Some(list_of(items, noted)))
 }
 

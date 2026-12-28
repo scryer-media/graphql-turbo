@@ -20,32 +20,28 @@ pub(crate) use self::validation::{Stepped, Steps, Walked};
 pub(crate) use self::waiting::Waits;
 use crate::{ErrorCode, ServerError, ServerResult};
 
-/// What only the requests of a batch count together.
+/// What the requests of a batch count together: what each has of its own if it is not in
+/// one, and what only a batch counts.
 #[derive(Debug, Default)]
 pub(crate) struct Batch {
-    pub(crate) spent: Spent,
+    pub(crate) counters: Counters,
+    pub(crate) requested: Requested,
     /// The selections of the operations.
     selections: AtomicUsize,
     /// The items of the documents that were parsed.
     items: AtomicUsize,
 }
 
-/// Counts for one request, or for all requests of a batch together.
+/// Counts for one answer: the response of a request, or one event of a subscription, which
+/// has all of the limits again. The requests of a batch have one of these together.
 #[derive(Debug, Default)]
-pub(crate) struct Spent {
+pub(crate) struct Counters {
     /// How long the response is, with its errors.
     bytes: AtomicUsize,
     /// The errors of fields. More than fit here do not fit in memory.
     errors: AtomicU32,
-    /// How many fields and items wait for something, see [`Waits`].
-    pending: AtomicU32,
     /// The input values that were read, see [`Values`].
     values: AtomicUsize,
-    /// How many of these are there because the request has them itself, without those
-    /// of its variables unless it is in a batch.
-    own_values: AtomicUsize,
-    /// Those of its variables, once it matters how many these are. 0 until then.
-    variables: AtomicUsize,
     /// How much memory it asked for because others like it took so much, see
     /// [`Self::takes_ahead`]. It takes no more than fits here.
     ahead: AtomicU32,
@@ -54,7 +50,54 @@ pub(crate) struct Spent {
     looked_at: AtomicU32,
 }
 
+/// Counts for one request for as long as it goes on, over all events of a subscription.
+/// The requests of a batch have one of these together.
+///
+/// Nothing in here is used up. What waits counts until it is done, and the values that a
+/// request has itself are what each of its answers may read beyond the limit.
+#[derive(Debug, Default)]
+pub(crate) struct Requested {
+    /// How many fields and items wait for something, see [`Waits`].
+    pending: AtomicU32,
+    /// How many input values the request has itself, without those of its variables unless
+    /// it is in a batch. It stays at the most that fits here.
+    own_values: AtomicU32,
+    /// Those of its variables, once it matters how many these are. 0 until then.
+    variables: AtomicUsize,
+}
+
+/// Where a request counts: for itself, for an event, or together with a batch.
+#[derive(Clone, Copy)]
+pub(crate) struct Meter<'a> {
+    pub(crate) counters: &'a Counters,
+    pub(crate) requested: &'a Requested,
+    /// Whether other requests count there at the same time.
+    is_shared: bool,
+}
+
+impl<'a> Meter<'a> {
+    /// For what one task works on.
+    #[inline]
+    pub(crate) const fn new(counters: &'a Counters, requested: &'a Requested) -> Self {
+        Self {
+            counters,
+            requested,
+            is_shared: false,
+        }
+    }
+}
+
 impl Batch {
+    /// Where its requests count.
+    #[inline]
+    pub(crate) const fn meter(&self) -> Meter<'_> {
+        Meter {
+            counters: &self.counters,
+            requested: &self.requested,
+            is_shared: true,
+        }
+    }
+
     /// Counts the selections of a request of a batch, which keeps the limit itself.
     pub(crate) fn add_selections(&self, count: usize, limit: usize) -> ServerResult<()> {
         let before = self.selections.fetch_add(count, Ordering::Relaxed);
@@ -81,6 +124,8 @@ impl Batch {
 
 #[cfg(test)]
 mod tests {
+    use graphql_turbo_value::Variables;
+
     use super::*;
     use crate::{request::parse_document, validation::Limits, value};
 
@@ -103,14 +148,43 @@ mod tests {
         assert_eq!(err.code, Some(ErrorCode::TooManySelections));
 
         let list = value!([1, 2, 3, 4, 5]);
-        let values = || Values::new(&batch.spent, 10, None);
+        let none = Variables::default();
+        let values = || batch.meter().values(10, &none);
         assert!(values().spend(&list).is_some());
         assert!(values().spend(&list).is_none());
 
-        batch.spent.add_bytes(6);
-        assert!(batch.spent.noted(&limits).is_ok());
-        batch.spent.add_bytes(6);
-        let err = batch.spent.noted(&limits).unwrap_err();
+        batch.meter().add_bytes(6);
+        assert!(batch.counters.noted(&limits).is_ok());
+        batch.meter().add_bytes(6);
+        let err = batch.counters.noted(&limits).unwrap_err();
         assert_eq!(err.code, Some(ErrorCode::ResponseTooLarge));
+    }
+
+    /// Each answer may read what the request has itself, beyond the limit.
+    #[test]
+    fn what_a_request_has_itself_is_there_for_each_answer() {
+        let requested = Requested::default();
+        let variables = Variables::from_value(value!({ "list": [1, 2, 3] }));
+        let first = Counters::default();
+        Meter::new(&first, &requested).add_own_values(5, &variables);
+        for counters in [first, Counters::default(), Counters::default()] {
+            let values = Meter::new(&counters, &requested).values(10, &variables);
+            assert!(values.add(10 + 5 + 4).is_some());
+            assert!(values.add(1).is_none());
+        }
+    }
+
+    /// The requests of a batch may read what all of them have, and only once.
+    #[test]
+    fn what_the_requests_of_a_batch_have_is_there_once() {
+        let batch = Batch::default();
+        let variables = Variables::from_value(value!({ "list": [1, 2, 3] }));
+        for _ in 0..2 {
+            batch.meter().add_own_values(5, &variables);
+        }
+        let values = || batch.meter().values(10, &variables);
+        assert!(values().add(10 + 5 + 4).is_some());
+        assert!(values().add(5 + 4).is_some());
+        assert!(values().add(1).is_none());
     }
 }

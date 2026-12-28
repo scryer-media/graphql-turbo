@@ -739,7 +739,7 @@ impl<'e, 'r> Waiting<'e, 'r> {
             begun: 0,
             is_output: each.is_output(),
             turns: Turns::default(),
-            waits: Waits::new(scope.spent()),
+            waits: Waits::new(scope.requested()),
         }
     }
 
@@ -775,7 +775,7 @@ impl<'e, 'r> Waiting<'e, 'r> {
                     let noted = if is_output {
                         column
                             .kept
-                            .add(&value, scope.spent(), scope.limits())
+                            .add(&value, scope.meter(), scope.limits())
                             .map_err(|_| Over)?
                     } else {
                         Noted::NO_OUTPUT
@@ -1138,7 +1138,7 @@ async fn resolve_columns<'r>(
         return done;
     }
     let mut all = futures_util::future::join_all(columns);
-    let mut waits = Waits::new(base.query_env.spent());
+    let mut waits = Waits::new(base.query_env.requested());
     poll_fn(|cx| {
         let columns = Pin::new(&mut all).poll(cx);
         if columns.is_pending() {

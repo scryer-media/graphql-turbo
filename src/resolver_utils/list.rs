@@ -172,7 +172,7 @@ impl<'a> ItemTexts<'a> {
 
     /// Keeps the next item until those before it are there.
     fn keep(&mut self, value: Value, scope: &WriteScope<'_>) -> Result<(), Box<ServerError>> {
-        let noted = self.kept.add(&value, scope.spent(), scope.limits())?;
+        let noted = self.kept.add(&value, scope.meter(), scope.limits())?;
         self.items.push(Item::Done(value, noted));
         Ok(())
     }
@@ -239,7 +239,7 @@ impl<'a> ItemTexts<'a> {
                 } else {
                     let noted = self
                         .kept
-                        .add(&value, scope.spent(), scope.limits())
+                        .add(&value, scope.meter(), scope.limits())
                         .map_err(|err| *err)?;
                     self.items[at] = Item::Done(value, noted);
                 }
@@ -393,7 +393,7 @@ pub(super) async fn resolve_items<'a>(
         room: Room::new(1, items.len()),
         turns: Turns::default(),
         kept: Kept::default(),
-        waits: Waits::new(scope.spent()),
+        waits: Waits::new(scope.requested()),
     };
     let len = items.len();
     let mut next = begun.items;

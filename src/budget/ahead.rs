@@ -5,10 +5,10 @@
 
 use std::sync::atomic::Ordering;
 
-use super::Spent;
+use super::Counters;
 use crate::validation::Limits;
 
-impl Spent {
+impl Counters {
     /// Memory of this size that the request has no use for yet, or of the `least` size if
     /// it took too much of it already.
     #[inline]
@@ -38,7 +38,7 @@ impl Spent {
 }
 
 /// Room that a request has for a text or for futures before it has a use for it, see
-/// [`Spent::take_ahead`].
+/// [`Counters::take_ahead`].
 #[derive(Copy, Clone, Debug)]
 pub(crate) struct Ahead(usize);
 
@@ -63,15 +63,15 @@ mod tests {
     /// What was written so far may be taken once more.
     #[test]
     fn memory_ahead_ends_with_a_little_for_each() {
-        let spent = Spent::default();
+        let counters = Counters::default();
         let limits = Limits::default();
         let half = 512 * 1024;
-        assert_eq!(spent.take_ahead(half, 512, &limits).size(), half);
-        assert_eq!(spent.take_ahead(half, 512, &limits).size(), half);
-        assert_eq!(spent.take_ahead(half, 512, &limits).size(), 512);
-        assert_eq!(spent.take_ahead(100, 512, &limits).size(), 100);
-        spent.add_bytes(half);
-        assert_eq!(spent.take_ahead(half, 512, &limits).size(), half);
-        assert_eq!(spent.take_ahead(half, 512, &limits).size(), 512);
+        assert_eq!(counters.take_ahead(half, 512, &limits).size(), half);
+        assert_eq!(counters.take_ahead(half, 512, &limits).size(), half);
+        assert_eq!(counters.take_ahead(half, 512, &limits).size(), 512);
+        assert_eq!(counters.take_ahead(100, 512, &limits).size(), 100);
+        counters.add_bytes(half);
+        assert_eq!(counters.take_ahead(half, 512, &limits).size(), half);
+        assert_eq!(counters.take_ahead(half, 512, &limits).size(), 512);
     }
 }
