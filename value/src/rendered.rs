@@ -86,24 +86,18 @@ impl Parts {
 
 /// How long the JSON of a list is without its items: a bracket, and a comma or the other
 /// bracket after each item.
-#[doc(hidden)]
-#[must_use]
-pub fn list_len(items: usize) -> usize {
+fn list_len(items: usize) -> usize {
     1 + items.max(1)
 }
 
 /// How long the JSON of an object is without its fields.
-#[doc(hidden)]
-#[must_use]
-pub fn object_len(fields: usize) -> usize {
+fn object_len(fields: usize) -> usize {
     1 + usize::from(fields == 0)
 }
 
 /// How long a key is in JSON, with its colon and with the comma or the brace after its
 /// value.
-#[doc(hidden)]
-#[must_use]
-pub fn key_len(name: &str) -> usize {
+fn key_len(name: &str) -> usize {
     name.len() + 4
 }
 
