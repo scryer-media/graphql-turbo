@@ -284,6 +284,10 @@ impl SchemaInner {
                 Err(refusal) => return refusal.into_response(),
             };
             let env = &env;
+            #[cfg(feature = "incremental-delivery")]
+            if env.later.is_some() {
+                return no_later("The operation has more than one response.");
+            }
             // In place, so that a request has one future in all.
             if env.extensions.is_empty() {
                 let response = self.execute_once(env, None).await;
@@ -341,6 +345,15 @@ impl SchemaInner {
         let begin = async move {
             let prepared = prepare_request(extensions, &mut request, &self.env, &self.checks);
             let env = match prepared.await {
+                #[cfg(feature = "incremental-delivery")]
+                Ok((env, _)) if env.later.is_some() => {
+                    if env.prepared.operation.node.ty == OperationType::Subscription {
+                        return Begun::Answered(no_later(
+                            "A subscription cannot defer or stream some of its events.",
+                        ));
+                    }
+                    return Begun::Subscribed(ResponseStream::new(self.deliver(env)).boxed());
+                }
                 Ok((env, _)) if env.prepared.operation.node.ty == OperationType::Subscription => {
                     env
                 }
@@ -355,6 +368,87 @@ impl SchemaInner {
             Begun::Subscribed(ResponseStream::new(self.subscribe(env)).boxed())
         };
         Responses::Beginning(Box::pin(begin)).boxed()
+    }
+
+    /// Runs a query or a mutation with `@defer` or `@stream`. Each payload is the data of a
+    /// response, unless there turned out to be only one.
+    #[cfg(feature = "incremental-delivery")]
+    async fn deliver(self: Arc<Self>, env: QueryEnv) {
+        use std::{future::poll_fn, pin::pin};
+
+        use crate::{
+            resolver_utils::later::{first_value, response_of},
+            response_stream::send,
+        };
+
+        let env = &env;
+        let Some(outbox) = &env.later else {
+            return;
+        };
+        let registry = &self.env.registry;
+        let root = match env.prepared.operation.node.ty {
+            OperationType::Mutation if registry.mutation_type.is_none() => {
+                return send(no_root(OperationType::Mutation)).await;
+            }
+            OperationType::Mutation => Root::Mutation,
+            _ => Root::Query,
+        };
+        let ctx = ContextBase {
+            path_node: None,
+            is_for_introspection: false,
+            item: &env.prepared.operation.node.selection_set,
+            schema_env: &self.env,
+            query_env: env,
+            execute_data: None,
+        };
+        let view = match &self.kind {
+            Kind::Rust(objects) => match root {
+                Root::Query => objects.query.viewed(),
+                Root::Mutation => objects.mutation.viewed(),
+            },
+            #[cfg(feature = "dynamic-schema")]
+            Kind::Dynamic => {
+                let name = match root {
+                    Root::Query => Some(&registry.query_type),
+                    Root::Mutation => registry.mutation_type.as_ref(),
+                };
+                let object = self.env.types.root(name, root_value(env));
+                object.map_or(
+                    crate::resolver_utils::View::null(),
+                    crate::resolver_utils::View::named,
+                )
+            }
+        };
+        let Some(object) = view.as_object() else {
+            return send(Response::from_errors(vec![no_object()])).await;
+        };
+        let mut future = pin!(resolve_object(&ctx, object, Some(root)));
+        let (result, stays) = first_value(env, future.as_mut()).await;
+        let response = response_of(env, result).http_headers(env.take_http_headers());
+        if !stays || response.data == Value::Null {
+            return send(response).await;
+        }
+        // What stays tells what is still to come.
+        poll_fn(|cx| {
+            let _ = future.as_mut().poll(cx);
+            Poll::Ready(())
+        })
+        .await;
+        let mut next = outbox.payload(Some(response));
+        while let Some((payload, has_next)) = next {
+            send(Response::new(payload)).await;
+            if !has_next {
+                return;
+            }
+            next = poll_fn(|cx| {
+                let polled = future.as_mut().poll(cx);
+                match outbox.payload(None) {
+                    None if polled.is_pending() => Poll::Pending,
+                    next => Poll::Ready(next),
+                }
+            })
+            .await;
+        }
     }
 
     /// What a subscription needs until it ends, which may be for days. So it holds what
@@ -441,6 +535,13 @@ where
             }
         }
     }
+}
+
+#[cfg(feature = "incremental-delivery")]
+#[cold]
+fn no_later(message: &str) -> Response {
+    let code = ErrorCode::OperationNotSupported;
+    Response::from_request_errors(vec![ServerError::coded(code, message, None)])
 }
 
 /// The error of a root that the schema was not to be finished with.
@@ -916,7 +1017,11 @@ async fn prepare_request(
             limits_used: used,
         })
     });
+    #[cfg(feature = "incremental-delivery")]
+    let later = prepared.has_later.then(Default::default);
     let env = QueryEnvInner {
+        #[cfg(feature = "incremental-delivery")]
+        later,
         extensions,
         variables: std::mem::take(&mut request.variables),
         prepared,

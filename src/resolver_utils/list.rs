@@ -13,6 +13,13 @@ use graphql_turbo_value::Mark;
 
 #[cfg(feature = "dynamic-schema")]
 use crate::resolver_utils::container::OfNames;
+#[cfg(feature = "incremental-delivery")]
+use crate::{
+    QueryEnv,
+    resolver_utils::later::{
+        Later, Run, StreamId, Streamed, early, response_of, stay_list, streamed,
+    },
+};
 use crate::{
     ContextSelectionSet, JsonWriter, Positioned, QueryPathNode, QueryPathSegment, ServerError,
     ServerResult, Value,
@@ -55,6 +62,16 @@ impl<'a> Items<'a> {
             Self::List(_, len) => len,
             Self::Slice(items) => items.len(),
             Self::Views(views) => views.len(),
+        }
+    }
+
+    /// No more than the first `len` of them.
+    #[cfg(feature = "incremental-delivery")]
+    fn first(self, len: usize) -> Self {
+        match self {
+            Self::List(list, all) => Self::List(list, all.min(len)),
+            Self::Slice(items) => Self::Slice(items.first(len)),
+            Self::Views(views) => Self::Views(views.get(..len).unwrap_or(views)),
         }
     }
 
@@ -197,6 +214,10 @@ struct ItemTexts<'a> {
     beside: Option<JsonWriter>,
     /// How many [`Item::Beside`] there are.
     runs: usize,
+    /// Items whose text is there, but which are not done. Each with the number of its entry
+    /// in `after`, if it was not written at once.
+    #[cfg(feature = "incremental-delivery")]
+    kept: Vec<(Option<usize>, BoxValue<'a>)>,
 }
 
 impl<'a> ItemTexts<'a> {
@@ -424,6 +445,14 @@ impl Children for ItemTexts<'_> {
             match Lender::with(|lender| batch.poll(lender, &mut future, &mut cx))? {
                 Poll::Ready(value) => self.add(value).map_err(|err| *err)?,
                 Poll::Pending => {
+                    #[cfg(feature = "incremental-delivery")]
+                    if let Some(value) = early(self.scope.query_env) {
+                        let is_beside = !self.after.is_empty();
+                        self.add(value).map_err(|err| *err)?;
+                        let number = is_beside.then(|| self.passed + self.after.len() - 1);
+                        self.kept.push((number, future));
+                        continue;
+                    }
                     if self.after.is_empty() {
                         // Items of one type usually all wait, or none do.
                         let left = self.all.len() - self.next + 1;
@@ -446,6 +475,19 @@ impl Children for ItemTexts<'_> {
             return Ok(Turn::Not);
         };
         let Poll::Ready(value) = future.as_mut().poll(cx)? else {
+            #[cfg(feature = "incremental-delivery")]
+            if let Some(value) = early(self.scope.query_env) {
+                let empty = Item::Beside(Beside {
+                    at: 0,
+                    len: 0,
+                    items: 0,
+                });
+                if let Item::Waiting(future) = std::mem::replace(&mut self.after[at], empty) {
+                    self.kept.push((Some(number), future));
+                }
+                self.take(at, value).map_err(|err| *err)?;
+                return Ok(Turn::Done);
+            }
             return Ok(Turn::Waits);
         };
         self.take(at, value).map_err(|err| *err)?;
@@ -550,6 +592,15 @@ pub(super) async fn resolve_items<'a>(
     field: &'a Positioned<Field>,
     told: Option<&'a Told<'a>>,
 ) -> ServerResult<Value> {
+    #[cfg(feature = "incremental-delivery")]
+    let all = items;
+    #[cfg(feature = "incremental-delivery")]
+    let streamed = streamed(ctx, field)?.filter(|streamed| streamed.initial < all.len());
+    #[cfg(feature = "incremental-delivery")]
+    let items = match &streamed {
+        Some(streamed) => all.first(streamed.initial),
+        None => all,
+    };
     let extensions = &ctx.query_env.extensions;
     let mut items_told = None;
     // Whether extensions are told of the items, or of what is in them.
@@ -567,6 +618,9 @@ pub(super) async fn resolve_items<'a>(
         None => {
             let mut out = JsonWriter::with_capacity(0);
             let mut first = 0;
+            // Its text is not all of it.
+            #[cfg(feature = "incremental-delivery")]
+            let hooks = hooks || streamed.is_some();
             if hooks {
                 out.raw("[");
             } else {
@@ -599,6 +653,8 @@ pub(super) async fn resolve_items<'a>(
         passed: 0,
         beside: None,
         runs: 0,
+        #[cfg(feature = "incremental-delivery")]
+        kept: Vec::new(),
     };
     poll_fn(|cx| {
         let polled = level.poll(cx, scope.limits(), &mut texts)?;
@@ -609,7 +665,132 @@ pub(super) async fn resolve_items<'a>(
     })
     .await?;
     texts.out.raw("]");
+    #[cfg(feature = "incremental-delivery")]
+    if streamed.is_some() || !texts.kept.is_empty() {
+        let out = std::mem::take(&mut texts.out);
+        let value = scope.finish(out)?;
+        texts.all = all;
+        return Box::pin(stay(value, texts, streamed)).await;
+    }
     scope.finish(texts.out)
+}
+
+/// Gives the text of a list, and goes on with what is left: items that are not done, and
+/// those of a stream that were not begun.
+#[cfg(feature = "incremental-delivery")]
+async fn stay<'a>(
+    value: Value,
+    texts: ItemTexts<'a>,
+    streamed: Option<Streamed<'a>>,
+) -> ServerResult<Value> {
+    let ItemTexts {
+        all,
+        ctx,
+        field,
+        told,
+        hooks,
+        kept,
+        ..
+    } = texts;
+    let mut later = Later::new(ctx.query_env);
+    for (_, item) in kept {
+        later.add(Run::Item(item));
+    }
+    let id = stay_list(ctx, value, streamed.as_ref(), &mut later).await;
+    let (Some(streamed), Some(id)) = (streamed, id) else {
+        poll_fn(|cx| later.poll(cx)).await;
+        return Ok(Value::Null);
+    };
+    // The errors of these are not those of the response.
+    let env = ctx.query_env.part();
+    let ctx = ContextSelectionSet {
+        query_env: &env,
+        ..ctx.clone()
+    };
+    let ctx = &ctx;
+    let scope = WriteScope::new(ctx);
+    let first = streamed.initial;
+    let texts = ItemTexts {
+        all,
+        ctx,
+        field,
+        told,
+        hooks,
+        scope,
+        first: first.saturating_sub(1),
+        next: first,
+        out: opened(),
+        in_text: 0,
+        room: Room::new(1, all.len() - first),
+        after: VecDeque::new(),
+        passed: 0,
+        beside: None,
+        runs: 0,
+        kept: Vec::new(),
+    };
+    let level = SideBySide::new(scope.requested(), Siblings::Items, Order::Together);
+    let mut of_items = Later::new(ctx.query_env);
+    // Dropped in this order.
+    let mut work = Some((texts, level));
+    poll_fn(|cx| {
+        if let Some((texts, level)) = &mut work {
+            let polled = level.poll(cx, scope.limits(), texts);
+            texts.send(&env, &id, &mut of_items, cx);
+            if let Poll::Ready(result) = polled {
+                match result {
+                    Ok(()) => id.complete(&[]),
+                    Err(err) => id.complete(&response_of(&env, Err(err)).errors),
+                }
+                work = None;
+            }
+        }
+        let (first, others) = (later.poll(cx), of_items.poll(cx));
+        if work.is_none() && first.is_ready() && others.is_ready() {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
+    })
+    .await;
+    Ok(Value::Null)
+}
+
+#[cfg(feature = "incremental-delivery")]
+fn opened() -> JsonWriter {
+    let mut out = JsonWriter::with_capacity(0);
+    out.raw("[");
+    out
+}
+
+#[cfg(feature = "incremental-delivery")]
+impl<'a> ItemTexts<'a> {
+    /// Sends the items that are there, and what these have to tell the client.
+    fn send(
+        &mut self,
+        env: &QueryEnv,
+        id: &StreamId<'_>,
+        later: &mut Later<'a>,
+        cx: &mut Context<'_>,
+    ) {
+        if self.in_text == 0 {
+            return;
+        }
+        let mut out = std::mem::replace(&mut self.out, opened());
+        out.raw("]");
+        self.in_text = 0;
+        id.items(response_of(env, Ok(out.finish())));
+        let passed = self.passed;
+        let is_sent = |number: Option<usize>| number.is_none_or(|number| number < passed);
+        for (number, item) in std::mem::take(&mut self.kept) {
+            if is_sent(number) {
+                let mut run = Run::Item(item);
+                let _ = run.poll(cx);
+                later.add(run);
+            } else {
+                self.kept.push((number, item));
+            }
+        }
+    }
 }
 
 /// Whether these are objects of the same type.

@@ -42,6 +42,8 @@ use crate::{
     schema::{IntrospectionMode, SchemaEnv},
     validation::{Limits, ValidationResult},
 };
+#[cfg(feature = "incremental-delivery")]
+use crate::resolver_utils::later::Outbox;
 
 /// Context for `SelectionSet`
 pub type ContextSelectionSet<'a> = ContextBase<'a, &'a Positioned<SelectionSet>>;
@@ -100,6 +102,9 @@ pub struct QueryEnvInner {
     pub(crate) requested: Requested,
     /// What the other requests of the same batch use up as well.
     pub(crate) batch: Option<Arc<Batch>>,
+    /// What is sent after the response, for an operation with `@defer` or `@stream`.
+    #[cfg(feature = "incremental-delivery")]
+    pub(crate) later: Option<Box<Outbox>>,
 }
 
 #[doc(hidden)]
@@ -171,6 +176,12 @@ impl QueryEnv {
         if !last.is_some_and(Answer::begin_anew) {
             self.start_with_new_answer();
         }
+    }
+
+    /// For what is sent after the response, with errors and counters of its own.
+    #[cfg(feature = "incremental-delivery")]
+    pub(crate) fn part(&self) -> Self {
+        Self(self.0.clone(), Some(Arc::default()))
     }
 
     /// For the first event, and the few after one with an error.

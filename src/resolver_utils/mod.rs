@@ -8,6 +8,8 @@ mod r#enum;
 mod field_return;
 mod fields;
 mod input;
+#[cfg(feature = "incremental-delivery")]
+pub(crate) mod later;
 #[allow(unsafe_code)]
 pub(crate) mod layout;
 mod list;

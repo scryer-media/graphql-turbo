@@ -78,11 +78,18 @@ resolvers = [
   "graphql-turbo-derive/resolvers",
 ]
 raw_value = ["serde_json", "graphql-turbo-value/raw_value"]
+# `@defer` and `@stream`, after a draft of the specification.
+incremental-delivery = ["resolvers", "graphql-turbo-parser/incremental-delivery"]
 # JSON is read and written with one of these two, and with sonic-rs if both are
 # enabled. The first one also brings the conversions from and to its types.
 serde_json = ["dep:serde_json", "graphql-turbo-value/serde_json"]
 regex = ["dep:regex", "dep:regex-syntax"]
 sonic-rs = ["graphql-turbo-value/sonic-rs"]
+
+[[bench]]
+name = "incremental_delivery"
+harness = false
+required-features = ["incremental-delivery"]
 
 [[bench]]
 harness = false

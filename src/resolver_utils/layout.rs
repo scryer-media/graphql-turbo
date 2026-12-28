@@ -1541,6 +1541,15 @@ impl<'a> Slice<'a> {
         self.len
     }
 
+    /// No more than the first `len` of them.
+    #[cfg(feature = "incremental-delivery")]
+    pub(super) fn first(self, len: usize) -> Self {
+        Self {
+            len: self.len.min(len),
+            ..self
+        }
+    }
+
     /// The item at `index`, or `null` if there are not that many.
     #[inline]
     pub(super) fn at(self, index: usize) -> View<'a> {

@@ -375,6 +375,9 @@ pub struct PreparedOperation {
     variables: DefinitionIndex,
     /// About how many bytes it takes beside the document it came from.
     size: AtomicUsize,
+    /// Whether something in it is to come after the response.
+    #[cfg(feature = "incremental-delivery")]
+    pub(crate) has_later: bool,
 }
 
 impl PreparedOperation {
@@ -445,7 +448,14 @@ impl PreparedOperation {
         }
         let variables = DefinitionIndex::new(&operation.node.variable_definitions);
         size += variables.size();
+        #[cfg(feature = "incremental-delivery")]
+        let has_later = has_later(&operation.node.selection_set.node)
+            || fragments
+                .values()
+                .any(|fragment| has_later(&fragment.node.selection_set.node));
         Ok(Self {
+            #[cfg(feature = "incremental-delivery")]
+            has_later,
             name,
             operation,
             fragments,
@@ -482,6 +492,22 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// The directives that decide whether a selection is there at all.
 fn is_condition(directive: &Directive) -> bool {
     matches!(&*directive.name.node, "skip" | "include")
+}
+
+/// Whether something in it is deferred or streamed.
+#[cfg(feature = "incremental-delivery")]
+fn has_later(selection_set: &SelectionSet) -> bool {
+    selection_set.items.iter().any(|selection| {
+        let mut directives = selection.node.directives().iter();
+        directives.any(|it| matches!(&*it.node.name.node, "defer" | "stream"))
+            || match &selection.node {
+                Selection::Field(field) => has_later(&field.node.selection_set.node),
+                Selection::FragmentSpread(_) => false,
+                Selection::InlineFragment(fragment) => {
+                    has_later(&fragment.node.selection_set.node)
+                }
+            }
+    })
 }
 
 /// Whether something in it can be skipped.

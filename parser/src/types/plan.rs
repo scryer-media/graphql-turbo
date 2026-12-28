@@ -92,6 +92,16 @@ pub struct Plan {
     /// Whether a resolver had to wait for something. Turns true for good, like
     /// the one before.
     pub waits: AtomicBool,
+    /// What is resolved once the text of the object is there.
+    #[cfg(feature = "incremental-delivery")]
+    pub later: Vec<Part>,
+}
+
+/// A part of an object that comes after the rest of it.
+#[cfg(feature = "incremental-delivery")]
+pub struct Part {
+    pub label: Option<String>,
+    pub plan: Plan,
 }
 
 pub const NOT_IMMEDIATE: u8 = 0;
@@ -139,6 +149,16 @@ const SETTLED: u8 = 1;
 const WAITS: u8 = 2;
 
 impl Settled {
+    /// For an object that is not done when its text is.
+    #[cfg(feature = "incremental-delivery")]
+    #[must_use]
+    pub fn waits() -> Self {
+        Self {
+            state: AtomicU8::new(WAITS),
+            asked: AtomicU32::new(0),
+        }
+    }
+
     #[inline]
     fn get(&self, look: impl FnOnce() -> Option<bool>) -> Option<bool> {
         match self.state.load(Ordering::Relaxed) {
@@ -457,6 +477,8 @@ mod tests {
             settled: Settled::default(),
             nested_waits: AtomicBool::new(false),
             waits: AtomicBool::new(false),
+            #[cfg(feature = "incremental-delivery")]
+            later: Vec::new(),
         })
     }
 

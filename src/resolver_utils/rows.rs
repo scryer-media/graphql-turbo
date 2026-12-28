@@ -351,6 +351,10 @@ pub(super) fn may_batch(
     if field.node.selection_set.node.items.is_empty() {
         return false;
     }
+    #[cfg(feature = "incremental-delivery")]
+    if scope.query_env.later.is_some() {
+        return false;
+    }
     (0..items.len())
         .find_map(|index| item_batches(&items.at(index), scope, field))
         .unwrap_or_default()

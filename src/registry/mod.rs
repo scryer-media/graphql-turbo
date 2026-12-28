@@ -622,6 +622,37 @@ impl Registry {
         registry
     }
 
+    /// `@defer` and `@stream`.
+    #[cfg(feature = "incremental-delivery")]
+    fn add_incremental_directives(&mut self) {
+        let mut add = |name, locations, arguments: &[(&'static str, &'static str)]| {
+            let mut args = IndexMap::default();
+            for (name, ty) in arguments {
+                add_input_value(&mut args, name, Text::Borrowed(ty));
+            }
+            self.add_directive(MetaDirective {
+                name: Text::Borrowed(name),
+                description: None,
+                locations,
+                args,
+                is_repeatable: false,
+                deprecation: Deprecation::NoDeprecated,
+                visible: None,
+                composable: None,
+            });
+        };
+        let arguments = [("if", "Boolean"), ("label", "String"), ("initialCount", "Int")];
+        add(
+            "defer",
+            vec![
+                __DirectiveLocation::FRAGMENT_SPREAD,
+                __DirectiveLocation::INLINE_FRAGMENT,
+            ],
+            &arguments[..2],
+        );
+        add("stream", vec![__DirectiveLocation::FIELD], &arguments);
+    }
+
     fn add_system_types(&mut self) {
         fn argument(
             name: &'static str,
@@ -663,6 +694,9 @@ impl Registry {
             visible: None,
             composable: None,
         });
+
+        #[cfg(feature = "incremental-delivery")]
+        self.add_incremental_directives();
 
         self.add_directive(MetaDirective {
             name: Text::Borrowed("deprecated"),

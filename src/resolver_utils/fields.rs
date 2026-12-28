@@ -15,6 +15,8 @@ use graphql_turbo_value::{Key, Mark, Spot, TextRow};
 
 #[cfg(feature = "dynamic-schema")]
 use crate::resolver_utils::container::OfNames;
+#[cfg(feature = "incremental-delivery")]
+use crate::resolver_utils::later::{Outbox, Run, early, give, stay_object};
 use crate::{
     Context, ContextSelectionSet, Error, ErrorCode, JsonWriter, Positioned, QueryPathNode,
     ServerError, ServerResult, Value,
@@ -85,6 +87,12 @@ pub(super) trait Owner: Send + Sync {
     fn ctx(&self) -> &ContextSelectionSet<'_>;
 
     fn end(&self, result: ServerResult<Value>) -> ServerResult<Value>;
+
+    /// The plan, if it is not the one of the selection set.
+    #[cfg(feature = "incremental-delivery")]
+    fn plan(&self) -> Option<&Plan> {
+        None
+    }
 }
 
 impl Owner for &ContextSelectionSet<'_> {
@@ -114,13 +122,20 @@ impl<'a> Asked<'a> {
         ctx: &'a ContextSelectionSet<'a>,
         object: F::Object<'a>,
         root: Option<Root>,
+        #[cfg(feature = "incremental-delivery")] own: Option<&'a Plan>,
     ) -> ServerResult<Self> {
         let order = if root == Some(Root::Mutation) || F::any(object).is_serial() {
             Order::InTurn
         } else {
             Order::Together
         };
+        #[cfg(not(feature = "incremental-delivery"))]
         let plan = WriteScope::new(ctx).plan::<F>(&ctx.item.node, object)?;
+        #[cfg(feature = "incremental-delivery")]
+        let plan = match own {
+            Some(plan) => plan,
+            None => WriteScope::new(ctx).plan::<F>(&ctx.item.node, object)?,
+        };
         Ok(Self {
             plan,
             order,
@@ -196,7 +211,13 @@ pub(super) fn resolve_form<'a, F: Form, O: Owner + 'a>(
 ) -> impl Future<Output = ServerResult<Value>> + Send + 'a {
     async move {
         let ctx = owner.ctx();
-        let result = match Asked::of::<F>(ctx, F::near(object), root) {
+        let result = match Asked::of::<F>(
+            ctx,
+            F::near(object),
+            root,
+            #[cfg(feature = "incremental-delivery")]
+            owner.plan(),
+        ) {
             Ok(asked) => {
                 let object = &object;
                 let contexts;
@@ -282,6 +303,20 @@ fn is_told(scope: &WriteScope<'_>, type_name: &str, planned: &PlannedField) -> b
 struct LateField<'a> {
     hole: usize,
     resolver: Resolver<'a>,
+}
+
+/// The place of a field whose text is there, but which is not done.
+#[cfg(feature = "incremental-delivery")]
+const STAYS: usize = usize::MAX;
+
+#[cfg(feature = "incremental-delivery")]
+impl<'a> LateField<'a> {
+    fn stays(resolver: Resolver<'a>) -> Option<Self> {
+        Some(Self {
+            hole: STAYS,
+            resolver,
+        })
+    }
 }
 
 /// A field that has nothing but a resolver.
@@ -646,6 +681,9 @@ enum Step {
     Rest,
     /// The text is there but for a few fields.
     WaitLate,
+    /// The object gave its text, and is not done.
+    #[cfg(feature = "incremental-delivery")]
+    Stays,
 }
 
 /// How far the fields of an object are.
@@ -850,7 +888,20 @@ impl<'a> Fields<'a> {
         let Some(field) = &mut self.late[at] else {
             return Ok(Turn::Not);
         };
+        #[cfg(feature = "incremental-delivery")]
+        if field.hole == STAYS {
+            return Ok(Turn::Not);
+        }
         let Poll::Ready(value) = field.resolver.poll(cx, scope)? else {
+            #[cfg(feature = "incremental-delivery")]
+            if let Some(value) = early(scope.query_env) {
+                if let Some(out) = &mut self.out {
+                    out.fill(field.hole, value);
+                    scope.check(out).map_err(|err| *err)?;
+                }
+                field.hole = STAYS;
+                return Ok(Turn::Done);
+            }
             return Ok(Turn::Waits);
         };
         if let Some(out) = &mut self.out {
@@ -918,6 +969,13 @@ impl<'a> Fields<'a> {
             return self.poll_plain(at, cx, set);
         };
         let Poll::Ready(value) = future.as_mut().poll(cx) else {
+            #[cfg(feature = "incremental-delivery")]
+            if let Some(value) = early(set.scope.query_env) {
+                if let Slot::Open(left) = std::mem::replace(&mut self.slots[at], Slot::Written) {
+                    self.late.push(LateField::stays(left));
+                }
+                return self.take_in(at, Came::Value(value), cx, set);
+            }
             return Ok(false);
         };
         self.take_in(at, Came::Value(value?.unwrap_or_default()), cx, set)
@@ -991,6 +1049,11 @@ impl<'a> Fields<'a> {
             }
         };
         if let Some(left) = left {
+            #[cfg(feature = "incremental-delivery")]
+            if let Some(value) = early(set.scope.query_env) {
+                self.late.push(LateField::stays(left));
+                return self.take_in(at, Came::Value(value), cx, set);
+            }
             self.slots[at] = Slot::Open(left);
             return Ok(false);
         }
@@ -1460,6 +1523,12 @@ fn start_late<'a, F: Form>(
     let Some(resolver) = poll_left(left, &mut cx, out)? else {
         return Ok(false);
     };
+    #[cfg(feature = "incremental-delivery")]
+    if let Some(value) = early(set.scope.query_env) {
+        out.put(value);
+        late.push(LateField::stays(resolver));
+        return Ok(false);
+    }
     let hole = out.hole();
     late.push(Some(LateField { hole, resolver }));
     Ok(true)
@@ -1489,7 +1558,50 @@ impl<'a> Open<'a> {
         set: &Set<'a, F>,
         contexts: &'a [Context<'a>],
     ) -> Poll<ServerResult<Value>> {
+        #[cfg(feature = "incremental-delivery")]
+        if self.fields.step == Step::Stays {
+            return match self.fields.late.first_mut() {
+                Some(Some(left)) => left.resolver.poll(cx, &set.scope),
+                _ => Poll::Ready(Ok(Value::Null)),
+            };
+        }
+        #[cfg(feature = "incremental-delivery")]
+        if let Some(outbox) = &set.scope.query_env.later {
+            return match self.fields.poll(cx, &mut self.level, set, contexts) {
+                Poll::Ready(Ok(value)) => self.stay(outbox, value, set),
+                polled => polled,
+            };
+        }
         self.fields.poll(cx, &mut self.level, set, contexts)
+    }
+
+    /// Gives the text, and goes on with what is left if there is any.
+    #[cfg(feature = "incremental-delivery")]
+    #[inline(never)]
+    fn stay<F: Form>(
+        &mut self,
+        outbox: &Outbox,
+        value: Value,
+        set: &Set<'a, F>,
+    ) -> Poll<ServerResult<Value>> {
+        let late = std::mem::take(&mut self.fields.late);
+        let kept = late.into_iter().flatten().filter_map(|field| match field {
+            LateField {
+                hole: STAYS,
+                resolver: Resolver::Whole(future),
+            } => Some(Run::Field(future)),
+            _ => None,
+        });
+        let kept: Vec<_> = kept.collect();
+        let parts = &set.plan.later;
+        if parts.is_empty() && kept.is_empty() {
+            return Poll::Ready(Ok(value));
+        }
+        let left = stay_object::<F>(set.ctx, set.object, parts, kept);
+        self.fields.late = vec![LateField::stays(Resolver::Whole(left))];
+        self.fields.step = Step::Stays;
+        give(outbox, value);
+        Poll::Pending
     }
 }
 

@@ -142,6 +142,13 @@ impl<'a> SideBySide<'a> {
         self.is_begun = false;
     }
 
+    /// There are more children than there were.
+    #[cfg(feature = "incremental-delivery")]
+    #[inline]
+    pub(crate) fn has_more(&mut self) {
+        self.is_begun = false;
+    }
+
     /// Notes how many wait now, and tells the request.
     #[inline]
     fn set_waiting(&mut self, waiting: u32) {
