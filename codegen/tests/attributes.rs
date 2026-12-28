@@ -732,3 +732,22 @@ fn variants_with_one_type() {
         );
     }
 }
+
+/// What a macro cannot make sense of is an error of the compiler, and not a panic.
+#[test]
+fn what_is_not_understood_is_an_error() {
+    for (kind, item, expected) in [
+        (
+            MacroKind::SimpleObject,
+            "#[graphql(directive = twice(1))] struct A { b: i32 }",
+            "A directive is applied as `[path::]directive_name::apply(arguments)`.",
+        ),
+        (
+            MacroKind::Union,
+            "#[graphql(concrete(name = \"B\", params(i32)))] enum A<T> { B(names!(T)), C(D<T>) }",
+            "A member of a union with type parameters is a type with a name.",
+        ),
+    ] {
+        assert_eq!(errors(kind, "", item), [expected], "{item}");
+    }
+}

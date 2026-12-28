@@ -637,13 +637,16 @@ impl Request {
     }
 }
 
-/// How a request says which limits it is held to, if it does: itself, or in its data, or
-/// else in that of its session. For a batch it is settled by [`share_limits`] already.
+/// How a request says which limits it is held to, if it does: in its data, or else in that
+/// of its session. The requests of a batch use up the limits together, so for them
+/// [`share_limits`] settled it: an extension can hold one of them to those of the schema,
+/// and not free it of them.
 fn marked(request: &Request, extensions: &Extensions) -> Option<LimitMode> {
-    if request.batch.is_some() {
-        return request.limit_mode;
+    let own = extensions.limit_mode();
+    match &request.batch {
+        Some(batch) if own != Some(LimitMode::Strict) => batch.limit_mode,
+        _ => own,
     }
-    request.limit_mode.or_else(|| extensions.limit_mode())
 }
 
 /// See [`QueryEnvInner::has_many_fields`]. Fewer than these are no more than that
@@ -674,20 +677,7 @@ async fn prepare_request(
     checks: &Checks,
 ) -> PreparedRequest {
     if !extensions.is_empty() {
-        // The requests of a batch use up the limits together. So an extension can hold one
-        // of them to those of the schema, and not free it of them.
-        let settled = request
-            .batch
-            .is_some()
-            .then(|| request.limit_mode.unwrap_or(checks.limit_mode));
         extensions.prepare_request(request).await?;
-        if let Some(settled) = settled {
-            request.limit_mode = Some(if request.is_marked_strict() {
-                LimitMode::Strict
-            } else {
-                settled
-            });
-        }
     }
     // Later the cache may have the text.
     let query_bytes = u32::try_from(request.query.len()).unwrap_or(u32::MAX);
@@ -744,10 +734,12 @@ async fn prepare_request(
         let limits = InForce::new(schema_env, mode).limits;
         if let Some(known) = &known {
             let text = matches!(origin, Origin::Text).then_some(&*request.query);
-            return parsed_before(known, limits, text);
+            return parsed_before(&known.document, known.items, limits, text);
         }
-        if let Some(document) = parsed_query {
-            return Ok(document);
+        if let Some(ahead) = parsed_query {
+            // One that the server parsed itself is not counted.
+            let items = ahead.items.unwrap_or(0);
+            return parsed_before(&ahead.document, items, limits, Some(&request.query));
         }
         let batch = request.batch.as_deref();
         let (document, items) = parse_document(&request.query, limits, batch)?;

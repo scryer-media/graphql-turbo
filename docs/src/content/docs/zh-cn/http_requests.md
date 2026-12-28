@@ -67,7 +67,7 @@ Resolver 用 [`Context::insert_http_header`](context.md#响应头) 设置头。`
 
 ## 请求有变化的内容
 
-启用特性 `persisted-queries` 后，`conditional_get(true)` 使 `GET` 请求的响应带有 `ETag`。客户端发回这个标签时，如果响应仍然相同，就会得到没有正文的 `304 Not Modified`。详见[缓存控制](cache_control.md#条件请求)。
+`conditional_get(true)` 使 `GET` 请求的响应带有 `ETag`。客户端发回这个标签时，如果响应仍然相同，就会得到没有正文的 `304 Not Modified`。详见[缓存控制](cache_control.md#条件请求)。
 
 ## 压缩
 

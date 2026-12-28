@@ -29,7 +29,7 @@ use visitor::{VisitorNil, visit};
 #[cfg(feature = "dynamic-schema")]
 use crate::dynamic::Types;
 use crate::{
-    CacheControl, ErrorCode, LimitKind, ServerError, Variables,
+    CacheControl, ErrorCode, ServerError, Variables,
     budget::{Steps, Values},
     document_cache::{KnownDocument, selected_operation},
     parser::types::ExecutableDocument,
@@ -337,12 +337,6 @@ fn visit_all_rules<'a>(ctx: &mut VisitorContext<'a>, doc: &'a ExecutableDocument
     visit(&mut visitor, ctx, doc);
 }
 
-/// The error for the steps of `limit_field_comparisons`, with the code of what took them.
-#[cold]
-fn too_many_steps(limits: &Limits, code: ErrorCode, message: &'static str) -> ServerError {
-    ServerError::coded(code, message, None).with_limit(LimitKind::FieldComparisons, limits, None)
-}
-
 /// What the rules found.
 fn outcome(ctx: VisitorContext<'_>, limits: &Limits) -> Result<Misfits, Vec<ServerError>> {
     if ctx.reached.is_exhausted() {
@@ -353,10 +347,11 @@ fn outcome(ctx: VisitorContext<'_>, limits: &Limits) -> Result<Misfits, Vec<Serv
         )]);
     }
     if ctx.comparisons.is_exhausted() {
-        return Err(vec![too_many_steps(
-            limits,
+        return Err(vec![limits.refuse(
             ErrorCode::TooManyFieldComparisons,
             "Too many combinations of fields that are merged with each other.",
+            None,
+            None,
         )]);
     }
     if ctx.values.is_used_up() {
@@ -366,14 +361,12 @@ fn outcome(ctx: VisitorContext<'_>, limits: &Limits) -> Result<Misfits, Vec<Serv
     let misfits = ctx.misfits;
     let mut errors = ctx.errors.into_iter().map(Into::into).collect::<Vec<_>>();
     if is_stopped {
-        errors.push(
-            ServerError::coded(
-                ErrorCode::TooManyValidationErrors,
-                "Too many validation errors. The rest of the document was not checked.",
-                None,
-            )
-            .with_limit(LimitKind::ValidationErrors, limits, None),
-        );
+        errors.push(limits.refuse(
+            ErrorCode::TooManyValidationErrors,
+            "Too many validation errors. The rest of the document was not checked.",
+            None,
+            None,
+        ));
     }
     if errors.is_empty() {
         Ok(misfits)

@@ -7,7 +7,7 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use super::{Counters, Meter};
-use crate::{ErrorCode, LimitKind, ServerError, validation::Limits};
+use crate::{ErrorCode, ServerError, validation::Limits};
 
 /// How many selections went into the plans of a request.
 ///
@@ -84,13 +84,13 @@ impl Counters {
 
 fn too_many(limits: &Limits) -> ServerError {
     let limit = limits.selections;
-    ServerError::coded(
+    limits.refuse(
         ErrorCode::TooManySelections,
         format!(
             "The query has more than `{limit}` selections if each counts for every type of \
              object it is resolved on"
         ),
         None,
+        None,
     )
-    .with_limit(LimitKind::Selections, limits, None)
 }

@@ -213,7 +213,7 @@ async fn the_error_of_a_value_in_an_object_below_each_wrapper() {
     let missing = "field \"id\" of type \"Int!\" is required but not provided";
     let no_kind = "enumeration type \"Kind\" does not contain the value \"ELM\"";
     let unknown = "unknown field \"other\" of type \"Tree\"";
-    let one = "Oneof input objects requires have exactly one field";
+    let one = "Oneof input objects require exactly one field";
     let not_null = "Oneof Input Objects require that exactly one field must be supplied and that field must not be null";
     let cases: Vec<(Json, Fault)> = vec![
         (

@@ -73,10 +73,9 @@ assert_eq!(response.errors[0].sent_code().as_deref(), Some("ALIAS_LIMIT_EXCEEDED
 
 请求的模式取以下各项中第一个有设置的：
 
-1. `Request::limit_mode`，或者用于批量请求中所有请求的 `BatchRequest::limit_mode`。
-2. 请求数据中的 `LimitMode`。
-3. 会话数据中的 `LimitMode`，例如 WebSocket 的 `on_connection_init` 所返回的数据。
-4. `SchemaBuilder::limit_mode`，未设置时为 `Strict`。传给 `SchemaBuilder::data` 的 `LimitMode` 不起作用。
+1. 请求数据中的 `LimitMode`。`Request::limit_mode` 会把它放入请求数据，`BatchRequest::limit_mode` 则对批量请求中的所有请求这样做。多次设置时，以最后一次为准。
+2. 会话数据中的 `LimitMode`，例如 WebSocket 的 `on_connection_init` 所返回的数据。
+3. `SchemaBuilder::limit_mode`，未设置时为 `Strict`。传给 `SchemaBuilder::data` 的 `LimitMode` 不起作用。
 
 客户端发送的任何内容都不能设置该模式。使用集成时，可以在确认发送者身份之后，通过 `request_data` 将 `LimitMode` 放入请求数据。一个批量请求只有一种模式：只要其中有一个请求是 `Strict`，所有请求就都是 `Strict`。
 

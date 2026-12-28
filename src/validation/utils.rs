@@ -563,7 +563,7 @@ fn incomplete(
 /// an error of the field that has the argument.
 fn one_of_error(fields: Fields<'_>) -> Option<&'static str> {
     match fields.only() {
-        None => Some("Oneof input objects requires have exactly one field"),
+        None => Some("Oneof input objects require exactly one field"),
         Some(value) if value.is_null() => Some(
             "Oneof Input Objects require that exactly one field must be supplied and that field must not be null",
         ),

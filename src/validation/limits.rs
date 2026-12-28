@@ -4,7 +4,7 @@
 //! What a schema says about how requests are checked.
 
 use crate::{
-    LimitKind,
+    ErrorCode, LimitKind, Pos, ServerError,
     int_width::InputRules,
     parser::{self, ItemBudget},
     registry::SchemaError,
@@ -372,6 +372,20 @@ impl Limits {
             LimitKind::ExecutionErrors => self.execution_errors,
             LimitKind::ResponseBytes => self.response_bytes,
         })
+    }
+
+    /// The error for something that is past the limit its `code` is about, see
+    /// [`ServerError::past_limit`].
+    #[cold]
+    pub(crate) fn refuse(
+        &self,
+        code: ErrorCode,
+        message: impl Into<String>,
+        pos: Option<Pos>,
+        actual: Option<usize>,
+    ) -> ServerError {
+        let limit = code.limit_kind().and_then(|kind| self.of(kind));
+        ServerError::past_limit(code, message, pos, limit, actual)
     }
 }
 

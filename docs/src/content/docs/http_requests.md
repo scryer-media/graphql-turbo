@@ -67,7 +67,7 @@ A resolver sets headers with [`Context::insert_http_header`](context.md#headers)
 
 ## Requests for what has changed
 
-With the feature `persisted-queries`, `conditional_get(true)` gives the response to a `GET` request an `ETag`, and a client that sends the tag back gets `304 Not Modified` with no body if the response is still the same. [Cache control](cache_control.md#requests-for-what-has-changed) has the details.
+`conditional_get(true)` gives the response to a `GET` request an `ETag`, and a client that sends the tag back gets `304 Not Modified` with no body if the response is still the same. [Cache control](cache_control.md#requests-for-what-has-changed) has the details.
 
 ## Compression
 

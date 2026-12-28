@@ -164,7 +164,7 @@ impl Subscription {
     impl_set_visible!();
     impl_directive!();
 
-    /// Add an field to the object
+    /// Add a field to the object
     #[inline]
     pub fn field(mut self, field: SubscriptionField) -> Self {
         let name = field.name.clone();

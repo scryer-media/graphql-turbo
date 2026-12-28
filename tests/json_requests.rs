@@ -570,7 +570,8 @@ pub async fn test_get_requests_are_queries() {
         const ALL: &str = "query=query%20Q%7B__typename%7Dmutation%20M%7Bchange%7D\
             subscription%20S%7Becho(value:1)%7D&operationName=";
         for (name, status) in [("Q", 200), ("M", 405), ("S", 405)] {
-            let request = || parse_query_string(&format!("{ALL}{name}")).unwrap();
+            let request =
+                || parse_query_string(&format!("{ALL}{name}"), &RequestOptions::default()).unwrap();
             let streamed = executor.execute_stream(request(), None).next().await;
             for response in [executor.execute(request()).await, streamed.unwrap()] {
                 assert_eq!(response.http_status(), status, "{name} {response:?}");

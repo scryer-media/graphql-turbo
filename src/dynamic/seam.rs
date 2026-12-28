@@ -429,8 +429,8 @@ fn with_type(given: Given<'_>) -> Option<(&FieldValue<'_>, &str)> {
 fn show_object<'a>(env: &'a SchemaEnv, ty: &str, value: &'a FieldValue<'a>) -> View<'a> {
     match env.types.by_name.get(ty) {
         Some(Type::Object(object)) => View::named(NamedObject { object, value }),
-        Some(_) => wrong(format!("internal: type \"{ty}\" is not object")),
-        None => wrong(format!("internal: object \"{ty}\" does not registered")),
+        Some(_) => wrong(format!("internal: type \"{ty}\" is not an object")),
+        None => wrong(format!("internal: object \"{ty}\" is not registered")),
     }
 }
 

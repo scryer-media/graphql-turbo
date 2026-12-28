@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
-use core::panic;
-
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::Error;
@@ -62,7 +60,7 @@ fn expand(union_args: &args::Union, mode: Mode) -> GeneratorResult<TokenStream> 
         &crate_name,
         &union_args.directives,
         TypeDirectiveLocation::Union,
-    );
+    )?;
 
     let mut lazy_types = Vec::new();
 
@@ -144,7 +142,7 @@ fn expand(union_args: &args::Union, mode: Mode) -> GeneratorResult<TokenStream> 
             }
         } else {
             code! {[crate_name, ty]
-                if let #crate_name::registry::MetaType::Union { possible_types: possible_types2, .. } =
+                if let ::std::option::Option::Some(#crate_name::registry::MetaType::Union { possible_types: possible_types2, .. }) =
                     registry.create_fake_output_type::<#ty>() {
                     ::std::iter::Extend::extend(&mut possible_types, possible_types2);
                 }
@@ -275,56 +273,57 @@ fn expand(union_args: &args::Union, mode: Mode) -> GeneratorResult<TokenStream> 
                 None
             };
 
-            let lazy_types = lazy_types
-                .clone()
-                .into_iter()
-                .map(|mut l| {
-                    match &mut l.ty {
-                        syn::Type::Path(p) => {
-                            let last_segment = p.path.segments.last_mut().unwrap();
-
-                            match last_segment.arguments {
-                                syn::PathArguments::None => {
-                                    if let Some(idx) = type_params
-                                        .iter()
-                                        .position(|p| p.ident == last_segment.ident)
-                                    {
-                                        let param = &params[idx];
-                                        l.ty = syn::parse2::<syn::Type>(quote!(#param)).unwrap();
-                                    }
-                                }
-                                syn::PathArguments::AngleBracketed(ref mut inner) => {
-                                    for arg in &mut inner.args {
-                                        let ty = match arg {
-                                            syn::GenericArgument::Type(t) => t,
-                                            syn::GenericArgument::AssocType(a) => &mut a.ty,
-                                            _ => continue,
-                                        };
-
-                                        // Check if the type is a generic parameter which we should
-                                        // convert to a concrete type
-                                        if let syn::Type::Path(ty_path) = ty
-                                            && let Some(idx) = type_params.iter().position(|p| {
-                                                p.ident == ty_path.path.segments[0].ident
-                                            })
-                                        {
-                                            let param = &params[idx];
-                                            *ty = syn::parse2::<syn::Type>(quote!(#param)).unwrap();
-                                        }
-                                    }
-                                }
-                                _ => unreachable!(),
+            let given = |path: &syn::Path| {
+                let first = &path.segments.first()?.ident;
+                let at = type_params.iter().position(|param| param.ident == *first)?;
+                params.get(at)
+            };
+            let mut lazy_types = lazy_types.clone();
+            for lazy in &mut lazy_types {
+                let ty = &mut lazy.ty;
+                let refused = "A member of a union with type parameters is a type with a name.";
+                let refused = Error::new_spanned(&*ty, refused);
+                let syn::Type::Path(path) = ty else {
+                    return Err(refused.into());
+                };
+                let whole = given(&path.path).filter(|_| path.path.segments.len() == 1);
+                match path
+                    .path
+                    .segments
+                    .last_mut()
+                    .map(|last| &mut last.arguments)
+                {
+                    Some(syn::PathArguments::None) => {
+                        if let Some(param) = whole {
+                            *ty = syn::Type::Path(syn::TypePath {
+                                attrs: Vec::new(),
+                                qself: None,
+                                path: param.clone(),
+                            });
+                        }
+                    }
+                    Some(syn::PathArguments::AngleBracketed(inner)) => {
+                        for arg in &mut inner.args {
+                            let (syn::GenericArgument::Type(ty)
+                            | syn::GenericArgument::AssocType(syn::AssocType { ty, .. })) = arg
+                            else {
+                                continue;
+                            };
+                            // A parameter stands for the type that is given for it.
+                            if let syn::Type::Path(path) = ty
+                                && let Some(param) = given(&path.path)
+                            {
+                                *ty = syn::Type::Path(syn::TypePath {
+                                    attrs: Vec::new(),
+                                    qself: None,
+                                    path: param.clone(),
+                                });
                             }
                         }
-                        syn::Type::Macro(_) => {
-                            panic!("Macro types with generics are not supported yet")
-                        }
-                        _ => unreachable!(),
-                    };
-
-                    l
-                })
-                .collect::<Vec<_>>();
+                    }
+                    _ => return Err(refused.into()),
+                }
+            }
 
             let registry_types = registry_types(lazy_types.clone());
             let possible_types = possible_types(lazy_types.clone());

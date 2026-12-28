@@ -114,7 +114,7 @@ pub fn register_args(
                 crate_name,
                 &arg.directives,
                 TypeDirectiveLocation::ArgumentDefinition,
-            ),
+            )?,
         ))
     };
     args.iter().map(register).collect()
@@ -233,7 +233,7 @@ impl Resolvers<'_> {
                     crate_name,
                     &field.directives,
                     TypeDirectiveLocation::FieldDefinition,
-                ),
+                )?,
                 to_list: self.complex,
             },
         );

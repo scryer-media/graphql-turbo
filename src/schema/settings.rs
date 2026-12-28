@@ -630,7 +630,7 @@ macro_rules! shared_setters {
         /// variables of a request does not count.
         ///
         /// [`Request::parsed_query`](crate::Request::parsed_query) knows no schema, and goes by
-        /// the default.
+        /// the default. If that is more than the schema allows, the schema refuses the request.
         ///
         /// ```
         /// use graphql_turbo::*;

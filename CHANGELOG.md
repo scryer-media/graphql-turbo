@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `http::parse_query_string` takes the `RequestOptions` as its second argument.
+- `Request::limit_mode` and `BatchRequest::limit_mode` put the `LimitMode` into the data of
+  the request, and are no setting beside it. If a request has both, the last one counts;
+  the method used to go before the data.
+- The errors `ALIAS_LIMIT_EXCEEDED` and `TOO_MANY_NESTED_DIRECTIVES` have `actual` beside
+  `limit` in their `extensions`, as those of the depth and the complexity do.
+- `RequestOptions::conditional_get`, `Request::conditional` and the settings for headers with
+  credentials are there without the feature `persisted-queries`.
+- `ApolloTracing` measures with a clock that is never set back. `startTime` and `endTime` are
+  the time of day as before, and each `duration` is a number, never `null` or negative.
+- The message for a `OneofObject` with none or several of its fields is "Oneof input objects
+  require exactly one field".
+- `registry::Registry::create_fake_output_type` and `create_fake_input_type` return an
+  `Option`, and `create_fake_subscription_type` is gone.
 - The extensions `Logger`, `Tracing` and `OpenTelemetry` have one type for what they tell,
   `extensions::TellOptions`, and take it with `with_options`.
   `Tracing::config().with_document(true).with_trace_scalars(true)` is
@@ -300,6 +314,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `RequestOptions::max_json_values` holds for the `variables` and the `extensions` in the URL
+  of a `GET` request as well.
+- A document that `Request::parsed_query` parsed ahead is held to `limit_document_items` of the
+  schema that runs it.
+- What a macro cannot read is an error at that place, where the macro panicked: a directive
+  that is not applied as `name::apply(..)`, and a member of a `Union` with
+  `concrete` whose type is written as a macro.
 - A dynamic schema checks the values of a request where it reads them if an extension
   answers for the validation without running it, or if the validation is not `Strict`.
 - The function for the complexity of a field in a dynamic schema has the arguments that the

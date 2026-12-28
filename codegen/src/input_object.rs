@@ -52,12 +52,12 @@ fn expand(
         &crate_name,
         &object_args.directives,
         TypeDirectiveLocation::InputObject,
-    );
+    )?;
     let s = match &object_args.data {
         Data::Struct(s) => s,
         _ => {
             return Err(
-                Error::new_spanned(ident, "InputObject can only be applied to an struct.").into(),
+                Error::new_spanned(ident, "InputObject can only be applied to a struct.").into(),
             );
         }
     };
@@ -110,7 +110,11 @@ fn expand(
 
     let mut names = Names::of(Named::Field);
     for field in &s.fields {
-        let ident = field.ident.as_ref().unwrap();
+        let Some(ident) = &field.ident else {
+            return Err(
+                Error::new_spanned(&field.ty, "A field of an input object has a name.").into(),
+            );
+        };
         let ty = &field.ty;
         let name = field.name.clone().unwrap_or_else(|| {
             object_args
@@ -322,7 +326,7 @@ fn expand(
                     &crate_name,
                     &field.directives,
                     TypeDirectiveLocation::InputFieldDefinition,
-                ),
+                )?,
             ));
         }
 

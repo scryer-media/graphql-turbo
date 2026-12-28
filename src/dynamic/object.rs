@@ -105,7 +105,7 @@ impl Object {
     impl_directive!();
     impl_set_cache_control!();
 
-    /// Add an field to the object
+    /// Add a field to the object
     #[inline]
     pub fn field(mut self, field: Field) -> Self {
         let name = field.name.clone();

@@ -13,16 +13,13 @@ static PREFLIGHT_HEADERS: [Cow<'static, str>; 2] = [
     Cow::Borrowed("apollo-require-preflight"),
 ];
 
-#[cfg(feature = "persisted-queries")]
 static CREDENTIAL_HEADERS: [Cow<'static, str>; 2] =
     [Cow::Borrowed("authorization"), Cow::Borrowed("cookie")];
 
 /// See [`RequestOptions::etag_seed`].
-#[cfg(feature = "persisted-queries")]
 #[derive(Clone, Copy)]
 pub(crate) struct EtagSeed(pub(crate) u64);
 
-#[cfg(feature = "persisted-queries")]
 impl std::fmt::Debug for EtagSeed {
     // With it, someone could look for two responses with one tag.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -109,8 +106,6 @@ pub struct RequestOptions {
     /// The hash has a seed that is another one in each process. See
     /// [`etag_seed`](RequestOptions::etag_seed) for several servers, or for tags that
     /// are still good after a restart.
-    #[cfg(feature = "persisted-queries")]
-    #[cfg_attr(docsrs, doc(cfg(feature = "persisted-queries")))]
     pub conditional_get: bool,
     /// The headers that say who the client is, for
     /// [`conditional_get`](RequestOptions::conditional_get). `authorization` and
@@ -122,11 +117,8 @@ pub struct RequestOptions {
     /// these, and
     /// [`only_credential_headers`](RequestOptions::only_credential_headers) replaces
     /// them.
-    #[cfg(feature = "persisted-queries")]
-    #[cfg_attr(docsrs, doc(cfg(feature = "persisted-queries")))]
     pub credential_headers: Cow<'static, [Cow<'static, str>]>,
     /// See [`etag_seed`](RequestOptions::etag_seed).
-    #[cfg(feature = "persisted-queries")]
     pub(crate) etag_seed: Option<EtagSeed>,
 }
 
@@ -142,11 +134,8 @@ impl Default for RequestOptions {
             preflight_headers: Cow::Borrowed(&PREFLIGHT_HEADERS),
             accept_check: true,
             legacy_status: false,
-            #[cfg(feature = "persisted-queries")]
             conditional_get: false,
-            #[cfg(feature = "persisted-queries")]
             credential_headers: Cow::Borrowed(&CREDENTIAL_HEADERS),
-            #[cfg(feature = "persisted-queries")]
             etag_seed: None,
         }
     }
@@ -295,8 +284,6 @@ impl RequestOptions {
     /// assert_eq!(response.status(), 304);
     /// # });
     /// ```
-    #[cfg(feature = "persisted-queries")]
-    #[cfg_attr(docsrs, doc(cfg(feature = "persisted-queries")))]
     #[must_use]
     pub fn conditional_get(self, conditional_get: bool) -> Self {
         Self {
@@ -320,8 +307,6 @@ impl RequestOptions {
     ///     ["authorization", "cookie", "x-api-key"]
     /// );
     /// ```
-    #[cfg(feature = "persisted-queries")]
-    #[cfg_attr(docsrs, doc(cfg(feature = "persisted-queries")))]
     #[must_use]
     pub fn also_credential_headers<H: Into<Cow<'static, str>>>(
         mut self,
@@ -347,8 +332,6 @@ impl RequestOptions {
     ///     .only_credential_headers(["x-api-key"]);
     /// assert_eq!(options.credential_headers.as_ref(), ["x-api-key"]);
     /// ```
-    #[cfg(feature = "persisted-queries")]
-    #[cfg_attr(docsrs, doc(cfg(feature = "persisted-queries")))]
     #[must_use]
     pub fn only_credential_headers<H: Into<Cow<'static, str>>>(
         self,
@@ -371,8 +354,6 @@ impl RequestOptions {
     /// cryptographic one, and someone who knows the seed and has a say in the
     /// responses could make two that have one tag. The features that choose the hash
     /// function of the tables choose this one too.
-    #[cfg(feature = "persisted-queries")]
-    #[cfg_attr(docsrs, doc(cfg(feature = "persisted-queries")))]
     #[must_use]
     pub fn etag_seed(self, seed: u64) -> Self {
         Self {

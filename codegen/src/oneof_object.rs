@@ -51,7 +51,7 @@ fn expand(
         &crate_name,
         &object_args.directives,
         TypeDirectiveLocation::InputObject,
-    );
+    )?;
     let type_name = object_args
         .input_name
         .clone()
@@ -140,7 +140,7 @@ fn expand(
                     &crate_name,
                     &variant.directives,
                     TypeDirectiveLocation::InputFieldDefinition,
-                ),
+                )?,
             ));
         }
 

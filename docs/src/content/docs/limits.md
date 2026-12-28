@@ -73,10 +73,9 @@ The safe maximum is not the same as no limit. It is meant to be as far as one re
 
 A request has the mode that the first of these says:
 
-1. `Request::limit_mode`, or `BatchRequest::limit_mode` for all requests of a batch.
-2. A `LimitMode` in the data of the request.
-3. A `LimitMode` in the data of its session, such as what `on_connection_init` returns for a WebSocket.
-4. `SchemaBuilder::limit_mode`, which is `Strict` unless you say otherwise. A `LimitMode` that is given to `SchemaBuilder::data` does nothing.
+1. A `LimitMode` in the data of the request. `Request::limit_mode` puts it there, and `BatchRequest::limit_mode` does so for all requests of a batch. The last one that is set counts.
+2. A `LimitMode` in the data of its session, such as what `on_connection_init` returns for a WebSocket.
+3. `SchemaBuilder::limit_mode`, which is `Strict` unless you say otherwise. A `LimitMode` that is given to `SchemaBuilder::data` does nothing.
 
 Nothing that a client sends sets the mode. With an integration, `request_data` can put a `LimitMode` into the data of a request once you know who sent it. A batch has one mode: if any of its requests is `Strict`, all of them are.
 

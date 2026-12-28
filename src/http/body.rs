@@ -30,7 +30,17 @@ use crate::{
 ///
 /// Such a request can only have a query, never a mutation or a subscription. See
 /// [`Request::queries_only`](Request#structfield.queries_only).
-pub fn parse_query_string(input: &str) -> Result<Request, ParseRequestError> {
+///
+/// # Errors
+///
+/// [`ParseRequestError::InvalidRequest`] if `variables` or `extensions` is not JSON,
+/// [`ParseRequestError::TooManyValues`] if one of them has more values than
+/// [`max_json_values`](RequestOptions#structfield.max_json_values), and
+/// [`ParseRequestError::NotARequest`] for everything else that is wrong.
+pub fn parse_query_string(
+    input: &str,
+    opts: &RequestOptions,
+) -> Result<Request, ParseRequestError> {
     let invalid = |err: ParameterError| match err {
         ParameterError::Invalid(_, json) if json.kind() != json::ErrorKind::Structure => {
             ParseRequestError::InvalidRequest(Box::new(err))
@@ -40,8 +50,13 @@ pub fn parse_query_string(input: &str) -> Result<Request, ParseRequestError> {
     let parameters = query_string::Parameters::parse(input).map_err(invalid)?;
     let mut buffer = Vec::new();
     let variables = match parameters.variables {
-        Some(text) => json::from_str(&decode(text, &mut buffer))
-            .map_err(|err| invalid(ParameterError::Invalid("variables", err)))?,
+        Some(text) => {
+            let text = decode(text, &mut buffer);
+            let invalid = |err| invalid(ParameterError::Invalid("variables", err));
+            within(text.as_bytes(), opts, invalid)?
+                .parse()
+                .map_err(invalid)?
+        }
         None => Variables::default(),
     };
     let extensions = match parameters.extensions {
@@ -49,8 +64,12 @@ pub fn parse_query_string(input: &str) -> Result<Request, ParseRequestError> {
             let text = decode(text, &mut buffer);
             match Received::only_hash(&text) {
                 Some(received) => received,
-                None => json::from_str(&text)
-                    .map_err(|err| invalid(ParameterError::Invalid("extensions", err)))?,
+                None => {
+                    let invalid = |err| invalid(ParameterError::Invalid("extensions", err));
+                    within(text.as_bytes(), opts, invalid)?
+                        .parse()
+                        .map_err(invalid)?
+                }
             }
         }
         None => Received::default(),
@@ -232,6 +251,27 @@ impl JsonBody {
     }
 }
 
+/// The text of some JSON that has as many values as the options allow. `invalid` says what
+/// it means that it is no JSON.
+pub(super) fn within<'a>(
+    data: &'a [u8],
+    opts: &RequestOptions,
+    invalid: impl Fn(json::Error) -> ParseRequestError,
+) -> Result<Limited<'a>, ParseRequestError> {
+    let max = opts.max_json_values;
+    Limited::from_slice(data, max).map_err(|err| match err {
+        // That it is not UTF-8 is what is wrong, however many there are.
+        Refused::TooManyValues if std::str::from_utf8(data).is_err() => {
+            match Limited::with_any_values(data) {
+                Err(err) => invalid(err),
+                Ok(_) => ParseRequestError::TooManyValues(max),
+            }
+        }
+        Refused::TooManyValues => ParseRequestError::TooManyValues(max),
+        Refused::Json(err) => invalid(err),
+    })
+}
+
 pub(crate) fn parse_batch(
     data: &[u8],
     opts: &RequestOptions,
@@ -240,17 +280,7 @@ pub(crate) fn parse_batch(
         json::ErrorKind::Structure => ParseRequestError::NotARequest(Box::new(err)),
         _ => ParseRequestError::InvalidRequest(Box::new(err)),
     };
-    let data = Limited::from_slice(data, opts.max_json_values).map_err(|err| match err {
-        // That it is not UTF-8 is what is wrong, however many there are.
-        Refused::TooManyValues if std::str::from_utf8(data).is_err() => {
-            match Limited::with_any_values(data) {
-                Err(err) => invalid(err),
-                Ok(_) => ParseRequestError::TooManyValues(opts.max_json_values),
-            }
-        }
-        Refused::TooManyValues => ParseRequestError::TooManyValues(opts.max_json_values),
-        Refused::Json(err) => invalid(err),
-    })?;
+    let data = within(data, opts, invalid)?;
     let mut refusal = None;
     let visitor = BatchVisitor {
         max: opts.allow_batch.then_some(opts.max_batch_size),
@@ -308,7 +338,7 @@ mod tests {
 
     #[test]
     fn test_parse_query_string() {
-        let request = parse_query_string("variables=%7B%7D&extensions=%7B%22persistedQuery%22%3A%7B%22sha256Hash%22%3A%22cde5de0a350a19c59f8ddcd9646e5f260b2a7d5649ff6be8e63e9462934542c3%22%2C%22version%22%3A1%7D%7D").unwrap();
+        let request = parse_query_string("variables=%7B%7D&extensions=%7B%22persistedQuery%22%3A%7B%22sha256Hash%22%3A%22cde5de0a350a19c59f8ddcd9646e5f260b2a7d5649ff6be8e63e9462934542c3%22%2C%22version%22%3A1%7D%7D", &RequestOptions::default()).unwrap();
         assert!(request.queries_only);
         assert_eq!(request.query.as_str(), "");
         assert_eq!(request.variables, Variables::default());
@@ -327,7 +357,11 @@ mod tests {
             })
         );
 
-        let request = parse_query_string("query={a}&variables=%7B%22a%22%3A10%7D").unwrap();
+        let request = parse_query_string(
+            "query={a}&variables=%7B%22a%22%3A10%7D",
+            &RequestOptions::default(),
+        )
+        .unwrap();
         assert_eq!(request.query.as_str(), "{a}");
         assert_eq!(
             request.variables,
@@ -338,7 +372,7 @@ mod tests {
     /// What has no value is not there. A name can be any text but none.
     #[test]
     fn test_empty_parameters() {
-        let plain = parse_query_string("query={a}").unwrap();
+        let plain = parse_query_string("query={a}", &RequestOptions::default()).unwrap();
         for empty in [
             "variables=",
             "extensions=",
@@ -346,16 +380,19 @@ mod tests {
             "operation_name",
             "variables",
         ] {
-            let request = parse_query_string(&format!("query={{a}}&{empty}")).unwrap();
+            let request =
+                parse_query_string(&format!("query={{a}}&{empty}"), &RequestOptions::default())
+                    .unwrap();
             assert_eq!(request.query.as_str(), "{a}");
             assert_eq!(request.operation_name, None, "{empty}");
             assert_eq!(request.variables, plain.variables, "{empty}");
             assert!(request.extensions.is_empty(), "{empty}");
         }
-        let request = parse_query_string("query={a}&operationName=null").unwrap();
+        let request =
+            parse_query_string("query={a}&operationName=null", &RequestOptions::default()).unwrap();
         assert_eq!(request.operation_name.as_deref(), Some("null"));
         // Without the text or the hash of a query there is still none.
-        assert!(parse_query_string("extensions=").is_err());
+        assert!(parse_query_string("extensions=", &RequestOptions::default()).is_err());
     }
 
     #[test]
@@ -382,7 +419,7 @@ mod tests {
                 "Invalid request: the parameter `query` is missing",
             ),
         ] {
-            let err = parse_query_string(input).unwrap_err();
+            let err = parse_query_string(input, &RequestOptions::default()).unwrap_err();
             assert_eq!(err.http_status(), status, "{input}");
             assert!(err.to_string().starts_with(message), "{err}");
             assert!(!format!("{err} {err:?}").contains("hunter2"));
@@ -417,5 +454,29 @@ mod tests {
             receive("text/plain", "{a}"),
             Err(ParseRequestError::InvalidRequest(_))
         ));
+    }
+
+    /// The JSON in a URL has as many values as that in a body.
+    #[test]
+    fn values_of_a_url_are_counted() {
+        let options = RequestOptions::default().max_json_values(3);
+        for name in ["variables", "extensions"] {
+            for (json, fits) in [
+                ("{\"a\":[1]}", true),
+                ("{\"a\":[1,2]}", false),
+                // Counted before it is looked at.
+                ("{\"a\":[1,2,", false),
+            ] {
+                let read = parse_query_string(&format!("query={{a}}&{name}={json}"), &options);
+                match read {
+                    Ok(_) => assert!(fits, "{name} {json}"),
+                    Err(ParseRequestError::TooManyValues(max)) => {
+                        assert!(!fits, "{name} {json}");
+                        assert_eq!(max, 3);
+                    }
+                    Err(err) => panic!("{name} {json}: {err}"),
+                }
+            }
+        }
     }
 }

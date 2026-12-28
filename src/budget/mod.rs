@@ -23,12 +23,14 @@ pub(crate) use self::response::{
 };
 pub(crate) use self::validation::{Stepped, Steps, Walked};
 pub(crate) use self::weight::{SMALL_ROOM, literal_weight, room_weight, text_weight, weight};
-use crate::{ErrorCode, LimitKind, ServerError, ServerResult, validation::Limits};
+use crate::{ErrorCode, LimitMode, ServerResult, validation::Limits};
 
 /// What the requests of a batch count together: what each has of its own if it is not in
 /// one, and what only a batch counts.
 #[derive(Debug, Default)]
 pub(crate) struct Batch {
+    /// The limits that all of its requests are held to, if they are marked.
+    pub(crate) limit_mode: Option<LimitMode>,
     pub(crate) counters: Counters,
     pub(crate) requested: Requested,
     /// The selections of the operations.
@@ -96,6 +98,13 @@ impl<'a> Meter<'a> {
 }
 
 impl Batch {
+    pub(crate) fn new(limit_mode: Option<LimitMode>) -> Self {
+        Self {
+            limit_mode,
+            ..Self::default()
+        }
+    }
+
     /// Where its requests count.
     #[inline]
     pub(crate) const fn meter(&self) -> Meter<'_> {
@@ -113,12 +122,12 @@ impl Batch {
         if before.saturating_add(count) <= limit {
             return Ok(());
         }
-        Err(ServerError::coded(
+        Err(limits.refuse(
             ErrorCode::TooManySelections,
             format!("The requests of the batch have more than `{limit}` selections with their fragments written out"),
             None,
-        )
-        .with_limit(LimitKind::Selections, limits, None))
+            None,
+        ))
     }
 
     /// How many items a document may have, if one may have so many without the others.

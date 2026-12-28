@@ -6,7 +6,7 @@
 //! One pass counts the bytes that matter to any of the limits. Few texts have enough of
 //! them, and only those are looked at a byte at a time.
 
-use serde_core::de::Visitor;
+use serde_core::de::{Deserialize, Visitor};
 
 use super::{Error, ErrorKind, MAX_DEPTH, Result, check, check_len};
 use crate::escape::Utf8;
@@ -68,6 +68,15 @@ impl<'a> Limited<'a> {
 
     pub(super) fn text(self) -> &'a str {
         self.0
+    }
+
+    /// Reads a value from the text.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`from_str`](super::from_str).
+    pub fn parse<T: Deserialize<'a>>(self) -> Result<T> {
+        super::read_text(self.0)
     }
 
     /// Reads a JSON object or list with a visitor.

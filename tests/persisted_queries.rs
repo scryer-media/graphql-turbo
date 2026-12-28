@@ -129,7 +129,7 @@ async fn send<E: Executor>(
                 })
                 .collect();
             schema
-                .execute(parse_query_string(&query.join("&")).unwrap())
+                .execute(parse_query_string(&query.join("&"), &RequestOptions::default()).unwrap())
                 .await
         }
         Transport::Stream => schema

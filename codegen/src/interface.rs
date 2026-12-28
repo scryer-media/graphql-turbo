@@ -50,7 +50,7 @@ fn expand(interface_args: &args::Interface, mode: Mode) -> GeneratorResult<Token
         &crate_name,
         &interface_args.directives,
         TypeDirectiveLocation::Interface,
-    );
+    )?;
     let type_name = interface_args
         .name
         .clone()
@@ -176,7 +176,7 @@ fn expand(interface_args: &args::Interface, mode: Mode) -> GeneratorResult<Token
                     &crate_name,
                     &arg.directives,
                     TypeDirectiveLocation::ArgumentDefinition,
-                ),
+                )?,
             ));
         }
 
@@ -238,7 +238,7 @@ fn expand(interface_args: &args::Interface, mode: Mode) -> GeneratorResult<Token
                     &crate_name,
                     directives,
                     TypeDirectiveLocation::FieldDefinition,
-                ),
+                )?,
                 ..FieldCode::default()
             },
         ));

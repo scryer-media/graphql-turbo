@@ -299,7 +299,7 @@ async fn limits_tell_what_they_are() {
         (
             build().limit_aliases(1),
             "{ a: value b: value }",
-            json!({"code": "ALIAS_LIMIT_EXCEEDED", "limit": 1}),
+            json!({"code": "ALIAS_LIMIT_EXCEEDED", "limit": 1, "actual": 2}),
         ),
         (
             build().limit_directives(1),
@@ -309,7 +309,7 @@ async fn limits_tell_what_they_are() {
         (
             build().directive(around).limit_nested_directives(1),
             "{ nested @around { value @around } }",
-            json!({"code": "TOO_MANY_NESTED_DIRECTIVES", "limit": 1}),
+            json!({"code": "TOO_MANY_NESTED_DIRECTIVES", "limit": 1, "actual": 2}),
         ),
     ] {
         assert_eq!(
@@ -658,16 +658,18 @@ fn as_many_directives_as_are_allowed_fit_into_the_stack() {
 #[tokio::test]
 async fn directives_have_a_limit_by_default() {
     let schema = build().directive(around).finish().unwrap();
-    let too_many = json!({"code": "TOO_MANY_NESTED_DIRECTIVES", "limit": 64});
-    for query in [
-        deepest(|_| 32),
-        deepest(|_| 2),
+    let through_fragments = format!(
+        "{{ ...F nested {many} {{ ...F }} }} fragment F on Query {{ nested {many} {{ value @around }} }}",
+        many = "@around ".repeat(32)
+    );
+    for (query, actual) in [
+        // 33 fields that are in each other.
+        (deepest(|_| 32), 33 * 32),
+        (deepest(|_| 2), 33 * 2),
         // They are counted through fragments, wherever these are spread.
-        format!(
-            "{{ ...F nested {many} {{ ...F }} }} fragment F on Query {{ nested {many} {{ value @around }} }}",
-            many = "@around ".repeat(32)
-        ),
+        (through_fragments, 32 + 32 + 1),
     ] {
+        let too_many = json!({"code": "TOO_MANY_NESTED_DIRECTIVES", "limit": 64, "actual": actual});
         assert_eq!(extensions(&schema, &query).await, too_many, "{query}");
     }
     // Beside each other there can be any number, and these two are never run.
