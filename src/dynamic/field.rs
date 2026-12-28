@@ -347,7 +347,7 @@ pub(crate) fn compute_complexity(
     let complexity = complexity?.clone();
     let arguments: Vec<_> = arguments
         .values()
-        .map(|it| (it.key.clone(), it.default_value.clone()))
+        .map(|it| (it.key(), it.default_value.clone()))
         .collect();
     Some(Arc::new(move |ctx, variables, field, child| {
         let mut values = IndexMap::default();

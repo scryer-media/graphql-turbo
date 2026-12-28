@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
-use std::borrow::Cow;
+use std::{borrow::Cow, sync::OnceLock};
 
 use super::{Directive, checks::Steps, directive::to_meta_directive_invocation};
 use crate::hash::IndexMap;
@@ -25,19 +25,18 @@ pub struct InputValue {
     pub(crate) deprecation: Deprecation,
     pub(super) secret: bool,
     pub(super) steps: Steps,
-    /// The name in the objects that are made with a value of this.
-    pub(super) key: Name,
+    /// The name in the objects that are made with a value of this, once there is one.
+    key: OnceLock<Name>,
 }
 
 impl InputValue {
     /// Create a GraphQL input value type
     #[inline]
     pub fn new(name: impl Into<String>, ty: impl Into<TypeRef>) -> Self {
-        let name = name.into();
         Self {
-            key: Name::new(&name),
+            key: OnceLock::new(),
             visible: None,
-            name: Text::Owned(name),
+            name: Text::Owned(name.into()),
             description: None,
             ty: ty.into(),
             default_value: None,
@@ -134,6 +133,12 @@ impl InputValue {
             pattern: None,
             directive_invocations: to_meta_directive_invocation(self.directives.clone()),
         }
+    }
+
+    /// The name for an object that is made with a value of this.
+    #[inline]
+    pub(super) fn key(&self) -> Name {
+        self.key.get_or_init(|| Name::new(&self.name)).clone()
     }
 }
 

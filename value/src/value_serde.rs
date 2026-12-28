@@ -48,8 +48,9 @@ fn list<'de, T: Deserialize<'de>, A: SeqAccess<'de>>(mut from: A) -> Result<Vec<
 }
 
 fn new_map<'de, T, A: MapAccess<'de>>(from: &A) -> IndexMap<Name, T> {
-    let room = from.size_hint().map_or(0, |stated| stated.min(STATED));
-    IndexMap::with_capacity_and_hasher(room, Default::default())
+    let mut map = IndexMap::default();
+    map.reserve_exact(from.size_hint().map_or(0, |stated| stated.min(STATED)));
+    map
 }
 
 impl Serialize for ConstValue {

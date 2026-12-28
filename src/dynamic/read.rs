@@ -76,7 +76,7 @@ pub(super) fn read_arguments<'a>(
             None => from.into_cow(charged),
         };
         if let Some(value) = value {
-            args.insert(definition.key.clone(), value);
+            args.insert(definition.key(), value);
         }
     }
     Ok(ObjectAccessor::arguments(args))
@@ -278,7 +278,7 @@ impl Reader<'_> {
                 (Some(_), None) => all.insert(copy_of_first(index, object, value)),
             };
             if let Some(field) = made.or_else(|| field.take()) {
-                all.insert(definition.key.clone(), field);
+                all.insert(definition.key(), field);
             }
         }
         if unknown > 0 && all.is_none() {
@@ -286,7 +286,9 @@ impl Reader<'_> {
         }
         Ok(all.map(|mut all| {
             // It stays as it is until the resolver is done.
-            all.shrink_to_fit();
+            if all.capacity() > all.len() {
+                all.shrink_to_fit();
+            }
             Value::Object(all)
         }))
     }
@@ -315,7 +317,7 @@ impl Reader<'_> {
         }
         let mut all = new_object(1);
         let field = made.or_else(|| field.take()).unwrap_or_default();
-        all.insert(definition.key.clone(), field);
+        all.insert(definition.key(), field);
         Ok(Some(Value::Object(all)))
     }
 }
@@ -329,14 +331,18 @@ fn copy_of_first(
     let mut copy = new_object(count);
     for definition in object.fields.values().take(count) {
         if let Some(field) = value.field(&definition.name).take() {
-            copy.insert(definition.key.clone(), field);
+            copy.insert(definition.key(), field);
         }
     }
     copy
 }
 
+/// One with room for no more than these fields. A table that is made with a capacity has
+/// more.
 fn new_object(fields: usize) -> IndexMap<Name, Value> {
-    IndexMap::with_capacity_and_hasher(fields, Default::default())
+    let mut object = IndexMap::default();
+    object.reserve_exact(fields);
+    object
 }
 
 #[cold]
