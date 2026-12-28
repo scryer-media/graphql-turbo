@@ -414,7 +414,7 @@ async fn the_objects_of_an_interface_take_steps() {
     let response = schema(200).execute(fields(10)).await;
     assert_eq!(response.errors.len(), 1, "{response:?}");
     assert_eq!(
-        response.errors[0].code,
-        Some(ErrorCode::TooManyFieldComparisons)
+        serde_json::to_value(&response.errors[0]).unwrap()["extensions"],
+        serde_json::json!({"code": "TOO_MANY_COMPLEXITY_CALCULATIONS", "limit": 200})
     );
 }

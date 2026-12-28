@@ -216,24 +216,25 @@ fn visit_all_rules<'a>(ctx: &mut VisitorContext<'a>, doc: &'a ExecutableDocument
     visit(&mut visitor, ctx, doc);
 }
 
+/// The error for the steps of `limit_field_comparisons`, with the code of what took them.
 #[cold]
-fn too_many_comparisons(limits: &Limits, message: &'static str) -> ServerError {
-    ServerError::coded(ErrorCode::TooManyFieldComparisons, message, None)
-        .with_limit(limits.comparisons, None)
+fn too_many_steps(limits: &Limits, code: ErrorCode, message: &'static str) -> ServerError {
+    ServerError::coded(code, message, None).with_limit(limits.comparisons, None)
 }
 
 /// What the rules found.
 fn outcome(ctx: VisitorContext<'_>, limits: &Limits) -> Result<Misfits, Vec<ServerError>> {
     if ctx.reached.is_exhausted() {
         return Err(vec![ServerError::coded(
-            ErrorCode::ValidationFailed,
+            ErrorCode::TooManyFragmentVisits,
             "Too many operations use the same fragments.",
             None,
         )]);
     }
     if ctx.comparisons.is_exhausted() {
-        return Err(vec![too_many_comparisons(
+        return Err(vec![too_many_steps(
             limits,
+            ErrorCode::TooManyFieldComparisons,
             "Too many combinations of fields that are merged with each other.",
         )]);
     }

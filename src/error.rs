@@ -575,6 +575,25 @@ pub struct InputValueError<T> {
     phantom: PhantomData<T>,
 }
 
+/// What an [`InputValueError`] is about.
+#[derive(Debug, Clone, Copy)]
+enum Refused {
+    /// Something is wrong with the value.
+    Value(ErrorCode),
+    /// The request read too many of them, and the last one is no more to blame than the
+    /// others.
+    TooManyValues,
+}
+
+impl Refused {
+    const fn code(self) -> ErrorCode {
+        match self {
+            Self::Value(code) => code,
+            Self::TooManyValues => ErrorCode::TooManyInputValues,
+        }
+    }
+}
+
 /// What an [`InputValueError`] holds. Behind one pointer, because results with
 /// such an error are passed along in code that is compiled for every type.
 #[derive(Debug)]
@@ -583,7 +602,7 @@ pub struct InputErrorParts {
     /// Where in the message it says why. From there to the end, unless it says
     /// no more than which type was expected.
     reason: Option<usize>,
-    code: ErrorCode,
+    refused: Refused,
     extensions: ErrorExtensionValues,
     shown: Shown,
     /// The way to the wrong part of the value, which begins with the last step.
@@ -595,11 +614,19 @@ impl InputErrorParts {
         Box::new(Self {
             message,
             reason,
-            code: ErrorCode::BadUserInput,
+            refused: Refused::Value(ErrorCode::BadUserInput),
             extensions: ErrorExtensionValues::default(),
             shown: None,
             path: Vec::new(),
         })
+    }
+
+    /// The error of a request that reads more values than the `limit`.
+    pub(crate) fn too_many_values(message: String, limit: usize) -> Box<Self> {
+        let mut parts = Self::new(message, None);
+        parts.refused = Refused::TooManyValues;
+        parts.set_extension("limit", limit.into());
+        parts
     }
 
     /// Adds the step before those that are in the path.
@@ -609,10 +636,11 @@ impl InputErrorParts {
         }
     }
 
-    /// Whether something is wrong with the value. Otherwise the request read too many
-    /// of them, and the last one is no more to blame than the others.
     fn is_about_value(&self) -> bool {
-        self.code != ErrorCode::TooManyInputValues
+        match self.refused {
+            Refused::Value(_) => true,
+            Refused::TooManyValues => false,
+        }
     }
 
     pub(crate) fn hide_value(&mut self) {
@@ -671,8 +699,9 @@ impl InputErrorParts {
         &self.message
     }
 
+    /// Says what is wrong with the value.
     pub(crate) fn set_code(&mut self, code: ErrorCode) {
-        self.code = code;
+        self.refused = Refused::Value(code);
     }
 
     pub(crate) fn set_extension(&mut self, name: &str, value: Value) {
@@ -835,7 +864,7 @@ fn custom(type_name: &dyn Fn() -> Cow<'static, str>, msg: &dyn Display) -> Box<I
 pub(crate) fn input_server_error(parts: InputErrorParts, pos: Pos) -> ServerError {
     let InputErrorParts {
         message,
-        code,
+        refused,
         mut extensions,
         shown,
         path,
@@ -848,7 +877,8 @@ pub(crate) fn input_server_error(parts: InputErrorParts, pos: Pos) -> ServerErro
         });
         extensions.set("path", Value::List(steps.collect()));
     }
-    let mut err = ServerError::coded(code, message, Some(pos)).with_extensions(extensions);
+    let mut err =
+        ServerError::coded(refused.code(), message, Some(pos)).with_extensions(extensions);
     if shown.is_some() {
         err.details.get_mut().shown = shown;
     }

@@ -38,7 +38,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   are given. It was 1 and that of the selections, whatever `complexity` the objects have,
   so that `limit_complexity` could be passed by a selection on the interface. An
   operation that was below your limit may be above it now. Each further object that
-  calculates the complexity of such a field takes one step of `limit_field_comparisons`.
+  calculates the complexity of such a field takes one step of `limit_field_comparisons`;
+  the code is `TOO_MANY_COMPLEXITY_CALCULATIONS` when these are too many.
 - With `ValidationMode::Fast`, a field that is selected twice under one response name with
   differing arguments, or two different fields with one response name, is an error with
   the code `GRAPHQL_VALIDATION_FAILED`, and is not resolved. The first one was resolved
@@ -77,7 +78,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The selections that resolvers look at, with a `Lookahead` or a `SelectionField`, count
   towards `limit_response_bytes`: a byte each, after the first 1,048,576 of a request, of a
   batch or of an event. A query that has each of a lot of objects go over a lot of
-  selections ends with `RESPONSE_TOO_LARGE`.
+  selections ends with `TOO_MANY_LOOKAHEAD_SELECTIONS`, or with `RESPONSE_TOO_LARGE` if the
+  response is too long without them.
 - Two Rust types with one name in the schema are the error `DuplicateType` also when
   their paths are written the same: two types in two functions of a module, or
   types of a path as in `#[Object] impl a::Item`. The first one was used for both.
@@ -120,7 +122,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   be written at once, such as a float that is not a number.
 - Validation goes through a fragment once for all subscriptions that spread it,
   instead of once for each. A document where too much would be gone through for
-  errors is refused with `Too many operations use the same fragments.`
+  errors is refused with the code `TOO_MANY_FRAGMENT_VISITS`. It has no `limit`, as what is
+  allowed grows with the document. The refusal of a document whose operations all use the
+  same fragments had `GRAPHQL_VALIDATION_FAILED`.
 - `Float` has double precision for an `f64`: a number beyond the range of an `f32`
   was refused in every argument, input field and variable. A number that is too
   large for an `f32` argument is an error of the field that has the argument, and no

@@ -444,7 +444,9 @@ impl<Query, Mutation, Subscription> SchemaBuilder<Query, Mutation, Subscription>
     ///
     /// The selections that resolvers look at, with a [`Lookahead`](crate::Lookahead) or a
     /// [`SelectionField`](crate::SelectionField), count a byte each once a request has looked
-    /// at 1,048,576 of them.
+    /// at 1,048,576 of them. An operation that has room for its response but not for these is
+    /// answered with
+    /// [`ErrorCode::TooManyLookaheadSelections`](crate::ErrorCode::TooManyLookaheadSelections).
     ///
     /// ```
     /// use graphql_turbo::*;
@@ -651,7 +653,9 @@ impl<Query, Mutation, Subscription> SchemaBuilder<Query, Mutation, Subscription>
     /// merge ever new combinations of them. A field that is selected on an interface
     /// takes one for each further object that calculates its complexity. Validation
     /// refuses what takes more steps than this, with the code
-    /// [`ErrorCode::TooManyFieldComparisons`](crate::ErrorCode::TooManyFieldComparisons).
+    /// [`ErrorCode::TooManyFieldComparisons`](crate::ErrorCode::TooManyFieldComparisons), or
+    /// [`ErrorCode::TooManyComplexityCalculations`](crate::ErrorCode::TooManyComplexityCalculations)
+    /// if it is one of the objects that takes the last step.
     ///
     /// ```
     /// use graphql_turbo::*;

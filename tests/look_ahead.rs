@@ -515,7 +515,7 @@ async fn a_fragment_of_several_fields_is_told_once() {
 /// Each row reads the whole selection, which has a lot of fields for a response that
 /// has none of them.
 #[tokio::test]
-async fn what_is_looked_at_counts_towards_the_response() {
+async fn what_is_looked_at_has_a_limit() {
     struct Counting;
 
     static ROWS: AtomicUsize = AtomicUsize::new(0);
@@ -580,12 +580,22 @@ async fn what_is_looked_at_counts_towards_the_response() {
 
         // 1,500 of them, after the 2^20 that do not count.
         let response = schema.execute(query(5000)).await;
+        let error = serde_json::to_value(&response.errors[0]).unwrap();
         assert_eq!(
-            response.errors[0].code,
-            Some(ErrorCode::ResponseTooLarge),
+            error["extensions"],
+            serde_json::json!({"code": "TOO_MANY_LOOKAHEAD_SELECTIONS", "limit": 500_000}),
             "{field}"
         );
         let rows = ROWS.swap(0, Ordering::Relaxed);
         assert!((1400..=1700).contains(&rows), "{field}: {rows}");
     }
+
+    // A response that is too long by itself is that, whatever was looked at.
+    let query = format!(
+        "{{ rows(count: 1200) {{ {}: __typename listed {{ ...F }} }} }} \
+         fragment F on Studio {{ {titles} }}",
+        "n".repeat(500)
+    );
+    let error = schema.execute(query).await.errors.swap_remove(0);
+    assert_eq!(error.code, Some(ErrorCode::ResponseTooLarge));
 }

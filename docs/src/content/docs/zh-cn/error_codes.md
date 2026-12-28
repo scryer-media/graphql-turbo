@@ -55,7 +55,7 @@ assert_eq!(ErrorCode::from_wire("QUERY_TOO_DEEP"), Some(ErrorCode::QueryTooDeep)
 
 ## 限制
 
-它们的扩展中都有 `limit`。设置见[限制](limits.md)。
+除 `TOO_MANY_FRAGMENT_VISITS` 外，它们的扩展中都有 `limit`。设置见[限制](limits.md)。
 
 | 错误码 | 状态 | 设置 |
 | --- | --- | --- |
@@ -70,9 +70,12 @@ assert_eq!(ErrorCode::from_wire("QUERY_TOO_DEEP"), Some(ErrorCode::QueryTooDeep)
 | `INTROSPECTION_TOO_DEEP` | 422 | `limit_introspection_depth` |
 | `TOO_MANY_VALIDATION_ERRORS` | 422 | `limit_validation_errors` |
 | `TOO_MANY_FIELD_COMPARISONS` | 422 | `limit_field_comparisons` |
+| `TOO_MANY_COMPLEXITY_CALCULATIONS` | 422 | `limit_field_comparisons`，针对计算接口字段复杂度的对象 |
+| `TOO_MANY_FRAGMENT_VISITS` | 422 | 无。文档中的操作过多地遍历它们共用的片段。允许的数量随文档大小增长。 |
 | `TOO_MANY_INPUT_VALUES` | 422 | `limit_input_values`，以及请求的 `max_json_values` |
 | `TOO_MANY_EXECUTION_ERRORS` | 422 | `limit_execution_errors` |
 | `RESPONSE_TOO_LARGE` | 422 | `limit_response_bytes` |
+| `TOO_MANY_LOOKAHEAD_SELECTIONS` | 422 | `limit_response_bytes`，针对 resolver 查看的选择 |
 | `BATCH_TOO_LARGE` | 422 | `max_batch_size` |
 | `TOO_MANY_OPERATIONS` | — | WebSocket 的 `max_operations` 和 `max_operations_size` |
 

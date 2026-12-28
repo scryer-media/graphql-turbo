@@ -55,7 +55,7 @@ A validator runs with its field, so its error is that of a field, and the respon
 
 ## Limits
 
-All have the `limit` in their extensions. [Limits](limits.md) has the settings.
+All but `TOO_MANY_FRAGMENT_VISITS` have the `limit` in their extensions. [Limits](limits.md) has the settings.
 
 | Code | Status | Setting |
 | --- | --- | --- |
@@ -70,9 +70,12 @@ All have the `limit` in their extensions. [Limits](limits.md) has the settings.
 | `INTROSPECTION_TOO_DEEP` | 422 | `limit_introspection_depth` |
 | `TOO_MANY_VALIDATION_ERRORS` | 422 | `limit_validation_errors` |
 | `TOO_MANY_FIELD_COMPARISONS` | 422 | `limit_field_comparisons` |
+| `TOO_MANY_COMPLEXITY_CALCULATIONS` | 422 | `limit_field_comparisons`, for the objects that calculate the complexity of fields on interfaces |
+| `TOO_MANY_FRAGMENT_VISITS` | 422 | None. The operations of a document go through the fragments that they share too often. What is allowed grows with the document. |
 | `TOO_MANY_INPUT_VALUES` | 422 | `limit_input_values`, and `max_json_values` of the request |
 | `TOO_MANY_EXECUTION_ERRORS` | 422 | `limit_execution_errors` |
 | `RESPONSE_TOO_LARGE` | 422 | `limit_response_bytes` |
+| `TOO_MANY_LOOKAHEAD_SELECTIONS` | 422 | `limit_response_bytes`, for the selections that resolvers look at |
 | `BATCH_TOO_LARGE` | 422 | `max_batch_size` |
 | `TOO_MANY_OPERATIONS` | — | `max_operations` and `max_operations_size` of a WebSocket |
 

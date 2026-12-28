@@ -49,9 +49,8 @@ pub(crate) struct Spent {
     /// How much memory it asked for because others like it took so much, see
     /// [`Self::takes_ahead`]. It takes no more than fits here.
     ahead: AtomicU32,
-    /// How many selections its resolvers looked at, see [`Self::add_looked_at`]. It hardly
-    /// grows any more once they count.
-    looked_at: AtomicU32,
+    /// How many selections its resolvers looked at, see [`Self::add_looked_at`].
+    looked_at: AtomicUsize,
 }
 
 /// The most memory that a request takes for no other reason than that others like it took
@@ -61,7 +60,7 @@ const AHEAD: usize = 1024 * 1024;
 
 /// How many selections the resolvers of a request look at before it counts. A thousand
 /// objects that each look at a thousand are as many.
-const LOOKED_AT: u32 = 1024 * 1024;
+const LOOKED_AT: usize = 1024 * 1024;
 
 impl Batch {
     /// Counts the selections of a request of a batch, which keeps the limit itself.
@@ -171,12 +170,8 @@ impl Spent {
     /// that few requests get to, each counts as a byte of the response, which is less than
     /// it takes if it is resolved.
     pub(crate) fn add_looked_at(&self, count: usize) {
-        let left = LOOKED_AT.saturating_sub(self.looked_at.load(Ordering::Relaxed));
-        let free = u32::try_from(count).map_or(left, |count| count.min(left));
-        if free > 0 {
-            self.looked_at.fetch_add(free, Ordering::Relaxed);
-        }
-        let counted = count - free as usize;
+        let before = self.looked_at.fetch_add(count, Ordering::Relaxed);
+        let counted = count.saturating_sub(LOOKED_AT.saturating_sub(before));
         if counted > 0 {
             self.add_bytes(counted);
         }
@@ -210,7 +205,20 @@ impl Spent {
         if !self.is_over(limits) {
             return Ok(());
         }
-        let (limit, code, message) = if self.bytes_left(limits) == 0 {
+        let bytes = self.bytes.load(Ordering::Relaxed);
+        let looked_at = self.looked_at.load(Ordering::Relaxed);
+        // What the response has without the selections that count as some of it.
+        let written = bytes.saturating_sub(looked_at.saturating_sub(LOOKED_AT));
+        let (limit, code, message) = if bytes > limits.response_bytes
+            && written <= limits.response_bytes
+        {
+            (
+                limits.response_bytes,
+                ErrorCode::TooManyLookaheadSelections,
+                "Resolvers look at too many selections. Ask for fewer fields, or for fewer items \
+                 at a time.",
+            )
+        } else if bytes > limits.response_bytes {
             (
                 limits.response_bytes,
                 ErrorCode::ResponseTooLarge,
@@ -605,10 +613,7 @@ impl<'a> Values<'a> {
     /// The same error where a value is read. It is about no value in particular.
     #[cold]
     pub(crate) fn refused(self) -> Box<InputErrorParts> {
-        let mut error = InputErrorParts::new(TOO_MANY.to_owned(), None);
-        error.set_code(ErrorCode::TooManyInputValues);
-        error.set_extension("limit", self.limit.into());
-        error
+        InputErrorParts::too_many_values(TOO_MANY.to_owned(), self.limit)
     }
 }
 

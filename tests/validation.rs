@@ -113,6 +113,11 @@ async fn many_operations_that_use_the_same_fragments() {
     let request = |query| Request::new(query).operation_name("Q0");
 
     let response = schema.execute(request(build(COUNT))).await;
+    // What is allowed grows with the document, so there is no `limit` to tell.
+    assert_eq!(
+        serde_json::to_value(&response.errors[0]).unwrap()["extensions"],
+        serde_json::json!({"code": "TOO_MANY_FRAGMENT_VISITS"})
+    );
     assert_eq!(
         messages(response),
         ["Too many operations use the same fragments."]

@@ -86,9 +86,14 @@ error_codes! {
     /// not checked. The extensions have the `limit`.
     TooManyValidationErrors = "TOO_MANY_VALIDATION_ERRORS",
     /// The selections of fields with one name are merged in more combinations than
-    /// `limit_field_comparisons` allows, or too many objects calculate the complexity of
-    /// fields that are selected on interfaces. The extensions have the `limit`.
+    /// `limit_field_comparisons` allows. The extensions have the `limit`.
     TooManyFieldComparisons = "TOO_MANY_FIELD_COMPARISONS",
+    /// More objects calculate the complexity of fields that are selected on interfaces than
+    /// `limit_field_comparisons` allows. The extensions have the `limit`.
+    TooManyComplexityCalculations = "TOO_MANY_COMPLEXITY_CALCULATIONS",
+    /// The operations of a document go through the fragments that they share too often. What
+    /// is allowed grows with the document.
+    TooManyFragmentVisits = "TOO_MANY_FRAGMENT_VISITS",
     /// An argument or a variable has a value that its type or a validator of your
     /// own does not allow. The validators of the library have codes of their own.
     BadUserInput = "BAD_USER_INPUT",
@@ -151,6 +156,10 @@ error_codes! {
     /// A response is longer than `limit_response_bytes` allows. The extensions have
     /// the `limit`.
     ResponseTooLarge = "RESPONSE_TOO_LARGE",
+    /// Resolvers look at more selections, with a [`Lookahead`](crate::Lookahead) or a
+    /// [`SelectionField`](crate::SelectionField), than there is room for in what
+    /// `limit_response_bytes` allows. The extensions have the `limit`.
+    TooManyLookaheadSelections = "TOO_MANY_LOOKAHEAD_SELECTIONS",
     /// The arguments of a request take more values than `limit_input_values`
     /// allows, or its JSON has more than `max_json_values` does. The extensions have
     /// the `limit`.
@@ -271,6 +280,8 @@ impl ErrorCode {
             Self::ValidationFailed
             | Self::TooManyValidationErrors
             | Self::TooManyFieldComparisons
+            | Self::TooManyComplexityCalculations
+            | Self::TooManyFragmentVisits
             | Self::BadUserInput
             | Self::ValueTooLarge
             | Self::ValueTooSmall
@@ -291,6 +302,7 @@ impl ErrorCode {
             | Self::IntrospectionTooDeep
             | Self::TooManyExecutionErrors
             | Self::ResponseTooLarge
+            | Self::TooManyLookaheadSelections
             | Self::TooManyInputValues
             | Self::TooManyOperations
             | Self::AliasLimitExceeded

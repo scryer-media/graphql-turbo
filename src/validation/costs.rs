@@ -17,7 +17,7 @@ use crate::{
     registry::{MetaField, MetaType},
     spent::Steps,
     validation::{
-        Limits, ValidationResult, too_many_comparisons,
+        Limits, ValidationResult, too_many_steps,
         visitor::{RuleError, VisitorContext},
     },
 };
@@ -492,8 +492,9 @@ impl<'a> Walk<'a, '_> {
         for (at, meta_field) in fields.enumerate() {
             // The first one is what a field of an object takes as well.
             if at > 0 && self.steps.take(1).is_none() {
-                return Err(too_many_comparisons(
+                return Err(too_many_steps(
                     self.limits,
+                    ErrorCode::TooManyComplexityCalculations,
                     "Too many objects calculate the complexity of the fields of interfaces.",
                 ));
             }
