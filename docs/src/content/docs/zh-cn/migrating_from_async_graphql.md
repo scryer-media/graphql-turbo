@@ -2868,6 +2868,41 @@ fn describe(field: &mut MetaField) {
 }
 ```
 
+**注册表中类型的内容。** `MetaType` 的变体只包含该种类特有的内容，例如 `fields`、`possible_types`、`enum_values` 和 `input_fields`。所有类型共有的内容用函数读取，用名称以 `set_` 开头的函数修改。类型用对应种类的构建器创建：`ScalarBuilder`、`ObjectBuilder`、`InterfaceBuilder`、`UnionBuilder`、`EnumBuilder` 或 `InputObjectBuilder`。
+
+以前：
+
+```rust,ignore
+let MetaType::Object { name, keys, directive_invocations, .. } = ty else {
+    return;
+};
+if name == "User" && keys.is_none() {
+    directive_invocations.push(shareable);
+}
+```
+
+现在：
+
+```rust
+# extern crate graphql_turbo;
+use graphql_turbo::{
+    hash::IndexMap,
+    registry::{MetaDirectiveInvocation, MetaField, MetaType, ObjectBuilder, Text},
+};
+
+fn share(ty: &mut MetaType, shareable: MetaDirectiveInvocation) {
+    if matches!(ty, MetaType::Object { .. }) && ty.name() == "User" && ty.keys().is_empty() {
+        ty.set_directive_invocations(vec![shareable]);
+    }
+}
+
+fn object(name: Text, fields: IndexMap<Text, MetaField>) -> MetaType {
+    ObjectBuilder::new(name, fields)
+        .tags(vec!["internal".into()])
+        .build()
+}
+```
+
 **以字节读取上传的文件。** 文件现在可能在磁盘上，所以读取 `UploadValue::content` 会阻塞线程。`into_async_read` 不会：
 
 ```rust

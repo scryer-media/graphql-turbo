@@ -6,7 +6,7 @@ use crate::hash::{IndexMap, IndexSet, map_for};
 use crate::{
     dynamic::{InputValue, SchemaError, TypeRef, input_value::move_meta_arguments},
     registry::Text,
-    registry::{Deprecation, MetaField, MetaType, Registry, SchemaCoordinate},
+    registry::{Deprecation, InterfaceBuilder, MetaField, Registry, SchemaCoordinate},
 };
 use std::mem::take;
 
@@ -279,24 +279,16 @@ impl Interface {
 
         registry.types.insert(
             self.name.clone(),
-            MetaType::Interface {
-                name: self.name.clone(),
-                description: self.description.take(),
-                fields,
-                possible_types: Default::default(),
-                extends: self.extends,
-                keys: if !self.keys.is_empty() {
-                    Some(take(&mut self.keys))
-                } else {
-                    None
-                },
-                visible: self.visible,
-                inaccessible: self.inaccessible,
-                tags: take(&mut self.tags),
-                rust_typename: None,
-                directive_invocations: to_meta_directive_invocation(take(&mut self.directives)),
-                requires_scopes: take(&mut self.requires_scopes),
-            },
+            InterfaceBuilder::new(self.name.clone(), fields)
+                .description(self.description.take())
+                .extends(self.extends)
+                .keys(take(&mut self.keys))
+                .visible(self.visible)
+                .inaccessible(self.inaccessible)
+                .tags(take(&mut self.tags))
+                .directive_invocations(to_meta_directive_invocation(take(&mut self.directives)))
+                .requires_scopes(take(&mut self.requires_scopes))
+                .build(),
         );
 
         for interface in &self.implements {

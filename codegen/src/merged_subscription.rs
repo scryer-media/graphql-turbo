@@ -11,9 +11,7 @@ use crate::{
     code::code,
     entry::Object,
     static_desc,
-    utils::{
-        GeneratorResult, Named, description, get_crate_path, member, type_name_of, visible_fn,
-    },
+    utils::{GeneratorResult, Named, description_if_any, get_crate_path, member, type_name_of},
 };
 
 pub fn generate(
@@ -36,7 +34,7 @@ pub fn generate(
         ident,
     )?;
 
-    let desc = description(&object_args.attrs)?;
+    let desc = description_if_any(&object_args.attrs)?;
 
     let s = match &object_args.data {
         Data::Struct(e) => e,
@@ -58,7 +56,7 @@ pub fn generate(
         Mode::SchemaOnly => Vec::new(),
     };
 
-    let visible = visible_fn(&object_args.visible);
+    let object = Object::subscription(extends, &object_args.visible);
     let table = (object_args.generics.params.is_empty() && !object_args.name_type)
         .then(|| {
             let fields = static_desc::merged(&crate_name, ident, &types, "SubscriptionType")?;
@@ -68,37 +66,23 @@ pub fn generate(
                 static_desc::doc_literal(&object_args.attrs)
                     .ok()?
                     .as_deref(),
-                &Object::subscription(extends, &object_args.visible),
+                &object,
                 &fields,
                 None,
             )
         })
         .flatten();
+    let object_builder = object.build(&crate_name, desc, &[]);
     let type_info = static_desc::type_info(&gql_typename, table, || {
-        code! {[crate_name, gql_typename, desc, extends, visible; types]
+        code! {[crate_name, gql_typename, object_builder; types]
                 fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
                     registry.create_subscription_type::<Self, _>(|registry| {
                         let (fields, _) = registry.merged_fields(&[
                             #(<#types as #crate_name::SubscriptionType>::create_type_info),*
                         ]);
-                        #crate_name::registry::MetaType::Object {
-                            name: #gql_typename,
-                            description: #desc,
-                            fields,
-                            cache_control: ::std::default::Default::default(),
-                            extends: #extends,
-                            keys: ::std::option::Option::None,
-                            visible: #visible,
-                            shareable: false,
-                            resolvable: true,
-                            inaccessible: false,
-                            interface_object: false,
-                            tags: ::std::default::Default::default(),
-                            is_subscription: true,
-                            rust_typename: ::std::option::Option::Some(::std::any::type_name::<Self>()),
-                            directive_invocations: ::std::default::Default::default(),
-                            requires_scopes: ::std::default::Default::default(),
-                        }
+                        #crate_name::registry::ObjectBuilder::new(#gql_typename, fields)
+                            #object_builder
+                            .build()
                     })
                 }
 

@@ -997,7 +997,7 @@ impl Registry {
                 return None;
             }
             match field.concrete_type(self) {
-                Some(MetaType::InputObject { name, .. }) => Some(name.as_ref()),
+                Some(ty @ MetaType::InputObject { .. }) => Some(ty.name()),
                 _ => None,
             }
         };

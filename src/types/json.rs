@@ -13,7 +13,7 @@ use crate::{
     InputType, InputValueError, InputValueResult, JsonWriter, Output, OutputType, Result, Value,
     from_value,
     members::transparent,
-    registry::{MetaType, MetaTypeId, Registry, Text},
+    registry::{MetaType, MetaTypeId, Registry, ScalarBuilder, Text},
     resolver_utils::{Leaf, View, no_json},
     to_value,
 };
@@ -23,18 +23,10 @@ pub(crate) const DESCRIPTION: &str = "A scalar that can represent any JSON value
 
 /// The one scalar that all types of this module are.
 fn json_type() -> MetaType {
-    MetaType::Scalar {
-        name: Text::Borrowed(NAME),
-        description: Some(Text::Borrowed(DESCRIPTION)),
-        check: None,
-        visible: None,
-        inaccessible: false,
-        tags: Vec::new(),
-        specified_by_url: None,
-        directive_invocations: Vec::new(),
-        requires_scopes: Vec::new(),
-        rust_typename: Some(type_name::<Json<Value>>()),
-    }
+    ScalarBuilder::new(Text::Borrowed(NAME))
+        .description(Some(Text::Borrowed(DESCRIPTION)))
+        .rust_typename(type_name::<Json<Value>>())
+        .build()
 }
 
 /// The scalar `JSON`: any JSON value.

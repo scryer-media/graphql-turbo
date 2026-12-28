@@ -7,7 +7,7 @@ use crate::{
     CustomValidator, InputType,
     dynamic::InputValue,
     registry::Text,
-    registry::{MetaType, Registry, SchemaCoordinate},
+    registry::{InputObjectBuilder, Registry, SchemaCoordinate},
 };
 use std::mem::take;
 
@@ -143,17 +143,14 @@ impl InputObject {
 
         registry.types.insert(
             self.name.clone(),
-            MetaType::InputObject {
-                name: self.name.clone(),
-                description: self.description.take(),
-                input_fields,
-                visible: self.visible,
-                inaccessible: self.inaccessible,
-                tags: take(&mut self.tags),
-                rust_typename: None,
-                oneof: self.oneof,
-                directive_invocations: to_meta_directive_invocation(take(&mut self.directives)),
-            },
+            InputObjectBuilder::new(self.name.clone(), input_fields)
+                .description(self.description.take())
+                .visible(self.visible)
+                .inaccessible(self.inaccessible)
+                .tags(take(&mut self.tags))
+                .oneof(self.oneof)
+                .directive_invocations(to_meta_directive_invocation(take(&mut self.directives)))
+                .build(),
         );
 
         Ok(())

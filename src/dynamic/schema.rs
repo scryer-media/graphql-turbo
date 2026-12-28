@@ -334,13 +334,9 @@ fn add_native_scalars(
 fn update_interface_possible_types(types: &mut IndexMap<Text, Type>, registry: &mut Registry) {
     let mut interfaces = registry
         .types
-        .values_mut()
-        .filter_map(|ty| match ty {
-            MetaType::Interface {
-                name,
-                possible_types,
-                ..
-            } => Some((name, possible_types)),
+        .iter_mut()
+        .filter_map(|(name, ty)| match ty {
+            MetaType::Interface { possible_types, .. } => Some((name, possible_types)),
             _ => None,
         })
         .collect::<HashMap<_, _>>();

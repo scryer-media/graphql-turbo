@@ -10,7 +10,7 @@ use serde_core::Serialize;
 
 use crate::{
     InputValueError, Name, Result, SerializerError, Value,
-    registry::MetaType,
+    registry::{MetaType, ScalarBuilder},
     resolver_utils::{View, no_json},
     to_value,
 };
@@ -19,21 +19,16 @@ use crate::{
 type AnyObject = BTreeMap<String, Value>;
 
 fn json_object() -> MetaType {
-    MetaType::Scalar {
-        name: "JSONObject".into(),
-        description: Some("A scalar that can represent any JSON Object value.".into()),
-        check: Some(Arc::new(|value| match value {
+    ScalarBuilder::new("JSONObject")
+        .description(Some(
+            "A scalar that can represent any JSON Object value.".into(),
+        ))
+        .check(Some(Arc::new(|value| match value {
             Value::Object(_) => Ok(()),
             _ => Err(InputValueError::refused(&"not an object")),
-        })),
-        visible: None,
-        inaccessible: false,
-        tags: Vec::new(),
-        specified_by_url: None,
-        directive_invocations: Vec::new(),
-        requires_scopes: Vec::new(),
-        rust_typename: Some(type_name::<AnyObject>()),
-    }
+        })))
+        .rust_typename(type_name::<AnyObject>())
+        .build()
 }
 
 /// What a map is as a value. An error if one of its values has no JSON.

@@ -75,18 +75,18 @@ pub fn generate(newtype_args: &args::NewType, mode: Mode) -> GeneratorResult<Tok
         };
 
         code! {[ident, crate_name, name, desc, visible, inaccessible, specified_by_url; tags]
-            registry.create_input_type::<#ident, _>(#crate_name::registry::MetaTypeId::Scalar, |_| #crate_name::registry::MetaType::Scalar {
-                name: ::std::borrow::Cow::Borrowed(#name),
-                description: #desc,
-                check: #crate_name::registry::scalar_check::<#ident>(),
-                visible: #visible,
-                inaccessible: #inaccessible,
-                tags: ::std::vec![ #(#tags),* ],
-                specified_by_url: #specified_by_url,
-                directive_invocations: ::std::vec::Vec::new(),
-                requires_scopes: ::std::vec::Vec::new(),
-                rust_typename: ::std::option::Option::Some(::std::any::type_name::<#ident>()),
-            })
+            registry.create_input_type::<#ident, _>(#crate_name::registry::MetaTypeId::Scalar, |_| #crate_name::registry::MetaType::scalar(
+                ::std::borrow::Cow::Borrowed(#name),
+                #desc,
+                #crate_name::registry::scalar_check::<#ident>(),
+                #visible,
+                #inaccessible,
+                ::std::vec![ #(#tags),* ],
+                #specified_by_url,
+                ::std::vec::Vec::new(),
+                ::std::vec::Vec::new(),
+                ::std::any::type_name::<#ident>(),
+            ))
         }
     } else {
         code! {[inner_ty, crate_name] <#inner_ty as #crate_name::InputType>::create_type_info(registry) }
@@ -106,6 +106,7 @@ pub fn generate(newtype_args: &args::NewType, mode: Mode) -> GeneratorResult<Tok
                         #crate_name::registry::MetaType::scalar(
                             ::std::borrow::Cow::Borrowed(#name),
                             #desc,
+                            ::std::option::Option::None,
                             #visible,
                             #inaccessible,
                             ::std::vec![ #(#tags),* ],

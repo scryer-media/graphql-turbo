@@ -17,7 +17,7 @@ use super::{
 };
 use crate::hash::IndexMap;
 
-/// Parts of a row that are in its box, each with the function that reads it and the one
+/// Parts of a row or a type that are in its box, each with the function that reads it and the one
 /// that sets it. There is no box for a part that is set to what a row has without one.
 macro_rules! parts {
     ($($(#[$attr:meta])* $kind:ident $part:ident $set:ident;)*) => {
@@ -25,6 +25,9 @@ macro_rules! parts {
     };
     (@flag $attrs:tt $part:ident $set:ident) => {
         parts!(@part $attrs $part $set bool, bool, more => more.$part, *$part);
+    };
+    (@unless $attrs:tt $part:ident $set:ident) => {
+        parts!(@part $attrs $part $set bool, bool, more => more.$part, !*$part);
     };
     (@text $attrs:tt $part:ident $set:ident) => {
         parts!(@part $attrs $part $set
@@ -70,14 +73,14 @@ macro_rules! parts {
                 let $part = &$part;
                 $is_set
             };
-            if is_set || self.more.is_some() {
+            if is_set || self.has_more() {
                 self.more_mut().$part = $part;
             }
         }
     };
 }
 
-/// The box of a row.
+/// The box of a row or a type.
 macro_rules! more {
     ($($(#[$attr:meta])* struct $More:ident for $Row:ident {
         $($(#[$of_part:meta])* $part:ident: $ty:ty = $none:expr,)*
@@ -93,6 +96,11 @@ macro_rules! more {
             fn more(&self) -> &$More {
                 static NONE: $More = $More { $($(#[$of_part])* $part: $none,)* };
                 self.more.as_deref().unwrap_or(&NONE)
+            }
+
+            #[inline]
+            fn has_more(&self) -> bool {
+                self.more.is_some()
             }
 
             fn more_mut(&mut self) -> &mut $More {
@@ -347,7 +355,7 @@ impl MetaField {
         &mut self,
         dynamic_complexity: Option<DynamicComplexityFn>,
     ) {
-        if dynamic_complexity.is_some() || self.more.is_some() {
+        if dynamic_complexity.is_some() || self.has_more() {
             self.more_mut().dynamic_complexity = dynamic_complexity;
         }
     }

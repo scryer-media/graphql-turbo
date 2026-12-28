@@ -87,9 +87,14 @@ impl CustomDirectiveFactory for Edits {
         let mut at = MetaField::new("at", "String");
         at.set_description(Some("When".into()));
         let fields = [("at".into(), at)].into_iter().collect();
-        let edit = ObjectBuilder::new("Edit", fields).build();
+        let edit = ObjectBuilder::new("Edit", fields)
+            .description(Some("What is edited".into()))
+            .build();
         registry.types.insert("Edit".into(), edit);
-        let Some(MetaType::Object { fields, .. }) = registry.types.get_mut("Query") else {
+        let query = registry.types.get_mut("Query").unwrap();
+        query.set_description(Some(format!("Edited {}", query.name()).into()));
+        query.set_tags(vec!["edited".into()]);
+        let MetaType::Object { fields, .. } = query else {
             panic!("it is an object");
         };
         fields.insert("edit".into(), MetaField::new("edit".to_owned(), "Edit"));
@@ -122,13 +127,19 @@ async fn a_directive_edits_the_registry() {
         }
     }
 
-    const SDL: &str = r#"type Edit {
+    const SDL: &str = r#""""
+What is edited
+"""
+type Edit {
 	"""
 	When
 	"""
 	at: String
 }
 
+"""
+Edited Query
+"""
 type Query {
 	"""
 	Edited value
@@ -154,9 +165,13 @@ directive @edits(by: String! = "me") on FIELD
         .unwrap();
     assert_eq!(made.sdl(), SDL);
 
-    let field = made.registry().types["Query"]
-        .field_by_name("value")
-        .unwrap();
+    let query = &made.registry().types["Query"];
+    assert_eq!(
+        (query.name(), query.tags()),
+        ("Query", &["edited".into()][..])
+    );
+    assert!(query.resolvable() && query.keys().is_empty() && query.visible().is_none());
+    let field = query.field_by_name("value").unwrap();
     assert_eq!((field.name(), field.ty()), ("value", "Int!"));
     assert_eq!(field.description(), Some("Edited value"));
     assert_eq!(field.tags(), ["edited"]);
@@ -742,17 +757,11 @@ impl InputType for Shareable {
     }
 
     fn create_type_info(registry: &mut Registry) -> Text {
-        let Some(MetaType::Object {
-            directive_invocations,
-            ..
-        }) = registry.types.get_mut("User")
-        else {
-            panic!("it is an object");
-        };
-        directive_invocations.push(MetaDirectiveInvocation {
+        let user = registry.types.get_mut("User").unwrap();
+        user.set_directive_invocations(vec![MetaDirectiveInvocation {
             name: "shareable".into(),
             args: Default::default(),
-        });
+        }]);
         <i32 as InputType>::create_type_info(registry)
     }
 

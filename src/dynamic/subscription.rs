@@ -27,7 +27,7 @@ use crate::{
     hash::{IndexMap, map_for},
     parser::types::Field,
     registry::Text,
-    registry::{Deprecation, MetaField, MetaType, Registry, SchemaCoordinate},
+    registry::{Deprecation, MetaField, ObjectBuilder, Registry, SchemaCoordinate},
     resolver_utils::Told,
     schema::no_object,
     subscription::{EventKind, Message, Messages, NotStarted, RootSubscription, Start},
@@ -220,24 +220,12 @@ impl Subscription {
 
         registry.types.insert(
             self.name.clone(),
-            MetaType::Object {
-                name: self.name.clone(),
-                description: self.description.take(),
-                fields,
-                cache_control: Default::default(),
-                extends: false,
-                shareable: false,
-                resolvable: true,
-                keys: None,
-                visible: self.visible,
-                inaccessible: false,
-                interface_object: false,
-                tags: vec![],
-                is_subscription: true,
-                rust_typename: None,
-                directive_invocations: to_meta_directive_invocation(take(&mut self.directives)),
-                requires_scopes: vec![],
-            },
+            ObjectBuilder::new(self.name.clone(), fields)
+                .description(self.description.take())
+                .visible(self.visible)
+                .is_subscription(true)
+                .directive_invocations(to_meta_directive_invocation(take(&mut self.directives)))
+                .build(),
         );
 
         Ok(())
