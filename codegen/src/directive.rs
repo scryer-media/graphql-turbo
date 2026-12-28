@@ -7,14 +7,15 @@ use syn::{Error, FnArg, ItemFn, Pat, Visibility, ext::IdentExt};
 
 use crate::{
     Mode,
-    args::{self, Argument},
+    args::{self, Argument, TypeDirectiveLocation},
     code::code,
     entry::{InputMap, InputValue},
     item::Docs,
     resolver::arg_name,
     utils::{
-        GeneratorResult, Text, description, doc_or, gen_deprecation, get_crate_path, odd_name,
-        parse_graphql_attrs, quiet, remove_graphql_attrs, visible_fn, while_checked,
+        GeneratorResult, Text, description, doc_or, gen_deprecation, gen_directive_calls,
+        get_crate_path, odd_name, parse_graphql_attrs, quiet, remove_graphql_attrs, visible_fn,
+        while_checked,
     },
     validators::Check,
 };
@@ -71,11 +72,11 @@ pub fn generate(
         let marks: Argument = parse_graphql_attrs(&arg_attrs)?.unwrap_or_default();
         let name = arg_name(&arg_ident, &marks, directive_args.rename_args);
         let value = InputValue::argument(&name, &arg_ty, &marks)?;
-        let directives: Vec<_> = marks
-            .directives
-            .iter()
-            .map(ToTokens::to_token_stream)
-            .collect();
+        let directives = gen_directive_calls(
+            &crate_name,
+            &marks.directives,
+            TypeDirectiveLocation::ArgumentDefinition,
+        );
         schema_args.push(value.register(
             &crate_name,
             InputMap::Directive,

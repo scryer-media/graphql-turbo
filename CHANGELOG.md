@@ -270,6 +270,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   taken away with it did not compile.
 - A method that is not `async` can be the method of an interface field and can have
   `#[graphql(derived(..))]`. Neither compiled.
+- A type directive can be on an argument of an executable directive, as in
+  `#[graphql(directive = ..)]`. It did not compile.
 
 ### Added
 
