@@ -62,6 +62,7 @@ pub(crate) use query_root::{introspection_only, resolve_query_field};
 pub(crate) use short_text::ShortText;
 #[cfg(feature = "string_number")]
 pub use string_number::StringNumber;
+#[cfg(feature = "resolvers")]
 pub(crate) use upload::FileMarker;
 #[cfg(all(feature = "resolvers", feature = "tempfile"))]
 pub use upload::UploadFile;
