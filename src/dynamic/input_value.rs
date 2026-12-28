@@ -10,10 +10,10 @@ use super::{Directive, checks::Steps, directive::to_meta_directive_invocation};
 use crate::hash::IndexMap;
 use crate::{
     Any, Context, CustomValidator, ErrorCode, InputType, InputValueError, Name, PathSegment,
-    ServerError, ServerResult, Value,
+    ServerError, ServerResult, ValidationMode, Value,
     dynamic::{ObjectAccessor, Schema, Type, TypeRef},
     registry::Text,
-    registry::{Deprecation, MetaInputValue},
+    registry::{Deprecation, MetaInputValue, MetaType},
 };
 
 /// A GraphQL input value type
@@ -241,12 +241,75 @@ fn add_defaults<'a>(
     Ok(())
 }
 
+/// Has the scalars check what the request gives for an argument, which nothing else did
+/// if the validation is fast: a literal, and a variable of another type.
+fn check_scalars<'a>(
+    schema: &Schema,
+    definition: &InputValue,
+    value: &Value,
+) -> Result<(), Refused<'a>> {
+    check_scalars_of(schema, &definition.ty, value).map_err(|refused| match refused {
+        Refused::Invalid(err) if definition.secret => Refused::Invalid(err.hide_value()),
+        refused => refused,
+    })
+}
+
+fn check_scalars_of<'a>(schema: &Schema, ty: &TypeRef, value: &Value) -> Result<(), Refused<'a>> {
+    match (ty, value) {
+        // Whether there may be null is looked at later.
+        (_, Value::Null) => Ok(()),
+        (TypeRef::NonNull(ty), value) => check_scalars_of(schema, ty, value),
+        (TypeRef::List(ty), Value::List(items)) => {
+            for (idx, item) in items.iter().enumerate() {
+                check_scalars_of(schema, ty, item)
+                    .map_err(|refused| refused.at(PathSegment::Index(idx)))?;
+            }
+            Ok(())
+        }
+        (TypeRef::List(ty), value) => check_scalars_of(schema, ty, value),
+        (TypeRef::Named(name), value) => {
+            if let Some(Type::InputObject(object)) = schema.0.types.get(name.as_ref()) {
+                let Value::Object(values) = value else {
+                    return Ok(());
+                };
+                for (name, value) in values {
+                    if let Some(definition) = object.fields.get(name.as_str()) {
+                        check_scalars(schema, definition, value)
+                            .map_err(|refused| refused.at(PathSegment::Field(name.to_string())))?;
+                    }
+                }
+                return Ok(());
+            }
+            let registry = &schema.0.env.registry;
+            match (registry.types.get(name.as_ref()), value) {
+                // Its range is that of the schema, and looked at later.
+                (_, Value::Number(number)) if name == TypeRef::INT && !number.is_f64() => Ok(()),
+                (
+                    Some(MetaType::Scalar {
+                        check: Some(check), ..
+                    }),
+                    value,
+                ) => registry
+                    .input
+                    .apply(|| check(value))
+                    .map_err(|err| Refused::Invalid(err.retyped())),
+                _ => Ok(()),
+            }
+        }
+    }
+}
+
 fn complete_given<'a>(
     schema: &'a Schema,
     name: &str,
     definition: &'a InputValue,
     values: &mut IndexMap<Name, Cow<'a, Value>>,
 ) -> Result<(), Refused<'a>> {
+    if let Some(value) = values.get(name)
+        && matches!(schema.0.checks.validation_mode, ValidationMode::Fast)
+    {
+        check_scalars(schema, definition, value)?;
+    }
     let complete = |value: &mut Cow<'a, Value>| {
         if is_complete(schema, definition, value) {
             return Ok(());

@@ -588,7 +588,7 @@ pub struct SchemaInner {
     pub(crate) env: SchemaEnv,
     pub(crate) types: IndexMap<Text, Type>,
     extensions: Vec<Box<dyn ExtensionFactory>>,
-    checks: Checks,
+    pub(super) checks: Checks,
     error_mapper: Option<ErrorMapper>,
     pub(crate) entity_resolver: Option<BoxResolverFn>,
 }

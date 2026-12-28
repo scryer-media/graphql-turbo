@@ -178,3 +178,94 @@ async fn a_dynamic_schema_has_it() {
             .is_err()
     );
 }
+
+/// The one rule that a fast validation leaves to the arguments: what a scalar
+/// accepts, with the limits of the schema.
+#[cfg(feature = "dynamic-schema")]
+#[tokio::test]
+async fn a_dynamic_schema_has_its_limits_without_validation() {
+    use graphql_turbo::dynamic::*;
+
+    let echo = |name: &str, ty: TypeRef, is_secret: bool| {
+        let field = Field::new(name, TypeRef::named(TypeRef::JSON), |ctx| {
+            let value = ctx.args.get("value").map(|it| it.as_value().clone());
+            FieldFuture::from_value(value)
+        });
+        let value = InputValue::new("value", ty);
+        field.argument(if is_secret { value.secret() } else { value })
+    };
+    let query = Object::new("Query")
+        .field(echo("same", TypeRef::named_nn(TypeRef::BYTES), false))
+        .field(echo("hidden", TypeRef::named(TypeRef::BYTES), true))
+        .field(echo("list", TypeRef::named_list(TypeRef::BYTES), false))
+        .field(echo("object", TypeRef::named("Input"), false))
+        .field(echo("even", TypeRef::named("Even"), false))
+        .field(echo("color", TypeRef::named("Color"), false))
+        .field(echo("int", TypeRef::named(TypeRef::INT), false));
+    let input = InputObject::new("Input")
+        .field(InputValue::new("bytes", TypeRef::named(TypeRef::BYTES)))
+        .field(InputValue::new("more", TypeRef::named_list("Input")));
+    let even = Scalar::new("Even").validator(|value| match value {
+        Value::Number(number) if number.as_i64().is_some_and(|n| n % 2 == 0) => Ok(()),
+        _ => Err("only even numbers"),
+    });
+    let schema = Schema::build("Query", None, None)
+        .register(query)
+        .register(input)
+        .register(even)
+        .register(Enum::new("Color").item("RED"))
+        .limit_decoded_bytes(3)
+        .validation_mode(ValidationMode::Fast)
+        .finish()
+        .unwrap();
+
+    for (query, expected) in [
+        ("same(value: \"Zm9v\")", value!("Zm9v")),
+        ("list(value: \"Zm9v\")", value!(["Zm9v"])),
+        ("list(value: [\"Zm9v\", null])", value!(["Zm9v", null])),
+        (
+            "object(value: {more: [{bytes: \"Zm9v\"}]})",
+            value!({ "more": [{ "bytes": "Zm9v" }] }),
+        ),
+        ("even(value: 4)", value!(4)),
+        ("even(value: null)", value!(null)),
+        ("int(value: 7)", value!(7)),
+        // Whatever else is wrong is not looked for.
+        ("color(value: BLUE)", value!("BLUE")),
+        ("even(value: 4, none: 1)", value!(4)),
+    ] {
+        let response = schema.execute(format!("{{ it: {query} }}")).await;
+        assert_eq!(response.errors, [], "{query}");
+        assert_eq!(response.data, value!({ "it": expected }), "{query}");
+    }
+
+    for (query, path) in [
+        ("same(value: \"Zm9vYg\")", value!(null)),
+        ("same(value: \"*\")", value!(null)),
+        ("hidden(value: \"Zm9vYg\")", value!(null)),
+        ("list(value: \"Zm9vYg\")", value!(null)),
+        ("list(value: [\"Zm9v\", \"Zm9vYg\"])", value!([1])),
+        (
+            "object(value: {more: [{bytes: \"Zm9vYg\"}]})",
+            value!(["more", 0, "bytes"]),
+        ),
+        ("even(value: 3)", value!(null)),
+        ("int(value: \"a\")", value!(null)),
+    ] {
+        let response = schema.execute(format!("{{ it: {query} }}")).await;
+        assert_eq!(response.errors.len(), 1, "{query}: {:?}", response.data);
+        let error = &response.errors[0];
+        assert_eq!(error.code, Some(ErrorCode::BadUserInput), "{query}");
+        let json = json::to_string(error).unwrap();
+        // As with an argument of a static schema.
+        assert_eq!(json.contains("<secret>"), query.starts_with("hidden"));
+        let given = error.extensions().get("path").cloned();
+        assert_eq!(given.unwrap_or_default(), path, "{json}");
+    }
+
+    // The variable has a type of its own, which is not the one of the argument.
+    let request = Request::new("query($v: String!) { same(value: $v) }")
+        .variables(Variables::from_value(value!({ "v": "Zm9vYg" })));
+    let response = schema.execute(request).await;
+    assert_eq!(response.errors[0].code, Some(ErrorCode::BadUserInput));
+}

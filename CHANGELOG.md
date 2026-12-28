@@ -173,6 +173,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A text argument that a resolver borrows, as `&str` or `Cow<str>`, counts towards
   `limit_input_values` each time it is read, as a `String` does, and before its validators
   look at it. It was not counted.
+- Dynamic schemas: with `ValidationMode::Fast` the scalars check what a query gives for an
+  argument, as they do in a static schema: `limit_decoded_bytes`, the digits of a number
+  and `Scalar::validator`. A literal went to the resolver as it was, and so did a
+  variable of another type. Now the field is an error with the code `BAD_USER_INPUT`.
 
 ### Added
 
