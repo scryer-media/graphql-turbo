@@ -55,6 +55,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The value of a variable is checked once, however often the operation defines the
   variable. With `ValidationMode::Fast`, which does not refuse a repeated definition,
   only the first one counts, for the check of the value as for its use.
+- The steps that `limit_field_comparisons` allows include the values of the arguments
+  that are compared, one for each, and the way through fragments that spread others.
+  Neither was counted. A pair of long arguments is compared once, and the rest of a
+  chain of fragments is collected once.
 
 ### Added
 
