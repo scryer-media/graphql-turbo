@@ -27,6 +27,8 @@ use std::{
     task::{Context, Poll},
 };
 
+#[cfg(feature = "dynamic-schema")]
+use super::output::Fallible;
 use super::{
     output::{Call, Output, Returned, Viewed, Wait, Waiter},
     sent::Sent,
@@ -933,13 +935,29 @@ pub(crate) fn pin<'a, T, F>(future: F) -> Pinned<dyn Future<Output = T> + Send +
 where
     F: Future<Output = T> + Send + 'a,
 {
+    Pinned {
+        at: put(future),
+        owns: PhantomData,
+    }
+}
+
+/// The same for one whose result is made into what is in the response.
+#[cfg(feature = "dynamic-schema")]
+pub(crate) fn pin_waiter<'a>(
+    future: impl Wait<'a, Fallible> + Send + 'a,
+) -> Pinned<Waiter<'a, Fallible>> {
+    Pinned {
+        at: put(future),
+        owns: PhantomData,
+    }
+}
+
+/// Puts a future where it stays.
+fn put<F>(future: F) -> NonNull<F> {
     let at = take(Layout::new::<F>()).cast::<F>();
     // SAFETY: the memory is for a value of this type.
     unsafe { at.write(future) };
-    Pinned {
-        at,
-        owns: PhantomData,
-    }
+    at
 }
 
 // These are there once per resolver, or once per type, and so is every generic

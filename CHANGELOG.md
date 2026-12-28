@@ -29,7 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   entity are a list, which is empty if there are none, and `ObjectBuilder::keys` takes a
   `Vec`. `MetaType::scalar` is `ScalarBuilder`.
 - A field, an argument, an input field and an enum value take less in the registry: 96, 112
-  and 64 bytes, from 336, 208 and 136, and a type takes 160. What few of them have takes
+  and 64 bytes, from 336, 208 and 136, and a type takes 152. What few of them have takes
   memory only for those.
 - axum, actix-web: each part of a `multipart/mixed` response has its result as the
   `payload`, as the protocol `subscriptionSpec=1.0` says: `{"payload":{"data":…}}`, and
@@ -69,8 +69,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An `OpaqueCursor` that a client sends is refused if its JSON has more than 10,000 values,
   before it is read. Reading one had no limit but the length of its text. The error is the
   new `connection::OpaqueCursorError`, also for what is not base64, where it was a text.
-- Dynamic schemas: `limit_response_bytes` counts everything that a response has, before
-  it is made: the keys, `__typename`, enums, nulls and what is around lists and objects.
+- Dynamic schemas: `limit_response_bytes` counts everything that a response has: the
+  keys, `__typename`, enums, nulls and what is around lists and objects.
   Those were not counted for the objects of a list, so a list with many `__typename` had
   no limit. A response that was above your limit without being refused is refused now.
 - Dynamic schemas: no further field or item of a request is begun while 16,384 of them
@@ -184,9 +184,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A field of a `#[Subscription]` asks its guard before it reads its arguments, as a field of
   an object does: where both fail, the error is that of the guard. Arguments that the guard
   uses are read before it.
+- Dynamic schemas run on the same executor as schemas of Rust types. What changes for you:
+  - `Response::data` is a `Value::Rendered`, the JSON text of the response, as it is for a
+    schema of Rust types, and no longer a tree with a `Value::Object`. It equals the same
+    values as before, and serializes as before. Call `into_tree()` on it to match on its
+    fields.
+  - `limit_response_bytes` counts the text that is written. A string with quotes, line
+    breaks or other characters that JSON escapes counted with fewer bytes than it took, so
+    a response may be refused that was not.
+  - What no resolver is called for, such as `__typename`, counts when it is written, and not
+    before the fields beside it are called. More resolvers may run before a response that is
+    too long is refused; `limit_waiting` says how many at once.
+  - With `ValidationMode::Fast`, a field that its object does not have is `null` in the
+    response. It was left out.
+  - An object with more than 65,535 fields is the new error `SchemaError::TooManyFields` of
+    `finish`.
 
 ### Fixed
 
+- The lists of a dynamic schema take no more memory than their items and the text of the
+  response. A list of integers took about 300 bytes for each item beside them.
+- A fragment that is used in many places, each of which selects nothing else, is worked out
+  once for each type and not once for each place. 200,000 fields through such a fragment
+  took 46 MB, and take 5 MB.
+- A row of a list that waits takes a third less memory: 10,000 rows, each with one field
+  that waits, took 882 bytes for each row, and take 607.
+- The keys of an object whose fields all wait count for `limit_response_bytes` before the
+  next object begins, if they are long.
+- A request for many fields of a type that has many takes time for each field that it asks
+  for, and no longer for each of these times those of the type.
 - A method or an argument can have more than one `#[graphql(...)]` in `#[Object]`,
   `#[ComplexObject]`, `#[Subscription]` and directives, as fields of the derive macros can.
   Only the first was read, and the second was an attribute that does not exist.
@@ -204,6 +230,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   errors is refused with the code `TOO_MANY_FRAGMENT_VISITS`. It has no `limit`, as what is
   allowed grows with the document. The refusal of a document whose operations all use the
   same fragments had `GRAPHQL_VALIDATION_FAILED`.
+- Keys that a `DataLoader` is asked for after a batch was full wait for their own
+  `delay`. The timer of the full batch loaded them early, without the keys that came
+  later. This is from upstream pull request 1856.
 - `Float` has double precision for an `f64`: a number beyond the range of an `f32`
   was refused in every argument, input field and variable. A number that is too
   large for an `f32` argument is an error of the field that has the argument, and no

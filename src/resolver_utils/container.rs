@@ -3,11 +3,13 @@
 
 use std::{any::Any, borrow::Cow, future::Future, pin::Pin, sync::atomic::AtomicU64};
 
+#[cfg(feature = "dynamic-schema")]
+use crate::dynamic::NamedObject;
 use crate::{
     Context, ContextBase, ContextSelectionSet, ErrorCode, Name, Positioned, ServerError,
     ServerResult, Value,
     extensions::{ResolveFut, ResolveInfo},
-    hash::IndexMap,
+    hash::{HashMap, IndexMap},
     merged_fields::differing,
     parser::types::{
         Field,
@@ -21,7 +23,7 @@ use crate::{
         rows::single_batch_value,
         value::{resolve_inside, resolve_view},
     },
-    types::{Entities, resolve_query_field},
+    types::resolve_query_field,
 };
 
 /// A GraphQL object, without its type.
@@ -148,45 +150,322 @@ impl<T: ContainerType + ?Sized> ContainerType for &T {
 }
 
 /// An object of any type, as what resolves it gets it.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub enum ObjectRef<'a> {
+    Rust(RustObject<'a>),
+    /// One of a dynamic schema, whose fields are known by their names.
+    #[cfg(feature = "dynamic-schema")]
+    Named(NamedObject<'a>),
+}
+
+/// An object of a Rust type.
 ///
 /// Most only hold their fields. Those come without a trait object, so the compiler
 /// makes no code for each such type that nothing here would ever call.
 #[doc(hidden)]
 #[derive(Clone, Copy)]
-pub enum ObjectRef<'a> {
+pub enum RustObject<'a> {
     Plain(HeldObject<'a>),
     Dyn(&'a dyn ContainerType),
 }
 
-impl<'a> ObjectRef<'a> {
+/// What gives the fields that an object holds.
+pub(crate) trait Holds: Copy + Send + Sync + 'static {
+    type Object<'a>: Copy + Send + Sync;
+
+    fn held(object: Self::Object<'_>, slot: u16) -> View<'_>;
+
+    /// The same for a field that is in a part of the object. `None` if there is no such
+    /// part.
+    fn held_in_part<'a>(
+        object: Self::Object<'a>,
+        planned: &PlannedField,
+        slot: u16,
+    ) -> Option<View<'a>>;
+}
+
+/// Which of the forms of [`ObjectRef`] an object has. What goes over the fields of an
+/// object is told once, before the first one, and does not ask for each of them.
+// Without a lifetime, which the compiler could not tell to be `Send` in a future.
+pub(crate) trait Form: Holds {
+    /// The same object, borrowed for less long.
+    fn near<'b, 'a: 'b>(object: Self::Object<'a>) -> Self::Object<'b>;
+
+    fn any(object: Self::Object<'_>) -> ObjectRef<'_>;
+
+    /// See [`ObjectRef::key`].
+    fn key(object: Self::Object<'_>) -> usize;
+
+    /// The object if all that it can do is to hold its fields.
+    fn as_held(object: Self::Object<'_>) -> Option<HeldObject<'_>>;
+
+    fn call<'a>(object: Self::Object<'a>, slot: u16, ctx: &'a Context<'a>) -> Call<'a>;
+
+    /// Goes to the part of the object that a field is in which is not in the object
+    /// itself. Says whether there is one.
+    fn enter_part(object: &mut Self::Object<'_>, planned: &PlannedField) -> bool;
+}
+
+/// [`ObjectRef::Rust`].
+#[derive(Clone, Copy)]
+pub(crate) struct OfRust;
+
+impl Holds for OfRust {
+    type Object<'a> = RustObject<'a>;
+
     #[inline]
-    pub(super) fn table(self) -> &'static ObjectTable {
+    fn held(object: Self::Object<'_>, slot: u16) -> View<'_> {
+        match object {
+            RustObject::Plain(object) => object.held(slot),
+            RustObject::Dyn(object) => object.held(slot),
+        }
+    }
+
+    #[inline]
+    fn held_in_part<'a>(
+        mut object: Self::Object<'a>,
+        planned: &PlannedField,
+        slot: u16,
+    ) -> Option<View<'a>> {
+        Self::enter_part(&mut object, planned).then(|| Self::held(object, slot))
+    }
+}
+
+/// A [`HeldObject`].
+#[derive(Clone, Copy)]
+pub(super) struct OfHeld;
+
+impl Holds for OfHeld {
+    type Object<'a> = HeldObject<'a>;
+
+    #[inline]
+    fn held(object: Self::Object<'_>, slot: u16) -> View<'_> {
+        object.held(slot)
+    }
+
+    /// It has no parts.
+    #[inline]
+    fn held_in_part<'a>(
+        _object: Self::Object<'a>,
+        _planned: &PlannedField,
+        _slot: u16,
+    ) -> Option<View<'a>> {
+        None
+    }
+}
+
+impl Form for OfRust {
+    #[inline]
+    fn near<'b, 'a: 'b>(object: Self::Object<'a>) -> Self::Object<'b> {
+        object
+    }
+
+    #[inline]
+    fn any(object: Self::Object<'_>) -> ObjectRef<'_> {
+        ObjectRef::Rust(object)
+    }
+
+    #[inline]
+    fn key(object: Self::Object<'_>) -> usize {
+        object.table().address()
+    }
+
+    #[inline]
+    fn as_held(object: Self::Object<'_>) -> Option<HeldObject<'_>> {
+        match object {
+            RustObject::Plain(object) => Some(object),
+            RustObject::Dyn(_) => None,
+        }
+    }
+
+    #[inline]
+    fn call<'a>(object: Self::Object<'a>, slot: u16, ctx: &'a Context<'a>) -> Call<'a> {
+        match object {
+            RustObject::Plain(_) => Call::none(),
+            RustObject::Dyn(object) => object.call(slot, ctx),
+        }
+    }
+
+    #[inline(never)]
+    fn enter_part(object: &mut Self::Object<'_>, planned: &PlannedField) -> bool {
+        // Not in the memory of the caller for each of them.
+        let mut inner = *object;
+        for part in &planned.parts {
+            let Kind::Object(ObjectRef::Rust(part)) = inner.part(*part).kind else {
+                return false;
+            };
+            inner = part;
+        }
+        *object = inner;
+        Self::key(inner) == planned.table
+    }
+}
+
+/// [`ObjectRef::Named`].
+#[cfg(feature = "dynamic-schema")]
+#[derive(Clone, Copy)]
+pub(crate) struct OfNames;
+
+#[cfg(feature = "dynamic-schema")]
+impl Holds for OfNames {
+    type Object<'a> = NamedObject<'a>;
+
+    /// It has data for its resolvers, and no fields.
+    #[inline]
+    fn held(_object: Self::Object<'_>, _slot: u16) -> View<'_> {
+        View::null()
+    }
+
+    #[inline]
+    fn held_in_part<'a>(
+        _object: Self::Object<'a>,
+        _planned: &PlannedField,
+        _slot: u16,
+    ) -> Option<View<'a>> {
+        None
+    }
+}
+
+#[cfg(feature = "dynamic-schema")]
+impl Form for OfNames {
+    #[inline]
+    fn near<'b, 'a: 'b>(object: Self::Object<'a>) -> Self::Object<'b> {
+        object
+    }
+
+    #[inline]
+    fn any(object: Self::Object<'_>) -> ObjectRef<'_> {
+        ObjectRef::Named(object)
+    }
+
+    #[inline]
+    fn key(object: Self::Object<'_>) -> usize {
+        object.key()
+    }
+
+    #[inline]
+    fn as_held(_object: Self::Object<'_>) -> Option<HeldObject<'_>> {
+        None
+    }
+
+    #[inline]
+    fn call<'a>(object: Self::Object<'a>, slot: u16, ctx: &'a Context<'a>) -> Call<'a> {
+        object.call(slot, ctx)
+    }
+
+    #[inline]
+    fn enter_part(_object: &mut Self::Object<'_>, _planned: &PlannedField) -> bool {
+        false
+    }
+}
+
+impl<'a> RustObject<'a> {
+    /// What the macros say of the fields.
+    #[inline]
+    fn table(self) -> &'static ObjectTable {
         match self {
             Self::Plain(object) => object.table(),
             Self::Dyn(object) => object.table(),
         }
     }
 
-    #[inline]
-    pub(super) fn held(self, slot: u16) -> View<'a> {
+    fn part(self, number: u16) -> View<'a> {
         match self {
-            Self::Plain(object) => object.held(slot),
-            Self::Dyn(object) => object.held(slot),
+            Self::Plain(_) => View::null(),
+            Self::Dyn(object) => object.part(number),
+        }
+    }
+}
+
+impl<'a> ObjectRef<'a> {
+    /// The object of a Rust type that it is, if it is one.
+    #[inline]
+    pub(super) fn as_rust(&self) -> Option<&RustObject<'a>> {
+        match self {
+            Self::Rust(object) => Some(object),
+            #[cfg(feature = "dynamic-schema")]
+            Self::Named(_) => None,
         }
     }
 
+    /// The same if it has methods beside its fields.
+    fn as_dyn(self) -> Option<&'a dyn ContainerType> {
+        match self.as_rust()? {
+            RustObject::Dyn(object) => Some(*object),
+            RustObject::Plain(_) => None,
+        }
+    }
+
+    /// What the macros say of the fields. Of an object without them there is nothing to
+    /// say here, see [`locate_in`].
     #[inline]
-    pub(super) fn call(self, slot: u16, ctx: &'a Context<'a>) -> Call<'a> {
+    fn table(self) -> &'static ObjectTable {
         match self {
-            Self::Plain(_) => Call::none(),
-            Self::Dyn(object) => object.call(slot, ctx),
+            Self::Rust(object) => object.table(),
+            #[cfg(feature = "dynamic-schema")]
+            Self::Named(_) => const { &ObjectTable::EMPTY },
+        }
+    }
+
+    /// Tells types of objects apart, and stands for the slots of one in a plan. One type
+    /// that is there twice may have two, and two that have the same fields may have one:
+    /// neither matters.
+    #[inline]
+    pub(super) fn key(self) -> usize {
+        match self {
+            Self::Rust(object) => OfRust::key(object),
+            #[cfg(feature = "dynamic-schema")]
+            Self::Named(object) => object.key(),
+        }
+    }
+
+    /// The name of its type. Only the root that stands in for the query has none.
+    pub(super) fn type_name(self) -> Cow<'a, str> {
+        match self {
+            Self::Rust(object) => object.table().name.get(),
+            #[cfg(feature = "dynamic-schema")]
+            Self::Named(object) => Cow::Borrowed(object.type_name()),
+        }
+    }
+
+    /// Whether a field may only be resolved once the one before it has.
+    pub(super) fn is_serial(self) -> bool {
+        self.table().serial
+    }
+
+    /// Whether it, or a part of it, has a resolver that takes many objects at once.
+    pub(super) fn has_batches(self) -> bool {
+        let table = self.table();
+        table.has_batches()
+            || (0..table.parts).any(|part| {
+                let part = self.part(part).into_object();
+                part.is_ok_and(|part| part.is_some_and(Self::has_batches))
+            })
+    }
+
+    pub(super) fn held(self, slot: u16) -> View<'a> {
+        match self {
+            Self::Rust(object) => OfRust::held(object, slot),
+            #[cfg(feature = "dynamic-schema")]
+            Self::Named(object) => OfNames::held(object, slot),
+        }
+    }
+
+    fn call(self, slot: u16, ctx: &'a Context<'a>) -> Call<'a> {
+        match self {
+            Self::Rust(object) => OfRust::call(object, slot, ctx),
+            #[cfg(feature = "dynamic-schema")]
+            Self::Named(object) => object.call(slot, ctx),
         }
     }
 
     pub(super) fn guard(self, slot: u16, ctx: &'a Context<'a>) -> Call<'a> {
         match self {
-            Self::Plain(_) => Call::refuse(ctx),
-            Self::Dyn(object) => object.guard(slot, ctx),
+            Self::Rust(RustObject::Plain(_)) => Call::refuse(ctx),
+            Self::Rust(RustObject::Dyn(object)) => object.guard(slot, ctx),
+            #[cfg(feature = "dynamic-schema")]
+            Self::Named(object) => object.guard(slot, ctx),
         }
     }
 
@@ -196,30 +475,40 @@ impl<'a> ObjectRef<'a> {
         objects: &'a [ObjectRef<'a>],
         ctx: &'a Context<'a>,
     ) -> Call<'a> {
-        match self {
-            Self::Plain(_) => Call::none(),
-            Self::Dyn(object) => object.batch(slot, objects, ctx),
+        match self.as_dyn() {
+            Some(object) => object.batch(slot, objects, ctx),
+            None => Call::none(),
         }
     }
 
     pub(super) fn as_any(self) -> Option<&'a dyn Any> {
-        match self {
-            Self::Plain(_) => None,
-            Self::Dyn(object) => object.as_any(),
-        }
+        self.as_dyn()?.as_any()
     }
 
     pub(super) fn part(self, number: u16) -> View<'a> {
-        match self {
-            Self::Plain(_) => View::null(),
-            Self::Dyn(object) => object.part(number),
+        match self.as_rust() {
+            Some(object) => object.part(number),
+            None => View::null(),
         }
     }
 
     fn flattened(self, number: u16, ctx: &'a Context<'a>) -> Call<'a> {
+        match self.as_dyn() {
+            Some(object) => object.flattened(number, ctx),
+            None => Call::none(),
+        }
+    }
+
+    /// Asks for all entities at once, if that is how they are found.
+    #[cfg(feature = "dynamic-schema")]
+    pub(crate) fn find_entities(
+        self,
+        ctx: &'a Context<'a>,
+        representations: Vec<crate::Any>,
+    ) -> Result<Call<'a>, Vec<crate::Any>> {
         match self {
-            Self::Plain(_) => Call::none(),
-            Self::Dyn(object) => object.flattened(number, ctx),
+            Self::Named(object) => Ok(object.entities(representations, ctx)),
+            Self::Rust(_) => Err(representations),
         }
     }
 
@@ -229,20 +518,16 @@ impl<'a> ObjectRef<'a> {
         typename: &str,
         params: &'a IndexMap<Name, Value>,
     ) -> Option<Call<'a>> {
-        match self {
-            Self::Plain(_) => None,
-            Self::Dyn(object) => object.find_entity(ctx, typename, params),
-        }
+        self.as_dyn()?.find_entity(ctx, typename, params)
     }
 
     /// Where the object is. Nothing for one without a size, which may be in the
-    /// same place as others.
+    /// same place as others, or for one that no resolver takes with others.
     pub(super) fn address(self) -> Option<usize> {
-        match self {
-            Self::Plain(object) => Some(object.address()),
-            Self::Dyn(object) => {
-                (size_of_val(object) > 0).then(|| std::ptr::from_ref(object).cast::<()>() as usize)
-            }
+        match self.as_rust()? {
+            RustObject::Plain(object) => Some(object.address()),
+            RustObject::Dyn(object) => (size_of_val(*object) > 0)
+                .then(|| std::ptr::from_ref(*object).cast::<()>() as usize),
         }
     }
 }
@@ -318,10 +603,6 @@ impl ObjectTable {
         complex: None,
     };
 
-    pub(crate) fn type_name(&self) -> Cow<'static, str> {
-        self.name.get()
-    }
-
     /// How many fields the object holds.
     const fn held(&self) -> usize {
         self.held.len() + self.fields.len()
@@ -333,17 +614,15 @@ impl ObjectTable {
         self.held() + self.calls.len() + self.batches.len()
     }
 
-    /// Tells tables apart. One that is there twice may have two addresses, and
-    /// two that are the same may have one: neither matters.
-    pub(super) fn address(&self) -> usize {
+    fn address(&self) -> usize {
         std::ptr::from_ref(self) as usize
     }
 
-    pub(super) fn has_batches(&self) -> bool {
+    fn has_batches(&self) -> bool {
         !self.batches.is_empty() || self.complex.is_some_and(Self::has_batches)
     }
 
-    pub(super) fn all_flattened(&self) -> u16 {
+    fn all_flattened(&self) -> u16 {
         self.flattened + self.complex.map_or(0, Self::all_flattened)
     }
 
@@ -354,14 +633,28 @@ impl ObjectTable {
             return Some((Found::Held, slot));
         }
         if let Some(slot) = slot(self.calls) {
-            let found = if slot < usize::from(self.now) {
-                Found::Quick
-            } else {
-                Found::Call
-            };
-            return Some((found, self.held() + slot));
+            return Some((self.found_by_call(slot), self.held() + slot));
         }
         slot(self.batches).map(|slot| (Found::Batch, self.held() + self.calls.len() + slot))
+    }
+
+    fn found_by_call(&self, slot: usize) -> Found {
+        if slot < usize::from(self.now) {
+            Found::Quick
+        } else {
+            Found::Call
+        }
+    }
+
+    /// What [`find`](Self::find) says of each name, in the order of the slots.
+    fn all(&self) -> impl Iterator<Item = (&'static str, (Found, usize))> {
+        let held = self.held.iter().copied().chain(self.fields.names());
+        let held = held.map(|name| (name, Found::Held));
+        let calls = self.calls.iter().enumerate();
+        let calls = calls.map(|(slot, name)| (*name, self.found_by_call(slot)));
+        let batches = self.batches.iter().map(|name| (*name, Found::Batch));
+        let all = held.chain(calls).chain(batches).enumerate();
+        all.map(|(slot, (name, found))| (name, (found, slot)))
     }
 
     fn has_guard(&self, slot: usize) -> bool {
@@ -380,6 +673,7 @@ pub(super) enum Found {
 }
 
 /// Where a field is.
+#[derive(Clone)]
 pub(super) struct Place {
     pub parts: Vec<u16>,
     pub table: usize,
@@ -396,6 +690,93 @@ pub(super) enum Located {
     /// Not for sure: an object that would tell is not there yet.
     Later,
     Nowhere,
+}
+
+/// The fields of an object and its parts by their names, to look for many of them:
+/// [`locate`] compares the names one by one.
+pub(super) struct Places {
+    by_name: HashMap<&'static str, Place>,
+    /// Whether an object that would tell of more is not there yet.
+    later: bool,
+}
+
+impl Places {
+    /// `None` if [`locate`] takes no longer for `count` fields.
+    pub(super) fn for_many(object: ObjectRef<'_>, count: usize) -> Option<Self> {
+        const FEW: usize = 16;
+        const FEW_NAMES: usize = 8;
+        // One of a dynamic schema has them by name.
+        let table = object.as_rust()?.table();
+        let is_small = table.parts == 0 && table.complex.is_none() && table.len() <= FEW_NAMES;
+        if count <= FEW || is_small {
+            return None;
+        }
+        let mut all = Self {
+            by_name: HashMap::default(),
+            later: false,
+        };
+        all.add_object(object, &mut Vec::new());
+        Some(all)
+    }
+
+    /// In the order in which [`locate_in`] looks: the first of a name counts.
+    fn add_object(&mut self, object: ObjectRef<'_>, parts: &mut Vec<u16>) {
+        let table = object.table();
+        self.add_table(table, table, 0, parts);
+        for number in 0..table.parts {
+            parts.push(number);
+            match object.part(number).into_object() {
+                Ok(Some(part)) => self.add_object(part, parts),
+                Ok(None) | Err(_) => self.later = true,
+            }
+            parts.pop();
+        }
+        if let Some(complex) = table.complex {
+            self.add_table(table, complex, table.len(), parts);
+        }
+        self.later |= table.all_flattened() > 0;
+    }
+
+    fn add_table(&mut self, table: &ObjectTable, of: &ObjectTable, from: usize, parts: &[u16]) {
+        let mut guarded = vec![Guarded::No; of.len()];
+        for (slots, guard) in [(of.guards, Guarded::Each), (of.guards_once, Guarded::Once)] {
+            for slot in slots {
+                if let Some(it) = guarded.get_mut(usize::from(*slot)) {
+                    *it = guard;
+                }
+            }
+        }
+        self.by_name.reserve(of.len());
+        for ((name, (found, slot)), guarded) in of.all().zip(guarded) {
+            let Ok(slot) = u16::try_from(from + slot) else {
+                break;
+            };
+            self.by_name.entry(name).or_insert_with(|| Place {
+                parts: parts.to_vec(),
+                table: table.address(),
+                found,
+                slot,
+                guard: guarded != Guarded::No,
+                guard_once: guarded == Guarded::Once,
+            });
+        }
+    }
+
+    pub(super) fn locate(&self, name: &str) -> Located {
+        match self.by_name.get(name) {
+            Some(place) => Located::Here(place.clone()),
+            None if self.later => Located::Later,
+            None => Located::Nowhere,
+        }
+    }
+}
+
+/// Whether a field has a guard, see [`Place`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Guarded {
+    No,
+    Each,
+    Once,
 }
 
 /// Looks for a field in an object and its parts.
@@ -415,6 +796,18 @@ fn locate_in(
     parts: &mut Vec<u16>,
     later: &mut bool,
 ) -> Option<Place> {
+    #[cfg(feature = "dynamic-schema")]
+    if let ObjectRef::Named(object) = object {
+        let (slot, guard) = object.find(name)?;
+        return Some(Place {
+            parts: Vec::new(),
+            table: object.key(),
+            found: Found::Call,
+            slot,
+            guard,
+            guard_once: false,
+        });
+    }
     let table = object.table();
     let place = |(found, slot), from: usize, of: &ObjectTable, parts: &[u16]| {
         Some(Place {
@@ -453,23 +846,23 @@ fn locate_in(
 /// The part of an object that a planned field is in. `None` if this object is
 /// not like the one the plan was made with.
 #[inline]
-pub(super) fn part_of<'a>(object: ObjectRef<'a>, planned: &PlannedField) -> Option<ObjectRef<'a>> {
-    if planned.parts.is_empty() {
-        Some(object)
-    } else {
-        inner_part(object, planned)
-    }
+pub(super) fn part_of<'a, F: Form>(
+    mut object: F::Object<'a>,
+    planned: &PlannedField,
+) -> Option<F::Object<'a>> {
+    (planned.parts.is_empty() || F::enter_part(&mut object, planned)).then_some(object)
 }
 
-#[inline(never)]
-fn inner_part<'a>(mut object: ObjectRef<'a>, planned: &PlannedField) -> Option<ObjectRef<'a>> {
-    for part in &planned.parts {
-        let Kind::Object(part) = object.part(*part).kind else {
-            return None;
-        };
-        object = part;
+/// The same for an object of any form.
+pub(super) fn any_part_of<'a>(
+    object: ObjectRef<'a>,
+    planned: &PlannedField,
+) -> Option<ObjectRef<'a>> {
+    match object {
+        ObjectRef::Rust(object) => part_of::<OfRust>(object, planned).map(ObjectRef::Rust),
+        #[cfg(feature = "dynamic-schema")]
+        ObjectRef::Named(object) => part_of::<OfNames>(object, planned).map(ObjectRef::Named),
     }
-    (object.table().address() == planned.table).then_some(object)
 }
 
 #[doc(hidden)]
@@ -528,7 +921,7 @@ macro_rules! resolve_called {
                     Ok(one) => {
                         let view = one.as_ref().unwrap_or(&all);
                         let inside = ctx.with_selection_set(&ctx.item.node.selection_set);
-                        resolve_inside!(view, &inside, ctx.item, told)
+                        resolve_inside!(apart: view, &inside, ctx.item, told)
                     }
                     Err(err) => Err(err),
                 }
@@ -636,7 +1029,7 @@ async fn call_field<'a>(
         Source::Unknown => return Ok(Called::Done(None)),
         Source::Conflict(difference) => return Err(differing(&planned.field, difference)),
         Source::OfQuery(field) => {
-            let value = Box::pin(resolve_query_field(Entities::Each(object), ctx, field)).await?;
+            let value = Box::pin(resolve_query_field(object, ctx, field, told)).await?;
             return Ok(Called::Done(Some(value)));
         }
         Source::Typename => return Ok(Called::Done(Some(Value::from(way.type_name)))),
@@ -645,7 +1038,7 @@ async fn call_field<'a>(
         Source::Quick(slot) | Source::Ready(slot) | Source::Call(slot) => (Found::Call, slot),
         Source::Batch(slot) | Source::BatchOfOne(slot) => (Found::Batch, slot),
     };
-    let Some(part) = part_of(object, planned) else {
+    let Some(part) = any_part_of(object, planned) else {
         return run_named(object, ctx, told).await.map(Called::Done);
     };
     let returned = call_slot(part, found, slot, planned.guard, ctx).await?;
@@ -672,7 +1065,7 @@ async fn call_slot<'a>(
 }
 
 /// Resolves what a resolver returned.
-pub(super) async fn finish(
+pub(crate) async fn finish(
     returned: Returned<'_>,
     ctx: &Context<'_>,
     told: Option<&Told<'_>>,
@@ -802,7 +1195,7 @@ pub(crate) fn resolve_output<'a>(
 /// Runs a field's resolver through the request's extensions and the field's
 /// custom directives. `known` is where it is kept which extensions do not want
 /// the field.
-pub(crate) async fn resolve_field_with_hooks(
+async fn resolve_field_with_hooks(
     ctx_field: &Context<'_>,
     type_name: Cow<'_, str>,
     known: &AtomicU64,
@@ -895,4 +1288,134 @@ fn unknown_field(ctx: &Context<'_>, type_name: &str) -> ServerError {
     let name = &ctx.item.node.response_key().node;
     let message = format!(r#"Cannot query field "{name}" on type "{type_name}"."#);
     ServerError::coded(ErrorCode::ValidationFailed, message, Some(ctx.item.pos))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::resolver_utils::object;
+
+    /// An object with parts. One that it does not have here is not there yet.
+    struct Wide {
+        table: &'static ObjectTable,
+        parts: Vec<Wide>,
+    }
+
+    impl ContainerType for Wide {
+        fn table(&self) -> &'static ObjectTable {
+            self.table
+        }
+
+        fn part(&self, number: u16) -> View<'_> {
+            let part = self.parts.get(usize::from(number));
+            part.map_or(View::null(), |part| object(part))
+        }
+    }
+
+    fn names(all: Vec<String>) -> &'static [&'static str] {
+        let all = all.into_iter().map(|name| &*String::leak(name));
+        Vec::leak(all.collect())
+    }
+
+    /// With `count` fields of each kind, and some that others have too.
+    fn table(name: &str, count: usize, table: ObjectTable) -> &'static ObjectTable {
+        let of = |kind: &str| {
+            let own = (0..count).map(|at| format!("{name}_{kind}{at}"));
+            names(own.chain(["shared".to_owned(), kind.to_owned()]).collect())
+        };
+        let each = u16::try_from(count + 2).unwrap();
+        Box::leak(Box::new(ObjectTable {
+            held: of("held"),
+            calls: of("call"),
+            now: 2,
+            batches: of("batch"),
+            guards: Vec::leak(vec![1, each, 2 * each, 2 * each + 1]),
+            guards_once: Vec::leak(vec![2 * each + 1]),
+            ..table
+        }))
+    }
+
+    fn wide(count: usize, has_last: bool) -> Wide {
+        let complex = Some(table("complex", count, ObjectTable::EMPTY));
+        let part = |name, parts: Vec<Wide>| Wide {
+            table: table(
+                name,
+                count,
+                ObjectTable {
+                    parts: u16::try_from(parts.len()).unwrap(),
+                    complex,
+                    ..ObjectTable::EMPTY
+                },
+            ),
+            parts,
+        };
+        let mut whole = part(
+            "whole",
+            vec![
+                part("a", vec![part("deep", Vec::new())]),
+                part("b", Vec::new()),
+            ],
+        );
+        if !has_last {
+            whole.parts.pop();
+        }
+        whole
+    }
+
+    /// What there is to say of a field.
+    fn told(located: Located) -> Option<(Vec<u16>, usize, u16, u8, bool, bool)> {
+        match located {
+            Located::Here(place) => Some((
+                place.parts,
+                place.table,
+                place.slot,
+                place.found as u8,
+                place.guard,
+                place.guard_once,
+            )),
+            Located::Later => Some((Vec::new(), 0, 0, 0, false, false)),
+            Located::Nowhere => None,
+        }
+    }
+
+    #[test]
+    fn many_fields_are_found_where_one_is() {
+        for (count, has_last) in [(1, true), (40, true), (40, false)] {
+            let whole = wide(count, has_last);
+            let view = object(&whole);
+            let whole = view.into_object().unwrap().unwrap();
+            let places = Places::for_many(whole, 17).unwrap();
+            let owners = ["whole", "a", "deep", "b", "complex", "nobody"];
+            let kinds = ["held", "call", "batch", "shared", "none"];
+            let own = owners.iter().flat_map(|owner| {
+                let kinds = kinds.iter();
+                kinds.flat_map(move |kind| (0..count).map(move |at| format!("{owner}_{kind}{at}")))
+            });
+            let all = own.chain(kinds.map(str::to_owned));
+            let mut found = 0;
+            for name in all {
+                let place = told(places.locate(&name));
+                assert_eq!(place, told(locate(whole, &name)), "{name}");
+                found += usize::from(place.is_some_and(|place| place.1 != 0));
+            }
+            // Three kinds for each owner that is there, and the four names they all have.
+            assert_eq!(found, if has_last { 5 } else { 4 } * 3 * count + 4);
+        }
+    }
+
+    #[test]
+    fn few_fields_are_looked_for_one_by_one() {
+        let small = Wide {
+            table: table("small", 0, ObjectTable::EMPTY),
+            parts: Vec::new(),
+        };
+        let large = wide(1, true);
+        let of = |of: &Wide, count| {
+            let view = object(of);
+            Places::for_many(view.into_object().unwrap().unwrap(), count).is_some()
+        };
+        assert!(!of(&small, 1000));
+        assert!(!of(&large, 16));
+        assert!(of(&large, 17));
+    }
 }

@@ -46,7 +46,7 @@ use crate::{
 };
 #[cfg(feature = "dynamic-schema")]
 use crate::{
-    dynamic::{Named, resolve_root},
+    dynamic::{Named, root_value},
     subscription::RootSubscription,
 };
 
@@ -185,19 +185,26 @@ impl SchemaInner {
             execute_data,
         };
 
-        let res = match &self.kind {
-            Kind::Rust(objects) => {
-                let view = match root {
-                    Root::Query => objects.query.viewed(),
-                    Root::Mutation => objects.mutation.viewed(),
-                };
-                match view.as_object() {
-                    Some(object) => resolve_object(&ctx, object, Some(root)).await,
-                    None => Err(no_object()),
-                }
-            }
+        let view = match &self.kind {
+            Kind::Rust(objects) => match root {
+                Root::Query => objects.query.viewed(),
+                Root::Mutation => objects.mutation.viewed(),
+            },
             #[cfg(feature = "dynamic-schema")]
-            Kind::Dynamic(types) => resolve_root(types, &ctx, root).await,
+            Kind::Dynamic => {
+                use crate::resolver_utils::View;
+
+                let name = match root {
+                    Root::Query => Some(&registry.query_type),
+                    Root::Mutation => registry.mutation_type.as_ref(),
+                };
+                let object = self.env.types.root(name, root_value(env));
+                object.map_or(View::null(), View::named)
+            }
+        };
+        let res = match view.as_object() {
+            Some(object) => resolve_object(&ctx, object, Some(root)).await,
+            None => Err(no_object()),
         };
 
         let mut resp = match res {
@@ -206,12 +213,7 @@ impl SchemaInner {
         }
         .http_headers(env.take_http_headers());
 
-        let uncounted = match &self.kind {
-            Kind::Rust(_) => resp.data.take_uncharged(),
-            // All of the data was noted when it was made.
-            #[cfg(feature = "dynamic-schema")]
-            Kind::Dynamic(_) => 0,
-        };
+        let uncounted = resp.data.take_uncharged();
         env.finish(&mut resp, uncounted);
         resp
     }
@@ -222,8 +224,8 @@ impl SchemaInner {
     pub(crate) fn execute(&self, mut request: Request) -> BoxFuture<'_, Response> {
         let format = request.response_format;
         let condition = std::mem::take(&mut request.condition);
-        let complete = move |response| {
-            let mut response = complete(response, format, self.error_mapper.as_ref());
+        let complete = move |mut response| {
+            complete(&mut response, format, self.error_mapper.as_ref());
             response.condition = condition;
             response
         };
@@ -325,9 +327,9 @@ impl SchemaInner {
         let extensions = self.create_extensions(session_data);
 
         let stream = self.clone().responses(extensions.clone(), request);
-        OwnRulesStream::new(extensions.subscribe(stream))
-            .map(move |response| complete(response, format, self.error_mapper.as_ref()))
-            .boxed()
+        let complete =
+            move |response: &mut _| complete(response, format, self.error_mapper.as_ref());
+        Box::pin(OwnRulesStream::new(extensions.subscribe(stream), complete))
     }
 
     /// The responses to a request, before the hooks around all of them.
@@ -369,8 +371,8 @@ impl SchemaInner {
                     run_subscription(&self.env, &env, &*objects.subscription).await;
                 }
                 #[cfg(feature = "dynamic-schema")]
-                Kind::Dynamic(types) => {
-                    let root: &dyn RootSubscription<Named> = types;
+                Kind::Dynamic => {
+                    let root: &dyn RootSubscription<Named> = &self.env.types;
                     run_subscription(&self.env, &env, root).await;
                 }
             }
@@ -469,17 +471,15 @@ fn no_stream() -> Response {
     )])
 }
 
-/// The last thing that is done with a response before a transport gets it.
+/// The last thing that is done with a response before a transport gets it. It is done
+/// in place: a response is large to move, and this is for each event.
 #[inline]
-fn complete(
-    mut response: Response,
-    format: ResponseFormat,
-    error_mapper: Option<&ErrorMapper>,
-) -> Response {
+fn complete(response: &mut Response, format: ResponseFormat, error_mapper: Option<&ErrorMapper>) {
     if let Some(error_mapper) = error_mapper {
-        response.errors = response.errors.into_iter().map(error_mapper).collect();
+        let errors = std::mem::take(&mut response.errors);
+        response.errors = errors.into_iter().map(error_mapper).collect();
     }
-    response.format(format)
+    response.format = format;
 }
 
 /// What is needed to execute a request, and how long its response may be cached.

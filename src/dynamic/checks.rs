@@ -31,6 +31,10 @@ impl Guards {
         }));
     }
 
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     /// Fails if one of them does not agree.
     pub(crate) async fn check(&self, ctx: &Context<'_>) -> Result<()> {
         for ask in &self.0 {

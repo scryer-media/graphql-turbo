@@ -179,15 +179,6 @@ impl TypeRef {
             TypeRef::List(inner) => inner.type_name(),
         }
     }
-
-    #[inline]
-    pub(crate) fn is_nullable(&self) -> bool {
-        match self {
-            TypeRef::Named(_) => true,
-            TypeRef::NonNull(_) => false,
-            TypeRef::List(_) => true,
-        }
-    }
 }
 
 #[cfg(test)]

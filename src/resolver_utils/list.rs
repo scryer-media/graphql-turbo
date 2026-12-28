@@ -11,9 +11,12 @@ use std::{
 
 use graphql_turbo_value::Mark;
 
+#[cfg(feature = "dynamic-schema")]
+use crate::resolver_utils::container::OfNames;
 use crate::{
     ContextSelectionSet, JsonWriter, Positioned, QueryPathNode, QueryPathSegment, ServerError,
     ServerResult, Value,
+    apart::apart,
     budget::{
         Kept,
         side_by_side::{
@@ -23,14 +26,16 @@ use crate::{
     extensions::ResolveInfo,
     parser::types::Field,
     resolver_utils::{
-        WriteScope,
+        ObjectRef, WriteScope,
+        container::OfRust,
+        fields::{Owner, resolve_form},
         layout::Slice,
         output::{Kind, List, View},
         pinned::{Batch, Lender},
         rows::{may_batch, resolve_list_rows},
         value::{
-            BoxValue, FEW, Room, Wrote, or_null, resolve_inside, write_in, write_inner, write_leaf,
-            write_view,
+            BoxValue, FEW, Room, Wrote, object_of, or_null, resolve_inside, write_in, write_inner,
+            write_leaf, write_view,
         },
     },
     validation::Limits,
@@ -460,7 +465,9 @@ pub(super) fn begin_items(
         };
         let wrote = match item.kind {
             // These are most of them, and have nothing to drop either.
-            Kind::Object(object) => write_in(&object, item.nullable, scope, Some(&at), field, out),
+            Kind::Object(ObjectRef::Rust(object)) => {
+                write_in::<OfRust>(&object, item.nullable, scope, Some(&at), field, out)
+            }
             _ => write_inner(&item, scope, Some(&at), field, out),
         };
         match wrote {
@@ -556,10 +563,10 @@ pub(super) async fn resolve_items<'a>(
     scope.finish(texts.out)
 }
 
-/// Whether these are objects with the same table.
+/// Whether these are objects of the same type.
 fn is_same_type(one: &View<'_>, other: &View<'_>) -> bool {
     match (&one.kind, &other.kind) {
-        (Kind::Object(one), Kind::Object(other)) => std::ptr::eq(one.table(), other.table()),
+        (Kind::Object(one), Kind::Object(other)) => one.key() == other.key(),
         _ => false,
     }
 }
@@ -574,19 +581,50 @@ fn box_item<'a>(
     left: usize,
 ) -> BoxValue<'a> {
     if let Some(told) = told {
-        batch.pin(left, resolve_item_with_hooks(item, ctx, field, told))
-    } else {
-        batch.pin(left, resolve_item(item, ctx, field, None))
+        return batch.pin(left, resolve_item_with_hooks(item, ctx, field, told));
+    }
+    let Some((object, nullable)) = object_of(&item) else {
+        return batch.pin(left, resolve_item(item, ctx, field));
+    };
+    let row = RowOf { ctx, nullable };
+    match object {
+        ObjectRef::Rust(object) => batch.pin(left, resolve_form::<OfRust, _>(row, object, None)),
+        #[cfg(feature = "dynamic-schema")]
+        ObjectRef::Named(object) => batch.pin(left, resolve_form::<OfNames, _>(row, object, None)),
     }
 }
 
-async fn resolve_item<'a>(
+/// What an item that is an object has beside that. There may be very many that wait, so
+/// all of it is one future.
+struct RowOf<'a> {
+    ctx: ContextSelectionSet<'a>,
+    nullable: bool,
+}
+
+impl Owner for RowOf<'_> {
+    #[inline]
+    fn ctx(&self) -> &ContextSelectionSet<'_> {
+        &self.ctx
+    }
+
+    fn end(&self, result: ServerResult<Value>) -> ServerResult<Value> {
+        if result.is_ok() {
+            return result;
+        }
+        or_null(result, self.nullable, &self.ctx).map_err(|err| self.ctx.complete_error_path(err))
+    }
+}
+
+/// Any other item. An `async fn` would have room twice for what it is given.
+#[allow(clippy::manual_async_fn)] // See above.
+fn resolve_item<'a>(
     item: View<'a>,
     ctx: ContextSelectionSet<'a>,
     field: &'a Positioned<Field>,
-    told: Option<&'a Told<'a>>,
-) -> ServerResult<Value> {
-    resolve_inside!(&item, &ctx, field, told).map_err(|err| ctx.complete_error_path(err))
+) -> impl Future<Output = ServerResult<Value>> + Send + 'a {
+    async move {
+        resolve_inside!(here: &item, &ctx, field, None).map_err(|err| ctx.complete_error_path(err))
+    }
 }
 
 /// What extensions resolve an item with. This is apart so that nothing it makes is on
@@ -598,10 +636,26 @@ fn item_in_hooks<'a>(
     told: &'a Told<'a>,
 ) -> Pin<Box<impl Future<Output = ServerResult<Option<Value>>> + Send + 'a>> {
     Box::pin(async move {
-        resolve_inside!(&item, ctx, field, Some(told))
-            .map(Some)
-            .map_err(|err| ctx.complete_error_path(err))
+        with_path(
+            resolve_inside!(apart: &item, ctx, field, Some(told)),
+            ctx,
+            Some,
+        )
     })
+}
+
+/// What an item came to. This is a function so that no frame on the way down has room
+/// for the steps.
+#[inline]
+fn with_path<T, U>(
+    result: ServerResult<T>,
+    ctx: &ContextSelectionSet<'_>,
+    value: impl FnOnce(T) -> U,
+) -> ServerResult<U> {
+    match result {
+        Ok(of) => Ok(value(of)),
+        Err(err) => Err(ctx.complete_error_path(err)),
+    }
 }
 
 /// Runs a list item through the request's extensions.
@@ -616,7 +670,7 @@ async fn resolve_item_with_hooks<'a>(
     let Some(path_node) = &ctx.path_node else {
         return future.await.map(Option::unwrap_or_default);
     };
-    let resolve_info = ResolveInfo {
+    let resolve_info = || ResolveInfo {
         path_node,
         parent_type: told.ty.strip_suffix('!').unwrap_or(told.ty),
         return_type: of_item.ty,
@@ -626,13 +680,12 @@ async fn resolve_item_with_hooks<'a>(
         field: &field.node,
     };
     let extensions = &ctx.query_env.extensions;
-    let result = std::pin::pin!(extensions.resolve(told.unwanted, resolve_info, &mut future)).await;
+    let resolve = apart(|| extensions.resolve(told.unwanted, resolve_info(), &mut future));
+    let result = std::pin::pin!(resolve).await;
     // An error of the item itself is null by now if it may be that. This is one of an
     // extension.
     or_null(
-        result
-            .map(Option::unwrap_or_default)
-            .map_err(|err| ctx.complete_error_path(err)),
+        with_path(result, &ctx, Option::unwrap_or_default),
         !of_item.ty.ends_with('!'),
         &ctx,
     )

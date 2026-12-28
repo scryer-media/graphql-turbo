@@ -59,10 +59,10 @@ pub use indexmap;
 pub use key::Key;
 pub use number::{Number, ParseNumberError};
 #[cfg(feature = "json")]
-pub use rendered::{JsonPieces, JsonWriter, Rendered};
-#[cfg(feature = "json")]
 #[doc(hidden)]
-pub use rendered::{Mark, key_len, list_len, object_len};
+pub use rendered::Mark;
+#[cfg(feature = "json")]
+pub use rendered::{JsonPieces, JsonWriter, Rendered};
 use serde_core::{Deserialize, Deserializer, Serialize, Serializer};
 pub use serializer::{SerializerError, to_value};
 pub use variables::Variables;

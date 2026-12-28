@@ -26,8 +26,6 @@ mod supplied;
 mod text;
 mod value;
 
-#[cfg(feature = "dynamic-schema")]
-pub(crate) use container::resolve_field_with_hooks;
 #[doc(hidden)]
 pub use container::{ContainerType, ObjectName, ObjectRef, ObjectTable};
 pub(crate) use container::{resolve_entity, resolve_event_with_hooks, resolve_output};
@@ -62,6 +60,8 @@ pub mod places {
         Places15 as __Places15, Places16 as __Places16, PlacesThen as __PlacesThen,
     };
 }
+#[cfg(feature = "dynamic-schema")]
+pub(crate) use container::finish;
 pub use layout::{
     ArgPlace, Args, Dropped, Fields, Given, HeldColumns, HeldField, HeldFields, HeldMore,
     HeldObject, HeldTable, NotDropped, Options, ReadColumns, ReadField, ReadFields, ReadTable,
@@ -82,9 +82,13 @@ pub use object::{batch_objects, entity_param, has_keys};
 pub(crate) use output::Viewed;
 #[doc(hidden)]
 pub use output::{Call, Leaf, List, arg_or, now, object, try_now};
+#[cfg(feature = "dynamic-schema")]
+pub(crate) use output::{Fallible, Outcome, ToKeep, Wait};
 pub use output::{Output, Returned, View};
 #[cfg(any(feature = "resolvers", feature = "dynamic-schema"))]
 pub(crate) use pinned::pin;
+#[cfg(feature = "dynamic-schema")]
+pub(crate) use pinned::pin_waiter;
 pub use pinned::{later, try_later};
 pub(crate) use plan::WriteScope;
 pub use scalar::*;

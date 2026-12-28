@@ -398,9 +398,6 @@ pub(crate) fn resolve_all<'f, F: Futures>(
 
 /// A field or an item that was begun.
 pub(crate) enum Child<'a> {
-    /// The response has nothing for it.
-    #[cfg(feature = "dynamic-schema")]
-    Nothing,
     Done(Value),
     Waits(BoxFuture<'a, ServerResult<Value>>),
 }
@@ -420,8 +417,6 @@ impl<'a> Futures for Values<'_, 'a> {
 
     fn begin(&mut self, at: usize) -> ServerResult<Option<Self::Future>> {
         let (value, future) = match (self.begin)(at)? {
-            #[cfg(feature = "dynamic-schema")]
-            Child::Nothing => (None, None),
             Child::Done(value) => (Some(value), None),
             Child::Waits(future) => (None, Some(future)),
         };

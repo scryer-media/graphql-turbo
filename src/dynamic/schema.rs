@@ -12,7 +12,10 @@ use crate::{
     InputValueError, Request, Response, SDLExportOptions, TypeDirective, ValidationMode, Value,
     dynamic::{
         DynamicRequest, FieldFuture, ResolverContext, Scalar, SchemaError, TypeRef, Union,
-        field::BoxResolverFn, scalar::NATIVE, r#type::Type,
+        field::BoxResolverFn,
+        scalar::{BuiltIn, NATIVE},
+        seam::{EntityResolver, Types},
+        r#type::Type,
     },
     hash::{HashMap, HashSet, IndexMap},
     registry::{
@@ -131,20 +134,21 @@ impl SchemaBuilder {
             _ => Err(InputValueError::refused(&"not a whole number")),
         });
         let scalars = [
-            (TypeRef::INT, Some(whole)),
-            (TypeRef::FLOAT, scalar_check::<f64>()),
-            (TypeRef::BOOLEAN, scalar_check::<bool>()),
-            (TypeRef::STRING, scalar_check::<String>()),
-            (TypeRef::ID, scalar_check::<ID>()),
+            (TypeRef::INT, BuiltIn::Int, Some(whole)),
+            (TypeRef::FLOAT, BuiltIn::Float, scalar_check::<f64>()),
+            (TypeRef::BOOLEAN, BuiltIn::Boolean, scalar_check::<bool>()),
+            (TypeRef::STRING, BuiltIn::String, scalar_check::<String>()),
+            (TypeRef::ID, BuiltIn::Id, scalar_check::<ID>()),
         ];
-        for (name, validator) in scalars {
+        for (name, built_in, validator) in scalars {
             let mut scalar = Scalar::new(name);
             scalar.validator = validator;
+            scalar.built_in = Some(built_in);
             self.types
                 .insert(Text::Borrowed(name), Type::Scalar(scalar));
         }
 
-        let finished = self.settings.finish(registry)?;
+        let mut finished = self.settings.finish(registry)?;
         if let Some(entities) = finished
             .env
             .registry
@@ -159,12 +163,15 @@ impl SchemaBuilder {
                 .insert(Text::Borrowed("_Entity"), Type::Union(entity));
         }
 
-        let types = Types {
+        finished.env.types = Types {
             by_name: self.types,
-            entity_resolver: self.entity_resolver,
+            entities: self.entity_resolver.map(|resolver_fn| EntityResolver {
+                resolver_fn,
+                ty: TypeRef::named_list_nn("_Entity"),
+            }),
             is_validated: matches!(finished.checks.validation_mode, ValidationMode::Strict),
         };
-        Ok(Schema(SchemaInner::new(Kind::Dynamic(types), finished)))
+        Ok(Schema(SchemaInner::new(Kind::Dynamic, finished)))
     }
 }
 
@@ -178,15 +185,6 @@ impl Debug for Schema {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Schema").finish()
     }
-}
-
-/// What a dynamic schema has where another one has the types of Rust.
-pub(crate) struct Types {
-    pub(super) by_name: IndexMap<Text, Type>,
-    /// What finds the entities of a request, all of them at once.
-    pub(super) entity_resolver: Option<BoxResolverFn>,
-    /// Whether the values of a request were checked before a resolver is called.
-    pub(super) is_validated: bool,
 }
 
 impl Schema {
