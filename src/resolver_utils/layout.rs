@@ -2584,14 +2584,14 @@ unsafe fn read_at<T: InputType>(
 ///
 /// There is room for as many `T` as there are values at `to`.
 unsafe fn run_at<T: TryFrom<i32> + Copy>(to: *mut u8, values: &[Value]) -> usize {
-    let to = to.cast::<T>();
+    // SAFETY: there is room for so many, of which nothing says that they are written.
+    let room = unsafe { std::slice::from_raw_parts_mut(to.cast::<MaybeUninit<T>>(), values.len()) };
     let mut len = 0;
-    for value in values {
+    for (place, value) in room.iter_mut().zip(values) {
         let Some(number) = plain_whole(value) else {
             break;
         };
-        // SAFETY: `len` is less than there are values.
-        unsafe { to.add(len).write(number) };
+        place.write(number);
         len += 1;
     }
     len
