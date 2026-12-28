@@ -155,6 +155,21 @@ async fn memory_stays_small() {
     the_first_item_does_not_stand_for_all_of_them().await;
     the_cache_counts_what_it_takes().await;
     a_long_name_is_kept_once().await;
+    plans_share_the_names_of_fields().await;
+}
+
+/// Each selection of a fragment has a plan of its own, with the names in it.
+async fn plans_share_the_names_of_fields() {
+    let name = "n".repeat(100 * KB);
+    let places = (0..64).map(|n| format!("p{n}: node {{ ...Long }} "));
+    let query = format!(
+        "{{ {} }} fragment Long on Node {{ {name}: __typename }}",
+        places.collect::<String>()
+    );
+    let (peak, _) = run(std::iter::once_with(|| Request::new(&query))).await;
+    // The response has all 64 of them, in the texts it is made of as well. With one more
+    // for each plan it would be 6400 KB more.
+    assert!(peak < 22_000 * KB, "{} KB", peak / KB);
 }
 
 /// Each way to run a document has the name of its operation.

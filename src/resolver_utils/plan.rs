@@ -244,10 +244,9 @@ impl<'a> WriteScope<'a> {
                 add(&mut fields, field.into_field(), conflict);
             }
         }
-        let keys: usize = fields.iter().map(|field| field.key.heap_size()).sum();
         self.query_env
             .prepared
-            .grew(size_of::<Plan>() + size_of_val(fields.as_slice()) + keys);
+            .grew(size_of::<Plan>() + size_of_val(fields.as_slice()));
         let any =
             |wanted: &dyn Fn(&Source) -> bool| fields.iter().any(|field| wanted(&field.source));
         let calls = any(&|source| matches!(source, Source::Quick(_) | Source::Ready(_)));
@@ -259,7 +258,7 @@ impl<'a> WriteScope<'a> {
             )
         });
         // The first object has to do with a guess.
-        let size = |field: &PlannedField| field.key.as_bytes().len() + 8;
+        let size = |field: &PlannedField| field.key.json_len() + 8;
         let size = fields.iter().map(size).sum();
         Ok(Plan {
             type_name: known_name

@@ -197,6 +197,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A `BigDecimal` argument with an exponent counts towards `limit_input_values` with the
   digits that it stands for, before they are written out. `"1e4095"` counted as a text of 6
   bytes and took 4,096. It counts 65 now.
+- The plans of a request share the long names of its fields with the document. Each place
+  that a fragment is used in had a copy of the names in it, so one long alias could take
+  many times the size of the request.
 
 ### Added
 

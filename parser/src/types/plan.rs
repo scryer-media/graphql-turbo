@@ -442,7 +442,7 @@ mod tests {
             panic!("it is a field");
         };
         PlannedField {
-            key: Key::new("a", true),
+            key: Key::new(&graphql_turbo_value::Name::new("a"), true),
             source,
             parts: Box::default(),
             table: 0,
