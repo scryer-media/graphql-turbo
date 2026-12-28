@@ -107,7 +107,7 @@ async fn ask(field: &str, ty: &str, list: &str) -> Response {
     let literal = format!("{{ {field}(list: {literal}) }}");
     let literal = schema.execute(literal).await;
     let variables = format!(r#"{{"list": {list}}}"#);
-    let variables = Variables::from_json(serde_json::from_str(&variables).unwrap());
+    let variables: Variables = serde_json::from_str(&variables).unwrap();
     let query = format!("query($list: [{ty}]!) {{ {field}(list: $list) }}");
     let variable = schema
         .execute(Request::new(query).variables(variables))
