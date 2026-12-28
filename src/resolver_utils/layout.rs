@@ -2769,13 +2769,15 @@ const fn gives_flattened(given: &[Given]) -> bool {
     false
 }
 
+/// The function of a [`CheckObject`], for the object at an address.
+type CheckObjectAt = unsafe fn(*const u8) -> Option<Box<InputErrorParts>>;
+
 /// What is known of an input object that is asked to read itself.
 struct CodedObject {
     name: ObjectName,
     fields: &'static [ReadField],
     flattened: bool,
-    /// The function of a [`CheckObject`].
-    check: Option<unsafe fn(*const u8) -> Option<Box<InputErrorParts>>>,
+    check: Option<CheckObjectAt>,
     gone: Gone,
 }
 
@@ -2789,12 +2791,9 @@ impl CodedObject {
             check: match S::READS.check {
                 // SAFETY: a reference is passed as a pointer is, and who calls it knows
                 // that there is an `S`.
-                Some(check) => Some(unsafe {
-                    std::mem::transmute::<
-                        CheckObject<S>,
-                        unsafe fn(*const u8) -> Option<Box<InputErrorParts>>,
-                    >(check)
-                }),
+                Some(check) => {
+                    Some(unsafe { std::mem::transmute::<CheckObject<S>, CheckObjectAt>(check) })
+                }
                 None => None,
             },
             gone: dropped_by::<S>(),
@@ -2822,11 +2821,7 @@ impl CodedObject {
     ///
     /// There is one, nothing else uses it, and `check` is for its type.
     #[inline(never)]
-    unsafe fn checked(
-        &self,
-        check: unsafe fn(*const u8) -> Option<Box<InputErrorParts>>,
-        at: *mut u8,
-    ) -> Option<Box<InputErrorParts>> {
+    unsafe fn checked(&self, check: CheckObjectAt, at: *mut u8) -> Option<Box<InputErrorParts>> {
         /// An object that is dropped with it, also if there is a panic.
         struct Placed(*mut u8, Gone);
 
@@ -3433,10 +3428,10 @@ unsafe fn read_list(
     };
     let error = match all {
         None => match value.spend_list_of_one() {
-            Ok(_) => match items.read(1, value) {
-                Some(error) => Some(wrong_item(error, None, ops)),
-                None => None,
-            },
+            Ok(_) => {
+                let error = items.read(1, value);
+                error.map(|error| wrong_item(error, None, ops))
+            }
             Err(error) => Some(error),
         },
         Some(all) => loop {
