@@ -302,6 +302,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `multipart/mixed`: the boundary after a part is sent with the part, not with the next one.
+  A client that takes a part once it has read that boundary now gets each event of a
+  subscription when it is sent, and not with the next event or heartbeat. The body as a
+  whole has the same bytes.
 - The lists of a dynamic schema take no more memory than their items and the text of the
   response. A list of integers took about 300 bytes for each item beside them.
 - `limit_selections` counts the selections on an interface or a union for each type of
