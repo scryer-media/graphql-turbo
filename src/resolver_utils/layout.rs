@@ -1737,6 +1737,8 @@ enum How {
         /// Makes an `Arc` at the first address of the second, which is from
         /// `Arc::into_raw`.
         make: unsafe fn(*mut u8, *const u8),
+        /// That of what is in it.
+        align: Alignment,
         step: Step,
     },
     List {
@@ -2292,15 +2294,12 @@ impl<T: InputType> Reads<Arc<T>> {
     pub(crate) const fn shared() -> Self {
         Self::by(Ops::new(
             const {
-                assert!(
-                    align_of::<T>() <= 128,
-                    "there is no input type in an `Arc` with an alignment of more than 128"
-                );
                 &ReadOps {
                     gone: Gone::By(drop_arc_at::<T>),
                     ..ReadOps::of::<Arc<T>>(How::Shared {
                         inner: ops_of::<T>(),
                         make: arc_at::<T>,
+                        align: Alignment::of::<T>(),
                         step: step_into_arc::<T>(),
                     })
                 }
@@ -2455,8 +2454,8 @@ unsafe fn arc_at<T>(to: *mut u8, value: *const u8) {
 ///
 /// # Safety
 ///
-/// There is one at `value`, and it is not used again.
-unsafe fn into_arc(value: *const u8, size: usize, align: usize) -> *const u8 {
+/// There is one at `value`, and it is not used again. `align` is that of its type.
+unsafe fn into_arc(value: *const u8, size: usize, align: Alignment) -> *const u8 {
     /// # Safety
     ///
     /// As above, for a value aligned like `U`, and `size` is a multiple of that of a `U`.
@@ -2472,14 +2471,47 @@ unsafe fn into_arc(value: *const u8, size: usize, align: usize) -> *const u8 {
     // SAFETY: as above. The size of every type is a multiple of its alignment.
     unsafe {
         match align {
-            1 => by::<Aligned1>(value, size),
-            2 => by::<Aligned2>(value, size),
-            4 => by::<Aligned4>(value, size),
-            8 => by::<Aligned8>(value, size),
-            16 => by::<Aligned16>(value, size),
-            32 => by::<Aligned32>(value, size),
-            64 => by::<Aligned64>(value, size),
-            _ => by::<Aligned128>(value, size),
+            Alignment::Of1 => by::<Aligned1>(value, size),
+            Alignment::Of2 => by::<Aligned2>(value, size),
+            Alignment::Of4 => by::<Aligned4>(value, size),
+            Alignment::Of8 => by::<Aligned8>(value, size),
+            Alignment::Of16 => by::<Aligned16>(value, size),
+            Alignment::Of32 => by::<Aligned32>(value, size),
+            Alignment::Of64 => by::<Aligned64>(value, size),
+            Alignment::Of128 => by::<Aligned128>(value, size),
+        }
+    }
+}
+
+/// The alignment of a type that there is an [`Arc`] of. There is code for each.
+#[derive(Clone, Copy)]
+enum Alignment {
+    Of1,
+    Of2,
+    Of4,
+    Of8,
+    Of16,
+    Of32,
+    Of64,
+    Of128,
+}
+
+impl Alignment {
+    /// # Panics
+    ///
+    /// If there is no code for it, which makes it an error of the compiler: it is for
+    /// constants.
+    const fn of<T>() -> Self {
+        match align_of::<T>() {
+            1 => Self::Of1,
+            2 => Self::Of2,
+            4 => Self::Of4,
+            8 => Self::Of8,
+            16 => Self::Of16,
+            32 => Self::Of32,
+            64 => Self::Of64,
+            128 => Self::Of128,
+            _ => panic!("there is no input type in an `Arc` with an alignment of more than 128"),
         }
     }
 }
@@ -3210,14 +3242,20 @@ impl Room {
     ///
     /// # Safety
     ///
-    /// It is there, `make` is for an `Arc` of its type, and there is room for that.
+    /// It is there, `make` is for an `Arc` of its type, `align` is that of its type, and
+    /// there is room for the `Arc`.
     #[inline(never)]
-    unsafe fn into_shared(mut self, make: unsafe fn(*mut u8, *const u8), to: *mut u8) {
+    unsafe fn into_shared(
+        mut self,
+        make: unsafe fn(*mut u8, *const u8),
+        align: Alignment,
+        to: *mut u8,
+    ) {
         self.len = 0;
-        let ReadOps { size, align, .. } = *self.ops;
         // SAFETY: the value is there, and this does not drop it any more. There is an
-        // `Arc` of just that size and alignment around it then.
-        unsafe { make(to, into_arc(self.start, size, align)) };
+        // `Arc` of just that size and alignment around it then: `Alignment` has no value for
+        // one that `into_arc` cannot do.
+        unsafe { make(to, into_arc(self.start, self.ops.size, align)) };
     }
 
     /// The first of them, all of which are someone else's from now on, as is the
@@ -3408,7 +3446,9 @@ unsafe fn read_behind(
 ) -> Option<Box<InputErrorParts>> {
     let (inner, make) = match ops.how {
         How::Boxed(inner) => (inner, None),
-        How::Shared { inner, make, .. } => (inner, Some(make)),
+        How::Shared {
+            inner, make, align, ..
+        } => (inner, Some((make, align))),
         _ => return Some(value.unexpected(ops.name())),
     };
     let mut room = Room::new(inner.get());
@@ -3422,8 +3462,9 @@ unsafe fn read_behind(
         // SAFETY: a `Box` is a pointer to a value in memory of the global allocator
         // with the layout of the value, which is what is in `room`.
         None => unsafe { to.cast::<*mut u8>().write(room.into_start()) },
-        // SAFETY: the value is there, and `to` has room for the `Arc`.
-        Some(make) => unsafe { room.into_shared(make, to) },
+        // SAFETY: the value is there, `to` has room for the `Arc`, and `make` and `align` are
+        // for the type of it.
+        Some((make, align)) => unsafe { room.into_shared(make, align, to) },
     }
     None
 }
@@ -4925,6 +4966,39 @@ mod tests {
         let read = list_of::<Odd>(&names(&["THREE", "ONE"]));
         assert_eq!(read.ok(), Some(vec![Odd(3), Odd(1)]));
         assert!(list_of::<Odd>(&names(&["ONE", "FIVE"])).is_err());
+    }
+
+    fn refuse_aligned(object: &AlignedChecked) -> Result<(), &'static str> {
+        assert!(std::ptr::from_ref(object).addr().is_multiple_of(64));
+        match object.number {
+            1 => Err("not this one"),
+            2 => panic!("asked for"),
+            _ => Ok(()),
+        }
+    }
+
+    #[derive(InputObject)]
+    #[graphql(internal, validator = "refuse_aligned")]
+    #[repr(align(64))]
+    struct AlignedChecked {
+        #[allow(dead_code)]
+        text: Tracked,
+        number: i64,
+    }
+
+    #[test]
+    fn an_aligned_validated_object_in_an_arc() {
+        let _all = ALL.lock().unwrap();
+        let right = value!({"text": "", "number": 3});
+        for (number, is_there) in [(3, true), (1, false), (2, false)] {
+            let value = value!({"text": "", "number": number});
+            check_drops_in_all::<AlignedChecked>(&value, 1, is_there, (&right, 1));
+            check_drops::<Option<AlignedChecked>>(value, 1, is_there);
+        }
+        let read = Arc::<AlignedChecked>::read_value(&mut Supplied::from(Some(right)));
+        let read = read.ok().unwrap();
+        assert!(Arc::as_ptr(&read).addr().is_multiple_of(64));
+        assert_eq!(read.number, 3);
     }
 
     // Miri takes minutes for the sizes that fill a stack, and has no use for them: what it
