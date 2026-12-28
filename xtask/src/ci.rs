@@ -87,10 +87,11 @@ const PARTS: &[(&str, &[(&str, u32)])] = &[
         "miri",
         &[
             ("lib", 4),
-            ("tables", 1),
+            ("tables", 3),
             ("subscriptions", 2),
             ("value", 1),
-            ("seeds", 3),
+            ("value-avx2", 1),
+            ("seeds", 6),
         ],
     ),
     ("docs", &[("examples", 1), ("site", 1)]),
@@ -504,7 +505,8 @@ fn targets(chosen: &Chosen) -> bool {
 /// The tests of the modules with unsafe code, with cargo-nextest: each test is a
 /// process of its own, so they run side by side, and a runner can take its share of
 /// them. They run as on x86-64 whatever this machine is, and those that have code for
-/// AVX2 with that as well.
+/// AVX2 with that as well. A test that does not end fails by itself, and by name: the
+/// profile `miri` of `.config/nextest.toml` says after how long.
 fn miri(chosen: &Chosen) -> bool {
     // Some of the crates that the tests need are in C, so the target is one that
     // the compiler of this machine knows.
@@ -573,6 +575,7 @@ fn miri(chosen: &Chosen) -> bool {
             }
             command
                 .env("RUSTUP_TOOLCHAIN", "nightly")
+                .env("NEXTEST_PROFILE", "miri")
                 .env("RUSTFLAGS", rust_flags)
                 .env("MIRIFLAGS", miri_flags)
                 // Another build than that of the tests.
@@ -605,8 +608,11 @@ fn miri(chosen: &Chosen) -> bool {
         passed &= run_with("", once, SUBSCRIPTIONS, &[], true);
     }
     if chosen.has("value") {
-        passed &= run_with("", once, VALUE, &["escape::"], true)
-            & run_with("-Ctarget-feature=+avx2", once, VALUE, &["escape::"], true);
+        passed &= run_with("", once, VALUE, &["escape::"], true);
+    }
+    if chosen.has("value-avx2") {
+        // Another build of everything.
+        passed &= run_with("-Ctarget-feature=+avx2", once, VALUE, &["escape::"], true);
     }
     if chosen.has("seeds") {
         // A runner's share is of the seeds, and every test runs with each of them.

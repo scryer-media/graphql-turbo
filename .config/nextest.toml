@@ -1,0 +1,5 @@
+# What `cargo xtask ci miri` runs with. A test that is sized for a real processor takes
+# hours in Miri. It is ended after five minutes and fails, so that the run names it and
+# does not end with the time of its runner.
+[profile.miri]
+slow-timeout = { period = "60s", terminate-after = 5 }

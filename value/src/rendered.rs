@@ -54,8 +54,10 @@ struct Hole {
     value: Option<ConstValue>,
 }
 
-// There are lists of them, one for each long value.
-const _: () = assert!(size_of::<Hole>() == size_of::<usize>() + size_of::<ConstValue>());
+// There are lists of them, one for each long value: an empty one takes no more room than
+// a value, and the place before it no more than a value is aligned to.
+const _: () = assert!(size_of::<Option<ConstValue>>() == size_of::<ConstValue>());
+const _: () = assert!(size_of::<Hole>() <= size_of::<ConstValue>() + align_of::<ConstValue>());
 
 impl Parts {
     /// How much memory there is for text and holes.

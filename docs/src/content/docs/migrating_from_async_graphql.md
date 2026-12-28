@@ -336,7 +336,7 @@ let schema = Schema::build("Query", None, None)
 # Ok::<_, SchemaError>(())
 ```
 
-With `enable_federation`, the directives that the SDL for federation imports need no definition. A directive of your own cannot be named `deprecated`, `specifiedBy` or `oneOf` (`SchemaError::BuiltinDirective`): use `deprecation`, `specified_by_url` and `oneof`.
+With `enable_federation`, or an entity, the directives that the SDL for federation imports need no definition. A directive of your own cannot be named `deprecated`, `specifiedBy` or `oneOf` (`SchemaError::BuiltinDirective`): use `deprecation`, `specified_by_url` and `oneof`.
 
 ### Values of a dynamic schema
 

@@ -6,6 +6,7 @@ documentation = "https://docs.rs/graphql-turbo/"
 edition = "2024"
 exclude = [
   "/.cargo/",
+  "/.config/",
   "/.github/",
   "/.gitleaks.toml",
   "/.rustfmt.toml",

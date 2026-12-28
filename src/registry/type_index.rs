@@ -52,6 +52,8 @@ impl Registry {
     pub(crate) fn sort_types(&mut self) {
         if !self.types.keys().is_sorted() {
             sort_map(&mut self.types);
+            // It goes by where the types were.
+            self.recent = Default::default();
         }
     }
 
