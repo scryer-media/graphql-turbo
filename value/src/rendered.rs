@@ -17,7 +17,7 @@ use serde_core::{
     ser::{Error as _, SerializeMap, SerializeSeq},
 };
 
-use crate::{ConstValue, Key, Name, Number, SerializerError, json, write_quoted};
+use crate::{ConstValue, Key, Name, Number, SerializerError, TextRow, escape, json, write_quoted};
 
 /// A value that is already JSON text.
 ///
@@ -650,6 +650,10 @@ impl Mark {
 pub struct JsonWriter(Rendered);
 
 impl JsonWriter {
+    /// How many values [`JsonWriter::narrow`] and [`JsonWriter::mixed`] write at once.
+    #[doc(hidden)]
+    pub const ROW: usize = escape::NARROW_ROW;
+
     /// Makes room for `holes` more values that are not there yet.
     #[doc(hidden)]
     pub fn reserve_holes(&mut self, holes: usize) {
@@ -766,6 +770,42 @@ impl JsonWriter {
     #[inline]
     pub fn key(&mut self, key: &Key) {
         key.write(&mut self.0.0.text);
+    }
+
+    /// Writes numbers and the like as long as `row` has a next one, and says how many.
+    /// These are at most [`JsonWriter::ROW`] of the `count` there are, and fewer if there
+    /// may not be the room for them: then the next one is to be written by itself.
+    #[doc(hidden)]
+    #[inline(always)]
+    pub fn narrow<'r, const N: usize>(
+        &mut self,
+        count: usize,
+        row: &mut impl TextRow<'r, N>,
+    ) -> usize {
+        escape::append_narrow(&mut self.0.0.text, count, row)
+    }
+
+    /// The same for values that may be strings.
+    #[doc(hidden)]
+    #[inline(always)]
+    pub fn mixed<'r, const N: usize>(
+        &mut self,
+        count: usize,
+        row: &mut impl TextRow<'r, N>,
+    ) -> usize {
+        escape::append_mixed(&mut self.0.0.text, count, row)
+    }
+
+    /// So many integers are written by one call of [`JsonWriter::integers`].
+    #[doc(hidden)]
+    pub const INTEGERS: usize = escape::INTEGERS;
+
+    /// Writes integers of a list with a comma before each. If there may not be the room for
+    /// them it writes none, and says so.
+    #[doc(hidden)]
+    #[inline]
+    pub fn integers(&mut self, values: &[i64; Self::INTEGERS]) -> bool {
+        escape::append_integers(&mut self.0.0.text, values)
     }
 
     #[doc(hidden)]

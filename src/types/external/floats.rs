@@ -4,7 +4,7 @@
 use crate::{
     InputType, InputValueError, InputValueResult, JsonWriter, Number, Result, Scalar, ScalarType,
     Value,
-    resolver_utils::{Returned, View, not_finite},
+    resolver_utils::{Returned, Shown, View, not_finite},
 };
 
 fn read<T: InputType>(value: &Value) -> Result<f64, InputValueError<T>> {
@@ -30,6 +30,8 @@ fn read_single(value: &Value) -> InputValueResult<f32> {
 #[Scalar(internal, name = "Float")]
 impl ScalarType for f32 {
     const LOOKS: bool = true;
+
+    const SHOWN: Shown<Self> = Shown::<Self>::DIRECT;
 
     fn parse(value: Value) -> InputValueResult<Self> {
         Self::parse_ref(&value)
@@ -76,6 +78,8 @@ impl ScalarType for f32 {
 #[Scalar(internal, name = "Float")]
 impl ScalarType for f64 {
     const LOOKS: bool = true;
+
+    const SHOWN: Shown<Self> = Shown::<Self>::DIRECT;
 
     fn parse(value: Value) -> InputValueResult<Self> {
         Self::parse_ref(&value)

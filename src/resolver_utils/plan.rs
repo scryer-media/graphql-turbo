@@ -15,14 +15,52 @@ use crate::{
     parser::types::{
         Field, Selection, SelectionSet, TypeCondition,
         plan::{
-            Difference, IMMEDIATE, IMMEDIATE_CHECKED, NOT_IMMEDIATE, Plan, PlannedField, Settled,
-            Source,
+            Difference, IMMEDIATE, IMMEDIATE_CHECKED, IMMEDIATE_MIXED, IMMEDIATE_NUMBERS,
+            NOT_IMMEDIATE, Plan, PlannedField, Settled, Source,
         },
     },
     registry::{MetaField, MetaType, MetaTypeName},
-    resolver_utils::container::{Found, Located, ObjectRef, locate},
+    resolver_utils::{
+        container::{Found, Located, ObjectRef, locate},
+        layout::Shape,
+    },
     validation::{Limits, UniqueNames},
 };
+
+/// An object with fewer fields gains nothing from writing them together.
+const FEW_FIELDS: usize = 4;
+
+/// How the fields of an object are written many at a time, if they are:
+/// [`IMMEDIATE_NUMBERS`] or [`IMMEDIATE_MIXED`]. The object has to hold all of them, and at
+/// least half of them have to be read without a view: a list or an object ends a row.
+fn in_rows(object: ObjectRef<'_>, fields: &[PlannedField]) -> Option<u8> {
+    let ObjectRef::Plain(object) = object else {
+        return None;
+    };
+    if fields.len() < FEW_FIELDS {
+        return None;
+    }
+    let (mut numbers, mut texts) = (0, 0);
+    for field in fields {
+        let shape = match field.source {
+            Source::Now(slot) if field.parts.is_empty() => object.shape(slot),
+            Source::Typename => Shape::Text,
+            _ => return None,
+        };
+        match shape {
+            Shape::Number => numbers += 1,
+            Shape::Text => texts += 1,
+            Shape::Other => {}
+        }
+    }
+    if numbers == fields.len() {
+        Some(IMMEDIATE_NUMBERS)
+    } else if 2 * (numbers + texts) >= fields.len() {
+        Some(IMMEDIATE_MIXED)
+    } else {
+        None
+    }
+}
 
 /// What writing a value needs to know about the request.
 #[derive(Clone, Copy)]
@@ -281,6 +319,12 @@ impl<'a> WriteScope<'a> {
                 Source::Typename | Source::Now(_) | Source::Nested(_)
             )
         });
+        let immediate = match (immediate, in_rows(object, &fields), is_checked) {
+            (false, ..) => NOT_IMMEDIATE,
+            (true, Some(rows), _) => rows,
+            (true, None, false) => IMMEDIATE,
+            (true, None, true) => IMMEDIATE_CHECKED,
+        };
         // The first object has to do with a guess.
         let size = |field: &PlannedField| field.key.json_len() + 8;
         let size = fields.iter().map(size).sum();
@@ -289,11 +333,7 @@ impl<'a> WriteScope<'a> {
                 .cloned()
                 .unwrap_or_else(|| type_name.to_owned().into()),
             table: object.table().address(),
-            immediate: AtomicU8::new(match (immediate, is_checked) {
-                (false, _) => NOT_IMMEDIATE,
-                (true, false) => IMMEDIATE,
-                (true, true) => IMMEDIATE_CHECKED,
-            }),
+            immediate: AtomicU8::new(immediate),
             is_checked,
             batches: any(&|source| matches!(source, Source::Batch(_))),
             calls,
