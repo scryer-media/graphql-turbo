@@ -7,10 +7,7 @@
 //! site opens, and asks nobody first. All that the server gets to know of the page is
 //! the header `Origin`.
 
-use std::{
-    fmt::{self, Display, Formatter},
-    str::FromStr,
-};
+use std::fmt::{self, Display, Formatter};
 
 /// Which web pages may open a WebSocket.
 ///
@@ -29,36 +26,52 @@ use std::{
 /// assert!(from("https://api.example.com").is_err());
 /// ```
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub enum OriginPolicy {
-    /// Those of the host and the port that the request is for, which its header `Host`
-    /// says. This is the default.
-    ///
-    /// Headers such as `X-Forwarded-Host` do not count. A proxy in front of the server
-    /// has to leave `Host` as it is, or the origins have to be
-    /// [`Listed`](Self::Listed).
+pub struct OriginPolicy(Accepted);
+
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+enum Accepted {
     #[default]
     SameHost,
-    /// Those of these origins, and of no others: the one of the server has to be in the
-    /// list as well if it has pages. [`listed`](Self::listed) makes this from text.
     Listed(Vec<Origin>),
-    /// All of them, also those that have no origin to name, which send `null`.
-    ///
-    /// This is for a server that does not go by cookies, or by anything else that a
-    /// browser sends on its own.
     Any,
 }
 
 impl OriginPolicy {
-    /// The policy for a list of origins such as `https://example.com`.
+    /// The pages of the host and the port that the request is for, which its header `Host`
+    /// says. This is the default.
+    ///
+    /// Headers such as `X-Forwarded-Host` do not count. A proxy in front of the server
+    /// has to leave `Host` as it is, or the origins have to be [`listed`](Self::listed).
+    #[must_use]
+    pub const fn same_host() -> Self {
+        Self(Accepted::SameHost)
+    }
+
+    /// All pages, also those that have no origin to name, which send `null`.
+    ///
+    /// This is for a server that does not go by cookies, or by anything else that a
+    /// browser sends on its own.
+    #[must_use]
+    pub const fn any() -> Self {
+        Self(Accepted::Any)
+    }
+
+    /// The pages of these origins, such as `https://example.com`, and of no others: the
+    /// one of the server has to be in the list as well if it has pages.
+    ///
+    /// An origin is a scheme, a host and maybe a port. The scheme and the host are the same
+    /// in any case, and a port that is left out is the one of the scheme.
     ///
     /// # Errors
     ///
-    /// If one of them is no origin.
+    /// If one of them is no origin. The error says which.
     pub fn listed<T: AsRef<str>>(
         origins: impl IntoIterator<Item = T>,
     ) -> Result<Self, InvalidOrigin> {
-        let origins = origins.into_iter().map(|origin| origin.as_ref().parse());
-        origins.collect::<Result<_, _>>().map(Self::Listed)
+        let origins = origins.into_iter().enumerate();
+        let origins = origins
+            .map(|(index, origin)| Origin::read(origin.as_ref()).ok_or(InvalidOrigin { index }));
+        Ok(Self(Accepted::Listed(origins.collect::<Result<_, _>>()?)))
     }
 
     /// Checks the headers of a request for a connection.
@@ -87,7 +100,7 @@ impl OriginPolicy {
         headers: &mut dyn Iterator<Item = (&str, &[u8])>,
         authority: Option<&str>,
     ) -> bool {
-        if *self == Self::Any {
+        if self.0 == Accepted::Any {
             return true;
         }
         let mut origin = Header::Missing;
@@ -107,10 +120,10 @@ impl OriginPolicy {
         let Some(origin) = text(origin).and_then(Parts::read) else {
             return false;
         };
-        match self {
-            Self::Any => true,
-            Self::Listed(listed) => listed.iter().any(|listed| origin.is(listed)),
-            Self::SameHost => {
+        match &self.0 {
+            Accepted::Any => true,
+            Accepted::Listed(listed) => listed.iter().any(|listed| origin.is(listed)),
+            Accepted::SameHost => {
                 let host = match host {
                     Header::Missing => authority,
                     Header::One(host) => text(host),
@@ -146,23 +159,18 @@ impl<'a> Header<'a> {
 }
 
 /// The scheme, the host and the port that a web page is from, such as
-/// `https://example.com`. It is read from text with [`str::parse`].
-///
-/// The scheme and the host are the same in any case, and a port that is left out is the
-/// one of the scheme.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct Origin {
+/// `https://example.com`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Origin {
     scheme: String,
     host: String,
     port: Option<u16>,
 }
 
-impl FromStr for Origin {
-    type Err = InvalidOrigin;
-
-    fn from_str(text: &str) -> Result<Self, InvalidOrigin> {
-        let origin = Parts::read(text).ok_or(InvalidOrigin)?;
-        Ok(Self {
+impl Origin {
+    fn read(text: &str) -> Option<Self> {
+        let origin = Parts::read(text)?;
+        Some(Self {
             scheme: origin.scheme.to_ascii_lowercase(),
             host: origin.host.to_ascii_lowercase(),
             port: origin.port,
@@ -240,13 +248,28 @@ fn host_and_port(text: &str) -> Option<(&str, Option<u16>)> {
     Some((host, Some(port.parse().ok()?)))
 }
 
-/// The text is no origin.
+/// One of the texts that [`OriginPolicy::listed`] was given is no origin.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct InvalidOrigin;
+pub struct InvalidOrigin {
+    index: usize,
+}
+
+impl InvalidOrigin {
+    /// Which of them it is, counted from 0.
+    #[must_use]
+    pub const fn index(&self) -> usize {
+        self.index
+    }
+}
 
 impl Display for InvalidOrigin {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        f.write_str("an origin has a scheme, a host and maybe a port: `https://example.com:8443`")
+        write!(
+            f,
+            "the origin at index {} is not a scheme, a host and maybe a port, such as \
+             `https://example.com:8443`",
+            self.index
+        )
     }
 }
 
@@ -317,7 +340,7 @@ mod tests {
             ("https://example.com", "u@example.com", false),
         ] {
             let headers = [("Host", host), ("Origin", origin)];
-            let found = accepts(&OriginPolicy::SameHost, &headers, Some("other.com"));
+            let found = accepts(&OriginPolicy::same_host(), &headers, Some("other.com"));
             assert_eq!(found, expected, "{origin} {host}");
         }
     }
@@ -325,7 +348,7 @@ mod tests {
     #[test]
     fn the_host_is_that_of_the_request() {
         let policy = OriginPolicy::default();
-        assert_eq!(policy, OriginPolicy::SameHost);
+        assert_eq!(policy, OriginPolicy::same_host());
         let origin = ("origin", "https://example.com");
         for (headers, authority, expected) in [
             // No browser.
@@ -391,7 +414,13 @@ mod tests {
             "https://example.com/",
             "https://*:x",
         ] {
-            assert_eq!(OriginPolicy::listed([text]), Err(InvalidOrigin), "{text}");
+            let refused = OriginPolicy::listed(["https://example.com", text, "null"]).unwrap_err();
+            assert_eq!(refused.index(), 1, "{text}");
+            assert_eq!(
+                refused.to_string(),
+                "the origin at index 1 is not a scheme, a host and maybe a port, such as \
+                 `https://example.com:8443`"
+            );
         }
     }
 
@@ -399,7 +428,7 @@ mod tests {
     fn all_pages_can_be_accepted() {
         for origin in ["https://other.com", "null", ""] {
             let headers = [("host", "example.com"), ("origin", origin)];
-            assert!(accepts(&OriginPolicy::Any, &headers, None), "{origin}");
+            assert!(accepts(&OriginPolicy::any(), &headers, None), "{origin}");
         }
     }
 }

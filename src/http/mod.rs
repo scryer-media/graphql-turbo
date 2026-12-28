@@ -49,7 +49,7 @@ pub use multipart_subscribe::{
 };
 #[cfg(feature = "persisted-queries")]
 pub(crate) use operations::Room;
-pub use origin::{InvalidOrigin, Origin, OriginPolicy, OriginRefused};
+pub use origin::{InvalidOrigin, OriginPolicy, OriginRefused};
 pub use request_options::{RequestOptions, RequestSource, check_request};
 pub use websocket::{
     ALL_WEBSOCKET_PROTOCOLS, ClientMessage, DEFAULT_CONNECTION_INIT_TIMEOUT,

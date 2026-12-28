@@ -18,7 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   another host or port opens, with status 403, before `request_data` is called. If your
   pages have another origin than the server, or a proxy changes `Host`, set the origins
   with `origin_policy(OriginPolicy::listed(["https://example.com"])?)`, or
-  `OriginPolicy::Any` for a server that does not go by cookies. Clients that send no
+  `OriginPolicy::any()` for a server that does not go by cookies. Clients that send no
   `Origin` are accepted as before. A handler that makes a `GraphQLWebSocket` itself
   calls `OriginPolicy::check`.
 - An operation is refused if it selects a field twice under one response name with
@@ -310,7 +310,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a body of another type than JSON.
 - `http::accepts_multipart_mixed`, which takes every value of `Accept`.
 - `http::OriginPolicy` and `GraphQLSubscription::origin_policy`, for which web pages may
-  open a WebSocket.
+  open a WebSocket: `OriginPolicy::same_host()`, the default, `listed(..)` or `any()`.
+  `InvalidOrigin::index` says which entry of a list is no origin.
 
 ## [1.0.0]
 

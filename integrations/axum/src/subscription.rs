@@ -250,7 +250,7 @@ impl GraphQLSubscription {
     }
 
     /// Sets which web pages may open a connection. The default is
-    /// [`OriginPolicy::SameHost`]: a page of the host and the port that the request is
+    /// [`OriginPolicy::same_host`]: a page of the host and the port that the request is
     /// for, by its header `Host`. Any other page is refused with `403 Forbidden`
     /// before anything of the connection is done, as a browser sends the cookies of
     /// the user for such a page as well.

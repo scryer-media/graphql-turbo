@@ -258,8 +258,8 @@ mod websocket {
             (listed.clone(), "origin: https://app.example", 101),
             (listed.clone(), "origin: http://localhost", 403),
             (listed, "origin: null", 403),
-            (OriginPolicy::Any, "origin: https://other.example", 101),
-            (OriginPolicy::Any, "origin: null", 101),
+            (OriginPolicy::any(), "origin: https://other.example", 101),
+            (OriginPolicy::any(), "origin: null", 101),
         ] {
             let app = Router::new().route_service("/ws", service().origin_policy(policy));
             let (_client, server, answer) = open(app, &[origin]).await;

@@ -21,9 +21,9 @@ A browser sends the cookies of a user with a connection that a page of any other
 
 | Policy | Accepts |
 | --- | --- |
-| `OriginPolicy::SameHost` | Pages of the same host and port. The default. |
+| `OriginPolicy::same_host()` | Pages of the same host and port. The default. |
 | `OriginPolicy::listed(["https://example.com"])` | Pages of these origins only, by scheme, host and port. |
-| `OriginPolicy::Any` | All pages. For a server that does not go by cookies. |
+| `OriginPolicy::any()` | All pages. For a server that does not go by cookies. |
 
 Set a list if your pages are on another host or port than the server, or if a proxy in front of it changes `Host`. `X-Forwarded-Host` and headers like it do not count. A handler of your own that accepts the connection itself calls `OriginPolicy::check` before that.
 

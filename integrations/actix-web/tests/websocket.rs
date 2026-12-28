@@ -209,8 +209,8 @@ async fn a_handler_says_which_pages_it_accepts() {
         (listed.clone(), "https://app.example", 101),
         (listed.clone(), "https://api.example", 403),
         (listed, "null", 403),
-        (OriginPolicy::Any, "https://other.example", 101),
-        (OriginPolicy::Any, "null", 101),
+        (OriginPolicy::any(), "https://other.example", 101),
+        (OriginPolicy::any(), "null", 101),
     ] {
         let handler = GraphQLSubscription::new(schema()).origin_policy(policy);
         let app = test::init_service(App::new().route("/", web::get().to(handler))).await;
