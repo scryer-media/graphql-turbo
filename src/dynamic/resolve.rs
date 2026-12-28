@@ -13,7 +13,7 @@ use graphql_turbo_value::{key_len, list_len, object_len};
 use crate::{
     Context, ContextSelectionSet, Error, ErrorCode, Name, ServerError, ServerResult, Value,
     apart::{apart, boxed},
-    budget::side_by_side::{Child, Siblings, one_by_one, side_by_side},
+    budget::side_by_side::{Child, Order, Siblings, SideBySide, resolve_values},
     dynamic::{
         FieldFuture, FieldValue, Object, ObjectAccessor, ResolverContext, Schema, Type, TypeRef,
         field::FieldValueInner,
@@ -114,21 +114,14 @@ pub(crate) async fn resolve_container<'a>(
         Some((_, merged)) => container.begin(merged),
         None => Ok(Child::Nothing),
     };
-    let limits = &ctx.schema_env.limits;
-    let values = if serial {
-        apart(|| one_by_one(fields.len(), begin)).await?
+    let order = if serial {
+        Order::InTurn
     } else {
-        apart(|| {
-            side_by_side(
-                scope.requested(),
-                limits,
-                Siblings::Fields,
-                fields.len(),
-                begin,
-            )
-        })
-        .await?
+        Order::Together
     };
+    let level = SideBySide::new(scope.requested(), Siblings::Fields, order);
+    let limits = &ctx.schema_env.limits;
+    let values = apart(|| resolve_values(level, limits, fields.len(), begin)).await?;
     Ok(Some(object_of(fields, values)))
 }
 
@@ -589,8 +582,8 @@ async fn resolve_list<'a>(
         })))
     };
     let (requested, limits) = (ctx.query_env.requested(), &ctx.schema_env.limits);
-    let items =
-        apart(|| side_by_side(requested, limits, Siblings::Items, values.len(), begin)).await?;
+    let level = SideBySide::new(requested, Siblings::Items, Order::Together);
+    let items = apart(|| resolve_values(level, limits, values.len(), begin)).await?;
     Ok(Some(Value::List(items.into_iter().flatten().collect())))
 }
 

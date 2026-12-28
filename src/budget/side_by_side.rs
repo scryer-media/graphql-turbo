@@ -1,15 +1,352 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
-//! Resolves values side by side that are not written as text at once: what a dynamic
-//! object or list has, and the entities of `_entities`.
+//! What begins several things at once and waits for them: the items of a list, the fields
+//! of an object, the columns of many rows.
+//!
+//! There is one [`SideBySide`] for each such level. It says when the next ones are begun,
+//! which of those that wait are polled, and how many of them the request counts. What
+//! they are, and where their values go, is up to the [`Children`].
 
-use std::task::{Context, Poll};
+use std::{
+    collections::VecDeque,
+    future::{Future, poll_fn},
+    ops::Range,
+    pin::Pin,
+    sync::atomic::Ordering,
+    task::{Context, Poll, Waker},
+};
 
-use futures_util::future::{BoxFuture, poll_fn};
+use futures_util::future::BoxFuture;
 
-use super::{Requested, Waits, turns::Turns};
+use super::{Requested, turns::Turns};
 use crate::{ServerError, ServerResult, Value, validation::Limits};
+
+/// What a level has.
+///
+/// Those that have to wait are numbered from 0, in the order in which they are begun.
+pub(crate) trait Children {
+    type Error;
+    /// What is there only while some are begun one after the other.
+    type Round: Default;
+
+    /// The numbers of those that were begun, without the first ones if these are done.
+    fn there(&self) -> Range<usize>;
+
+    /// Whether there is room for what becomes of the next ones before it is their turn to
+    /// be written.
+    fn has_room(&self, _limits: &Limits) -> bool {
+        true
+    }
+
+    /// Begins the next ones up to the first that has to wait, and polls each with the
+    /// waker for its number.
+    fn begin(&mut self, next: &mut Next<'_>, round: &mut Self::Round)
+    -> Result<Begun, Self::Error>;
+
+    /// Polls the one with a number, if it still waits.
+    fn go_on(&mut self, number: usize, cx: &mut Context<'_>) -> Result<Turn, Self::Error>;
+}
+
+/// How far [`Children::begin`] got.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[must_use]
+pub(crate) enum Begun {
+    /// The last one has to wait, and there may be more.
+    Waits,
+    /// There are no more, and none of those that were begun now has to wait.
+    All,
+}
+
+/// What became of one that had a turn.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[must_use]
+pub(crate) enum Turn {
+    Waits,
+    Done,
+    /// It was done before.
+    Not,
+}
+
+/// For those that are begun.
+pub(crate) struct Next<'n> {
+    turns: &'n mut Turns,
+    task: &'n Waker,
+    /// Whether others wait already.
+    pub(crate) others_wait: bool,
+}
+
+impl Next<'_> {
+    /// The waker for the next number. It may be asked for again if the one with it did not
+    /// have to wait.
+    #[inline]
+    pub(crate) fn waker(&mut self, number: usize) -> &Waker {
+        self.turns.waker(number, self.task)
+    }
+}
+
+/// Which of those that wait the request counts.
+#[derive(Copy, Clone, PartialEq, Eq)]
+pub(crate) enum Siblings {
+    /// Items of a list: each of them.
+    Items,
+    /// Fields of an object, or of many: all but one. What the object is in waits as well,
+    /// and counts for that one.
+    Fields,
+}
+
+/// When the next one is begun.
+#[derive(Copy, Clone, PartialEq, Eq)]
+pub(crate) enum Order {
+    /// As long as the request has room for one more that waits, or if none does here.
+    Together,
+    /// Once the one before it is done.
+    InTurn,
+}
+
+/// How far the children of a level are.
+///
+/// Whatever has both drops the children first: then none of them is there when this one
+/// takes back what the request counts for them.
+pub(crate) struct SideBySide<'a> {
+    requested: &'a Requested,
+    turns: Turns,
+    /// How many wait. More than fit here do not fit in memory.
+    waiting: u32,
+    siblings: Siblings,
+    order: Order,
+    /// Whether all were begun.
+    is_begun: bool,
+}
+
+// There is one for each object and each list that waits.
+const _: () = assert!(size_of::<SideBySide<'_>>() <= 24);
+
+impl<'a> SideBySide<'a> {
+    #[inline]
+    pub(crate) const fn new(requested: &'a Requested, siblings: Siblings, order: Order) -> Self {
+        Self {
+            requested,
+            turns: Turns::new(),
+            waiting: 0,
+            siblings,
+            order,
+            is_begun: false,
+        }
+    }
+
+    /// For the next children of the same level, once all there were are done.
+    #[inline]
+    pub(crate) fn begin_again(&mut self) {
+        self.turns = Turns::new();
+        self.is_begun = false;
+    }
+
+    /// Notes how many wait now, and tells the request.
+    #[inline]
+    fn set_waiting(&mut self, waiting: u32) {
+        let counted = |count: u32| match self.siblings {
+            Siblings::Items => count,
+            Siblings::Fields => count.saturating_sub(1),
+        };
+        let (before, now) = (counted(self.waiting), counted(waiting));
+        self.waiting = waiting;
+        let pending = &self.requested.pending;
+        if now > before {
+            pending.fetch_add(now - before, Ordering::Relaxed);
+        } else if now < before {
+            pending.fetch_sub(before - now, Ordering::Relaxed);
+        }
+    }
+
+    #[inline]
+    fn has_room<C: Children>(&self, limits: &Limits, children: &C) -> bool {
+        // One can always be begun if none waits, or the level would not go on.
+        self.waiting == 0
+            || (self.order == Order::Together
+                && (self.requested.pending.load(Ordering::Relaxed) as usize) < limits.waiting
+                && children.has_room(limits))
+    }
+
+    /// Takes them as far as they get. It is not to be called again after an error.
+    #[inline]
+    pub(crate) fn poll<C: Children>(
+        &mut self,
+        cx: &Context<'_>,
+        limits: &Limits,
+        children: &mut C,
+    ) -> Poll<Result<(), C::Error>> {
+        if self.waiting > 0 {
+            self.go_on(cx, children)?;
+        }
+        if !self.is_begun && self.has_room(limits, children) {
+            let mut round = C::Round::default();
+            loop {
+                let mut next = Next {
+                    turns: &mut self.turns,
+                    task: cx.waker(),
+                    others_wait: self.waiting > 0,
+                };
+                match children.begin(&mut next, &mut round)? {
+                    Begun::Waits => self.set_waiting(self.waiting + 1),
+                    Begun::All => {
+                        self.is_begun = true;
+                        break;
+                    }
+                }
+                if !self.has_room(limits, children) {
+                    break;
+                }
+            }
+        }
+        if self.waiting > 0 {
+            Poll::Pending
+        } else {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    #[inline(never)]
+    fn go_on<C: Children>(&mut self, cx: &Context<'_>, children: &mut C) -> Result<(), C::Error> {
+        let there = children.there();
+        let mut waiting = self.waiting;
+        self.turns.begin(cx.waker(), there.start);
+        self.turns
+            .each(there.start, there.end, cx.waker(), |number, cx| {
+                Ok(match children.go_on(number, cx)? {
+                    Turn::Waits => true,
+                    Turn::Done => {
+                        waiting -= 1;
+                        false
+                    }
+                    Turn::Not => false,
+                })
+            })?;
+        self.set_waiting(waiting);
+        Ok(())
+    }
+}
+
+impl Drop for SideBySide<'_> {
+    #[inline]
+    fn drop(&mut self) {
+        if self.waiting > 0 {
+            self.set_waiting(0);
+        }
+    }
+}
+
+/// How many entries a level has at most from the first that waits, if there would be one
+/// for each that is done after that. There can be many more items than may wait at once,
+/// and the first may be the last that is done.
+pub(crate) fn has_room_for_entries(entries: usize, limits: &Limits) -> bool {
+    const LEAST: usize = 64;
+    entries < limits.waiting.max(LEAST).saturating_mul(4)
+}
+
+/// [`Children`] that are futures of one type, each at a place of its own.
+pub(crate) trait Futures {
+    type Future: Future + Unpin;
+    type Error;
+
+    /// The future of the one at an index. `None` if it is done without one.
+    fn begin(&mut self, at: usize) -> Result<Option<Self::Future>, Self::Error>;
+
+    /// Takes the value of the one at an index.
+    fn take(
+        &mut self,
+        at: usize,
+        value: <Self::Future as Future>::Output,
+    ) -> Result<(), Self::Error>;
+}
+
+struct Begins<'f, F: Futures> {
+    all: &'f mut F,
+    /// How many there are.
+    len: usize,
+    /// How many were begun.
+    begun: usize,
+    /// How many futures before those below are done.
+    passed: usize,
+    /// Each with the index it is for, until it is done.
+    futures: VecDeque<Option<(usize, F::Future)>>,
+}
+
+impl<F: Futures> Children for Begins<'_, F> {
+    type Error = F::Error;
+    type Round = ();
+
+    fn there(&self) -> Range<usize> {
+        self.passed..self.passed + self.futures.len()
+    }
+
+    fn has_room(&self, limits: &Limits) -> bool {
+        has_room_for_entries(self.futures.len(), limits)
+    }
+
+    fn begin(&mut self, next: &mut Next<'_>, (): &mut ()) -> Result<Begun, F::Error> {
+        while self.begun < self.len {
+            let at = self.begun;
+            self.begun += 1;
+            let Some(mut future) = self.all.begin(at)? else {
+                continue;
+            };
+            let waker = next.waker(self.passed + self.futures.len());
+            match Pin::new(&mut future).poll(&mut Context::from_waker(waker)) {
+                Poll::Ready(value) => self.all.take(at, value)?,
+                Poll::Pending => {
+                    self.futures.push_back(Some((at, future)));
+                    return Ok(Begun::Waits);
+                }
+            }
+        }
+        Ok(Begun::All)
+    }
+
+    fn go_on(&mut self, number: usize, cx: &mut Context<'_>) -> Result<Turn, F::Error> {
+        // Those before it may be gone since this turn began.
+        let entry = number.checked_sub(self.passed);
+        let Some(entry) = entry.and_then(|entry| self.futures.get_mut(entry)) else {
+            return Ok(Turn::Not);
+        };
+        let Some((at, future)) = entry else {
+            return Ok(Turn::Not);
+        };
+        let Poll::Ready(value) = Pin::new(future).poll(cx) else {
+            return Ok(Turn::Waits);
+        };
+        let at = *at;
+        *entry = None;
+        while let Some(None) = self.futures.front() {
+            self.futures.pop_front();
+            self.passed += 1;
+        }
+        self.all.take(at, value)?;
+        Ok(Turn::Done)
+    }
+}
+
+/// Resolves `len` futures, which are begun in their order.
+pub(crate) fn resolve_all<'f, F: Futures>(
+    level: SideBySide<'f>,
+    limits: &'f Limits,
+    len: usize,
+    all: &'f mut F,
+) -> impl Future<Output = Result<(), F::Error>> + use<'f, F> {
+    let children = Begins {
+        all,
+        len,
+        begun: 0,
+        passed: 0,
+        futures: VecDeque::new(),
+    };
+    // Dropped in this order.
+    let mut both = (children, level);
+    poll_fn(move |cx| {
+        let (children, level) = &mut both;
+        level.poll(cx, limits, children)
+    })
+}
 
 /// A field or an item that was begun.
 pub(crate) enum Child<'a> {
@@ -20,159 +357,257 @@ pub(crate) enum Child<'a> {
     Waits(BoxFuture<'a, ServerResult<Value>>),
 }
 
-/// What is resolved side by side, which says how many of those that wait count.
-#[derive(Copy, Clone)]
-pub(crate) enum Siblings {
-    /// Items of a list. Each that waits counts.
-    Items,
-    /// Fields of an object. All but one count: what the object is in waits as well, and
-    /// counts for that one.
-    #[cfg(feature = "dynamic-schema")]
-    Fields,
-}
-
-impl Siblings {
-    fn count(self, waiting: u32, waits: &mut Waits<'_>) {
-        waits.set_others(match self {
-            Self::Items => waiting.saturating_add(1),
-            #[cfg(feature = "dynamic-schema")]
-            Self::Fields => waiting,
-        });
-    }
-}
-
 /// Begins the one at an index.
 pub(crate) type Begin<'b, 'a> = &'b mut (dyn FnMut(usize) -> ServerResult<Child<'a>> + Send + 'b);
 
-/// The values of `len` fields or items in their order, or the first error there is. They
-/// are begun in order as well, and no more than may wait at once.
-pub(crate) async fn side_by_side(
-    requested: &Requested,
-    limits: &Limits,
-    siblings: Siblings,
-    len: usize,
-    begin: Begin<'_, '_>,
-) -> ServerResult<Vec<Option<Value>>> {
-    let mut all = SideBySide {
-        children: Vec::with_capacity(len),
-        len,
-        first: 0,
-        siblings,
-        waiting: 0,
-        waits: Waits::new(requested),
-        limits,
-        turns: Turns::new(),
-        begin,
-    };
-    poll_fn(|cx| all.poll(cx)).await?;
-    let children = std::mem::take(&mut all.children);
-    Ok(children.into_iter().map(value_of).collect())
-}
-
-/// The same for fields that are resolved one after the other.
-#[cfg(feature = "dynamic-schema")]
-pub(crate) async fn one_by_one(
-    len: usize,
-    begin: Begin<'_, '_>,
-) -> ServerResult<Vec<Option<Value>>> {
-    let mut values = Vec::with_capacity(len);
-    for at in 0..len {
-        values.push(match begin(at)? {
-            Child::Waits(future) => Some(future.await?),
-            child => value_of(child),
-        });
-    }
-    Ok(values)
-}
-
-fn value_of(child: Child<'_>) -> Option<Value> {
-    match child {
-        Child::Done(value) => Some(value),
-        Child::Waits(_) => None,
-        #[cfg(feature = "dynamic-schema")]
-        Child::Nothing => None,
-    }
-}
-
-struct SideBySide<'b, 'a> {
-    /// Those that were begun.
-    children: Vec<Child<'a>>,
-    len: usize,
-    /// None of those before this one waits.
-    first: usize,
-    siblings: Siblings,
-    /// How many of them wait.
-    waiting: u32,
-    waits: Waits<'b>,
-    limits: &'b Limits,
-    turns: Turns,
+/// The values of fields or items, by their indexes.
+struct Values<'b, 'a> {
     begin: Begin<'b, 'a>,
+    values: Vec<Option<Value>>,
 }
 
-impl SideBySide<'_, '_> {
-    fn poll(&mut self, cx: &mut Context<'_>) -> Poll<ServerResult<()>> {
-        self.turns.begin(cx.waker());
-        if self.waiting > 0 {
-            self.go_on(cx)?;
-        }
-        while self.children.len() < self.len
-            && self.waits.has_room_next_to(self.waiting, self.limits)
-        {
-            self.begin_next(cx)?;
-        }
-        if self.waiting == 0 {
-            Poll::Ready(Ok(()))
-        } else {
+impl<'a> Futures for Values<'_, 'a> {
+    type Future = BoxFuture<'a, ServerResult<Value>>;
+    type Error = ServerError;
+
+    fn begin(&mut self, at: usize) -> ServerResult<Option<Self::Future>> {
+        let (value, future) = match (self.begin)(at)? {
+            #[cfg(feature = "dynamic-schema")]
+            Child::Nothing => (None, None),
+            Child::Done(value) => (Some(value), None),
+            Child::Waits(future) => (None, Some(future)),
+        };
+        self.values.push(value);
+        Ok(future)
+    }
+
+    fn take(&mut self, at: usize, value: ServerResult<Value>) -> ServerResult<()> {
+        self.values[at] = Some(value?);
+        Ok(())
+    }
+}
+
+/// The values of `len` fields or items in their order, or the first error there is.
+pub(crate) async fn resolve_values(
+    level: SideBySide<'_>,
+    limits: &Limits,
+    len: usize,
+    begin: Begin<'_, '_>,
+) -> ServerResult<Vec<Option<Value>>> {
+    let mut all = Values {
+        begin,
+        values: Vec::with_capacity(len),
+    };
+    resolve_all(level, limits, len, &mut all).await?;
+    Ok(all.values)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{cell::RefCell, rc::Rc};
+
+    use super::*;
+
+    /// What became of some futures, in the order in which it did.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Did {
+        Begin(usize),
+        Take(usize),
+        Drop(usize),
+    }
+
+    type Log = Rc<RefCell<Vec<Did>>>;
+
+    /// Waits for as many turns as it is told.
+    struct Waits {
+        at: usize,
+        turns: usize,
+        log: Log,
+    }
+
+    impl Future for Waits {
+        type Output = ();
+
+        fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+            if self.turns == 0 {
+                return Poll::Ready(());
+            }
+            self.turns -= 1;
+            cx.waker().wake_by_ref();
             Poll::Pending
         }
     }
 
-    fn go_on(&mut self, cx: &Context<'_>) -> ServerResult<()> {
-        let Self {
-            children,
-            siblings,
-            waiting,
-            waits,
-            ..
-        } = self;
-        let len = children.len();
-        self.turns.each(self.first, len, cx.waker(), |at, cx| {
-            let child = &mut children[at];
-            let Child::Waits(future) = child else {
-                return Ok(false);
-            };
-            let Poll::Ready(value) = future.as_mut().poll(cx) else {
-                return Ok(true);
-            };
-            *child = Child::Done(value?);
-            *waiting -= 1;
-            siblings.count(*waiting, waits);
-            Ok::<_, ServerError>(false)
-        })?;
-        let before = &children[self.first..];
-        self.first += before
-            .iter()
-            .take_while(|child| !matches!(child, Child::Waits(_)))
-            .count();
-        Ok(())
+    impl Drop for Waits {
+        fn drop(&mut self) {
+            self.log.borrow_mut().push(Did::Drop(self.at));
+        }
     }
 
-    fn begin_next(&mut self, cx: &Context<'_>) -> ServerResult<()> {
-        let at = self.children.len();
-        // The others of its block are asked for in order, so it has a waker even if it
-        // does not wait.
-        let mut cx = Context::from_waker(self.turns.waker(at, cx.waker()));
-        let mut child = (self.begin)(at)?;
-        if let Child::Waits(future) = &mut child {
-            match future.as_mut().poll(&mut cx) {
-                Poll::Ready(value) => child = Child::Done(value?),
-                Poll::Pending => {
-                    self.waiting += 1;
-                    self.siblings.count(self.waiting, &mut self.waits);
-                }
+    struct All {
+        /// How many turns each of them waits. Without one there is no future.
+        turns: Vec<Option<usize>>,
+        /// The one that is an error.
+        fails: Option<usize>,
+        log: Log,
+    }
+
+    impl Futures for All {
+        type Future = Waits;
+        type Error = usize;
+
+        fn begin(&mut self, at: usize) -> Result<Option<Waits>, usize> {
+            self.log.borrow_mut().push(Did::Begin(at));
+            Ok(self.turns[at].map(|turns| Waits {
+                at,
+                turns,
+                log: self.log.clone(),
+            }))
+        }
+
+        fn take(&mut self, at: usize, (): ()) -> Result<(), usize> {
+            self.log.borrow_mut().push(Did::Take(at));
+            if self.fails == Some(at) {
+                Err(at)
+            } else {
+                Ok(())
             }
         }
-        self.children.push(child);
-        Ok(())
+    }
+
+    impl All {
+        fn new(turns: impl IntoIterator<Item = Option<usize>>) -> Self {
+            Self {
+                turns: turns.into_iter().collect(),
+                fails: None,
+                log: Log::default(),
+            }
+        }
+
+        fn did(&self, what: impl Fn(usize) -> Did) -> Vec<usize> {
+            let log = self.log.borrow();
+            (0..self.turns.len())
+                .filter(|at| log.contains(&what(*at)))
+                .collect()
+        }
+    }
+
+    fn limits(waiting: usize) -> Limits {
+        Limits {
+            waiting,
+            ..Limits::default()
+        }
+    }
+
+    fn pending(requested: &Requested) -> u32 {
+        requested.pending.load(Ordering::Relaxed)
+    }
+
+    /// Polls once, and drops all of it.
+    fn poll_once(
+        requested: &Requested,
+        waiting: usize,
+        siblings: Siblings,
+        order: Order,
+        all: &mut All,
+    ) -> u32 {
+        let (limits, len) = (limits(waiting), all.turns.len());
+        let level = SideBySide::new(requested, siblings, order);
+        let mut future = std::pin::pin!(resolve_all(level, &limits, len, all));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(future.as_mut().poll(&mut cx).is_pending());
+        pending(requested)
+    }
+
+    fn to_the_end<T>(future: impl Future<Output = T>) -> T {
+        let mut future = std::pin::pin!(future);
+        let mut cx = Context::from_waker(Waker::noop());
+        loop {
+            if let Poll::Ready(output) = future.as_mut().poll(&mut cx) {
+                return output;
+            }
+        }
+    }
+
+    #[test]
+    fn no_more_wait_than_there_may() {
+        use Order::{InTurn, Together};
+        use Siblings::{Fields, Items};
+
+        for (waiting, siblings, order, begun, counted) in [
+            (0, Items, Together, 1, 1),
+            (3, Items, Together, 3, 3),
+            (0, Fields, Together, 1, 0),
+            (3, Fields, Together, 4, 3),
+            (100, Items, Together, 10, 10),
+            (100, Fields, Together, 10, 9),
+            (100, Items, InTurn, 1, 1),
+            (100, Fields, InTurn, 1, 0),
+        ] {
+            let requested = Requested::default();
+            let mut all = All::new([Some(1); 10]);
+            let count = poll_once(&requested, waiting, siblings, order, &mut all);
+            assert_eq!(count, counted);
+            // Each is dropped once, and none is counted any more.
+            assert_eq!(all.did(Did::Begin), Vec::from_iter(0..begun));
+            assert_eq!(all.did(Did::Drop), Vec::from_iter(0..begun));
+            assert_eq!(all.log.borrow().len(), 2 * begun);
+            assert_eq!(pending(&requested), 0);
+        }
+    }
+
+    #[test]
+    fn those_of_other_levels_count_as_well() {
+        let requested = Requested::default();
+        requested.pending.store(2, Ordering::Relaxed);
+        let mut all = All::new([Some(1); 10]);
+        let count = poll_once(&requested, 3, Siblings::Items, Order::Together, &mut all);
+        assert_eq!((count, pending(&requested)), (3, 2));
+        assert_eq!(all.did(Did::Begin), [0]);
+    }
+
+    #[test]
+    fn one_after_the_other_is_strictly_that() {
+        let requested = Requested::default();
+        let mut all = All::new([Some(2), None, Some(0), Some(1)]);
+        let level = SideBySide::new(&requested, Siblings::Fields, Order::InTurn);
+        let limits = limits(100);
+        let ended = to_the_end(resolve_all(level, &limits, 4, &mut all));
+        assert_eq!(ended, Ok(()));
+        let taken: Vec<_> = all.log.borrow().iter().copied().collect();
+        use Did::{Begin, Drop, Take};
+        let without_drops: Vec<_> = taken
+            .into_iter()
+            .filter(|did| !matches!(did, Drop(_)))
+            .collect();
+        assert_eq!(
+            without_drops,
+            [
+                Begin(0),
+                Take(0),
+                Begin(1),
+                Begin(2),
+                Take(2),
+                Begin(3),
+                Take(3)
+            ]
+        );
+        assert_eq!(pending(&requested), 0);
+    }
+
+    #[test]
+    fn none_is_begun_after_an_error() {
+        for (order, begun) in [(Order::InTurn, 2), (Order::Together, 3)] {
+            let requested = Requested::default();
+            let mut all = All::new([Some(1); 10]);
+            all.fails = Some(1);
+            let level = SideBySide::new(&requested, Siblings::Items, order);
+            let limits = limits(3);
+            let ended = to_the_end(resolve_all(level, &limits, 10, &mut all));
+            assert_eq!(ended, Err(1));
+            assert_eq!(all.did(Did::Begin), Vec::from_iter(0..begun));
+            assert_eq!(all.did(Did::Drop), Vec::from_iter(0..begun));
+            assert_eq!(pending(&requested), 0);
+        }
     }
 }

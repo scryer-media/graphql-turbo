@@ -123,6 +123,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   object. The next ones are begun as some of these are done. The response is the same. A
   `DataLoader` that is asked by more of them than that gets the keys in several batches,
   also with a larger `max_batch_size`. The representations of `_entities` are such a list.
+  Fields with a `batch` resolver, and fields beside them, count as well: each is one field
+  for all objects of the list. A list began all of them at once.
 
 ### Fixed
 
@@ -940,6 +942,11 @@ What a crate that implements the traits of the library itself has to change:
 - A response is printed as GraphQL, with `to_string` or `{:?}`, from its text and
   not from a tree of values made for it: 17 allocations for that answer in place of
   45,441.
+- A list whose items wait takes less memory. With one small field that waits in each of
+  20,000 objects, a response took 11 times its text, and takes about twice that. Nothing is
+  kept for an item that is in the text, and what is done before its turn is in one text.
+  With a `batch` field it took 24 times its text, and takes 6 times: the values are asked
+  for when they are written, and not collected before.
 
 ### Guards
 

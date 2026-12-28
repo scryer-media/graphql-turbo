@@ -2,6 +2,7 @@
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
 use std::{
+    collections::VecDeque,
     sync::{
         Arc, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
@@ -10,7 +11,7 @@ use std::{
 };
 
 /// How many futures share one waker, to begin with.
-pub(crate) const BLOCK: usize = 64;
+const BLOCK: usize = 64;
 
 /// How many share one after most of a block were polled for nothing.
 const PART: usize = 8;
@@ -35,7 +36,9 @@ pub(crate) struct Turns(Option<Box<Blocks>>);
 struct Blocks {
     task: Arc<Mutex<Waker>>,
     /// `None` for the first one, and for others that nobody asked for yet.
-    blocks: Vec<Option<Waking>>,
+    blocks: VecDeque<Option<Waking>>,
+    /// How many blocks before these are done, and have no turn any more.
+    passed: usize,
     /// Whether most of a block were polled for nothing before.
     again: bool,
 }
@@ -101,19 +104,15 @@ impl Turns {
     }
 
     /// Call at the start of every poll of the task, before any `take`: from
-    /// then on this is the waker that brings the task back.
-    pub(crate) fn begin(&self, task: &Waker) {
-        if let Some(blocks) = &self.0 {
+    /// then on this is the waker that brings the task back. The futures before `first`
+    /// are done.
+    pub(crate) fn begin(&mut self, task: &Waker, first: usize) {
+        if let Some(blocks) = &mut self.0 {
             lock(&blocks.task).clone_from(task);
+            while blocks.passed < first / BLOCK && blocks.blocks.pop_front().is_some() {
+                blocks.passed += 1;
+            }
         }
-    }
-
-    /// Whether the waker of the task is that of the first futures, so that they may be
-    /// polled at any time.
-    pub(crate) fn is_task(&self) -> bool {
-        self.0
-            .as_ref()
-            .is_none_or(|blocks| matches!(blocks.blocks.first(), None | Some(None)))
     }
 
     /// The waker for the future at `at`. Futures are asked for in order.
@@ -131,7 +130,7 @@ impl Turns {
         let block = at / BLOCK;
         let blocks = self.blocks(block, task);
         let shared = &blocks.task;
-        let waking = match &mut blocks.blocks[block] {
+        let waking = match &mut blocks.blocks[block - blocks.passed] {
             None if block == 0 => return task,
             waking => waking.get_or_insert_with(|| Waking::Whole(Shared::new(shared, false))),
         };
@@ -146,12 +145,14 @@ impl Turns {
         let blocks = self.0.get_or_insert_with(|| {
             Box::new(Blocks {
                 task: Arc::new(Mutex::new(task.clone())),
-                blocks: Vec::new(),
+                blocks: VecDeque::new(),
+                passed: 0,
                 again: false,
             })
         });
-        if blocks.blocks.len() <= block {
-            blocks.blocks.resize_with(block + 1, || None);
+        let len = block + 1 - blocks.passed;
+        if blocks.blocks.len() < len {
+            blocks.blocks.resize_with(len, || None);
         }
         blocks
     }
@@ -169,9 +170,12 @@ impl Turns {
 
     #[inline(never)]
     fn next_of(&self, at: usize) -> (usize, bool) {
-        let blocks = self.0.as_ref().map_or(&[][..], |blocks| &blocks.blocks);
+        let block = self
+            .0
+            .as_ref()
+            .and_then(|blocks| blocks.blocks.get(at / BLOCK - blocks.passed));
         let end = (at / BLOCK + 1) * BLOCK;
-        match blocks.get(at / BLOCK) {
+        match block {
             Some(Some(Waking::Whole(all))) => (end, all.take()),
             Some(Some(Waking::Parts(parts))) => {
                 let end = (at / PART + 1) * PART;
@@ -192,7 +196,7 @@ impl Turns {
             return;
         }
         let parts = (0..BLOCK / PART).map(|_| Shared::new(&blocks.task, true));
-        blocks.blocks[block] = Some(Waking::Parts(parts.collect()));
+        blocks.blocks[block - blocks.passed] = Some(Waking::Parts(parts.collect()));
     }
 
     /// Calls `poll` with every future from `from` to `len` whose turn it is,
@@ -247,7 +251,7 @@ mod tests {
         waker: &Waker,
         waits: impl Fn(usize) -> bool,
     ) -> Vec<(usize, Waker)> {
-        turns.begin(waker);
+        turns.begin(waker, 0);
         let mut polled = Vec::new();
         let all: Result<(), ()> = turns.each(0, len, waker, |at, cx| {
             polled.push((at, cx.waker().clone()));
@@ -299,17 +303,17 @@ mod tests {
         for at in 0..len {
             set.waker(at, &task);
         }
-        assert!(set.is_task());
         // Nearly all are polled for nothing. That may happen once, so all of them still
         // have the waker of the task.
         let first = turns_of(&mut set, BLOCK, &task, |at| at > 0);
         assert_eq!(first.len(), BLOCK);
-        assert!(set.is_task());
+        assert!(first.iter().all(|(_, waker)| waker.will_wake(&task)));
         // After the second time each part has a turn, with a waker of its own.
-        turns_of(&mut set, BLOCK, &task, |at| at > 1);
-        assert!(!set.is_task());
+        let second = turns_of(&mut set, BLOCK, &task, |at| at > 1);
+        assert!(second.iter().all(|(_, waker)| waker.will_wake(&task)));
         let all = turns_of(&mut set, BLOCK, &task, |at| at > 1);
         assert_eq!(all.len(), BLOCK);
+        assert!(all.iter().all(|(_, waker)| !waker.will_wake(&task)));
         assert!(turns(&mut set, BLOCK, &task).is_empty());
 
         let woken = count.0.load(Ordering::Relaxed);
@@ -327,6 +331,42 @@ mod tests {
             let polled = turns_of(&mut set, len, &task, |_| true);
             assert_eq!(polled.len(), 20);
         }
+    }
+
+    #[test]
+    fn blocks_that_are_done_are_gone() {
+        let count = Arc::new(Count::default());
+        let task = Waker::from(count.clone());
+        let mut set = Turns::default();
+        let wakers: Vec<Waker> = (0..4 * BLOCK)
+            .map(|at| set.waker(at, &task).clone())
+            .collect();
+        set.begin(&task, 2 * BLOCK + 1);
+        let there = set.0.as_ref().map(|blocks| blocks.blocks.len());
+        assert_eq!(there, Some(2));
+
+        // Whoever still has the waker of one of them has nobody's turn.
+        wakers[BLOCK].wake_by_ref();
+        wakers[3 * BLOCK].wake_by_ref();
+        let mut polled = Vec::new();
+        let all: Result<(), ()> = set.each(2 * BLOCK + 1, 4 * BLOCK, &task, |at, _| {
+            polled.push(at);
+            Ok(false)
+        });
+        all.unwrap();
+        let expected: Vec<usize> = (3 * BLOCK..4 * BLOCK).collect();
+        assert_eq!(polled, expected);
+
+        // The next ones have the numbers that they would have had.
+        let next = set.waker(4 * BLOCK, &task).clone();
+        next.wake_by_ref();
+        polled.clear();
+        let all: Result<(), ()> = set.each(4 * BLOCK, 4 * BLOCK + 1, &task, |at, _| {
+            polled.push(at);
+            Ok(false)
+        });
+        all.unwrap();
+        assert_eq!(polled, [4 * BLOCK]);
     }
 
     #[test]
