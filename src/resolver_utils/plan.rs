@@ -20,7 +20,7 @@ use crate::{
         },
     },
     registry::{MetaField, MetaType, MetaTypeName},
-    resolver_utils::container::{Form, Found, Located, ObjectRef, locate},
+    resolver_utils::container::{Form, Found, Located, ObjectRef, Places, locate},
     validation::{Limits, UniqueNames},
 };
 
@@ -236,10 +236,11 @@ impl<'a> WriteScope<'a> {
         let registry = &self.schema_env.registry;
         let is_query = type_name == registry.query_type;
         let add = |fields: &mut Vec<PlannedField>,
+                   places: Option<&Places>,
                    field: Positioned<Field>,
                    conflict: Option<Difference>| {
             let key = Key::new(&field.node.response_key().node, fields.is_empty());
-            let mut planned = plan_field(object, key, field);
+            let mut planned = plan_field(object, places, key, field);
             // These come before what the object has by the name.
             if is_query && let Some(field) = registry.query_field(&planned.field.node.name.node) {
                 planned.source = Source::OfQuery(field);
@@ -257,7 +258,7 @@ impl<'a> WriteScope<'a> {
         let mut fields;
         if only_fields(selection_set) {
             fields = Vec::with_capacity(selection_set.items.len());
-            fields_of(selection_set).for_each(|field| add(&mut fields, field.clone(), None));
+            fields_of(selection_set).for_each(|field| add(&mut fields, None, field.clone(), None));
         } else {
             let mut selected = Selected {
                 fields: Vec::with_capacity(room_for(selection_set).max(Selected::FEW)),
@@ -271,9 +272,10 @@ impl<'a> WriteScope<'a> {
             )?;
             // It is kept for as long as the document is, so there is no room to spare.
             fields = Vec::with_capacity(selected.fields.len());
+            let places = Places::for_many(object, selected.fields.len());
             for field in selected.fields {
                 let conflict = field.conflict;
-                add(&mut fields, field.into_field(), conflict);
+                add(&mut fields, places.as_ref(), field.into_field(), conflict);
             }
         }
         self.query_env
@@ -538,7 +540,12 @@ pub(super) fn field_path<'a>(
 }
 
 /// Works out how an object's field is had.
-fn plan_field(object: ObjectRef<'_>, key: Key, field: Positioned<Field>) -> PlannedField {
+fn plan_field(
+    object: ObjectRef<'_>,
+    places: Option<&Places>,
+    key: Key,
+    field: Positioned<Field>,
+) -> PlannedField {
     let mut planned = PlannedField {
         key,
         source: Source::Typename,
@@ -556,7 +563,8 @@ fn plan_field(object: ObjectRef<'_>, key: Key, field: Positioned<Field>) -> Plan
     if field.name.node.as_str() == "__typename" {
         return planned;
     }
-    let place = match locate(object, field.name.node.as_str()) {
+    let name = field.name.node.as_str();
+    let place = match places.map_or_else(|| locate(object, name), |places| places.locate(name)) {
         Located::Here(place) => place,
         Located::Later => {
             planned.source = Source::Flattened;

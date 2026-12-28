@@ -9,7 +9,7 @@ use crate::{
     Context, ContextBase, ContextSelectionSet, ErrorCode, Name, Positioned, ServerError,
     ServerResult, Value,
     extensions::{ResolveFut, ResolveInfo},
-    hash::IndexMap,
+    hash::{HashMap, IndexMap},
     merged_fields::differing,
     parser::types::{
         Field,
@@ -630,14 +630,28 @@ impl ObjectTable {
             return Some((Found::Held, slot));
         }
         if let Some(slot) = slot(self.calls) {
-            let found = if slot < usize::from(self.now) {
-                Found::Quick
-            } else {
-                Found::Call
-            };
-            return Some((found, self.held() + slot));
+            return Some((self.found_by_call(slot), self.held() + slot));
         }
         slot(self.batches).map(|slot| (Found::Batch, self.held() + self.calls.len() + slot))
+    }
+
+    fn found_by_call(&self, slot: usize) -> Found {
+        if slot < usize::from(self.now) {
+            Found::Quick
+        } else {
+            Found::Call
+        }
+    }
+
+    /// What [`find`](Self::find) says of each name, in the order of the slots.
+    fn all(&self) -> impl Iterator<Item = (&'static str, (Found, usize))> {
+        let held = self.held.iter().copied().chain(self.fields.names());
+        let held = held.map(|name| (name, Found::Held));
+        let calls = self.calls.iter().enumerate();
+        let calls = calls.map(|(slot, name)| (*name, self.found_by_call(slot)));
+        let batches = self.batches.iter().map(|name| (*name, Found::Batch));
+        let all = held.chain(calls).chain(batches).enumerate();
+        all.map(|(slot, (name, found))| (name, (found, slot)))
     }
 
     fn has_guard(&self, slot: usize) -> bool {
@@ -656,6 +670,7 @@ pub(super) enum Found {
 }
 
 /// Where a field is.
+#[derive(Clone)]
 pub(super) struct Place {
     pub parts: Vec<u16>,
     pub table: usize,
@@ -672,6 +687,93 @@ pub(super) enum Located {
     /// Not for sure: an object that would tell is not there yet.
     Later,
     Nowhere,
+}
+
+/// The fields of an object and its parts by their names, to look for many of them:
+/// [`locate`] compares the names one by one.
+pub(super) struct Places {
+    by_name: HashMap<&'static str, Place>,
+    /// Whether an object that would tell of more is not there yet.
+    later: bool,
+}
+
+impl Places {
+    /// `None` if [`locate`] takes no longer for `count` fields.
+    pub(super) fn for_many(object: ObjectRef<'_>, count: usize) -> Option<Self> {
+        const FEW: usize = 16;
+        const FEW_NAMES: usize = 8;
+        // One of a dynamic schema has them by name.
+        let table = object.as_rust()?.table();
+        let is_small = table.parts == 0 && table.complex.is_none() && table.len() <= FEW_NAMES;
+        if count <= FEW || is_small {
+            return None;
+        }
+        let mut all = Self {
+            by_name: HashMap::default(),
+            later: false,
+        };
+        all.add_object(object, &mut Vec::new());
+        Some(all)
+    }
+
+    /// In the order in which [`locate_in`] looks: the first of a name counts.
+    fn add_object(&mut self, object: ObjectRef<'_>, parts: &mut Vec<u16>) {
+        let table = object.table();
+        self.add_table(table, table, 0, parts);
+        for number in 0..table.parts {
+            parts.push(number);
+            match object.part(number).into_object() {
+                Ok(Some(part)) => self.add_object(part, parts),
+                Ok(None) | Err(_) => self.later = true,
+            }
+            parts.pop();
+        }
+        if let Some(complex) = table.complex {
+            self.add_table(table, complex, table.len(), parts);
+        }
+        self.later |= table.all_flattened() > 0;
+    }
+
+    fn add_table(&mut self, table: &ObjectTable, of: &ObjectTable, from: usize, parts: &[u16]) {
+        let mut guarded = vec![Guarded::No; of.len()];
+        for (slots, guard) in [(of.guards, Guarded::Each), (of.guards_once, Guarded::Once)] {
+            for slot in slots {
+                if let Some(it) = guarded.get_mut(usize::from(*slot)) {
+                    *it = guard;
+                }
+            }
+        }
+        self.by_name.reserve(of.len());
+        for ((name, (found, slot)), guarded) in of.all().zip(guarded) {
+            let Ok(slot) = u16::try_from(from + slot) else {
+                break;
+            };
+            self.by_name.entry(name).or_insert_with(|| Place {
+                parts: parts.to_vec(),
+                table: table.address(),
+                found,
+                slot,
+                guard: guarded != Guarded::No,
+                guard_once: guarded == Guarded::Once,
+            });
+        }
+    }
+
+    pub(super) fn locate(&self, name: &str) -> Located {
+        match self.by_name.get(name) {
+            Some(place) => Located::Here(place.clone()),
+            None if self.later => Located::Later,
+            None => Located::Nowhere,
+        }
+    }
+}
+
+/// Whether a field has a guard, see [`Place`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Guarded {
+    No,
+    Each,
+    Once,
 }
 
 /// Looks for a field in an object and its parts.
@@ -1183,4 +1285,134 @@ fn unknown_field(ctx: &Context<'_>, type_name: &str) -> ServerError {
     let name = &ctx.item.node.response_key().node;
     let message = format!(r#"Cannot query field "{name}" on type "{type_name}"."#);
     ServerError::coded(ErrorCode::ValidationFailed, message, Some(ctx.item.pos))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::resolver_utils::object;
+
+    /// An object with parts. One that it does not have here is not there yet.
+    struct Wide {
+        table: &'static ObjectTable,
+        parts: Vec<Wide>,
+    }
+
+    impl ContainerType for Wide {
+        fn table(&self) -> &'static ObjectTable {
+            self.table
+        }
+
+        fn part(&self, number: u16) -> View<'_> {
+            let part = self.parts.get(usize::from(number));
+            part.map_or(View::null(), |part| object(part))
+        }
+    }
+
+    fn names(all: Vec<String>) -> &'static [&'static str] {
+        let all = all.into_iter().map(|name| &*String::leak(name));
+        Vec::leak(all.collect())
+    }
+
+    /// With `count` fields of each kind, and some that others have too.
+    fn table(name: &str, count: usize, table: ObjectTable) -> &'static ObjectTable {
+        let of = |kind: &str| {
+            let own = (0..count).map(|at| format!("{name}_{kind}{at}"));
+            names(own.chain(["shared".to_owned(), kind.to_owned()]).collect())
+        };
+        let each = u16::try_from(count + 2).unwrap();
+        Box::leak(Box::new(ObjectTable {
+            held: of("held"),
+            calls: of("call"),
+            now: 2,
+            batches: of("batch"),
+            guards: Vec::leak(vec![1, each, 2 * each, 2 * each + 1]),
+            guards_once: Vec::leak(vec![2 * each + 1]),
+            ..table
+        }))
+    }
+
+    fn wide(count: usize, has_last: bool) -> Wide {
+        let complex = Some(table("complex", count, ObjectTable::EMPTY));
+        let part = |name, parts: Vec<Wide>| Wide {
+            table: table(
+                name,
+                count,
+                ObjectTable {
+                    parts: u16::try_from(parts.len()).unwrap(),
+                    complex,
+                    ..ObjectTable::EMPTY
+                },
+            ),
+            parts,
+        };
+        let mut whole = part(
+            "whole",
+            vec![
+                part("a", vec![part("deep", Vec::new())]),
+                part("b", Vec::new()),
+            ],
+        );
+        if !has_last {
+            whole.parts.pop();
+        }
+        whole
+    }
+
+    /// What there is to say of a field.
+    fn told(located: Located) -> Option<(Vec<u16>, usize, u16, u8, bool, bool)> {
+        match located {
+            Located::Here(place) => Some((
+                place.parts,
+                place.table,
+                place.slot,
+                place.found as u8,
+                place.guard,
+                place.guard_once,
+            )),
+            Located::Later => Some((Vec::new(), 0, 0, 0, false, false)),
+            Located::Nowhere => None,
+        }
+    }
+
+    #[test]
+    fn many_fields_are_found_where_one_is() {
+        for (count, has_last) in [(1, true), (40, true), (40, false)] {
+            let whole = wide(count, has_last);
+            let view = object(&whole);
+            let whole = view.into_object().unwrap().unwrap();
+            let places = Places::for_many(whole, 17).unwrap();
+            let owners = ["whole", "a", "deep", "b", "complex", "nobody"];
+            let kinds = ["held", "call", "batch", "shared", "none"];
+            let own = owners.iter().flat_map(|owner| {
+                let kinds = kinds.iter();
+                kinds.flat_map(move |kind| (0..count).map(move |at| format!("{owner}_{kind}{at}")))
+            });
+            let all = own.chain(kinds.map(str::to_owned));
+            let mut found = 0;
+            for name in all {
+                let place = told(places.locate(&name));
+                assert_eq!(place, told(locate(whole, &name)), "{name}");
+                found += usize::from(place.is_some_and(|place| place.1 != 0));
+            }
+            // Three kinds for each owner that is there, and the four names they all have.
+            assert_eq!(found, if has_last { 5 } else { 4 } * 3 * count + 4);
+        }
+    }
+
+    #[test]
+    fn few_fields_are_looked_for_one_by_one() {
+        let small = Wide {
+            table: table("small", 0, ObjectTable::EMPTY),
+            parts: Vec::new(),
+        };
+        let large = wide(1, true);
+        let of = |of: &Wide, count| {
+            let view = object(of);
+            Places::for_many(view.into_object().unwrap().unwrap(), count).is_some()
+        };
+        assert!(!of(&small, 1000));
+        assert!(!of(&large, 16));
+        assert!(of(&large, 17));
+    }
 }
