@@ -24,12 +24,15 @@ use crate::{
         Ahead, CHARGED_ALONE, Kept,
         side_by_side::{Begun, Children, Next, Order, Siblings, SideBySide, Turn},
     },
-    parser::types::{
-        Field,
-        plan::{
-            IMMEDIATE, IMMEDIATE_MIXED, IMMEDIATE_NUMBERS, NOT_IMMEDIATE, Plan, PlannedField,
-            Source,
+    parser::{
+        types::{
+            Field,
+            plan::{
+                IMMEDIATE, IMMEDIATE_MIXED, IMMEDIATE_NUMBERS, NOT_IMMEDIATE, Plan, PlannedField,
+                Source,
+            },
         },
+        with_stack,
     },
     resolver_utils::{
         WriteScope,
@@ -225,11 +228,13 @@ pub(super) fn resolve_form<'a, F: Form, O: Owner + 'a>(
                 (contexts, open) = begin(ctx, asked);
                 let contexts = contexts.all();
                 poll_fn(move |cx| {
-                    let set = asked.set::<F>(ctx, F::near(*object));
-                    match &mut open {
-                        None => write_at_once(cx, &set, contexts, &mut open),
-                        Some(open) => open.poll(cx, &set, contexts),
-                    }
+                    with_stack!(asked.plan.nests(), {
+                        let set = asked.set::<F>(ctx, F::near(*object));
+                        match &mut open {
+                            None => write_at_once(cx, &set, contexts, &mut open),
+                            Some(open) => open.poll(cx, &set, contexts),
+                        }
+                    })
                 })
                 .await
             }
@@ -2046,42 +2051,44 @@ pub(super) fn write_object_now<F: Form>(
     let Ok(plan) = scope.plan::<F>(&field.node.selection_set.node, *object) else {
         return Wrote::Waits;
     };
-    let immediate = plan.immediate.load(Ordering::Relaxed);
-    if immediate == IMMEDIATE {
-        return match F::as_held(*object) {
-            Some(object) => write_all_held::<false, OfHeld>(&object, plan, scope, out),
-            None => write_all_held::<false, F>(object, plan, scope, out),
-        };
-    }
-    // Only one more for a plan with resolvers to call.
-    if immediate != NOT_IMMEDIATE {
-        return match F::as_held(*object) {
-            Some(object) if immediate == IMMEDIATE_NUMBERS => {
-                write_rows::<false>(object, plan, scope, out)
-            }
-            Some(object) if immediate == IMMEDIATE_MIXED => {
-                write_rows::<true>(object, plan, scope, out)
-            }
-            Some(object) => write_all_held::<true, OfHeld>(&object, plan, scope, out),
-            None => write_all_held::<true, F>(object, plan, scope, out),
-        };
-    }
-    let written = match at {
-        // Once a resolver was called there is no way back, so this is only
-        // for objects in which nothing has to wait.
-        Some(at) if plan.settled() == Some(true) => {
-            if plan.is_checked {
-                write_calls::<true, F>(object, plan, scope, at, out)
-            } else {
-                write_calls::<false, F>(object, plan, scope, at, out)
-            }
+    with_stack!(plan.nests(), {
+        let immediate = plan.immediate.load(Ordering::Relaxed);
+        if immediate == IMMEDIATE {
+            return match F::as_held(*object) {
+                Some(object) => write_all_held::<false, OfHeld>(&object, plan, scope, out),
+                None => write_all_held::<false, F>(object, plan, scope, out),
+            };
         }
-        _ => return Wrote::Waits,
-    };
-    match written {
-        Ok(()) => Wrote::Done,
-        Err(err) => Wrote::Failed(err),
-    }
+        // Only one more for a plan with resolvers to call.
+        if immediate != NOT_IMMEDIATE {
+            return match F::as_held(*object) {
+                Some(object) if immediate == IMMEDIATE_NUMBERS => {
+                    write_rows::<false>(object, plan, scope, out)
+                }
+                Some(object) if immediate == IMMEDIATE_MIXED => {
+                    write_rows::<true>(object, plan, scope, out)
+                }
+                Some(object) => write_all_held::<true, OfHeld>(&object, plan, scope, out),
+                None => write_all_held::<true, F>(object, plan, scope, out),
+            };
+        }
+        let written = match at {
+            // Once a resolver was called there is no way back, so this is only
+            // for objects in which nothing has to wait.
+            Some(at) if plan.settled() == Some(true) => {
+                if plan.is_checked {
+                    write_calls::<true, F>(object, plan, scope, at, out)
+                } else {
+                    write_calls::<false, F>(object, plan, scope, at, out)
+                }
+            }
+            _ => return Wrote::Waits,
+        };
+        match written {
+            Ok(()) => Wrote::Done,
+            Err(err) => Wrote::Failed(err),
+        }
+    })
 }
 
 /// Writes an object that holds all of its fields. `CHECK` is

@@ -10,7 +10,7 @@ use futures_util::{
 };
 
 use crate::{
-    BatchRequest, BatchResponse, Data, Request, Response, int_width::OwnRules,
+    BatchRequest, BatchResponse, Data, LimitMode, Request, Response, int_width::OwnRules,
     request::share_limits,
 };
 
@@ -47,6 +47,14 @@ pub trait Executor: Unpin + Clone + Send + Sync + 'static {
         request: Request,
         session_data: Option<Arc<Data>>,
     ) -> BoxStream<'static, Response>;
+
+    /// Which limits a WebSocket connection has whose data does not say so. It is
+    /// [`LimitMode::Strict`] unless this says otherwise, and that of
+    /// [`SchemaBuilder::limit_mode`](crate::SchemaBuilder::limit_mode) for a schema. An
+    /// executor around another one asks that one.
+    fn limit_mode(&self) -> LimitMode {
+        LimitMode::Strict
+    }
 
     /// The same executor without its type. What serves requests holds this, so
     /// that it is compiled once and not again for each executor.
@@ -97,6 +105,8 @@ pub(crate) trait DynExecutor: Send + Sync {
         request: Request,
         session_data: Option<Arc<Data>>,
     ) -> BoxStream<'static, Response>;
+
+    fn limit_mode(&self) -> LimitMode;
 }
 
 struct Typed<E>(E);
@@ -116,6 +126,10 @@ impl<E: Executor> DynExecutor for Typed<E> {
         session_data: Option<Arc<Data>>,
     ) -> BoxStream<'static, Response> {
         self.0.execute_stream(request, session_data)
+    }
+
+    fn limit_mode(&self) -> LimitMode {
+        self.0.limit_mode()
     }
 }
 
@@ -137,6 +151,10 @@ impl Executor for AnyExecutor {
         session_data: Option<Arc<Data>>,
     ) -> BoxStream<'static, Response> {
         self.0.clone().execute_stream(request, session_data)
+    }
+
+    fn limit_mode(&self) -> LimitMode {
+        self.0.limit_mode()
     }
 
     fn into_any(self) -> AnyExecutor {

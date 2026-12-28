@@ -1,0 +1,338 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
+//! From an HTTP request to its response, for all integrations.
+
+use std::{future::Future, io, sync::Arc};
+
+use bytes::Bytes;
+use futures_util::{
+    StreamExt, TryStreamExt, future,
+    stream::{self, BoxStream},
+};
+use http::{
+    HeaderMap, HeaderValue,
+    header::{CACHE_CONTROL, CONTENT_TYPE, VARY},
+};
+
+use super::{
+    DEFAULT_KEEPALIVE_INTERVAL, HttpResponse, JsonBody, RequestOptions, RequestRefusal,
+    RequestSource, ResponseFormat, accepts_multipart_mixed, check_request,
+    multipart_subscribe::{MIXED_CONTENT_TYPE, mixed_stream},
+    parse_query_string, receive_batch_body,
+    request_options::text,
+    response_format,
+};
+use crate::{
+    AnyExecutor, BatchRequest, BatchResponse, Data, Executor, ParseRequestError, Request, Response,
+    runtime::Timer,
+};
+
+/// What an HTTP request has before its body, in the types of no server.
+#[derive(Clone, Debug)]
+pub struct RequestHead<'a, H> {
+    /// The method, like `POST`.
+    pub method: &'a str,
+    /// What the URI has after the `?`, or nothing.
+    pub query: &'a str,
+    /// The host and the port of the URI, if it has them. A request with HTTP/2 does.
+    pub authority: Option<&'a str>,
+    /// All headers.
+    pub headers: H,
+}
+
+/// The headers of an HTTP request.
+pub trait RequestHeaders {
+    /// The names and the values, a name once for each of its values.
+    fn iter(&self) -> impl Iterator<Item = (&str, &[u8])>;
+}
+
+impl RequestHeaders for &HeaderMap {
+    fn iter(&self) -> impl Iterator<Item = (&str, &[u8])> {
+        let headers = HeaderMap::iter(self);
+        headers.map(|(name, value)| (name.as_str(), value.as_bytes()))
+    }
+}
+
+impl<const N: usize> RequestHeaders for [(&str, &str); N] {
+    fn iter(&self) -> impl Iterator<Item = (&str, &[u8])> {
+        let headers = self.as_slice().iter();
+        headers.map(|(name, value)| (*name, value.as_bytes()))
+    }
+}
+
+/// The body of an HTTP request in the pieces that it comes in. An error is the one that the
+/// client gets.
+pub type RequestBody = BoxStream<'static, Result<Bytes, ParseRequestError>>;
+
+/// The body of an HTTP response.
+pub enum ResponseBody {
+    /// All of it.
+    Full(Vec<u8>),
+    /// Pieces that are to be sent when they are there.
+    Stream(BoxStream<'static, Bytes>),
+}
+
+/// An HTTP request whose head was looked at and whose body is not read yet.
+///
+/// This is all that an integration of another server has to do for requests over HTTP. It
+/// only converts the types of the server:
+///
+/// 1. Make a [`RequestHead`] and [`RequestOptions`], and call [`new`](Self::new).
+/// 2. For an extractor, answer with what [`single`](Self::single) or [`batch`](Self::batch)
+///    returns. For a handler, call [`exchange`](Self::exchange), put data of the server into
+///    each of [`Exchange::data_mut`], and send what [`Exchange::execute`] returns.
+/// 3. A [`RequestRefusal`] is an answer as well: see [`RequestRefusal::to_http`].
+///
+/// ```
+/// use futures_util::{StreamExt, stream};
+/// use graphql_turbo::{
+///     EmptyMutation, EmptySubscription, Object, Schema,
+///     http::{IncomingRequest, RequestHead, RequestOptions, ResponseBody},
+///     runtime::TokioTimer,
+/// };
+/// # struct Query;
+/// # #[Object]
+/// # impl Query {
+/// #     async fn value(&self) -> i32 { 1 }
+/// # }
+/// # tokio::runtime::Runtime::new().unwrap().block_on(async {
+/// let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+/// let head = RequestHead {
+///     method: "POST",
+///     query: "",
+///     authority: None,
+///     headers: [("content-type", "application/json")],
+/// };
+/// let body = || stream::iter([Ok(r#"{"query":"{ value }"}"#.into())]).boxed();
+/// let request = IncomingRequest::new(&head, RequestOptions::default(), body).unwrap();
+/// let exchange = request.exchange().await.unwrap();
+/// let response = exchange.execute(schema, TokioTimer::default()).await;
+/// assert_eq!(response.status(), 200);
+/// let ResponseBody::Full(body) = response.into_body() else {
+///     panic!("the client asked for no stream");
+/// };
+/// assert_eq!(body, br#"{"data":{"value":1}}"#);
+/// # });
+/// ```
+pub struct IncomingRequest {
+    format: ResponseFormat,
+    /// Whether the client takes the responses as the parts of a `multipart/mixed` body.
+    is_mixed: bool,
+    options: RequestOptions,
+    source: Source,
+}
+
+enum Source {
+    QueryString(BatchRequest),
+    Json(RequestBody),
+    Multipart(Option<String>, RequestBody),
+}
+
+/// The values of all headers of this name that are text.
+fn values<'a>(
+    headers: impl Iterator<Item = (&'a str, &'a [u8])>,
+    name: &'static str,
+) -> impl Iterator<Item = &'a str> {
+    headers
+        .filter(move |(found, _)| found.eq_ignore_ascii_case(name))
+        .filter_map(|(_, value)| text(value))
+}
+
+impl IncomingRequest {
+    /// Decides from the head of a request whether its body should be read. Only then is
+    /// `body` called, which has to give the body as it is without its
+    /// `Content-Encoding`.
+    ///
+    /// # Errors
+    ///
+    /// If this is no request that the server takes.
+    pub fn new(
+        head: &RequestHead<'_, impl RequestHeaders>,
+        options: RequestOptions,
+        body: impl FnOnce() -> RequestBody,
+    ) -> Result<Self, RequestRefusal> {
+        let headers = || head.headers.iter();
+        let accept = || values(headers(), "accept");
+        let format = response_format(accept(), &options)?;
+        let refuse = |error| RequestRefusal { error, format };
+        let source = match check_request(head.method, headers(), &options).map_err(refuse)? {
+            RequestSource::QueryString => {
+                let request = parse_query_string(head.query).map_err(refuse)?;
+                Source::QueryString(request.conditional(headers(), &options).into())
+            }
+            RequestSource::Json => Source::Json(body()),
+            RequestSource::Multipart => {
+                let content_type = values(headers(), "content-type").next();
+                Source::Multipart(content_type.map(str::to_owned), body())
+            }
+        };
+        Ok(Self {
+            format,
+            is_mixed: accepts_multipart_mixed(accept()),
+            options,
+            source,
+        })
+    }
+
+    /// Reads one GraphQL request.
+    ///
+    /// # Errors
+    ///
+    /// If the body has none. A list of them is refused as well.
+    pub async fn single(mut self) -> Result<Request, RequestRefusal> {
+        let format = self.format;
+        self.options.allow_batch = false;
+        let request = self.batch().await?.into_single();
+        request.map_err(|error| RequestRefusal { error, format })
+    }
+
+    /// Reads one GraphQL request or a list of them.
+    ///
+    /// # Errors
+    ///
+    /// If the body has none, or a list that the options do not allow.
+    pub async fn batch(self) -> Result<BatchRequest, RequestRefusal> {
+        let Self {
+            format,
+            options,
+            source,
+            ..
+        } = self;
+        let request = match source {
+            Source::QueryString(request) => Ok(request),
+            Source::Json(body) => read_json(body, &options).await,
+            Source::Multipart(content_type, body) => {
+                let body = body.map_err(into_io).into_async_read();
+                receive_batch_body(content_type, body, options).await
+            }
+        };
+        match request {
+            Ok(request) => Ok(request.response_format(format)),
+            Err(error) => Err(RequestRefusal { error, format }),
+        }
+    }
+
+    /// Reads what there is to execute.
+    ///
+    /// # Errors
+    ///
+    /// As with [`batch`](Self::batch). A list is refused also if the client takes its
+    /// responses as parts, as those of one request are.
+    pub async fn exchange(self) -> Result<Exchange, RequestRefusal> {
+        if self.is_mixed {
+            let request = self.single().await?;
+            Ok(Exchange(Kind::Mixed(Box::new(request))))
+        } else {
+            Ok(Exchange(Kind::Json(self.batch().await?)))
+        }
+    }
+}
+
+async fn read_json(
+    mut body: RequestBody,
+    options: &RequestOptions,
+) -> Result<BatchRequest, ParseRequestError> {
+    let mut json = JsonBody::default();
+    while let Some(piece) = body.next().await {
+        json.push(piece?, options)?;
+    }
+    json.parse(options)
+}
+
+/// The reverse of the conversion from an [`io::Error`].
+fn into_io(error: ParseRequestError) -> io::Error {
+    match error {
+        ParseRequestError::Io(error) => error,
+        error => io::Error::other(error),
+    }
+}
+
+/// An HTTP request that was read, and that has a response once it is executed.
+pub struct Exchange(Kind);
+
+enum Kind {
+    Json(BatchRequest),
+    /// The client takes the responses as the parts of a `multipart/mixed` body.
+    Mixed(Box<Request>),
+}
+
+impl Exchange {
+    /// The data of each GraphQL request, for what comes from the HTTP request.
+    pub fn data_mut(&mut self) -> impl Iterator<Item = &mut Data> {
+        let (batch, single) = match &mut self.0 {
+            Kind::Json(batch) => (Some(batch), None),
+            Kind::Mixed(single) => (None, Some(&mut **single)),
+        };
+        let batch = batch.into_iter().flat_map(BatchRequest::iter_mut);
+        batch.chain(single).map(|request| &mut request.data)
+    }
+
+    /// Executes it. The response has all that is to be sent: the status, the headers and
+    /// the body.
+    pub fn execute(
+        self,
+        executor: impl Executor,
+        timer: impl Timer,
+    ) -> impl Future<Output = HttpResponse<ResponseBody>> + Send + 'static {
+        execute(self.0, executor.into_any(), Arc::new(timer))
+    }
+}
+
+async fn execute(
+    request: Kind,
+    executor: AnyExecutor,
+    timer: Arc<dyn Timer>,
+) -> HttpResponse<ResponseBody> {
+    match request {
+        Kind::Json(BatchRequest::Single(request)) => whole(executor.execute(request).await.into()),
+        Kind::Json(batch) => whole(executor.execute_batch(batch).await),
+        Kind::Mixed(request) if request.queries_only => {
+            let mut response = executor.execute(*request).await;
+            if !response.http_status().is_success() {
+                return whole(response.into());
+            }
+            // The headers that the same response has as JSON.
+            let headers = response.take_headers_beside_body();
+            mixed(
+                stream::once(future::ready(response)).boxed(),
+                headers,
+                timer,
+            )
+        }
+        Kind::Mixed(request) => {
+            // The headers are sent before the first response is there. So those that the
+            // resolvers set are not among them, nor what the fields say of
+            // `Cache-Control`.
+            let headers = HeaderMap::from_iter([
+                (CACHE_CONTROL, HeaderValue::from_static("no-store")),
+                (VARY, HeaderValue::from_static("accept")),
+            ]);
+            mixed(executor.execute_stream(*request, None), headers, timer)
+        }
+    }
+}
+
+fn whole(response: BatchResponse) -> HttpResponse<ResponseBody> {
+    response.into_http().map(ResponseBody::Full)
+}
+
+fn mixed(
+    responses: BoxStream<'static, Response>,
+    mut headers: HeaderMap,
+    timer: Arc<dyn Timer>,
+) -> HttpResponse<ResponseBody> {
+    headers.insert(CONTENT_TYPE, HeaderValue::from_static(MIXED_CONTENT_TYPE));
+    let parts = mixed_stream(responses, timer, DEFAULT_KEEPALIVE_INTERVAL);
+    let mut response = HttpResponse::new(ResponseBody::Stream(parts));
+    *response.headers_mut() = headers;
+    response
+}
+
+impl RequestRefusal {
+    /// The HTTP response that says why the request is refused.
+    #[must_use]
+    pub fn to_http(&self) -> HttpResponse<ResponseBody> {
+        whole(self.to_response().into())
+    }
+}

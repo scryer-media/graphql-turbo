@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
+use std::convert::Infallible;
+
 use axum::{
     body::Body,
     response::{IntoResponse, Response},
 };
+use futures_util::StreamExt;
+use graphql_turbo::http::ResponseBody;
 
 /// Responder for a GraphQL response.
 ///
@@ -28,5 +32,13 @@ impl From<graphql_turbo::BatchResponse> for GraphQLResponse {
 impl IntoResponse for GraphQLResponse {
     fn into_response(self) -> Response {
         self.0.into_http().map(Body::from)
+    }
+}
+
+/// The body of an answer of the core in the type of the server.
+pub(crate) fn body(body: ResponseBody) -> Body {
+    match body {
+        ResponseBody::Full(body) => Body::from(body),
+        ResponseBody::Stream(parts) => Body::from_stream(parts.map(Ok::<_, Infallible>)),
     }
 }

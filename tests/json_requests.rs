@@ -11,7 +11,7 @@ use graphql_turbo::http::{MultipartOptions, receive_body};
 use graphql_turbo::{
     futures_util::{FutureExt, Stream, StreamExt, stream},
     http::{
-        ClientMessage, RequestOptions, WebSocket, WebSocketProtocols, WsMessage,
+        ClientMessage, RequestOptions, WebSocket, WebSocketProtocols, WsCloseCode, WsMessage,
         parse_query_string, receive_batch_body, receive_json,
     },
     *,
@@ -719,7 +719,7 @@ fn test_bad_websocket_messages() {
         r#"{"type":"ping"} hunter2"#,
     ] {
         let answers = talk(WebSocketProtocols::GraphQLWS, vec![message.to_string()]);
-        let [WsMessage::Close(4400, reason)] = &answers[..] else {
+        let [WsMessage::Close(WsCloseCode::InvalidMessage, reason)] = &answers[..] else {
             panic!("{answers:?}");
         };
         assert!(!reason.contains("hunter2"), "{reason}");

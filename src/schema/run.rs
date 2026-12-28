@@ -128,6 +128,10 @@ where
             .start_stream(request, session_data.unwrap_or_default())
     }
 
+    fn limit_mode(&self) -> LimitMode {
+        self.0.checks.limit_mode
+    }
+
     fn into_any(self) -> AnyExecutor {
         AnyExecutor(self.0)
     }
@@ -148,6 +152,10 @@ impl DynExecutor for SchemaInner {
         session_data: Option<Arc<Data>>,
     ) -> BoxStream<'static, Response> {
         self.start_stream(request, session_data.unwrap_or_default())
+    }
+
+    fn limit_mode(&self) -> LimitMode {
+        self.checks.limit_mode
     }
 }
 

@@ -1,0 +1,281 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
+//! What a client sends over a WebSocket, and what a connection takes.
+
+#![cfg(feature = "ws")]
+
+use std::time::Duration;
+
+use axum::{Router, serve::Listener};
+use futures_util::{Stream, StreamExt, stream};
+use graphql_turbo::{
+    EmptyMutation, EmptySubscription, Object, Schema, Subscription,
+    http::{DEFAULT_WRITE_TIMEOUT, RequestOptions, WebSocketOptions},
+};
+use graphql_turbo_axum::{GraphQLOptions, GraphQLSubscription};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt, DuplexStream, duplex},
+    sync::mpsc,
+    time::Instant,
+};
+
+#[path = "../../../tests/support/counting.rs"]
+#[allow(dead_code)]
+mod counting;
+
+struct Query;
+
+#[Object]
+impl Query {
+    async fn length(&self, of: String) -> usize {
+        of.len()
+    }
+}
+
+fn service() -> GraphQLSubscription {
+    GraphQLSubscription::new(Schema::new(Query, EmptyMutation, EmptySubscription).unwrap())
+}
+
+/// Connections in memory, so that the memory of a connection is all that is counted.
+struct InMemory(mpsc::UnboundedReceiver<DuplexStream>);
+
+impl Listener for InMemory {
+    type Io = DuplexStream;
+    type Addr = ();
+
+    async fn accept(&mut self) -> (DuplexStream, ()) {
+        match self.0.recv().await {
+            Some(stream) => (stream, ()),
+            None => std::future::pending().await,
+        }
+    }
+
+    fn local_addr(&self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Serves the service to each stream that is sent.
+fn serve(
+    service: GraphQLSubscription,
+    max_json_size: usize,
+) -> mpsc::UnboundedSender<DuplexStream> {
+    let options = RequestOptions::default().max_json_size(max_json_size);
+    let app = Router::new()
+        .route_service("/ws", service)
+        .layer(GraphQLOptions(options));
+    let (streams, received) = mpsc::unbounded_channel();
+    tokio::spawn(async move { axum::serve(InMemory(received), app).await.unwrap() });
+    streams
+}
+
+async fn send(client: &mut DuplexStream, message: &str) {
+    send_frame(client, 0x81, message.as_bytes()).await;
+}
+
+async fn send_frame(client: &mut DuplexStream, kind: u8, payload: &[u8]) {
+    let length = (payload.len() as u64).to_be_bytes();
+    // The mask is of zeros, which changes nothing.
+    let head = [&[kind, 0x80 | 127], &length[..], &[0; 4]].concat();
+    client.write_all(&head).await.unwrap();
+    client.write_all(payload).await.unwrap();
+}
+
+/// The next message, which is a short one.
+async fn receive(client: &mut DuplexStream) -> String {
+    assert_eq!(client.read_u8().await.unwrap(), 0x81);
+    let length = client.read_u8().await.unwrap();
+    assert!(length < 126);
+    let mut text = vec![0; usize::from(length)];
+    client.read_exact(&mut text).await.unwrap();
+    String::from_utf8(text).unwrap()
+}
+
+/// Opens a connection, which the server has accepted then.
+async fn connect(server: &mpsc::UnboundedSender<DuplexStream>) -> DuplexStream {
+    let (mut client, stream) = duplex(64 * 1024);
+    server.send(stream).unwrap();
+    let head = "GET /ws HTTP/1.1\r\nhost: localhost\r\nconnection: upgrade\r\n\
+        upgrade: websocket\r\nsec-websocket-version: 13\r\n\
+        sec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
+        sec-websocket-protocol: graphql-transport-ws\r\n\r\n";
+    client.write_all(head.as_bytes()).await.unwrap();
+    let mut answer = Vec::new();
+    while !answer.ends_with(b"\r\n\r\n") {
+        answer.push(client.read_u8().await.unwrap());
+    }
+    assert!(answer.starts_with(b"HTTP/1.1 101"));
+    send(&mut client, r#"{"type":"connection_init"}"#).await;
+    assert_eq!(receive(&mut client).await, r#"{"type":"connection_ack"}"#);
+    client
+}
+
+/// A site has many connections on which nothing happens most of the time.
+#[tokio::test]
+async fn an_idle_connection_takes_little_memory() {
+    const CONNECTIONS: usize = 100;
+    let server = serve(service(), 16 * 1024 * 1024);
+    // What is made once is there after the first one.
+    let _first = connect(&server).await;
+    let mut clients = Vec::with_capacity(CONNECTIONS);
+    let start = counting::Start::now();
+    for _ in 0..CONNECTIONS {
+        clients.push(connect(&server).await);
+    }
+    let each = start.cost().kept / CONNECTIONS as i64;
+    assert!(each < 8 * 1024, "{each} bytes for each connection");
+}
+
+/// How much is read at once does not bound how long a message is.
+#[tokio::test]
+async fn a_message_longer_than_the_buffer_arrives_whole() {
+    const MAX: usize = 1024 * 1024;
+    let message = |length: usize| {
+        let text = "a".repeat(length);
+        let query = r#"query($of: String!) { length(of: $of) }"#;
+        format!(
+            r#"{{"type":"subscribe","id":"1","payload":{{"query":"{query}","variables":{{"of":"{text}"}}}}}}"#
+        )
+    };
+    let length = MAX - message(0).len();
+    for service in [
+        service(),
+        service().options(WebSocketOptions::default().read_buffer_size(0)),
+        service().options(WebSocketOptions::default().read_buffer_size(64 * 1024)),
+    ] {
+        let server = serve(service, MAX);
+        let mut client = connect(&server).await;
+        send(&mut client, &message(length)).await;
+        let expected =
+            format!(r#"{{"type":"next","id":"1","payload":{{"data":{{"length":{length}}}}}}}"#);
+        assert_eq!(receive(&mut client).await, expected);
+        assert_eq!(
+            receive(&mut client).await,
+            r#"{"type":"complete","id":"1"}"#
+        );
+    }
+}
+
+/// The server says why it closes the connection, and nothing of what it was sent.
+#[tokio::test]
+async fn a_frame_and_a_message_have_a_limit() {
+    const FRAME: usize = 1024;
+    const MESSAGE: usize = 4 * 1024;
+    /// The first byte of a frame of text: alone, the first of several, and those after it.
+    const WHOLE: u8 = 0x81;
+    const FIRST: u8 = 0x01;
+    const NEXT: u8 = 0x00;
+    const LAST: u8 = 0x80;
+    let service = service().options(WebSocketOptions::default().max_frame_size(FRAME));
+    let server = serve(service, MESSAGE);
+    let ping = |length: usize| format!("{:<length$}", r#"{"type":"ping"}"#);
+    let whole = |length: usize| vec![(WHOLE, ping(length))];
+    let in_parts = |length: usize| {
+        let mut message = ping(length);
+        let mut frames = Vec::new();
+        while message.len() > FRAME {
+            let rest = message.split_off(FRAME);
+            let kind = if frames.is_empty() { FIRST } else { NEXT };
+            frames.push((kind, std::mem::replace(&mut message, rest)));
+        }
+        frames.push((LAST, message));
+        frames
+    };
+    for (frames, is_taken) in [
+        (whole(FRAME), true),
+        (whole(FRAME + 1), false),
+        (in_parts(MESSAGE), true),
+        (in_parts(MESSAGE + 1), false),
+        // More than the server itself puts together.
+        (in_parts(MESSAGE + 2 * FRAME), false),
+    ] {
+        let mut client = connect(&server).await;
+        for (kind, payload) in frames {
+            send_frame(&mut client, kind, payload.as_bytes()).await;
+        }
+        if is_taken {
+            assert_eq!(receive(&mut client).await, r#"{"type":"pong"}"#);
+            continue;
+        }
+        let mut sent = Vec::new();
+        client.read_to_end(&mut sent).await.unwrap();
+        let reason = b"The message is too large";
+        let close = [&[0x88, 2 + 24, 0x03, 0xf1], &reason[..]].concat();
+        assert_eq!(sent, close);
+    }
+
+    // The header of a frame says it already.
+    let mut client = connect(&server).await;
+    let header = [&[WHOLE, 0x80 | 127], &u64::MAX.to_be_bytes()[..], &[0; 4]].concat();
+    client.write_all(&header).await.unwrap();
+    let mut sent = Vec::new();
+    client.read_to_end(&mut sent).await.unwrap();
+    assert_eq!(sent[..4], [0x88, 2 + 24, 0x03, 0xf1]);
+}
+
+/// Says on the channel when it ends.
+struct Ending(mpsc::UnboundedSender<()>);
+
+#[Subscription]
+impl Ending {
+    async fn silent(&self) -> impl Stream<Item = i32> + use<> {
+        let ended = OnDrop(self.0.clone());
+        stream::pending().map(move |value: i32| {
+            let _ = &ended;
+            value
+        })
+    }
+
+    async fn long(&self, length: usize) -> impl Stream<Item = String> + use<> {
+        stream::iter(["a".repeat(length)])
+    }
+}
+
+struct OnDrop(mpsc::UnboundedSender<()>);
+
+impl Drop for OnDrop {
+    fn drop(&mut self) {
+        let _ = self.0.send(());
+    }
+}
+
+/// A client that takes nothing is let go, and one that is slow is not.
+#[tokio::test(start_paused = true)]
+async fn a_client_has_to_take_what_it_is_sent() {
+    const LENGTH: usize = 1024 * 1024;
+    const STEP: usize = 64 * 1024;
+    let (ended, mut has_ended) = mpsc::unbounded_channel();
+    let schema = Schema::new(Query, EmptyMutation, Ending(ended)).unwrap();
+    let server = serve(GraphQLSubscription::new(schema), 1024);
+    for is_slow in [false, true] {
+        let mut client = connect(&server).await;
+        for (id, query) in [(1, "silent"), (2, &*format!("long(length: {LENGTH})"))] {
+            let query = format!("subscription {{ {query} }}");
+            let ask =
+                format!(r#"{{"type":"subscribe","id":"{id}","payload":{{"query":"{query}"}}}}"#);
+            send(&mut client, &ask).await;
+        }
+        let start = Instant::now();
+        if is_slow {
+            let mut part = vec![0; STEP];
+            for _ in 0..LENGTH / STEP {
+                tokio::time::sleep(DEFAULT_WRITE_TIMEOUT * 9 / 10).await;
+                client.read_exact(&mut part).await.unwrap();
+                assert!(has_ended.try_recv().is_err());
+            }
+            client.shutdown().await.unwrap();
+            client.read_to_end(&mut Vec::new()).await.unwrap();
+            has_ended.recv().await.unwrap();
+        } else {
+            has_ended.recv().await.unwrap();
+            // The socket has room for the first part, which may count as taken.
+            let elapsed = start.elapsed();
+            assert!((DEFAULT_WRITE_TIMEOUT..=DEFAULT_WRITE_TIMEOUT * 2).contains(&elapsed));
+            let mut sent = Vec::new();
+            client.read_to_end(&mut sent).await.unwrap();
+            assert!(sent.len() < LENGTH);
+        }
+        assert_eq!(start.elapsed() < Duration::from_secs(61), !is_slow);
+    }
+}

@@ -13,17 +13,29 @@ use std::{
     thread::{self, JoinHandle},
 };
 
-use futures_util::future::{BoxFuture, poll_fn};
+use futures_util::{
+    FutureExt,
+    future::{BoxFuture, poll_fn},
+};
 use graphql_turbo::{
     dynamic::{Field, FieldFuture, FieldValue, InputObject, InputValue, TypeRef},
     extensions::{
-        Extension, ExtensionContext, ExtensionFactory, LimitReport, NextResolve, ResolveInfo,
+        Extension, ExtensionContext, ExtensionFactory, LimitReport, NextParseQuery, NextResolve,
+        ResolveInfo,
     },
+    parser::types::ExecutableDocument,
     *,
 };
 
 /// What a thread has unless its program says otherwise, and tokio's too.
 const STACK: usize = 2 << 20;
+
+/// The most that a schema can allow, of fields and of all selection sets.
+const MOST: (usize, usize) = if cfg!(feature = "grow-stack") {
+    (256, 512)
+} else {
+    (32, 128)
+};
 
 struct Watch;
 
@@ -34,6 +46,22 @@ impl ExtensionFactory for Watch {
 }
 
 impl Extension for Watch {
+    /// Writes the document as text again, as an extension for tracing does.
+    fn parse_query<'a>(
+        &'a self,
+        ctx: &'a ExtensionContext<'_>,
+        query: &'a str,
+        variables: &'a Variables,
+        next: NextParseQuery<'a>,
+    ) -> BoxFuture<'a, ServerResult<Arc<ExecutableDocument>>> {
+        Box::pin(async move {
+            let document = next.run(ctx, query, variables).await?;
+            let text = ctx.stringify_execute_doc(&document, variables);
+            assert_eq!(text.matches('{').count(), text.matches('}').count());
+            Ok(document)
+        })
+    }
+
     fn resolve<'a>(
         &'a self,
         ctx: &'a ExtensionContext<'_>,
@@ -137,6 +165,18 @@ macro_rules! node {
                 matches!(value.0, Value::List(_))
             }
 
+            /// Looks at what is asked for of it, through all fragments.
+            async fn ahead(&self, ctx: &Context<'_>) -> Option<Node> {
+                let ahead = ctx.look_ahead();
+                assert!(ahead.field("id").exists());
+                assert_eq!(ahead.type_conditions(), ["Node"]);
+                Some(Node)
+            }
+
+            async fn never(&self) -> i32 {
+                std::future::pending().await
+            }
+
             #[graphql(entity)]
             async fn user(&self, id: i32) -> User {
                 User { id, name: "u".into() }
@@ -184,6 +224,9 @@ fn dynamic_schema() -> dynamic::SchemaBuilder {
         }))
         .field(Field::new("name", TypeRef::named(TypeRef::STRING), |_| {
             FieldFuture::from_value(Some(value!("n")))
+        }))
+        .field(Field::new("never", int(), |_| {
+            FieldFuture::new(std::future::pending::<Result<Option<Value>>>())
         }))
         .field(Field::new("lists", lists, move |_| {
             FieldFuture::Value(Some(FieldValue::list([FieldValue::list([object()])])))
@@ -581,21 +624,115 @@ fn one_more_level_is_refused() {
     }
 }
 
+/// The deepest request of the schema that allows the most, also when it is not run to its
+/// end. The answer is the same whether the stack grows or not, for what both allow.
+#[test]
+fn the_most_that_a_schema_can_allow() {
+    let (fields, all) = MOST;
+    for schema in both!(
+        .extension(Watch)
+        .limit_recursive_depth(fields)
+        .limit_nested_selections(all)
+    ) {
+        for (field, open, close) in [
+            ("node", r#"{"node":"#, "}"),
+            ("nodes", r#"{"nodes":["#, "]}"),
+            ("lists", r#"{"lists":[["#, "]]}"),
+        ] {
+            for between in [Between::Inline, Between::Spread] {
+                let deep = |fields, all, last: &str| {
+                    let query = deepest(field, fields, all - fields, between, last);
+                    Request::new(format!("query($w: Where = {{ name: 1 }}) {query}"))
+                        .variables(variables("w", &filter(62, true)).unwrap())
+                };
+                let run = |request| {
+                    let schema = schema.clone();
+                    on_a_thread(move || {
+                        let response = execute(&schema, request);
+                        let code = response.errors.first().and_then(|err| err.code);
+                        let text = String::from_utf8(response.to_json()).unwrap();
+                        (code, text)
+                    })
+                };
+                for depth in [32, fields] {
+                    let data = rep(open, r#"{"find":62}"#, close, depth);
+                    let expected = format!(r#"{{"data":{data}}}"#);
+                    let response = run(deep(depth, all, "find(where: $w)"));
+                    assert_eq!(response, (None, expected), "{field} {between:?}");
+                }
+                let (code, _) = run(deep(fields + 1, all, "id"));
+                assert_eq!(code, Some(ErrorCode::RecursionLimitExceeded));
+                let (code, _) = run(deep(fields, all + 1, "id"));
+                assert_eq!(code, Some(ErrorCode::TooManyNestedSelections));
+
+                // What waits is dropped on a thread that has no more stack than the others.
+                let (schema, request) =
+                    (schema.clone(), deep(fields, all, "never find(where: $w)"));
+                on_a_thread(move || {
+                    let mut execution = Box::pin(schema.execute(request));
+                    assert!((&mut execution).now_or_never().is_none());
+                });
+            }
+        }
+    }
+}
+
+#[test]
+fn a_resolver_looks_through_all_fragments() {
+    let (_, all) = MOST;
+    let schema = Schema::build(Node, EmptyMutation, EmptySubscription)
+        .limit_nested_selections(all)
+        .finish()
+        .unwrap();
+    for between in [Between::Inline, Between::Spread] {
+        // The last fragment is one more.
+        let query = deepest("ahead", 1, all - 2, between, "... on Node { id }");
+        let schema = schema.clone().into_any();
+        let response = on_a_thread(move || execute(&schema, Request::new(query)));
+        assert_eq!(response.errors, [], "{between:?}");
+        assert_eq!(response.data, value!({ "ahead": { "id": 1 } }));
+    }
+}
+
 #[test]
 fn no_schema_allows_more_than_there_is_stack_for() {
+    let (fields, all) = MOST;
     let build = || Schema::build(Node, EmptyMutation, EmptySubscription);
-    assert!(build().limit_nested_selections(128).finish().is_ok());
-    let expected = SchemaError::LimitTooLarge {
-        limit: LimitKind::NestedSelections,
-        value: 129,
-        most: 128,
+    let most = build()
+        .limit_recursive_depth(fields)
+        .limit_nested_selections(all);
+    assert!(most.finish().is_ok());
+    let too_large = |limit, most| SchemaError::LimitTooLarge {
+        limit,
+        value: most + 1,
+        most,
     };
-    let err = build().limit_nested_selections(129).finish().err();
-    assert_eq!(err.as_ref(), Some(&expected));
-    let err = dynamic_schema().limit_nested_selections(129).finish().err();
-    assert_eq!(err.as_ref(), Some(&expected));
+    let expected = [
+        too_large(LimitKind::RecursiveDepth, fields),
+        too_large(LimitKind::NestedSelections, all),
+    ];
+    let errors = [
+        build().limit_recursive_depth(fields + 1).finish().err(),
+        build().limit_nested_selections(all + 1).finish().err(),
+    ];
     assert_eq!(
-        expected.to_string(),
-        "The limit NESTED_SELECTIONS is 129, and can be 128 at most"
+        errors.each_ref().map(Option::as_ref),
+        expected.each_ref().map(Some)
+    );
+    let build = dynamic_schema;
+    let errors = [
+        build().limit_recursive_depth(fields + 1).finish().err(),
+        build().limit_nested_selections(all + 1).finish().err(),
+    ];
+    assert_eq!(
+        errors.each_ref().map(Option::as_ref),
+        expected.each_ref().map(Some)
+    );
+    assert_eq!(
+        expected[1].to_string(),
+        format!(
+            "The limit NESTED_SELECTIONS is {}, and can be {all} at most",
+            all + 1
+        )
     );
 }

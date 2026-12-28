@@ -41,7 +41,7 @@ async fn index(
 
 ## 选项
 
-接受哪些请求、它们有哪些限制，以及响应得到什么状态和内容类型，见 [HTTP 请求](http_requests.md)。`RequestOptions` 可以改变这些。用 `app_data` 注册它，外面不要包 `web::Data`。如果没有注册，上传的限制会使用 `app_data` 中的 `MultipartOptions`。
+接受哪些请求、它们有哪些限制，以及响应得到什么状态和内容类型，见 [HTTP 请求](http_requests.md)。`RequestOptions` 可以改变这些。用 `app_data` 注册它，外面不要包 `web::Data`。`GraphQL::options` 为单个处理函数设置它们，并优先于应用的设置。
 
 ```rust
 # extern crate graphql_turbo;
@@ -169,6 +169,6 @@ async fn index_ws(
 }
 ```
 
-协议、限制以及改变它们的方法见 [WebSocket](websockets.md)。默认只有同一主机的网页可以建立连接，见[其他网站的页面](websockets.md#其他网站的页面)。
+协议、限制以及改变它们的 `WebSocketOptions` 见 [WebSocket](websockets.md)。默认只有同一主机的网页可以建立连接，见[其他网站的页面](websockets.md#其他网站的页面)。
 
 `GraphQL` 也可以通过 HTTP 执行订阅。如果客户端在 `Accept` 头中优先选择 `multipart/mixed;boundary=graphql;subscriptionSpec=1.0` 而不是 JSON 类型，每个事件就作为响应的一个部分发送，结果在 `payload` 中：`{"payload":{"data":{"value":1}}}`。查询的响应只有一个这样的部分。

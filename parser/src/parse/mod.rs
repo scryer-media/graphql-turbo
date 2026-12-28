@@ -20,16 +20,21 @@ pub use service::parse_schema;
 use crate::{
     Error, Expected, Result,
     pos::{Pos, Positioned},
+    stack::STACK_GROWS,
     types::*,
 };
 
 type Argument<V> = (Positioned<Name>, Positioned<V>);
 
-/// How deep selection sets nest in that of an operation or of a fragment. Each level takes up
-/// to 7.4 KiB of the stack without optimizations: with a value as deep as can be in the last
-/// one that is 1.5 MiB, of the 2 MiB of a thread.
+/// How deep selection sets nest in that of an operation or of a fragment, unless it is said
+/// how deep. Each level takes up to 7.4 KiB of the stack without optimizations: with a value
+/// as deep as can be in the last one that is 1.5 MiB, of the 2 MiB of a thread.
+const NESTED_SELECTIONS: usize = 128;
+
+/// The most that can be said for it. If the stack grows, that is no more than a bound for
+/// all that goes over a document.
 #[doc(hidden)] // For `graphql-turbo`, whose limit is as large.
-pub const MAX_NESTED_SELECTIONS: usize = 128;
+pub const MAX_NESTED_SELECTIONS: usize = if STACK_GROWS { 512 } else { NESTED_SELECTIONS };
 
 /// How deep lists and objects nest in a value, which is as deep as in JSON.
 const MAX_VALUE_DEPTH: usize = 127;

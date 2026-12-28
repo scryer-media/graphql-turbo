@@ -17,7 +17,7 @@ The client names the protocol in the header `Sec-WebSocket-Protocol`:
 
 A browser sends the cookies of a user with a connection that a page of any other site opens, and does not ask the server first. So `GraphQLSubscription` reads the header `Origin`, and by default only accepts a page of the host and port that the header `Host` of the request names. Any other page is refused with status 403, before `request_data` is called. A client that sends no `Origin`, as most that are no browser, is accepted.
 
-`origin_policy` changes this. It takes an `http::OriginPolicy`:
+`WebSocketOptions::origin_policy` changes this. It takes an `http::OriginPolicy`:
 
 | Policy | Accepts |
 | --- | --- |
@@ -25,7 +25,7 @@ A browser sends the cookies of a user with a connection that a page of any other
 | `OriginPolicy::listed(["https://example.com"])` | Pages of these origins only, by scheme, host and port. |
 | `OriginPolicy::any()` | All pages. For a server that does not go by cookies. |
 
-Set a list if your pages are on another host or port than the server, or if a proxy in front of it changes `Host`. `X-Forwarded-Host` and headers like it do not count. A handler of your own that accepts the connection itself calls `OriginPolicy::check` before that.
+Set a list if your pages are on another host or port than the server, or if a proxy in front of it changes `Host`. `X-Forwarded-Host` and headers like it do not count. A handler of your own that accepts the connection itself calls `OriginPolicy::check` before that, or `WebSocketOptions::accept`, which chooses the protocol as well.
 
 ## The life of a connection
 
@@ -46,30 +46,66 @@ Wait for `connection_ack` before subscribing. The server sends a `next` message 
 
 `on_ping` is called when a client of `graphql-transport-ws` sends a `ping`, and what it returns is the payload of the `pong`.
 
-With `keepalive_timeout`, a connection of `graphql-transport-ws` from which nothing came for that long is closed. The older protocol sends a message to the client in that interval instead.
+## Clients that are gone
+
+A client can be gone without a word, as when a phone loses its network. So the server asks each client every 30 seconds whether it is still there, and closes the connection with the code 3008 if nothing at all came from it until it asks the next time. The connection of such a client ends after 30 to 60 seconds. `keepalive_interval` sets another interval, and `None` turns this off.
+
+With `graphql-transport-ws` the server sends a `ping` message, which clients of the protocol answer. With `graphql-ws` it sends a ping frame, which every WebSocket client answers by itself, and a `ka` message twice in each interval.
+
+A proxy or a load balancer in front of the server closes a connection on which nothing was sent for some time. Set that time in it to more than the interval, or set a shorter interval.
+
+## Clients that take nothing
+
+A client can also stay connected and take nothing of what it is sent. The connection ends when a message has waited for 30 seconds without the client taking any of it, and all of its operations end with it. A slow client that takes some of the message now and then stays, however long the whole message needs. When such a client stops, it is noticed after 60 seconds at most. `write_timeout` sets another time, and `None` turns this off.
 
 ## Limits
 
-Methods of `GraphQLSubscription`:
+`http::WebSocketOptions` has the settings of connections, the same for both integrations. `GraphQLSubscription::options` takes them:
+
+```rust
+# extern crate graphql_turbo_axum;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+# #[derive(Default, SimpleObject)]
+# struct Query { a: i32 }
+# let schema = Schema::build(Query::default(), EmptyMutation, EmptySubscription).finish().unwrap();
+use std::time::Duration;
+
+use graphql_turbo::http::WebSocketOptions;
+use graphql_turbo_axum::GraphQLSubscription;
+
+let options = WebSocketOptions::default()
+    .keepalive_interval(Duration::from_secs(15))
+    .max_operations(50);
+let subscriptions = GraphQLSubscription::new(schema).options(options);
+```
 
 | Method | Default | When it is passed |
 | --- | --- | --- |
+| `max_frame_size` | 1 MiB | The connection is closed. |
 | `connection_init_timeout` | 3 seconds | The connection is closed. |
-| `max_operations` | 10,000 | The new operation is refused with an `error` of the code `TOO_MANY_OPERATIONS`. The others go on. |
+| `keepalive_interval` | 30 seconds | [See above](#clients-that-are-gone). |
+| `write_timeout` | 30 seconds | [See above](#clients-that-take-nothing). |
+| `max_operations` | 200 | The new operation is refused with an `error` of the code `TOO_MANY_OPERATIONS`. The others go on. |
 | `max_operations_size` | 64 MiB | The same. It counts the requests of the operations that run. One alone is never refused for this. |
-| `keepalive_timeout` | none | See above. |
 
-`GraphQLSubscription` for axum also has `read_buffer_size`, which is 4 KiB: how much of a client is read at once, and what each open connection keeps for that. It is no limit for a message. In a handler of your own with `GraphQLWebSocket`, set `WebSocketUpgrade::read_buffer_size`, which is 128 KiB otherwise.
+With [`LimitMode::SafeMax`](limits.md#the-safe-maximum) a connection has 10,000 operations, or what `max_operations` says if that is more. The mode is a `LimitMode` in the data of the connection, or else that of the schema. An executor of your own that is around a schema has to pass on its `Executor::limit_mode`.
 
 An operation of the client has an `id` of at most 1,024 bytes. A message has the limits `max_json_size` and `max_json_values` of a [request](limits.md#requests-over-http), and the operation those of the schema.
+
+### The size of a message
+
+A client sends a message as one frame or as several. **A message that is sent as one frame has at most 1 MiB by default. A message of several frames can have `max_json_size`, which is 16 MiB.** A client that sends more in one frame is disconnected.
+
+`max_frame_size` raises the limit of one frame. Set it to `max_json_size` if your clients send long messages, such as large variables, and do not split them. A frame says at its start how long it is, and a server makes place for all of it then. So with a higher limit a client takes that much address space for each of its connections without sending anything.
 
 ## Close codes
 
 | `graphql-transport-ws` | `graphql-ws` | Cause |
 | --- | --- | --- |
-| 1009 | 1009 | A message has more values than allowed or, with actix-web, more bytes. |
+| 1009 | 1009 | A message has more bytes or more values than allowed, or a frame has more bytes. |
 | 1002 | — | `on_ping` returned an error. |
-| 3008 | — | Nothing came for the `keepalive_timeout`. |
+| 3008 | 3008 | Nothing came from the client for the `keepalive_interval`. |
 | 4400 | 1002 | The message is not one of the protocol, or the `id` in it is too long. |
 | 4401 | 1011 | An operation came before the connection was accepted. |
 | 4403 | `connection_error` | `on_connection_init` returned an error. |
@@ -78,3 +114,15 @@ An operation of the client has an `id` of at most 1,024 bytes. A message has the
 | 4429 | `connection_error` | `connection_init` came twice. |
 
 The older protocol has the message `connection_error` for some of these, with the reason in it, and the connection ends after that. An operation with an `id` that is in use takes the place of the other one there.
+
+A client that takes nothing for the `write_timeout` gets no code: no close frame can pass the message that waits.
+
+## Differences between the servers
+
+A connection behaves the same with axum and actix-web. Only `WebSocketOptions::read_buffer_size` is for axum alone, as the WebSocket library of actix-web has no such setting. It is 4 KiB: how much of a client is read at once, and what each open connection keeps for that. It is no limit for a message.
+
+In a handler of your own with `GraphQLWebSocket` for axum, `WebSocketUpgrade` has these settings: `max_frame_size`, which is 16 MiB there, `max_message_size` and `read_buffer_size`, which is 128 KiB.
+
+When a client takes nothing for the `write_timeout`, axum closes its TCP connection. actix-web only looks at a connection again when the client takes something, so there the operations end and the TCP connection stays until the client or the system ends it, with at most about 512 KiB that wait. A message of more than 16 KiB goes out in several frames there.
+
+For a server without an integration, see [a server of your own](http_requests.md#a-server-of-your-own).

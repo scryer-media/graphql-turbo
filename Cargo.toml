@@ -53,6 +53,9 @@ uuid = ["dep:uuid"]
 tracing = ["dep:tracing"]
 dynamic-schema = ["resolvers"]
 graphiql = []
+# Add to the stack for a request that is nested deep, so that the limits of that can be
+# larger. It builds `stacker`, which has some assembly and needs a C compiler.
+grow-stack = ["graphql-turbo-parser/grow-stack"]
 # What the hash tables hash with instead of foldhash. If both are enabled, it is
 # SipHash of the standard library.
 hash-rapidhash = ["graphql-turbo-value/hash-rapidhash"]
