@@ -498,15 +498,19 @@ struct Numbers<'a> {
     long: bool,
 }
 
-impl TextRow<1> for Numbers<'_> {
+impl TextRow<'static, 1> for Numbers<'_> {
+    type Value = usize;
+
     #[inline(always)]
-    fn before(&self, _index: usize) -> Option<(&[u8; 1], usize)> {
-        Some((b",", 1))
+    fn next(&mut self) -> Option<(&'static [u8; 1], usize, usize)> {
+        let index = self.from;
+        self.from += 1;
+        Some((b",", 1, index))
     }
 
     #[inline(always)]
-    fn value<S: Spot>(&self, index: usize, spot: S) -> S::Put {
-        self.items.write(self.from + index, self.long, spot)
+    fn write<S: Spot>(&self, index: usize, spot: S) -> S::Put {
+        self.items.write(index, self.long, spot)
     }
 }
 
@@ -529,7 +533,7 @@ fn write_numbers(
             return Wrote::Failed(err);
         }
         if from > 0 {
-            let wrote = out.narrow(len - from, &Numbers { items, from, long });
+            let wrote = out.narrow(len - from, &mut Numbers { items, from, long });
             from += wrote;
             if wrote > 0 {
                 continue;

@@ -657,8 +657,8 @@ impl Direct {
     /// Writes the value at `at`. There is none if it is [`Direct::ByView`], or if an `Int`
     /// or a `Float` cannot be it, where `long` is whether an `Int` may have 64 bits.
     ///
-    /// All integers come together at the end, and so do both kinds of text, as the code to
-    /// write one is not to be there for each type.
+    /// All integers come together at the end, and so do floats and both kinds of text, as the
+    /// code to write one is not to be there for each type.
     ///
     /// # Safety
     ///
@@ -667,65 +667,68 @@ impl Direct {
     #[inline(always)]
     unsafe fn write<S: Spot>(self, at: *const u8, long: bool, spot: S) -> S::Put {
         let text = 'text: {
-            let value: u64 = 'unsigned: {
-                // SAFETY: as above, and a value is aligned as its type is. The numbers are
-                // copied, and the text is not kept.
-                let value: i64 = unsafe {
-                    match self {
-                        Self::Bool => return spot.bool(at.cast::<bool>().read()),
-                        Self::I8 => at.cast::<i8>().read().into(),
-                        Self::I16 => at.cast::<i16>().read().into(),
-                        Self::I32 => at.cast::<i32>().read().into(),
-                        Self::I64 => {
-                            let value = at.cast::<i64>().read();
-                            if !long && !signed_fits(value) {
-                                return spot.none();
+            let value: f64 = 'float: {
+                let value: u64 = 'unsigned: {
+                    // SAFETY: as above, and a value is aligned as its type is. The numbers are
+                    // copied, and the text is not kept.
+                    let value: i64 = unsafe {
+                        match self {
+                            Self::Bool => return spot.bool(at.cast::<bool>().read()),
+                            Self::I8 => at.cast::<i8>().read().into(),
+                            Self::I16 => at.cast::<i16>().read().into(),
+                            Self::I32 => at.cast::<i32>().read().into(),
+                            Self::I64 => {
+                                let value = at.cast::<i64>().read();
+                                if !long && !signed_fits(value) {
+                                    return spot.none();
+                                }
+                                value
                             }
-                            value
-                        }
-                        Self::Isize => {
-                            let value = at.cast::<isize>().read() as i64;
-                            if !long && !signed_fits(value) {
-                                return spot.none();
+                            Self::Isize => {
+                                let value = at.cast::<isize>().read() as i64;
+                                if !long && !signed_fits(value) {
+                                    return spot.none();
+                                }
+                                value
                             }
-                            value
-                        }
-                        Self::U8 => break 'unsigned at.cast::<u8>().read().into(),
-                        Self::U16 => break 'unsigned at.cast::<u16>().read().into(),
-                        Self::U32 => {
-                            let value = at.cast::<u32>().read().into();
-                            if !long && !unsigned_fits(value) {
-                                return spot.none();
+                            Self::U8 => break 'unsigned at.cast::<u8>().read().into(),
+                            Self::U16 => break 'unsigned at.cast::<u16>().read().into(),
+                            Self::U32 => {
+                                let value = at.cast::<u32>().read().into();
+                                if !long && !unsigned_fits(value) {
+                                    return spot.none();
+                                }
+                                break 'unsigned value;
                             }
-                            break 'unsigned value;
-                        }
-                        Self::U64 => {
-                            let value = at.cast::<u64>().read();
-                            if !long && !unsigned_fits(value) {
-                                return spot.none();
+                            Self::U64 => {
+                                let value = at.cast::<u64>().read();
+                                if !long && !unsigned_fits(value) {
+                                    return spot.none();
+                                }
+                                break 'unsigned value;
                             }
-                            break 'unsigned value;
-                        }
-                        Self::Usize => {
-                            let value = at.cast::<usize>().read() as u64;
-                            if !long && !unsigned_fits(value) {
-                                return spot.none();
+                            Self::Usize => {
+                                let value = at.cast::<usize>().read() as u64;
+                                if !long && !unsigned_fits(value) {
+                                    return spot.none();
+                                }
+                                break 'unsigned value;
                             }
-                            break 'unsigned value;
+                            Self::F32 => break 'float at.cast::<f32>().read().into(),
+                            Self::F64 => break 'float at.cast::<f64>().read(),
+                            Self::String => break 'text string_at(at),
+                            Self::Id => break 'text id_at(at),
+                            Self::ByView => return spot.none(),
                         }
-                        Self::F32 => return spot.float(at.cast::<f32>().read().into()),
-                        Self::F64 => return spot.float(at.cast::<f64>().read()),
-                        Self::String => break 'text string_at(at),
-                        Self::Id => break 'text id_at(at),
-                        Self::ByView => return spot.none(),
+                    };
+                    match u64::try_from(value) {
+                        Ok(value) => value,
+                        Err(_) => return spot.int(value),
                     }
                 };
-                match u64::try_from(value) {
-                    Ok(value) => value,
-                    Err(_) => return spot.int(value),
-                }
+                return spot.uint(value);
             };
-            return spot.uint(value);
+            return spot.float(value);
         };
         spot.string(text)
     }
@@ -4602,13 +4605,15 @@ mod tests {
             slot: u16,
         }
 
-        impl TextRow<1> for One<'_> {
-            fn before(&self, _index: usize) -> Option<(&[u8; 1], usize)> {
-                Some((b":", 1))
+        impl TextRow<'static, 1> for One<'_> {
+            type Value = u16;
+
+            fn next(&mut self) -> Option<(&'static [u8; 1], usize, u16)> {
+                Some((b":", 1, self.slot))
             }
 
-            fn value<S: Spot>(&self, _index: usize, spot: S) -> S::Put {
-                self.reader.write(self.slot, spot)
+            fn write<S: Spot>(&self, slot: u16, spot: S) -> S::Put {
+                self.reader.write(slot, spot)
             }
         }
 
@@ -4679,12 +4684,12 @@ mod tests {
                     assert_eq!(text.starts_with(':'), wrote == 1);
                     (wrote == 1).then(|| text[1..].to_owned())
                 };
-                let row = One { reader, slot };
+                let mut row = One { reader, slot };
                 let mut out = JsonWriter::with_capacity(256);
-                let count = out.narrow(1, &row);
+                let count = out.narrow(1, &mut row);
                 let number = wrote(out, count);
                 let mut out = JsonWriter::with_capacity(256);
-                let count = out.mixed(1, &row);
+                let count = out.mixed(1, &mut row);
                 let text = wrote(out, count);
                 match object.shape(slot) {
                     Shape::Number => assert_eq!(number, text),

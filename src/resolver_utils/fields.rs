@@ -1737,21 +1737,25 @@ fn write_all_held<const CHECK: bool>(
 /// Fields of an object that holds them, and `__typename`.
 struct RowFields<'s, 'a> {
     reader: Reader<'a>,
-    fields: &'s [PlannedField],
+    fields: std::slice::Iter<'s, PlannedField>,
     type_name: &'s str,
 }
 
-impl TextRow<{ Key::ROOM }> for RowFields<'_, '_> {
+impl<'s> TextRow<'s, { Key::ROOM }> for RowFields<'s, '_> {
+    type Value = &'s PlannedField;
+
     #[inline(always)]
-    fn before(&self, index: usize) -> Option<(&[u8; Key::ROOM], usize)> {
-        self.fields.get(index)?.key.block()
+    fn next(&mut self) -> Option<(&'s [u8; Key::ROOM], usize, &'s PlannedField)> {
+        let planned = self.fields.next()?;
+        let (key, len) = planned.key.block()?;
+        Some((key, len, planned))
     }
 
     #[inline(always)]
-    fn value<S: Spot>(&self, index: usize, spot: S) -> S::Put {
-        match self.fields.get(index).map(|planned| planned.source) {
-            Some(Source::Now(slot)) => self.reader.write(slot, spot),
-            Some(Source::Typename) => write_type_name(self.type_name, spot),
+    fn write<S: Spot>(&self, planned: &'s PlannedField, spot: S) -> S::Put {
+        match planned.source {
+            Source::Now(slot) => self.reader.write(slot, spot),
+            Source::Typename => write_type_name(self.type_name, spot),
             _ => spot.none(),
         }
     }
@@ -1782,14 +1786,14 @@ fn write_rows<const MIXED: bool>(
         {
             return Wrote::Failed(err);
         }
-        let row = RowFields {
+        let mut row = RowFields {
             reader,
-            fields,
+            fields: fields.iter(),
             type_name: &plan.type_name,
         };
         let wrote = match MIXED {
-            true => out.mixed(fields.len(), &row),
-            false => out.narrow(fields.len(), &row),
+            true => out.mixed(fields.len(), &mut row),
+            false => out.narrow(fields.len(), &mut row),
         };
         fields = fields.get(wrote..).unwrap_or_default();
         let Some((planned, rest)) = fields.split_first() else {
