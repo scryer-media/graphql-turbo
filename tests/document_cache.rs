@@ -488,7 +488,7 @@ async fn what_a_fragment_skips_is_up_to_each_request() {
 async fn many_variables() {
     use std::fmt::Write;
 
-    let schema = schema().finish().unwrap();
+    let schema = schema().limit_document_items(usize::MAX).finish().unwrap();
     let count = 100_000;
     let mut query = String::from("query(");
     for at in 0..count {
