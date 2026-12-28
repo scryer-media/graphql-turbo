@@ -700,6 +700,7 @@ mod tests {
         aliases: None,
         complexity: None,
         depth: None,
+        input: crate::int_width::InputRules::DEFAULT,
     };
 
     #[track_caller]

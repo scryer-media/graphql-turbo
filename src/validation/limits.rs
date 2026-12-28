@@ -3,7 +3,7 @@
 
 //! What a schema says about how requests are checked.
 
-use crate::{LimitKind, parser::ItemBudget};
+use crate::{LimitKind, int_width::InputRules, parser::ItemBudget};
 
 /// Validation mode
 #[derive(Copy, Clone, Debug)]
@@ -53,6 +53,13 @@ impl<T> PerMode<T> {
         match mode {
             LimitMode::Strict => &mut self.strict,
             LimitMode::SafeMax => &mut self.safe_max,
+        }
+    }
+
+    pub(crate) fn map<U>(self, mut f: impl FnMut(T) -> U) -> PerMode<U> {
+        PerMode {
+            strict: f(self.strict),
+            safe_max: f(self.safe_max),
         }
     }
 }
@@ -148,6 +155,8 @@ pub(crate) struct Limits {
     pub(crate) aliases: Option<usize>,
     pub(crate) complexity: Option<usize>,
     pub(crate) depth: Option<usize>,
+    /// What a scalar goes by while it is parsed.
+    pub(crate) input: InputRules,
 }
 
 impl Limits {
@@ -172,6 +181,7 @@ impl Limits {
         aliases: None,
         complexity: None,
         depth: None,
+        input: InputRules::DEFAULT,
     };
 
     /// The largest with which no single request ends the process, or the default of those
@@ -219,6 +229,7 @@ impl Limits {
         aliases: None,
         complexity: None,
         depth: None,
+        input: InputRules::DEFAULT,
     };
 
     /// The larger of each limit and [`Self::SAFE_MAX`]. What only says how a request is
@@ -249,6 +260,7 @@ impl Limits {
             aliases: _,
             complexity: _,
             depth: _,
+            input,
         } = self;
         let safe = Self::SAFE_MAX;
         Self {
@@ -271,6 +283,7 @@ impl Limits {
             aliases: safe.aliases,
             complexity: safe.complexity,
             depth: safe.depth,
+            input,
         }
     }
 

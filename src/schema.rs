@@ -202,9 +202,21 @@ pub struct SchemaEnvInner {
     pub registry: Registry,
     pub data: Data,
     pub custom_directives: HashMap<String, Box<dyn CustomDirectiveFactory>>,
-    /// Those of [`LimitMode::Strict`], for what does not ask for the mode of its request.
-    pub(crate) limits: Limits,
-    pub(crate) limits_by_mode: PerMode<Limits>,
+    /// Only to be had for a mode, so that nothing goes by those of another request.
+    limits: PerMode<Arc<Limits>>,
+}
+
+impl SchemaEnvInner {
+    /// The limits of a mode. What runs a request has them, and is asked for them instead.
+    #[inline]
+    pub(crate) fn limits_of(&self, mode: LimitMode) -> &Arc<Limits> {
+        self.limits.of(mode)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn limits_of_mut(&mut self, mode: LimitMode) -> &mut Limits {
+        Arc::make_mut(self.limits.of_mut(mode))
+    }
 }
 
 #[doc(hidden)]

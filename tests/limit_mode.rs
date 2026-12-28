@@ -37,6 +37,18 @@ impl Query {
         None
     }
 
+    async fn text(&self) -> String {
+        "a".repeat(1_000)
+    }
+
+    async fn fails(&self) -> Result<Option<i32>, &'static str> {
+        Err("it fails")
+    }
+
+    async fn sum(&self, numbers: Vec<i32>) -> Option<i32> {
+        Some(numbers.into_iter().sum())
+    }
+
     #[graphql(complexity = "numbers.len()")]
     async fn count(&self, numbers: Vec<i32>) -> usize {
         numbers.len()
@@ -64,6 +76,31 @@ fn query() -> dynamic::Object {
             TypeRef::named_nn(TypeRef::INT),
             |_| FieldFuture::from_value(Some(value!(1))),
         ))
+        .field(dynamic::Field::new(
+            "text",
+            TypeRef::named_nn(TypeRef::STRING),
+            |_| FieldFuture::from_value(Some("a".repeat(1_000).into())),
+        ))
+        .field(dynamic::Field::new(
+            "fails",
+            TypeRef::named(TypeRef::INT),
+            |_| FieldFuture::new(async { Err::<Option<Value>, _>("it fails".into()) }),
+        ))
+        .field(
+            dynamic::Field::new("sum", TypeRef::named(TypeRef::INT), |ctx| {
+                FieldFuture::new(async move {
+                    let mut sum = 0;
+                    for number in ctx.args.try_get("numbers")?.list()?.iter() {
+                        sum += number.i64()?;
+                    }
+                    Ok(Some(Value::from(sum)))
+                })
+            })
+            .argument(dynamic::InputValue::new(
+                "numbers",
+                TypeRef::named_nn_list_nn(TypeRef::INT),
+            )),
+        )
 }
 
 fn build() -> SchemaBuilder<Query, EmptyMutation, EmptySubscription> {
@@ -236,6 +273,58 @@ async fn the_number_of_errors_follows_the_mode() {
             refusal(&schema.execute(free).await),
             Err(vec![(ErrorCode::ValidationFailed, None); 3])
         );
+    }
+}
+
+/// What is counted while the fields run goes by the mode of the request, not by the setters.
+#[tokio::test]
+async fn each_limit_of_the_execution_follows_the_mode() {
+    use ErrorCode::*;
+
+    let numbers = Variables::from_value(value!({ "n": (vec![1; 1_000]) }));
+    let sums = "query($n: [Int!]!) { a: sum(numbers: $n) b: sum(numbers: $n) c: sum(numbers: $n) }";
+    let failed = |name: &str, column: usize| {
+        let locations = json!([{ "line": 1, "column": column }]);
+        json!({ "message": "it fails", "locations": locations, "path": [name] })
+    };
+    let cases = [
+        (
+            both!(.limit_response_bytes(500)),
+            Request::new("{ text }"),
+            (ResponseTooLarge, 500),
+            json!({ "data": { "text": "a".repeat(1_000) } }),
+        ),
+        (
+            both!(.limit_execution_errors(1)),
+            Request::new("{ a: fails b: fails }"),
+            (TooManyExecutionErrors, 1),
+            json!({
+                "data": { "a": null, "b": null },
+                "errors": [failed("a", 3), failed("b", 12)],
+            }),
+        ),
+        (
+            both!(.limit_input_values(500)),
+            Request::new(sums).variables(numbers),
+            (TooManyInputValues, 500),
+            json!({ "data": { "a": 1_000, "b": 1_000, "c": 1_000 } }),
+        ),
+    ];
+    for (schemas, request, (code, limit), answer) in cases {
+        for schema in schemas {
+            let again = || {
+                let request = &request;
+                Request::new(&request.query).variables(request.variables.clone())
+            };
+            for strict in [again(), again().limit_mode(Strict)] {
+                let response = schema.execute(strict).await;
+                let refused = response.errors.iter().find(|err| err.code == Some(code));
+                let refused = serde_json::to_value(refused).unwrap();
+                assert_eq!(refused["extensions"]["limit"], json!(limit));
+            }
+            let free = schema.execute(again().limit_mode(SafeMax)).await;
+            assert_eq!(serde_json::to_value(&free).unwrap(), answer);
+        }
     }
 }
 

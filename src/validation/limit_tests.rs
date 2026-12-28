@@ -81,7 +81,7 @@ fn build() -> SchemaBuilder<Query, EmptyMutation, EmptySubscription> {
 pub(crate) fn set_limits<Q, M, S>(schema: &mut Schema<Q, M, S>, mode: LimitMode, limits: Limits) {
     let schema = Arc::get_mut(&mut schema.0).expect("no other has the schema");
     let env = Arc::get_mut(&mut schema.env.0).expect("no request runs");
-    *env.limits_by_mode.of_mut(mode) = limits;
+    *env.limits_of_mut(mode) = limits;
 }
 
 /// The codes and the extensions of all errors that a request has.
@@ -317,6 +317,7 @@ fn all(number: u32) -> Limits {
         aliases: Some(size),
         complexity: Some(size),
         depth: Some(size),
+        input: crate::int_width::InputRules::DEFAULT,
     }
 }
 

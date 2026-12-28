@@ -11,6 +11,7 @@ use crate::{
     context::{FindVariable, QueryPathNode, find_field, resolve_input_value},
     error::{Reason, Shown, hide_value},
     hash::{HashSet, IndexMap},
+    int_width::InputRules,
     registry::{MetaInputValue, MetaType, MetaTypeName, Registry},
 };
 
@@ -199,9 +200,12 @@ pub(crate) fn invalid_default(
         segment: QueryPathSegment::Name(&definition.name),
     };
     is_valid_input_value(
-        registry,
+        &InputCheck {
+            registry,
+            rules: registry.input,
+            values: Values::UNCOUNTED,
+        },
         None,
-        Values::UNCOUNTED,
         &definition.ty,
         definition.concrete_type(registry),
         Input::Const(default),
@@ -214,6 +218,15 @@ pub(crate) fn invalid_default(
 pub(crate) type FindValue<'a, 'v> =
     dyn Fn(&str, Pos) -> Result<Option<&'v ConstValue>, Box<ServerError>> + 'a;
 
+/// What a value is checked against, which is the same for all that is in it.
+pub(crate) struct InputCheck<'a> {
+    pub(crate) registry: &'a Registry,
+    /// For its scalars: those of a request, or those of the schema for what is in it.
+    pub(crate) rules: InputRules,
+    /// Where it is counted what is read for it.
+    pub(crate) values: Values<'a>,
+}
+
 /// Says what is wrong with a value for a type, if anything is.
 ///
 /// `ty` is what the type is without the lists and non-nulls around it.
@@ -225,11 +238,10 @@ pub(crate) type FindValue<'a, 'v> =
 /// have one of them.
 ///
 /// Nothing is said about a type that the schema does not have either, or once
-/// `values` are used up.
+/// the values are used up.
 pub(crate) fn is_valid_input_value(
-    registry: &Registry,
+    against: &InputCheck<'_>,
     variables: Option<&FindValue<'_, '_>>,
-    values: Values<'_>,
     type_name: &str,
     ty: Option<&MetaType>,
     value: Input<'_>,
@@ -250,7 +262,7 @@ pub(crate) fn is_valid_input_value(
         MetaTypeName::NonNull(type_name) if is_null => expected(type_name),
         _ if is_null => None,
         MetaTypeName::NonNull(type_name) => {
-            is_valid_input_value(registry, variables, values, type_name, ty, value, path_node)
+            is_valid_input_value(against, variables, type_name, ty, value, path_node)
         }
         MetaTypeName::List(type_name) => {
             let check = |(idx, elem)| {
@@ -258,7 +270,7 @@ pub(crate) fn is_valid_input_value(
                     parent: Some(&path_node),
                     segment: QueryPathSegment::Index(idx),
                 };
-                is_valid_input_value(registry, variables, values, type_name, ty, elem, path_node)
+                is_valid_input_value(against, variables, type_name, ty, elem, path_node)
             };
             match value {
                 Input::Literal(Value::List(elems)) => {
@@ -272,9 +284,7 @@ pub(crate) fn is_valid_input_value(
                     .map(Input::Variable)
                     .enumerate()
                     .find_map(check),
-                _ => is_valid_input_value(
-                    registry, variables, values, type_name, ty, value, path_node,
-                ),
+                _ => is_valid_input_value(against, variables, type_name, ty, value, path_node),
             }
         }
         MetaTypeName::Named(type_name) => {
@@ -282,7 +292,7 @@ pub(crate) fn is_valid_input_value(
                 // Whichever Rust type is behind it.
                 MetaType::Scalar { .. } if type_name == "Int" => {
                     let number = value.number();
-                    if number.is_some_and(|number| registry.input.int_width.fits(number)) {
+                    if number.is_some_and(|number| against.rules.int_width.fits(number)) {
                         None
                     } else if number.is_some_and(|number| !number.is_f64()) {
                         Some(valid_error(
@@ -301,11 +311,12 @@ pub(crate) fn is_valid_input_value(
                     check: Some(check), ..
                 } => {
                     // It may be made of integers.
-                    let check = |value: &_| registry.input.apply(|| check(value));
+                    let check = |value: &_| against.rules.apply(|| check(value));
                     let checked = match value {
                         Input::Const(value) | Input::Variable(value) => check(value),
                         Input::Literal(value) => {
                             // A scalar may be an object with variables in it.
+                            let values = &against.values;
                             let charged = values.add(literal_weight(value))?;
                             let value = match variables {
                                 // As the field will have it.
@@ -369,7 +380,7 @@ pub(crate) fn is_valid_input_value(
                     }
 
                     // The Rust type has room for all fields, whichever there are.
-                    let _ = values.add(input_fields.len() / FIELDS_PER_VALUE)?;
+                    let _ = against.values.add(input_fields.len() / FIELDS_PER_VALUE)?;
 
                     // A type may have a lot more fields than are written. Each is
                     // looked up once, as long as there is nothing wrong.
@@ -385,11 +396,10 @@ pub(crate) fn is_valid_input_value(
                             segment: QueryPathSegment::Name(&field.name),
                         };
                         if let Some(mut invalid) = is_valid_input_value(
-                            registry,
+                            against,
                             variables,
-                            values,
                             &field.ty,
-                            field.concrete_type(registry),
+                            field.concrete_type(against.registry),
                             value,
                             path_node,
                         ) {

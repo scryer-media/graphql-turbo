@@ -20,7 +20,7 @@ pub(crate) use limits::MAX_ERRORS;
 pub use limits::{LimitMode, ValidationMode};
 pub(crate) use limits::{Limits, MAX_COMPARISONS, PerMode};
 pub(crate) use usage::{DefinitionIndex, Variables as Definitions};
-pub(crate) use utils::{Input, UniqueNames, invalid_default, is_valid_input_value};
+pub(crate) use utils::{Input, InputCheck, UniqueNames, invalid_default, is_valid_input_value};
 pub(crate) use visitor::Misfits;
 pub use visitor::VisitorContext;
 use visitor::{VisitorNil, visit};
@@ -30,6 +30,7 @@ use crate::{
     budget::{Steps, Values},
     document_cache::{KnownDocument, selected_operation},
     parser::types::ExecutableDocument,
+    registry::Registry,
     schema::{Checks, SchemaEnvInner},
 };
 
@@ -57,9 +58,10 @@ pub(crate) struct Checked {
     pub(crate) misfits: Misfits,
 }
 
-/// The limits that a request is held to.
+/// What a request is checked against: the schema, and the limits that it is held to.
 #[derive(Clone, Copy)]
 pub(crate) struct InForce<'a> {
+    pub(crate) registry: &'a Registry,
     pub(crate) mode: LimitMode,
     pub(crate) limits: &'a Limits,
 }
@@ -68,8 +70,11 @@ impl<'a> InForce<'a> {
     /// The limits of a mode that [`Checks::in_force`] found.
     #[inline]
     pub(crate) fn new(env: &'a SchemaEnvInner, mode: LimitMode) -> Self {
-        let limits = env.limits_by_mode.of(mode);
-        Self { mode, limits }
+        Self {
+            registry: &env.registry,
+            mode,
+            limits: env.limits_of(mode),
+        }
     }
 }
 
@@ -97,16 +102,19 @@ impl Checks {
 /// `variables` is `None` if they are wrong, so that the request is refused in any
 /// case. Then a complexity that depends on them is not checked.
 pub(crate) fn check_rules(
-    env: &SchemaEnvInner,
+    in_force: InForce<'_>,
     doc: &ExecutableDocument,
     variables: Option<&Variables>,
     operation_name: Option<&str>,
     checks: &Checks,
-    mode: LimitMode,
     known: Option<&KnownDocument>,
     values: Values<'_>,
 ) -> Result<Checked, Vec<ServerError>> {
-    let (registry, InForce { limits, .. }) = (&env.registry, InForce::new(env, mode));
+    let InForce {
+        registry,
+        mode,
+        limits,
+    } = in_force;
     // Without an operation there is an error once it is to be prepared.
     let operation = selected_operation(doc, operation_name);
     let costs_known = known
@@ -187,7 +195,7 @@ pub(crate) fn check_rules(
 /// values of variables is left out, and so is the limit of the complexity.
 #[cfg(feature = "persisted-queries")]
 pub(crate) fn check_document(
-    registry: &crate::registry::Registry,
+    registry: &Registry,
     doc: &ExecutableDocument,
     limits: &Limits,
 ) -> Result<Misfits, Vec<ServerError>> {

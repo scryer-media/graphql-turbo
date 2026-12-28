@@ -29,7 +29,7 @@ use crate::{
     executor::DynExecutor,
     extensions::Extensions,
     http::ResponseFormat,
-    int_width::{OwnRules, OwnRulesStream},
+    int_width::{InputRules, OwnRules, OwnRulesStream},
     parser::{
         Positioned,
         types::{BaseType, ExecutableDocument, OperationType, VariableDefinition},
@@ -42,7 +42,8 @@ use crate::{
     subscription::{Begun, Responses, run_subscription},
     types::introspection_only,
     validation::{
-        Definitions, InForce, Input, LimitMode, Limits, check_rules, is_valid_input_value,
+        Definitions, InForce, Input, InputCheck, LimitMode, Limits, check_rules,
+        is_valid_input_value,
     },
 };
 
@@ -208,7 +209,7 @@ impl SchemaInner {
             #[cfg(feature = "dynamic-schema")]
             Kind::Dynamic(_) => 0,
         };
-        env.finish(&self.env, &mut resp, uncounted);
+        env.finish(&mut resp, uncounted);
         resp
     }
 
@@ -515,6 +516,7 @@ impl From<ServerError> for Refusal {
 /// its value again.
 fn check_variables(
     registry: &Registry,
+    rules: InputRules,
     document: &ExecutableDocument,
     definitions: &[Positioned<VariableDefinition>],
     variables: &Variables,
@@ -575,7 +577,12 @@ fn check_variables(
                     segment: QueryPathSegment::Name(name),
                 };
                 let input = Input::Variable(value);
-                match is_valid_input_value(registry, None, values, ty, Some(named), input, root) {
+                let check = InputCheck {
+                    registry,
+                    rules,
+                    values,
+                };
+                match is_valid_input_value(&check, None, ty, Some(named), input, root) {
                     Some(mut invalid) => {
                         if registry.is_secret_variable(document, name) {
                             invalid.hide_value();
@@ -747,15 +754,16 @@ async fn prepare_request(
         let operation = selected_operation(&document, request.operation_name.as_deref());
         let definitions =
             operation.map_or(&[][..], |operation| &operation.node.variable_definitions);
+        let limits = InForce::new(schema_env, mode).limits;
         request
-            .count_values(
-                query_bytes,
-                InForce::new(schema_env, mode).limits,
-                |values| {
-                    let registry = &schema_env.registry;
-                    check_variables(registry, &document, definitions, &request.variables, values)
-                },
-            )
+            .count_values(query_bytes, limits, |values| {
+                if definitions.is_empty() {
+                    return Ok(());
+                }
+                let (registry, rules) = (&schema_env.registry, limits.input);
+                let variables = &request.variables;
+                check_variables(registry, rules, &document, definitions, variables, values)
+            })
             .map_err(Box::new)
     });
 
@@ -763,16 +771,15 @@ async fn prepare_request(
     // What to look for in the variables of one that passed.
     let mut passed = None;
     let validate = || {
-        let limits = InForce::new(schema_env, mode).limits;
-        let result = request.count_values(query_bytes, limits, |values| {
+        let in_force = InForce::new(schema_env, mode);
+        let result = request.count_values(query_bytes, in_force.limits, |values| {
             check_rules(
-                schema_env,
+                in_force,
                 &document,
                 // Wrong ones say nothing about the document, whose errors go first.
                 variables_checked.is_ok().then_some(&request.variables),
                 request.operation_name.as_deref(),
                 checks,
-                mode,
                 known.as_deref(),
                 values,
             )
@@ -851,15 +858,19 @@ async fn prepare_request(
     let batch = request.batch.as_deref();
     let meter = batch.map_or(Meter::new(&answer.counters, &requested), Batch::meter);
     meter.add_own_values(query_bytes, &request.variables);
+    let seldom = Seldom {
+        known_schema,
+        uploads: std::mem::take(&mut request.uploads),
+        introspection_mode: request.introspection_mode,
+        has_many_fields,
+    };
     let env = QueryEnvInner {
         extensions,
         variables: std::mem::take(&mut request.variables),
         prepared,
-        seldom: Seldom::new(known_schema, std::mem::take(&mut request.uploads)),
+        seldom: seldom.boxed(),
         http_headers: Default::default(),
-        introspection_mode: request.introspection_mode,
-        has_many_fields,
-        limit_mode: mode,
+        limits: schema_env.limits_of(mode).clone(),
         answer,
         requested,
         batch: request.batch.take(),

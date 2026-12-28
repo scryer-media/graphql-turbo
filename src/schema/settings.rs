@@ -11,7 +11,6 @@ use crate::extensions::ExtensionFactory;
 use crate::{
     CustomDirectiveFactory,
     context::Data,
-    int_width::InputRules,
     registry::{Registry, SchemaError, Text},
     schema::{Checks, ErrorMapper, IntrospectionMode, SchemaEnv, SchemaEnvInner},
     validation::Limits,
@@ -21,7 +20,6 @@ use crate::{
 pub(crate) struct Settings {
     pub(crate) description: Option<Text>,
     pub(crate) default_max_age: Option<u32>,
-    pub(crate) input: InputRules,
     pub(crate) introspection_mode: IntrospectionMode,
     pub(crate) enable_suggestions: bool,
     pub(crate) enable_federation: bool,
@@ -44,7 +42,6 @@ impl Default for Settings {
         Self {
             description: None,
             default_max_age: None,
-            input: InputRules::default(),
             introspection_mode: IntrospectionMode::default(),
             enable_suggestions: true,
             enable_federation: false,
@@ -77,8 +74,8 @@ impl Settings {
     pub(crate) fn finish(self, mut registry: Registry) -> Result<Finished, SchemaError> {
         registry.description = self.description;
         registry.default_max_age = self.default_max_age;
-        registry.int_width = self.input.int_width;
-        registry.input = self.input;
+        registry.int_width = self.limits.input.int_width;
+        registry.input = self.limits.input;
         registry.introspection_mode = self.introspection_mode;
         registry.enable_suggestions = self.enable_suggestions;
         registry.federation_subscription = self.federation_subscription;
@@ -107,8 +104,7 @@ impl Settings {
                 custom_directives: custom_directives
                     .map(|directive| (directive.name().into_owned(), directive))
                     .collect(),
-                limits: self.limits,
-                limits_by_mode: self.limits.by_mode(),
+                limits: self.limits.by_mode().map(Arc::new),
             })),
             checks: self.checks,
             error_mapper: self.error_mapper,
@@ -171,7 +167,7 @@ macro_rules! shared_setters {
         /// whatever this is set to, and so has a scalar of your own.
         #[must_use]
         pub fn int_width(mut self, int_width: $crate::IntWidth) -> Self {
-            self.$($settings).+.input.int_width = int_width;
+            self.$($settings).+.limits.input.int_width = int_width;
             self
         }
 
@@ -738,7 +734,7 @@ macro_rules! shared_setters {
         /// ```
         #[must_use]
         pub fn limit_decoded_bytes(mut self, max_bytes: u32) -> Self {
-            self.$($settings).+.input.bytes = max_bytes;
+            self.$($settings).+.limits.input.bytes = max_bytes;
             self
         }
 
@@ -769,7 +765,7 @@ macro_rules! shared_setters {
         #[cfg(feature = "big-numbers")]
         #[must_use]
         pub fn limit_big_number_digits(mut self, max_digits: u32) -> Self {
-            self.$($settings).+.input.digits = max_digits;
+            self.$($settings).+.limits.input.digits = max_digits;
             self
         }
 

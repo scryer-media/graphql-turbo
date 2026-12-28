@@ -29,6 +29,8 @@ use crate::{
 pub(crate) struct WriteScope<'a> {
     schema_env: &'a SchemaEnv,
     pub(super) query_env: &'a QueryEnv,
+    /// Those of the request, which are looked at for each value.
+    limits: &'a Limits,
     execute_data: Option<&'a Data>,
     is_for_introspection: bool,
 }
@@ -38,6 +40,7 @@ impl<'a> WriteScope<'a> {
         Self {
             schema_env: ctx.schema_env,
             query_env: ctx.query_env,
+            limits: ctx.limits(),
             execute_data: ctx.execute_data,
             is_for_introspection: ctx.is_for_introspection,
         }
@@ -63,20 +66,20 @@ impl<'a> WriteScope<'a> {
     /// [`ContextBase::add_error_for_null`].
     #[cold]
     pub(super) fn add_error_for_null(&self, err: ServerError) -> Result<(), Box<ServerError>> {
-        self.query_env.add_error(self.schema_env, err);
+        self.query_env.add_error(err);
         self.check_over()
     }
 
     /// Whether the response is refused already.
     pub(super) fn is_over(&self) -> bool {
-        self.query_env.counters().is_over(&self.schema_env.limits)
+        self.query_env.counters().is_over(self.limits)
     }
 
     /// The error if it is.
     #[cold]
     pub(super) fn check_over(&self) -> Result<(), Box<ServerError>> {
         let counters = self.query_env.counters();
-        counters.check(&self.schema_env.limits).map_err(Box::new)
+        counters.check(self.limits).map_err(Box::new)
     }
 
     /// What the answer has used up.
@@ -93,14 +96,12 @@ impl<'a> WriteScope<'a> {
 
     /// What it may use up.
     pub(super) fn limits(&self) -> &'a Limits {
-        &self.schema_env.limits
+        self.limits
     }
 
     /// How much longer the response may get.
     pub(super) fn bytes_left(&self) -> usize {
-        self.query_env
-            .counters()
-            .bytes_left(&self.schema_env.limits)
+        self.query_env.counters().bytes_left(self.limits)
     }
 
     /// Notes how long the text is, once there is some more. It is an error if the
@@ -124,7 +125,7 @@ impl<'a> WriteScope<'a> {
     pub(crate) fn add_bytes(&self, len: usize) -> Result<(), Box<ServerError>> {
         let meter = self.query_env.meter();
         meter.add_bytes(len);
-        meter.counters.noted(&self.schema_env.limits)
+        meter.counters.noted(self.limits)
     }
 
     /// Notes text that is kept while something is waited for: there may be many that are
@@ -140,12 +141,12 @@ impl<'a> WriteScope<'a> {
     /// Notes text, to keep it until all it goes into is there.
     pub(super) fn keep_text(&self, text: Rendered) -> Result<KeptText, Box<ServerError>> {
         let meter = self.query_env.meter();
-        meter.keep_text(text, &self.schema_env.limits)
+        meter.keep_text(text, self.limits)
     }
 
     /// Notes a value, to keep it until there is what goes before it.
     pub(super) fn keep(&self, value: Value) -> Result<Kept, Box<ServerError>> {
-        self.query_env.meter().keep(value, &self.schema_env.limits)
+        self.query_env.meter().keep(value, self.limits)
     }
 
     /// Ends a text that is kept until there is what goes before it.
@@ -273,7 +274,7 @@ impl<'a> WriteScope<'a> {
         let any =
             |wanted: &dyn Fn(&Source) -> bool| fields.iter().any(|field| wanted(&field.source));
         let calls = any(&|source| matches!(source, Source::Quick(_) | Source::Ready(_)));
-        let is_checked = self.query_env.has_many_fields;
+        let is_checked = self.query_env.has_many_fields();
         let immediate = !any(&|source| {
             !matches!(
                 source,
