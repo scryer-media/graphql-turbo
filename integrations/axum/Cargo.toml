@@ -17,7 +17,7 @@ default = ["serde_json"]
 serde_json = ["graphql-turbo/serde_json"]
 sonic-rs = ["graphql-turbo/sonic-rs"]
 # Subscriptions over WebSockets.
-ws = ["axum/ws", "futures-util/sink", "dep:tungstenite"]
+ws = ["axum/ws", "futures-util/sink", "dep:hyper", "dep:tungstenite"]
 
 [dependencies]
 graphql-turbo = { workspace = true, features = ["resolvers", "tokio"] }
@@ -28,9 +28,14 @@ futures-util.workspace = true
 http-body-util = { version = "0.1", default-features = false }
 tower-layer = "0.3"
 tower-service = "0.3"
-# Only for the type of the errors of a socket of axum, so it has to be the version that axum
-# has. A test fails if it is another.
-tungstenite = { version = "0.29", optional = true, default-features = false }
+# For the sockets of GraphQLSubscription. axum has both with its feature `ws`, and hands over
+# a connection by a type of hyper.
+hyper = { version = "1", optional = true, default-features = false }
+# The version that axum has, as the errors of its sockets are told apart by this type as well.
+# A test fails if it is another.
+tungstenite = { version = "0.29", optional = true, default-features = false, features = [
+    "handshake",
+] }
 tracing = { version = "0.1.40", optional = true, default-features = false }
 
 [dev-dependencies]
