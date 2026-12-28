@@ -62,6 +62,16 @@ pub fn generate(
         Some("Float") if scalar_args.internal => quote!(::std::primitive::f32),
         _ => quote!(#self_ty),
     };
+    // A list of numbers is read in one go.
+    let is_integer = matches!(
+        &*self_name,
+        "i8" | "i16" | "i32" | "i64" | "isize" | "u8" | "u16" | "u32" | "u64" | "usize"
+    );
+    let reads = (scalar_args.internal && is_integer).then(|| {
+        code! {[crate_name]
+            const READS: #crate_name::resolver_utils::Reads<Self> = #crate_name::resolver_utils::Reads::whole();
+        }
+    });
     let generic = &item_impl.generics;
     let where_clause = &item_impl.generics.where_clause;
     let visible = visible_fn(&scalar_args.visible);
@@ -128,9 +138,11 @@ pub fn generate(
         );
     }
 
-    let expanded = code! {[generic, crate_name, self_ty, where_clause, gql_typename, qualified, registered, desc, visible, inaccessible, specified_by_url; tags, directives, requires_scopes]
+    let expanded = code! {[generic, crate_name, self_ty, where_clause, reads, gql_typename, qualified, registered, desc, visible, inaccessible, specified_by_url; tags, directives, requires_scopes]
         impl #generic #crate_name::InputType for #self_ty #where_clause {
             type RawValueType = Self;
+
+            #reads
 
             fn type_name() -> ::std::borrow::Cow<'static, ::std::primitive::str> {
                 #gql_typename

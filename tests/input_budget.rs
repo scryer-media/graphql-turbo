@@ -45,6 +45,18 @@ impl Item {
     async fn filtered(&self, filter: Filter) -> Option<i32> {
         Some(filter.by)
     }
+
+    async fn texts(&self, list: Vec<String>) -> Option<usize> {
+        Some(list.len())
+    }
+
+    async fn nested(&self, list: Vec<Vec<Option<i64>>>) -> Option<usize> {
+        Some(list.len())
+    }
+
+    async fn filters(&self, list: Vec<Filter>) -> Option<usize> {
+        Some(list.len())
+    }
 }
 
 struct Query;
@@ -121,6 +133,57 @@ async fn a_few_values_count_as_much_as_many() {
         let spare = all - query.len() - (numbers + 1);
         assert_eq!(run(spare, query, variables.clone()).await.errors, []);
         assert_refused(&run(spare - 1, query, variables).await, 1);
+    }
+}
+
+/// The list is one, and so is each value in it. A text counts one more for each 64 bytes,
+/// and an object one for each name.
+#[tokio::test]
+async fn what_is_in_a_list_counts() {
+    let long = "x".repeat(128);
+    for (field, ty, list, literal, weight) in [
+        (
+            "texts",
+            "String!",
+            value!(["a", ""]),
+            r#"["a", ""]"#.to_owned(),
+            3,
+        ),
+        (
+            "texts",
+            "String!",
+            value!(["a", (long.clone())]),
+            format!(r#"["a", "{long}"]"#),
+            5,
+        ),
+        (
+            "nested",
+            "[Int]!",
+            value!([[1, null, 3], [], [4]]),
+            "[[1, null, 3], [], [4]]".to_owned(),
+            8,
+        ),
+        (
+            "filters",
+            "Filter!",
+            value!([{"by": 1}, {"by": 2}]),
+            "[{by: 1}, {by: 2}]".to_owned(),
+            7,
+        ),
+    ] {
+        let all = 100 * weight;
+        let query = format!("{{ items {{ {field}(list: {literal}) }} }}");
+        let spare = all - query.len();
+        assert_eq!(run(spare, &query, value!({})).await.errors, [], "{query}");
+        assert_refused(&run(spare - 1, &query, value!({})).await, 1);
+
+        // The variable counts once more, as the request has it.
+        let query = format!("query($n: [{ty}]!) {{ items {{ {field}(list: $n) }} }}");
+        let variables = value!({ "n": list });
+        let spare = all - query.len() - weight;
+        let response = run(spare, &query, variables.clone()).await;
+        assert_eq!(response.errors, [], "{query}");
+        assert_refused(&run(spare - 1, &query, variables).await, 1);
     }
 }
 

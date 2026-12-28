@@ -74,7 +74,7 @@ impl Extension for Notes {
     }
 
     fn wants(&self, field: &FieldInfo<'_>) -> bool {
-        let name = format!("{}.{}", field.parent_type, field.field.name);
+        let name = format!("{}.{}", field.parent_type, field.field.name());
         self.asked.lock().unwrap().push(name);
         self.all || field.is_leaf() == self.scalars
     }

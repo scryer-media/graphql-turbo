@@ -41,6 +41,7 @@ use crate::{
         r#enum::{EnumTable, enum_name, enum_ref, find_name},
         output::Viewed,
     },
+    types::plain_whole,
     validators::limits::{self, Limit},
 };
 #[cfg(feature = "resolvers")]
@@ -1599,13 +1600,17 @@ impl Check {
 /// What is in it can only be made here, so it is right about `T`.
 #[doc(hidden)]
 pub struct Reads<T: InputType> {
-    known: ReadBy,
+    known: ReadBy<T>,
+    /// What looks at an input object once all fields of it are there.
+    check: Option<CheckObject<T>>,
     of: PhantomData<fn(&mut T)>,
 }
 
+/// Says what is wrong with an input object as a whole, if anything is.
+type CheckObject<T> = fn(&T) -> Option<Box<InputErrorParts>>;
+
 /// What a [`Reads`] has.
-#[derive(Clone, Copy)]
-struct ReadBy {
+struct ReadBy<T> {
     ops: Option<Ops>,
     /// What the schema has for it, if that is in the same table. It is here as well,
     /// as the table cannot be looked into while it is made, and it may lead back here.
@@ -1613,7 +1618,41 @@ struct ReadBy {
     /// Whether the type is its own raw value. The function for it is not here: the
     /// compiler would look at its type for each constant.
     itself: bool,
+    /// What there is for a type that has no `ops`.
+    coded: CodedBy<T>,
 }
+
+/// How a type that is asked to read itself does it without handing the value over, which
+/// would be on the stack once more for each step.
+///
+/// The functions are for a `T`, which only [`coded_of`] leaves out, next to the size of it:
+/// what a type has cannot be handed on as that of one around it.
+struct CodedBy<T> {
+    read: Option<ReadAt>,
+    run: Option<ReadRun>,
+    of: PhantomData<fn(&mut T)>,
+}
+
+impl<T> CodedBy<T> {
+    const NONE: Self = Self {
+        read: None,
+        run: None,
+        of: PhantomData,
+    };
+}
+
+/// Reads a value into the room for it that there is at the address. It is there unless
+/// an error is returned.
+///
+/// Whoever calls it says that there is the room.
+type ReadAt = unsafe fn(*mut u8, &mut Supplied<'_>) -> Option<Box<InputErrorParts>>;
+
+/// Reads the first of these values into the room for all of them that there is at the
+/// address, up to one that it leaves to a [`ReadAt`]. Says how many are there.
+///
+/// Whoever makes one says that this is no more than there are values, and that so many
+/// places from the first on have been written. Whoever calls it says that there is the room.
+type ReadRun = unsafe fn(*mut u8, &[Value]) -> usize;
 
 /// A [`ReadOps`], which may lead to a type that leads to it again. See [`TypeRef`].
 #[doc(hidden)]
@@ -1672,7 +1711,9 @@ enum How {
     Code {
         ty: TypeRef,
         qualified: fn() -> Text,
-        read: unsafe fn(*mut u8, &mut Supplied<'_>) -> Option<Box<InputErrorParts>>,
+        read: ReadAt,
+        /// For the items of a list, if there is a quicker way for most of them.
+        run: Option<ReadRun>,
         write: unsafe fn(*const u8) -> crate::Result<Value>,
     },
     Object {
@@ -1698,6 +1739,8 @@ enum How {
         /// Makes an `Arc` at the first address of the second, which is from
         /// `Arc::into_raw`.
         make: unsafe fn(*mut u8, *const u8),
+        /// That of what is in it.
+        align: Alignment,
         step: Step,
     },
     List {
@@ -1891,10 +1934,15 @@ unsafe fn drop_fields(fields: &[ReadField], object: *mut u8) {
 /// A `T` that is asked to read itself.
 const fn coded_of<T: InputType>() -> ReadOps {
     let write: for<'a> fn(&'a T) -> crate::Result<Value> = T::to_value;
+    let coded: CodedBy<T> = T::READS.known.coded;
     ReadOps::coded::<T>(How::Code {
         ty: T::TYPE_REF,
         qualified: T::qualified_type_name,
-        read: read_at::<T>,
+        read: match coded.read {
+            Some(read) => read,
+            None => read_at::<T>,
+        },
+        run: coded.run,
         // SAFETY: a reference is passed as a pointer is, and who calls it knows that
         // there is a `T`.
         write: unsafe {
@@ -1912,6 +1960,7 @@ const fn made_of<T: Default>() -> ReadOps {
         ty: TypeRef::UNSET,
         qualified: || Text::Borrowed(""),
         read: made_at::<T>,
+        run: None,
         // It is not written.
         write: nothing_at,
     })
@@ -1941,13 +1990,32 @@ impl<T: InputType> Reads<T> {
 
     const fn known(ops: Option<Ops>, ty: Option<TypeRef>, itself: bool) -> Self {
         Self {
-            known: ReadBy { ops, ty, itself },
+            known: ReadBy {
+                ops,
+                ty,
+                itself,
+                coded: CodedBy::NONE,
+            },
+            check: None,
             of: PhantomData,
         }
     }
 
     const fn by(ops: Ops) -> Self {
         Self::known(Some(ops), None, false)
+    }
+
+    /// An integer, whose code is only asked for what is not within an `i32`.
+    ///
+    /// As it is `Copy`, there is nothing to drop of those before one whose `try_from` panics.
+    #[must_use]
+    pub const fn whole() -> Self
+    where
+        T: TryFrom<i32> + Copy,
+    {
+        let mut reads = Self::UNKNOWN;
+        reads.known.coded.run = Some(run_at::<T>);
+        reads
     }
 
     /// Whether it is, for the defaults of `InputType`.
@@ -1981,6 +2049,17 @@ impl<T: InputType> Reads<T> {
         self.known
             .itself
             .then(|| unsafe { std::mem::transmute_copy::<&T, &T::RawValueType>(&value) })
+    }
+}
+
+impl<S: ReadFields + InputType> Reads<S> {
+    /// An input object that has no table of its own, such as a generic one.
+    #[must_use]
+    pub const fn fields(check: Option<CheckObject<S>>) -> Self {
+        let mut reads = Self::UNKNOWN;
+        reads.known.coded.read = Some(read_object_at::<S>);
+        reads.check = check;
+        reads
     }
 }
 
@@ -2026,7 +2105,7 @@ pub(crate) struct EnumHead {
     ty: TypeRef,
     name: ObjectName,
     names: &'static [&'static str],
-    /// One for each of these names, in a row.
+    /// The first of `len` values of `size` bytes in a row, one for each of these names.
     values: *const u8,
     len: usize,
     size: usize,
@@ -2042,6 +2121,10 @@ unsafe impl Sync for EnumHead {}
 
 impl EnumHead {
     const fn of<T: super::EnumType>(ty: TypeRef, name: ObjectName) -> Self {
+        assert!(
+            T::NAMES.len() == T::VALUES.len(),
+            "an enum has to have a name for each value, and a value for each name"
+        );
         Self {
             ty,
             name,
@@ -2213,15 +2296,12 @@ impl<T: InputType> Reads<Arc<T>> {
     pub(crate) const fn shared() -> Self {
         Self::by(Ops::new(
             const {
-                assert!(
-                    align_of::<T>() <= 128,
-                    "there is no input type in an `Arc` with an alignment of more than 128"
-                );
                 &ReadOps {
                     gone: Gone::By(drop_arc_at::<T>),
                     ..ReadOps::of::<Arc<T>>(How::Shared {
                         inner: ops_of::<T>(),
                         make: arc_at::<T>,
+                        align: Alignment::of::<T>(),
                         step: step_into_arc::<T>(),
                     })
                 }
@@ -2376,8 +2456,8 @@ unsafe fn arc_at<T>(to: *mut u8, value: *const u8) {
 ///
 /// # Safety
 ///
-/// There is one at `value`, and it is not used again.
-unsafe fn into_arc(value: *const u8, size: usize, align: usize) -> *const u8 {
+/// There is one at `value`, and it is not used again. `align` is that of its type.
+unsafe fn into_arc(value: *const u8, size: usize, align: Alignment) -> *const u8 {
     /// # Safety
     ///
     /// As above, for a value aligned like `U`, and `size` is a multiple of that of a `U`.
@@ -2393,14 +2473,47 @@ unsafe fn into_arc(value: *const u8, size: usize, align: usize) -> *const u8 {
     // SAFETY: as above. The size of every type is a multiple of its alignment.
     unsafe {
         match align {
-            1 => by::<Aligned1>(value, size),
-            2 => by::<Aligned2>(value, size),
-            4 => by::<Aligned4>(value, size),
-            8 => by::<Aligned8>(value, size),
-            16 => by::<Aligned16>(value, size),
-            32 => by::<Aligned32>(value, size),
-            64 => by::<Aligned64>(value, size),
-            _ => by::<Aligned128>(value, size),
+            Alignment::Of1 => by::<Aligned1>(value, size),
+            Alignment::Of2 => by::<Aligned2>(value, size),
+            Alignment::Of4 => by::<Aligned4>(value, size),
+            Alignment::Of8 => by::<Aligned8>(value, size),
+            Alignment::Of16 => by::<Aligned16>(value, size),
+            Alignment::Of32 => by::<Aligned32>(value, size),
+            Alignment::Of64 => by::<Aligned64>(value, size),
+            Alignment::Of128 => by::<Aligned128>(value, size),
+        }
+    }
+}
+
+/// The alignment of a type that there is an [`Arc`] of. There is code for each.
+#[derive(Clone, Copy)]
+enum Alignment {
+    Of1,
+    Of2,
+    Of4,
+    Of8,
+    Of16,
+    Of32,
+    Of64,
+    Of128,
+}
+
+impl Alignment {
+    /// # Panics
+    ///
+    /// If there is no code for it, which makes it an error of the compiler: it is for
+    /// constants.
+    const fn of<T>() -> Self {
+        match align_of::<T>() {
+            1 => Self::Of1,
+            2 => Self::Of2,
+            4 => Self::Of4,
+            8 => Self::Of8,
+            16 => Self::Of16,
+            32 => Self::Of32,
+            64 => Self::Of64,
+            128 => Self::Of128,
+            _ => panic!("there is no input type in an `Arc` with an alignment of more than 128"),
         }
     }
 }
@@ -2465,6 +2578,25 @@ unsafe fn read_at<T: InputType>(
         // SAFETY: as above.
         Err(error) => Some(unsafe { std::ptr::read(error) }),
     }
+}
+
+/// It is a [`ReadRun`]: a place is written for each that it counts, from the first on.
+///
+/// # Safety
+///
+/// There is room for as many `T` as there are values at `to`.
+unsafe fn run_at<T: TryFrom<i32> + Copy>(to: *mut u8, values: &[Value]) -> usize {
+    // SAFETY: there is room for so many, of which nothing says that they are written.
+    let room = unsafe { std::slice::from_raw_parts_mut(to.cast::<MaybeUninit<T>>(), values.len()) };
+    let mut len = 0;
+    for (place, value) in room.iter_mut().zip(values) {
+        let Some(number) = plain_whole(value) else {
+            break;
+        };
+        place.write(number);
+        len += 1;
+    }
+    len
 }
 
 /// # Safety
@@ -2685,20 +2817,109 @@ const fn gives_flattened(given: &[Given]) -> bool {
     false
 }
 
+/// The function of a [`CheckObject`], for the object at an address. Whoever calls it says that
+/// there is one, of the type that the function is for.
+type CheckObjectAt = unsafe fn(*const u8) -> Option<Box<InputErrorParts>>;
+
+/// What is known of an input object that is asked to read itself.
+struct CodedObject {
+    name: ObjectName,
+    fields: &'static [ReadField],
+    flattened: bool,
+    check: Option<CheckObjectAt>,
+    gone: Gone,
+}
+
+impl CodedObject {
+    /// It is right about `S`: a [`Fields`] of `S` is only made by who says that it has all
+    /// fields of `S`, each one once, with its place and its type.
+    const fn of<S: ReadFields + InputType>() -> Self {
+        let fields = S::FIELDS.entries().fields;
+        Self {
+            name: ObjectName::Code(S::type_name),
+            fields,
+            flattened: any_flattened(fields),
+            check: match S::READS.check {
+                // SAFETY: a reference is passed as a pointer is, the rest of the two types is
+                // the same, and who calls it knows that there is an `S`.
+                Some(check) => {
+                    Some(unsafe { std::mem::transmute::<CheckObject<S>, CheckObjectAt>(check) })
+                }
+                None => None,
+            },
+            gone: dropped_by::<S>(),
+        }
+    }
+
+    /// Reads the object into `to`. It is there unless an error is returned.
+    ///
+    /// # Safety
+    ///
+    /// It is right about a struct that there is room for at `to`.
+    unsafe fn read(&self, to: *mut u8, value: &mut Supplied<'_>) -> Option<Box<InputErrorParts>> {
+        // SAFETY: there is room for the struct that the fields are right about.
+        let error = unsafe { read_whole(value, self.fields, self.flattened, self.name, to) };
+        match self.check {
+            // SAFETY: there was no error, so the object is there. Nobody has it yet, and the
+            // two were made for the same type.
+            Some(check) if error.is_none() => unsafe { self.checked(check, to) },
+            _ => error,
+        }
+    }
+
+    /// Says what is wrong with the object at `at`, which is gone then.
+    ///
+    /// # Safety
+    ///
+    /// There is one, nothing else uses it, and `check` is for its type.
+    #[inline(never)]
+    unsafe fn checked(&self, check: CheckObjectAt, at: *mut u8) -> Option<Box<InputErrorParts>> {
+        /// An object that is dropped with it, also if there is a panic.
+        struct Placed(*mut u8, Gone);
+
+        impl Drop for Placed {
+            fn drop(&mut self) {
+                if let Gone::By(drop) = self.1 {
+                    // SAFETY: the object is there, and `checked` forgets this if it is
+                    // to stay.
+                    unsafe { drop(self.0) };
+                }
+            }
+        }
+
+        let object = Placed(at, self.gone);
+        // SAFETY: the object is there, and `check` is for its type.
+        let error = unsafe { check(at) };
+        if error.is_none() {
+            std::mem::forget(object);
+        } else {
+            // As in `read_all`: before the error is returned.
+            drop(object);
+        }
+        error
+    }
+}
+
+/// # Safety
+///
+/// There is room for an `S` at `to`. It is there unless an error is returned.
+unsafe fn read_object_at<S: ReadFields + InputType>(
+    to: *mut u8,
+    value: &mut Supplied<'_>,
+) -> Option<Box<InputErrorParts>> {
+    // SAFETY: there is room for an `S`, and `CodedObject::of` is right about it.
+    unsafe { const { &CodedObject::of::<S>() }.read(to, value) }
+}
+
 /// Reads an input object.
 #[doc(hidden)]
 pub fn read_object<S: ReadFields + InputType>(
     value: &mut Supplied<'_>,
 ) -> Result<S, Box<InputErrorParts>> {
     let mut object = MaybeUninit::<S>::uninit();
-    let (fields, flattened) = const {
-        let fields = S::FIELDS.entries().fields;
-        (fields, any_flattened(fields))
-    };
-    let start = object.as_mut_ptr().cast();
-    // SAFETY: `S::FIELDS` is right about `S`, and there is room for one.
-    match unsafe { read_all(value, fields, flattened, &S::type_name, start) } {
-        // SAFETY: there was no error, so every field is there.
+    // SAFETY: there is room for one.
+    match unsafe { read_object_at::<S>(object.as_mut_ptr().cast(), value) } {
+        // SAFETY: there was no error, so it is there.
         None => Ok(unsafe { object.assume_init() }),
         Some(error) => Err(error),
     }
@@ -2718,8 +2939,51 @@ impl Drop for Filled {
     }
 }
 
+/// Reads the fields of an input object into `object`, of which one is `flattened` or not.
+/// All of them are there unless an error is returned, and none is with one.
+///
+/// # Safety
+///
+/// `fields` is right about a struct that there is room for at `object`.
+#[inline(always)]
+unsafe fn read_whole(
+    value: &mut Supplied<'_>,
+    fields: &'static [ReadField],
+    flattened: bool,
+    type_name: ObjectName,
+    object: *mut u8,
+) -> Option<Box<InputErrorParts>> {
+    if flattened {
+        // SAFETY: as above.
+        return unsafe { read_lent(value, fields, type_name, object) };
+    }
+    // SAFETY: as above.
+    unsafe { read_all(value, fields, type_name, object) }
+}
+
+/// The same for an object with a flattened field. That one reads the whole object, so the
+/// others leave their values in it.
+///
+/// # Safety
+///
+/// As above.
+#[inline(never)]
+unsafe fn read_lent(
+    value: &Supplied<'_>,
+    fields: &'static [ReadField],
+    type_name: ObjectName,
+    object: *mut u8,
+) -> Option<Box<InputErrorParts>> {
+    // SAFETY: as above.
+    unsafe { read_all(&mut value.lend(), fields, type_name, object) }
+}
+
 /// Reads the fields into `object`, up to the first error. Without one all of them are
 /// there, and with one none is.
+///
+/// This is on the stack once for each object in another one. So are [`read_into`],
+/// [`read_behind`] and [`read_list`]: what only an error or few fields need is in
+/// functions of its own, whose variables are not there while a field is read.
 ///
 /// # Safety
 ///
@@ -2727,31 +2991,19 @@ impl Drop for Filled {
 unsafe fn read_all(
     value: &mut Supplied<'_>,
     fields: &'static [ReadField],
-    flattened: bool,
-    type_name: &dyn Fn() -> Cow<'static, str>,
+    type_name: ObjectName,
     object: *mut u8,
 ) -> Option<Box<InputErrorParts>> {
     if !value.is_object() {
-        return Some(value.unexpected(type_name()));
-    }
-    if flattened && matches!(value.from, Source::Owned(_)) {
-        // Such a field reads the whole object, so the others leave their values in it.
-        // SAFETY: as for this.
-        return unsafe { read_all(&mut value.lend(), fields, flattened, type_name, object) };
+        return Some(value.unexpected(type_name.get()));
     }
     let mut filled = Filled {
         object,
         fields: &[],
     };
     for (index, field) in fields.iter().enumerate() {
-        let ReadField {
-            name, ops, options, ..
-        } = field;
-        let mut value = match options.role {
-            Role::Named => value.field(name),
-            Role::Flattened => value.lend(),
-            Role::Skipped => value.part(Source::Absent),
-        };
+        let options = &field.options;
+        let mut value = field.value(value);
         let given = !matches!(value.from, Source::Absent) || options.default.is_none();
         // SAFETY: `fields` is right, so there is room for the field, and nothing is
         // there yet, since each one is in there once.
@@ -2762,35 +3014,77 @@ unsafe fn read_all(
                 put_default(preset, &value, &fields[..=index], field, at, &mut filled)
             },
             // SAFETY: as above.
-            _ => unsafe { read_one(ops.get(), at, &mut value) },
+            _ => unsafe { read_one(field.ops.get(), at, &mut value) },
         };
-        let refusal = match read {
-            Some(error) => Some(Refusal {
-                error,
-                from: ops.get().name(),
-            }),
+        let error = match read {
+            Some(error) => Some(field.wrong(error, type_name)),
             None => {
                 filled.fields = &fields[..=index];
-                // SAFETY: the field is there now, and nothing else uses it.
-                options
-                    .check
-                    .and_then(|check| unsafe { check.of(at, given) })
+                match options.check {
+                    // SAFETY: the field is there now, and nothing else uses it.
+                    Some(check) => unsafe { field.checked(check, at, given, type_name) },
+                    None => None,
+                }
             }
         };
-        if let Some(Refusal { error, from }) = refusal {
-            let name = (options.role == Role::Named).then_some(*name);
-            let mut error = error.in_object(name, from, type_name());
-            if options.secret {
-                error.hide_value();
-            }
+        if error.is_some() {
             // Before the error is returned: it would stay in memory if one of them panics
             // after that.
             drop(filled);
-            return Some(error);
+            return error;
         }
     }
     std::mem::forget(filled);
     None
+}
+
+impl ReadField {
+    /// The value of this field in `object`.
+    #[inline]
+    fn value<'a>(&self, object: &'a mut Supplied<'_>) -> Supplied<'a> {
+        match self.options.role {
+            Role::Named => object.field(self.name),
+            Role::Flattened => object.lend(),
+            Role::Skipped => object.part(Source::Absent),
+        }
+    }
+
+    /// The error of the value of this field, as that of the object.
+    #[cold]
+    #[inline(never)]
+    fn wrong(&self, error: Box<InputErrorParts>, object: ObjectName) -> Box<InputErrorParts> {
+        let from = self.ops.get().name();
+        self.refused(Refusal { error, from }, object)
+    }
+
+    /// The error of `check`, if there is one.
+    ///
+    /// # Safety
+    ///
+    /// The field is at `at`, `check` is for it, and nothing else uses it.
+    #[inline(never)]
+    unsafe fn checked(
+        &self,
+        check: Check,
+        at: *mut u8,
+        given: bool,
+        object: ObjectName,
+    ) -> Option<Box<InputErrorParts>> {
+        // SAFETY: as above.
+        let refusal = unsafe { check.of(at, given) }?;
+        Some(self.refused(refusal, object))
+    }
+
+    #[cold]
+    fn refused(&self, refusal: Refusal, object: ObjectName) -> Box<InputErrorParts> {
+        let Refusal { error, from } = refusal;
+        let name = (self.options.role == Role::Named).then_some(self.name);
+        let mut error = error.in_object(name, from, object.get());
+        if self.options.secret {
+            error.hide_value();
+        }
+        error
+    }
 }
 
 /// Puts the default of a field at `at`, and counts it. `value` is that of the field, which
@@ -2863,18 +3157,22 @@ impl Room {
         /// longer one, whoever sent it has to send what is right first.
         const FIRST: usize = 1024;
 
+        // Then they take no more than the values that they are read from, which are there.
+        let small = self.ops.size <= size_of::<Value>();
         let room = self
             .room
             .saturating_mul(2)
             .max(FIRST / self.ops.size.clamp(1, FIRST / 4))
+            .max(if small { all } else { 0 })
             .min(all)
             .max(self.len + 1);
         let (Some(old), Some(new)) = (self.ops.layout(self.room), self.ops.layout(room)) else {
             return false;
         };
         if new.size() > 0 {
-            // SAFETY: neither has the size 0, and the memory there is, if there is
-            // any, was allocated here with the layout `old`.
+            // SAFETY: `new` does not have the size 0. If `old` has not either, there is
+            // memory, which was allocated here with that layout, and the alignment of the
+            // two is the same.
             let start = unsafe {
                 if old.size() == 0 {
                     alloc::alloc(new)
@@ -2893,15 +3191,15 @@ impl Room {
 
     /// Reads one more. It has counted with the list it is in, or as the list that is made
     /// around it, so the room for it has as well.
-    #[inline]
+    // Always, as it is called for what is in another value: it would be on the stack once
+    // more for each of them.
+    #[inline(always)]
     fn read(&mut self, all: usize, value: &mut Supplied<'_>) -> Option<Box<InputErrorParts>> {
         if self.len == self.room && !self.grow(all) {
-            return Some(InputErrorParts::new(
-                "There are too many items.".to_owned(),
-                None,
-            ));
+            return Some(too_many_items());
         }
-        // SAFETY: there is room for one more after the `len` that are there.
+        // SAFETY: there is room for one more after the `len` that are there, of the type
+        // that `ops` is for.
         let error = unsafe {
             let at = self.start.add(self.len * self.ops.size);
             read_one(self.ops, at, value)
@@ -2912,11 +3210,73 @@ impl Room {
         error
     }
 
+    /// Reads the first of `values`, up to one that `read` leaves to [`read`](Self::read).
+    /// Those that are in here are the first of them already.
+    ///
+    /// # Safety
+    ///
+    /// `read` is for the type of the values in here, and does what [`ReadRun`] says.
+    #[inline(never)]
+    unsafe fn read_run(&mut self, read: ReadRun, values: &[Value]) {
+        while let Some(rest) = values.get(self.len..).filter(|rest| !rest.is_empty()) {
+            if self.len == self.room && !self.grow(values.len()) {
+                return;
+            }
+            let rest = rest.get(..self.room - self.len).unwrap_or(rest);
+            // SAFETY: there is room for `rest` after the `len` that are there.
+            let len = unsafe { read(self.start.add(self.len * self.ops.size), rest) };
+            debug_assert!(len <= rest.len(), "it says that more are there than can be");
+            // So many are there, as `read` says.
+            self.len += len;
+            if len < rest.len() {
+                return;
+            }
+        }
+    }
+
+    /// Reads the first items of a list if there is a quicker way for them, and says how
+    /// many there are to be.
+    #[inline]
+    fn start_with(&mut self, values: &[Value]) -> usize {
+        if let How::Code { run: Some(run), .. } = self.ops.how {
+            // SAFETY: `ops` is what `coded_of` made for the type of the values in here, with
+            // the function that the `Reads` of the same type has.
+            unsafe { self.read_run(run, values) };
+        }
+        values.len()
+    }
+
+    /// Makes an `Arc` of the only value at `to`.
+    ///
+    /// # Safety
+    ///
+    /// It is there, `make` is for an `Arc` of its type, `align` is that of its type, and
+    /// there is room for the `Arc`.
+    #[inline(never)]
+    unsafe fn into_shared(
+        mut self,
+        make: unsafe fn(*mut u8, *const u8),
+        align: Alignment,
+        to: *mut u8,
+    ) {
+        self.len = 0;
+        // SAFETY: the value is there, and this does not drop it any more. There is an
+        // `Arc` of just that size and alignment around it then: `Alignment` has no value for
+        // one that `into_arc` cannot do.
+        unsafe { make(to, into_arc(self.start, self.ops.size, align)) };
+    }
+
     /// The first of them, all of which are someone else's from now on, as is the
     /// memory.
     fn into_start(self) -> *mut u8 {
         ManuallyDrop::new(self).start
     }
+}
+
+#[cold]
+#[inline(never)]
+fn too_many_items() -> Box<InputErrorParts> {
+    InputErrorParts::new("There are too many items.".to_owned(), None)
 }
 
 impl Drop for Room {
@@ -2974,14 +3334,15 @@ impl ReadOps {
 /// # Safety
 ///
 /// As for [`read_into`].
-#[inline]
+// Always, as for `Room::read`.
+#[inline(always)]
 unsafe fn read_one(
     ops: &'static ReadOps,
     to: *mut u8,
     value: &mut Supplied<'_>,
 ) -> Option<Box<InputErrorParts>> {
     if let How::Code { read, .. } = ops.how {
-        // SAFETY: as above.
+        // SAFETY: as above, and `coded_of` has the function from the type of `ops`.
         return unsafe { read(to, value) };
     }
     // SAFETY: as above.
@@ -2998,64 +3359,87 @@ unsafe fn read_into(
     to: *mut u8,
     value: &mut Supplied<'_>,
 ) -> Option<Box<InputErrorParts>> {
-    match &ops.how {
-        // SAFETY: as above.
-        How::Code { read, .. } => unsafe { read(to, value) },
-        // SAFETY: as above. The fields are those of the type, as `ReadTable` says.
-        How::Object {
-            fields,
-            flattened,
-            name,
-            ..
-        } => unsafe { read_all(value, fields, *flattened, &|| name.get(), to) },
-        How::Enum(head) => {
-            let EnumHead {
-                name,
-                names,
-                values,
-                len,
-                ..
-            } = head.get();
-            let mut index = 0;
-            let error = find_name(value, names, *len, &|| name.get(), &mut index);
-            if error.is_none() {
-                // SAFETY: there is a value for each name, which can be copied.
-                // It is not read as a number: nobody says that all of it was written.
-                unsafe {
-                    match ops.size {
-                        // As nearly every enum is, and there is no call for it then.
-                        1 => values.add(index).copy_to_nonoverlapping(to, 1),
-                        size => values.add(index * size).copy_to_nonoverlapping(to, size),
-                    }
-                };
-            }
-            error
-        }
+    // An `Option` has room for what it is of. That is there then, and `some` turns it into
+    // the `Option`.
+    let (ops, some) = match &ops.how {
         How::Nullable {
             inner, none, some, ..
         } => {
-            // SAFETY: an `Option` has room for what it is of. That is there then, and
-            // `some` turns it into the `Option`. A `None` has nothing in it that cannot be
-            // copied.
-            unsafe {
-                if value.is_null() {
-                    none.copy_to_nonoverlapping(to, ops.size);
-                    return None;
-                }
-                let error = read_one(inner.get(), to, value);
-                if error.is_none()
-                    && let Some(some) = some
-                {
-                    some(to);
-                }
-                error
+            if value.is_null() {
+                // SAFETY: as above. A `None` has nothing in it that cannot be copied.
+                unsafe { none.copy_to_nonoverlapping(to, ops.size) };
+                return None;
             }
+            (inner.get(), *some)
         }
-        // SAFETY: as above.
-        How::Boxed(_) | How::Shared { .. } => unsafe { read_behind(ops, to, value) },
-        // SAFETY: as above.
-        How::List { inner, make, .. } => unsafe { read_list(ops, inner.get(), *make, to, value) },
+        _ => (ops, None),
+    };
+    // SAFETY: there is room for a value of the type of these `ops`, also if they are of
+    // what is in an `Option`, and what is in them was made for that type.
+    let error = unsafe {
+        match &ops.how {
+            How::Code { read, .. } => read(to, value),
+            // The fields are those of the type, as `ReadTable` says.
+            How::Object {
+                fields,
+                flattened,
+                name,
+                ..
+            } => read_whole(value, fields, *flattened, *name, to),
+            How::Enum(head) => read_enum(head.get(), to, value),
+            // An `Option` in another one.
+            How::Nullable { .. } => read_into(ops, to, value),
+            How::Boxed(_) | How::Shared { .. } => read_behind(ops, to, value),
+            How::List { .. } => read_list(ops, to, value),
+        }
+    };
+    if let Some(some) = some
+        && error.is_none()
+    {
+        // SAFETY: the value is there.
+        unsafe { some(to) };
     }
+    error
+}
+
+/// Reads an enum.
+///
+/// # Safety
+///
+/// There is room for a value of the type that `head` is for.
+#[inline(never)]
+unsafe fn read_enum(
+    head: &'static EnumHead,
+    to: *mut u8,
+    value: &mut Supplied<'_>,
+) -> Option<Box<InputErrorParts>> {
+    let EnumHead {
+        name,
+        names,
+        values,
+        len,
+        size,
+        ..
+    } = head;
+    let mut index = 0;
+    if let Some(error) = find_name(value, names, *len, &|| name.get(), &mut index) {
+        return Some(error);
+    }
+    if index >= *len {
+        return Some(value.unexpected(name.get()));
+    }
+    // SAFETY: `index` is less than `len`, and `EnumHead::of` has `values` from a slice of so
+    // many values of the enum, which have `size` bytes and can be copied. There is room for
+    // one at `to`.
+    // It is not read as a number: nobody says that all of it was written.
+    unsafe {
+        match *size {
+            // As nearly every enum is, and there is no call for it then.
+            1 => values.add(index).copy_to_nonoverlapping(to, 1),
+            size => values.add(index * size).copy_to_nonoverlapping(to, size),
+        }
+    };
+    None
 }
 
 /// Reads what a `Box` or an `Arc` is of, and nothing for any other type.
@@ -3071,7 +3455,9 @@ unsafe fn read_behind(
 ) -> Option<Box<InputErrorParts>> {
     let (inner, make) = match ops.how {
         How::Boxed(inner) => (inner, None),
-        How::Shared { inner, make, .. } => (inner, Some(make)),
+        How::Shared {
+            inner, make, align, ..
+        } => (inner, Some((make, align))),
         _ => return Some(value.unexpected(ops.name())),
     };
     let mut room = Room::new(inner.get());
@@ -3085,58 +3471,53 @@ unsafe fn read_behind(
         // SAFETY: a `Box` is a pointer to a value in memory of the global allocator
         // with the layout of the value, which is what is in `room`.
         None => unsafe { to.cast::<*mut u8>().write(room.into_start()) },
-        Some(make) => {
-            room.len = 0;
-            let ReadOps { size, align, .. } = *room.ops;
-            // SAFETY: the value is there, and `room` does not drop it any more. There is an
-            // `Arc` of just that size and alignment around it then.
-            unsafe { make(to, into_arc(room.start, size, align)) };
-        }
+        // SAFETY: the value is there, `to` has room for the `Arc`, and `make` and `align` are
+        // for the type of it.
+        Some((make, align)) => unsafe { room.into_shared(make, align, to) },
     }
     None
 }
 
-/// Reads a list. A value that is neither a list nor null stands for a list of one.
+/// Reads a list, and nothing for any other type. A value that is neither a list nor null
+/// stands for a list of one.
 ///
 /// # Safety
 ///
-/// There is room for a `Vec` of values of the type of `inner`, which `make` is for.
+/// As for [`read_into`].
 #[inline(never)]
 unsafe fn read_list(
     ops: &'static ReadOps,
-    inner: &'static ReadOps,
-    make: unsafe fn(*mut u8, *mut u8, usize, usize),
     to: *mut u8,
     value: &mut Supplied<'_>,
 ) -> Option<Box<InputErrorParts>> {
-    let mut items = Room::new(inner);
-    let wrong = |error: Box<InputErrorParts>, index| error.in_list(index, inner.name(), ops.name());
-    let mut read = |all, value: &mut Supplied<'_>| {
-        let error = items.read(all, value);
-        error.map(|error| wrong(error, Some(items.len)))
+    let How::List { inner, make, .. } = ops.how else {
+        return Some(value.unexpected(ops.name()));
     };
-    let (counted, charged) = (value.values(), value.charged());
-    let supplied = |from| Supplied::new(from, counted, charged.part());
-    let error = match &mut value.from {
-        Source::Lent(Value::List(values)) => values
-            .iter()
-            .find_map(|value| read(values.len(), &mut supplied(Source::Lent(value)))),
-        Source::Owned(Value::List(values)) => {
-            let all = values.len();
-            values
-                .iter_mut()
-                .find_map(|value| read(all, &mut supplied(Source::Owned(std::mem::take(value)))))
-        }
-        Source::WrittenList(values, env) => values.iter().find_map(|value| {
-            let value = Source::written_item(value, env);
-            read(values.len(), &mut supplied(value))
-        }),
-        Source::Absent | Source::Lent(Value::Null) | Source::Owned(Value::Null) => {
-            return Some(value.unexpected(ops.name()));
-        }
-        _ => match value.spend_list_of_one() {
-            Ok(_) => items.read(1, value).map(|error| wrong(error, None)),
+    let mut items = Room::new(inner.get());
+    let all = match &value.from {
+        Source::Lent(Value::List(values)) => Some(items.start_with(values)),
+        Source::Owned(Value::List(values)) => Some(items.start_with(values)),
+        Source::WrittenList(values, _) => Some(values.len()),
+        _ if value.is_null() => return Some(value.unexpected(ops.name())),
+        _ => None,
+    };
+    let error = match all {
+        None => match value.spend_list_of_one() {
+            Ok(_) => {
+                let error = items.read(1, value);
+                error.map(|error| wrong_item(error, None, ops))
+            }
             Err(error) => Some(error),
+        },
+        Some(all) => loop {
+            // Each one is there after a round.
+            let index = items.len;
+            let Some(mut item) = item_of(value, index) else {
+                break None;
+            };
+            if let Some(error) = items.read(all, &mut item) {
+                break Some(wrong_item(error, Some(index), ops));
+            }
         },
     };
     if error.is_some() {
@@ -3145,9 +3526,38 @@ unsafe fn read_list(
         return error;
     }
     let (len, room) = (items.len, items.room);
-    // SAFETY: `len` items are there, in memory for `room` of them.
+    // SAFETY: `len` items are there, in memory for `room` of them, and `make` is for
+    // their type.
     unsafe { make(to, items.into_start(), len, room) };
     None
+}
+
+/// The item of a list that is to be read next. What was owned is taken out of the list.
+#[inline]
+fn item_of<'a>(list: &'a mut Supplied<'_>, index: usize) -> Option<Supplied<'a>> {
+    let (values, charged) = (list.values(), list.charged());
+    let from = match &mut list.from {
+        Source::Lent(Value::List(values)) => Source::Lent(values.get(index)?),
+        Source::Owned(Value::List(values)) => Source::Owned(std::mem::take(values.get_mut(index)?)),
+        Source::WrittenList(values, env) => Source::written_item(values.get(index)?, env),
+        _ => return None,
+    };
+    Some(Supplied::new(from, values, charged))
+}
+
+/// The error of an item, as that of the list with the type of `ops`.
+#[cold]
+#[inline(never)]
+fn wrong_item(
+    error: Box<InputErrorParts>,
+    index: Option<usize>,
+    ops: &'static ReadOps,
+) -> Box<InputErrorParts> {
+    let item = match ops.how {
+        How::List { inner, .. } => inner.get().name(),
+        _ => Cow::Borrowed(""),
+    };
+    error.in_list(index, item, ops.name())
 }
 
 /// The value of what is at `at`, or the first error.
@@ -3395,8 +3805,8 @@ pub fn from_read<T>(value: Result<T, Box<InputErrorParts>>) -> InputValueResult<
 
 /// What the validator of an input object says.
 #[doc(hidden)]
-pub fn rejected<S, T>(error: InputValueError<T>) -> Result<S, Box<InputErrorParts>> {
-    Err(error.parts)
+pub fn rejected<T>(result: Result<(), InputValueError<T>>) -> Option<Box<InputErrorParts>> {
+    result.err().map(|error| error.parts)
 }
 
 /// The places of these fields of the struct that the pointer `$object` is for. It is for
@@ -4153,32 +4563,105 @@ mod tests {
         }
     }
 
-    impl InputType for Tracked {
-        type RawValueType = Self;
+    /// The same without a size, but with an alignment.
+    #[derive(Debug)]
+    struct Nothing(#[allow(dead_code)] [u64; 0]);
 
-        fn type_name() -> Cow<'static, str> {
-            "Tracked".into()
+    impl Nothing {
+        fn new(_: &str) -> Self {
+            LIVE.fetch_add(1, Ordering::Relaxed);
+            MADE.fetch_add(1, Ordering::Relaxed);
+            Self([])
         }
+    }
 
-        fn create_type_info(_: &mut crate::registry::Registry) -> crate::registry::Text {
-            "Tracked!".into()
+    impl Drop for Nothing {
+        fn drop(&mut self) {
+            LIVE.fetch_sub(1, Ordering::Relaxed);
         }
+    }
 
-        fn parse(value: Option<Value>) -> InputValueResult<Self> {
-            match value {
-                Some(Value::String(text)) if text == "panic" => panic!("asked for"),
-                Some(Value::String(text)) => Ok(Self::new(&text)),
-                value => Err(InputValueError::expected_type(value.unwrap_or_default())),
+    macro_rules! tracked {
+        ($($ty:ident)*) => {$(
+            impl InputType for $ty {
+                type RawValueType = Self;
+
+                fn type_name() -> Cow<'static, str> {
+                    stringify!($ty).into()
+                }
+
+                fn create_type_info(_: &mut crate::registry::Registry) -> crate::registry::Text {
+                    concat!(stringify!($ty), "!").into()
+                }
+
+                fn parse(value: Option<Value>) -> InputValueResult<Self> {
+                    match value {
+                        Some(Value::String(text)) if text == "panic" => panic!("asked for"),
+                        Some(Value::String(text)) => Ok(Self::new(&text)),
+                        value => Err(InputValueError::expected_type(value.unwrap_or_default())),
+                    }
+                }
+
+                fn to_value(&self) -> crate::Result<Value> {
+                    Ok(Value::Null)
+                }
+
+                fn as_raw_value(&self) -> Option<&Self> {
+                    Some(self)
+                }
             }
-        }
+        )*};
+    }
 
-        fn to_value(&self) -> crate::Result<Value> {
-            Ok(Value::Null)
-        }
+    /// The drop of it panics if it says so.
+    #[derive(Debug)]
+    struct Panicky(bool);
 
-        fn as_raw_value(&self) -> Option<&Self> {
-            Some(self)
+    impl Panicky {
+        fn new(text: &str) -> Self {
+            LIVE.fetch_add(1, Ordering::Relaxed);
+            MADE.fetch_add(1, Ordering::Relaxed);
+            Self(text == "panic later")
         }
+    }
+
+    impl Drop for Panicky {
+        fn drop(&mut self) {
+            LIVE.fetch_sub(1, Ordering::Relaxed);
+            assert!(!self.0, "asked for");
+        }
+    }
+
+    tracked!(Tracked Nothing Panicky);
+
+    /// Reads `value`, of which `made` parts are made, and all are dropped if it is not there.
+    fn check_drops<T: InputType>(value: Value, made: usize, is_there: bool) {
+        MADE.store(0, Ordering::Relaxed);
+        let said = value.to_string();
+        let read = catch_unwind(AssertUnwindSafe(|| {
+            T::read_value(&mut Supplied::from(Some(value))).ok()
+        }));
+        assert_eq!(matches!(read, Ok(Some(_))), is_there, "{said}");
+        assert_eq!(MADE.load(Ordering::Relaxed), made, "{said}");
+        let left = if is_there { made } else { 0 };
+        assert_eq!(LIVE.load(Ordering::Relaxed), left, "{said}");
+        drop(read);
+        assert_eq!(LIVE.load(Ordering::Relaxed), 0, "{said}");
+    }
+
+    /// The same for the value by itself, as what is in another one, and after `first`, which
+    /// is right and has `parts`.
+    fn check_drops_in_all<T: InputType>(
+        value: &Value,
+        made: usize,
+        is_there: bool,
+        (first, parts): (&Value, usize),
+    ) {
+        check_drops::<T>(value.clone(), made, is_there);
+        check_drops::<Option<Box<T>>>(value.clone(), made, is_there);
+        check_drops::<Arc<T>>(value.clone(), made, is_there);
+        let list = Value::List(vec![first.clone(), value.clone()]);
+        check_drops::<Vec<T>>(list, parts + made, is_there);
     }
 
     fn refuse(value: &mut Tracked) {
@@ -4227,6 +4710,586 @@ mod tests {
         }
     }
 
+    fn refuse_whole(object: &Checked) -> Result<(), &'static str> {
+        assert!(object.one.0 != "panic whole", "asked for");
+        if object.one.0 == "refused whole" {
+            return Err("not this one");
+        }
+        Ok(())
+    }
+
+    #[derive(InputObject, Debug)]
+    #[graphql(internal, validator = "refuse_whole")]
+    struct Checked {
+        one: Tracked,
+        #[allow(dead_code)]
+        two: Tracked,
+    }
+
+    /// The same for an object that is looked at once it is complete, by itself and as what
+    /// is in another value.
+    #[test]
+    fn what_a_validator_refuses_is_dropped() {
+        let _all = ALL.lock().unwrap();
+        for (value, made, is_there) in [
+            (value!({"one": "1", "two": "2"}), 2, true),
+            (value!({"one": "1", "two": 2}), 1, false),
+            (value!({"one": "refused whole", "two": "2"}), 2, false),
+            (value!({"one": "panic whole", "two": "2"}), 2, false),
+        ] {
+            let first = value!({"one": "1", "two": "2"});
+            check_drops_in_all::<Checked>(&value, made, is_there, (&first, 2));
+        }
+    }
+
+    #[derive(InputObject)]
+    #[graphql(
+        internal,
+        concrete(name = "EachTracked", params(Tracked)),
+        concrete(name = "EachNothing", params(Nothing))
+    )]
+    #[allow(dead_code)]
+    struct Each<T: InputType> {
+        first: Nothing,
+        one: T,
+        two: Nothing,
+        three: T,
+        last: Nothing,
+    }
+
+    fn refuse_each<T: InputType>(object: &EachChecked<T>) -> Result<(), &'static str> {
+        match object.refuse {
+            Some(1) => Err("not this one"),
+            Some(_) => panic!("asked for"),
+            None => Ok(()),
+        }
+    }
+
+    #[derive(InputObject)]
+    #[graphql(
+        internal,
+        validator = "refuse_each",
+        concrete(name = "EachTrackedChecked", params(Tracked)),
+        concrete(name = "EachNothingChecked", params(Nothing))
+    )]
+    #[allow(dead_code)]
+    struct EachChecked<T: InputType> {
+        refuse: Option<i32>,
+        first: Nothing,
+        one: T,
+        two: Nothing,
+        three: T,
+        last: Nothing,
+    }
+
+    /// A struct that is written up to any of its fields when that one is wrong or panics,
+    /// with fields that take no room, and of a type with a parameter.
+    #[test]
+    fn what_is_before_any_field_is_dropped() {
+        let _all = ALL.lock().unwrap();
+        let right = value!({"first": "", "one": "1", "two": "", "three": "3", "last": ""});
+        let first = (&right, 5);
+        check_drops_in_all::<Each<Tracked>>(&right, 5, true, first);
+        check_drops_in_all::<Each<Nothing>>(&right, 5, true, first);
+        check_drops_in_all::<EachChecked<Tracked>>(&right, 5, true, first);
+        check_drops_in_all::<EachChecked<Nothing>>(&right, 5, true, first);
+
+        let with = |name: &str, field: Value| {
+            let Value::Object(mut fields) = right.clone() else {
+                panic!("it is one");
+            };
+            fields.insert(Name::new(name), field);
+            Value::Object(fields)
+        };
+        for (made, name) in ["first", "one", "two", "three", "last"].iter().enumerate() {
+            for wrong in [value!(1), value!("panic")] {
+                let value = with(name, wrong);
+                check_drops_in_all::<Each<Tracked>>(&value, made, false, first);
+                check_drops_in_all::<Each<Nothing>>(&value, made, false, first);
+                check_drops_in_all::<EachChecked<Tracked>>(&value, made, false, first);
+                check_drops_in_all::<EachChecked<Nothing>>(&value, made, false, first);
+            }
+        }
+        for refuse in [1, 2] {
+            let value = with("refuse", value!(refuse));
+            check_drops_in_all::<EachChecked<Tracked>>(&value, 5, false, first);
+            check_drops_in_all::<EachChecked<Nothing>>(&value, 5, false, first);
+        }
+        check_drops::<Vec<Nothing>>(value!(["", "", ""]), 3, true);
+        check_drops::<Vec<Nothing>>(value!(["", "", 1]), 2, false);
+        check_drops::<Vec<Nothing>>(value!(["", "", "panic"]), 2, false);
+    }
+
+    #[derive(InputObject)]
+    #[graphql(internal)]
+    #[allow(dead_code)]
+    struct Outer {
+        one: Tracked,
+        #[graphql(flatten)]
+        inner: Inner,
+        three: Tracked,
+    }
+
+    #[derive(InputObject)]
+    #[graphql(internal)]
+    struct Inner {
+        one: Tracked,
+        #[allow(dead_code)]
+        two: Tracked,
+    }
+
+    /// A key that two objects read, as one is flattened into the other.
+    #[test]
+    fn a_field_of_two_objects() {
+        let _all = ALL.lock().unwrap();
+        let right = value!({"one": "1", "two": "2", "three": "3"});
+        let first = (&right, 4);
+        check_drops_in_all::<Outer>(&right, 4, true, first);
+        for (value, made) in [
+            (value!({"one": "1", "two": 2, "three": "3"}), 2),
+            (value!({"one": "1", "two": "panic", "three": "3"}), 2),
+            (value!({"one": "1", "two": "2", "three": 3}), 3),
+            (value!({"one": "1", "two": "2", "three": "panic"}), 3),
+        ] {
+            check_drops_in_all::<Outer>(&value, made, false, first);
+            // Larger than a value, so the list grows on the way, with those in it.
+            assert!(size_of::<Outer>() > size_of::<Value>());
+            let mut list = vec![right.clone(); 30];
+            check_drops::<Vec<Outer>>(Value::List(list.clone()), 120, true);
+            list.push(value);
+            check_drops::<Vec<Outer>>(Value::List(list), 120 + made, false);
+        }
+    }
+
+    /// JSON can have a key twice. The last one counts, and is read once.
+    #[test]
+    fn a_key_that_is_there_twice() {
+        let _all = ALL.lock().unwrap();
+        let json = r#"{"one": "1", "two": "2", "one": "3"}"#;
+        let value: Value = graphql_turbo_value::json::from_str(json).unwrap();
+        let read = Inner::read_value(&mut Supplied::from(Some(value.clone())));
+        assert_eq!(read.ok().unwrap().one.0, "3");
+        check_drops::<Inner>(value, 2, true);
+    }
+
+    /// It takes no room.
+    #[derive(Enum, Copy, Clone, Debug, Eq, PartialEq)]
+    #[graphql(internal)]
+    enum Only {
+        One,
+    }
+
+    /// Of more than one byte, most of which `One` leaves zero.
+    #[derive(Enum, Copy, Clone, Debug, Eq, PartialEq)]
+    #[graphql(internal)]
+    #[repr(u32)]
+    enum Large {
+        One = 1,
+        Most = u32::MAX,
+    }
+
+    #[test]
+    fn enums_of_other_sizes() {
+        assert_eq!((size_of::<Only>(), size_of::<Large>()), (0, 4));
+        let names = Value::List(vec![Value::Enum(Name::new("ONE")), Value::Null]);
+        assert_eq!(list_of(&names).ok(), Some(vec![Some(Only::One), None]));
+        assert_eq!(list_of(&names).ok(), Some(vec![Some(Large::One), None]));
+        assert!(list_of::<Only>(&names).is_err());
+        let names = Value::List(
+            ["ONE", "MOST"]
+                .map(|name| Value::Enum(Name::new(name)))
+                .into(),
+        );
+        assert_eq!(list_of(&names).ok(), Some(vec![Large::One, Large::Most]));
+        assert!(list_of::<Only>(&names).is_err());
+    }
+
+    #[expect(clippy::unnecessary_wraps, reason = "it is a validator")]
+    fn refuse_all(object: &DropPanics) -> Result<(), &'static str> {
+        if object.refuse.is_some() {
+            return Err("not this one");
+        }
+        Ok(())
+    }
+
+    #[derive(InputObject)]
+    #[graphql(internal, validator = "refuse_all")]
+    #[allow(dead_code)]
+    struct DropPanics {
+        refuse: Option<i32>,
+        a: Panicky,
+        b: Panicky,
+        c: Panicky,
+    }
+
+    /// The others are dropped all the same, and so is the error.
+    #[test]
+    fn a_refused_object_whose_drop_panics() {
+        let _all = ALL.lock().unwrap();
+        let right = value!({"a": "", "b": "", "c": ""});
+        for (value, made) in [
+            (
+                value!({"refuse": 1, "a": "panic later", "b": "", "c": ""}),
+                3,
+            ),
+            (
+                value!({"refuse": 1, "a": "", "b": "panic later", "c": ""}),
+                3,
+            ),
+            // Before there is an object to refuse.
+            (value!({"a": "panic later", "b": "", "c": 1}), 2),
+            (value!({"a": "", "b": "panic later", "c": 1}), 2),
+        ] {
+            check_drops_in_all::<DropPanics>(&value, made, false, (&right, 3));
+        }
+    }
+
+    /// An enum by hand. With another number of names than of values it would not compile.
+    #[derive(Copy, Clone, Debug, Eq, PartialEq)]
+    struct Odd(u8);
+
+    impl crate::resolver_utils::EnumType for Odd {
+        const NAMES: &'static [&'static str] = &["ONE", "THREE"];
+        const VALUES: &'static [Self] = &[Self(1), Self(3)];
+    }
+
+    impl InputType for Odd {
+        type RawValueType = Self;
+        const READS: Reads<Self> = Reads::enumeration();
+
+        fn type_name() -> Cow<'static, str> {
+            "Odd".into()
+        }
+
+        fn create_type_info(_: &mut crate::registry::Registry) -> crate::registry::Text {
+            "Odd!".into()
+        }
+    }
+
+    #[test]
+    fn an_enum_by_hand() {
+        let names = |names: &[&str]| {
+            let names = names.iter().map(|name| Value::Enum(Name::new(name)));
+            Value::List(names.collect())
+        };
+        let read = list_of::<Odd>(&names(&["THREE", "ONE"]));
+        assert_eq!(read.ok(), Some(vec![Odd(3), Odd(1)]));
+        assert!(list_of::<Odd>(&names(&["ONE", "FIVE"])).is_err());
+    }
+
+    fn refuse_aligned(object: &AlignedChecked) -> Result<(), &'static str> {
+        assert!(std::ptr::from_ref(object).addr().is_multiple_of(64));
+        match object.number {
+            1 => Err("not this one"),
+            2 => panic!("asked for"),
+            _ => Ok(()),
+        }
+    }
+
+    #[derive(InputObject)]
+    #[graphql(internal, validator = "refuse_aligned")]
+    #[repr(align(64))]
+    struct AlignedChecked {
+        #[allow(dead_code)]
+        text: Tracked,
+        number: i64,
+    }
+
+    #[test]
+    fn an_aligned_validated_object_in_an_arc() {
+        let _all = ALL.lock().unwrap();
+        let right = value!({"text": "", "number": 3});
+        for (number, is_there) in [(3, true), (1, false), (2, false)] {
+            let value = value!({"text": "", "number": number});
+            check_drops_in_all::<AlignedChecked>(&value, 1, is_there, (&right, 1));
+            check_drops::<Option<AlignedChecked>>(value, 1, is_there);
+        }
+        let read = Arc::<AlignedChecked>::read_value(&mut Supplied::from(Some(right)));
+        let read = read.ok().unwrap();
+        assert!(Arc::as_ptr(&read).addr().is_multiple_of(64));
+        assert_eq!(read.number, 3);
+    }
+
+    static OWN: AtomicUsize = AtomicUsize::new(0);
+
+    fn refuse_own(object: &Own) -> Result<(), &'static str> {
+        match object.a.0.as_str() {
+            "refused" => Err("not this one"),
+            "panic later" => panic!("asked for"),
+            _ => Ok(()),
+        }
+    }
+
+    #[derive(InputObject)]
+    #[graphql(internal, validator = "refuse_own")]
+    struct Own {
+        a: Tracked,
+        #[allow(dead_code)]
+        b: Tracked,
+    }
+
+    impl Drop for Own {
+        fn drop(&mut self) {
+            OWN.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Its own drop runs for an object that was complete, and for no other.
+    #[test]
+    fn a_validated_object_with_its_own_drop() {
+        fn check<T: InputType>(value: &Value, made: usize, is_there: bool, dropped: usize) {
+            OWN.store(0, Ordering::Relaxed);
+            check_drops::<T>(value.clone(), made, is_there);
+            assert_eq!(OWN.load(Ordering::Relaxed), dropped, "{value}");
+        }
+
+        let _all = ALL.lock().unwrap();
+        let right = value!({"a": "", "b": ""});
+        for (value, made, is_there, dropped) in [
+            (right.clone(), 2, true, 1),
+            (value!({"a": "", "b": 1}), 1, false, 0),
+            (value!({"a": "", "b": "panic"}), 1, false, 0),
+            (value!({"a": "refused", "b": ""}), 2, false, 1),
+            (value!({"a": "panic later", "b": ""}), 2, false, 1),
+        ] {
+            check::<Own>(&value, made, is_there, dropped);
+            check::<Option<Box<Own>>>(&value, made, is_there, dropped);
+            check::<Arc<Own>>(&value, made, is_there, dropped);
+            let list = Value::List(vec![right.clone(), value]);
+            check::<Vec<Own>>(&list, 2 + made, is_there, 1 + dropped);
+        }
+    }
+
+    #[derive(InputObject)]
+    #[graphql(internal)]
+    #[allow(dead_code)]
+    struct OuterChecked {
+        one: Tracked,
+        #[graphql(flatten)]
+        inner: Checked,
+        last: Tracked,
+    }
+
+    #[test]
+    fn a_flattened_object_with_a_validator() {
+        let _all = ALL.lock().unwrap();
+        let right = value!({"one": "", "two": "", "last": ""});
+        for (value, made, is_there) in [
+            (right.clone(), 4, true),
+            (
+                value!({"one": "refused whole", "two": "", "last": ""}),
+                3,
+                false,
+            ),
+            (
+                value!({"one": "panic whole", "two": "", "last": ""}),
+                3,
+                false,
+            ),
+            (value!({"one": "", "two": "", "last": 1}), 3, false),
+            (value!({"one": "", "two": "", "last": "panic"}), 3, false),
+        ] {
+            check_drops_in_all::<OuterChecked>(&value, made, is_there, (&right, 4));
+        }
+    }
+
+    fn refuse_one(object: &Defaults) -> Result<(), &'static str> {
+        if object.c == 1 {
+            return Err("not this one");
+        }
+        Ok(())
+    }
+
+    #[derive(InputObject)]
+    #[graphql(internal, validator = "refuse_one")]
+    #[allow(dead_code)]
+    struct Defaults {
+        a: Tracked,
+        #[graphql(default_with = "vec![Tracked::new(\"\"), Tracked::new(\"\")]")]
+        b: Vec<Tracked>,
+        c: i32,
+    }
+
+    #[test]
+    fn a_validated_object_with_defaults() {
+        use crate::{
+            Variables,
+            budget::{Counters, Meter, Requested},
+        };
+
+        let _all = ALL.lock().unwrap();
+        let right = value!({"a": "", "c": 2});
+        let first = (&right, 3);
+        check_drops_in_all::<Defaults>(&right, 3, true, first);
+        check_drops_in_all::<Defaults>(&value!({"a": "", "c": "x"}), 3, false, first);
+        check_drops_in_all::<Defaults>(&value!({"a": "", "c": 1}), 3, false, first);
+
+        // The default counts for three: one before it is made, and the rest once it is there.
+        for (limit, made, is_there) in [(0, 1, false), (1, 3, false), (2, 3, false), (3, 3, true)] {
+            MADE.store(0, Ordering::Relaxed);
+            let (counters, requested) = (Counters::default(), Requested::default());
+            let variables = Variables::default();
+            let values = Meter::new(&counters, &requested).values(limit, &variables);
+            let mut value = Supplied::absent(&values);
+            value.from = Source::Lent(&right);
+            let read = Defaults::read_value(&mut value).ok();
+            assert_eq!(read.is_some(), is_there, "{limit}");
+            assert_eq!(MADE.load(Ordering::Relaxed), made, "{limit}");
+            drop(read);
+            assert_eq!(LIVE.load(Ordering::Relaxed), 0, "{limit}");
+        }
+    }
+
+    #[test]
+    fn an_owned_list_that_leaves_the_quick_way() {
+        fn read<T: InputType>(value: Value) -> Option<T> {
+            T::read_value(&mut Supplied::from(Some(value))).ok()
+        }
+
+        assert_eq!(read(value!([1, 2, 255])), Some(vec![1_u8, 2, 255]));
+        let most = 1_i64 << 40;
+        assert_eq!(read::<Vec<u64>>(value!([1, 2, most])), None);
+        for wrong in [value!([1, 2, 256]), value!([1, 2, "x"]), value!([1, null])] {
+            assert_eq!(read::<Vec<u8>>(wrong), None);
+        }
+        let some = Some(vec![Some(1_u8), None, Some(255)]);
+        assert_eq!(read(value!([1, null, 255])), some);
+        for wrong in [value!([1, 2, 256]), value!([1, 2, "x"])] {
+            assert_eq!(read::<Vec<Option<u8>>>(wrong), None);
+        }
+    }
+
+    // Miri takes minutes for the sizes that fill a stack, and has no use for them: what it
+    // looks for is a write beyond a place or to one that is not there. For that, a field
+    // that is larger than any register and a list and a box in each other a few times do.
+    const WIDTH: usize = if cfg!(miri) { 8 } else { 1024 };
+
+    /// Several values of the stack would be needed to have it there for each step.
+    #[derive(Clone)]
+    struct Wide([u64; WIDTH]);
+
+    impl Default for Wide {
+        fn default() -> Self {
+            Self([7; WIDTH])
+        }
+    }
+
+    #[derive(InputObject)]
+    #[graphql(internal)]
+    struct Deep {
+        #[graphql(skip)]
+        wide: Wide,
+        next: Option<Box<Deep>>,
+        #[graphql(default)]
+        list: Vec<Deep>,
+    }
+
+    #[expect(clippy::unnecessary_wraps, reason = "it is a validator")]
+    fn any(_: &DeepChecked) -> Result<(), &'static str> {
+        Ok(())
+    }
+
+    /// The same, which is asked to read itself.
+    #[derive(InputObject)]
+    #[graphql(internal, validator = "any")]
+    struct DeepChecked {
+        #[graphql(skip)]
+        wide: Wide,
+        next: Option<Box<DeepChecked>>,
+        #[graphql(default)]
+        list: Vec<DeepChecked>,
+    }
+
+    trait IsDeep: InputType {
+        fn parts(&self) -> (&Wide, Option<&Self>);
+    }
+
+    macro_rules! deep {
+        ($($ty:ident)*) => {$(
+            impl IsDeep for $ty {
+                fn parts(&self) -> (&Wide, Option<&Self>) {
+                    (&self.wide, self.next.as_deref().or(self.list.first()))
+                }
+            }
+        )*};
+    }
+
+    deep!(Deep DeepChecked);
+
+    /// What is in each other at most is read on half of a thread's stack, however large the
+    /// objects are: they are not on it.
+    #[test]
+    fn large_objects_in_each_other() {
+        fn check<T: IsDeep>(list: bool, depth: usize) {
+            let mut value = value!({});
+            for _ in 1..depth {
+                value = if list {
+                    value!({ "list": [value] })
+                } else {
+                    value!({ "next": value })
+                };
+            }
+            let read = || {
+                let object = Box::<T>::read_value(&mut Supplied::uncounted(Source::Lent(&value)));
+                let object = object.unwrap_or_else(|_| panic!("it is right"));
+                let mut next = Some(&*object);
+                let mut count = 0;
+                while let Some((wide, more)) = next.map(T::parts) {
+                    assert_eq!(wide.0[WIDTH - 1], 7);
+                    next = more;
+                    count += 1;
+                }
+                assert_eq!(count, depth);
+            };
+            std::thread::scope(|scope| {
+                let thread = std::thread::Builder::new().stack_size(1 << 20);
+                thread.spawn_scoped(scope, read).unwrap().join().unwrap();
+            });
+        }
+
+        const MOST: usize = if cfg!(miri) {
+            6
+        } else {
+            graphql_turbo_value::json::MAX_DEPTH
+        };
+        check::<Deep>(false, MOST);
+        check::<Deep>(true, MOST / 2);
+        check::<DeepChecked>(false, MOST);
+        check::<DeepChecked>(true, MOST / 2);
+    }
+
+    /// Reads a list and says what is there, or where the first item is that is wrong.
+    fn list_of<T: InputType>(value: &Value) -> Result<Vec<T>, Box<InputErrorParts>> {
+        Vec::<T>::read_value(&mut Supplied::uncounted(Source::Lent(value)))
+    }
+
+    /// The numbers that are read in one go, and those that are not.
+    #[test]
+    fn lists_of_numbers() {
+        let most = if cfg!(miri) { 257 } else { 5000 };
+        for len in [0, 1, 2, 255, 256, 257, most] {
+            let numbers: Vec<i32> = (0..len).map(|number| number - 100).collect();
+            let value = Value::from(numbers.clone());
+            assert_eq!(list_of::<i32>(&value).ok(), Some(numbers.clone()));
+            let long: Vec<i64> = numbers.into_iter().map(i64::from).collect();
+            assert_eq!(list_of::<i64>(&value).ok(), Some(long.clone()));
+            // It is not left out where the quick way ends.
+            assert_eq!(
+                list_of::<Option<i64>>(&value).ok(),
+                Some(long.into_iter().map(Some).collect())
+            );
+        }
+        let mixed = value!([1, 255, 0, 256, 4, "5"]);
+        assert!(list_of::<u8>(&mixed).is_err());
+        assert_eq!(
+            list_of::<u8>(&value!([1, 255, 0])).ok(),
+            Some(vec![1, 255, 0])
+        );
+        assert!(list_of::<u32>(&value!([1, (-1)])).is_err());
+        // An `Int` is within 32 bits unless the schema says otherwise.
+        assert!(list_of::<i64>(&value!([1, 2147483648_i64])).is_err());
+    }
+
     #[derive(SimpleObject, Clone)]
     #[graphql(internal)]
     struct Borrowed<'a> {
@@ -4249,6 +5312,45 @@ mod tests {
             panic!("no slice");
         };
         assert_eq!(text(&more.at(1)), "text");
+    }
+
+    struct Pages;
+
+    #[crate::Object(internal)]
+    impl Pages {
+        async fn page(&self) -> Connection<String, Borrowed<'static>> {
+            let mut page = Connection::new(false, true);
+            for text in ["one", "two"] {
+                let node = Borrowed {
+                    text,
+                    more: vec![text],
+                };
+                page.edges.push(Edge::new(format!("at {text}"), node));
+            }
+            page
+        }
+    }
+
+    /// The edges, the nodes in them and the cursors are looked at where they are.
+    #[test]
+    fn a_connection_in_a_response() {
+        use futures_util::FutureExt;
+
+        let schema = crate::Schema::new(Pages, crate::EmptyMutation, crate::EmptySubscription);
+        let query = "{ page { pageInfo { hasNextPage startCursor endCursor } \
+                     edges { cursor node { text more } } nodes { text } } }";
+        let response = schema.unwrap().execute(query).now_or_never().unwrap();
+        assert_eq!(
+            response.into_result().unwrap().data,
+            value!({ "page": {
+                "pageInfo": { "hasNextPage": true, "startCursor": "at one", "endCursor": "at two" },
+                "edges": [
+                    { "cursor": "at one", "node": { "text": "one", "more": ["one"] } },
+                    { "cursor": "at two", "node": { "text": "two", "more": ["two"] } },
+                ],
+                "nodes": [{ "text": "one" }, { "text": "two" }],
+            } })
+        );
     }
 
     struct Unit;

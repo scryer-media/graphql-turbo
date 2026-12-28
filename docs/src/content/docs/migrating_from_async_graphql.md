@@ -2844,6 +2844,30 @@ fn connections(types: &IndexMap<Text, MetaType>) -> usize {
 }
 ```
 
+**The fields of a registry.** `MetaField`, `MetaInputValue` and `MetaEnumValue` have functions in place of public fields. A text is a `&str`, and a list a slice. `new` makes one, and a function whose name starts with `set_` changes a part. The arguments of a field are changed through `args_mut`.
+
+Before:
+
+```rust,ignore
+field.deprecation.is_deprecated() && field.name.starts_with("old")
+field.description = Some("Its number".to_string());
+```
+
+Now:
+
+```rust
+# extern crate graphql_turbo;
+use graphql_turbo::registry::MetaField;
+
+fn is_old(field: &MetaField) -> bool {
+    field.deprecation().is_deprecated() && field.name().starts_with("old")
+}
+
+fn describe(field: &mut MetaField) {
+    field.set_description(Some("Its number".into()));
+}
+```
+
 **Uploads as bytes.** A file may be on disk now, so reading `UploadValue::content` blocks the thread. `into_async_read` does not:
 
 ```rust

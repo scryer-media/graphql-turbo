@@ -740,7 +740,7 @@ fn hand_written_types_are_not_trusted() {
     <Both as OutputType>::create_type_info(&mut registry);
     let sure = |ty: &str, field: &str| {
         let ty = &registry.types[ty];
-        ty.field_by_name(field).unwrap().sure
+        ty.field_by_name(field).unwrap().is_sure()
     };
     for field in [
         "leaf",
@@ -1019,7 +1019,7 @@ mod in_code {
         <Query as OutputType>::create_type_info(&mut registry);
         let sure = |ty: &str, field: &str| {
             let ty = &registry.types[ty];
-            ty.field_by_name(field).unwrap().sure
+            ty.field_by_name(field).unwrap().is_sure()
         };
         assert!(sure("Query", "all"));
         for field in [

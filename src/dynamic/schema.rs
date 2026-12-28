@@ -1011,8 +1011,8 @@ mod tests {
 
         let schema = build().description("All of it.").finish().unwrap();
         let fields = schema.registry().types["Query"].fields().unwrap();
-        assert_eq!(fields["__schema"].ty, "__Schema!");
-        assert_eq!(fields["__type"].ty, "__Type");
+        assert_eq!(fields["__schema"].ty(), "__Schema!");
+        assert_eq!(fields["__type"].ty(), "__Type");
         let query = "{ __schema { description } }";
         assert_eq!(
             schema.execute(query).await.into_result().unwrap().data,

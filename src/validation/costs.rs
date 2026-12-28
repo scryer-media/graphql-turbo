@@ -22,6 +22,11 @@ use crate::{
     },
 };
 
+/// The most that the complexity expression of a field is given for its selections. It is
+/// the user's, and multiplies what a request can make as large as it likes: so half of the
+/// bits of a number are left for the rest of it, whatever the width of a pointer.
+const MOST_FOR_EXPRESSION: usize = usize::MAX >> (usize::BITS / 2);
+
 impl Limits {
     /// Checks what is known when the walk is done.
     ///
@@ -546,13 +551,12 @@ impl<'a> Walk<'a, '_> {
         child: usize,
     ) -> Option<ServerResult<usize>> {
         let variables = &self.operation.variable_definitions;
-        // Leaves the expression of the schema room to calculate.
-        let child = child.min(u32::MAX as usize);
-        if let Some(compute) = meta_field.compute_complexity {
+        let child = child.min(MOST_FOR_EXPRESSION);
+        if let Some(compute) = meta_field.compute_complexity() {
             return Some(compute(self.ctx, variables, node, child));
         }
         #[cfg(feature = "dynamic-schema")]
-        if let Some(compute) = &meta_field.dynamic_complexity {
+        if let Some(compute) = meta_field.dynamic_complexity() {
             return Some(compute(self.ctx, variables, node, child));
         }
         None
@@ -963,7 +967,13 @@ mod tests {
         assert_eq!(costs.result.complexity, usize::MAX);
         let query = doubling(100, "a").replacen("obj", "obj2", 1);
         let costs = costs_in_time(query, NO_LIMITS).unwrap();
-        assert_eq!(costs.result.complexity, 5 * u32::MAX as usize);
+        // The expression is given no more than this, and has room for five times as much.
+        let most = if usize::BITS == 64 {
+            4_294_967_295
+        } else {
+            65_535
+        };
+        assert_eq!(costs.result.complexity, 5 * most);
     }
 
     #[test]
@@ -1040,19 +1050,23 @@ mod tests {
 
     #[test]
     fn aliases_of_chained_fragments() {
+        // Far more than can be counted one by one, and one more bit is still a number.
+        const BITS: usize = if usize::BITS == 64 { 39 } else { 30 };
         let limits = Limits {
-            aliases: Some(1 << 39),
+            aliases: Some(1 << BITS),
             ..NO_LIMITS
         };
-        assert!(costs_in_time(doubling(40, "a"), limits).is_ok());
+        assert!(costs_in_time(doubling(BITS + 1, "a"), limits).is_ok());
         // One alias for each way to the last fragment.
-        assert!(costs_in_time(doubling(40, "b: a"), limits).is_ok());
-        let (message, _) = costs_in_time(doubling(41, "b: a"), limits).err().unwrap();
+        assert!(costs_in_time(doubling(BITS + 1, "b: a"), limits).is_ok());
+        let (message, _) = costs_in_time(doubling(BITS + 2, "b: a"), limits)
+            .err()
+            .unwrap();
         assert_eq!(
             message,
             format!(
                 "The amount of aliases of the query cannot be greater than `{}`",
-                1_u64 << 39
+                1_u64 << BITS
             )
         );
     }

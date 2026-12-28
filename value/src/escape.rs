@@ -1023,6 +1023,12 @@ mod tests {
                 baseline::write(out, value.as_bytes());
             }
         }));
+        // The tests are for these more than for the others, so not without them.
+        #[cfg(any(
+            all(target_arch = "aarch64", target_endian = "little"),
+            target_arch = "x86_64",
+        ))]
+        assert!(kernels.len() > 2, "built without the code for vectors");
         #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
         {
             if std::arch::is_x86_feature_detected!("avx2") {
@@ -1035,6 +1041,10 @@ mod tests {
                     }
                 }));
             } else {
+                assert!(
+                    !cfg!(miri),
+                    "Miri has AVX2 only with RUSTFLAGS=-Ctarget-feature=+avx2"
+                );
                 eprintln!("no AVX2 here, so its kernel is not tested");
             }
         }
@@ -1238,8 +1248,14 @@ mod tests {
 
     #[test]
     fn every_length() {
+        // Where another way to write begins or ends: with one byte, with numbers of four and
+        // of eight, with a vector of each width, with two, with three, and with four.
+        const EDGES: &[usize] = &[
+            0, 1, 3, 4, 7, 8, 15, 16, 17, 31, 32, 33, 47, 48, 49, 63, 64, 65, 80, 127, 128, 129,
+        ];
+
         let kernels = kernels();
-        for len in (0..=200).step_by(EACH) {
+        for len in (0..=200).filter(|len| !cfg!(miri) || EDGES.contains(len)) {
             check(&kernels, &"a".repeat(len));
             check(&kernels, &"\"".repeat(len));
             check(&kernels, &"\u{1}".repeat(len));
@@ -1256,7 +1272,9 @@ mod tests {
         let valid: BTreeSet<u8> = (0..0xc0).chain(0xc2..0xf5).collect();
         assert_eq!(bytes, valid);
 
-        for char in chars.into_iter().step_by(EACH) {
+        // Where it is read and written does not depend on the byte, but for whether it has an
+        // escape. Miri has two that have one, and two that do not.
+        for char in chars.into_iter().step_by(if cfg!(miri) { 92 } else { 1 }) {
             for before in (0..=130).step_by(EACH) {
                 for after in [0, 1, 5, 11, 40, 70] {
                     let (before, after) = ("a".repeat(before), "b".repeat(after));
@@ -1285,7 +1303,8 @@ mod tests {
 
     #[test]
     fn long_strings() {
-        const LEN: usize = if cfg!(miri) { 1024 } else { 64 * 1024 };
+        // Four vectors of AVX2 at a time, twice.
+        const LEN: usize = if cfg!(miri) { 256 } else { 64 * 1024 };
 
         let kernels = kernels();
         let clean = "a".repeat(LEN);
@@ -1300,14 +1319,18 @@ mod tests {
 
     #[test]
     fn short_strings() {
+        // Which bytes they are is nothing to Miri, so it has two of each.
+        let (each_fill, each_escape) = if cfg!(miri) { (4, 2) } else { (1, 1) };
+        let fills = ["a", " ", "!", "]", "\u{89}", "\u{a2}", "\u{dc}"];
+        let escapes = ["\0", "\u{1f}", "\"", "\\"];
         let kernels = kernels();
         for len in (0..40).step_by(EACH.min(13)) {
             for first in (0..=len).step_by(EACH.min(13)) {
                 for second in (first..=len).step_by(EACH.min(13)) {
                     // `!` is next to a quote, and the others have bytes that are
                     // an escape but for the high bit.
-                    for fill in ["a", " ", "!", "]", "\u{89}", "\u{a2}", "\u{dc}"] {
-                        for escaped in ["\0", "\u{1f}", "\"", "\\"] {
+                    for fill in fills.into_iter().step_by(each_fill) {
+                        for escaped in escapes.into_iter().step_by(each_escape) {
                             let value: String = (0..len)
                                 .map(|at| {
                                     if at == first || at == second {
@@ -1332,7 +1355,7 @@ mod tests {
         let kernels = kernels();
         let value = format!("{}\"{}", "\u{1}".repeat(70), "a\u{2}".repeat(70));
         let expected = serde_json::to_vec(&value).unwrap();
-        for capacity in (0..=expected.len()).step_by(EACH) {
+        for capacity in (0..=expected.len()).step_by(if cfg!(miri) { 61 } else { 1 }) {
             for (name, write) in &kernels {
                 let mut out = Vec::with_capacity(capacity);
                 write(&mut out, &value);
@@ -1344,13 +1367,30 @@ mod tests {
     #[test]
     fn bytes_are_appended_as_they_are() {
         let bytes: Vec<u8> = (1..=70).collect();
-        for len in (0..=bytes.len()).step_by(EACH) {
-            for capacity in (0..=len + 2).step_by(EACH) {
+        // On either side of where other blocks are written.
+        const EDGES: &[usize] = &[0, 1, 2, 3, 4, 7, 8, 15, 16, 17, 31, 32, 33, 70];
+        for len in (0..=bytes.len()).filter(|len| !cfg!(miri) || EDGES.contains(len)) {
+            // One is taken already, so with `len` there has to be more room.
+            for capacity in (0..=len + 2).filter(|room| !cfg!(miri) || *room >= len) {
                 let mut out = Vec::with_capacity(capacity);
                 out.push(0);
                 append(&mut out, &bytes[..len]);
                 let expected: Vec<u8> = (0..=u8::try_from(len).unwrap()).collect();
                 assert_eq!(out, expected);
+            }
+        }
+    }
+
+    /// All of the bytes are written, whatever room there is, and as many as asked for stay.
+    #[test]
+    fn the_start_of_some_bytes_is_appended() {
+        for capacity in 0..=6 {
+            for len in 0..=5 {
+                let mut out = Vec::with_capacity(capacity);
+                out.push(b'-');
+                append_start(&mut out, b"abcd", len);
+                append(&mut out, b"e");
+                assert_eq!(out, [b"-", &b"abcd"[..len.min(4)], b"e"].concat());
             }
         }
     }

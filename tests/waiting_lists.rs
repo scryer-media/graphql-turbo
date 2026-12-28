@@ -421,6 +421,15 @@ struct Size {
 impl Size {
     const OBJECTS: usize = 4;
 
+    /// The futures of a list are in pieces of memory for 1, 4, 8 and so on. This is as many
+    /// as there have to be for the third of them.
+    const LEAST: Self = Self {
+        limit: Some(12),
+        at_once: 12,
+        items: 28,
+        fields: 14,
+    };
+
     const SMALL: Self = Self {
         limit: Some(32),
         at_once: 32,
@@ -436,12 +445,16 @@ impl Size {
         fields: 20_000,
     };
 
-    /// Miri would take hours for the futures of the default.
+    /// Miri would take hours for the futures of the default, and has the same code to run
+    /// for the least.
     const ALL: &[Self] = if cfg!(miri) {
-        &[Self::SMALL]
+        &[Self::LEAST]
     } else {
-        &[Self::SMALL, Self::DEFAULT]
+        &[Self::LEAST, Self::SMALL, Self::DEFAULT]
     };
+
+    /// For the tests that have limits of their own.
+    const FEW: Self = if cfg!(miri) { Self::LEAST } else { Self::SMALL };
 
     fn schema(self) -> Tested {
         let schema = Schema::build(Query, EmptyMutation, EmptySubscription);
@@ -687,7 +700,7 @@ fn dynamic_items(waiting: usize) -> AnyExecutor {
 /// The schema says how many wait at once, and that refuses nothing.
 #[test]
 fn as_many_wait_as_the_schema_says() {
-    const LEN: usize = Size::SMALL.items;
+    const LEN: usize = Size::FEW.items;
 
     let schemas = |waiting| {
         [
@@ -741,7 +754,7 @@ fn as_many_wait_as_the_schema_says() {
 /// A field that takes all rows at once waits as any other field does.
 #[test]
 fn columns_wait_as_other_fields_do() {
-    const COLUMNS: usize = Size::SMALL.fields;
+    const COLUMNS: usize = Size::FEW.fields;
 
     let fields: String = (0..COLUMNS).map(|at| format!("f{at}: slow ")).collect();
     let row = |id| {
@@ -790,6 +803,8 @@ fn columns_wait_as_other_fields_do() {
 #[test]
 fn items_that_are_done_before_the_first_keep_their_order() {
     const LONG: usize = 20_000;
+    // Miri takes long for the text. Three of these are long ones.
+    const ALL: usize = if cfg!(miri) { 30 } else { 100 };
 
     struct Texts;
 
@@ -820,7 +835,7 @@ fn items_that_are_done_before_the_first_keep_their_order() {
         let len = if id % 10 == 9 { LONG } else { id % 4 };
         format!(r#"{{"text":"{id}{}"}}"#, "x".repeat(len))
     };
-    let expected: Vec<_> = (0..100).map(text).collect();
+    let expected: Vec<_> = (0..ALL).map(text).collect();
     let expected = format!(r#"{{"data":{{"texts":[{}]}}}}"#, expected.join(","));
     // With few that wait, those that are done have to be let in as well.
     for waiting in [0, 1, 7, 1_000] {
@@ -828,8 +843,8 @@ fn items_that_are_done_before_the_first_keep_their_order() {
             .limit_waiting(waiting)
             .finish()
             .unwrap();
-        let mut answer: Answer =
-            Box::pin(async move { schema.execute("{ texts(len: 100) { text } }").await });
+        let query = format!("{{ texts(len: {ALL}) {{ text }} }}");
+        let mut answer: Answer = Box::pin(async move { schema.execute(query).await });
         let text = loop {
             if let Poll::Ready(response) = poll(&mut answer) {
                 break String::from_utf8(response.into_json_text()).unwrap();

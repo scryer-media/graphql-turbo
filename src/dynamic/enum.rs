@@ -123,19 +123,16 @@ impl Enum {
         let mut enum_values = map_for(self.enum_values.len());
 
         for item in self.enum_values.values_mut() {
-            enum_values.insert(
-                item.name.clone(),
-                MetaEnumValue {
-                    name: take(&mut item.name),
-                    description: item.description.take(),
-                    deprecation: take(&mut item.deprecation),
-                    visible: item.visible,
-                    inaccessible: item.inaccessible,
-                    tags: take(&mut item.tags),
-                    directive_invocations: to_meta_directive_invocation(take(&mut item.directives)),
-                    name_is_checked: false,
-                },
-            );
+            let name = item.name.clone();
+            let mut meta = MetaEnumValue::described(take(&mut item.name), item.description.take());
+            meta.set_deprecation(take(&mut item.deprecation));
+            meta.set_visible(item.visible);
+            meta.set_inaccessible(item.inaccessible);
+            meta.set_tags(take(&mut item.tags));
+            meta.set_directive_invocations(to_meta_directive_invocation(take(
+                &mut item.directives,
+            )));
+            enum_values.insert(name, meta);
         }
 
         registry.types.insert(

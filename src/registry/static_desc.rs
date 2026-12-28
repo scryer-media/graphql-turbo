@@ -1289,23 +1289,23 @@ impl Registry {
         field.name_is_checked = true;
         field.sure = ty.is_sure();
         if !args.1.is_empty() {
-            field.args.reserve_exact(args.1.len());
+            field.args_mut().reserve_exact(args.1.len());
+            self.add_desc_inputs(field.args_mut(), args);
         }
-        self.add_desc_inputs(&mut field.args, args);
-        field.description = text(description).map(Text::Borrowed);
+        field.set_description(text(description).map(Text::Borrowed));
         if let Some(extra) = extra {
-            field.deprecation = deprecation(extra.deprecation);
-            field.cache_control = extra.cache_control;
-            field.external = extra.external;
-            field.requires = extra.requires.map(Text::Borrowed);
-            field.provides = extra.provides.map(Text::Borrowed);
-            field.visible = extra.visible;
-            field.shareable = extra.shareable;
-            field.inaccessible = extra.inaccessible;
-            field.tags = strings(extra.tags);
-            field.override_from = extra.override_from.map(Text::Borrowed);
-            field.compute_complexity = extra.compute_complexity;
-            field.requires_scopes = strings(extra.requires_scopes);
+            field.set_deprecation(deprecation(extra.deprecation));
+            field.set_cache_control(extra.cache_control);
+            field.set_external(extra.external);
+            field.set_requires(extra.requires.map(Text::Borrowed));
+            field.set_provides(extra.provides.map(Text::Borrowed));
+            field.set_visible(extra.visible);
+            field.set_shareable(extra.shareable);
+            field.set_inaccessible(extra.inaccessible);
+            field.set_tags(strings(extra.tags));
+            field.set_override_from(extra.override_from.map(Text::Borrowed));
+            field.set_compute_complexity(extra.compute_complexity);
+            field.set_requires_scopes(strings(extra.requires_scopes));
         }
     }
 
@@ -1331,19 +1331,19 @@ impl Registry {
         let value = add_input_value(values, name, self.create_any_type(ty));
         value.type_index = self.recent.last;
         value.name_is_checked = true;
-        value.description = text(description).map(Text::Borrowed);
-        value.default_value = more.default_value.map(|value| match value {
+        value.set_description(text(description).map(Text::Borrowed));
+        value.set_default_value(more.default_value.map(|value| match value {
             DefaultValue::Text(text) => Text::Borrowed(text),
             DefaultValue::Code(code) => code(),
-        });
-        value.is_secret = ty.is_secret();
+        }));
+        value.set_is_secret(ty.is_secret());
         if let Some(extra) = more.extra {
-            value.deprecation = deprecation(extra.deprecation);
-            value.visible = extra.visible;
-            value.inaccessible = extra.inaccessible;
-            value.tags = strings(extra.tags);
-            value.is_secret |= extra.is_secret;
-            value.pattern = extra.pattern.map(Text::Borrowed);
+            value.set_deprecation(deprecation(extra.deprecation));
+            value.set_visible(extra.visible);
+            value.set_inaccessible(extra.inaccessible);
+            value.set_tags(strings(extra.tags));
+            value.set_is_secret(value.is_secret() || extra.is_secret);
+            value.set_pattern(extra.pattern.map(Text::Borrowed));
         }
     }
 }
@@ -1427,6 +1427,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "it runs no unsafe code")]
     fn tables_can_be_shared() {
         fn is_sync<T: Sync>(_: &T) {}
         // Nobody's word is taken for the parts, and none is left out.
@@ -1460,14 +1461,13 @@ mod tests {
         assert_eq!(&*name, "Left!");
         let field = |ty: &str, field: &str| {
             let field = registry.types[ty].field_by_name(field).unwrap();
-            (field.ty.to_string(), field.sure)
+            (field.ty().to_string(), field.is_sure())
         };
         assert_eq!(field("Left", "right"), ("Right".to_owned(), true));
         assert_eq!(field("Right", "lefts"), ("[Left!]!".to_owned(), true));
-        assert!(matches!(
-            registry.types["Right"].field_by_name("lefts").unwrap().ty,
-            Text::Borrowed("[Left!]!")
-        ));
+        // The name of the list is that of the table.
+        let lefts = registry.types["Right"].field_by_name("lefts").unwrap();
+        assert!(std::ptr::eq(lefts.ty(), LEFT.listed));
     }
 
     #[test]

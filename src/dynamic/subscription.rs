@@ -199,39 +199,23 @@ impl Subscription {
                         .to_string(),
                 });
             }
-            let args = move_meta_arguments(&mut field.arguments);
-
-            fields.insert(
-                field.name.clone(),
-                MetaField {
-                    name: take(&mut field.name),
-                    description: field.description.take(),
-                    args,
-                    ty: field.ty.to_text(),
-                    type_index: Default::default(),
-                    deprecation: take(&mut field.deprecation),
-                    cache_control: Default::default(),
-                    external: false,
-                    requires: None,
-                    provides: None,
-                    visible: field.visible,
-                    shareable: false,
-                    inaccessible: false,
-                    tags: vec![],
-                    override_from: None,
-                    compute_complexity: None,
-                    dynamic_complexity: compute_complexity(
-                        field.complexity.as_ref(),
-                        &field.arguments,
-                    ),
-                    directive_invocations: to_meta_directive_invocation(take(
-                        &mut field.directives,
-                    )),
-                    requires_scopes: vec![],
-                    sure: false,
-                    name_is_checked: false,
-                },
+            let name = field.name.clone();
+            let mut meta = MetaField::described(
+                take(&mut field.name),
+                field.description.take(),
+                field.ty.to_text(),
             );
+            meta.set_args(move_meta_arguments(&mut field.arguments));
+            meta.set_deprecation(take(&mut field.deprecation));
+            meta.set_visible(field.visible);
+            meta.set_dynamic_complexity(compute_complexity(
+                field.complexity.as_ref(),
+                &field.arguments,
+            ));
+            meta.set_directive_invocations(to_meta_directive_invocation(take(
+                &mut field.directives,
+            )));
+            fields.insert(name, meta);
         }
 
         registry.types.insert(

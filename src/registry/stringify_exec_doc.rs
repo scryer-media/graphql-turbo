@@ -227,8 +227,8 @@ impl<'a> Printer<'a> {
 
     fn place(&self, input: Option<&'a MetaInputValue>) -> Place<'a> {
         input.map_or(Place::SECRET, |input| Place {
-            is_secret: input.is_secret,
-            inside: self.inside(&input.ty),
+            is_secret: input.is_secret(),
+            inside: self.inside(input.ty()),
         })
     }
 
@@ -245,7 +245,7 @@ impl<'a> Printer<'a> {
             Inside::Params(_) if name == "__typename" => Place::default(),
             Inside::Params(params) => match params.get(name.as_str()) {
                 // What is in it cannot be told.
-                Some(param) if self.registry.concrete_type_by_name(&param.ty).is_none() => {
+                Some(param) if self.registry.concrete_type_by_name(param.ty()).is_none() => {
                     Place::SECRET
                 }
                 param => self.place(param),
@@ -567,18 +567,18 @@ impl<'a> Printer<'a> {
                     write!(output, "{}", field.name.node)?;
                     let meta = parent_type.and_then(|ty| ty.field_by_name(&field.name.node));
                     let are_representations = field.name.node == "_entities"
-                        && parent_type.is_some_and(|ty| *ty.name() == *self.registry.query_type);
+                        && parent_type.is_some_and(|ty| ty.name() == self.registry.query_type);
                     self.arguments(
                         output,
                         &field.arguments,
-                        meta.map(|meta| &meta.args),
+                        meta.map(super::MetaField::args),
                         are_representations,
                     )?;
                     self.directives(output, &field.directives)?;
                     if !field.selection_set.node.items.is_empty() {
                         output.push(' ');
                         let ty = meta
-                            .and_then(|meta| types.get(MetaTypeName::concrete_typename(&meta.ty)));
+                            .and_then(|meta| types.get(MetaTypeName::concrete_typename(meta.ty())));
                         self.selection_set(output, &field.selection_set.node, ty)?;
                     }
                 }
@@ -650,8 +650,8 @@ mod tests {
         };
         for (name, names) in fields {
             let mut field = MetaField::new((*name).to_owned(), "T");
-            field.args = args(names);
-            known.insert(field.name.clone(), field);
+            field.set_args(args(names));
+            known.insert((*name).to_owned().into(), field);
         }
         for (name, names) in directives {
             let directive = MetaDirective {
