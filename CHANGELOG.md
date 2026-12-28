@@ -50,6 +50,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   one for everything they found, and the calculation of the complexity one for each
   field. In a document with too many errors, an undefined variable may be reported at
   an earlier use than its last one.
+- The check for required arguments goes through the arguments of a field or directive
+  once, and not again for each argument of the schema.
 
 ### Added
 
