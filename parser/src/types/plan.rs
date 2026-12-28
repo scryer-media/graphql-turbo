@@ -84,6 +84,8 @@ pub struct Plan {
     pub batches: bool,
     /// Whether one of the fields is a [`Source::Quick`] or a [`Source::Ready`].
     pub calls: bool,
+    /// Whether one of the fields has selections, so that there may be a level more.
+    pub nests: bool,
     /// See [`Plan::settled`].
     pub settled: Settled,
     /// Whether an object inside one of these had to wait. Turns true for good
@@ -454,6 +456,7 @@ mod tests {
             plain: 0,
             batches: false,
             calls: false,
+            nests: false,
             settled: Settled::default(),
             nested_waits: AtomicBool::new(false),
             waits: AtomicBool::new(false),

@@ -15,8 +15,8 @@ title: 限制
 | `limit_depth` | 无 | 无 | `QUERY_TOO_DEEP` | 从根开始的最长路径上的字段数。 |
 | `limit_complexity` | 无 | 无 | `QUERY_TOO_COMPLEX` | 字段的代价，[由你设置](depth_and_complexity.md)。 |
 | `limit_aliases` | 无 | 无 | `ALIAS_LIMIT_EXCEEDED` | 查询中的别名。 |
-| `limit_recursive_depth` | 32 | 32 | `RECURSION_LIMIT_EXCEEDED` | 相互嵌套的、带有选择集的字段数。片段中的字段按片段展开后的层数计算。 |
-| `limit_nested_selections` | 128 | 128 | `TOO_MANY_NESTED_SELECTIONS` | 嵌套选择集的层数，包括字段、内联片段和展开的片段。最大只能是 128：超过时 `finish` 返回 `SchemaError::LimitTooLarge`。解析器对文档的每个定义也限制为 128 层。 |
+| `limit_recursive_depth` | 32 | 32 | `RECURSION_LIMIT_EXCEEDED` | 相互嵌套的、带有选择集的字段数。片段中的字段按片段展开后的层数计算。最大为 32，[启用 `grow-stack`](#更深的请求) 时为 256。 |
+| `limit_nested_selections` | 128 | 128 | `TOO_MANY_NESTED_SELECTIONS` | 嵌套选择集的层数，包括字段、内联片段和展开的片段。最大为 128，[启用 `grow-stack`](#更深的请求) 时为 512。解析器对文档的每个定义也限制为 128 层；如果此限制更大，则以它为准。 |
 | `limit_selections` | 250,000 | 500,000 | `TOO_MANY_SELECTIONS` | 操作的字段和片段，或者一个批量请求中所有操作的总数。片段每展开一次就计算一次。对接口或联合类型的选择，数据中出现的每种对象类型都会再计算一次。 |
 | `limit_document_items` | 250,000 | 1,000,000 | `TOO_MANY_DOCUMENT_ITEMS` | 文档文本的组成部分，在解析时计算：定义、选择、变量、参数、指令、列表的元素、输入对象的字段和类型中的列表。为一个批量请求解析的文档一起计算。 |
 | `limit_directives` | 32 | 无 | `DIRECTIVE_LIMIT_EXCEEDED` | 一处的指令：字段、片段、片段的展开、变量或操作上的指令。 |
@@ -30,6 +30,8 @@ title: 限制
 | `limit_waiting` | 16,384 | 16,384 | 无 | 一个请求（或一个批量请求）中同时等待的字段和列表项。它不会拒绝任何请求：达到该数量时，只是推迟开始对象的下一个字段或列表的下一项，响应不变。它也会限制 [`DataLoader` 的批次](dataloader.md#何时加载)大小。 |
 | `limit_decoded_bytes` | 16 MiB | 4 GiB | `BAD_USER_INPUT` | 一个 [`Bytes`](custom_scalars.md#字节) 的文本所代表的字节。 |
 | `limit_big_number_digits` | 4,096 | 1,000,000 | `BAD_USER_INPUT` | 一个 [`BigInt` 或 `BigDecimal`](custom_scalars.md#任意大小的数字) 的位数。 |
+
+`limit_recursive_depth` 和 `limit_nested_selections` 限制请求占用的栈。与其他限制不同，如果其中之一大于允许的最大值，就无法构建模式：`finish` 返回 `SchemaError::LimitTooLarge`。
 
 超过 `limit_execution_errors` 或 `limit_response_bytes`，或者按数据中的类型计算后超过 `limit_selections` 时，操作停止，响应包含超限错误并省略 `data`。订阅按事件单独计算。超限事件返回 `data: null`，后续事件仍可继续发送。
 
@@ -67,7 +69,7 @@ assert_eq!(response.errors[0].sent_code().as_deref(), Some("ALIAS_LIMIT_EXCEEDED
 
 默认情况下，模式按自身的限制检查每个请求，即 `LimitMode::Strict`。使用 `LimitMode::SafeMax` 时，请求改为受每项限制的安全上限约束；如果设置方法给出的值更大，则以该值为准。它适用于开发环境，或者你信任其发送者的请求。
 
-安全上限并不等于没有限制。它是单个请求在不导致进程终止的前提下所能达到的最大值：不会 panic，不会栈溢出，并且在仅用尽其中一项限制时，占用的内存约为 2 GiB，最坏情况下为 2.7 GiB。这些数值是在 64 位目标上以优化构建测得的。这样的请求仍可能耗时很长，许多这样的请求同时执行时，所需内存也可能超过可用内存。如果设置方法给出的值大于安全上限，该值不会被降低，它所允许的请求需要由你自行测试。`limit_nested_selections` 不能大于安全上限。
+安全上限并不等于没有限制。它是单个请求在不导致进程终止的前提下所能达到的最大值：不会 panic，不会栈溢出，并且在仅用尽其中一项限制时，占用的内存约为 2 GiB，最坏情况下为 2.7 GiB。这些数值是在 64 位目标上以优化构建测得的。这样的请求仍可能耗时很长，许多这样的请求同时执行时，所需内存也可能超过可用内存。如果设置方法给出的值大于安全上限，该值不会被降低，它所允许的请求需要由你自行测试。`limit_recursive_depth` 和 `limit_nested_selections` 只有在[启用 `grow-stack`](#更深的请求) 时才能大于安全上限。
 
 请求的模式取以下各项中第一个有设置的：
 
@@ -198,6 +200,19 @@ assert_eq!(
 
 ## 栈和内存
 
-查询的各个字段是相互包含的 future，因此很深的查询需要栈。带有 `resolve` 的扩展在每个字段外层运行，所以每增加一个这样的扩展，每一层所需的栈都会增加，约相当于没有扩展时一层所需的栈。片段只在读取和检查文档时占用栈。未经优化的构建所需的栈是 release 构建的几倍。`limit_recursive_depth`、`limit_nested_directives` 和 `limit_depth` 限制了它。如果要提高前两个，请同时编写测试，在与服务端的栈大小相同的线程上执行它们所允许的最深的查询：`tokio` 的线程有 2 MiB，除非其运行时的 `thread_stack_size` 另有设置。栈不够会使整个进程结束。
+查询的各个字段是相互包含的 future，因此很深的查询需要栈。带有 `resolve` 的扩展在每个字段外层运行，所以每增加一个这样的扩展，每一层所需的栈都会增加，约相当于没有扩展时一层所需的栈。片段只在读取和检查文档时占用栈。未经优化的构建所需的栈是 release 构建的几倍。`limit_recursive_depth`、`limit_nested_directives` 和 `limit_depth` 限制了它。第一个不能超过 32：有一个这样的扩展时，即使是未经优化的构建，2 MiB 的线程也足够。`tokio` 的线程就是这个大小，除非其运行时的 `thread_stack_size` 另有设置。如果有更多这样的扩展、更小的线程或更大的 `limit_nested_directives`，请在与服务端的栈大小相同的线程上测试它们所允许的最深的查询。栈不够会使整个进程结束。
+
+### 更深的请求
+
+启用特性 `grow-stack` 后，剩余栈不多的请求会得到更多的栈，每次 4 MiB，用完即释放。这时 `limit_recursive_depth` 最大可为 256，`limit_nested_selections` 最大可为 512。默认值、安全上限和查询结果与不启用该特性时相同。
+
+```toml
+[dependencies]
+graphql-turbo = { version = "2.0.0", features = ["grow-stack"] }
+```
+
+该特性会构建 crate `stacker`，其中有一些汇编代码，需要 C 编译器。在 WebAssembly 以及 `stacker` 不支持的处理器上，该特性不起作用，限制仍为 32 和 128。
+
+resolver 自身的调用至少有 768 KiB 的栈，减去请求在一层中所用的部分。请求仍可能在一处用尽栈：一个字段上的许多自定义指令，或许多带有 `resolve` 的扩展，都在同一层之内。响应的 JSON 与请求一样深，有列表时更深：许多程序最多读取 128 层，把 `Response::data` 读成 `Value` 以及用 `serde` 序列化 `Response` 也是如此。`Response::to_json` 和各个集成可以写出任意深度。很深的请求也可能有很深的错误，因为每个错误都带有路径：`limit_execution_errors` 限制了错误的数量。
 
 变量中的值占用的内存比它的文本多：一个很小的值最多约 180 字节。`max_json_values` 对一个请求限制了这一点。请把它乘以你同时允许的请求数量，后者不是本库的设置：请使用 Web 服务器的层。

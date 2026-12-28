@@ -24,9 +24,11 @@ pub use parse::{
     parse_schema,
 };
 pub use pos::{Pos, Positioned};
+pub use stack::{STACK_GROWS, with_stack, with_stack_if};
 
 pub mod types;
 
 mod error;
 mod parse;
 mod pos;
+mod stack;

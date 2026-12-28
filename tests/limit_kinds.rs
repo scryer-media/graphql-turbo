@@ -342,8 +342,14 @@ async fn the_larger_of_each_setter_and_its_safe_maximum() {
         };
         let more = safe_max.unwrap_or(1_000) + 1;
         let setters = match kind {
-            // It cannot be more than the safe maximum.
-            LimitKind::NestedSelections => [(100, safe_max), (128, safe_max)],
+            // These cannot be more than the safe maximum, unless the stack grows.
+            LimitKind::RecursiveDepth if !cfg!(feature = "grow-stack") => {
+                [(20, safe_max), (32, safe_max)]
+            }
+            LimitKind::RecursiveDepth => [(200, Some(200)), (256, Some(256))],
+            LimitKind::NestedSelections if !cfg!(feature = "grow-stack") => {
+                [(100, safe_max), (128, safe_max)]
+            }
             _ => [
                 (500, safe_max.map(|max| max.max(500))),
                 (more, safe_max.map(|_| more)),

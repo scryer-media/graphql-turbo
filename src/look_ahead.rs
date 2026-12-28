@@ -7,7 +7,10 @@ use crate::{
     Context, Name, OutputType, Positioned, SelectionField,
     context::{SeenFragments, is_about, selected_on},
     hash::IndexMap,
-    parser::types::{Field, FragmentDefinition, Selection},
+    parser::{
+        types::{Field, FragmentDefinition, Selection},
+        with_stack,
+    },
 };
 
 /// A selection performed by a query.
@@ -219,7 +222,7 @@ impl<'a> Lookahead<'a> {
             if let Some(condition) = condition {
                 types.insert(condition.node.on.node.as_str(), ());
             }
-            self.conditions(types, walk, &selection_set.node.items);
+            with_stack(|| self.conditions(types, walk, &selection_set.node.items));
         }
     }
 
@@ -276,7 +279,7 @@ impl<'a> Lookahead<'a> {
                 }
             };
             let selected = selected_on(self.context, self.on, condition, selection_set);
-            self.filter(fields, walk, selected, name);
+            with_stack(|| self.filter(fields, walk, selected, name));
         }
     }
 }

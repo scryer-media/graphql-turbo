@@ -22,12 +22,15 @@ use crate::{
         Ahead, CHARGED_ALONE, Kept,
         side_by_side::{Begun, Children, Next, Order, Siblings, SideBySide, Turn},
     },
-    parser::types::{
-        Field,
-        plan::{
-            IMMEDIATE, IMMEDIATE_MIXED, IMMEDIATE_NUMBERS, NOT_IMMEDIATE, Plan, PlannedField,
-            Source,
+    parser::{
+        types::{
+            Field,
+            plan::{
+                IMMEDIATE, IMMEDIATE_MIXED, IMMEDIATE_NUMBERS, NOT_IMMEDIATE, Plan, PlannedField,
+                Source,
+            },
         },
+        with_stack_if,
     },
     resolver_utils::{
         WriteScope,
@@ -204,11 +207,13 @@ pub(super) fn resolve_form<'a, F: Form, O: Owner + 'a>(
                 (contexts, open) = begin(ctx, asked);
                 let contexts = contexts.all();
                 poll_fn(move |cx| {
-                    let set = asked.set::<F>(ctx, F::near(*object));
-                    match &mut open {
-                        None => write_at_once(cx, &set, contexts, &mut open),
-                        Some(open) => open.poll(cx, &set, contexts),
-                    }
+                    with_stack_if(asked.plan.nests, || {
+                        let set = asked.set::<F>(ctx, F::near(*object));
+                        match &mut open {
+                            None => write_at_once(cx, &set, contexts, &mut open),
+                            Some(open) => open.poll(cx, &set, contexts),
+                        }
+                    })
                 })
                 .await
             }
@@ -1934,6 +1939,19 @@ pub(super) fn write_object_now<F: Form>(
     let Ok(plan) = scope.plan::<F>(&field.node.selection_set.node, *object) else {
         return Wrote::Waits;
     };
+    with_stack_if(plan.nests, || {
+        write_planned::<F>(object, plan, scope, at, out)
+    })
+}
+
+#[inline(always)]
+fn write_planned<F: Form>(
+    object: &F::Object<'_>,
+    plan: &Plan,
+    scope: &WriteScope<'_>,
+    at: Option<&QueryPathNode<'_>>,
+    out: &mut JsonWriter,
+) -> Wrote {
     let immediate = plan.immediate.load(Ordering::Relaxed);
     if immediate == IMMEDIATE {
         return match F::as_held(*object) {

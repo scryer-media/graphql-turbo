@@ -18,9 +18,12 @@ use crate::{
         KeptText,
         side_by_side::{Futures, Order, Siblings, SideBySide, resolve_all},
     },
-    parser::types::{
-        Field,
-        plan::{Plan, PlannedField, Source},
+    parser::{
+        types::{
+            Field,
+            plan::{Plan, PlannedField, Source},
+        },
+        with_stack,
     },
     resolver_utils::{
         WriteScope,
@@ -591,7 +594,7 @@ pub(super) fn resolve_list_rows<'a>(
         // Columns do not end with an error, so nothing in them goes on once the
         // response is refused, and what waits is not waited for.
         let column = poll_fn(|cx| {
-            let column = rows.as_mut().poll(cx);
+            let column = with_stack(|| rows.as_mut().poll(cx));
             if scope.is_over() {
                 scope.check_over().map_err(|err| *err)?;
             }
