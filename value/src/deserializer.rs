@@ -613,6 +613,19 @@ impl<'de> serde_core::Deserializer<'de> for MapKeyDeserializer {
         NameDeserializer::new(self.key).deserialize_any(visitor)
     }
 
+    // As the libraries do for a key of JSON.
+    #[inline]
+    fn deserialize_newtype_struct<V>(
+        self,
+        _name: &'static str,
+        visitor: V,
+    ) -> Result<V::Value, DeserializerError>
+    where
+        V: Visitor<'de>,
+    {
+        visitor.visit_newtype_struct(self)
+    }
+
     #[inline]
     fn deserialize_enum<V>(
         self,
@@ -630,7 +643,7 @@ impl<'de> serde_core::Deserializer<'de> for MapKeyDeserializer {
 
     forward_to_deserialize_any! {
         bool i8 i16 i32 i64 u8 u16 u32 u64 f32 f64 char str string
-        bytes byte_buf unit unit_struct seq tuple option newtype_struct
+        bytes byte_buf unit unit_struct seq tuple option
         tuple_struct map struct identifier ignored_any
     }
 }

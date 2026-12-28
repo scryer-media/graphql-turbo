@@ -890,3 +890,21 @@ fn the_types_of_the_library_come_back_from_json() {
         json::from_slice(br#"["a",[1],-1]"#).unwrap();
     assert_eq!((&*id.0, list.0, long.0), ("a", vec![1], -1));
 }
+
+/// The name that `serde_json` gives to a number that it hands over as text.
+#[tokio::test]
+async fn no_key_makes_a_number_of_an_object() {
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+    let object = r#"{"$serde_json::private::Number":"12"}"#;
+    for value in [object, "12", "1.5"] {
+        let body = format!(
+            r#"{{"query":"query($v: JSON!) {{ echo(value: $v) }}","variables":{{"v":[{value}]}}}}"#
+        );
+        let request: Request = json::from_slice(body.as_bytes()).unwrap();
+        let response = schema.execute(request).await;
+        assert_eq!(
+            String::from_utf8(response.into_json_text()).unwrap(),
+            format!(r#"{{"data":{{"echo":[{value}]}}}}"#)
+        );
+    }
+}

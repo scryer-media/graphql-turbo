@@ -272,6 +272,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `#[graphql(derived(..))]`. Neither compiled.
 - A type directive can be on an argument of an executable directive, as in
   `#[graphql(directive = ..)]`. It did not compile.
+- An object with the one key `$serde_json::private::Number` is an object with both JSON
+  engines, as a variable, in `Json` and in `from_value`. With `serde_json` it became the
+  number in its text. For `to_value` it is the name of a struct that makes it a number
+  of `serde_json`, and not that of a field.
+- `from_value` reads a map whose keys are a newtype of a string.
 
 ### Added
 

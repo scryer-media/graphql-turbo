@@ -3,9 +3,14 @@
 
 //! Everything that knows the types of `serde_json`.
 
-use serde_core::Deserialize;
+use std::fmt::{self, Formatter};
 
-use crate::{ConstValue, Number, Value, Variables};
+use serde_core::{
+    Deserialize, Deserializer,
+    de::{DeserializeSeed, Error, Visitor},
+};
+
+use crate::{ConstValue, Name, Number, Value, Variables};
 
 /// The name of the field that `serde_json` hands numbers over in when its
 /// `arbitrary_precision` feature is enabled, which any other crate may do. It
@@ -17,6 +22,41 @@ pub(crate) const NUMBER_TOKEN: &str = "$serde_json::private::Number";
 /// <https://github.com/serde-rs/json/blob/b48b9a3a0c09952579e98c8940fe0d1ee4aae588/src/raw.rs#L292>.
 #[cfg(feature = "raw_value")]
 pub(crate) const RAW_VALUE_TOKEN: &str = "$serde_json::private::RawValue";
+
+/// Reads a key, and tells whether it is the [`NUMBER_TOKEN`] that `serde_json` gives to a
+/// number, and not a key of the text that is the same.
+///
+/// It asks for a struct with a string in it. A key of the text is one, and is handed over
+/// as that. What `serde_json` gives to a number is a string and nothing else, whatever it
+/// is asked for.
+pub(crate) struct AnyKey;
+
+impl<'de> DeserializeSeed<'de> for AnyKey {
+    type Value = (Name, bool);
+
+    #[inline]
+    fn deserialize<D: Deserializer<'de>>(self, key: D) -> Result<Self::Value, D::Error> {
+        key.deserialize_newtype_struct("Name", self)
+    }
+}
+
+impl<'de> Visitor<'de> for AnyKey {
+    type Value = (Name, bool);
+
+    fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str("a string")
+    }
+
+    #[inline]
+    fn visit_newtype_struct<D: Deserializer<'de>>(self, key: D) -> Result<Self::Value, D::Error> {
+        Ok((Name::deserialize(key)?, false))
+    }
+
+    #[inline]
+    fn visit_str<E: Error>(self, key: &str) -> Result<Self::Value, E> {
+        Ok((Name::new(key), key == NUMBER_TOKEN))
+    }
+}
 
 /// The number that is behind [`NUMBER_TOKEN`].
 pub(crate) fn number(text: &str) -> Result<Number, crate::ParseNumberError> {
@@ -119,6 +159,7 @@ mod tests {
         assert!(read::<Value>("1e999").is_err());
 
         #[derive(Serialize)]
+        #[serde(rename = "$serde_json::private::Number")]
         struct Written {
             #[serde(rename = "$serde_json::private::Number")]
             number: &'static str,

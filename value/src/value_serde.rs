@@ -11,6 +11,27 @@ use serde_core::{
 
 use crate::{ConstValue, Name, Number, SerializerError, Value, hash::IndexMap};
 
+/// A key of a map.
+struct Key {
+    name: Name,
+    /// Whether it is of `serde_json` and not of the text.
+    #[cfg(feature = "serde_json")]
+    is_number: bool,
+}
+
+#[inline]
+fn next_key<'de, A: MapAccess<'de>>(map: &mut A) -> Result<Option<Key>, A::Error> {
+    #[cfg(feature = "serde_json")]
+    {
+        let key = map.next_key_seed(crate::serde_json_compat::AnyKey)?;
+        Ok(key.map(|(name, is_number)| Key { name, is_number }))
+    }
+    #[cfg(not(feature = "serde_json"))]
+    {
+        Ok(map.next_key()?.map(|name| Key { name }))
+    }
+}
+
 impl Serialize for ConstValue {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         match self {
@@ -146,12 +167,19 @@ impl<'de> Deserialize<'de> for ConstValue {
                 A: MapAccess<'de>,
             {
                 let mut map = IndexMap::default();
-                while let Some((name, value)) = visitor.next_entry()? {
-                    map.insert(name, value);
+                #[cfg(feature = "serde_json")]
+                let mut is_number = false;
+                while let Some(key) = next_key(&mut visitor)? {
+                    #[cfg(feature = "serde_json")]
+                    {
+                        is_number |= key.is_number;
+                    }
+                    map.insert(key.name, visitor.next_value()?);
                 }
 
                 #[cfg(feature = "serde_json")]
-                if map.len() == 1
+                if is_number
+                    && map.len() == 1
                     && let Some(ConstValue::String(number)) =
                         map.get(crate::serde_json_compat::NUMBER_TOKEN)
                 {
@@ -313,19 +341,26 @@ impl<'de> Deserialize<'de> for Value {
                 A: MapAccess<'de>,
             {
                 let mut map = IndexMap::default();
-                while let Some((name, value)) = visitor.next_entry()? {
-                    match &value {
-                        Value::String(value) if name == "$var" => {
+                #[cfg(feature = "serde_json")]
+                let mut is_number = false;
+                while let Some(key) = next_key(&mut visitor)? {
+                    #[cfg(feature = "serde_json")]
+                    {
+                        is_number |= key.is_number;
+                    }
+                    match visitor.next_value()? {
+                        Value::String(value) if key.name == "$var" => {
                             return Ok(Value::Variable(Name::new(value)));
                         }
-                        _ => {
-                            map.insert(name, value);
+                        value => {
+                            map.insert(key.name, value);
                         }
                     }
                 }
 
                 #[cfg(feature = "serde_json")]
-                if map.len() == 1
+                if is_number
+                    && map.len() == 1
                     && let Some(Value::String(number)) =
                         map.get(crate::serde_json_compat::NUMBER_TOKEN)
                 {
