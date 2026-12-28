@@ -161,6 +161,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `#[graphql(flatten, secret)]` on a field of an input object makes every field secret
   that it adds to the object. The mark was ignored for the text that extensions record
   and for the errors of validation.
+- `limit_input_values` counts all arguments that the fields read. One that takes less than
+  16 values was not counted at all, so a list of 14 numbers, or a text of 900 bytes, could
+  be read for any number of objects. A schema that sets a low limit may refuse requests that
+  it did not: a number in an argument now counts 1 for each object whose field has it.
 
 ### Added
 

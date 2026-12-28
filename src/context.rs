@@ -749,14 +749,6 @@ impl QueryEnv {
 pub(crate) type FindVariable<'a, 'v> =
     dyn Fn(&str, Pos) -> Result<Option<&'v Value>, Box<ServerError>> + 'a;
 
-/// Whether it is not worth counting whatever it is, without its variables.
-fn is_one_value(value: &InputValue) -> bool {
-    !matches!(
-        value,
-        InputValue::String(_) | InputValue::List(_) | InputValue::Object(_)
-    )
-}
-
 /// Counts what is written in a value, and copies it. A variable is lent, and with an
 /// `env` a list or an object is not copied either.
 fn read_input_value<'v>(
@@ -766,27 +758,26 @@ fn read_input_value<'v>(
     values: impl FnOnce() -> Values<'v>,
     variable: &FindVariable<'_, 'v>,
 ) -> Result<Supplied<'v>, Box<ServerError>> {
-    // Most are one of these, for which this is all.
+    // It counts what it reads.
+    if let InputValue::Variable(name) = value {
+        return Ok(variable(name, pos)?.map_or(Supplied::Absent, Supplied::Lent));
+    }
+    let values = values();
+    if !values.spend_literal(value) {
+        return Err(Box::new(values.error(Some(pos))));
+    }
+    // Most are one of the first three, for which this is all.
     match value {
-        InputValue::Variable(name) => {
-            return Ok(variable(name, pos)?.map_or(Supplied::Absent, Supplied::Lent));
-        }
         InputValue::Number(number) => return Ok(Supplied::Owned(Value::Number(*number))),
         InputValue::Boolean(value) => return Ok(Supplied::Owned(Value::Boolean(*value))),
+        InputValue::String(text) => return Ok(Supplied::Owned(Value::String(text.clone()))),
+        InputValue::List(_) | InputValue::Object(_) => {
+            if let Some(env) = env {
+                check_variables(value, pos, variable)?;
+                return Ok(Supplied::written(value, env));
+            }
+        }
         _ => {}
-    }
-    if !is_one_value(value) {
-        let values = values();
-        if !values.spend_literal(value) {
-            return Err(Box::new(values.error(Some(pos))));
-        }
-        if let InputValue::String(text) = value {
-            return Ok(Supplied::Owned(Value::String(text.clone())));
-        }
-        if let Some(env) = env {
-            check_variables(value, pos, variable)?;
-            return Ok(Supplied::written(value, env));
-        }
     }
     resolve_input_value(value, pos, variable).map(Supplied::from)
 }

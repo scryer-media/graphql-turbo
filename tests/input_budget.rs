@@ -1,0 +1,158 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
+//! Each input value that is read counts, however little it is and whoever reads it.
+
+#![cfg(feature = "resolvers")]
+
+use graphql_turbo::*;
+
+#[derive(InputObject)]
+struct Filter {
+    by: i32,
+}
+
+#[derive(SimpleObject)]
+#[graphql(complex)]
+struct Row {
+    id: i32,
+}
+
+#[ComplexObject]
+impl Row {
+    #[graphql(batch)]
+    async fn both(rows: &[&Self], by: i32) -> Vec<i32> {
+        vec![by; rows.len()]
+    }
+}
+
+struct Item;
+
+#[Object]
+impl Item {
+    async fn plus(&self, by: i32) -> Option<i32> {
+        Some(by)
+    }
+
+    async fn is(&self, it: bool) -> Option<bool> {
+        Some(it)
+    }
+
+    async fn sum(&self, numbers: Vec<i32>) -> Option<i32> {
+        Some(numbers.into_iter().sum())
+    }
+
+    async fn filtered(&self, filter: Filter) -> Option<i32> {
+        Some(filter.by)
+    }
+}
+
+struct Query;
+
+#[Object]
+impl Query {
+    async fn items(&self) -> Vec<Item> {
+        (0..100).map(|_| Item).collect()
+    }
+
+    async fn rows(&self) -> Vec<Row> {
+        (0..100).map(|id| Row { id }).collect()
+    }
+}
+
+fn schema(limit: usize) -> Schema<Query, EmptyMutation, EmptySubscription> {
+    Schema::build(Query, EmptyMutation, EmptySubscription)
+        .limit_input_values(limit)
+        .finish()
+        .unwrap()
+}
+
+async fn run(limit: usize, query: &str, variables: Value) -> Response {
+    let request = Request::new(query).variables(Variables::from_value(variables));
+    schema(limit).execute(request).await
+}
+
+/// All errors say that there are too many values, and there are so many of them.
+#[track_caller]
+fn assert_refused(response: &Response, times: usize) {
+    assert_eq!(
+        response.errors.len(),
+        times,
+        "{:?}",
+        response.errors.first()
+    );
+    let code = Some(ErrorCode::TooManyInputValues);
+    assert!(response.errors.iter().all(|err| err.code == code));
+}
+
+/// The query itself may be read once: one value for each byte.
+#[tokio::test]
+async fn single_values_count() {
+    for query in [
+        "{ items { plus(by: 1) } }",
+        "{ items { is(it: true) } }",
+        "{ items { ...F } } fragment F on Item { plus(by: 1) }",
+    ] {
+        let spare = 100 - query.len();
+        assert_eq!(run(spare, query, value!({})).await.errors, [], "{query}");
+        assert_refused(&run(spare - 1, query, value!({})).await, 1);
+        assert_refused(&run(0, query, value!({})).await, spare);
+    }
+    // The variable counts once more, as the request has it.
+    let query = "query($n: Int!) { items { plus(by: $n) } }";
+    let spare = 100 - query.len() - 1;
+    let one = value!({ "n": 1 });
+    assert_eq!(run(spare, query, one.clone()).await.errors, []);
+    assert_refused(&run(spare - 1, query, one).await, 1);
+}
+
+#[tokio::test]
+async fn a_few_values_count_as_much_as_many() {
+    for numbers in [1, 14, 15, 16, 40] {
+        let list = vec!["1"; numbers].join(",");
+        let query = format!("{{ items {{ sum(numbers: [{list}]) }} }}");
+        let all = 100 * (numbers + 1);
+        let spare = all - query.len();
+        assert_eq!(run(spare, &query, value!({})).await.errors, []);
+        assert_refused(&run(spare - 1, &query, value!({})).await, 1);
+
+        let query = "query($n: [Int!]!) { items { sum(numbers: $n) } }";
+        let variables = value!({ "n": (vec![1; numbers]) });
+        let spare = all - query.len() - (numbers + 1);
+        assert_eq!(run(spare, query, variables.clone()).await.errors, []);
+        assert_refused(&run(spare - 1, query, variables).await, 1);
+    }
+}
+
+#[tokio::test]
+async fn values_of_aliases_and_objects_add_up() {
+    let query = "{ items { a: plus(by: 1) b: plus(by: 2) filtered(filter: {by: 1}) } }";
+    // The object, its field and the value.
+    let spare = 100 * (1 + 1 + 3) - query.len();
+    assert_eq!(run(spare, query, value!({})).await.errors, []);
+    assert_refused(&run(spare - 1, query, value!({})).await, 1);
+}
+
+#[tokio::test]
+async fn requests_of_a_batch_add_up() {
+    let list = vec!["1"; 14].join(",");
+    let query = format!("{{ items {{ sum(numbers: [{list}]) }} }}");
+    let requests = |count| BatchRequest::Batch((0..count).map(|_| Request::new(&query)).collect());
+    let schema = schema(1500);
+    let BatchResponse::Batch(responses) = schema.execute_batch(requests(1)).await else {
+        panic!("one response");
+    };
+    assert_eq!(responses[0].errors, []);
+    let BatchResponse::Batch(responses) = schema.execute_batch(requests(3)).await else {
+        panic!("one response");
+    };
+    let refused = |response: &Response| response.errors.last().and_then(|err| err.code);
+    assert_eq!(refused(&responses[2]), Some(ErrorCode::TooManyInputValues));
+}
+
+/// The arguments of a field that is resolved for all objects together are read once.
+#[tokio::test]
+async fn a_batch_field_reads_its_arguments_once() {
+    let query = "{ rows { both(by: 1) } }";
+    assert_eq!(run(0, query, value!({})).await.errors, []);
+}

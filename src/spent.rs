@@ -155,10 +155,6 @@ pub(crate) struct Values<'a> {
     variables: Option<&'a Variables>,
 }
 
-/// What is not worth counting: a number for each field would have the requests of a
-/// batch wait for each other.
-const FEW_VALUES: usize = 16;
-
 impl<'a> Values<'a> {
     pub(crate) const UNCOUNTED: Self = Self {
         spent: None,
@@ -174,7 +170,10 @@ impl<'a> Values<'a> {
         }
     }
 
-    /// Counts some that are read, and says whether there may be as many.
+    /// Counts some that are read, and says whether there may be as many. However few
+    /// they are, they may be read for each of a lot of objects.
+    // This is all there is for most arguments, so it is where they are read.
+    #[inline]
     pub(crate) fn add(self, count: usize) -> bool {
         let Some(spent) = self.spent else {
             return true;
@@ -216,13 +215,12 @@ impl<'a> Values<'a> {
         values > self.limit.saturating_add(own).saturating_add(variables)
     }
 
-    /// Counts what is worth it, and says whether it may be read. The caller makes the
-    /// error, as a result with one in it takes longer to hand over than the rest.
+    /// Counts a value, and says whether it may be read. The caller makes the error, as a result with one in it takes longer to hand over than the rest.
     // One call less for each argument: left to itself, the compiler makes it one if the
     // library is compiled as one unit.
     #[inline(always)]
     pub(crate) fn spend(self, value: &Value) -> bool {
-        self.spends(weight(value))
+        self.add(weight(value))
     }
 
     /// Counts a literal without the values of its variables.
@@ -230,12 +228,7 @@ impl<'a> Values<'a> {
     // library is compiled as one unit.
     #[inline(always)]
     pub(crate) fn spend_literal(self, value: &InputValue) -> bool {
-        self.spends(literal_weight(value))
-    }
-
-    #[inline]
-    fn spends(self, count: usize) -> bool {
-        count < FEW_VALUES || self.add(count)
+        self.add(literal_weight(value))
     }
 
     #[cold]
