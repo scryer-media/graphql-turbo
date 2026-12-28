@@ -88,7 +88,16 @@ const MAX_RECURSIVE_DEPTH: usize = 32;
 /// gets to several times the fields.
 const MAX_NESTED_SELECTIONS: usize = 128;
 
-/// The most that a schema can say for it, which is as deep as the parser goes.
+/// The most that a schema can say for the fields. What they take on the stack is known, but
+/// not how much of it a thread has. If it grows, this bounds what the paths of errors take.
+const MOST_RECURSIVE_DEPTH: usize = if parser::STACK_GROWS {
+    256
+} else {
+    MAX_RECURSIVE_DEPTH
+};
+
+/// The most that a schema can say for all selection sets, which is as deep as the parser
+/// goes.
 const MOST_NESTED_SELECTIONS: usize = parser::MAX_NESTED_SELECTIONS;
 
 /// How many selections an operation has at most with its fragments written out,
@@ -331,6 +340,13 @@ impl Limits {
     ///
     /// Returns the first limit that is larger than it can be.
     pub(crate) const fn check_nesting(&self) -> Result<(), SchemaError> {
+        if self.recursive_depth > MOST_RECURSIVE_DEPTH {
+            return Err(SchemaError::LimitTooLarge {
+                limit: LimitKind::RecursiveDepth,
+                value: self.recursive_depth,
+                most: MOST_RECURSIVE_DEPTH,
+            });
+        }
         if self.nested_selections > MOST_NESTED_SELECTIONS {
             return Err(SchemaError::LimitTooLarge {
                 limit: LimitKind::NestedSelections,

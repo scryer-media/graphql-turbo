@@ -15,12 +15,15 @@ use crate::{
     context::{QueryEnv, is_same_name},
     hash::{HashMap, IndexSet},
     merged_fields::difference,
-    parser::types::{
-        Field, Selection, SelectionSet, TypeCondition,
-        plan::{
-            Difference, IMMEDIATE, IMMEDIATE_CHECKED, IMMEDIATE_MIXED, IMMEDIATE_NUMBERS, Made,
-            NOT_IMMEDIATE, Plan, PlannedField, Plans, Settled, Source,
+    parser::{
+        types::{
+            Field, Selection, SelectionSet, TypeCondition,
+            plan::{
+                Difference, IMMEDIATE, IMMEDIATE_CHECKED, IMMEDIATE_MIXED, IMMEDIATE_NUMBERS, Made,
+                NOT_IMMEDIATE, Plan, PlannedField, Plans, Settled, Source,
+            },
         },
+        with_stack,
     },
     registry::{MetaField, MetaType, MetaTypeName},
     resolver_utils::{
@@ -473,22 +476,22 @@ impl<'a> WriteScope<'a> {
                     if self.applies(Some(&fragment.node.type_condition), type_name)
                         && spread.insert(name)
                     {
-                        self.select(
+                        with_stack!(self.select(
                             &fragment.node.selection_set.node,
                             type_name,
                             selected,
                             spread,
-                        )?;
+                        ))?;
                     }
                 }
                 Selection::InlineFragment(fragment) => {
                     if self.applies(fragment.node.type_condition.as_ref(), type_name) {
-                        self.select(
+                        with_stack!(self.select(
                             &fragment.node.selection_set.node,
                             type_name,
                             selected,
                             spread,
-                        )?;
+                        ))?;
                     }
                 }
             }

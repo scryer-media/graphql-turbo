@@ -26,11 +26,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   below.
 - `limit_recursive_depth` counts fields only: one in a fragment is as deep as with the
   fragment written out. The default is still 32. Fragments counted as a level each, so a
-  client with a fragment for each of its components was refused with far fewer fields. The
-  new `limit_nested_selections` of both schema builders is for the selection sets of fields
-  and of fragments together. It is 128 by default, and `finish` returns the new
-  `SchemaError::LimitTooLarge` for more. The code is the new `TOO_MANY_NESTED_SELECTIONS`,
-  and `LimitKind::NestedSelections` is in the report of `LimitReport`.
+  client with a fragment for each of its components was refused with far fewer fields.
+- `limit_nested_selections` of both schema builders is a new limit, for the selection sets
+  of fields and of fragments together. It is 128 by default. The code is the new
+  `TOO_MANY_NESTED_SELECTIONS`, and `LimitKind::NestedSelections` is in the report of
+  `LimitReport`.
+- `limit_recursive_depth` can be 32 at most and `limit_nested_selections` 128, or 256 and
+  512 with the new feature `grow-stack`. Unlike the other limits, these are refused when
+  the schema is built if they are larger: `finish` returns the new
+  `SchemaError::LimitTooLarge`. A schema with a `limit_recursive_depth` above 32 needs that
+  feature, or a lower number.
 - The parser reads selection sets that are nested 128 levels deep in one definition, and
   lists and objects of a value 127 deep, as in JSON. Both were 64. A document that is nested
   deeper has the code `TOO_MANY_NESTED_SELECTIONS`, or `RECURSION_LIMIT_EXCEEDED` for a
@@ -551,6 +556,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The feature `grow-stack`, off by default, for requests that are nested deeper than the
+  stack of a thread has room for. With it `limit_recursive_depth` can be up to 256 and
+  `limit_nested_selections` up to 512, and a request that has little stack left gets more.
+  The defaults do not change. It builds the crate `stacker`, which can go to another stack:
+  that takes some assembly, so a C compiler has to be there. On WebAssembly it does nothing.
 - Dynamic schemas: `SchemaBuilder::enable_subscription_in_federation`,
   `with_sorted_fields` and `with_sorted_enums`, as for a schema of Rust types.
 - `Response::take_headers_beside_body`, for an integration that sends a response in
