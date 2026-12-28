@@ -569,13 +569,13 @@ const fn joined<const N: usize>(first: &[TypeRef], then: &[TypeRef]) -> [TypeRef
 /// Several texts in one. How many bytes a text has is before it, as the character that is
 /// so many after a space, so that nobody looks for its end. The macros write them.
 #[derive(Clone, Copy)]
-pub(crate) struct Texts(pub(crate) &'static str);
+pub(crate) struct Texts<'a>(pub(crate) &'a str);
 
-impl Iterator for Texts {
-    type Item = &'static str;
+impl<'a> Iterator for Texts<'a> {
+    type Item = &'a str;
 
     #[inline]
-    fn next(&mut self) -> Option<&'static str> {
+    fn next(&mut self) -> Option<&'a str> {
         let mut rest = self.0.chars();
         let mut length = 0;
         loop {
@@ -1402,15 +1402,25 @@ mod tests {
         // Too short, and in the middle of a character. The macros write neither.
         assert_eq!(read("!a#bc"), ["a"]);
         assert_eq!(read("!é"), [""; 0]);
+        let long = "x".repeat(0x10_f7e1);
         let lengths = |length: &str, count: usize| {
-            let text = [length, &"x".repeat(count), "!y"].concat();
-            let read = Texts(Box::leak(text.into_boxed_str())).map(str::len);
+            let text = [length, &long[..count], "!y"].concat();
+            let read = Texts(&text).map(str::len);
             assert_eq!(read.collect::<Vec<_>>(), [count, 1], "{count}");
         };
-        lengths("~", 94);
-        lengths("\u{7f}", 95);
+        lengths(" ", 0);
+        lengths("!", 1);
+        // Where the character takes another byte, on both sides.
+        lengths("\u{7f}", 0x5f);
+        lengths("\u{80}", 0x60);
+        lengths("\u{7ff}", 0x7df);
+        lengths("\u{800}", 0x7e0);
+        // Without the surrogates.
         lengths("\u{d7ff}", 0xd7df);
         lengths("\u{e000}", 0xd7e0);
+        lengths("\u{ffff}", 0xf7df);
+        lengths("\u{10000}", 0xf7e0);
+        // One character is not enough from here on.
         lengths("\u{10fffe}", 0x10_f7de);
         lengths("\u{10ffff} ", 0x10_f7df);
         lengths("\u{10ffff}\"", 0x10_f7e1);
