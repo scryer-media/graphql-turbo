@@ -3,10 +3,10 @@
 
 use futures_util::FutureExt;
 
-use super::*;
+use super::limits::*;
 use crate::{
-    BatchRequest, Context, EmptyMutation, EmptySubscription, Error, ErrorCode, Interface, Object,
-    Request, Result, Schema, SchemaBuilder, ServerError,
+    BatchRequest, Context, EmptyMutation, EmptySubscription, Error, ErrorCode, Interface,
+    LimitKind, Object, Request, Result, Schema, SchemaBuilder, ServerError,
 };
 
 struct Query;
@@ -89,7 +89,9 @@ fn errors(
 fn wire(err: &ServerError) -> String {
     let err = serde_json::to_string(err).unwrap();
     let extensions = err.split_once(r#""extensions":"#);
-    extensions.map_or("", |(_, last)| last.strip_suffix('}').unwrap()).to_owned()
+    extensions
+        .map_or("", |(_, last)| last.strip_suffix('}').unwrap())
+        .to_owned()
 }
 
 /// Each code with a limit, by its kind: a new one does not compile without a case here.

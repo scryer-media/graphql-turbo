@@ -168,10 +168,8 @@ fn a_document_that_was_not_kept_for_its_limits_is_parsed_with_others() {
 #[cfg(feature = "persisted-queries")]
 mod persisted {
     use super::*;
-    use crate::{
-        persisted_queries::{
-            PersistedOperation, PersistedQueries, PersistedQueryManifest, QueryHash,
-        },
+    use crate::persisted_queries::{
+        PersistedOperation, PersistedQueries, PersistedQueryManifest, QueryHash,
     };
 
     const QUERY: &str = "{ value value }";
@@ -209,7 +207,10 @@ mod persisted {
                 );
                 assert_eq!(send(first, no_comparisons()), Ok(()));
             }
-            assert_eq!(send(&schema, by_hash(""), second, Limits::default()), Ok(()));
+            assert_eq!(
+                send(&schema, by_hash(""), second, Limits::default()),
+                Ok(())
+            );
             assert_eq!(send(&schema, by_hash(""), second, no_comparisons()), Ok(()));
         }
     }

@@ -196,6 +196,3 @@ impl Default for Limits {
         }
     }
 }
-
-#[cfg(all(test, feature = "resolvers"))]
-mod tests;

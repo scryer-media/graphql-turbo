@@ -6,6 +6,8 @@
 mod test_harness;
 
 mod costs;
+#[cfg(test)]
+mod limit_tests;
 mod limits;
 mod rules;
 mod suggestion;

@@ -4,7 +4,11 @@
 use std::time::Duration;
 
 use super::*;
-use crate::{Variables, parser::parse_query, validation::{LimitMode, Misfits}};
+use crate::{
+    Variables,
+    parser::parse_query,
+    validation::{LimitMode, Misfits},
+};
 
 fn cache(options: DocumentCacheOptions) -> DocumentCache {
     DocumentCache::new(options)
