@@ -29,7 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   entity are a list, which is empty if there are none, and `ObjectBuilder::keys` takes a
   `Vec`. `MetaType::scalar` is `ScalarBuilder`.
 - A field, an argument, an input field and an enum value take less in the registry: 96, 112
-  and 64 bytes, from 336, 208 and 136, and a type takes 160. What few of them have takes
+  and 64 bytes, from 336, 208 and 136, and a type takes 152. What few of them have takes
   memory only for those.
 - axum, actix-web: each part of a `multipart/mixed` response has its result as the
   `payload`, as the protocol `subscriptionSpec=1.0` says: `{"payload":{"data":…}}`, and

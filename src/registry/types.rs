@@ -552,8 +552,9 @@ mod tests {
     #[cfg(target_pointer_width = "64")]
     fn types_are_small() {
         assert_eq!(size_of::<MetaTypeAbout>(), 72);
-        // 152 where nothing in it is aligned to 16 bytes, as on x86-64.
-        assert!(matches!(size_of::<MetaType>(), 152 | 160));
+        // The state of the hasher has 8 bytes, and 16 with `hash-siphash`.
+        let state = size_of::<crate::hash::HashState>();
+        assert_eq!(size_of::<MetaType>(), 144 + state);
     }
 
     /// Only a part that is set takes a box, and it can be taken back.
