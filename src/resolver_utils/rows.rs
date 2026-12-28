@@ -24,6 +24,7 @@ use crate::{
         list::Items,
         output::{Kind, View},
         pinned::pin,
+        plan::Kept,
         turns::Turns,
         value::{BoxValue, Room, Wrote, resolve_view, write_view},
     },
@@ -237,6 +238,8 @@ struct Column {
     out: JsonWriter,
     cells: Vec<Cell>,
     picks: Vec<u32>,
+    /// The values in the cells.
+    kept: Kept,
 }
 
 impl Column {
@@ -274,7 +277,11 @@ impl Column {
         };
         match cell {
             Cell::Text(from, to) => out.copy(&mut self.out, *from, *to),
-            Cell::Value(value) => out.copy_value(value),
+            Cell::Value(value) => {
+                let noted = self.kept.take(value);
+                out.copy_value(value);
+                out.add_charged(noted);
+            }
             Cell::Null => out.null(),
             Cell::Error(err) => return Err((**err).clone()),
         }
@@ -584,6 +591,10 @@ trait Each<'r>: Sync {
     /// taken back.
     fn write_now(&self, at: usize, out: &mut JsonWriter) -> Wrote;
     fn start(&self, at: usize) -> BoxValue<'r>;
+    /// Whether the values are for the response.
+    fn is_output(&self) -> bool {
+        true
+    }
 }
 
 struct EachValue<'a> {
@@ -616,6 +627,9 @@ impl<'a> Each<'a> for EachValue<'a> {
 
 /// Resolves values one by one, side by side.
 async fn resolve_each<'r>(each: &dyn Each<'r>, scope: &WriteScope<'_>, len: usize) -> Column {
+    if scope.is_over() {
+        return Column::nulls(len);
+    }
     let mut out = JsonWriter::default();
     let mut cells = Vec::with_capacity(len);
     let mut waiting: Vec<(usize, BoxValue<'r>)> = Vec::new();
@@ -642,14 +656,19 @@ async fn resolve_each<'r>(each: &dyn Each<'r>, scope: &WriteScope<'_>, len: usiz
             break;
         }
     }
+    // It is kept until the other fields of the objects are there. The commas are not a part
+    // of the texts.
+    if scope.check_kept(&mut out, cells.len()).is_err() {
+        waiting.clear();
+    }
     let mut column = Column {
         out,
         cells,
-        picks: Vec::new(),
+        ..Column::default()
     };
     if !waiting.is_empty() {
-        let mut waiting = Waiting::new(waiting);
-        poll_fn(|cx| waiting.poll(cx, &mut column.cells, scope)).await;
+        let mut waiting = Waiting::new(waiting, each.is_output());
+        poll_fn(|cx| waiting.poll(cx, &mut column, scope)).await;
     }
     column
 }
@@ -661,13 +680,15 @@ struct Over;
 struct Waiting<'r> {
     futures: Vec<Option<(usize, BoxValue<'r>)>>,
     left: usize,
+    is_output: bool,
     started: bool,
     turns: Turns,
 }
 
 impl<'r> Waiting<'r> {
-    fn new(futures: Vec<(usize, BoxValue<'r>)>) -> Self {
+    fn new(futures: Vec<(usize, BoxValue<'r>)>, is_output: bool) -> Self {
         Self {
+            is_output,
             left: futures.len(),
             futures: futures.into_iter().map(Some).collect(),
             started: false,
@@ -678,11 +699,11 @@ impl<'r> Waiting<'r> {
     fn poll(
         &mut self,
         cx: &mut TaskContext<'_>,
-        cells: &mut [Cell],
+        column: &mut Column,
         scope: &WriteScope<'_>,
     ) -> Poll<()> {
         let len = self.futures.len();
-        let (futures, left) = (&mut self.futures, &mut self.left);
+        let (futures, left, is_output) = (&mut self.futures, &mut self.left, self.is_output);
         let mut poll = |at: usize, cx: &mut TaskContext<'_>| {
             let Some((cell, future)) = &mut futures[at] else {
                 return Ok(false);
@@ -693,8 +714,13 @@ impl<'r> Waiting<'r> {
             let cell = *cell;
             futures[at] = None;
             *left -= 1;
-            cells[cell] = match value {
-                Ok(value) => Cell::Value(value),
+            column.cells[cell] = match value {
+                Ok(value) => {
+                    if is_output && column.kept.add(&value, scope).is_err() {
+                        return Err(Over);
+                    }
+                    Cell::Value(value)
+                }
                 Err(_) if scope.is_over() => return Err(Over),
                 Err(err) => Cell::Error(Box::new(err)),
             };
@@ -775,6 +801,10 @@ struct EachGuard<'r> {
 impl<'r> Each<'r> for EachGuard<'r> {
     fn write_now(&self, _at: usize, _out: &mut JsonWriter) -> Wrote {
         Wrote::Waits
+    }
+
+    fn is_output(&self) -> bool {
+        false
     }
 
     /// The value says that the guard let the object through.
@@ -909,10 +939,12 @@ async fn resolve_objects<'a>(
         )
         .await;
     }
+    // Whether it is too long is asked before anything else is done.
+    let _ = scope.check_kept(&mut out, cells.len());
     let column = Column {
         out,
         cells,
-        picks: Vec::new(),
+        ..Column::default()
     };
     column.with_picks(picks, nullable, place)
 }
@@ -952,11 +984,20 @@ fn resolve_late<'r>(
     cells: &'r mut [Cell],
 ) -> Pin<Box<dyn Future<Output = ()> + Send + 'r>> {
     Box::pin(async move {
+        let scope = WriteScope::new(base);
         let futures = late.iter().map(|field| {
             let ctx = field_context(base, &objects_at[field.at], field.planned);
-            resolve_field(objects[field.at], field.planned, way, ctx)
+            let field = resolve_field(objects[field.at], field.planned, way, ctx);
+            async move {
+                match field.await {
+                    Err(_) if scope.is_over() => Err(Over),
+                    value => Ok(value),
+                }
+            }
         });
-        let values = futures_util::future::join_all(futures).await;
+        let Ok(values) = futures_util::future::try_join_all(futures).await else {
+            return;
+        };
         for (field, value) in late.iter().zip(values) {
             match value {
                 Ok(value) => out.fill(field.hole, value.unwrap_or_default()),

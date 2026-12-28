@@ -831,6 +831,22 @@ impl JsonWriter {
         self.0.0.charged = self.0.0.charged.max(len);
     }
 
+    /// The same but for `later` of it. Says how much was not noted before.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn charge_all_but(&mut self, later: usize) -> usize {
+        let known = self.0.0.len().saturating_sub(later);
+        let new = known.saturating_sub(self.0.0.charged);
+        self.0.0.charged += new;
+        new
+    }
+
+    /// Says that `len` more were noted, also for what is written next.
+    #[doc(hidden)]
+    pub fn add_charged(&mut self, len: usize) {
+        self.0.0.charged += len;
+    }
+
     /// Makes room for `bytes` more, and no more than that.
     #[doc(hidden)]
     pub fn reserve_exact(&mut self, bytes: usize) {

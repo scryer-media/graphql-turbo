@@ -19,6 +19,7 @@ use crate::{
         layout::Slice,
         output::{Kind, List, View},
         pinned::{Batch, Lender},
+        plan::Kept,
         rows::{may_batch, resolve_list_rows},
         turns::Turns,
         value::{
@@ -104,6 +105,8 @@ struct ItemTexts<'a> {
     in_text: usize,
     room: Room,
     turns: Turns,
+    /// The items that are done.
+    kept: Kept,
 }
 
 impl<'a> ItemTexts<'a> {
@@ -162,6 +165,12 @@ impl<'a> ItemTexts<'a> {
         if self.is_open() {
             return self.write(value, scope);
         }
+        self.keep(value, scope).map_err(|err| *err)
+    }
+
+    /// Keeps the next item until those before it are there.
+    fn keep(&mut self, value: Value, scope: &WriteScope<'_>) -> Result<(), Box<ServerError>> {
+        self.kept.add(&value, scope)?;
         self.items.push(Item::Done(value));
         Ok(())
     }
@@ -198,7 +207,7 @@ impl<'a> ItemTexts<'a> {
             .unwrap_or_else(|| JsonWriter::with_capacity(0));
         match write_view(item, scope, Some(at), field, &mut out) {
             Wrote::Done => {
-                self.items.push(Item::Done(scope.finish(out)?));
+                self.keep(scope.finish(out)?, scope)?;
                 Ok(true)
             }
             Wrote::Failed(err) => Err(err),
@@ -231,6 +240,7 @@ impl<'a> ItemTexts<'a> {
                         self.write(value, scope)?;
                         self.written += 1;
                     } else {
+                        self.kept.add(&value, scope).map_err(|err| *err)?;
                         self.items[at] = Item::Done(value);
                     }
                 }
@@ -244,6 +254,7 @@ impl<'a> ItemTexts<'a> {
             self.out.raw("]");
             Poll::Ready(Ok(()))
         } else {
+            scope.check_kept(&mut self.out, 0).map_err(|err| *err)?;
             Poll::Pending
         }
     }
@@ -251,6 +262,8 @@ impl<'a> ItemTexts<'a> {
     fn write_done(&mut self, scope: &WriteScope<'_>) -> ServerResult<()> {
         while let Some(item @ Item::Done(_)) = self.items.get_mut(self.written) {
             if let Item::Done(value) = std::mem::replace(item, Item::Written) {
+                let noted = self.kept.take(&value);
+                self.out.add_charged(noted);
                 self.write(value, scope)?;
             }
             self.written += 1;
@@ -373,6 +386,7 @@ pub(super) async fn resolve_items<'a>(
         in_text: begun.items,
         room: Room::new(1, items.len()),
         turns: Turns::default(),
+        kept: Kept::default(),
     };
     poll_fn(|cx| {
         if started {

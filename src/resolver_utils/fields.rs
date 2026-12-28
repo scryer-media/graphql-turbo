@@ -26,7 +26,7 @@ use crate::{
         list::{Begun, begin_items},
         output::{Call, Kind, Returned, Started, Waiting, resolver_error},
         pinned::{Lender, Row, TOGETHER_ALL, Together},
-        plan::field_path,
+        plan::{Kept, field_path},
         rows::may_batch,
         turns::{BLOCK, Turns},
         value::{Wrote, write_leaf, write_now, write_view},
@@ -546,7 +546,7 @@ struct Fields<'a> {
     /// How many slots are `Open`.
     unresolved: usize,
     /// How many slots are `Held`.
-    held: usize,
+    held: u32,
     /// How many fields are in the text.
     written: usize,
     /// How many of these have a slot, which is the number of the next one.
@@ -563,7 +563,9 @@ struct Fields<'a> {
     together: Together,
     /// `None` for those that are in the text.
     late: Vec<Option<LateField<'a>>>,
-    late_left: usize,
+    late_left: u32,
+    /// The values in the slots.
+    kept: Kept,
 }
 
 impl<'a> Fields<'a> {
@@ -582,6 +584,7 @@ impl<'a> Fields<'a> {
             late: Vec::new(),
             late_left: 0,
             beside: None,
+            kept: Kept::new(),
             together: Together::beside(0, 0),
         }
     }
@@ -616,6 +619,7 @@ impl<'a> Fields<'a> {
                 self.poll_new(cx, set)?;
             }
             if self.unresolved > 0 {
+                self.check_kept(set)?;
                 return Poll::Pending;
             }
             self.turns = Turns::new();
@@ -625,8 +629,23 @@ impl<'a> Fields<'a> {
         if self.late_left == 0 {
             Poll::Ready(self.finish(set))
         } else {
+            self.check_kept(set)?;
             Poll::Pending
         }
+    }
+
+    /// Notes the text there is so far, as it is kept.
+    #[inline]
+    fn check_kept(&mut self, set: &Set<'a>) -> ServerResult<()> {
+        if let Some(out) = &mut self.out {
+            // A field that is late may be shorter than its place, which is a null.
+            let places = Value::Null.json_len() * self.late_left as usize;
+            set.scope.check_kept(out, places).map_err(|err| *err)?;
+        }
+        if let Some(beside) = &mut self.beside {
+            set.scope.check_kept(beside, 0).map_err(|err| *err)?;
+        }
+        Ok(())
     }
 
     /// The text of the object once all of it is there.
@@ -931,6 +950,7 @@ impl<'a> Fields<'a> {
         } else {
             match came.keep(cx, &set.scope)? {
                 Ok(value) => {
+                    self.kept.add(&value, &set.scope).map_err(|err| *err)?;
                     self.slots[at] = Slot::Done(value);
                     self.unresolved -= 1;
                     return Ok(true);
@@ -998,7 +1018,9 @@ impl<'a> Fields<'a> {
             let slot = &mut self.slots[self.next];
             match slot {
                 Slot::Done(value) => {
+                    let noted = self.kept.take(value);
                     out.put(std::mem::take(value));
+                    out.add_charged(noted);
                     *slot = Slot::Written;
                 }
                 Slot::Beside(from, to) => {

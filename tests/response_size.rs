@@ -83,6 +83,54 @@ impl Item {
         Calls::add(ctx);
         Err(text().into())
     }
+
+    /// Is counted before it waits.
+    async fn starts(&self, ctx: &Context<'_>) -> i32 {
+        Calls::add(ctx);
+        tokio::task::yield_now().await;
+        1
+    }
+
+    /// Is there after all others.
+    async fn late(&self) -> bool {
+        turns(20).await;
+        true
+    }
+
+    #[graphql(guard = "Nobody")]
+    async fn guarded(&self, ctx: &Context<'_>) -> String {
+        tokio::task::yield_now().await;
+        Calls::add(ctx);
+        text()
+    }
+}
+
+/// Refuses nobody, so that a field has more to do than its resolver.
+struct Nobody;
+
+impl Guard for Nobody {
+    async fn check(&self, _ctx: &Context<'_>) -> Result<()> {
+        Ok(())
+    }
+}
+
+async fn turns(count: usize) {
+    for _ in 0..count {
+        tokio::task::yield_now().await;
+    }
+}
+
+/// The first one of a list is there after all others.
+struct Row(usize);
+
+#[Object]
+impl Row {
+    /// Too short to be noted on its own.
+    async fn short(&self, ctx: &Context<'_>) -> String {
+        turns(if self.0 == 0 { 20 } else { 1 }).await;
+        Calls::add(ctx);
+        "x".repeat(200)
+    }
 }
 
 struct Query;
@@ -103,6 +151,10 @@ impl Query {
 
     async fn numbers(&self, count: i32) -> Vec<i32> {
         (0..count).collect()
+    }
+
+    async fn rows(&self, count: usize) -> Vec<Row> {
+        (0..count).map(Row).collect()
     }
 }
 
@@ -154,6 +206,10 @@ const QUERIES: &[&str] = &[
     "{ texts(count: 100) }",
     "{ a: texts(count: 50) b: texts(count: 50) }",
     "{ numbers(count: 100000) }",
+    "{ rows(count: 100) { short } }",
+    "{ rows(count: 100) { short again: short __typename } }",
+    "{ item { late starts guarded a: guarded waits held } }",
+    "{ items(count: 100) { late starts guarded a: guarded called } }",
 ];
 
 #[tokio::test]
@@ -259,6 +315,57 @@ async fn one_object_ends_with_the_limit() {
         let count = calls.take();
         assert!(count <= 40, "{name}: {count}");
     }
+}
+
+/// The name of a field is in the text before the field has a value.
+#[tokio::test]
+async fn names_of_fields_that_wait_count_too() {
+    let schema = build().limit_response_bytes(10 * TEXT).finish().unwrap();
+    let calls = Calls::default();
+    let name = "n".repeat(TEXT);
+    for query in [
+        format!("{{ items(count: 1000) {{ {name}: called starts }} }}"),
+        format!("{{ items(count: 1000) {{ {name}: called late }} }}"),
+    ] {
+        // It is known the second time that the field waits.
+        for _ in 0..2 {
+            let response = schema.data_and_execute(&query, &calls).await;
+            assert_too_large(&response, 10 * TEXT);
+            let count = calls.take();
+            assert!(count <= 40, "{}: {count}", &query[query.len() - 20..]);
+        }
+    }
+
+    // It is written before that is known, once for each place in the document.
+    let places = (0..1000).map(|at| format!("a{at}: item {{ ...F }} "));
+    let query = format!(
+        "{{ {} }} fragment F on Item {{ {name}: starts }}",
+        places.collect::<String>()
+    );
+    let response = schema.data_and_execute(&query, &calls).await;
+    assert_too_large(&response, 10 * TEXT);
+    let count = calls.take();
+    assert!(count <= 20, "{count}");
+}
+
+/// Values that are there before the one that goes first in the text.
+#[tokio::test]
+async fn values_that_are_kept_count_too() {
+    let calls = Calls::default();
+    let schema = build().limit_response_bytes(10_000).finish().unwrap();
+    let query = "{ rows(count: 1000) { short } }";
+    let response = schema.data_and_execute(query, &calls).await;
+    assert_too_large(&response, 10_000);
+    let count = calls.take();
+    assert!(count <= 60, "{count}");
+
+    let schema = build().limit_response_bytes(10 * TEXT).finish().unwrap();
+    let fields = (0..1000).map(|at| format!("f{at}: guarded "));
+    let query = format!("{{ item {{ late {} }} }}", fields.collect::<String>());
+    let response = schema.data_and_execute(&query, &calls).await;
+    assert_too_large(&response, 10 * TEXT);
+    let count = calls.take();
+    assert!(count <= 20, "{count}");
 }
 
 #[tokio::test]
