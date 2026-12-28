@@ -71,7 +71,7 @@ Set depth and complexity limits to match the cost of your fields. If you control
 
 A schema holds each request to its limits, which is `LimitMode::Strict`. With `LimitMode::SafeMax` a request is held to the safe maximum of each limit instead, or to what the setter says if that is more. This is for development, or for requests of people that you trust with more.
 
-The safe maximum is not the same as no limit. It is meant to be as far as one request can go without ending the process: no panic and no stack overflow. Such a request takes much more memory than one within the defaults; how much is being measured again. It can also take long, and many of them at once can take more memory than there is. A setter that says more than the safe maximum is not lowered, and what it allows is yours to test. `limit_nested_selections` cannot say more.
+The safe maximum is not the same as no limit. It is meant to be as far as one request can go without ending the process: no panic and no stack overflow. Such a request takes much more memory than one within the defaults; how much is being measured again. It can also take long, and many of them at once can take more memory than there is. A setter that says more than the safe maximum is not lowered, and what it allows is yours to test. `limit_recursive_depth` and `limit_nested_selections` can only say more [with `grow-stack`](#deeper-requests).
 
 A request has the mode that the first of these says:
 
@@ -213,6 +213,8 @@ graphql-turbo = { version = "2.0.0", features = ["grow-stack"] }
 ```
 
 The feature builds the crate `stacker`, which has some assembly and needs a C compiler. On WebAssembly, and on processors that `stacker` has no code for, the feature does nothing and the limits stay at 32 and 128.
+
+If the system cannot give another stack segment, the request panics. Where it commits memory strictly, or limits the address space of the process tightly, allow for 8 MiB per worker thread.
 
 What a resolver calls itself has at least 768 KiB of stack minus what the request takes for one level. A request can still use up a stack in one place: many custom directives on one field, or many extensions with `resolve`, are all within one level. The JSON of a response is as deep as the request, and deeper for lists: many programs read 128 levels at most, and so do `Response::data` as a `Value` and serializing a `Response` with `serde`. `Response::to_json` and the integrations write any depth. A deep request can also have deep errors, as each error has its path: `limit_execution_errors` bounds how many there are.
 

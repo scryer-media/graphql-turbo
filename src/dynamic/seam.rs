@@ -117,8 +117,8 @@ impl<'a> NamedObject<'a> {
         let Some((_, field)) = self.object.fields.get_index(slot.into()) else {
             return Call::none();
         };
-        match read_arguments(&ctx.schema_env.types, ctx, &field.arguments) {
-            Ok(args) => self.ask(&field.resolver_fn, args, &field.ty, ctx),
+        match read_arguments(&ctx.schema_env.types, ctx, &field.parts.arguments) {
+            Ok(args) => self.ask(&field.resolver_fn, args, &field.parts.ty, ctx),
             Err(err) => Call::fail(err),
         }
     }

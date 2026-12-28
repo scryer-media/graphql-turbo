@@ -16,12 +16,12 @@ use std::{
 use futures_util::StreamExt;
 use graphql_turbo::{
     Any, CacheControl, Context, CustomDirective, Directive as CustomDirectiveMacro, Error,
-    ErrorCode, InputValueError, PathSegment, Pos, ResolveFut, Response, ServerError, ServerResult,
-    ValidationResult, Value,
+    ErrorCode, InputValueError, PathSegment, Pos, ResolveFut, Response, SDLExportOptions,
+    ServerError, ServerResult, ValidationResult, Value,
     dynamic::{
         Directive, DirectiveDefinition, DirectiveLocation, Enum, EnumItem, Field, FieldFuture,
         FieldValue, InputObject, InputValue, Interface, InterfaceField, Object, ObjectAccessor,
-        Schema, SchemaBuilder, SchemaError, Subscription, SubscriptionField,
+        Scalar, Schema, SchemaBuilder, SchemaError, Subscription, SubscriptionField,
         SubscriptionFieldFuture, TypeRef,
     },
     extensions::{
@@ -717,4 +717,59 @@ async fn the_complexity_has_the_arguments_of_the_resolver() {
     let expected = [read.clone(), read];
     assert_eq!(*of_resolver.lock().unwrap(), expected);
     assert_eq!(*of_complexity.lock().unwrap(), expected);
+}
+
+/// What a schema of Rust types says with `requires_scopes` and `composable`.
+#[test]
+fn a_supergraph_has_the_scopes_and_the_directives() {
+    let node = Interface::new("Node")
+        .field(
+            InterfaceField::new("id", TypeRef::named_nn(TypeRef::ID)).requires_scopes(["node:id"]),
+        )
+        .requires_scopes(["node:read"]);
+    let id = Field::new("id", TypeRef::named_nn(TypeRef::ID), |_| {
+        FieldFuture::from_value(None)
+    })
+    .requires_scopes(["user:read user:id", "admin"])
+    .directive(Directive::new("mine"));
+    let user = Object::new("User")
+        .field(id)
+        .implement("Node")
+        .requires_scopes(vec!["user:read".to_owned()]);
+    let field = |name: &str, ty: &str| {
+        Field::new(name, TypeRef::named(ty), |_| FieldFuture::from_value(None))
+    };
+    let query = Object::new("Query")
+        .field(field("user", "User"))
+        .field(field("color", "Color"))
+        .field(field("money", "Money"));
+    let mine = DirectiveDefinition::new("mine")
+        .location(DirectiveLocation::FIELD_DEFINITION)
+        .composable("https://example.com/mine/v1.0");
+    let schema = Schema::build("Query", None, None)
+        .register(node)
+        .register(user)
+        .register(Enum::new("Color").item("RED").requires_scopes(["color"]))
+        .register(Scalar::new("Money").requires_scopes(["money"]))
+        .register(query)
+        .type_directive(mine)
+        .enable_federation()
+        .finish()
+        .unwrap();
+    let options = SDLExportOptions::new().federation().compose_directive();
+    let sdl = schema.sdl_with_options(options);
+    for expected in [
+        "interface Node @requiresScopes(scopes: [[\"node:read\"]]) {\n\
+         \tid: ID! @requiresScopes(scopes: [[\"node:id\"]])\n}",
+        "type User implements Node @requiresScopes(scopes: [[\"user:read\"]]) {\n",
+        "@requiresScopes(scopes: [[\"user:read\", \"user:id\"], [\"admin\"]])",
+        "enum Color @requiresScopes(scopes: [[\"color\"]]) {",
+        "scalar Money @requiresScopes(scopes: [[\"money\"]])",
+        "extend schema @link(\n\turl: \"https://example.com/mine/v1.0\"\n\timport: [\"@mine\"]\n)\n\
+         \t@composeDirective(name: \"@mine\")\n",
+    ] {
+        assert!(sdl.contains(expected), "{expected}\n{sdl}");
+    }
+    // The router checks them. The SDL for a client has neither.
+    assert!(!schema.sdl().contains("requiresScopes"));
 }

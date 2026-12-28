@@ -23,6 +23,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   require exactly one field".
 - `registry::Registry::create_fake_output_type` and `create_fake_input_type` return an
   `Option`, and `create_fake_subscription_type` is gone.
+- An interface or a subscription of a dynamic schema with more than 65,535 fields is the
+  error `SchemaError::TooManyFields`, as an object is.
 - `registry::MetaType::scalar` is gone. `registry::ScalarParts { .. }.build()` makes the
   same, with a name for each part.
 - The extensions `Logger`, `Tracing` and `OpenTelemetry` have one type for what they tell,
@@ -616,6 +618,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   place of the field. It was line 0 and column 0.
 - With `ValidationMode::Fast`, the error for a `OneofObject` that does not have exactly one
   field has `<secret>` for the value if a variant is marked `secret`.
+- An argument of a dynamic schema takes some 600 bytes less of the stack for each level of its
+  value in a release build, of 1,700 before.
 - The check of an argument takes less of the stack for each level of its value: 320 bytes
   with optimizations for an object in a list of another one, which took about 3 KiB, and
   1.1 KiB without them, which took 14 KiB. The errors are the same.
@@ -637,6 +641,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   A field with `#[graphql(batch)]` in a deferred part is resolved for all objects of a list
   at once, and their parts come together. `@stream` does nothing for `_entities`.
 - `QueryPathSegment` implements `PartialEq`, `Eq` and `Hash`.
+- Dynamic schemas: `requires_scopes` of `Object`, `Interface`, `Enum`, `Scalar`, `Field` and
+  `InterfaceField`, and `DirectiveDefinition::composable`, which write `@requiresScopes` and
+  `@composeDirective` for Apollo Federation as the attributes of the macros do.
 - `ServerError::path_text` has the path of an error as text, as in `users.0.name`.
 - The feature `grow-stack`, off by default, for requests that are nested deeper than the
   stack of a thread has room for. With it `limit_recursive_depth` can be up to 256 and
