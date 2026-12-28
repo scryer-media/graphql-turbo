@@ -139,7 +139,14 @@ pub fn generate(
         );
     }
 
-    let expanded = code! {[generic, crate_name, self_ty, where_clause, reads, gql_typename, qualified, registered, desc, visible, inaccessible, specified_by_url; tags, directives, requires_scopes]
+    // The library reads some of its own without a view.
+    let held = scalar_args.internal.then(|| {
+        code! {[crate_name]
+            const HELD: #crate_name::resolver_utils::Shows<Self> = #crate_name::resolver_utils::Shows::scalar();
+        }
+    });
+
+    let expanded = code! {[generic, crate_name, self_ty, where_clause, reads, gql_typename, qualified, held, registered, desc, visible, inaccessible, specified_by_url; tags, directives, requires_scopes]
         impl #generic #crate_name::InputType for #self_ty #where_clause {
             type RawValueType = Self;
 
@@ -208,6 +215,8 @@ pub fn generate(
         }
 
         impl #generic #crate_name::resolver_utils::Output for #self_ty #where_clause {
+            #held
+
             fn view(&self) -> #crate_name::resolver_utils::View<'_> {
                 #crate_name::ScalarType::scalar_view(self)
             }

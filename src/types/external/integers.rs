@@ -4,7 +4,7 @@
 use crate::{
     InputType, InputValueError, InputValueResult, IntWidth, JsonWriter, Number, Scalar, ScalarType,
     Value,
-    resolver_utils::{Returned, View},
+    resolver_utils::{Returned, Shown, View},
 };
 
 /// The smallest and the largest number of a type.
@@ -112,6 +112,8 @@ macro_rules! integers {
         #[Scalar(internal, name = "Int")]
         impl ScalarType for $ty {
             const LOOKS: bool = true;
+
+            const SHOWN: Shown<Self> = Shown::<Self>::DIRECT;
 
             fn parse(value: Value) -> InputValueResult<Self> {
                 Self::parse_ref(&value)

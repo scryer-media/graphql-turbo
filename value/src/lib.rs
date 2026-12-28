@@ -51,6 +51,9 @@ pub use binary::Bytes;
 #[cfg(feature = "bytes")]
 pub use bytes::Bytes;
 pub use deserializer::{DeserializerError, from_value};
+#[cfg(feature = "json")]
+#[doc(hidden)]
+pub use escape::{Spot, TextRow};
 pub use extensions::Extensions;
 use hash::IndexMap;
 #[doc(hidden)]

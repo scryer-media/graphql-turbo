@@ -184,6 +184,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A field of a `#[Subscription]` asks its guard before it reads its arguments, as a field of
   an object does: where both fail, the error is that of the guard. Arguments that the guard
   uses are read before it.
+- An object that holds all of the fields it is asked for, four or more, writes up to 16 of
+  them at a time, with one look at the room in the text. Numbers, booleans, `String`,
+  `&str`, `ID`, enums, and an `Option` of one of these, are read where they are in the
+  object, without a view of each, and `__typename` is written with them. Lists of more than
+  four numbers or booleans are written the same way. The text is the same. In a request with
+  more than 256 fields, the length of the response is looked at before each 16 fields of such
+  an object, and not before each one, so the text may get longer than the limit by up to 16
+  fields before it is refused with `RESPONSE_TOO_LARGE`. Lists of objects of 16 to 57
+  integers take 35% to 40% fewer instructions, and about 30% less time on Apple silicon.
+- Integers of five digits or more, and negative ones, are written straight into the
+  response, and not elsewhere first, with NEON where there is that. The text is the same.
+  With the change above, objects of 16 long integers, as ids and times are, take 31% fewer
+  instructions, and about a third less time on Apple silicon. Not measured on x86-64.
+- Lists of integers are written eight at a time, with NEON where there is that. The text is
+  the same. With the two changes above, they take 41% to 56% fewer instructions, and 35% to
+  50% less time on Apple silicon. Not measured on x86-64, which has no vector code for it.
+- A struct larger than 4 GB with fields that it holds no longer compiles as an object. Put
+  what makes it that large in a `Box` or a `Vec`.
 - Dynamic schemas run on the same executor as schemas of Rust types. What changes for you:
   - `Response::data` is a `Value::Rendered`, the JSON text of the response, as it is for a
     schema of Rust types, and no longer a tree with a `Value::Object`. It equals the same
