@@ -505,7 +505,8 @@ macro_rules! shared_setters {
         /// ```
         #[must_use]
         pub fn limit_response_bytes(mut self, max_bytes: usize) -> Self {
-            self.$($settings).+.limits.response_bytes = max_bytes;
+            self.$($settings).+.limits.response_bytes =
+                max_bytes.min($crate::validation::Limits::MOST_BYTES);
             self
         }
 
@@ -516,6 +517,9 @@ macro_rules! shared_setters {
         /// none of that list or object waits. The next ones are begun as some of these are
         /// done. So this never refuses a request, and the response is the same. The requests of
         /// a batch count together.
+        ///
+        /// The same is done, whatever this is set to, while the objects that wait take
+        /// 128 MiB.
         ///
         /// What a `DataLoader` is asked for later is in a later batch, so a low number gives it
         /// smaller batches.
@@ -540,6 +544,14 @@ macro_rules! shared_setters {
         #[must_use]
         pub fn limit_waiting(mut self, max_waiting: usize) -> Self {
             self.$($settings).+.limits.waiting = max_waiting;
+            self
+        }
+
+        /// How much the objects that wait may take before others do with less.
+        #[cfg(all(test, feature = "resolvers"))]
+        #[allow(dead_code)] // For one of the two kinds of schema.
+        pub(crate) fn limit_held(mut self, bytes: usize) -> Self {
+            self.$($settings).+.limits.held = bytes;
             self
         }
 

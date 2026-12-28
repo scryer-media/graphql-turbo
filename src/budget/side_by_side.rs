@@ -172,6 +172,7 @@ impl<'a> SideBySide<'a> {
         self.waiting == 0
             || (self.order == Order::Together
                 && (self.requested.pending.load(Ordering::Relaxed) as usize) < limits.waiting
+                && !self.requested.holds_enough(limits)
                 && children.has_room(limits))
     }
 
@@ -279,6 +280,14 @@ impl<'a> SideBySide<'a> {
         } else {
             Poll::Ready(Ok(()))
         }
+    }
+}
+
+impl<'a> SideBySide<'a> {
+    /// The request that counts them.
+    #[inline]
+    pub(crate) const fn requested(&self) -> &'a Requested {
+        self.requested
     }
 }
 

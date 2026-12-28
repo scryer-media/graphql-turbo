@@ -89,9 +89,9 @@ pub struct Plan {
     /// Whether an object inside one of these had to wait. Turns true for good
     /// when one had to, since the next one is likely the same.
     pub nested_waits: AtomicBool,
-    /// Whether a resolver had to wait for something. Turns true for good, like
-    /// the one before.
-    pub waits: AtomicBool,
+    /// How many of these had to wait at once after there was a text for the others. Goes
+    /// up for good, like the one before.
+    pub waits: AtomicU32,
     /// What is resolved once the text of the object is there.
     #[cfg(feature = "incremental-delivery")]
     pub later: Vec<Part>,
@@ -508,7 +508,7 @@ mod tests {
             calls: false,
             settled: Settled::default(),
             nested_waits: AtomicBool::new(false),
-            waits: AtomicBool::new(false),
+            waits: AtomicU32::new(0),
             #[cfg(feature = "incremental-delivery")]
             later: Vec::new(),
         })
