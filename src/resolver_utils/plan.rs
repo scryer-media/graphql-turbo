@@ -48,7 +48,7 @@ impl<'a> WriteScope<'a> {
 
     /// Whether any whole number is an `Int`.
     pub(super) fn has_long_ints(&self) -> bool {
-        self.schema_env.registry.int_width == crate::IntWidth::Bits64
+        self.schema_env.registry.input.int_width == crate::IntWidth::Bits64
     }
 
     /// Whether an extension is told of a field of an object with this type.

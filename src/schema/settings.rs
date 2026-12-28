@@ -74,7 +74,6 @@ impl Settings {
     pub(crate) fn finish(self, mut registry: Registry) -> Result<Finished, SchemaError> {
         registry.description = self.description;
         registry.default_max_age = self.default_max_age;
-        registry.int_width = self.limits.input.int_width;
         registry.input = self.limits.input;
         registry.introspection_mode = self.introspection_mode;
         registry.enable_suggestions = self.enable_suggestions;
