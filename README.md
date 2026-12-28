@@ -105,7 +105,7 @@ A dynamic schema is built while the program runs, for a schema that is not known
 ```rs
 use std::error::Error;
 
-use graphql_turbo::{dynamic::*, http::GraphiQLSource};
+use graphql_turbo::{Value, dynamic::*, http::GraphiQLSource};
 use graphql_turbo_axum::GraphQL;
 use axum::{Router, response::{Html, IntoResponse}, routing::get};
 use tokio::net::TcpListener;
@@ -119,7 +119,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let query = Object::new("Query").field(Field::new(
         "howdy",
         TypeRef::named_nn(TypeRef::STRING),
-        |_| FieldFuture::new(async { "partner" }),
+        |_| FieldFuture::from_value(Some(Value::from("partner"))),
     ));
 
     // create the schema
