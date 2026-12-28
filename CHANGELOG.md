@@ -43,6 +43,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   differing arguments, or two different fields with one response name, is an error with
   the code `GRAPHQL_VALIDATION_FAILED`, and is not resolved. The first one was resolved
   for both. `ValidationMode::Strict` refuses such an operation, as before.
+- An `OpaqueCursor` that a client sends is refused if its JSON has more than 10,000 values,
+  before it is read. Reading one had no limit but the length of its text. The error is the
+  new `connection::OpaqueCursorError`, also for what is not base64, where it was a text.
 
 ### Fixed
 

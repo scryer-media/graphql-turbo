@@ -11,7 +11,7 @@ mod page_info;
 use std::{borrow::Cow, fmt::Display, future::Future};
 
 pub use connection_type::Connection;
-pub use cursor::{CursorType, FloatCursorError, OpaqueCursor};
+pub use cursor::{CursorType, FloatCursorError, OpaqueCursor, OpaqueCursorError};
 pub use edge::Edge;
 pub use page_info::PageInfo;
 

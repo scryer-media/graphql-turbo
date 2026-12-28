@@ -79,7 +79,7 @@ assert_eq!(
 
 A cursor comes from the client, so the example takes care that no number overflows and that a cursor past the end gives an empty page. `first` and `last` have no limit of their own: `Some(first.min(100))`, for example, keeps the pages small.
 
-A type of your own is a cursor if it implements `CursorType`.
+A type of your own is a cursor if it implements `CursorType`. `OpaqueCursor<T>` makes one of any type with JSON, and refuses a cursor whose JSON has more than 10,000 values.
 
 ## Names, descriptions and fields
 

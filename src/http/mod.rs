@@ -10,7 +10,7 @@ mod condition;
 mod format;
 #[cfg(feature = "graphiql")]
 mod graphiql_source;
-mod json_values;
+pub(crate) mod json_values;
 #[cfg(feature = "multipart")]
 mod multipart;
 mod multipart_options;

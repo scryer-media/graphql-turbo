@@ -17,7 +17,7 @@ use base64_simd::{AsOut, URL_SAFE_NO_PAD};
 
 use crate::{ID, JsonWriter, Result, resolver_utils::not_finite};
 #[cfg(feature = "resolvers")]
-use crate::{json, resolver_utils::no_json};
+use crate::{http::json_values::has_more_values, json, resolver_utils::no_json};
 
 /// Cursor type
 ///
@@ -263,10 +263,33 @@ impl CursorType for uuid::Uuid {
     }
 }
 
+/// Why a text is not the one of an [`OpaqueCursor`], before its JSON is read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum OpaqueCursorError {
+    /// It is not base64 as the cursors are written.
+    Base64,
+    /// Its JSON has more values than a cursor may have.
+    TooManyValues,
+}
+
+impl Display for OpaqueCursorError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Base64 => "The cursor is not URL-safe base64 without padding.",
+            Self::TooManyValues => "The cursor has too many values.",
+        })
+    }
+}
+
+impl std::error::Error for OpaqueCursorError {}
+
 /// An opaque cursor, which has the JSON of a value as base64.
 ///
 /// A value without JSON is an error when the cursor is encoded: for example a
 /// float in it that is infinite or not a number, which would not be read back.
+///
+/// A cursor of a client whose JSON has more than 10,000 values is refused.
 pub struct OpaqueCursor<T>(pub T);
 
 impl<T> Deref for OpaqueCursor<T> {
@@ -290,6 +313,11 @@ impl<T> DerefMut for OpaqueCursor<T> {
 #[cfg(feature = "resolvers")]
 const SHORT: usize = 192;
 
+/// How many values the JSON of a cursor has at most, lists and objects included. The
+/// text comes from a client, and `[]` takes far more memory than two bytes.
+#[cfg(feature = "resolvers")]
+const MAX_VALUES: usize = 10_000;
+
 /// How long the text for `SHORT` bytes is.
 #[cfg(feature = "resolvers")]
 const SHORT_TEXT: usize = SHORT / 3 * 4;
@@ -302,18 +330,20 @@ where
     type Error = Box<dyn std::error::Error + Send + Sync>;
 
     fn decode_cursor(s: &str) -> std::result::Result<Self, Self::Error> {
-        const REFUSED: &str = "The cursor is not URL-safe base64 without padding.";
-
         let mut short = [0; SHORT];
         let long;
         let json: &[u8] = if s.len() <= SHORT_TEXT {
             URL_SAFE_NO_PAD
                 .decode(s.as_bytes(), short.as_mut_slice().as_out())
-                .map_err(|_| REFUSED)?
+                .map_err(|_| OpaqueCursorError::Base64)?
         } else {
-            long = URL_SAFE_NO_PAD.decode_to_vec(s).map_err(|_| REFUSED)?;
+            let decoded = URL_SAFE_NO_PAD.decode_to_vec(s);
+            long = decoded.map_err(|_| OpaqueCursorError::Base64)?;
             &long
         };
+        if has_more_values(json, MAX_VALUES) {
+            return Err(OpaqueCursorError::TooManyValues.into());
+        }
         Ok(Self(json::from_slice(json)?))
     }
 
