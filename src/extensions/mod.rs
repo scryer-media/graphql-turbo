@@ -6,6 +6,8 @@
 mod analyzer;
 #[cfg(feature = "apollo_tracing")]
 mod apollo_tracing;
+mod limit_report;
+mod limit_usage;
 #[cfg(feature = "log")]
 mod logger;
 
@@ -30,6 +32,9 @@ pub use crate::custom_directive::{BoxFuture, ResolveFut};
 pub use self::analyzer::Analyzer;
 #[cfg(feature = "apollo_tracing")]
 pub use self::apollo_tracing::ApolloTracing;
+pub use self::limit_report::{LimitReport, ReportLimits};
+pub use self::limit_usage::LimitUsage;
+pub(crate) use self::limit_usage::LimitsUsed;
 #[cfg(feature = "log")]
 pub use self::logger::Logger;
 #[cfg(feature = "tracing")]
@@ -43,6 +48,7 @@ use crate::{
     parser::types::{ExecutableDocument, Field},
     persisted_queries::PersistedQueryEvent,
     registry::{MetaField, MetaType},
+    validation::LimitMode,
 };
 
 /// Context for extension
@@ -602,6 +608,42 @@ pub trait Extension: Sync + Send + 'static {
         let _ = (ctx, event);
     }
 
+    /// Whether [`limits_used`](Extension::limits_used) has anything to do in this request.
+    /// This is asked before the document is parsed, and again when it is time for the hook,
+    /// so the answer has to stay the same for a request. Without an extension that says so,
+    /// no request pays for the hook.
+    fn wants_limits_used(&self, ctx: &ExtensionContext<'_>) -> bool {
+        let _ = ctx;
+        false
+    }
+
+    /// Called with what a request used of each limit once all of its fields are done, inside
+    /// of [`execute`](Extension::execute), and so for each event of a subscription. This is
+    /// for counting: it changes nothing. A request that is refused before it runs has no such
+    /// call.
+    ///
+    /// Only an extension that [wants](Extension::wants_limits_used) to be told is.
+    ///
+    /// ```
+    /// use graphql_turbo::{LimitKind, extensions::*};
+    ///
+    /// struct Longest(std::sync::atomic::AtomicUsize);
+    ///
+    /// impl Extension for Longest {
+    ///     fn wants_limits_used(&self, _: &ExtensionContext<'_>) -> bool {
+    ///         true
+    ///     }
+    ///
+    ///     fn limits_used(&self, _: &ExtensionContext<'_>, usage: &LimitUsage<'_>) {
+    ///         let bytes = usage.used(LimitKind::ResponseBytes).unwrap_or(0);
+    ///         self.0.fetch_max(bytes, std::sync::atomic::Ordering::Relaxed);
+    ///     }
+    /// }
+    /// ```
+    fn limits_used(&self, ctx: &ExtensionContext<'_>, usage: &LimitUsage<'_>) {
+        let _ = (ctx, usage);
+    }
+
     /// Called at parse query.
     fn parse_query<'a>(
         &'a self,
@@ -803,6 +845,18 @@ impl Extensions {
             .or_else(|| self.session_data.get(id))
     }
 
+    /// The limits that the data of the request, or else that of its session, is marked with.
+    /// Inlined up to where there is data, as most requests have none.
+    #[inline]
+    pub(crate) fn limit_mode(&self) -> Option<LimitMode> {
+        if self.session_data.is_none() && self.query_data.as_ref().is_none_or(SharedData::is_none) {
+            return None;
+        }
+        self.data(&TypeId::of::<LimitMode>())?
+            .downcast_ref()
+            .copied()
+    }
+
     /// Whether there is nothing to call. Each of the futures below takes memory for
     /// its hook, also in the one that awaits it, so they are only for when there is.
     pub(crate) fn is_empty(&self) -> bool {
@@ -828,6 +882,27 @@ impl Extensions {
         let ctx = self.create_context();
         for extension in &self.extensions {
             extension.persisted_query(&ctx, event);
+        }
+    }
+
+    /// Whether an extension wants to be told what the request uses of the limits.
+    #[inline]
+    pub(crate) fn want_limits_used(&self) -> bool {
+        if self.is_empty() {
+            return false;
+        }
+        let ctx = self.create_context();
+        let mut extensions = self.extensions.iter();
+        extensions.any(|extension| extension.wants_limits_used(&ctx))
+    }
+
+    pub(crate) fn limits_used(&self, used: &LimitsUsed) {
+        let ctx = self.create_context();
+        let usage = LimitUsage::new(used, &self.schema_env);
+        for extension in &self.extensions {
+            if extension.wants_limits_used(&ctx) {
+                extension.limits_used(&ctx, &usage);
+            }
         }
     }
 

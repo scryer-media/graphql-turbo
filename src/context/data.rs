@@ -86,6 +86,14 @@ impl Debug for Data {
 #[derive(Clone, Default)]
 pub struct SharedData(Option<Arc<Data>>);
 
+impl SharedData {
+    /// Whether there is anything to look for.
+    #[inline]
+    pub(crate) fn is_none(&self) -> bool {
+        self.0.is_none()
+    }
+}
+
 impl Deref for SharedData {
     type Target = Data;
 

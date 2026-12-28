@@ -18,7 +18,7 @@ pub(crate) use self::input::{Charged, Values};
 pub(crate) use self::response::{Answer, CHARGED_ALONE, CHARGED_AT_ONCE, Kept, KeptText};
 pub(crate) use self::validation::{Stepped, Steps, Walked};
 pub(crate) use self::weight::{literal_weight, text_weight, weight};
-use crate::{ErrorCode, ServerError, ServerResult};
+use crate::{ErrorCode, LimitKind, ServerError, ServerResult, validation::Limits};
 
 /// What the requests of a batch count together: what each has of its own if it is not in
 /// one, and what only a batch counts.
@@ -100,7 +100,8 @@ impl Batch {
     }
 
     /// Counts the selections of a request of a batch, which keeps the limit itself.
-    pub(crate) fn add_selections(&self, count: usize, limit: usize) -> ServerResult<()> {
+    pub(crate) fn add_selections(&self, count: usize, limits: &Limits) -> ServerResult<()> {
+        let limit = limits.selections;
         let before = self.selections.fetch_add(count, Ordering::Relaxed);
         if before.saturating_add(count) <= limit {
             return Ok(());
@@ -110,12 +111,21 @@ impl Batch {
             format!("The requests of the batch have more than `{limit}` selections with their fragments written out"),
             None,
         )
-        .with_limit(limit, None))
+        .with_limit(LimitKind::Selections, limits, None))
     }
 
     /// How many items a document may have, if one may have so many without the others.
     pub(crate) fn items_left(&self, limit: usize) -> usize {
         limit.saturating_sub(self.items.load(Ordering::Relaxed))
+    }
+
+    /// How many selections and how many items there were so far.
+    pub(crate) fn document_totals(&self) -> (usize, usize) {
+        let [selections, items] = [&self.selections, &self.items];
+        (
+            selections.load(Ordering::Relaxed),
+            items.load(Ordering::Relaxed),
+        )
     }
 
     pub(crate) fn add_items(&self, count: usize) {
@@ -128,7 +138,7 @@ mod tests {
     use graphql_turbo_value::Variables;
 
     use super::*;
-    use crate::{request::parse_document, validation::Limits, value};
+    use crate::{request::parse_document, value};
 
     /// Each of these is within the limit alone, and the second is not after the first.
     #[test]
@@ -136,16 +146,18 @@ mod tests {
         let batch = Batch::default();
         let limits = Limits {
             response_bytes: 10,
+            document_items: 3,
+            selections: 10,
             ..Limits::default()
         };
 
-        assert!(parse_document("{ a b }", 3, Some(&batch)).is_ok());
-        let err = parse_document("{ a b }", 3, Some(&batch)).unwrap_err();
+        assert!(parse_document("{ a b }", &limits, Some(&batch)).is_ok());
+        let err = parse_document("{ a b }", &limits, Some(&batch)).unwrap_err();
         assert_eq!(err.code, Some(ErrorCode::TooManyDocumentItems));
-        assert!(parse_document("{ a b }", 3, None).is_ok());
+        assert!(parse_document("{ a b }", &limits, None).is_ok());
 
-        assert!(batch.add_selections(6, 10).is_ok());
-        let err = batch.add_selections(6, 10).unwrap_err();
+        assert!(batch.add_selections(6, &limits).is_ok());
+        let err = batch.add_selections(6, &limits).unwrap_err();
         assert_eq!(err.code, Some(ErrorCode::TooManySelections));
 
         let list = value!([1, 2, 3, 4, 5]);

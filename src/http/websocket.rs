@@ -608,8 +608,8 @@ impl Connection {
             Some(_) => (self.max_operations_size, "bytes in its operations"),
         };
         let message = format!("The connection has more than `{max}` {what}");
-        let mut err =
-            ServerError::coded(ErrorCode::TooManyOperations, message, None).with_limit(max, None);
+        let mut err = ServerError::coded(ErrorCode::TooManyOperations, message, None)
+            .with_extension("limit", max);
         if let Some(unit) = unit {
             err = err.with_extension("unit", unit);
         }

@@ -6,6 +6,7 @@ title: Extensions available
 | --- | --- |
 | `extensions::Analyzer` | always there |
 | `extensions::ApolloTracing` | `apollo_tracing` |
+| `extensions::LimitReport` | always there |
 | `extensions::Logger` | `log` |
 | `extensions::Tracing` | `tracing` |
 | `graphql_turbo_extras::OpenTelemetry` | `opentelemetry` of the crate `graphql-turbo-extras` |
@@ -17,6 +18,10 @@ Register `extensions::Analyzer` to include `extensions.analyzer.depth` and `exte
 ## Apollo Tracing
 
 It adds the time that each resolver took to the extensions of the response, in the [format of Apollo Tracing](https://github.com/apollographql/apollo-tracing), which its authors no longer develop. [Apollo Tracing](apollo_tracing.md) has an example.
+
+## Limit report
+
+`extensions::LimitReport` adds `extensions.limits` to the response: how much the request used of each limit of the schema, and which of them would have refused it. `LimitReport::always()` does so for each request, `LimitReport::on_request()` only for those that ask for it. [What a request uses](limits.md#what-a-request-uses) has an example.
 
 ## Logger
 

@@ -15,8 +15,8 @@ use crate::{
     document_cache::{DocumentCache, KnownDocument, Passed, size_of_text},
     extensions::{BoxFuture, Extensions},
     http::Room,
-    registry::Registry,
-    schema::Checks,
+    schema::SchemaEnv,
+    validation::InForce,
 };
 
 /// Which queries a schema runs, and whether a request may name one by its hash.
@@ -98,13 +98,13 @@ impl Persisted {
     pub(crate) fn load(
         &self,
         manifest: PersistedQueryManifest,
-        registry: &Registry,
-        checks: &Checks,
+        env: &SchemaEnv,
+        in_force: InForce<'_>,
     ) -> Result<(), LoadError> {
         if !matches!(self.mode, PersistedQueries::Allowlist { .. }) {
             return Err(LoadError::NotAnAllowlist);
         }
-        let list = Arc::new(List::new(manifest, registry, checks)?);
+        let list = Arc::new(List::new(manifest, env, in_force)?);
         let before = self
             .list
             .write()

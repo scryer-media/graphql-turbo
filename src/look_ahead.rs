@@ -292,7 +292,7 @@ struct Walk {
 impl Walk {
     fn count(self, context: &Context<'_>) {
         let counters = context.query_env.counters();
-        counters.add_looked_at(self.selections, &context.schema_env.limits);
+        counters.add_looked_at(self.selections, context.limits());
     }
 }
 

@@ -11,16 +11,15 @@ use crate::extensions::ExtensionFactory;
 use crate::{
     CustomDirectiveFactory,
     context::Data,
-    int_width::InputRules,
     registry::{Registry, SchemaError, Text},
     schema::{Checks, ErrorMapper, IntrospectionMode, SchemaEnv, SchemaEnvInner},
+    validation::Limits,
 };
 
 /// What both builders hold.
 pub(crate) struct Settings {
     pub(crate) description: Option<Text>,
     pub(crate) default_max_age: Option<u32>,
-    pub(crate) input: InputRules,
     pub(crate) introspection_mode: IntrospectionMode,
     pub(crate) enable_suggestions: bool,
     pub(crate) enable_federation: bool,
@@ -28,6 +27,8 @@ pub(crate) struct Settings {
     pub(crate) sorted_fields: bool,
     pub(crate) sorted_enums: bool,
     pub(crate) checks: Checks,
+    /// Those that the setters say, whichever mode is set.
+    pub(crate) limits: Limits,
     pub(crate) data: Data,
     pub(crate) error_mapper: Option<ErrorMapper>,
     #[cfg(feature = "resolvers")]
@@ -41,7 +42,6 @@ impl Default for Settings {
         Self {
             description: None,
             default_max_age: None,
-            input: InputRules::default(),
             introspection_mode: IntrospectionMode::default(),
             enable_suggestions: true,
             enable_federation: false,
@@ -49,6 +49,7 @@ impl Default for Settings {
             sorted_fields: false,
             sorted_enums: false,
             checks: Checks::default(),
+            limits: Limits::default(),
             data: Data::default(),
             error_mapper: None,
             #[cfg(feature = "resolvers")]
@@ -75,8 +76,7 @@ impl Settings {
         registry.take_all_back();
         registry.description = self.description;
         registry.default_max_age = self.default_max_age;
-        registry.int_width = self.input.int_width;
-        registry.input = self.input;
+        registry.input = self.limits.input;
         registry.introspection_mode = self.introspection_mode;
         registry.enable_suggestions = self.enable_suggestions;
         registry.federation_subscription = self.federation_subscription;
@@ -105,7 +105,7 @@ impl Settings {
                 custom_directives: custom_directives
                     .map(|directive| (directive.name().into_owned(), directive))
                     .collect(),
-                limits: self.checks.limits,
+                limits: self.limits.by_mode().map(Arc::new),
             })),
             checks: self.checks,
             error_mapper: self.error_mapper,
@@ -168,7 +168,7 @@ macro_rules! shared_setters {
         /// whatever this is set to, and so has a scalar of your own.
         #[must_use]
         pub fn int_width(mut self, int_width: $crate::IntWidth) -> Self {
-            self.$($settings).+.input.int_width = int_width;
+            self.$($settings).+.limits.input.int_width = int_width;
             self
         }
 
@@ -210,7 +210,7 @@ macro_rules! shared_setters {
         /// ```
         #[must_use]
         pub fn limit_complexity(mut self, complexity: usize) -> Self {
-            self.$($settings).+.checks.limits.complexity = Some(complexity);
+            self.$($settings).+.limits.complexity = Some(complexity);
             self
         }
 
@@ -236,7 +236,7 @@ macro_rules! shared_setters {
         /// ```
         #[must_use]
         pub fn limit_aliases(mut self, max_aliases: usize) -> Self {
-            self.$($settings).+.checks.limits.aliases = Some(max_aliases);
+            self.$($settings).+.limits.aliases = Some(max_aliases);
             self
         }
 
@@ -310,7 +310,7 @@ macro_rules! shared_setters {
         /// ```
         #[must_use]
         pub fn limit_depth(mut self, depth: usize) -> Self {
-            self.$($settings).+.checks.limits.depth = Some(depth);
+            self.$($settings).+.limits.depth = Some(depth);
             self
         }
 
@@ -339,7 +339,7 @@ macro_rules! shared_setters {
         /// ```
         #[must_use]
         pub fn limit_recursive_depth(mut self, depth: usize) -> Self {
-            self.$($settings).+.checks.limits.recursive_depth = depth;
+            self.$($settings).+.limits.recursive_depth = depth;
             self
         }
 
@@ -371,7 +371,7 @@ macro_rules! shared_setters {
         /// ```
         #[must_use]
         pub fn limit_directives(mut self, max_directives: usize) -> Self {
-            self.$($settings).+.checks.limits.directives = max_directives;
+            self.$($settings).+.limits.directives = max_directives;
             self
         }
 
@@ -386,7 +386,7 @@ macro_rules! shared_setters {
         /// [`ErrorCode::TooManyNestedDirectives`](crate::ErrorCode::TooManyNestedDirectives).
         #[must_use]
         pub fn limit_nested_directives(mut self, max_directives: usize) -> Self {
-            self.$($settings).+.checks.limits.nested_directives = max_directives;
+            self.$($settings).+.limits.nested_directives = max_directives;
             self
         }
 
@@ -418,7 +418,7 @@ macro_rules! shared_setters {
         /// ```
         #[must_use]
         pub fn limit_execution_errors(mut self, max_errors: usize) -> Self {
-            self.$($settings).+.checks.limits.execution_errors = max_errors;
+            self.$($settings).+.limits.execution_errors = max_errors;
             self
         }
 
@@ -459,7 +459,7 @@ macro_rules! shared_setters {
         /// ```
         #[must_use]
         pub fn limit_response_bytes(mut self, max_bytes: usize) -> Self {
-            self.$($settings).+.checks.limits.response_bytes = max_bytes;
+            self.$($settings).+.limits.response_bytes = max_bytes;
             self
         }
 
@@ -493,7 +493,7 @@ macro_rules! shared_setters {
         /// ```
         #[must_use]
         pub fn limit_waiting(mut self, max_waiting: usize) -> Self {
-            self.$($settings).+.checks.limits.waiting = max_waiting;
+            self.$($settings).+.limits.waiting = max_waiting;
             self
         }
 
@@ -535,7 +535,7 @@ macro_rules! shared_setters {
         /// ```
         #[must_use]
         pub fn limit_input_values(mut self, max_values: usize) -> Self {
-            self.$($settings).+.checks.limits.input_values = max_values;
+            self.$($settings).+.limits.input_values = max_values;
             self
         }
 
@@ -566,7 +566,7 @@ macro_rules! shared_setters {
         /// ```
         #[must_use]
         pub fn limit_selections(mut self, max_selections: usize) -> Self {
-            self.$($settings).+.checks.limits.selections = max_selections;
+            self.$($settings).+.limits.selections = max_selections;
             self
         }
 
@@ -603,7 +603,7 @@ macro_rules! shared_setters {
         /// ```
         #[must_use]
         pub fn limit_document_items(mut self, max_items: usize) -> Self {
-            self.$($settings).+.checks.limits.document_items = max_items;
+            self.$($settings).+.limits.document_items = max_items;
             self
         }
 
@@ -634,7 +634,7 @@ macro_rules! shared_setters {
         /// ```
         #[must_use]
         pub fn limit_introspection_depth(mut self, max_depth: usize) -> Self {
-            self.$($settings).+.checks.limits.introspection_depth = max_depth;
+            self.$($settings).+.limits.introspection_depth = max_depth;
             self
         }
 
@@ -667,7 +667,7 @@ macro_rules! shared_setters {
         /// ```
         #[must_use]
         pub fn limit_validation_errors(mut self, max_errors: usize) -> Self {
-            self.$($settings).+.checks.limits.errors = max_errors;
+            self.$($settings).+.limits.errors = max_errors;
             self
         }
 
@@ -703,7 +703,7 @@ macro_rules! shared_setters {
         /// ```
         #[must_use]
         pub fn limit_field_comparisons(mut self, max_comparisons: usize) -> Self {
-            self.$($settings).+.checks.limits.comparisons = max_comparisons;
+            self.$($settings).+.limits.comparisons = max_comparisons;
             self
         }
 
@@ -735,7 +735,7 @@ macro_rules! shared_setters {
         /// ```
         #[must_use]
         pub fn limit_decoded_bytes(mut self, max_bytes: u32) -> Self {
-            self.$($settings).+.input.bytes = max_bytes;
+            self.$($settings).+.limits.input.bytes = max_bytes;
             self
         }
 
@@ -766,7 +766,7 @@ macro_rules! shared_setters {
         #[cfg(feature = "big-numbers")]
         #[must_use]
         pub fn limit_big_number_digits(mut self, max_digits: u32) -> Self {
-            self.$($settings).+.input.digits = max_digits;
+            self.$($settings).+.limits.input.digits = max_digits;
             self
         }
 
@@ -856,6 +856,20 @@ macro_rules! shared_setters {
         #[must_use]
         pub fn validation_mode(mut self, validation_mode: $crate::ValidationMode) -> Self {
             self.$($settings).+.checks.validation_mode = validation_mode;
+            self
+        }
+
+        /// Set which limits a request is held to that does not say so itself, default is
+        /// [`LimitMode::Strict`](crate::LimitMode::Strict). See
+        /// [`Request::limit_mode`](crate::Request::limit_mode).
+        ///
+        /// With [`LimitMode::SafeMax`](crate::LimitMode::SafeMax) each limit is the larger
+        /// of what its setter says and its safe maximum. The setters can come before this or
+        /// after it, and what they say still holds for a request that is
+        /// [`LimitMode::Strict`](crate::LimitMode::Strict).
+        #[must_use]
+        pub fn limit_mode(mut self, limit_mode: $crate::LimitMode) -> Self {
+            self.$($settings).+.checks.limit_mode = limit_mode;
             self
         }
 

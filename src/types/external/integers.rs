@@ -67,6 +67,9 @@ pub(crate) fn not_within(min: i128, max: i128) -> String {
 }
 
 /// The number, if it is within the bounds and `make` can make the type of it.
+// Never a part of what reads a number that is `plain`, which would have to save registers
+// for the errors in here each time.
+#[inline(never)]
 pub(crate) fn parse_whole<T: InputType>(
     value: &Value,
     kind: As,

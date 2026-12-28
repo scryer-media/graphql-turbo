@@ -245,7 +245,7 @@ impl Texts {
                 };
             }
             // There may be no other one of so few.
-            count += usize::from(taken.len() % 8 == 0);
+            count += usize::from(taken.len().is_multiple_of(8));
         }
     }
 
@@ -870,7 +870,7 @@ impl Making {
                 };
                 let size = self.sizes.pick(INPUT_SIZES).max(inside);
                 // The last of the simple ones: 4 in 344.
-                let one_of = (count - 1 - at) % 86 == 0 && inside == 0;
+                let one_of = (count - 1 - at).is_multiple_of(86) && inside == 0;
                 let mut taken = Vec::new();
                 let mut types: Vec<_> = (0..size - inside)
                     .map(|_| self.ty(INPUT_FIELD_KINDS, INPUT_SCALARS))

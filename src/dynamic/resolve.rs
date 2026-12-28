@@ -138,7 +138,7 @@ async fn resolve_container<'a>(
         Order::Together
     };
     let level = SideBySide::new(scope.requested(), Siblings::Fields, order);
-    let limits = &ctx.schema_env.limits;
+    let limits = ctx.limits();
     let values = apart(|| resolve_values(level, limits, fields.len(), begin)).await?;
     Ok(Some(object_of(fields, values)))
 }
@@ -600,7 +600,7 @@ async fn resolve_list<'a>(
             resolve_item(types, ctx, groups, type_ref, value, unwanted)
         })))
     };
-    let (requested, limits) = (ctx.query_env.requested(), &ctx.schema_env.limits);
+    let (requested, limits) = (ctx.query_env.requested(), ctx.limits());
     let level = SideBySide::new(requested, Siblings::Items, Order::Together);
     let items = apart(|| resolve_values(level, limits, values.len(), begin)).await?;
     Ok(Some(Value::List(items.into_iter().flatten().collect())))

@@ -30,7 +30,7 @@ use crate::{
     budget::{Answer, Batch, Charged, Counters, Meter, Requested, Values, text_weight},
     document_cache::Prepared,
     error::{InputErrorParts, input_server_error},
-    extensions::Extensions,
+    extensions::{Extensions, LimitsUsed},
     hash::{HashSet, IndexMap},
     int_width::InputRules,
     introspection::KnownSchema,
@@ -40,7 +40,7 @@ use crate::{
     },
     resolver_utils::{Source, Supplied},
     schema::{IntrospectionMode, SchemaEnv},
-    validation::Limits,
+    validation::{Limits, ValidationResult},
 };
 
 /// Context for `SelectionSet`
@@ -76,23 +76,13 @@ pub struct ContextBase<'a, T> {
 #[derive(Default)]
 pub struct Seldom {
     /// Where the `__schema` of the query is, if it is always the same.
-    known_schema: Option<Arc<KnownSchema>>,
-    uploads: Vec<Arc<UploadValue>>,
-}
-
-impl Seldom {
-    /// `None` if the request has nothing of it.
-    pub(crate) fn new(
-        known_schema: Option<Arc<KnownSchema>>,
-        uploads: Vec<Arc<UploadValue>>,
-    ) -> Option<Box<Self>> {
-        (known_schema.is_some() || !uploads.is_empty()).then(|| {
-            Box::new(Self {
-                known_schema,
-                uploads,
-            })
-        })
-    }
+    pub(crate) known_schema: Option<Arc<KnownSchema>>,
+    pub(crate) uploads: Vec<Arc<UploadValue>>,
+    pub(crate) introspection_mode: IntrospectionMode,
+    /// See [`QueryEnvInner::has_many_fields`].
+    pub(crate) has_many_fields: bool,
+    /// What it used of the limits before it ran, if an extension wants to know that.
+    pub(crate) limits_used: Option<Box<LimitsUsed>>,
 }
 
 #[doc(hidden)]
@@ -103,10 +93,9 @@ pub struct QueryEnvInner {
     pub seldom: Option<Box<Seldom>>,
     /// Most requests set none, and then there is nothing to lock.
     pub http_headers: OnceLock<Box<Mutex<http::HeaderMap>>>,
-    pub introspection_mode: IntrospectionMode,
-    /// Whether there are so many fields that the length of the response is looked
-    /// at after each, and not only after each item of a list.
-    pub(crate) has_many_fields: bool,
+    /// What it is held to, which is one of those that the schema has. They are looked at for
+    /// each argument and each value, so they are at hand here.
+    pub(crate) limits: Arc<Limits>,
     pub(crate) answer: Answer,
     pub(crate) requested: Requested,
     /// What the other requests of the same batch use up as well.
@@ -124,6 +113,19 @@ impl QueryEnvInner {
 
     pub(crate) fn uploads(&self) -> &[Arc<UploadValue>] {
         self.seldom.as_deref().map_or(&[], |seldom| &seldom.uploads)
+    }
+
+    pub(crate) fn introspection_mode(&self) -> IntrospectionMode {
+        let seldom = self.seldom.as_deref();
+        seldom.map_or_else(Default::default, |seldom| seldom.introspection_mode)
+    }
+
+    /// Whether there are so many fields that the length of the response is looked
+    /// at after each, and not only after each item of a list.
+    pub(crate) fn has_many_fields(&self) -> bool {
+        self.seldom
+            .as_deref()
+            .is_some_and(|seldom| seldom.has_many_fields)
     }
 }
 
@@ -205,18 +207,46 @@ impl QueryEnv {
         self.meter().requested
     }
 
-    pub(crate) fn add_error(&self, schema_env: &SchemaEnv, error: ServerError) {
-        let limits = &schema_env.limits;
-        self.answer().add_error(self.counters(), limits, error);
+    pub(crate) fn add_error(&self, error: ServerError) {
+        self.answer()
+            .add_error(self.counters(), &self.limits, error);
     }
 
     /// Moves the errors of the fields to the response, or refuses it if there is
     /// more than the schema allows. `uncounted` is how much of the data was not noted.
-    pub(crate) fn finish(&self, schema_env: &SchemaEnv, response: &mut Response, uncounted: usize) {
-        let (limits, operation) = (&schema_env.limits, &self.0.prepared);
+    pub(crate) fn finish(&self, response: &mut Response, uncounted: usize) {
+        let (limits, operation) = (&self.limits, &self.0.prepared);
         let (counters, is_event) = (self.counters(), self.1.is_some());
         self.answer()
             .finish(response, uncounted, counters, limits, operation, is_event);
+        if let Some(seldom) = &self.seldom
+            && let Some(used) = &seldom.limits_used
+        {
+            self.tell_limits_used(used);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn tell_limits_used(&self, used: &LimitsUsed) {
+        let meter = self.meter();
+        let values = meter.values(self.limits.input_values, &self.variables);
+        let batch = self.batch.as_deref().map(Batch::document_totals);
+        let (selections, items) = batch.unwrap_or_default();
+        self.extensions.limits_used(&LimitsUsed {
+            mode: used.mode,
+            is_shared: batch.is_some(),
+            costs: ValidationResult {
+                selections: used.costs.selections.max(selections),
+                ..used.costs
+            },
+            measured: used.measured,
+            // Those of a document that is known are not counted for a batch.
+            items: used.items.map(|own| own.max(items)),
+            input_values: used.input_values.max(values.used()),
+            execution_errors: meter.counters.errors() as usize,
+            response_bytes: meter.counters.bytes(),
+        });
     }
 
     #[doc(hidden)]
@@ -324,7 +354,7 @@ impl<'a, T> ContextBase<'a, T> {
     /// When implementing `OutputType`, if an error occurs, call this function
     /// to report this error and return `Value::Null`.
     pub fn add_error(&self, error: ServerError) {
-        self.query_env.add_error(self.schema_env, error);
+        self.query_env.add_error(error);
     }
 
     /// Reports an error of a field that is null because of it. If that was one too
@@ -332,7 +362,7 @@ impl<'a, T> ContextBase<'a, T> {
     #[cold]
     pub(crate) fn add_error_for_null(&self, error: ServerError) -> ServerResult<()> {
         self.add_error(error);
-        self.query_env.counters().check(&self.schema_env.limits)
+        self.query_env.counters().check(self.limits())
     }
 
     /// Gets the global data defined in the `Context` or `Schema`.
@@ -511,17 +541,23 @@ impl<'a, T> ContextBase<'a, T> {
         }
     }
 
+    /// The limits that the request is held to. Whatever counts while it is executed asks here.
+    #[inline]
+    pub(crate) fn limits(&self) -> &'a Limits {
+        &self.query_env.limits
+    }
+
     /// The rules for the scalars of the values that the request gives. Whatever reads one while
     /// it is executed asks here.
     #[inline]
     pub(crate) fn input_rules(&self) -> InputRules {
-        self.schema_env.registry.input
+        self.limits().input
     }
 
     /// Where the input values that the request reads count.
     #[inline]
     pub(crate) fn values(&self) -> Values<'a> {
-        self.query_env.values(&self.schema_env.limits)
+        self.query_env.values(self.limits())
     }
 
     pub(crate) fn resolve_input_value(
@@ -529,7 +565,7 @@ impl<'a, T> ContextBase<'a, T> {
         value: &Positioned<InputValue>,
     ) -> ServerResult<Option<Value>> {
         self.query_env
-            .resolve_input_value(&self.schema_env.limits, &value.node, value.pos)
+            .resolve_input_value(self.limits(), &value.node, value.pos)
             .map_err(|err| *err)
     }
 
@@ -996,7 +1032,7 @@ impl<'a> ContextBase<'a, &'a Positioned<Field>> {
         argument.pos = value.pos;
         let env = Some(self.query_env);
         self.query_env
-            .supply_input_value(&self.schema_env.limits, &value.node, value.pos, env)
+            .supply_input_value(self.limits(), &value.node, value.pos, env)
     }
 
     /// The `values` are those of [`Self::values`].
@@ -1052,7 +1088,7 @@ impl<'a> ContextBase<'a, &'a Positioned<Field>> {
     pub fn oneof_param_value<T: OneofObjectType>(&self) -> ServerResult<(Pos, T)> {
         let object = self
             .query_env
-            .arguments_as_object(&self.schema_env.limits, &self.item.node.arguments);
+            .arguments_as_object(self.limits(), &self.item.node.arguments);
         let values = self.values();
         let object = object.map(|(object, charged)| Supplied::new(object, &values, charged));
         let mut argument = Argument::new(self.item.pos);
@@ -1435,7 +1471,7 @@ impl<'a> SelectedFragment<'a> {
     pub fn selections(&self) -> impl Iterator<Item = Selected<'a>> + use<'a> {
         let around = *self;
         let counters = around.context.query_env.counters();
-        counters.add_looked_at(around.items.len(), &around.context.schema_env.limits);
+        counters.add_looked_at(around.items.len(), around.context.limits());
         around.items.iter().filter_map(move |item| {
             let (condition, selection_set) = match &item.node {
                 Selection::Field(field) => {
@@ -1490,7 +1526,7 @@ struct SelectionFieldsIter<'a> {
 impl<'a> SelectionFieldsIter<'a> {
     fn enter(&mut self, items: &'a [Positioned<Selection>]) {
         let counters = self.context.query_env.counters();
-        counters.add_looked_at(items.len(), &self.context.schema_env.limits);
+        counters.add_looked_at(items.len(), self.context.limits());
         self.iter.push(items.iter());
     }
 }

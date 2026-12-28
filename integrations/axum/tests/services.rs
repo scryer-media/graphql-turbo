@@ -7,7 +7,7 @@ use axum::{
     body::{Body, to_bytes},
     http::{Request, request::Parts},
 };
-use graphql_turbo::{Context, Data, EmptyMutation, EmptySubscription, Object, Schema};
+use graphql_turbo::{Context, Data, EmptyMutation, EmptySubscription, LimitMode, Object, Schema};
 use graphql_turbo_axum::GraphQL;
 use tower_service::Service;
 
@@ -68,6 +68,43 @@ async fn each_request_has_data_of_the_http_request() {
     );
 }
 
+/// Whether the caller sent a header that this server trusts.
+fn limits(parts: &Parts, data: &mut Data) {
+    if parts.headers.contains_key("x-trusted") {
+        data.insert(LimitMode::SafeMax);
+    }
+}
+
+#[tokio::test]
+async fn a_request_with_the_mark_in_its_data_has_the_safe_maximum() {
+    const HELD: &str = r#""extensions":{"code":"ALIAS_LIMIT_EXCEEDED","limit":1}"#;
+    let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+        .limit_aliases(1)
+        .finish()
+        .unwrap();
+    let mut service = GraphQL::new(schema).request_data(limits);
+    let one = r#"{"query":"{ a: user b: user }"}"#;
+    let answer = r#"{"data":{"a":null,"b":null}}"#;
+    for (body, answer, refused) in [
+        (one.to_owned(), answer.to_owned(), 1),
+        (format!("[{one},{one}]"), format!("[{answer},{answer}]"), 2),
+    ] {
+        let post = || {
+            Request::post("/")
+                .header("content-type", "application/json")
+                .body(Body::from(body.clone()))
+                .unwrap()
+        };
+        let mut trusted = post();
+        let mark = "1".parse().unwrap();
+        trusted.headers_mut().insert("x-trusted", mark);
+        assert_eq!(send(&mut service, trusted).await, answer);
+        // Neither is the one after it.
+        let held = send(&mut service, post()).await;
+        assert_eq!(held.matches(HELD).count(), refused, "{held}");
+    }
+}
+
 #[cfg(feature = "ws")]
 mod websocket {
     use std::{
@@ -125,8 +162,11 @@ mod websocket {
                 client.write_all(&frame).await.unwrap();
             }
             let kind = client.read_u8().await.unwrap();
-            let length = usize::from(client.read_u8().await.unwrap());
-            assert!(length < 126, "{length}");
+            let length = match client.read_u8().await.unwrap() {
+                126 => usize::from(client.read_u16().await.unwrap()),
+                length => usize::from(length),
+            };
+            assert!(length < 1_000, "{length}");
             let mut payload = vec![0; length];
             client.read_exact(&mut payload).await.unwrap();
             received.push((kind, payload));
@@ -204,6 +244,34 @@ mod websocket {
                 text(r#"{"type":"next","id":"1","payload":{"data":{"who":"a 7"}}}"#),
             ]
         );
+    }
+
+    /// The data of a connection marks all of its operations, and no other connection's.
+    #[tokio::test]
+    async fn a_connection_with_the_mark_in_its_data_has_the_safe_maximum() {
+        let service = || {
+            let schema = Schema::build(super::Query, EmptyMutation, EmptySubscription)
+                .limit_aliases(1)
+                .finish()
+                .unwrap();
+            GraphQLSubscription::new(schema).on_connection_init(|payload| async move {
+                let mut data = Data::default();
+                if payload == Value::from(true) {
+                    data.insert(LimitMode::SafeMax);
+                }
+                Ok(data)
+            })
+        };
+        let answer = r#"{"type":"next","id":"1","payload":{"data":{"a":null,"b":null}}}"#;
+        let held = r#""extensions":{"code":"ALIAS_LIMIT_EXCEEDED","limit":1}"#;
+        for (payload, expected) in [("true", answer), ("false", held)] {
+            let init = format!(r#"{{"type":"connection_init","payload":{payload}}}"#);
+            let query = r#"{"query":"{ a: user b: user }"}"#;
+            let subscribe = format!(r#"{{"type":"subscribe","id":"1","payload":{query}}}"#);
+            let received = exchange(service(), &[&init, &subscribe]).await;
+            let received = String::from_utf8(received[1].1.clone()).unwrap();
+            assert!(received.contains(expected), "{received}");
+        }
     }
 
     /// A message in one frame has the limit of the options, as text and as bytes.

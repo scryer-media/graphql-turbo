@@ -36,7 +36,7 @@ pub use crate::model::{__DirectiveLocation, location_traits};
 use crate::parser::types::plan::QueryField;
 use crate::{
     Any, Context, CustomDirectiveFactory, ID, InputType, InputValueError, InputValueResult,
-    IntWidth, OutputType, Positioned, ScalarType, ServerResult, SubscriptionType, Value,
+    OutputType, Positioned, ScalarType, ServerResult, SubscriptionType, Value,
     by_name::sort_map,
     hash::{HashMap, HashSet, IndexMap, IndexSet},
     int_width::InputRules,
@@ -1496,9 +1496,8 @@ pub struct Registry {
     pub description: Option<Text>,
     /// The seconds that fields may be cached which need a max age and have none.
     pub default_max_age: Option<u32>,
-    /// How many bits an `Int` has.
-    pub int_width: IntWidth,
-    /// What a scalar goes by while it is parsed.
+    /// How many bits an `Int` has, and what else a scalar goes by while it is parsed, if
+    /// that is a value of the schema itself.
     pub(crate) input: InputRules,
     /// Whether anything in the schema says how long it may be cached.
     pub(crate) uses_cache_control: bool,
