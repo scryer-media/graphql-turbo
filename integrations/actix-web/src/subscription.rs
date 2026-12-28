@@ -381,7 +381,11 @@ fn serve(
 
         loop {
             tokio::select! {
-                ws_msg = msg_stream.next(), if tx.capacity() > 0 => {
+                // Dropped when another branch is first, this loses nothing: the place that it
+                // has is free again, and what `msg_stream` read stays in it. It waits for a
+                // place itself, so that it is asked again once there is one.
+                (place, ws_msg) = async { (tx.reserve().await, msg_stream.next().await) } => {
+                    let Ok(place) = place else { break };
                     match ws_msg {
                         Some(Ok(actix_ws::Message::Ping(bytes))) => {
                             last_heartbeat = Instant::now();
@@ -397,18 +401,14 @@ fn serve(
                                 let _ = session.close(Some(too_large())).await;
                                 break;
                             }
-                            if tx.try_send(text.into_bytes()).is_err() {
-                                break;
-                            }
+                            place.send(text.into_bytes());
                         }
                         Some(Ok(actix_ws::Message::Binary(bytes))) => {
                             if bytes.len() > max_message_size {
                                 let _ = session.close(Some(too_large())).await;
                                 break;
                             }
-                            if tx.try_send(bytes).is_err() {
-                                break;
-                            }
+                            place.send(bytes);
                         }
                         Some(Ok(actix_ws::Message::Continuation(item))) => {
                             let (actix_ws::Item::FirstText(bytes)
@@ -430,9 +430,7 @@ fn serve(
                                 actix_ws::Item::Last(bytes) => {
                                     continuation.extend_from_slice(&bytes);
                                     let message = std::mem::take(&mut continuation);
-                                    if tx.try_send(message.into()).is_err() {
-                                        break;
-                                    }
+                                    place.send(message.into());
                                 }
                             }
                         }

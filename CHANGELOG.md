@@ -321,6 +321,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   event for one subscription on each of 1,000 connections takes 11,200 instructions, from
   27,000. `GraphQLSubscription::read_buffer_size` sets another size. A handler of your own
   with `GraphQLWebSocket` sets `WebSocketUpgrade::read_buffer_size`.
+- actix-web: a client that sends many messages over a WebSocket at once does not wait up
+  to 5 seconds for the server to read on.
 - actix-web: a message over a WebSocket that comes in one frame has the limit
   `max_json_size`, as one in several frames.
 - `GET` requests: an empty `variables`, `extensions` or `operationName` is as good as
