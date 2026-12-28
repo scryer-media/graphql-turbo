@@ -76,6 +76,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   header, and in every case the `Vary` that a response without errors has.
 - `MultipartOptions::max_file_size` holds for the parts `operations` and `map` of a
   multipart request too, if it is smaller than `max_json_size`.
+- actix-web: a message over a WebSocket that comes in one frame has the limit
+  `max_json_size`, as one in several frames.
 
 ### Added
 

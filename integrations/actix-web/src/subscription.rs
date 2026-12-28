@@ -231,9 +231,9 @@ impl GraphQLSubscription {
 
     /// Starts a connection, in a handler of your own.
     ///
-    /// A message that comes in parts can have
+    /// A message can have
     /// [`max_json_size`](graphql_turbo::http::RequestOptions::max_json_size) bytes,
-    /// as set in the `app_data`.
+    /// as set in the `app_data`, whether it comes in one frame or in several.
     pub fn start(
         &self,
         request: &HttpRequest,
@@ -355,11 +355,19 @@ fn serve(
                             last_heartbeat = Instant::now();
                         }
                         Some(Ok(actix_ws::Message::Text(text))) => {
+                            if text.len() > max_message_size {
+                                let _ = session.close(Some(too_large())).await;
+                                break;
+                            }
                             if tx.try_send(text.into_bytes()).is_err() {
                                 break;
                             }
                         }
                         Some(Ok(actix_ws::Message::Binary(bytes))) => {
+                            if bytes.len() > max_message_size {
+                                let _ = session.close(Some(too_large())).await;
+                                break;
+                            }
                             if tx.try_send(bytes).is_err() {
                                 break;
                             }

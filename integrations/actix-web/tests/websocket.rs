@@ -46,6 +46,7 @@ struct User(String);
 struct Session(String);
 
 const TEXT: u8 = 1;
+const BINARY: u8 = 2;
 const CONTINUATION: u8 = 0;
 const CLOSE: u8 = 8;
 const PING: u8 = 9;
@@ -81,15 +82,31 @@ async fn answers(
     sent: Vec<u8>,
     count: usize,
 ) -> Vec<(u8, String)> {
-    let sent = stream::iter([Ok(Bytes::from(sent))]).chain(stream::pending());
-    let (request, _): (HttpRequest, _) = TestRequest::get()
+    answers_within(64 * 1024, handler, data, sent, count).await
+}
+
+/// A request for a connection.
+fn upgrade() -> TestRequest {
+    TestRequest::get()
         .insert_header(("upgrade", "websocket"))
         .insert_header(("connection", "upgrade"))
         .insert_header(("sec-websocket-version", "13"))
         .insert_header(("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ=="))
         .insert_header(("sec-websocket-protocol", "graphql-transport-ws"))
+}
+
+/// The same from a server with another limit.
+async fn answers_within(
+    max_json_size: usize,
+    handler: &GraphQLSubscription,
+    data: Data,
+    sent: Vec<u8>,
+    count: usize,
+) -> Vec<(u8, String)> {
+    let sent = stream::iter([Ok(Bytes::from(sent))]).chain(stream::pending());
+    let (request, _): (HttpRequest, _) = upgrade()
         .insert_header(("x-user", "a"))
-        .app_data(RequestOptions::default().max_json_size(64 * 1024))
+        .app_data(RequestOptions::default().max_json_size(max_json_size))
         .to_http_parts();
     let mut payload = dev::Payload::from(Box::pin(sent) as Pin<Box<dyn Stream<Item = _>>>);
     let payload = Payload::from_request(&request, &mut payload).await.unwrap();
@@ -131,6 +148,23 @@ async fn a_message_in_parts_has_a_limit() {
     let (kind, reason) = answer(in_parts(64)).await;
     assert_eq!(kind, CLOSE, "{reason:?}");
     assert!(reason.ends_with("The message is too large"), "{reason:?}");
+}
+
+#[actix_rt::test]
+async fn a_message_in_one_frame_has_the_same_limit() {
+    let handler = GraphQLSubscription::new(schema());
+    let init = format!("{:<100}", r#"{"type":"connection_init"}"#);
+    for kind in [TEXT, BINARY] {
+        let ask = |max| {
+            let sent = frame(LAST | kind, init.as_bytes());
+            answers_within(max, &handler, Data::default(), sent, 1)
+        };
+        let ack = r#"{"type":"connection_ack"}"#.to_string();
+        assert_eq!(ask(100).await, [(TEXT, ack)]);
+        let (kind, reason) = ask(99).await.remove(0);
+        assert_eq!(kind, CLOSE, "{reason:?}");
+        assert!(reason.ends_with("The message is too large"), "{reason:?}");
+    }
 }
 
 /// One handler has the callbacks for all of its connections.
@@ -182,12 +216,6 @@ async fn it_is_a_handler() {
     let app = test::init_service(App::new().route("/", route)).await;
     let refused = test::call_service(&app, TestRequest::get().to_request()).await;
     assert_eq!(refused.status(), 400);
-    let request = TestRequest::get()
-        .insert_header(("upgrade", "websocket"))
-        .insert_header(("connection", "upgrade"))
-        .insert_header(("sec-websocket-version", "13"))
-        .insert_header(("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ=="))
-        .insert_header(("sec-websocket-protocol", "graphql-transport-ws"));
-    let accepted = test::call_service(&app, request.to_request()).await;
+    let accepted = test::call_service(&app, upgrade().to_request()).await;
     assert_eq!(accepted.status(), 101);
 }

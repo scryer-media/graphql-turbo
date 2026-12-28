@@ -73,11 +73,12 @@ mod websocket {
     use std::time::Duration;
 
     use axum::Router;
-    use graphql_turbo::Value;
-    use graphql_turbo_axum::GraphQLSubscription;
+    use graphql_turbo::{Value, http::RequestOptions};
+    use graphql_turbo_axum::{GraphQLOptions, GraphQLSubscription};
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
         net::{TcpListener, TcpStream},
+        task::JoinHandle,
     };
 
     use super::*;
@@ -96,38 +97,15 @@ mod websocket {
     }
 
     const TEXT: u8 = 0x81;
+    const BINARY: u8 = 0x82;
     const CLOSE: u8 = 0x88;
 
     /// Sends messages to a server that has the service, and has one answer to each.
     /// Without messages it waits for the first one of the server.
     async fn exchange(service: GraphQLSubscription, sent: &[&str]) -> Vec<(u8, Vec<u8>)> {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let mut client = TcpStream::connect(listener.local_addr().unwrap())
-            .await
-            .unwrap();
         let app = Router::new().route_service("/ws", service);
-        let server = tokio::spawn(async move { axum::serve(listener, app).await });
-
-        let head = [
-            "GET /ws HTTP/1.1",
-            "host: localhost",
-            "connection: upgrade",
-            "upgrade: websocket",
-            "sec-websocket-version: 13",
-            "sec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==",
-            "sec-websocket-protocol: graphql-transport-ws",
-            "x-user: a",
-            "\r\n",
-        ];
-        client
-            .write_all(head.join("\r\n").as_bytes())
-            .await
-            .unwrap();
-        let mut answer = Vec::new();
-        while !answer.ends_with(b"\r\n\r\n") {
-            answer.push(client.read_u8().await.unwrap());
-        }
-        assert!(answer.starts_with(b"HTTP/1.1 101"), "{answer:?}");
+        let (mut client, server, answer) = open(app, &["x-user: a"]).await;
+        assert!(answer.starts_with("HTTP/1.1 101"), "{answer:?}");
 
         let mut received = Vec::new();
         for index in 0..sent.len().max(1) {
@@ -146,6 +124,32 @@ mod websocket {
         }
         server.abort();
         received
+    }
+
+    /// Asks a server for a connection. It gives the head of the answer as well.
+    async fn open(app: Router, headers: &[&str]) -> (TcpStream, JoinHandle<()>, String) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let head = [
+            "GET /ws HTTP/1.1",
+            "host: localhost",
+            "connection: upgrade",
+            "upgrade: websocket",
+            "sec-websocket-version: 13",
+            "sec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==",
+            "sec-websocket-protocol: graphql-transport-ws",
+        ];
+        let head = [&head[..], headers, &["\r\n"]].concat().join("\r\n");
+        client.write_all(head.as_bytes()).await.unwrap();
+        let mut answer = Vec::new();
+        while !answer.ends_with(b"\r\n\r\n") {
+            answer.push(client.read_u8().await.unwrap());
+        }
+        (client, server, String::from_utf8(answer).unwrap())
     }
 
     fn service() -> GraphQLSubscription {
@@ -191,6 +195,25 @@ mod websocket {
                 text(r#"{"type":"next","id":"1","payload":{"data":{"who":"a 7"}}}"#),
             ]
         );
+    }
+
+    /// A message in one frame has the limit of the options, as text and as bytes.
+    #[tokio::test]
+    async fn a_message_has_a_limit() {
+        let init = format!("{:<100}", r#"{"type":"connection_init"}"#);
+        for kind in [TEXT, BINARY] {
+            for (max, is_taken) in [(100, true), (99, false)] {
+                let app = Router::new()
+                    .route_service("/ws", service())
+                    .layer(GraphQLOptions(RequestOptions::default().max_json_size(max)));
+                let (mut client, server, _) = open(app, &[]).await;
+                let frame = [&[kind, 0x80 | 100, 0, 0, 0, 0], init.as_bytes()].concat();
+                client.write_all(&frame).await.unwrap();
+                let first = client.read_u8().await.ok();
+                assert_eq!(first == Some(TEXT), is_taken, "{first:?}");
+                server.abort();
+            }
+        }
     }
 
     #[tokio::test]
