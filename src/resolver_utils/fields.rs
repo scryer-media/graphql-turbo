@@ -265,10 +265,7 @@ fn call_plain<'a>(
     // It is polled where it is, and only moved if it has to wait.
     if let Some(future) = call.waiting() {
         return Ok(match Pin::new(future).poll(cx) {
-            Poll::Ready(result) => {
-                call.done();
-                Ok(Came::Returned(result, plain))
-            }
+            Poll::Ready(result) => Ok(Came::Returned(result, plain)),
             Poll::Pending => match call.into_waiting() {
                 Some(future) => Err(future),
                 None => Ok(Came::Value(Value::Null)),
@@ -389,7 +386,6 @@ fn start_plain<'a>(
             Poll::Ready(Ok(returned)) if write_leaf(&returned.0, scope, out) => {
                 // There is nothing in it to drop, see `write_now`.
                 std::mem::forget(returned);
-                call.done();
                 return Ok(None);
             }
             Poll::Ready(result) => return write_result(result, plain, scope, out),

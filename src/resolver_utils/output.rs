@@ -700,8 +700,8 @@ impl<'a> Call<'a> {
     }
 
     /// Drops it once what it gave is written. What the compiler makes for that is code for
-    /// everything that may be in it, which it calls or repeats as it likes. This is only the
-    /// part for a future, and for a value that has nothing to drop.
+    /// everything that may be in it, which it calls or repeats as it likes. Nearly always
+    /// there is nothing to drop.
     #[inline(always)]
     pub(super) fn done(self) {
         #[cold]
@@ -709,7 +709,6 @@ impl<'a> Call<'a> {
         fn drop_other(_: Called<'_>) {}
 
         match self.0 {
-            Called::Later(future) => drop(future),
             Called::Now(Ok(Returned(view))) if !view.kind.owns() => std::mem::forget(view),
             other => drop_other(other),
         }
