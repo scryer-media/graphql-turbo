@@ -14,10 +14,9 @@ use crate::{
     hash::HashMap,
     json,
     members::read_members,
-    registry::Registry,
     request::parse_document,
-    schema::Checks,
-    validation::check_document,
+    schema::SchemaEnv,
+    validation::{InForce, check_document},
 };
 
 /// A list of queries, for
@@ -402,8 +401,8 @@ pub(super) struct List {
 impl List {
     pub(super) fn new(
         manifest: PersistedQueryManifest,
-        registry: &Registry,
-        checks: &Checks,
+        env: &SchemaEnv,
+        in_force: InForce<'_>,
     ) -> Result<Self, LoadError> {
         let mut list = Self {
             documents: HashMap::with_capacity_and_hasher(
@@ -414,7 +413,7 @@ impl List {
         };
         let mut errors = Vec::new();
         for operation in manifest.operations {
-            if let Err(cause) = list.add(&operation, registry, checks) {
+            if let Err(cause) = list.add(&operation, env, in_force) {
                 errors.push(operation.wrong(cause));
             }
         }
@@ -428,18 +427,17 @@ impl List {
     fn add(
         &mut self,
         operation: &PersistedOperation,
-        registry: &Registry,
-        checks: &Checks,
+        env: &SchemaEnv,
+        in_force: InForce<'_>,
     ) -> Result<(), ManifestErrorCause> {
         let hash = operation.checked_hash()?;
         if self.documents.contains_key(&hash) {
             return Err(ManifestErrorCause::Duplicate);
         }
-        let in_force = checks.in_force();
         let (document, items) = parse_document(&operation.body, in_force.limits, None)
             .map_err(ManifestErrorCause::Syntax)?;
-        let misfits =
-            check_document(registry, &document, checks).map_err(ManifestErrorCause::Invalid)?;
+        let misfits = check_document(&env.registry, &document, in_force.limits)
+            .map_err(ManifestErrorCause::Invalid)?;
         self.longest = self.longest.max(operation.body.len());
         let known = KnownDocument::new(Passed {
             document: Arc::new(document),

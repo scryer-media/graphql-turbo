@@ -9,7 +9,7 @@ use super::*;
 use crate::{
     EmptyMutation, EmptySubscription, Object, Request, Response, Schema, SchemaBuilder,
     parser::parse_query,
-    validation::{Limits, limit_tests::within},
+    validation::{Limits, limit_tests::set_limits},
     value,
 };
 
@@ -52,15 +52,16 @@ fn refused(code: ErrorCode, limit: usize) -> Refusal {
     Err(vec![(Some(code), Some(value!(limit)))])
 }
 
-/// Sends a request where a mode with these limits is in force.
+/// Sends a request that is marked with a mode, which has these limits.
 fn send(
-    schema: &Schema<Query, EmptyMutation, EmptySubscription>,
+    schema: &mut Schema<Query, EmptyMutation, EmptySubscription>,
     request: impl Into<Request>,
     mode: LimitMode,
     limits: Limits,
 ) -> Refusal {
-    let answer = || schema.execute(request).now_or_never().unwrap();
-    refusal(within(mode, limits, answer))
+    set_limits(schema, mode, limits);
+    let request = request.into().limit_mode(mode);
+    refusal(schema.execute(request).now_or_never().unwrap())
 }
 
 fn no_comparisons() -> Limits {
@@ -91,8 +92,8 @@ fn a_document_is_checked_with_the_limits_that_it_did_not_pass() {
             (one_selection(), ErrorCode::TooManySelections, 1),
             (few_items, ErrorCode::TooManyDocumentItems, 2),
         ] {
-            let schema = build().finish().unwrap();
-            let send = |mode, limits| send(&schema, query, mode, limits);
+            let mut schema = build().finish().unwrap();
+            let mut send = |mode, limits| send(&mut schema, query, mode, limits);
             assert_eq!(send(first, Limits::default()), Ok(()));
             // That it was refused is not remembered as if it had passed.
             for _ in 0..2 {
@@ -108,8 +109,8 @@ fn a_document_is_checked_with_the_limits_that_it_did_not_pass() {
 #[test]
 fn a_document_that_passed_both_is_checked_for_neither() {
     for [first, second] in ORDERS {
-        let schema = build().finish().unwrap();
-        let send = |mode, limits| send(&schema, "{ value value }", mode, limits);
+        let mut schema = build().finish().unwrap();
+        let mut send = |mode, limits| send(&mut schema, "{ value value }", mode, limits);
         assert_eq!(send(first, Limits::default()), Ok(()));
         assert_eq!(send(first, Limits::default()), Ok(()));
         assert_eq!(send(second, Limits::default()), Ok(()));
@@ -130,8 +131,8 @@ fn the_operations_of_a_document_pass_one_by_one() {
     };
     let too_many = || refused(ErrorCode::TooManySelections, 0);
     for [first, second] in ORDERS {
-        let schema = build().finish().unwrap();
-        let send = |name, mode, limits| send(&schema, named(name), mode, limits);
+        let mut schema = build().finish().unwrap();
+        let mut send = |name, mode, limits| send(&mut schema, named(name), mode, limits);
         // The costs of an operation are kept from the second time on.
         for _ in 0..2 {
             assert_eq!(send("A", first, Limits::default()), Ok(()));
@@ -147,8 +148,8 @@ fn the_operations_of_a_document_pass_one_by_one() {
 #[test]
 fn a_document_that_was_not_kept_for_its_limits_is_parsed_with_others() {
     for [first, second] in ORDERS {
-        let schema = build().finish().unwrap();
-        let send = |mode, limits| send(&schema, "{ value value }", mode, limits);
+        let mut schema = build().finish().unwrap();
+        let mut send = |mode, limits| send(&mut schema, "{ value value }", mode, limits);
         let too_many = refused(ErrorCode::TooManyFieldComparisons, 1);
         assert_eq!(send(first, no_comparisons()), too_many);
         assert_eq!(send(second, Limits::default()), Ok(()));
@@ -180,14 +181,14 @@ mod persisted {
     fn a_query_that_was_registered_is_checked_with_the_limits_that_it_did_not_pass() {
         for [first, second] in ORDERS {
             let mode = PersistedQueries::Automatic { store: None };
-            let schema = build().persisted_queries(mode).finish().unwrap();
+            let mut schema = build().persisted_queries(mode).finish().unwrap();
             assert_eq!(
-                send(&schema, by_hash(QUERY), first, Limits::default()),
+                send(&mut schema, by_hash(QUERY), first, Limits::default()),
                 Ok(())
             );
             // There is no text to parse in the second one.
             for text in [QUERY, ""] {
-                let send = |mode, limits| send(&schema, by_hash(text), mode, limits);
+                let mut send = |mode, limits| send(&mut schema, by_hash(text), mode, limits);
                 assert_eq!(
                     send(second, no_comparisons()),
                     refused(ErrorCode::TooManyFieldComparisons, 1)
@@ -199,10 +200,13 @@ mod persisted {
                 assert_eq!(send(first, no_comparisons()), Ok(()));
             }
             assert_eq!(
-                send(&schema, by_hash(""), second, Limits::default()),
+                send(&mut schema, by_hash(""), second, Limits::default()),
                 Ok(())
             );
-            assert_eq!(send(&schema, by_hash(""), second, no_comparisons()), Ok(()));
+            assert_eq!(
+                send(&mut schema, by_hash(""), second, no_comparisons()),
+                Ok(())
+            );
         }
     }
 
@@ -210,15 +214,18 @@ mod persisted {
     fn a_list_passed_the_limits_that_it_was_loaded_with() {
         for [first, second] in ORDERS {
             let mode = PersistedQueries::Allowlist { ad_hoc: false };
-            let schema = build().persisted_queries(mode).finish().unwrap();
+            let schema = build().persisted_queries(mode).limit_mode(first);
+            let mut schema = schema.finish().unwrap();
             let manifest = PersistedQueryManifest {
                 operations: vec![PersistedOperation::new("A", QUERY)],
             };
-            let load = || schema.load_persisted_queries(manifest.clone());
-            assert!(within(first, no_comparisons(), load).is_err());
-            within(first, Limits::default(), load).unwrap();
+            // With the limits of the mode of the schema.
+            set_limits(&mut schema, first, no_comparisons());
+            assert!(schema.load_persisted_queries(manifest.clone()).is_err());
+            set_limits(&mut schema, first, Limits::default());
+            schema.load_persisted_queries(manifest).unwrap();
 
-            let send = |mode, limits| send(&schema, by_hash(""), mode, limits);
+            let mut send = |mode, limits| send(&mut schema, by_hash(""), mode, limits);
             assert_eq!(send(first, no_comparisons()), Ok(()));
             assert_eq!(
                 send(second, no_comparisons()),

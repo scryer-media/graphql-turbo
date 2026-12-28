@@ -350,10 +350,12 @@ impl Schema {
         manifest: PersistedQueryManifest,
     ) -> Result<(), LoadError> {
         let schema = &self.0;
+        // No request marks a list, so it is held to what the schema says.
+        let in_force = schema.checks.in_force(&schema.env, None);
         schema
             .checks
             .persisted
-            .load(manifest, &schema.env.registry, &schema.checks)
+            .load(manifest, &schema.env, in_force)
     }
 
     /// Execute a GraphQL query.
@@ -403,13 +405,8 @@ impl Schema {
             // None of the schema's are asked: there is none that is enabled.
             let extensions = extensions
                 .unwrap_or_else(|| Extensions::new(&[], self.0.env.clone(), Default::default()));
-            let prepared = prepare_request(
-                extensions,
-                &mut request.inner,
-                &self.0.env.registry,
-                &self.0.checks,
-            )
-            .await;
+            let prepared =
+                prepare_request(extensions, &mut request.inner, &self.0.env, &self.0.checks).await;
             (prepared, request.root_value)
         };
         prepare.then(move |(prepared, root_value)| async move {
@@ -454,7 +451,7 @@ impl Schema {
                 let prepared = prepare_request(
                     extensions,
                     &mut request.inner,
-                    &schema.0.env.registry,
+                    &schema.0.env,
                     &schema.0.checks,
                 );
                 let (env, cache_control) = match prepared.await {

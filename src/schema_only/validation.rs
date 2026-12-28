@@ -10,8 +10,8 @@ mod limits;
 #[path = "../validation/utils.rs"]
 mod utils;
 
-pub(crate) use limits::Limits;
 pub use limits::{LimitMode, ValidationMode};
+pub(crate) use limits::{Limits, PerMode};
 pub(crate) use utils::invalid_default;
 
 /// What the complexity of a field is worked out from, of which there is never one.

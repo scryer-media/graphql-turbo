@@ -102,8 +102,8 @@ pub(crate) struct KnownDocument {
     /// it did not pass yet.
     passed: PerMode<AtomicBool>,
     /// What each operation costs that was run, by where it is, unless a field works
-    /// that out from its arguments. It is there for a mode if the operation keeps the
-    /// limits that are checked while the costs are worked out.
+    /// that out from its arguments. It is there for a mode only if the document passed its
+    /// limits, so nothing else has to say that it did.
     costs: Mutex<HashMap<Pos, OperationCosts>>,
     /// What the `@skip` and `@include` in the document depend on.
     conditions: ConditionIndex,

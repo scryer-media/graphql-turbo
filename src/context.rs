@@ -40,7 +40,7 @@ use crate::{
     },
     resolver_utils::{Source, Supplied},
     schema::{IntrospectionMode, SchemaEnv},
-    validation::Limits,
+    validation::{LimitMode, Limits},
 };
 
 /// Context for `SelectionSet`
@@ -107,6 +107,8 @@ pub struct QueryEnvInner {
     /// Whether there are so many fields that the length of the response is looked
     /// at after each, and not only after each item of a list.
     pub(crate) has_many_fields: bool,
+    /// Which limits it is held to, see [`Self::limits`].
+    pub(crate) limit_mode: LimitMode,
     pub(crate) answer: Answer,
     pub(crate) requested: Requested,
     /// What the other requests of the same batch use up as well.
@@ -136,6 +138,13 @@ impl Deref for QueryEnv {
 }
 
 impl QueryEnvInner {
+    /// The limits of the schema that the request is held to.
+    #[expect(dead_code, reason = "what runs a request does not ask for them yet")]
+    #[inline]
+    pub(crate) fn limits<'a>(&self, schema_env: &'a SchemaEnv) -> &'a Limits {
+        schema_env.limits_by_mode.of(self.limit_mode)
+    }
+
     /// The headers, also after a panic in [`http::HeaderMap`], which has one about
     /// a name that is none before it changes anything.
     fn headers(&self) -> MutexGuard<'_, http::HeaderMap> {

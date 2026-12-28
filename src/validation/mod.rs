@@ -31,7 +31,7 @@ use crate::{
     document_cache::{KnownDocument, selected_operation},
     parser::types::ExecutableDocument,
     registry::Registry,
-    schema::Checks,
+    schema::{Checks, SchemaEnv},
 };
 
 /// Validation results.
@@ -65,24 +65,23 @@ pub(crate) struct InForce<'a> {
     pub(crate) limits: &'a Limits,
 }
 
-#[cfg(test)]
-thread_local! {
-    /// What [`Checks::in_force`] says on this thread in place of what the schema has.
-    pub(crate) static IN_FORCE: std::cell::Cell<Option<InForce<'static>>> =
-        const { std::cell::Cell::new(None) };
+impl<'a> InForce<'a> {
+    /// The limits of a mode that [`Checks::in_force`] found.
+    pub(crate) fn new(env: &'a SchemaEnv, mode: LimitMode) -> Self {
+        let limits = env.limits_by_mode.of(mode);
+        Self { mode, limits }
+    }
 }
 
 impl Checks {
-    /// Which limits a request is held to, here and nowhere else.
-    pub(crate) fn in_force(&self) -> InForce<'_> {
-        #[cfg(test)]
-        if let Some(in_force) = IN_FORCE.get() {
-            return in_force;
-        }
-        InForce {
-            mode: LimitMode::Strict,
-            limits: &self.limits,
-        }
+    /// Which limits are in force, here and nowhere else: those that a request is marked
+    /// with, or else those of the schema.
+    pub(crate) fn in_force<'a>(
+        &self,
+        env: &'a SchemaEnv,
+        marked: Option<LimitMode>,
+    ) -> InForce<'a> {
+        InForce::new(env, marked.unwrap_or(self.limit_mode))
     }
 }
 
@@ -102,17 +101,18 @@ pub(crate) fn check_rules(
     doc: &ExecutableDocument,
     variables: Option<&Variables>,
     operation_name: Option<&str>,
-    checks: &Checks,
+    validation_mode: ValidationMode,
+    InForce { mode, limits }: InForce<'_>,
     known: Option<&KnownDocument>,
     values: Values<'_>,
 ) -> Result<Checked, Vec<ServerError>> {
-    let InForce { mode, limits } = checks.in_force();
     // Without an operation there is an error once it is to be prepared.
     let operation = selected_operation(doc, operation_name);
-    let passed = known.filter(|known| known.has_passed(mode));
-    let costs_known = passed
+    let costs_known = known
         .zip(operation)
         .and_then(|(known, operation)| known.costs(operation, mode));
+    // Costs are only there for a mode that it passed.
+    let passed = known.filter(|known| costs_known.is_some() || known.has_passed(mode));
     // Whether what passed before passes again.
     let is_sure = passed.is_some_and(|known| variables.is_none() || known.misfits == Misfits::None);
     if let Some(costs) = costs_known
@@ -129,6 +129,8 @@ pub(crate) fn check_rules(
     ctx.limits = *limits;
     ctx.values = values;
     ctx.comparisons = Steps::new(limits.comparisons);
+    // For once it passed, as only then the costs say so.
+    let mut keep = None;
     let (costs, is_exact, cost_errors) = match (costs_known, operation) {
         (Some(costs), _) => (costs, true, Vec::new()),
         (None, Some(operation)) => {
@@ -136,11 +138,11 @@ pub(crate) fn check_rules(
                 Ok(costs) => costs,
                 Err(err) => return Err(refused(ctx, doc, err)),
             };
-            if let Some(known) = known
-                && variables.is_some()
-                && !costs.computed
-            {
-                known.set_costs(operation, mode, costs.result);
+            if variables.is_some() && !costs.computed {
+                match passed {
+                    Some(known) => known.set_costs(operation, mode, costs.result),
+                    None => keep = Some((operation, costs.result)),
+                }
             }
             ctx.comparisons = costs.steps;
             let is_exact = variables.is_some() || !costs.computed;
@@ -150,7 +152,7 @@ pub(crate) fn check_rules(
     };
     limits.check(&costs, is_exact).map_err(|err| vec![err])?;
 
-    match (checks.validation_mode, passed) {
+    match (validation_mode, passed) {
         (_, Some(_)) if is_sure => {}
         (_, Some(_)) => {
             // The one rule that reads the values of variables.
@@ -173,6 +175,9 @@ pub(crate) fn check_rules(
     let misfits = outcome(ctx, limits)?;
     if let Some(known) = known {
         known.set_passed(mode);
+        if let Some((operation, costs)) = keep {
+            known.set_costs(operation, mode, costs);
+        }
     }
     Ok(Checked { costs, misfits })
 }
@@ -183,12 +188,12 @@ pub(crate) fn check_rules(
 pub(crate) fn check_document(
     registry: &Registry,
     doc: &ExecutableDocument,
-    checks: &Checks,
+    limits: &Limits,
 ) -> Result<Misfits, Vec<ServerError>> {
     let mut ctx = VisitorContext::new(registry, doc, None, None);
     let limits = Limits {
         complexity: None,
-        ..*checks.in_force().limits
+        ..*limits
     };
     ctx.limits = limits;
     ctx.comparisons = Steps::new(limits.comparisons);

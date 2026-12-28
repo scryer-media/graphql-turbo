@@ -151,11 +151,33 @@ pub(crate) struct Limits {
 }
 
 impl Limits {
+    /// Those of a schema without any of the setters.
+    pub(crate) const DEFAULT: Self = Self {
+        errors: MAX_ERRORS,
+        comparisons: MAX_COMPARISONS,
+        recursive_depth: 32,
+        selections: MAX_SELECTIONS,
+        document_items: MAX_DOCUMENT_ITEMS,
+        introspection_depth: MAX_INTROSPECTION_DEPTH,
+        execution_errors: MAX_EXECUTION_ERRORS,
+        input_values: MAX_INPUT_VALUES,
+        response_bytes: MAX_RESPONSE_BYTES,
+        directives: MAX_DIRECTIVES,
+        nested_directives: MAX_NESTED_DIRECTIVES,
+        waiting: MAX_WAITING,
+        ahead: MAX_AHEAD,
+        looked_at: MAX_LOOKED_AT,
+        walk_least: MIN_WALKED,
+        walk_per_entry: WALKED_PER_ENTRY,
+        aliases: None,
+        complexity: None,
+        depth: None,
+    };
+
     /// The largest with which no single request ends the process, or the default of those
     /// that would be less than it. Each keeps a request within about 2 GiB if it alone is
     /// used up, by what the worst document that was tried for it takes with optimizations
     /// on a 64-bit target.
-    #[cfg_attr(not(test), expect(dead_code, reason = "no request asks for them yet"))]
     pub(crate) const SAFE_MAX: Self = Self {
         // An error takes up to 3 KiB with what it is about: 0.3 GiB.
         errors: 100_000,
@@ -201,7 +223,6 @@ impl Limits {
 
     /// The larger of each limit and [`Self::SAFE_MAX`]. What only says how a request is
     /// worked on stays as it is.
-    #[cfg_attr(not(test), expect(dead_code, reason = "no request asks for them yet"))]
     pub(crate) const fn or_safe_max(self) -> Self {
         const fn larger(one: usize, other: usize) -> usize {
             if one > other { one } else { other }
@@ -253,6 +274,14 @@ impl Limits {
         }
     }
 
+    /// Those of a schema whose setters say these.
+    pub(crate) const fn by_mode(self) -> PerMode<Self> {
+        PerMode {
+            strict: self,
+            safe_max: self.or_safe_max(),
+        }
+    }
+
     /// The number for one of the limits, or `None` if there is no such limit.
     pub(crate) const fn of(&self, kind: LimitKind) -> Option<usize> {
         Some(match kind {
@@ -276,26 +305,6 @@ impl Limits {
 
 impl Default for Limits {
     fn default() -> Self {
-        Self {
-            errors: MAX_ERRORS,
-            comparisons: MAX_COMPARISONS,
-            recursive_depth: 32,
-            selections: MAX_SELECTIONS,
-            document_items: MAX_DOCUMENT_ITEMS,
-            introspection_depth: MAX_INTROSPECTION_DEPTH,
-            execution_errors: MAX_EXECUTION_ERRORS,
-            input_values: MAX_INPUT_VALUES,
-            response_bytes: MAX_RESPONSE_BYTES,
-            directives: MAX_DIRECTIVES,
-            nested_directives: MAX_NESTED_DIRECTIVES,
-            waiting: MAX_WAITING,
-            ahead: MAX_AHEAD,
-            looked_at: MAX_LOOKED_AT,
-            walk_least: MIN_WALKED,
-            walk_per_entry: WALKED_PER_ENTRY,
-            aliases: None,
-            complexity: None,
-            depth: None,
-        }
+        Self::DEFAULT
     }
 }

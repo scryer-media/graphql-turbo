@@ -20,7 +20,7 @@ use crate::{
         Registry, RootNames, SDLExportOptions, SchemaCoordinate, SchemaCoordinateError,
         SchemaElement, SchemaError,
     },
-    validation::{Limits, ValidationMode},
+    validation::{LimitMode, Limits, PerMode, ValidationMode},
 };
 #[cfg(feature = "resolvers")]
 use crate::{
@@ -83,7 +83,8 @@ struct RootObjects {
 /// and what it keeps of the requests that passed.
 pub(crate) struct Checks {
     pub(crate) validation_mode: ValidationMode,
-    pub(crate) limits: Limits,
+    /// For a request that does not say it itself.
+    pub(crate) limit_mode: LimitMode,
     #[cfg(feature = "resolvers")]
     pub(crate) documents: Option<DocumentCache>,
     #[cfg(feature = "resolvers")]
@@ -96,7 +97,7 @@ impl Default for Checks {
     fn default() -> Self {
         Self {
             validation_mode: ValidationMode::Strict,
-            limits: Limits::default(),
+            limit_mode: LimitMode::Strict,
             #[cfg(feature = "resolvers")]
             documents: None,
             #[cfg(feature = "resolvers")]
@@ -207,7 +208,9 @@ pub struct SchemaEnvInner {
     pub registry: Registry,
     pub data: Data,
     pub custom_directives: HashMap<String, Box<dyn CustomDirectiveFactory>>,
+    /// Those of [`LimitMode::Strict`], for what does not ask for the mode of its request.
     pub(crate) limits: Limits,
+    pub(crate) limits_by_mode: PerMode<Limits>,
 }
 
 #[doc(hidden)]

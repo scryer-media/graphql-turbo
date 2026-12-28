@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
+use std::sync::Arc;
+
 use futures_util::FutureExt;
 
-use super::{IN_FORCE, InForce, limits::*};
+use super::limits::*;
 use crate::{
     BatchRequest, Context, EmptyMutation, EmptySubscription, Error, ErrorCode, Interface,
     LimitKind, Object, Request, Result, Schema, SchemaBuilder, ServerError,
@@ -74,13 +76,12 @@ fn build() -> SchemaBuilder<Query, EmptyMutation, EmptySubscription> {
     Schema::build(Query, EmptyMutation, EmptySubscription)
 }
 
-/// Runs a step where a mode with these limits is in force.
-pub(crate) fn within<T>(mode: LimitMode, limits: Limits, step: impl FnOnce() -> T) -> T {
-    let limits = &*Box::leak(Box::new(limits));
-    IN_FORCE.set(Some(InForce { mode, limits }));
-    let done = step();
-    IN_FORCE.set(None);
-    done
+/// Has a schema other limits for one of the modes, which the setters cannot say for the
+/// largest ones, and not once there are requests.
+pub(crate) fn set_limits<Q, M, S>(schema: &mut Schema<Q, M, S>, mode: LimitMode, limits: Limits) {
+    let schema = Arc::get_mut(&mut schema.0).expect("no other has the schema");
+    let env = Arc::get_mut(&mut schema.env.0).expect("no request runs");
+    *env.limits_by_mode.of_mut(mode) = limits;
 }
 
 /// The codes and the extensions of all errors that a request has.
@@ -346,10 +347,8 @@ fn the_larger_of_a_limit_and_its_safe_max_holds() {
 /// The codes and messages of the errors with the largest safe limits.
 fn at_the_safe_max(query: &str) -> Vec<(Option<ErrorCode>, String)> {
     let schema = build().finish().unwrap();
-    let limits = Limits::default().or_safe_max();
-    let response = within(LimitMode::SafeMax, limits, || {
-        schema.execute(query).now_or_never().unwrap()
-    });
+    let request = Request::new(query).limit_mode(LimitMode::SafeMax);
+    let response = schema.execute(request).now_or_never().unwrap();
     let errors = response.errors.into_iter();
     errors.map(|err| (err.code, err.message)).collect()
 }
@@ -403,13 +402,11 @@ fn a_fragment_that_spreads_itself_has_its_error_at_the_safe_max() {
 
 /// No limit of a schema is for what a request is read from.
 #[test]
-fn json_is_as_deep_as_before_at_the_safe_max() {
+fn how_deep_json_may_be_does_not_depend_on_a_mode() {
     let read = |levels: usize| {
         let text = format!("{{\"v\":{}{}}}", "[".repeat(levels), "]".repeat(levels));
-        within(LimitMode::SafeMax, Limits::SAFE_MAX, || {
-            crate::json::from_str::<Request>(&format!("{{\"query\":\"\",\"variables\":{text}}}"))
-                .map_err(|err| err.to_string())
-        })
+        crate::json::from_str::<Request>(&format!("{{\"query\":\"\",\"variables\":{text}}}"))
+            .map_err(|err| err.to_string())
     };
     // The request and the variables are two more.
     assert!(read(125).is_ok());
