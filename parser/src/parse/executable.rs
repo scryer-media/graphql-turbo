@@ -9,9 +9,23 @@ use super::*;
 ///
 /// # Errors
 ///
-/// Fails if the query is not a valid GraphQL document.
+/// Fails if the query is not a valid GraphQL document, or if it has more than
+/// [`ItemBudget::DEFAULT`] items. [`parse_query_within`] allows another number.
 pub fn parse_query<T: AsRef<str>>(input: T) -> Result<ExecutableDocument> {
-    executable_document(&mut Cursor::new(input.as_ref()))
+    parse_query_within(input.as_ref(), &mut ItemBudget::default())
+}
+
+/// Parse a GraphQL query document that has no more items than are left in `budget`, from
+/// which they are taken. Those that were read before an error are taken as well.
+///
+/// # Errors
+///
+/// Fails if the query is not a valid GraphQL document, or if it has more items.
+pub fn parse_query_within(input: &str, budget: &mut ItemBudget) -> Result<ExecutableDocument> {
+    let mut cursor = Cursor::new(input, std::mem::replace(budget, ItemBudget::new(0)));
+    let document = executable_document(&mut cursor);
+    *budget = cursor.budget;
+    document
 }
 
 fn executable_document(cursor: &mut Cursor<'_>) -> Result<ExecutableDocument> {
@@ -20,6 +34,7 @@ fn executable_document(cursor: &mut Cursor<'_>) -> Result<ExecutableDocument> {
     let mut fragments: IndexMap<Name, Positioned<FragmentDefinition>> = IndexMap::default();
 
     loop {
+        cursor.count_item()?;
         let description = cursor.description()?;
         let pos = cursor.pos();
         let ty = match cursor.peek_word() {

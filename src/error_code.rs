@@ -139,6 +139,9 @@ error_codes! {
     /// An operation has more selections, with its fragments written out, than
     /// `limit_selections` allows. The extensions have the `limit`.
     TooManySelections = "TOO_MANY_SELECTIONS",
+    /// A document has more items than `limit_document_items` allows. The extensions have the
+    /// `limit`.
+    TooManyDocumentItems = "TOO_MANY_DOCUMENT_ITEMS",
     /// The lists of an introspection query are nested deeper than
     /// `limit_introspection_depth` allows. The extensions have the `limit`.
     IntrospectionTooDeep = "INTROSPECTION_TOO_DEEP",
@@ -284,6 +287,7 @@ impl ErrorCode {
             | Self::QueryTooComplex
             | Self::RecursionLimitExceeded
             | Self::TooManySelections
+            | Self::TooManyDocumentItems
             | Self::IntrospectionTooDeep
             | Self::TooManyExecutionErrors
             | Self::ResponseTooLarge

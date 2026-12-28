@@ -17,6 +17,7 @@ These are methods of `SchemaBuilder`, for static and dynamic schemas alike:
 | `limit_aliases` | none | `ALIAS_LIMIT_EXCEEDED` | The aliases of a query. |
 | `limit_recursive_depth` | 32 | `RECURSION_LIMIT_EXCEEDED` | Nested selection sets, including those in fragments. |
 | `limit_selections` | 250,000 | `TOO_MANY_SELECTIONS` | The fields and fragments of the operation, or of those of a batch together. A fragment counts each time it is spread. |
+| `limit_document_items` | 250,000 | `TOO_MANY_DOCUMENT_ITEMS` | What the text of a document is made of, counted while it is parsed: definitions, selections, variables, arguments, directives, items of lists, fields of input objects and lists of a type. The documents that are parsed for a batch count together. |
 | `limit_directives` | 32 | `DIRECTIVE_LIMIT_EXCEEDED` | The directives in one place: on a field, a fragment, a spread of one, a variable or the operation. |
 | `limit_nested_directives` | 64 | `TOO_MANY_NESTED_DIRECTIVES` | Custom directives along a field path. Excludes `@include` and `@skip`. |
 | `limit_introspection_depth` | 2 | `INTROSPECTION_TOO_DEEP` | Nested occurrences of `fields`, `interfaces`, `possibleTypes` and `inputFields` in an introspection query. |

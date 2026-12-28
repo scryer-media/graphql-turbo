@@ -61,6 +61,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the value stays as it is. The same goes for a `Leaf` or a `scalar!` that writes `null`,
   and for `View::value(Value::Null)` in an `Output` of your own: use `View::null()`, or
   `nullable()`.
+- A document may have 250,000 items: its definitions, selections, variables, arguments and
+  directives, the items of lists, the fields of input objects, and the lists of a type. One
+  with more is refused while it is parsed, with the code
+  `ErrorCode::TooManyDocumentItems` (`TOO_MANY_DOCUMENT_ITEMS`). There was no limit but
+  the size of the body, and a field of two bytes takes more than a hundred in memory.
+  `SchemaBuilder::limit_document_items` sets another number. Send long lists in the
+  variables, which do not count.
+- `parser::parse_query` has the same limit, with the error `parser::Error::TooManyItems`.
+  `parser::parse_query_within` takes an `ItemBudget`. `parse_schema` and
+  `parse_const_value` have no limit.
 
 ### Fixed
 

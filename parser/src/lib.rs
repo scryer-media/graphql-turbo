@@ -19,7 +19,7 @@
 pub use graphql_turbo_value::{ConstValue, Name, Value};
 
 pub use error::{Error, ErrorPositions, Expected, Result, SyntaxError};
-pub use parse::{parse_const_value, parse_query, parse_schema};
+pub use parse::{ItemBudget, parse_const_value, parse_query, parse_query_within, parse_schema};
 pub use pos::{Pos, Positioned};
 
 pub mod types;

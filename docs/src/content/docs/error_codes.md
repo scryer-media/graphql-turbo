@@ -66,6 +66,7 @@ All have the `limit` in their extensions. [Limits](limits.md) has the settings.
 | `DIRECTIVE_LIMIT_EXCEEDED` | 422 | `limit_directives` |
 | `TOO_MANY_NESTED_DIRECTIVES` | 422 | `limit_nested_directives` |
 | `TOO_MANY_SELECTIONS` | 422 | `limit_selections` |
+| `TOO_MANY_DOCUMENT_ITEMS` | 422 | `limit_document_items` |
 | `INTROSPECTION_TOO_DEEP` | 422 | `limit_introspection_depth` |
 | `TOO_MANY_VALIDATION_ERRORS` | 422 | `limit_validation_errors` |
 | `TOO_MANY_FIELD_COMPARISONS` | 422 | `limit_field_comparisons` |

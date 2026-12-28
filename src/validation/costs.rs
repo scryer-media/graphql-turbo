@@ -682,6 +682,7 @@ mod tests {
         comparisons: usize::MAX,
         recursive_depth: 1000,
         selections: usize::MAX,
+        document_items: usize::MAX,
         introspection_depth: usize::MAX,
         execution_errors: usize::MAX,
         input_values: usize::MAX,

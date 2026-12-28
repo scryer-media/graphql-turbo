@@ -3,6 +3,8 @@
 
 //! What a schema says about how requests are checked.
 
+use crate::parser::ItemBudget;
+
 /// Validation mode
 #[derive(Copy, Clone, Debug)]
 pub enum ValidationMode {
@@ -27,6 +29,10 @@ pub(crate) const MAX_COMPARISONS: usize = 1_000_000;
 /// unless the schema says otherwise. How a field is resolved is worked out for each
 /// place it is asked for in, so this bounds the time and the memory of that.
 const MAX_SELECTIONS: usize = 250_000;
+
+/// How many items a document has at most, or those of a batch together, unless the schema
+/// says otherwise.
+const MAX_DOCUMENT_ITEMS: usize = ItemBudget::DEFAULT;
 
 /// How many lists of an introspection query are in each other at most, unless the
 /// schema says otherwise. See [`Walk::introspection_lists`].
@@ -63,6 +69,7 @@ pub(crate) struct Limits {
     pub(crate) comparisons: usize,
     pub(crate) recursive_depth: usize,
     pub(crate) selections: usize,
+    pub(crate) document_items: usize,
     pub(crate) introspection_depth: usize,
     pub(crate) execution_errors: usize,
     pub(crate) input_values: usize,
@@ -81,6 +88,7 @@ impl Default for Limits {
             comparisons: MAX_COMPARISONS,
             recursive_depth: 32,
             selections: MAX_SELECTIONS,
+            document_items: MAX_DOCUMENT_ITEMS,
             introspection_depth: MAX_INTROSPECTION_DEPTH,
             execution_errors: MAX_EXECUTION_ERRORS,
             input_values: MAX_INPUT_VALUES,

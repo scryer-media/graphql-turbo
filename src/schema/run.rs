@@ -24,7 +24,7 @@ use crate::{
     http::ResponseFormat,
     int_width::{OwnRules, OwnRulesStream},
     parser::{
-        Positioned, parse_query,
+        Positioned,
         types::{BaseType, ExecutableDocument, OperationType, VariableDefinition},
     },
     persisted_queries::{Lookup, Origin, PersistedQueryError},
@@ -32,7 +32,7 @@ use crate::{
     request::share_limits,
     resolver_utils::{Root, Viewed, resolve_object},
     response_stream::ResponseStream,
-    spent::{Answer, Spent, Values},
+    spent::{Answer, Spent, Values, parse_document},
     subscription::{Begun, Responses, run_subscription},
     types::introspection_only,
     validation::{Definitions, Input, check_rules, is_valid_input_value},
@@ -567,7 +567,11 @@ pub(crate) async fn prepare_request(
         }
         let document = match parsed_query {
             Some(document) => document,
-            None => Arc::new(parse_query(&request.query)?),
+            None => {
+                let limit = checks.limits.document_items;
+                let batch = request.batch.as_deref();
+                Arc::new(parse_document(&request.query, limit, batch)?)
+            }
         };
         if documents.is_some() {
             parsed = Some(document.clone());

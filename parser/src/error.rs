@@ -72,6 +72,11 @@ pub enum Error {
         /// The position of the first one that is too deep.
         pos: Pos,
     },
+    /// The document has more items than its [`ItemBudget`](crate::ItemBudget) allows.
+    TooManyItems {
+        /// The position of the first one that is too many.
+        pos: Pos,
+    },
 }
 
 /// What is wrong in an [`Error::Syntax`].
@@ -148,7 +153,8 @@ impl Error {
             Self::Syntax { pos, .. }
             | Self::MissingQueryRoot { pos }
             | Self::InputFieldDuplicated { pos, .. }
-            | Self::RecursionLimitExceeded { pos } => (Some(pos), None),
+            | Self::RecursionLimitExceeded { pos }
+            | Self::TooManyItems { pos } => (Some(pos), None),
             Self::MultipleRoots { schema, pos, .. } => (Some(pos), Some(schema)),
             Self::MultipleOperations {
                 anonymous,
@@ -182,6 +188,7 @@ impl Display for Error {
             }
             Self::MissingOperation => f.write_str("document does not contain an operation"),
             Self::RecursionLimitExceeded { .. } => f.write_str("recursion limit exceeded."),
+            Self::TooManyItems { .. } => f.write_str("the document has too many items"),
         }
     }
 }

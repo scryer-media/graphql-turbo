@@ -10,7 +10,7 @@ use crate::Error;
 ///
 /// Fails if the schema is not a valid GraphQL document.
 pub fn parse_schema<T: AsRef<str>>(input: T) -> Result<ServiceDocument> {
-    service_document(&mut Cursor::new(input.as_ref()))
+    service_document(&mut Cursor::new(input.as_ref(), ItemBudget::unlimited()))
 }
 
 fn service_document(cursor: &mut Cursor<'_>) -> Result<ServiceDocument> {

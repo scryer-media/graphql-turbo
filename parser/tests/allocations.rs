@@ -11,7 +11,7 @@ use std::{
     cell::Cell,
 };
 
-use graphql_turbo_parser::{parse_query, parse_schema};
+use graphql_turbo_parser::{ItemBudget, parse_query, parse_query_within, parse_schema};
 
 struct Counting;
 
@@ -84,4 +84,28 @@ fn a_schema_allocates_once_for_each_list_text_and_new_name() {
     );
     assert!(allocations <= 22 * PARTS + 100, "{allocations}");
     assert!(kept <= 2_800 * PARTS, "{kept}");
+}
+
+/// Nothing is allocated for what comes after the last item that there may be. The text
+/// is a hundred times as long.
+#[test]
+fn a_document_with_too_many_items_takes_no_memory_for_them() {
+    let list =
+        |open: &str, item: &str, close: &str| format!("{open}{}{close}", item.repeat(100_000));
+    for query in [
+        list("{", "a ", "}"),
+        list("{", "...{a} ", "}"),
+        list("{a(", "b:1 ", ")}"),
+        list("{a(b:[", "1 ", "])}"),
+        list("{a(b:{", "c:1 ", "})}"),
+        list("{a ", "@b ", "}"),
+        list("query(", "$v:A ", "){a}"),
+        list("query($v:A=[", "1 ", "]){a}"),
+        list("query($v:A ", "@b ", "){a}"),
+    ] {
+        let mut budget = ItemBudget::new(1000);
+        let (_, bytes, _) = count(|| parse_query_within(&query, &mut budget).unwrap_err());
+        // The list grows to 1,024 items of at most 256 bytes, in steps.
+        assert!(bytes <= 2 * 1024 * 256, "{}: {bytes}", &query[..12]);
+    }
 }

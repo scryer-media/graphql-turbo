@@ -298,6 +298,24 @@ impl SchemaBuilder {
         self
     }
 
+    /// Set how many items a document may have. (default: 250,000)
+    ///
+    /// These are its operations and fragments, and what is in them, without the fragments
+    /// written out: the selections, variables, arguments and directives, the items of lists,
+    /// the fields of input objects, and the lists of a type. One takes up to a few hundred
+    /// bytes, however short its text is. A document with more is refused with the code
+    /// [`ErrorCode::TooManyDocumentItems`](crate::ErrorCode::TooManyDocumentItems) while it is
+    /// parsed. The documents that are parsed for a batch count together, and what is in the
+    /// variables of a request does not count.
+    ///
+    /// [`Request::parsed_query`](crate::Request::parsed_query) knows no schema, and goes by
+    /// the default.
+    #[must_use]
+    pub fn limit_document_items(mut self, max_items: usize) -> Self {
+        self.checks.limits.document_items = max_items;
+        self
+    }
+
     /// Set how many lists of an introspection query may be in each other.
     /// (default: 2)
     ///

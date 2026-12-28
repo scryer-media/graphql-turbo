@@ -14,9 +14,9 @@ use crate::{
     hash::HashMap,
     json,
     members::read_members,
-    parser::parse_query,
     registry::Registry,
     schema::Checks,
+    spent::parse_document,
     validation::check_document,
 };
 
@@ -435,8 +435,8 @@ impl List {
         if self.documents.contains_key(&hash) {
             return Err(ManifestErrorCause::Duplicate);
         }
-        let document = parse_query(&operation.body)
-            .map_err(|error| ManifestErrorCause::Syntax(error.into()))?;
+        let document = parse_document(&operation.body, checks.limits.document_items, None)
+            .map_err(ManifestErrorCause::Syntax)?;
         let misfits =
             check_document(registry, &document, checks).map_err(ManifestErrorCause::Invalid)?;
         self.longest = self.longest.max(operation.body.len());

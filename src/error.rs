@@ -497,8 +497,11 @@ impl From<ServerError> for Vec<ServerError> {
 
 impl From<parser::Error> for ServerError {
     fn from(e: parser::Error) -> Self {
-        Self::coded(ErrorCode::ParseFailed, e.to_string(), None)
-            .with_locations(e.positions().collect())
+        let code = match e {
+            parser::Error::TooManyItems { .. } => ErrorCode::TooManyDocumentItems,
+            _ => ErrorCode::ParseFailed,
+        };
+        Self::coded(code, e.to_string(), None).with_locations(e.positions().collect())
     }
 }
 

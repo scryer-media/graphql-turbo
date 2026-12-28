@@ -7,7 +7,7 @@ use std::iter;
 
 use graphql_turbo_value::{Name, Number, ParseNumberError};
 
-use super::Lists;
+use super::{ItemBudget, Lists};
 use crate::{
     Error, Expected, Result, SyntaxError,
     pos::{Pos, Positioned},
@@ -77,6 +77,7 @@ pub(super) struct Cursor<'a> {
     /// characters up to the next token were one byte long.
     line_start: usize,
     names: Names,
+    pub(super) budget: ItemBudget,
     /// The lists that are not read to their end yet.
     pub(super) lists: Lists,
 }
@@ -190,13 +191,14 @@ impl Names {
 }
 
 impl<'a> Cursor<'a> {
-    pub(super) fn new(input: &'a str) -> Self {
+    pub(super) fn new(input: &'a str, budget: ItemBudget) -> Self {
         let mut cursor = Self {
             input,
             at: 0,
             line: 1,
             line_start: 0,
             names: Names::default(),
+            budget,
             lists: Lists::default(),
         };
         cursor.skip_ignored();
@@ -602,6 +604,21 @@ impl<'a> Cursor<'a> {
         }
     }
 
+    /// Counts an item that begins with the next token. This comes before it is read, so
+    /// nothing is allocated for one that is too many.
+    #[inline]
+    pub(super) fn count_item(&mut self) -> Result<()> {
+        match self.budget.take() {
+            true => Ok(()),
+            false => Err(self.too_many()),
+        }
+    }
+
+    #[cold]
+    fn too_many(&self) -> Error {
+        Error::TooManyItems { pos: self.pos() }
+    }
+
     /// The error that the next token is nested too deep.
     #[cold]
     pub(super) fn too_deep(&self) -> Error {
@@ -695,7 +712,7 @@ mod tests {
             .collect();
         let text = names.join(" ");
         for _ in 0..2 {
-            let mut cursor = Cursor::new(&text);
+            let mut cursor = Cursor::new(&text, ItemBudget::unlimited());
             for name in &names {
                 assert_eq!(cursor.name().unwrap().node, **name);
             }
@@ -707,7 +724,7 @@ mod tests {
     fn many_names_that_come_again_share_their_memory() {
         // More than there is room for without other memory.
         let text = "one two three four five six seven eight nine ten ".repeat(2);
-        let mut cursor = Cursor::new(&text);
+        let mut cursor = Cursor::new(&text, ItemBudget::unlimited());
         let names = [(); 20].map(|()| cursor.name().unwrap().node);
         for at in 0..10 {
             let (first, again) = (names[at].as_str(), names[at + 10].as_str());
@@ -717,7 +734,7 @@ mod tests {
 
     #[test]
     fn a_name_that_comes_again_shares_its_memory() {
-        let mut cursor = Cursor::new("id createdAt id createdAt");
+        let mut cursor = Cursor::new("id createdAt id createdAt", ItemBudget::unlimited());
         let names = [(); 4].map(|()| cursor.name().unwrap().node);
         assert!(std::ptr::eq(names[0].as_str(), names[2].as_str()));
         assert!(std::ptr::eq(names[1].as_str(), names[3].as_str()));

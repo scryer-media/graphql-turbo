@@ -20,10 +20,10 @@ use crate::{
     Data, Extensions, ParseRequestError, ServerError, UploadValue, Value, Variables,
     http::{Condition, ResponseFormat},
     members::read_members,
-    parser::{parse_query, types::ExecutableDocument},
+    parser::{ItemBudget, types::ExecutableDocument},
     persisted_queries::{Received, Sent},
     schema::IntrospectionMode,
-    spent::Batch,
+    spent::{Batch, parse_document},
 };
 
 /// GraphQL request.
@@ -277,11 +277,13 @@ impl Request {
     /// Performs parsing of query ahead of execution.
     ///
     /// This effectively allows to inspect query information, before passing
-    /// request to schema for execution as long as query is valid.
+    /// request to schema for execution as long as query is valid. It has at most as many
+    /// items as a schema allows without
+    /// [`limit_document_items`](crate::SchemaBuilder::limit_document_items).
     pub fn parsed_query(&mut self) -> Result<&ExecutableDocument, ServerError> {
         let parsed = match self.parsed_query.take() {
             Some(parsed) => parsed,
-            None => Arc::new(parse_query(&self.query)?),
+            None => Arc::new(parse_document(&self.query, ItemBudget::DEFAULT, None)?),
         };
         Ok(self.parsed_query.insert(parsed))
     }

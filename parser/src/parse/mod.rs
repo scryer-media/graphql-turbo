@@ -5,14 +5,16 @@
 //!
 //! What both kinds of documents have is here, the rest in a module for each.
 
+mod budget;
 mod cursor;
 mod executable;
 mod service;
 
 use std::iter;
 
+pub use budget::ItemBudget;
 use cursor::{Cursor, Word};
-pub use executable::parse_query;
+pub use executable::{parse_query, parse_query_within};
 use graphql_turbo_value::{ConstValue, Name, Number, Value, hash::IndexMap, indexmap::map::Entry};
 pub use service::parse_schema;
 
@@ -120,7 +122,7 @@ impl<V> Default for ValueLists<V> {
 ///
 /// Fails if the text is anything else.
 pub fn parse_const_value<T: AsRef<str>>(input: T) -> Result<ConstValue> {
-    let cursor = &mut Cursor::new(input.as_ref());
+    let cursor = &mut Cursor::new(input.as_ref(), ItemBudget::unlimited());
     let value = cursor.positioned_value()?.node;
     match cursor.peek() {
         None => Ok(value),
@@ -170,6 +172,7 @@ impl Cursor<'_> {
         let start = list(&mut self.lists).len();
         self.expect(open)?;
         loop {
+            self.count_item()?;
             let item = item(self)?;
             let is_last = self.eat(close);
             let items = list(&mut self.lists);
@@ -195,6 +198,7 @@ impl Cursor<'_> {
         let start = list(&mut self.lists).len();
         self.expect(open)?;
         while !self.eat(close) {
+            self.count_item()?;
             let item = item(self)?;
             list(&mut self.lists).push(item);
         }
@@ -222,6 +226,7 @@ impl Cursor<'_> {
             if lists == MAX_TYPE_DEPTH {
                 return Err(self.too_deep());
             }
+            self.count_item()?;
             lists += 1;
             self.eat(b'[');
         }
@@ -274,6 +279,7 @@ impl Cursor<'_> {
     {
         let start = list(&mut self.lists).len();
         while self.peek() == Some(b'@') {
+            self.count_item()?;
             let pos = self.pos();
             self.eat(b'@');
             let name = self.name()?;
@@ -325,6 +331,7 @@ impl Cursor<'_> {
         let start = V::lists(&mut self.lists).fields.len();
         self.expect(b'{')?;
         while !self.eat(b'}') {
+            self.count_item()?;
             let name = self.name()?;
             self.expect(b':')?;
             let value = value(self)?;

@@ -12,7 +12,11 @@ use graphql_turbo_value::{Value as InputValue, Variables};
 
 use crate::{
     ErrorCode, PathSegment, Pos, Response, ServerError, ServerResult, Value,
-    document_cache::PreparedOperation, error::InputErrorParts, error_order, validation::Limits,
+    document_cache::PreparedOperation,
+    error::InputErrorParts,
+    error_order,
+    parser::{self, ItemBudget, parse_query_within, types::ExecutableDocument},
+    validation::Limits,
 };
 
 /// What only the requests of a batch count together.
@@ -21,6 +25,8 @@ pub(crate) struct Batch {
     pub(crate) spent: Spent,
     /// The selections of the operations.
     selections: AtomicUsize,
+    /// The items of the documents that were parsed.
+    items: AtomicUsize,
 }
 
 /// Counts for one request, or for all requests of a batch together.
@@ -64,6 +70,31 @@ impl Batch {
         )
         .with_limit(limit, None))
     }
+}
+
+/// Parses the document of a request. All that are parsed for a batch have no more items
+/// together than one may have.
+pub(crate) fn parse_document(
+    query: &str,
+    limit: usize,
+    batch: Option<&Batch>,
+) -> ServerResult<ExecutableDocument> {
+    let before = batch.map_or(0, |batch| batch.items.load(Ordering::Relaxed));
+    let allowed = limit.saturating_sub(before);
+    let mut budget = ItemBudget::new(allowed);
+    let document = parse_query_within(query, &mut budget);
+    if let Some(batch) = batch {
+        let taken = allowed - budget.left();
+        batch.items.fetch_add(taken, Ordering::Relaxed);
+    }
+    document.map_err(|err| {
+        let is_limit = matches!(err, parser::Error::TooManyItems { .. });
+        let err = ServerError::from(err);
+        match is_limit {
+            true => err.with_limit(limit, None),
+            false => err,
+        }
+    })
 }
 
 impl Spent {
