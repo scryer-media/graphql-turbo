@@ -30,8 +30,7 @@ use crate::{
     budget::{Steps, Values},
     document_cache::{KnownDocument, selected_operation},
     parser::types::ExecutableDocument,
-    registry::Registry,
-    schema::{Checks, SchemaEnv},
+    schema::{Checks, SchemaEnvInner},
 };
 
 /// Validation results.
@@ -67,7 +66,8 @@ pub(crate) struct InForce<'a> {
 
 impl<'a> InForce<'a> {
     /// The limits of a mode that [`Checks::in_force`] found.
-    pub(crate) fn new(env: &'a SchemaEnv, mode: LimitMode) -> Self {
+    #[inline]
+    pub(crate) fn new(env: &'a SchemaEnvInner, mode: LimitMode) -> Self {
         let limits = env.limits_by_mode.of(mode);
         Self { mode, limits }
     }
@@ -78,7 +78,7 @@ impl Checks {
     /// with, or else those of the schema.
     pub(crate) fn in_force<'a>(
         &self,
-        env: &'a SchemaEnv,
+        env: &'a SchemaEnvInner,
         marked: Option<LimitMode>,
     ) -> InForce<'a> {
         InForce::new(env, marked.unwrap_or(self.limit_mode))
@@ -97,15 +97,16 @@ impl Checks {
 /// `variables` is `None` if they are wrong, so that the request is refused in any
 /// case. Then a complexity that depends on them is not checked.
 pub(crate) fn check_rules(
-    registry: &Registry,
+    env: &SchemaEnvInner,
     doc: &ExecutableDocument,
     variables: Option<&Variables>,
     operation_name: Option<&str>,
-    validation_mode: ValidationMode,
-    InForce { mode, limits }: InForce<'_>,
+    checks: &Checks,
+    mode: LimitMode,
     known: Option<&KnownDocument>,
     values: Values<'_>,
 ) -> Result<Checked, Vec<ServerError>> {
+    let (registry, InForce { limits, .. }) = (&env.registry, InForce::new(env, mode));
     // Without an operation there is an error once it is to be prepared.
     let operation = selected_operation(doc, operation_name);
     let costs_known = known
@@ -152,7 +153,7 @@ pub(crate) fn check_rules(
     };
     limits.check(&costs, is_exact).map_err(|err| vec![err])?;
 
-    match (validation_mode, passed) {
+    match (checks.validation_mode, passed) {
         (_, Some(_)) if is_sure => {}
         (_, Some(_)) => {
             // The one rule that reads the values of variables.
@@ -186,7 +187,7 @@ pub(crate) fn check_rules(
 /// values of variables is left out, and so is the limit of the complexity.
 #[cfg(feature = "persisted-queries")]
 pub(crate) fn check_document(
-    registry: &Registry,
+    registry: &crate::registry::Registry,
     doc: &ExecutableDocument,
     limits: &Limits,
 ) -> Result<Misfits, Vec<ServerError>> {

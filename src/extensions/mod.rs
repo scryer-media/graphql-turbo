@@ -41,6 +41,7 @@ use crate::{
     parser::types::{ExecutableDocument, Field},
     persisted_queries::PersistedQueryEvent,
     registry::{MetaField, MetaType},
+    validation::LimitMode,
 };
 
 /// Context for extension
@@ -799,6 +800,18 @@ impl Extensions {
         query_data
             .and_then(|data| data.get(id))
             .or_else(|| self.session_data.get(id))
+    }
+
+    /// The limits that the data of the request, or else that of its session, is marked with.
+    /// Inlined up to where there is data, as most requests have none.
+    #[inline]
+    pub(crate) fn limit_mode(&self) -> Option<LimitMode> {
+        if self.session_data.is_none() && self.query_data.as_ref().is_none_or(SharedData::is_none) {
+            return None;
+        }
+        self.data(&TypeId::of::<LimitMode>())?
+            .downcast_ref()
+            .copied()
     }
 
     /// Whether there is nothing to call. Each of the futures below takes memory for

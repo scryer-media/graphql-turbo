@@ -412,7 +412,8 @@ fn a_mark_is_not_sent() {
     assert_eq!(sent, serde_json::to_value(Request::new(DEEP)).unwrap());
 }
 
-/// Marks the requests whose operation has the name `Marked`.
+/// Marks the requests whose operation has the name `Marked`, or in their data those with
+/// the name `MarkedInData`.
 struct Marks(LimitMode);
 
 impl ExtensionFactory for Marks {
@@ -430,6 +431,7 @@ impl Extension for Marks {
     ) -> BoxFuture<'a, ServerResult<Request>> {
         let request = match request.operation_name.as_deref() {
             Some("Marked") => request.limit_mode(self.0),
+            Some("MarkedInData") => request.data(self.0),
             _ => request,
         };
         Box::pin(next.run(ctx, request))
@@ -535,6 +537,33 @@ async fn an_extension_can_only_hold_a_request_of_a_batch_to_less() {
         assert_eq!(refusal(&schema.execute(deep("Other")).await), Ok(()));
         let sent = send_batch(&schema, batch()).await;
         assert_eq!(sent, [too_deep(), Ok(())]);
+    }
+
+    // Also where all of the batch has the mark, whichever way each of the two is given.
+    let batch = || vec![deep("Marked"), deep("MarkedInData"), deep("Other")];
+    for schema in both!(.limit_depth(1).extension(Marks(Strict))) {
+        let by_field = batch()
+            .into_iter()
+            .map(|request| request.limit_mode(SafeMax));
+        let by_data = batch().into_iter().map(|request| request.data(SafeMax));
+        for requests in [by_field.collect(), by_data.collect::<Vec<_>>()] {
+            let sent = send_batch(&schema, requests).await;
+            assert_eq!(sent, [too_deep(), too_deep(), Ok(())]);
+        }
+    }
+}
+
+/// Outside of a batch the mark of a request goes before the one in its data.
+#[tokio::test]
+async fn either_mark_holds_a_batch_to_less() {
+    for (field, data, alone) in [(Strict, SafeMax, too_deep()), (SafeMax, Strict, Ok(()))] {
+        let request = || Request::new(DEEP).limit_mode(field).data(data);
+        for schema in both!(.limit_depth(1)) {
+            assert_eq!(refusal(&schema.execute(request()).await), alone);
+            let other = Request::new(DEEP).limit_mode(SafeMax);
+            let sent = send_batch(&schema, vec![request(), other]).await;
+            assert_eq!(sent, [too_deep(), too_deep()]);
+        }
     }
 }
 

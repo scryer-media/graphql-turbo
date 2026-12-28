@@ -289,11 +289,19 @@ impl Request {
     }
 
     /// The limits that it is marked with, itself or in its data.
-    pub(crate) fn own_limit_mode(&self) -> Option<LimitMode> {
-        self.limit_mode.or_else(|| {
-            let data = self.data.get(&TypeId::of::<LimitMode>())?;
-            data.downcast_ref().copied()
-        })
+    fn own_limit_mode(&self) -> Option<LimitMode> {
+        self.limit_mode.or_else(|| self.limit_mode_of_data())
+    }
+
+    fn limit_mode_of_data(&self) -> Option<LimitMode> {
+        let data = self.data.get(&TypeId::of::<LimitMode>())?;
+        data.downcast_ref().copied()
+    }
+
+    /// Whether either of the two marks is [`LimitMode::Strict`], which is enough in a batch.
+    pub(crate) fn is_marked_strict(&self) -> bool {
+        let marks = [self.limit_mode, self.limit_mode_of_data()];
+        marks.contains(&Some(LimitMode::Strict))
     }
 
     #[inline]
@@ -466,11 +474,10 @@ pub(crate) fn share_limits(requests: Vec<Request>) -> impl Iterator<Item = Reque
 fn shared_limit_mode(requests: &[Request]) -> Option<LimitMode> {
     let mut all_marked = true;
     for request in requests {
-        match request.own_limit_mode() {
-            Some(LimitMode::Strict) => return Some(LimitMode::Strict),
-            Some(LimitMode::SafeMax) => {}
-            None => all_marked = false,
+        if request.is_marked_strict() {
+            return Some(LimitMode::Strict);
         }
+        all_marked &= request.own_limit_mode().is_some();
     }
     (all_marked && !requests.is_empty()).then_some(LimitMode::SafeMax)
 }

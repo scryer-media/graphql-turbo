@@ -4,7 +4,6 @@
 //! Runs requests against a schema.
 
 use std::{
-    any::TypeId,
     pin::Pin,
     sync::Arc,
     task::{Context, Poll, ready},
@@ -15,7 +14,7 @@ use futures_util::{
     stream::{BoxStream, FuturesOrdered, StreamExt},
 };
 
-use super::{Checks, ErrorMapper, Schema, SchemaEnv, SchemaInner};
+use super::{Checks, ErrorMapper, Schema, SchemaEnvInner, SchemaInner};
 #[cfg(feature = "persisted-queries")]
 use crate::persisted_queries::{LoadError, PersistedQueryManifest};
 use crate::{
@@ -552,6 +551,10 @@ fn check_variables(
 impl Request {
     /// Has a step count the input values it reads, with those of the batch if the
     /// request is in one. `query_bytes` is how long the query is.
+    ///
+    /// Inlined, as each step has one caller, which LLVM does not see when the two are in
+    /// different codegen units.
+    #[inline]
     fn count_values<T>(
         &self,
         query_bytes: u32,
@@ -572,10 +575,7 @@ fn marked(request: &Request, extensions: &Extensions) -> Option<LimitMode> {
     if request.batch.is_some() {
         return request.limit_mode;
     }
-    request.limit_mode.or_else(|| {
-        let data = extensions.data(&TypeId::of::<LimitMode>())?;
-        data.downcast_ref().copied()
-    })
+    request.limit_mode.or_else(|| extensions.limit_mode())
 }
 
 /// See [`QueryEnvInner::has_many_fields`]. Fewer than these are no more than that
@@ -595,7 +595,7 @@ fn call<T>(f: impl FnOnce() -> T) -> T {
 pub(crate) async fn prepare_request(
     mut extensions: Extensions,
     request: &mut Request,
-    schema_env: &SchemaEnv,
+    schema_env: &SchemaEnvInner,
     checks: &Checks,
 ) -> Result<(QueryEnv, CacheControl), Refusal> {
     if !extensions.is_empty() {
@@ -607,9 +607,10 @@ pub(crate) async fn prepare_request(
             .then(|| request.limit_mode.unwrap_or(checks.limit_mode));
         extensions.prepare_request(request).await?;
         if let Some(settled) = settled {
-            request.limit_mode = Some(match request.own_limit_mode() {
-                Some(LimitMode::Strict) => LimitMode::Strict,
-                Some(LimitMode::SafeMax) | None => settled,
+            request.limit_mode = Some(if request.is_marked_strict() {
+                LimitMode::Strict
+            } else {
+                settled
             });
         }
     }
@@ -709,16 +710,16 @@ pub(crate) async fn prepare_request(
     // What to look for in the variables of one that passed.
     let mut passed = None;
     let validate = || {
-        let in_force = InForce::new(schema_env, mode);
-        let result = request.count_values(query_bytes, in_force.limits, |values| {
+        let limits = InForce::new(schema_env, mode).limits;
+        let result = request.count_values(query_bytes, limits, |values| {
             check_rules(
-                &schema_env.registry,
+                schema_env,
                 &document,
                 // Wrong ones say nothing about the document, whose errors go first.
                 variables_checked.is_ok().then_some(&request.variables),
                 request.operation_name.as_deref(),
-                checks.validation_mode,
-                in_force,
+                checks,
+                mode,
                 known.as_deref(),
                 values,
             )
