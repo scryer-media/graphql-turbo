@@ -17,9 +17,10 @@ use crate::http::RequestOptions;
 #[cfg(feature = "persisted-queries")]
 use crate::persisted_queries::QueryHash;
 use crate::{
-    Data, Extensions, LimitKind, ParseRequestError, ServerError, ServerResult, UploadValue, Value,
+    Data, ErrorCode, Extensions, LimitKind, ParseRequestError, ServerError, ServerResult, UploadValue, Value,
     Variables,
     budget::Batch,
+    document_cache::KnownDocument,
     http::{Condition, ResponseFormat},
     members::read_members,
     parser::{self, ItemBudget, parse_query_within, types::ExecutableDocument},
@@ -285,7 +286,7 @@ impl Request {
     pub fn parsed_query(&mut self) -> Result<&ExecutableDocument, ServerError> {
         let parsed = match self.parsed_query.take() {
             Some(parsed) => parsed,
-            None => Arc::new(parse_document(&self.query, &Limits::default(), None)?),
+            None => Arc::new(parse_document(&self.query, &Limits::default(), None)?.0),
         };
         Ok(self.parsed_query.insert(parsed))
     }
@@ -356,13 +357,13 @@ impl Debug for Request {
     }
 }
 
-/// Parses the document of a request. All that are parsed for a batch have no more items
-/// together than one may have.
+/// Parses the document of a request, and says how many items it has. All that are parsed
+/// for a batch have no more together than one may have.
 pub(crate) fn parse_document(
     query: &str,
     limits: &Limits,
     batch: Option<&Batch>,
-) -> ServerResult<ExecutableDocument> {
+) -> ServerResult<(ExecutableDocument, usize)> {
     let limit = limits.document_items;
     let allowed = batch.map_or(limit, |batch| batch.items_left(limit));
     let mut budget = ItemBudget::new(allowed);
@@ -370,14 +371,33 @@ pub(crate) fn parse_document(
     if let Some(batch) = batch {
         batch.add_items(allowed - budget.left());
     }
-    document.map_err(|err| {
-        let is_limit = matches!(err, parser::Error::TooManyItems { .. });
-        let err = ServerError::from(err);
-        match is_limit {
-            true => err.with_limit(LimitKind::DocumentItems, limits, None),
-            false => err,
+    let items = allowed - budget.left();
+    match document {
+        Ok(document) => Ok((document, items)),
+        Err(err) if matches!(err, parser::Error::TooManyItems { .. }) => {
+            Err(ServerError::from(err).with_limit(LimitKind::DocumentItems, limits, None))
         }
-    })
+        Err(err) => Err(err.into()),
+    }
+}
+
+/// The document of a request that was parsed with other limits, if it has no more items
+/// than these allow. The error has no position, as nothing is parsed again to find it.
+pub(crate) fn parsed_before(
+    known: &KnownDocument,
+    limits: &Limits,
+) -> ServerResult<Arc<ExecutableDocument>> {
+    if known.items > limits.document_items {
+        let message = "the document has too many items";
+        return Err(
+            ServerError::coded(ErrorCode::TooManyDocumentItems, message, None).with_limit(
+                LimitKind::DocumentItems,
+                limits,
+                None,
+            ),
+        );
+    }
+    Ok(known.document.clone())
 }
 
 /// Batch support for GraphQL requests, which is either a single query, or an

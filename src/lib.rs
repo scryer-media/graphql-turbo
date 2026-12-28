@@ -419,7 +419,7 @@ pub use schema_only::json_writer::JsonWriter;
 #[doc(hidden)]
 pub use subscription::SubscriptionType;
 pub use types::*;
-pub use validation::ValidationMode;
+pub use validation::{LimitMode, ValidationMode};
 #[cfg(feature = "resolvers")]
 pub use validation::{ValidationResult, VisitorContext};
 pub use validators::CustomValidator;

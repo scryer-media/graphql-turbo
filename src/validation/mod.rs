@@ -15,8 +15,8 @@ mod visitor;
 
 #[cfg(test)]
 pub(crate) use limits::MAX_ERRORS;
-pub use limits::ValidationMode;
-pub(crate) use limits::{Limits, MAX_COMPARISONS};
+pub use limits::{LimitMode, ValidationMode};
+pub(crate) use limits::{Limits, MAX_COMPARISONS, PerMode};
 pub(crate) use usage::{DefinitionIndex, Variables as Definitions};
 pub(crate) use utils::{Input, UniqueNames, invalid_default, is_valid_input_value};
 pub(crate) use visitor::Misfits;
@@ -56,13 +56,42 @@ pub(crate) struct Checked {
     pub(crate) misfits: Misfits,
 }
 
+/// The limits that a request is held to.
+#[derive(Clone, Copy)]
+pub(crate) struct InForce<'a> {
+    pub(crate) mode: LimitMode,
+    pub(crate) limits: &'a Limits,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// What [`Checks::in_force`] says on this thread in place of what the schema has.
+    pub(crate) static IN_FORCE: std::cell::Cell<Option<InForce<'static>>> =
+        const { std::cell::Cell::new(None) };
+}
+
+impl Checks {
+    /// Which limits a request is held to, here and nowhere else.
+    pub(crate) fn in_force(&self) -> InForce<'_> {
+        #[cfg(test)]
+        if let Some(in_force) = IN_FORCE.get() {
+            return in_force;
+        }
+        InForce {
+            mode: LimitMode::Strict,
+            limits: &self.limits,
+        }
+    }
+}
+
 /// Checks the operation that is to run against the limits, and then the document
 /// against the schema. The first takes one short walk, so a document that is too
 /// large for the limits costs little.
 ///
 /// `known` is for when `doc` is a document that passed before (see
 /// [`SchemaBuilder::document_cache`](crate::SchemaBuilder::document_cache)):
-/// only what depends on the values of variables, and the limits, run.
+/// only what depends on the values of variables, and the limits, run. It counts as new
+/// with limits that it did not pass yet, and as one that passed from then on.
 ///
 /// `variables` is `None` if they are wrong, so that the request is refused in any
 /// case. Then a complexity that depends on them is not checked.
@@ -75,14 +104,15 @@ pub(crate) fn check_rules(
     known: Option<&KnownDocument>,
     values: Values<'_>,
 ) -> Result<Checked, Vec<ServerError>> {
-    let limits = &checks.limits;
+    let InForce { mode, limits } = checks.in_force();
     // Without an operation there is an error once it is to be prepared.
     let operation = selected_operation(doc, operation_name);
-    let costs_known = known
+    let passed = known.filter(|known| known.has_passed(mode));
+    let costs_known = passed
         .zip(operation)
-        .and_then(|(known, operation)| known.costs(operation));
+        .and_then(|(known, operation)| known.costs(operation, mode));
     // Whether what passed before passes again.
-    let is_sure = known.is_some_and(|known| variables.is_none() || known.misfits == Misfits::None);
+    let is_sure = passed.is_some_and(|known| variables.is_none() || known.misfits == Misfits::None);
     if let Some(costs) = costs_known
         && is_sure
     {
@@ -108,7 +138,7 @@ pub(crate) fn check_rules(
                 && variables.is_some()
                 && !costs.computed
             {
-                known.set_costs(operation, costs.result);
+                known.set_costs(operation, mode, costs.result);
             }
             ctx.comparisons = costs.steps;
             let is_exact = variables.is_some() || !costs.computed;
@@ -118,7 +148,7 @@ pub(crate) fn check_rules(
     };
     limits.check(&costs, is_exact).map_err(|err| vec![err])?;
 
-    match (checks.validation_mode, known) {
+    match (checks.validation_mode, passed) {
         (_, Some(_)) if is_sure => {}
         (_, Some(_)) => {
             // The one rule that reads the values of variables.
@@ -138,10 +168,11 @@ pub(crate) fn check_rules(
     if variables.is_some() {
         ctx.append_errors(cost_errors);
     }
-    Ok(Checked {
-        costs,
-        misfits: outcome(ctx, limits)?,
-    })
+    let misfits = outcome(ctx, limits)?;
+    if let Some(known) = known {
+        known.set_passed(mode);
+    }
+    Ok(Checked { costs, misfits })
 }
 
 /// Checks a document against the schema, for any request: what depends on the
@@ -155,7 +186,7 @@ pub(crate) fn check_document(
     let mut ctx = VisitorContext::new(registry, doc, None, None);
     let limits = Limits {
         complexity: None,
-        ..checks.limits
+        ..*checks.in_force().limits
     };
     ctx.limits = limits;
     ctx.comparisons = Steps::new(limits.comparisons);

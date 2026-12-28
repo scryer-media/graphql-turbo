@@ -34,7 +34,7 @@ use crate::{
     },
     persisted_queries::{Lookup, Origin, PersistedQueryError},
     registry::Registry,
-    request::{parse_document, share_limits},
+    request::{parse_document, parsed_before, share_limits},
     resolver_utils::{Root, Viewed, resolve_object},
     response_stream::ResponseStream,
     subscription::{Begun, Responses, run_subscription},
@@ -553,7 +553,7 @@ impl Request {
         let batch = self.batch.as_deref();
         let meter = batch.map_or(Meter::new(&own.0, &own.1), Batch::meter);
         meter.add_own_values(self.query_bytes, &self.variables);
-        step(meter.values(checks.limits.input_values, &self.variables))
+        step(meter.values(checks.in_force().limits.input_values, &self.variables))
     }
 }
 
@@ -621,19 +621,18 @@ pub(crate) async fn prepare_request(
     let parsed_query = request.parsed_query.take();
     let was_parsed = parsed_query.is_some();
     let parse = || {
+        let limits = checks.in_force().limits;
         if let Some(known) = &known {
-            return Ok(known.document.clone());
+            return parsed_before(known, limits);
         }
-        let document = match parsed_query {
-            Some(document) => document,
-            None => {
-                let limits = &checks.limits;
-                let batch = request.batch.as_deref();
-                Arc::new(parse_document(&request.query, limits, batch)?)
-            }
-        };
+        if let Some(document) = parsed_query {
+            return Ok(document);
+        }
+        let batch = request.batch.as_deref();
+        let (document, items) = parse_document(&request.query, limits, batch)?;
+        let document = Arc::new(document);
         if documents.is_some() {
-            parsed = Some(document.clone());
+            parsed = Some((document.clone(), items));
         }
         Ok(document)
     };
@@ -648,7 +647,7 @@ pub(crate) async fn prepare_request(
     // An extension may have put another document in its place. That one says
     // nothing about the query text, and nothing is known about it.
     let known = known.filter(|known| Arc::ptr_eq(&known.document, &document));
-    let parsed = parsed.filter(|parsed| Arc::ptr_eq(parsed, &document));
+    let parsed = parsed.filter(|(parsed, _)| Arc::ptr_eq(parsed, &document));
 
     // Boxed, as most requests have no such error.
     let variables_checked = call(|| {
@@ -692,7 +691,7 @@ pub(crate) async fn prepare_request(
         extensions.validation(validate).await
     }?;
     if let Some(batch) = &request.batch {
-        batch.add_selections(costs.selections, &checks.limits)?;
+        batch.add_selections(costs.selections, checks.in_force().limits)?;
     }
     let cache_control = costs.cache_control;
     let has_many_fields = costs.selections > MANY_FIELDS;
@@ -709,7 +708,7 @@ pub(crate) async fn prepare_request(
     let mut keep = None;
     let known = if known.is_none()
             && let Some(documents) = documents
-            && let Some(parsed) = parsed
+            && let Some((parsed, items)) = parsed
             // An extension may also have answered without running the rules.
             && let Some(misfits) = passed
     {
@@ -717,6 +716,8 @@ pub(crate) async fn prepare_request(
         let passed = Passed {
             document: parsed,
             misfits,
+            mode: checks.in_force().mode,
+            items,
         };
         let (known, store) =
             checks

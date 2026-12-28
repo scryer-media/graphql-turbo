@@ -435,7 +435,8 @@ impl List {
         if self.documents.contains_key(&hash) {
             return Err(ManifestErrorCause::Duplicate);
         }
-        let document = parse_document(&operation.body, &checks.limits, None)
+        let in_force = checks.in_force();
+        let (document, items) = parse_document(&operation.body, in_force.limits, None)
             .map_err(ManifestErrorCause::Syntax)?;
         let misfits =
             check_document(registry, &document, checks).map_err(ManifestErrorCause::Invalid)?;
@@ -443,6 +444,8 @@ impl List {
         let known = KnownDocument::new(Passed {
             document: Arc::new(document),
             misfits,
+            mode: in_force.mode,
+            items,
         });
         let query_len = operation.body.len();
         self.documents.insert(hash, (Arc::new(known), query_len));

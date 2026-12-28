@@ -16,6 +16,47 @@ pub enum ValidationMode {
     Fast,
 }
 
+/// Which limits a request is held to.
+///
+/// ```
+/// use graphql_turbo::LimitMode;
+///
+/// assert_eq!(LimitMode::default(), LimitMode::Strict);
+/// ```
+#[derive(Copy, Clone, Debug, Default, Eq, Hash, PartialEq)]
+pub enum LimitMode {
+    /// Those of the schema: what its setters say, and the default of each other one.
+    #[default]
+    Strict,
+
+    /// The largest with which no single request ends the process: none of them overflows
+    /// the stack or runs out of memory. Many requests at once still can.
+    SafeMax,
+}
+
+/// One of something for each [`LimitMode`].
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct PerMode<T> {
+    strict: T,
+    safe_max: T,
+}
+
+impl<T> PerMode<T> {
+    pub(crate) const fn of(&self, mode: LimitMode) -> &T {
+        match mode {
+            LimitMode::Strict => &self.strict,
+            LimitMode::SafeMax => &self.safe_max,
+        }
+    }
+
+    pub(crate) const fn of_mut(&mut self, mode: LimitMode) -> &mut T {
+        match mode {
+            LimitMode::Strict => &mut self.strict,
+            LimitMode::SafeMax => &mut self.safe_max,
+        }
+    }
+}
+
 /// How many errors a response has of the validation at most, unless the schema
 /// says otherwise. Without a limit there can be one for each pair of an operation
 /// and a fragment.

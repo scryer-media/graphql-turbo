@@ -318,6 +318,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `LimitKind`, an enum of the limits of a schema that a request can go beyond, and
   `ErrorCode::limit_kind`, which says which of them an error is about. The errors are sent
   as before.
+- `LimitMode`, an enum of the limits that a request can be held to: `Strict`, those of the
+  schema, and `SafeMax`. Every request is held to `Strict`, as before.
 
 ## [1.0.0]
 
