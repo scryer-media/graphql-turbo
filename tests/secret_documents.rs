@@ -2,16 +2,16 @@
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
 //! The text of a document that the extensions for logs and traces record has nothing
-//! that is marked as secret, even where the schema does not say so: on what an entity
-//! resolver takes.
+//! that is marked as secret, wherever the mark is: on what an entity resolver takes, or
+//! on the field of an object behind an interface.
 
 #![cfg(all(feature = "resolvers", feature = "dynamic-schema"))]
 
 use std::sync::{Arc, Mutex};
 
 use graphql_turbo::{
-    AnyExecutor, BoxFuture, EmptyMutation, EmptySubscription, Executor, InputObject, Object,
-    Request, Schema, ServerResult, SimpleObject, Variables, dynamic,
+    AnyExecutor, BoxFuture, EmptyMutation, EmptySubscription, Executor, InputObject, Interface,
+    Object, Request, Schema, ServerResult, SimpleObject, Variables, dynamic,
     extensions::{Extension, ExtensionContext, ExtensionFactory, NextParseQuery},
     parser::types::ExecutableDocument,
     value,
@@ -84,10 +84,40 @@ impl Plain {
     }
 }
 
+struct Safe;
+
+#[Object]
+impl Safe {
+    async fn check(&self, #[graphql(secret)] key: String, login: Option<Login>) -> bool {
+        let _ = login;
+        key.is_empty()
+    }
+}
+
+#[derive(Interface)]
+#[graphql(field(
+    name = "check",
+    ty = "bool",
+    arg(name = "key", ty = "String"),
+    arg(name = "login", ty = "Option<Login>")
+))]
+enum Checked {
+    Plain(Plain),
+    Safe(Safe),
+}
+
 struct Query;
 
 #[Object]
 impl Query {
+    async fn checked(&self, safe: bool) -> Checked {
+        if safe {
+            Checked::Safe(Safe)
+        } else {
+            Checked::Plain(Plain)
+        }
+    }
+
     async fn plain(&self) -> Plain {
         Plain
     }
@@ -126,19 +156,51 @@ fn of_types() -> (AnyExecutor, Keep) {
     (schema.into_any(), kept)
 }
 
-/// A schema with an entity.
+/// The same objects behind an interface, and an entity.
 fn dynamic_schema() -> (AnyExecutor, Keep) {
-    use dynamic::{Field, FieldFuture, FieldValue, Object, Schema, TypeRef};
+    use dynamic::{
+        Field, FieldFuture, FieldValue, InputObject, InputValue, Interface, InterfaceField, Object,
+        Schema, TypeRef,
+    };
     let kept = Keep::default();
+    let check = |is_secret: bool| {
+        let key = InputValue::new("key", TypeRef::named_nn(TypeRef::STRING));
+        let key = if is_secret { key.secret() } else { key };
+        Field::new("check", TypeRef::named_nn(TypeRef::BOOLEAN), |_| {
+            FieldFuture::from_value(Some(true.into()))
+        })
+        .argument(key)
+        .argument(InputValue::new("login", TypeRef::named("Login")))
+    };
     let id = Field::new("id", TypeRef::named_nn(TypeRef::INT), |_| {
         FieldFuture::from_value(Some(1.into()))
     });
-    let plain = Field::new("plain", TypeRef::named_nn(TypeRef::BOOLEAN), |_| {
-        FieldFuture::from_value(Some(true.into()))
+    let checked = Field::new("checked", TypeRef::named_nn("Checked"), |_| {
+        FieldFuture::Value(Some(FieldValue::owned_any(()).with_type("Plain")))
+    })
+    .argument(InputValue::new("safe", TypeRef::named_nn(TypeRef::BOOLEAN)));
+    let plain = Field::new("plain", TypeRef::named_nn("Plain"), |_| {
+        FieldFuture::Value(Some(FieldValue::owned_any(())))
     });
+    let interface = Interface::new("Checked").field(
+        InterfaceField::new("check", TypeRef::named_nn(TypeRef::BOOLEAN))
+            .argument(InputValue::new("key", TypeRef::named_nn(TypeRef::STRING)))
+            .argument(InputValue::new("login", TypeRef::named("Login"))),
+    );
+    let login = InputObject::new("Login")
+        .field(InputValue::new("user", TypeRef::named_nn(TypeRef::STRING)))
+        .field(InputValue::new("password", TypeRef::named_nn(TypeRef::STRING)).secret());
     let schema = Schema::build("Query", None, None)
+        .register(login)
+        .register(interface)
+        .register(
+            Object::new("Plain")
+                .implement("Checked")
+                .field(check(false)),
+        )
+        .register(Object::new("Safe").implement("Checked").field(check(true)))
         .register(Object::new("User").key("id").field(id))
-        .register(Object::new("Query").field(plain))
+        .register(Object::new("Query").field(checked).field(plain))
         .entity_resolver(|_| FieldFuture::Value(Some(FieldValue::list(Vec::<FieldValue>::new()))))
         .extension(kept.clone())
         .finish()
@@ -307,4 +369,36 @@ async fn representations_of_a_dynamic_schema() {
     .await;
     let expected = r#"[{__typename: "User", id: 1}, "<secret>", "<secret>"]"#;
     assert_eq!(texts, [expected, expected]);
+}
+
+/// The object that has the field may be the one that marks it.
+#[tokio::test]
+async fn a_secret_argument_behind_an_interface() {
+    for (schema, kept) in [of_types(), dynamic_schema()] {
+        for (query, variables, expected) in [
+            (
+                "{ checked(safe: true) { check(key: \"k\") } }",
+                value!({}),
+                "query { checked(safe: true) { check(key: \"<secret>\") } }",
+            ),
+            (
+                "query($k: String! = \"d\") { checked(safe: true) { ... on Checked { \
+                 check(key: $k, login: {user: \"u\", password: \"p\"}) } } }",
+                value!({ "k": "k" }),
+                "query ($k: String! = \"<secret>\") { checked(safe: true) { ... on Checked { \
+                 check(key: \"<secret>\", login: {user: \"u\", password: \"<secret>\"}) } } }",
+            ),
+            // Where it cannot be that object, it is as that one has it.
+            (
+                "{ plain { check(key: \"k\") } checked(safe: true) { \
+                 ... on Plain { check(key: \"k\") } ... on Safe { b: check(key: \"k\") } } }",
+                value!({}),
+                "query { plain { check(key: \"k\") } checked(safe: true) { \
+                 ... on Plain { check(key: \"k\") } ... on Safe { b: check(key: \"<secret>\") } } }",
+            ),
+        ] {
+            let variables = Variables::from_value(variables);
+            assert_eq!(text(&schema, &kept, query, variables).await, expected);
+        }
+    }
 }

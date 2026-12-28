@@ -65,6 +65,7 @@ impl Registry {
         self.sort_types();
         self.index_types();
         self.check()?;
+        self.inherit_secrets();
         self.find_cache_control();
         Ok(())
     }
