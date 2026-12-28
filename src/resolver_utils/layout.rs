@@ -2093,7 +2093,7 @@ pub(crate) struct EnumHead {
     ty: TypeRef,
     name: ObjectName,
     names: &'static [&'static str],
-    /// One for each of these names, in a row.
+    /// The first of `len` values of `size` bytes in a row, one for each of these names.
     values: *const u8,
     len: usize,
     size: usize,
@@ -2109,6 +2109,10 @@ unsafe impl Sync for EnumHead {}
 
 impl EnumHead {
     const fn of<T: super::EnumType>(ty: TypeRef, name: ObjectName) -> Self {
+        assert!(
+            T::NAMES.len() == T::VALUES.len(),
+            "an enum has to have a name for each value, and a value for each name"
+        );
         Self {
             ty,
             name,
@@ -3322,7 +3326,7 @@ unsafe fn read_into(
                 name,
                 ..
             } => read_whole(value, fields, *flattened, *name, to),
-            How::Enum(head) => read_enum(head.get(), ops.size, to, value),
+            How::Enum(head) => read_enum(head.get(), to, value),
             // An `Option` in another one.
             How::Nullable { .. } => read_into(ops, to, value),
             How::Boxed(_) | How::Shared { .. } => read_behind(ops, to, value),
@@ -3338,7 +3342,7 @@ unsafe fn read_into(
     error
 }
 
-/// Reads an enum whose values have this `size`.
+/// Reads an enum.
 ///
 /// # Safety
 ///
@@ -3346,7 +3350,6 @@ unsafe fn read_into(
 #[inline(never)]
 unsafe fn read_enum(
     head: &'static EnumHead,
-    size: usize,
     to: *mut u8,
     value: &mut Supplied<'_>,
 ) -> Option<Box<InputErrorParts>> {
@@ -3355,22 +3358,28 @@ unsafe fn read_enum(
         names,
         values,
         len,
+        size,
         ..
     } = head;
     let mut index = 0;
-    let error = find_name(value, names, *len, &|| name.get(), &mut index);
-    if error.is_none() {
-        // SAFETY: there is a value for each name, which can be copied.
-        // It is not read as a number: nobody says that all of it was written.
-        unsafe {
-            match size {
-                // As nearly every enum is, and there is no call for it then.
-                1 => values.add(index).copy_to_nonoverlapping(to, 1),
-                size => values.add(index * size).copy_to_nonoverlapping(to, size),
-            }
-        };
+    if let Some(error) = find_name(value, names, *len, &|| name.get(), &mut index) {
+        return Some(error);
     }
-    error
+    if index >= *len {
+        return Some(value.unexpected(name.get()));
+    }
+    // SAFETY: `index` is less than `len`, and `EnumHead::of` has `values` from a slice of so
+    // many values of the enum, which have `size` bytes and can be copied. There is room for
+    // one at `to`.
+    // It is not read as a number: nobody says that all of it was written.
+    unsafe {
+        match *size {
+            // As nearly every enum is, and there is no call for it then.
+            1 => values.add(index).copy_to_nonoverlapping(to, 1),
+            size => values.add(index * size).copy_to_nonoverlapping(to, size),
+        }
+    };
+    None
 }
 
 /// Reads what a `Box` or an `Arc` is of, and nothing for any other type.
@@ -4870,6 +4879,39 @@ mod tests {
         ] {
             check_drops_in_all::<DropPanics>(&value, made, false, (&right, 3));
         }
+    }
+
+    /// An enum by hand. With another number of names than of values it would not compile.
+    #[derive(Copy, Clone, Debug, Eq, PartialEq)]
+    struct Odd(u8);
+
+    impl crate::resolver_utils::EnumType for Odd {
+        const NAMES: &'static [&'static str] = &["ONE", "THREE"];
+        const VALUES: &'static [Self] = &[Self(1), Self(3)];
+    }
+
+    impl InputType for Odd {
+        type RawValueType = Self;
+        const READS: Reads<Self> = Reads::enumeration();
+
+        fn type_name() -> Cow<'static, str> {
+            "Odd".into()
+        }
+
+        fn create_type_info(_: &mut crate::registry::Registry) -> crate::registry::Text {
+            "Odd!".into()
+        }
+    }
+
+    #[test]
+    fn an_enum_by_hand() {
+        let names = |names: &[&str]| {
+            let names = names.iter().map(|name| Value::Enum(Name::new(name)));
+            Value::List(names.collect())
+        };
+        let read = list_of::<Odd>(&names(&["THREE", "ONE"]));
+        assert_eq!(read.ok(), Some(vec![Odd(3), Odd(1)]));
+        assert!(list_of::<Odd>(&names(&["ONE", "FIVE"])).is_err());
     }
 
     // Miri takes minutes for the sizes that fill a stack, and has no use for them: what it
