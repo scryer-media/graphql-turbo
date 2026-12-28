@@ -93,7 +93,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   server used to wait without an end. `WebSocketOptions::write_timeout` sets the time, and
   `None` turns it off. No close frame can pass the message that waits, so the client sees
   an end without a code.
-- actix-web: a WebSocket message of more than 16 KiB is sent in several frames.
+- axum, actix-web: a WebSocket message of more than 16 KiB is sent in several frames. A
+  client that reads frames itself has to put them together, as the protocol says.
+- axum: a connection of `GraphQLSubscription` gives back what a long message took. It kept
+  as much as the longest frame of the client and the longest response until it ended. One
+  that got a response of 15 MiB keeps 24 KiB of it in place of 15 MiB. The crate accepts
+  the WebSocket itself for this. A `GraphQLWebSocket` is served on a socket of axum, which
+  keeps its buffers as before.
 - `http::WebSocketShutdown` closes the WebSocket connections of a server that stops, with
   the code 1001. The operations that run have some time to end, and no new connection or
   operation is accepted. Pass it to `WebSocketOptions::shutdown`, and await its `close`
@@ -101,8 +107,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `WsCloseCode::GoingAway` and `WebSocketRefusal::ShuttingDown`: a `match` over one of these
   needs an arm for it.
 - axum: `graphql-turbo-axum` needs axum 0.8.9 or later of 0.8. With the feature `ws` it
-  depends on `tungstenite` in the version that axum has, to tell from its error that a frame
-  is too large. No other crate is built for this.
+  depends on `hyper` and `tungstenite` in the versions that axum has. No other crate is
+  built for this.
 - axum, actix-web: the server asks the client of a WebSocket every 30 seconds whether it is
   there, and closes the connection with the code 3008 if nothing came until the next time.
   Clients of `graphql-transport-ws` get a `ping` message and have to answer it, and those

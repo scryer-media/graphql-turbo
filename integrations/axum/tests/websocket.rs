@@ -7,13 +7,13 @@
 
 use std::time::Duration;
 
-use axum::{Router, serve::Listener};
+use axum::{Router, extract::WebSocketUpgrade, routing::get, serve::Listener};
 use futures_util::{Stream, StreamExt, stream};
 use graphql_turbo::{
     EmptyMutation, EmptySubscription, Object, Schema, Subscription,
     http::{DEFAULT_WRITE_TIMEOUT, RequestOptions, WebSocketOptions, WebSocketShutdown},
 };
-use graphql_turbo_axum::{GraphQLOptions, GraphQLSubscription};
+use graphql_turbo_axum::{GraphQLOptions, GraphQLProtocol, GraphQLSubscription, GraphQLWebSocket};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt, DuplexStream, duplex},
     sync::mpsc,
@@ -94,7 +94,12 @@ async fn receive(client: &mut DuplexStream) -> String {
 
 /// Opens a connection, which the server has accepted then.
 async fn connect(server: &mpsc::UnboundedSender<DuplexStream>) -> DuplexStream {
-    let (mut client, stream) = duplex(64 * 1024);
+    connect_over(server, 64 * 1024).await
+}
+
+/// Like [`connect`], with this many bytes between the two sides.
+async fn connect_over(server: &mpsc::UnboundedSender<DuplexStream>, room: usize) -> DuplexStream {
+    let (mut client, stream) = duplex(room);
     server.send(stream).unwrap();
     let head = "GET /ws HTTP/1.1\r\nhost: localhost\r\nconnection: upgrade\r\n\
         upgrade: websocket\r\nsec-websocket-version: 13\r\n\
@@ -214,6 +219,133 @@ async fn a_frame_and_a_message_have_a_limit() {
     assert_eq!(sent[..4], [0x88, 2 + 24, 0x03, 0xf1]);
 }
 
+/// The error of a socket of axum is known by its type, which has to be the one of the version
+/// that axum has.
+#[tokio::test]
+async fn a_socket_of_axum_has_a_limit_too() {
+    let handler = |upgrade: WebSocketUpgrade, protocol: GraphQLProtocol| async move {
+        upgrade
+            .protocols(["graphql-transport-ws"])
+            .max_frame_size(1024)
+            .on_upgrade(move |socket| {
+                let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+                GraphQLWebSocket::new(socket, schema, protocol).serve()
+            })
+    };
+    let (server, received) = mpsc::unbounded_channel();
+    let app = Router::new().route("/ws", get(handler));
+    tokio::spawn(async move { axum::serve(InMemory(received), app).await.unwrap() });
+    let mut client = connect(&server).await;
+    send(&mut client, &" ".repeat(1025)).await;
+    let mut sent = Vec::new();
+    client.read_to_end(&mut sent).await.unwrap();
+    assert_eq!(sent[..4], [0x88, 2 + 24, 0x03, 0xf1]);
+}
+
+/// What follows a long frame is not lost, however the client cuts it up and wherever a
+/// message ends. That holds for messages that are read together with a long one.
+#[tokio::test]
+async fn messages_around_a_long_one_arrive() {
+    const BUFFER: usize = 256;
+    let ping = |length: usize, kind: u8| {
+        let mut payload = br#"{"type":"ping"}"#.to_vec();
+        payload.resize(length, b' ');
+        [
+            &[kind, 0x80 | 126],
+            &(length as u16).to_be_bytes()[..],
+            &[0; 4],
+            &payload,
+        ]
+        .concat()
+    };
+    // Six bytes of a ping frame, which the library answers itself, and in the middle of a
+    // message.
+    let alive = [0x89, 0x80, 0, 0, 0, 0];
+    let bytes = [
+        ping(20, 0x81),
+        ping(5_000, 0x81),
+        ping(20, 0x81),
+        ping(255, 0x81),
+        ping(257, 0x81),
+        // Several parts, of which the long one is not the last.
+        ping(3_000, 0x01),
+        alive.to_vec(),
+        vec![0x80, 0x80, 0, 0, 0, 0],
+        ping(20, 0x81),
+        ping(20, 0x81),
+        ping(700, 0x81),
+    ]
+    .concat();
+    for step in [1, 5, 250, 300, 5_100, bytes.len()] {
+        let options = WebSocketOptions::default().read_buffer_size(BUFFER);
+        let server = serve(service().options(options), 16 * 1024);
+        let mut client = connect(&server).await;
+        for part in bytes.chunks(step) {
+            client.write_all(part).await.unwrap();
+            tokio::task::yield_now().await;
+        }
+        let mut pongs = 0;
+        while pongs < 9 {
+            match client.read_u8().await.unwrap() {
+                // The answer to the ping frame.
+                0x8a => assert_eq!(client.read_u8().await.unwrap(), 0),
+                0x81 => {
+                    let mut text = vec![0; client.read_u8().await.unwrap().into()];
+                    client.read_exact(&mut text).await.unwrap();
+                    assert_eq!(text, br#"{"type":"pong"}"#);
+                    pongs += 1;
+                }
+                kind => panic!("{kind:x} after {pongs}"),
+            }
+        }
+    }
+}
+
+/// A long message goes out in frames that make up the same text.
+#[tokio::test]
+async fn a_long_message_is_sent_in_frames() {
+    const FRAME: usize = 16 * 1024;
+    let (ended, _has_ended) = mpsc::unbounded_channel();
+    let schema = Schema::new(Query, EmptyMutation, Ending(ended)).unwrap();
+    let server = serve(GraphQLSubscription::new(schema), 1024);
+    let empty = r#"{"type":"next","id":"1","payload":{"data":{"long":""}}}"#.len();
+    for text in [FRAME - 1, FRAME, FRAME + 1, 2 * FRAME, 5 * FRAME + 7] {
+        let mut client = connect(&server).await;
+        let length = text - empty;
+        let ask = format!(
+            r#"{{"type":"subscribe","id":"1","payload":{{"query":"subscription {{ long(length: {length}) }}"}}}}"#
+        );
+        send(&mut client, &ask).await;
+        let mut message = Vec::new();
+        let mut frames = 0;
+        loop {
+            let kind = client.read_u8().await.unwrap();
+            assert_eq!(kind & 0x7f, u8::from(frames == 0));
+            let length = match client.read_u8().await.unwrap() {
+                126 => usize::from(client.read_u16().await.unwrap()),
+                length => usize::from(length),
+            };
+            assert!(length <= FRAME);
+            let at = message.len();
+            message.resize(at + length, 0);
+            client.read_exact(&mut message[at..]).await.unwrap();
+            frames += 1;
+            if kind & 0x80 != 0 {
+                break;
+            }
+        }
+        assert_eq!(frames, text.div_ceil(FRAME));
+        let long = "a".repeat(length);
+        let expected =
+            format!(r#"{{"type":"next","id":"1","payload":{{"data":{{"long":"{long}"}}}}}}"#);
+        assert!(message == expected.as_bytes());
+        assert_eq!(
+            receive(&mut client).await,
+            r#"{"type":"complete","id":"1"}"#
+        );
+    }
+}
+
 /// Says on the channel when it ends.
 struct Ending(mpsc::UnboundedSender<()>);
 
@@ -280,18 +412,17 @@ async fn a_client_has_to_take_what_it_is_sent() {
     }
 }
 
-/// The WebSocket library of axum keeps its buffers, so a connection keeps as much as the
-/// longest frame of the client and the longest message of the server, and not more with
-/// each one.
+/// A connection gives back what a long message took, of the client and of the server.
 #[tokio::test]
-async fn a_long_message_leaves_as_much_as_the_documentation_says() {
+async fn a_long_message_leaves_little() {
     const LENGTH: usize = 15 * 1024 * 1024;
     const FRAME: usize = 1024 * 1024;
-    const REST: usize = 256 * 1024;
+    const REST: usize = 48 * 1024;
     let (ended, _has_ended) = mpsc::unbounded_channel();
     let schema = Schema::new(Query, EmptyMutation, Ending(ended)).unwrap();
     let server = serve(GraphQLSubscription::new(schema), 16 * 1024 * 1024);
-    let mut client = connect(&server).await;
+    // What the connection in memory keeps itself is no part of it.
+    let mut client = connect_over(&server, 8 * 1024).await;
     let query = format!("subscription {{ long(length: {LENGTH}) }}");
     let ask = format!(r#"{{"type":"subscribe","id":"1","payload":{{"query":"{query}"}}}}"#);
     let mut ping = br#"{"type":"ping"}"#.to_vec();
@@ -310,7 +441,7 @@ async fn a_long_message_leaves_as_much_as_the_documentation_says() {
         assert_eq!(receive(&mut client).await, r#"{"type":"pong"}"#);
     }
     let kept = messages.cost().kept as usize;
-    assert!(kept < FRAME + REST, "{kept} bytes after long messages");
+    assert!(kept < REST, "{kept} bytes after long messages");
 
     for _ in 0..3 {
         send(&mut client, &ask).await;
@@ -326,10 +457,7 @@ async fn a_long_message_leaves_as_much_as_the_documentation_says() {
         }
     }
     let kept = start.cost().kept as usize;
-    assert!(
-        kept < LENGTH + FRAME + REST,
-        "{kept} bytes after long responses"
-    );
+    assert!(kept < REST, "{kept} bytes after long responses");
 }
 
 /// The server itself does not wait for its WebSockets when it stops.
