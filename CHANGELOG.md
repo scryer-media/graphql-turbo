@@ -180,6 +180,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   argument, as they do in a static schema: `limit_decoded_bytes`, the digits of a number
   and `Scalar::validator`. A literal went to the resolver as it was, and so did a
   variable of another type. Now the field is an error with the code `BAD_USER_INPUT`.
+- A list that is made around a single value counts towards `limit_input_values`, one for
+  each list, before it is made. A list of numbers for an argument of 32 lists in each other
+  took 31 lists for each number, which nothing limited. This is so for static and dynamic
+  schemas, and where a complexity reads the argument.
 
 ### Added
 

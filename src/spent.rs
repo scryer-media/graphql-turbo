@@ -12,7 +12,7 @@ use graphql_turbo_value::{Value as InputValue, Variables};
 
 use crate::{
     ErrorCode, PathSegment, Pos, Response, ServerError, ServerResult, Value,
-    document_cache::PreparedOperation, error_order, validation::Limits,
+    document_cache::PreparedOperation, error::InputErrorParts, error_order, validation::Limits,
 };
 
 /// What only the requests of a batch count together.
@@ -258,20 +258,28 @@ impl<'a> Values<'a> {
 
     #[cold]
     pub(crate) fn error(self, pos: Option<Pos>) -> ServerError {
-        ServerError::coded(
-            ErrorCode::TooManyInputValues,
-            "The arguments of the request take too many values.",
-            pos,
-        )
-        .with_limit(self.limit, None)
+        ServerError::coded(ErrorCode::TooManyInputValues, TOO_MANY, pos)
+            .with_limit(self.limit, None)
+    }
+
+    /// The same error where a value is read. It is about no value in particular.
+    #[cold]
+    pub(crate) fn refused(self) -> Box<InputErrorParts> {
+        let mut error = InputErrorParts::new(TOO_MANY.to_owned(), None);
+        error.set_code(ErrorCode::TooManyInputValues);
+        error.set_extension("limit", self.limit.into());
+        error
     }
 }
+
+/// What the error says.
+pub(crate) const TOO_MANY: &str = "The arguments of the request take too many values.";
 
 /// Longer text counts more.
 const TEXT_PER_VALUE: usize = 64;
 
 #[inline]
-const fn text_weight(text: &str) -> usize {
+pub(crate) const fn text_weight(text: &str) -> usize {
     1 + text.len() / TEXT_PER_VALUE
 }
 

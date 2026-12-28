@@ -42,6 +42,7 @@ pub use input::{InputFieldValue, InputFields, input_field, input_object, input_o
 #[doc(hidden)]
 pub use input::{InputFieldValues, table_value};
 #[doc(hidden)]
+pub(crate) use supplied::Source;
 pub use supplied::{Supplied, read_scalar};
 #[rustfmt::skip]
 pub use layout::{

@@ -38,6 +38,7 @@ pub use input::{
 pub use layout::{HeldColumns, HeldObject, ReadColumns, Reads, Shows, from_read, rejected};
 pub use scalar::*;
 #[doc(hidden)]
+pub(crate) use supplied::Source;
 pub use supplied::{Supplied, read_scalar};
 
 #[doc(hidden)]

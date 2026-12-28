@@ -410,7 +410,7 @@ impl<'a> VisitorContext<'a> {
             self.written.borrow_mut().find(field, name),
             None,
             &variable,
-            || self.values,
+            &self.values,
             self.registry.input,
         )
     }

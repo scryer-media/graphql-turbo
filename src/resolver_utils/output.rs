@@ -713,8 +713,9 @@ pub fn object<'a>(value: &'a dyn ContainerType) -> View<'a> {
     reason = "`?` is one more function for each type"
 )]
 pub fn arg_or<T: InputType>(ctx: &Context<'_>, name: &str) -> Result<Option<T>, Box<ServerError>> {
+    let values = ctx.values();
     let mut argument = Argument::default();
-    let mut value = match ctx.argument(name, &mut argument) {
+    let mut value = match ctx.argument(&values, name, &mut argument) {
         Ok(value) => value,
         Err(err) => return Err(err),
     };

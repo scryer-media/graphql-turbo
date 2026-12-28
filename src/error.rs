@@ -601,7 +601,15 @@ impl InputErrorParts {
 
     /// Adds the step before those that are in the path.
     pub(crate) fn push_step(&mut self, step: PathSegment) {
-        self.path.push(step);
+        if self.is_about_value() {
+            self.path.push(step);
+        }
+    }
+
+    /// Whether something is wrong with the value. Otherwise the request read too many
+    /// of them, and the last one is no more to blame than the others.
+    fn is_about_value(&self) -> bool {
+        self.code != ErrorCode::TooManyInputValues
     }
 
     pub(crate) fn hide_value(&mut self) {
@@ -697,7 +705,7 @@ fn propagated(
     from: Cow<'static, str>,
     to: Cow<'static, str>,
 ) -> Box<InputErrorParts> {
-    if from != to {
+    if from != to && parts.is_about_value() {
         parts.message = format!(r#"{} (occurred while parsing "{}")"#, parts.message, to);
     }
     parts

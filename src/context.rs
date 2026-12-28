@@ -34,7 +34,7 @@ use crate::{
     int_width::InputRules,
     introspection::KnownSchema,
     parser::types::{Directive, Field, FragmentDefinition, Selection, SelectionSet, TypeCondition},
-    resolver_utils::Supplied,
+    resolver_utils::{Source, Supplied},
     schema::{IntrospectionMode, SchemaEnv},
     spent::{Answer, Batch, Spent, Values},
     validation::Limits,
@@ -498,6 +498,12 @@ impl<'a, T> ContextBase<'a, T> {
         }
     }
 
+    /// Where the input values that the request reads count.
+    #[inline]
+    pub(crate) fn values(&self) -> Values<'a> {
+        self.query_env.values(&self.schema_env.limits)
+    }
+
     pub(crate) fn resolve_input_value(
         &self,
         value: &Positioned<InputValue>,
@@ -515,7 +521,7 @@ impl<'a, T> ContextBase<'a, T> {
     ) -> ServerResult<Option<std::borrow::Cow<'a, Value>>> {
         self.query_env
             .supply_input_value(&self.schema_env.limits, &value.node, value.pos)
-            .map(Supplied::into_cow)
+            .map(Source::into_cow)
             .map_err(|err| *err)
     }
 
@@ -587,18 +593,18 @@ impl Argument {
         value: Option<&'v Positioned<InputValue>>,
         env: Option<&'v QueryEnv>,
         variable: &FindVariable<'_, 'v>,
-        values: impl FnOnce() -> Values<'v>,
+        values: &'v Values<'v>,
         rules: InputRules,
     ) -> Result<Supplied<'v>, Box<ServerError>> {
         self.enter(rules);
         let Some(value) = value else {
             self.is_absent = true;
-            return Ok(Supplied::Absent);
+            return Ok(Supplied::new(Source::Absent, values));
         };
         self.pos = value.pos;
-        let value = read_input_value(&value.node, value.pos, env, values, variable);
-        self.is_absent = matches!(value, Ok(Supplied::Absent));
-        value
+        let value = read_input_value(&value.node, value.pos, env, *values, variable)?;
+        self.is_absent = matches!(value, Source::Absent);
+        Ok(Supplied::new(value, values))
     }
 
     #[inline]
@@ -644,7 +650,7 @@ impl QueryEnv {
     #[inline]
     fn argument<'v>(
         &'v self,
-        limits: &Limits,
+        values: &'v Values<'v>,
         arguments: &'v Arguments,
         name: &str,
         rules: InputRules,
@@ -654,8 +660,8 @@ impl QueryEnv {
             .iter()
             .find(|(it, _)| is_same_name(it.node.as_str(), name))
             .map(|(_, value)| value);
-        let variable = |name: &str, pos| self.var_value(limits, name, pos);
-        argument.find(value, Some(self), &variable, || self.values(limits), rules)
+        let variable = |name: &str, pos| self.var_value(*values, name, pos);
+        argument.find(value, Some(self), &variable, values, rules)
     }
 
     /// The value of a variable, without looking whether there is to be one.
@@ -672,7 +678,7 @@ impl QueryEnv {
         &self,
         limits: &Limits,
         arguments: &Arguments,
-    ) -> Result<Supplied<'static>, Box<ServerError>> {
+    ) -> Result<Source<'static>, Box<ServerError>> {
         let mut object = IndexMap::default();
         for (name, value) in arguments {
             // Skip omitted variable-backed arguments so input objects can observe
@@ -681,13 +687,13 @@ impl QueryEnv {
                 object.insert(name.node.clone(), value);
             }
         }
-        Ok(Supplied::Owned(Value::Object(object)))
+        Ok(Source::Owned(Value::Object(object)))
     }
 
     /// The value of a variable, `None` if the request leaves it out.
     fn var_value(
         &self,
-        limits: &Limits,
+        values: Values<'_>,
         name: &str,
         pos: Pos,
     ) -> Result<Option<&Value>, Box<ServerError>> {
@@ -705,11 +711,10 @@ impl QueryEnv {
             .variables
             .get(&def.node.name.node)
             .or_else(|| def.node.default_value.as_ref().map(|value| &value.node));
-        if let Some(value) = value {
-            let values = self.values(limits);
-            if !values.spend(value) {
-                return Err(Box::new(values.error(Some(pos))));
-            }
+        if let Some(value) = value
+            && !values.spend(value)
+        {
+            return Err(Box::new(values.error(Some(pos))));
         }
         Ok(value)
     }
@@ -728,7 +733,7 @@ impl QueryEnv {
         pos: Pos,
     ) -> Result<Option<Value>, Box<ServerError>> {
         self.supply_input_value(limits, value, pos)
-            .map(|mut value| value.take())
+            .map(Source::into_value)
     }
 
     /// What is written is copied, and the value of a variable is lent.
@@ -737,9 +742,10 @@ impl QueryEnv {
         limits: &Limits,
         value: &'v InputValue,
         pos: Pos,
-    ) -> Result<Supplied<'v>, Box<ServerError>> {
-        read_input_value(value, pos, None, || self.values(limits), &|name, pos| {
-            self.var_value(limits, name, pos)
+    ) -> Result<Source<'v>, Box<ServerError>> {
+        let values = self.values(limits);
+        read_input_value(value, pos, None, values, &|name, pos| {
+            self.var_value(values, name, pos)
         })
     }
 }
@@ -755,31 +761,30 @@ fn read_input_value<'v>(
     value: &'v InputValue,
     pos: Pos,
     env: Option<&'v QueryEnv>,
-    values: impl FnOnce() -> Values<'v>,
+    values: Values<'v>,
     variable: &FindVariable<'_, 'v>,
-) -> Result<Supplied<'v>, Box<ServerError>> {
+) -> Result<Source<'v>, Box<ServerError>> {
     // It counts what it reads.
     if let InputValue::Variable(name) = value {
-        return Ok(variable(name, pos)?.map_or(Supplied::Absent, Supplied::Lent));
+        return Ok(variable(name, pos)?.map_or(Source::Absent, Source::Lent));
     }
-    let values = values();
     if !values.spend_literal(value) {
         return Err(Box::new(values.error(Some(pos))));
     }
     // Most are one of the first three, for which this is all.
     match value {
-        InputValue::Number(number) => return Ok(Supplied::Owned(Value::Number(*number))),
-        InputValue::Boolean(value) => return Ok(Supplied::Owned(Value::Boolean(*value))),
-        InputValue::String(text) => return Ok(Supplied::Owned(Value::String(text.clone()))),
+        InputValue::Number(number) => return Ok(Source::Owned(Value::Number(*number))),
+        InputValue::Boolean(value) => return Ok(Source::Owned(Value::Boolean(*value))),
+        InputValue::String(text) => return Ok(Source::Owned(Value::String(text.clone()))),
         InputValue::List(_) | InputValue::Object(_) => {
             if let Some(env) = env {
                 check_variables(value, pos, variable)?;
-                return Ok(Supplied::written(value, env));
+                return Ok(Source::written(value, env));
             }
         }
         _ => {}
     }
-    resolve_input_value(value, pos, variable).map(Supplied::from)
+    resolve_input_value(value, pos, variable).map(Source::from)
 }
 
 /// Counts the variables in a value, each as often as it is there. It is an error if
@@ -860,19 +865,16 @@ fn resolve_input_object(
 }
 
 impl<'a> ContextBase<'a, &'a Positioned<Field>> {
-    pub(crate) fn argument(
-        &self,
+    /// The `values` are those of [`Self::values`].
+    pub(crate) fn argument<'v>(
+        &'v self,
+        values: &'v Values<'v>,
         name: &str,
         argument: &mut Argument,
-    ) -> Result<Supplied<'_>, Box<ServerError>> {
+    ) -> Result<Supplied<'v>, Box<ServerError>> {
         let rules = self.schema_env.registry.input;
-        self.query_env.argument(
-            &self.schema_env.limits,
-            &self.item.node.arguments,
-            name,
-            rules,
-            argument,
-        )
+        self.query_env
+            .argument(values, &self.item.node.arguments, name, rules, argument)
     }
 
     /// What is wrong with the value of an argument.
@@ -891,8 +893,9 @@ impl<'a> ContextBase<'a, &'a Positioned<Field>> {
         name: &str,
         default: Option<fn() -> T>,
     ) -> ServerResult<(Pos, T)> {
+        let values = self.values();
         let mut argument = Argument::default();
-        let value = self.argument(name, &mut argument);
+        let value = self.argument(&values, name, &mut argument);
         argument.parse(value, default)
     }
 
@@ -901,6 +904,8 @@ impl<'a> ContextBase<'a, &'a Positioned<Field>> {
         let object = self
             .query_env
             .arguments_as_object(&self.schema_env.limits, &self.item.node.arguments);
+        let values = self.values();
+        let object = object.map(|object| Supplied::new(object, &values));
         let mut argument = Argument::new(self.item.pos);
         argument.enter(self.schema_env.registry.input);
         argument.parse(object, None)
@@ -998,19 +1003,15 @@ impl<'a> ContextBase<'a, &'a Positioned<Field>> {
 }
 
 impl<'a> ContextBase<'a, &'a Positioned<Directive>> {
-    fn argument(
-        &self,
+    fn argument<'v>(
+        &'v self,
+        values: &'v Values<'v>,
         name: &str,
         argument: &mut Argument,
-    ) -> Result<Supplied<'_>, Box<ServerError>> {
+    ) -> Result<Supplied<'v>, Box<ServerError>> {
         let rules = self.schema_env.registry.input;
-        self.query_env.argument(
-            &self.schema_env.limits,
-            &self.item.node.arguments,
-            name,
-            rules,
-            argument,
-        )
+        self.query_env
+            .argument(values, &self.item.node.arguments, name, rules, argument)
     }
 
     #[doc(hidden)]
@@ -1019,8 +1020,9 @@ impl<'a> ContextBase<'a, &'a Positioned<Directive>> {
         name: &str,
         default: Option<fn() -> T>,
     ) -> ServerResult<(Pos, T)> {
+        let values = self.values();
         let mut argument = Argument::default();
-        let value = self.argument(name, &mut argument);
+        let value = self.argument(&values, name, &mut argument);
         argument.parse(value, default)
     }
 }

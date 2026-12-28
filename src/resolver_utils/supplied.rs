@@ -10,6 +10,7 @@ use crate::{
     context::{QueryEnv, copy_of_written, find_field, position_of_field},
     error::InputErrorParts,
     hash::IndexMap,
+    spent::Values,
 };
 
 /// A value that an argument, or a field of an input object, is read from.
@@ -22,8 +23,16 @@ use crate::{
 /// variables in it are lent as well. The request has all of them that it has to have:
 /// this is checked before.
 #[doc(hidden)]
+pub struct Supplied<'a> {
+    pub(crate) from: Source<'a>,
+    /// What is made for it, such as the default of a field, counts there. The value itself
+    /// did before.
+    values: &'a Values<'a>,
+}
+
+/// Where a [`Supplied`] has its value.
 #[derive(Default)]
-pub enum Supplied<'a> {
+pub(crate) enum Source<'a> {
     /// It is left out.
     #[default]
     Absent,
@@ -33,7 +42,7 @@ pub enum Supplied<'a> {
     WrittenObject(&'a IndexMap<Name, InputValue>, &'a QueryEnv),
 }
 
-impl<'a> Supplied<'a> {
+impl<'a> Source<'a> {
     /// What is written in the query.
     #[inline]
     pub(crate) fn written(value: &'a InputValue, env: &'a QueryEnv) -> Self {
@@ -63,17 +72,16 @@ impl<'a> Supplied<'a> {
     }
 
     #[cfg(feature = "dynamic-schema")]
-    pub(crate) fn into_cow(mut self) -> Option<Cow<'a, Value>> {
+    pub(crate) fn into_cow(self) -> Option<Cow<'a, Value>> {
         match self {
             Self::Lent(value) => Some(Cow::Borrowed(value)),
-            _ => self.take().map(Cow::Owned),
+            value => value.into_value().map(Cow::Owned),
         }
     }
 
-    /// The value for one that needs it whole, which copies what is lent. Nothing is
-    /// left of it.
-    pub fn take(&mut self) -> Option<Value> {
-        match take(self) {
+    /// The value for one that needs it whole, which copies what is lent.
+    pub(crate) fn into_value(self) -> Option<Value> {
+        match self {
             Self::Absent => None,
             Self::Lent(value) => Some(value.clone()),
             Self::Owned(value) => Some(value),
@@ -89,13 +97,55 @@ impl<'a> Supplied<'a> {
             }
         }
     }
+}
+
+impl From<Option<Value>> for Source<'_> {
+    #[inline]
+    fn from(value: Option<Value>) -> Self {
+        value.map_or(Self::Absent, Self::Owned)
+    }
+}
+
+impl<'a> Supplied<'a> {
+    #[inline]
+    pub(crate) const fn new(from: Source<'a>, values: &'a Values<'a>) -> Self {
+        Self { from, values }
+    }
+
+    /// One whose values belong to no request.
+    #[inline]
+    pub(crate) fn uncounted(from: Source<'a>) -> Self {
+        static UNCOUNTED: Values<'static> = Values::UNCOUNTED;
+        Self::new(from, &UNCOUNTED)
+    }
+
+    /// Where the values that are made for this count.
+    #[inline]
+    pub(crate) const fn values(&self) -> &'a Values<'a> {
+        self.values
+    }
+
+    /// Counts values that are to be made. There is an error if there may not be as many.
+    #[inline]
+    pub(crate) fn spend(&self, count: usize) -> Option<Box<InputErrorParts>> {
+        if self.values.add(count) {
+            return None;
+        }
+        Some(self.values.refused())
+    }
+
+    /// The value for one that needs it whole, which copies what is lent. Nothing is
+    /// left of it.
+    pub fn take(&mut self) -> Option<Value> {
+        take(&mut self.from).into_value()
+    }
 
     /// Whether it is left out or null.
     #[inline]
     pub(crate) fn is_null(&self) -> bool {
         matches!(
-            self,
-            Supplied::Absent | Supplied::Lent(Value::Null) | Supplied::Owned(Value::Null)
+            self.from,
+            Source::Absent | Source::Lent(Value::Null) | Source::Owned(Value::Null)
         )
     }
 
@@ -103,22 +153,22 @@ impl<'a> Supplied<'a> {
     #[inline]
     pub(super) fn is_object(&self) -> bool {
         matches!(
-            self,
-            Supplied::Lent(Value::Object(_))
-                | Supplied::Owned(Value::Object(_))
-                | Supplied::WrittenObject(..)
+            self.from,
+            Source::Lent(Value::Object(_))
+                | Source::Owned(Value::Object(_))
+                | Source::WrittenObject(..)
         )
     }
 
     /// Whether it is an input object that has this field, and no other one.
     pub(super) fn is_only(&self, name: &str) -> bool {
-        match self {
-            Supplied::Lent(Value::Object(values)) | Supplied::Owned(Value::Object(values)) => {
+        match &self.from {
+            Source::Lent(Value::Object(values)) | Source::Owned(Value::Object(values)) => {
                 values.len() == 1 && position_of_field(values, name).is_some()
             }
-            Supplied::WrittenObject(fields, env) => {
+            Source::WrittenObject(fields, env) => {
                 // One whose variable is left out is not there.
-                let given = |value| !matches!(Supplied::written(value, env), Supplied::Absent);
+                let given = |value| !matches!(Source::written(value, env), Source::Absent);
                 let mut given = fields.iter().filter(|(_, value)| match value {
                     InputValue::Variable(_) => given(value),
                     _ => true,
@@ -134,13 +184,13 @@ impl<'a> Supplied<'a> {
     #[inline]
     pub(crate) fn get(&mut self) -> &Value {
         static NULL: Value = Value::Null;
-        if let Supplied::WrittenList(..) | Supplied::WrittenObject(..) = self {
-            *self = Self::from(self.take());
+        if let Source::WrittenList(..) | Source::WrittenObject(..) = self.from {
+            self.from = Source::from(self.take());
         }
-        match self {
-            Supplied::Lent(value) => value,
-            Supplied::Owned(value) => value,
-            Supplied::Absent | Supplied::WrittenList(..) | Supplied::WrittenObject(..) => &NULL,
+        match &self.from {
+            Source::Lent(value) => value,
+            Source::Owned(value) => value,
+            Source::Absent | Source::WrittenList(..) | Source::WrittenObject(..) => &NULL,
         }
     }
 
@@ -149,35 +199,38 @@ impl<'a> Supplied<'a> {
     /// it.
     #[inline]
     pub(super) fn field(&mut self, name: &str) -> Self {
-        match self {
-            Supplied::Lent(Value::Object(values)) => {
-                find_field(values, name).map_or(Supplied::Absent, Supplied::Lent)
+        let from = match &mut self.from {
+            Source::Lent(Value::Object(values)) => {
+                find_field(values, name).map_or(Source::Absent, Source::Lent)
             }
-            Supplied::Owned(Value::Object(values)) => position_of_field(values, name)
+            Source::Owned(Value::Object(values)) => position_of_field(values, name)
                 .and_then(|at| values.get_index_mut(at))
-                .map_or(Supplied::Absent, |(_, value)| Supplied::Owned(take(value))),
-            Supplied::WrittenObject(fields, env) => find_field(fields, name)
-                .map_or(Supplied::Absent, |value| Supplied::written(value, env)),
-            _ => Supplied::Absent,
-        }
+                .map_or(Source::Absent, |(_, value)| Source::Owned(take(value))),
+            Source::WrittenObject(fields, env) => {
+                find_field(fields, name).map_or(Source::Absent, |value| Source::written(value, env))
+            }
+            _ => Source::Absent,
+        };
+        Self::new(from, self.values)
     }
 
     /// The same value for one of those that read it one after the other.
     pub(super) fn lend(&self) -> Supplied<'_> {
-        match self {
-            Supplied::Absent => Supplied::Absent,
-            Supplied::Lent(value) => Supplied::Lent(value),
-            Supplied::Owned(value) => Supplied::Lent(value),
-            Supplied::WrittenList(items, env) => Supplied::WrittenList(items, env),
-            Supplied::WrittenObject(fields, env) => Supplied::WrittenObject(fields, env),
-        }
+        let from = match &self.from {
+            Source::Absent => Source::Absent,
+            Source::Lent(value) => Source::Lent(value),
+            Source::Owned(value) => Source::Lent(value),
+            Source::WrittenList(items, env) => Source::WrittenList(items, env),
+            Source::WrittenObject(fields, env) => Source::WrittenObject(fields, env),
+        };
+        Supplied::new(from, self.values)
     }
 
     /// Drops it. Most values have nothing to drop, and need no call for it then.
     #[inline]
     pub(super) fn discard(self) {
-        match self {
-            Self::Owned(value)
+        match self.from {
+            Source::Owned(value)
                 if !matches!(value, Value::Null | Value::Number(_) | Value::Boolean(_)) =>
             {
                 drop(value);
@@ -196,7 +249,7 @@ impl<'a> Supplied<'a> {
 impl From<Option<Value>> for Supplied<'_> {
     #[inline]
     fn from(value: Option<Value>) -> Self {
-        value.map_or(Self::Absent, Self::Owned)
+        Self::uncounted(Source::from(value))
     }
 }
 
@@ -207,11 +260,11 @@ pub fn read_scalar<T: ScalarType>(value: &mut Supplied<'_>) -> Result<T, Box<Inp
     let read = if T::LOOKS {
         T::parse_ref(value.get())
     } else {
-        match take(value) {
-            Supplied::Owned(value) => T::parse(value),
-            Supplied::Lent(value) => T::parse_ref(value),
-            Supplied::Absent => T::parse(Value::Null),
-            mut value => T::parse(value.take().unwrap_or_default()),
+        match take(&mut value.from) {
+            Source::Owned(value) => T::parse(value),
+            Source::Lent(value) => T::parse_ref(value),
+            Source::Absent => T::parse(Value::Null),
+            value => T::parse(value.into_value().unwrap_or_default()),
         }
     };
     match read {

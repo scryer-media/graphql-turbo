@@ -12,7 +12,7 @@ use futures_util::future::BoxFuture;
 
 use crate::{
     Any, Context, CustomValidator, Guard, InputType, InputValueError, Result, Value,
-    resolver_utils::{Supplied, from_read},
+    resolver_utils::{Source, Supplied, from_read},
 };
 
 type AskGuard = dyn for<'a> Fn(&'a Context<'a>) -> BoxFuture<'a, Result<()>> + Send + Sync;
@@ -65,7 +65,7 @@ impl Steps {
         validator: impl CustomValidator<T> + Send + Sync + 'static,
     ) {
         self.0.push(Step::Validate(Box::new(move |value| {
-            let read = from_read(T::read_value(&mut Supplied::Lent(value)));
+            let read = from_read(T::read_value(&mut Supplied::uncounted(Source::Lent(value))));
             let checked = read.and_then(|value| {
                 let checked = validator.check(&value);
                 checked.map_err(|err| err.hide_if_secret(&value))

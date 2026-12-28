@@ -7,7 +7,7 @@ use crate::{
     InputType, InputValueError, InputValueResult, JsonWriter, Output, OutputType, Scalar,
     ScalarType, Value, registry,
     registry::Registry,
-    resolver_utils::{InputErrorParts, Returned, Supplied, View, from_read},
+    resolver_utils::{InputErrorParts, Returned, Source, Supplied, View, from_read},
 };
 
 /// The `String` scalar type represents textual data, represented as UTF-8
@@ -71,10 +71,10 @@ macro_rules! impl_input_string_for_smart_ptr {
             }
 
             fn read_value(value: &mut Supplied<'_>) -> Result<Self, Box<InputErrorParts>> {
-                match value {
-                    Supplied::Lent(Value::String(s)) => Ok(s.as_str().into()),
-                    Supplied::Owned(Value::String(s)) => Ok(take(s).into()),
-                    value => Err(value.unexpected(<Self as InputType>::type_name())),
+                match &mut value.from {
+                    Source::Lent(Value::String(s)) => Ok(s.as_str().into()),
+                    Source::Owned(Value::String(s)) => Ok(take(s).into()),
+                    _ => Err(value.unexpected(<Self as InputType>::type_name())),
                 }
             }
 

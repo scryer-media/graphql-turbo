@@ -5,7 +5,7 @@ use crate::hash::IndexMap;
 use crate::{
     Context, ErrorCode, InputType, Name, ServerError, ServerResult, Value,
     context::Argument,
-    resolver_utils::{ObjectRef, Supplied},
+    resolver_utils::{ObjectRef, Source, Supplied},
 };
 
 /// The name and the keys in a representation of an entity.
@@ -43,7 +43,9 @@ pub fn entity_param<T: InputType>(
     name: &str,
     ctx: &Context<'_>,
 ) -> ServerResult<T> {
-    let value = Ok(params.get(name).map_or(Supplied::Absent, Supplied::Lent));
+    let values = ctx.values();
+    let value = params.get(name).map_or(Source::Absent, Source::Lent);
+    let value = Ok(Supplied::new(value, &values));
     let mut argument = Argument::new(ctx.item.pos);
     argument.enter(ctx.schema_env.registry.input);
     argument.parse(value, None).map(|(_, value)| value)

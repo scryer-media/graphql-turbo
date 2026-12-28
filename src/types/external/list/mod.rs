@@ -12,8 +12,10 @@ mod vec_deque;
 use std::{borrow::Cow, mem::take};
 
 use crate::{
-    InputType, PathSegment, Value, error::InputErrorParts, registry::Registry,
-    resolver_utils::Supplied,
+    InputType, PathSegment, Value,
+    error::InputErrorParts,
+    registry::Registry,
+    resolver_utils::{Source, Supplied},
 };
 
 // Every list type has a copy of its methods per type of item, in the crates
@@ -82,23 +84,28 @@ fn for_each_item(
         error.push_step(PathSegment::Index(index));
         Some(error)
     };
-    match value {
-        Supplied::Lent(Value::List(values)) => values
+    let counted = value.values();
+    let supplied = |from| Supplied::new(from, counted);
+    match &mut value.from {
+        Source::Lent(Value::List(values)) => values
             .iter()
-            .map(Supplied::Lent)
+            .map(|value| supplied(Source::Lent(value)))
             .enumerate()
             .find_map(read_at),
-        Supplied::Owned(Value::List(values)) => take(values)
+        Source::Owned(Value::List(values)) => take(values)
             .into_iter()
-            .map(Supplied::Owned)
+            .map(|value| supplied(Source::Owned(value)))
             .enumerate()
             .find_map(read_at),
-        Supplied::WrittenList(values, env) => values
+        Source::WrittenList(values, env) => values
             .iter()
-            .map(|value| Supplied::written_item(value, env))
+            .map(|value| supplied(Source::written_item(value, env)))
             .enumerate()
             .find_map(read_at),
-        value if value.is_null() => Some(value.unexpected(list_name())),
-        value => read(value),
+        Source::Absent | Source::Lent(Value::Null) | Source::Owned(Value::Null) => {
+            Some(value.unexpected(list_name()))
+        }
+        // The list that is made around it counts.
+        _ => value.spend(1).or_else(|| read(value)),
     }
 }

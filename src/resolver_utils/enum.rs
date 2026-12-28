@@ -238,7 +238,7 @@ macro_rules! __enum_type {
 ///
 /// This can be used to implement `InputType::parse`.
 pub fn parse_enum<T: EnumType + InputType>(value: Value) -> InputValueResult<T> {
-    super::from_read(read_enum(&mut Supplied::Owned(value)))
+    super::from_read(read_enum(&mut Supplied::from(Some(value))))
 }
 
 /// The same for a value that stays where it is.

@@ -14,6 +14,7 @@ use crate::{
     dynamic::{ObjectAccessor, Schema, Type, TypeRef},
     registry::Text,
     registry::{Deprecation, MetaInputValue, MetaType},
+    spent::{TOO_MANY, Values},
 };
 
 /// A GraphQL input value type
@@ -147,10 +148,13 @@ pub(crate) fn coerce_arguments<'a>(
     definitions: &'a IndexMap<Text, InputValue>,
 ) -> ServerResult<ObjectAccessor<'a>> {
     let mut args = given_arguments(ctx)?;
+    let values = ctx.values();
+    let completing = Completing { schema, values };
     for (name, definition) in definitions {
-        complete_given(schema, name, definition, &mut args).map_err(|refused| {
+        complete_given(completing, name, definition, &mut args).map_err(|refused| {
             ctx.set_error_path(match refused {
                 Refused::Invalid(err) => ctx.arg_error(name, err),
+                Refused::TooMany => values.error(Some(ctx.item.pos)),
                 refused => ServerError::coded(
                     ErrorCode::BadUserInput,
                     refused.to_string(),
@@ -177,6 +181,14 @@ pub(crate) fn given_arguments<'a>(
     Ok(args)
 }
 
+/// What it takes to complete the arguments of a field.
+#[derive(Clone, Copy)]
+struct Completing<'a> {
+    schema: &'a Schema,
+    /// Where the values count that are made for them.
+    values: Values<'a>,
+}
+
 /// What is wrong with a value that validation did not look at: it does not know the
 /// values of variables, and does not check any in the fast mode.
 enum Refused<'a> {
@@ -190,6 +202,8 @@ enum Refused<'a> {
     Missing(&'a InputValue),
     /// A validator refuses the value.
     Invalid(InputValueError<Any>),
+    /// The request reads more values than it may.
+    TooMany,
 }
 
 impl Refused<'_> {
@@ -224,18 +238,19 @@ impl Display for Refused<'_> {
                 definition.name, definition.ty
             ),
             Self::Invalid(err) => f.write_str(err.parts.message()),
+            Self::TooMany => f.write_str(TOO_MANY),
         }
     }
 }
 
 /// This ends: no default of a schema leads to itself.
 fn add_defaults<'a>(
-    schema: &'a Schema,
+    completing: Completing<'a>,
     definitions: &'a IndexMap<Text, InputValue>,
     values: &mut IndexMap<Name, Value>,
 ) -> Result<(), Refused<'a>> {
     for (name, definition) in definitions {
-        complete_field(schema, name, definition, values)
+        complete_field(completing, name, definition, values)
             .map_err(|refused| refused.at(PathSegment::Field(name.to_string())))?;
     }
     Ok(())
@@ -300,11 +315,12 @@ fn check_scalars_of<'a>(schema: &Schema, ty: &TypeRef, value: &Value) -> Result<
 }
 
 fn complete_given<'a>(
-    schema: &'a Schema,
+    completing: Completing<'a>,
     name: &str,
     definition: &'a InputValue,
     values: &mut IndexMap<Name, Cow<'a, Value>>,
 ) -> Result<(), Refused<'a>> {
+    let schema = completing.schema;
     if let Some(value) = values.get(name)
         && matches!(schema.0.checks.validation_mode, ValidationMode::Fast)
     {
@@ -314,7 +330,7 @@ fn complete_given<'a>(
         if is_complete(schema, definition, value) {
             return Ok(());
         }
-        complete(schema, definition, value.to_mut())
+        complete(completing, definition, value.to_mut())
     };
     if let Some(value) = values.get_mut(name) {
         complete(value)?;
@@ -329,16 +345,16 @@ fn complete_given<'a>(
 }
 
 fn complete_field<'a>(
-    schema: &'a Schema,
+    completing: Completing<'a>,
     name: &str,
     definition: &'a InputValue,
     values: &mut IndexMap<Name, Value>,
 ) -> Result<(), Refused<'a>> {
     if let Some(value) = values.get_mut(name) {
-        complete(schema, definition, value)?;
+        complete(completing, definition, value)?;
     } else if let Some(default) = &definition.default_value {
         let mut value = default.clone();
-        complete(schema, definition, &mut value)?;
+        complete(completing, definition, &mut value)?;
         values.insert(Name::new(name), value);
     } else if !definition.ty.is_nullable() {
         return Err(Refused::Missing(definition));
@@ -347,11 +363,12 @@ fn complete_field<'a>(
 }
 
 fn complete<'a>(
-    schema: &'a Schema,
+    completing: Completing<'a>,
     definition: &'a InputValue,
     value: &mut Value,
 ) -> Result<(), Refused<'a>> {
-    complete_value(schema, &definition.ty, value)
+    let schema = completing.schema;
+    complete_value(completing, &definition.ty, value)
         .and_then(|()| run_steps(schema, &definition.steps, value))
         .map_err(|refused| match refused {
             Refused::Invalid(err) if definition.secret => Refused::Invalid(err.hide_value()),
@@ -418,23 +435,30 @@ fn integer_zero(value: &mut Value) {
 }
 
 fn complete_value<'a>(
-    schema: &'a Schema,
+    completing: Completing<'a>,
     ty: &'a TypeRef,
     value: &mut Value,
 ) -> Result<(), Refused<'a>> {
+    let Completing {
+        schema,
+        values: counted,
+    } = completing;
     match (ty, value) {
         (TypeRef::NonNull(_), Value::Null) => return Err(Refused::Null(ty)),
-        (TypeRef::NonNull(ty), value) => complete_value(schema, ty, value)?,
+        (TypeRef::NonNull(ty), value) => complete_value(completing, ty, value)?,
         (_, Value::Null) => {}
         (TypeRef::List(ty), Value::List(items)) => {
             for (idx, item) in items.iter_mut().enumerate() {
-                complete_value(schema, ty, item)
+                complete_value(completing, ty, item)
                     .map_err(|refused| refused.at(PathSegment::Index(idx)))?;
             }
         }
         (TypeRef::List(ty), value) => {
-            // A single value is a list with that value.
-            complete_value(schema, ty, value)?;
+            // A single value is a list with that value, which counts as well.
+            if !counted.add(1) {
+                return Err(Refused::TooMany);
+            }
+            complete_value(completing, ty, value)?;
             *value = Value::List(vec![std::mem::take(value)]);
         }
         (TypeRef::Named(name), value @ Value::Number(_)) if name == TypeRef::ID => {
@@ -460,7 +484,7 @@ fn complete_value<'a>(
                 if object.oneof && (values.len() != 1 || values[0] == Value::Null) {
                     return Err(Refused::OneOf(&object.name));
                 }
-                add_defaults(schema, &object.fields, values)?;
+                add_defaults(completing, &object.fields, values)?;
                 run_steps(schema, &object.steps, value)?;
             }
         }

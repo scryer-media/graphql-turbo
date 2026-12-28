@@ -36,8 +36,7 @@ fn given<'a>(ctx: &Context<'a>, name: &str) -> Given<'a> {
         .iter()
         .find(|(it, _)| is_same_name(it.node.as_str(), name));
     let counted = |text: Option<&'a str>| {
-        let values = ctx.query_env.values(&ctx.schema_env.limits);
-        if !values.spend_text(text) {
+        if !ctx.values().spend_text(text) {
             return Given::Other;
         }
         text.map_or(Given::Null, Given::Text)

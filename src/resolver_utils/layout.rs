@@ -36,7 +36,7 @@ use crate::{
         ObjectDesc, ObjectFields, Text, TypeKind, TypeRef, TypeTable,
     },
     resolver_utils::{
-        ObjectName, ObjectTable, Supplied, View,
+        ObjectName, ObjectTable, Source, Supplied, View,
         r#enum::{EnumTable, enum_name, enum_ref, find_name},
         output::Viewed,
     },
@@ -2706,7 +2706,7 @@ unsafe fn read_all(
     if !value.is_object() {
         return Some(value.unexpected(type_name()));
     }
-    if flattened && matches!(value, Supplied::Owned(_)) {
+    if flattened && matches!(value.from, Source::Owned(_)) {
         // Such a field reads the whole object, so the others leave their values in it.
         // SAFETY: as for this.
         return unsafe { read_all(&mut value.lend(), fields, flattened, type_name, object) };
@@ -2722,9 +2722,9 @@ unsafe fn read_all(
         let mut value = match options.role {
             Role::Named => value.field(name),
             Role::Flattened => value.lend(),
-            Role::Skipped => Supplied::Absent,
+            Role::Skipped => Supplied::new(Source::Absent, value.values()),
         };
-        let given = !matches!(value, Supplied::Absent) || options.default.is_none();
+        let given = !matches!(value.from, Source::Absent) || options.default.is_none();
         // SAFETY: `fields` is right, so there is room for the field, and nothing is
         // there yet, since each one is in there once.
         let at = unsafe { object.add(field.offset) };
@@ -3057,21 +3057,27 @@ unsafe fn read_list(
             error
         })
     };
-    let error = match value {
-        Supplied::Lent(Value::List(values)) => values
+    let counted = value.values();
+    let supplied = |from| Supplied::new(from, counted);
+    let error = match &mut value.from {
+        Source::Lent(Value::List(values)) => values
             .iter()
-            .find_map(|value| read(values.len(), &mut Supplied::Lent(value))),
-        Supplied::Owned(Value::List(values)) => {
+            .find_map(|value| read(values.len(), &mut supplied(Source::Lent(value)))),
+        Source::Owned(Value::List(values)) => {
             let all = values.len();
             values
                 .iter_mut()
-                .find_map(|value| read(all, &mut Supplied::Owned(std::mem::take(value))))
+                .find_map(|value| read(all, &mut supplied(Source::Owned(std::mem::take(value)))))
         }
-        Supplied::WrittenList(values, env) => values
-            .iter()
-            .find_map(|value| read(values.len(), &mut Supplied::written_item(value, env))),
-        value if value.is_null() => return Some(value.unexpected(ops.name())),
-        value => items.read(1, value).map(wrong),
+        Source::WrittenList(values, env) => values.iter().find_map(|value| {
+            let value = Source::written_item(value, env);
+            read(values.len(), &mut supplied(value))
+        }),
+        Source::Absent | Source::Lent(Value::Null) | Source::Owned(Value::Null) => {
+            return Some(value.unexpected(ops.name()));
+        }
+        // The list that is made around it counts.
+        _ => value.spend(1).or_else(|| items.read(1, value).map(wrong)),
     };
     if error.is_some() {
         // As in `read_all`.
@@ -3209,11 +3215,12 @@ pub(super) unsafe fn read_args(
         }
     }
 
+    let values = ctx.values();
     let mut read = Read { of: &[], at: to };
     for (index, ArgPlace(ops, offset)) in of.iter().enumerate() {
         let mut argument = Argument::default();
         let name = names.get(index).copied().unwrap_or_default();
-        let err = match ctx.argument(name, &mut argument) {
+        let err = match ctx.argument(&values, name, &mut argument) {
             Ok(mut value) => {
                 // SAFETY: `of` is right, so there is room for it.
                 let error = unsafe { read_one(ops.get(), to.add(*offset), &mut value) };
@@ -3968,7 +3975,7 @@ mod tests {
 
     #[test]
     fn an_object_is_read_and_written() {
-        let object = Mixed::read_value(&mut Supplied::Owned(mixed_value())).unwrap();
+        let object = Mixed::read_value(&mut Supplied::from(Some(mixed_value()))).unwrap();
         assert_eq!(object, mixed());
         assert_eq!(
             object.to_value().unwrap().to_string(),
@@ -4102,7 +4109,7 @@ mod tests {
             MADE.store(0, Ordering::Relaxed);
             let said = value.to_string();
             let read = catch_unwind(AssertUnwindSafe(|| {
-                Three::read_value(&mut Supplied::Owned(value)).ok()
+                Three::read_value(&mut Supplied::from(Some(value))).ok()
             }));
             assert_eq!(matches!(read, Ok(Some(_))), is_there, "{said}");
             assert_eq!(MADE.load(Ordering::Relaxed), made, "{said}");
