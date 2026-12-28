@@ -1050,7 +1050,7 @@ impl Extensions {
     /// Resolves a field through the extensions but the `unwanted` ones. No `async fn`: who
     /// awaits this, once for each field and item, has no room for `info`, and what is made
     /// here is not on the stack below the resolver.
-    #[cfg_attr(unoptimized, inline(never))]
+    #[inline(never)]
     pub(crate) fn resolve<'a>(
         &'a self,
         ctx: &'a ExtensionContext<'_>,
