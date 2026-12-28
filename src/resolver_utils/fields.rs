@@ -4,7 +4,7 @@
 use std::{
     future::{Future, poll_fn},
     ops::Range,
-    pin::{Pin, pin},
+    pin::Pin,
     sync::atomic::{AtomicUsize, Ordering},
     task::{Poll, Waker, ready},
 };
@@ -36,7 +36,7 @@ use crate::{
             finish_list, part_of, resolve_field,
         },
         layout::{HeldObject, Reader},
-        list::{FirstItems, Told, begin_items},
+        list::{FirstItems, begin_items},
         output::{Call, Kind, Returned, Started, View, Waiting, resolver_error},
         pinned::{Lender, Row, TOGETHER_ALL, Together},
         plan::field_path,
@@ -83,12 +83,6 @@ pub(crate) fn resolve_object<'a>(
 /// Who asks for an object: what has the context of it, and what becomes of its text.
 pub(super) trait Owner: Send + Sync {
     fn ctx(&self) -> &ContextSelectionSet<'_>;
-
-    /// What extensions are told of the object, if they are.
-    #[inline]
-    fn told(&self) -> Option<&Told<'_>> {
-        None
-    }
 
     fn end(&self, result: ServerResult<Value>) -> ServerResult<Value>;
 }
@@ -202,51 +196,35 @@ pub(super) fn resolve_form<'a, F: Form, O: Owner + 'a>(
 ) -> impl Future<Output = ServerResult<Value>> + Send + 'a {
     async move {
         let ctx = owner.ctx();
-        let object = &object;
-        // What is matched on, or borrowed, is there for as long as the object is.
-        let (mut asked, contexts, mut open) =
-            begin(ctx, Asked::of::<F>(ctx, F::near(*object), root));
-        let contexts = &contexts;
-        // Extensions are lent the same that is awaited without them.
-        let work = pin!(poll_fn(move |cx| {
-            let asked = match &mut asked {
-                Ok(asked) => *asked,
-                Err(err) => {
-                    let err = err.take();
-                    return err.map_or(Poll::Pending, |err| Poll::Ready(Err(*err)));
-                }
-            };
-            let set = asked.set::<F>(ctx, F::near(*object));
-            let contexts = contexts.all();
-            match &mut open {
-                None => write_at_once(cx, &set, contexts, &mut open),
-                Some(open) => open.poll(cx, &set, contexts),
+        let result = match Asked::of::<F>(ctx, F::near(object), root) {
+            Ok(asked) => {
+                let object = &object;
+                let contexts;
+                let mut open;
+                (contexts, open) = begin(ctx, asked);
+                let contexts = contexts.all();
+                poll_fn(move |cx| {
+                    let set = asked.set::<F>(ctx, F::near(*object));
+                    match &mut open {
+                        None => write_at_once(cx, &set, contexts, &mut open),
+                        Some(open) => open.poll(cx, &set, contexts),
+                    }
+                })
+                .await
             }
-        }));
-        match owner.told() {
-            None => {
-                let result = work.await;
-                owner.end(result)
-            }
-            Some(told) => told.around(&owner, work).await,
-        }
+            Err(err) => Err(err),
+        };
+        owner.end(result)
     }
 }
-
-/// What there is to do for an object. The error is taken once.
-type Work<'a> = Result<Asked<'a>, Option<Box<ServerError>>>;
 
 /// The contexts of an object, and room for those of its fields that wait if some are
 /// expected to. These borrow the contexts, so they are not there for as long.
 #[inline]
 fn begin<'a: 'o, 'o>(
     ctx: &'a ContextSelectionSet<'a>,
-    asked: ServerResult<Asked<'a>>,
-) -> (Work<'a>, Contexts<'a>, Option<Open<'o>>) {
-    let asked = match asked {
-        Ok(asked) => asked,
-        Err(err) => return (Err(Some(Box::new(err))), Contexts::None, None),
-    };
+    asked: Asked<'a>,
+) -> (Contexts<'a>, Option<Open<'o>>) {
     let plan = asked.plan;
     let scope = WriteScope::new(ctx);
     let straight = !asked.each() && !plan.waits.load(Ordering::Relaxed);
@@ -278,7 +256,7 @@ fn begin<'a: 'o, 'o>(
         open.fields.together = together;
         open
     });
-    (Ok(asked), contexts, open)
+    (contexts, open)
 }
 
 /// Whether extensions are told of a field of an object, or of what is in one. Without
@@ -1827,7 +1805,7 @@ fn write_call(
 /// comes to this when there is an error in it.
 #[cold]
 fn settle(returned: Returned<'_>, ctx: &Context<'_>) -> Result<Value, Box<ServerError>> {
-    let mut future = Box::pin(finish(returned, false, ctx, None));
+    let mut future = Box::pin(finish(returned, ctx, None));
     let polled = future
         .as_mut()
         .poll(&mut std::task::Context::from_waker(Waker::noop()));

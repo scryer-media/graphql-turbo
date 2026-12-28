@@ -28,7 +28,7 @@ use crate::{
     resolver_utils::{
         ObjectRef, WriteScope,
         container::OfRust,
-        fields::{Owner, resolve_form},
+        fields::{Owner, resolve_form, resolve_object},
         layout::Slice,
         output::{Kind, List, View},
         pinned::{Batch, Lender},
@@ -94,18 +94,16 @@ impl<'a> Told<'a> {
     }
 
     /// Lets the extensions resolve an item of a list: `work` is what they are given to go
-    /// on with. This is not in the future of the item, which would have room for it also
-    /// when there are no extensions.
-    pub(super) fn around<'b>(
+    /// on with.
+    fn around<'b>(
         &'b self,
-        row: &'b dyn Owner,
+        ctx: &'b ContextSelectionSet<'b>,
         mut work: Pin<&'b mut (dyn Future<Output = ServerResult<Value>> + Send + 'b)>,
     ) -> BoxFuture<'b, ServerResult<Value>> {
         Box::pin(async move {
-            let ctx = row.ctx();
             let mut work = poll_fn(move |cx| {
                 let result = ready!(work.as_mut().poll(cx));
-                Poll::Ready(row.end(result).map(Some))
+                Poll::Ready(result.map(Some).map_err(|err| ctx.complete_error_path(err)))
             });
             let Some(path_node) = &ctx.path_node else {
                 return work.await.map(Option::unwrap_or_default);
@@ -626,29 +624,30 @@ fn box_item<'a>(
     batch: &mut Batch,
     left: usize,
 ) -> BoxValue<'a> {
-    let row = |nullable| RowOf {
-        ctx,
-        told,
-        nullable,
+    let object = object_of(&item);
+    if let Some(told) = told {
+        return match object {
+            Some((object, nullable)) => {
+                batch.pin(left, resolve_told_object(object, nullable, ctx, told))
+            }
+            None => batch.pin(left, resolve_told_item(item, ctx, field, told)),
+        };
+    }
+    let Some((object, nullable)) = object else {
+        return batch.pin(left, resolve_item(item, ctx, field));
     };
-    match object_of(&item) {
-        Some((ObjectRef::Rust(object), nullable)) => {
-            batch.pin(left, resolve_form::<OfRust, _>(row(nullable), object, None))
-        }
+    let row = RowOf { ctx, nullable };
+    match object {
+        ObjectRef::Rust(object) => batch.pin(left, resolve_form::<OfRust, _>(row, object, None)),
         #[cfg(feature = "dynamic-schema")]
-        Some((ObjectRef::Named(object), nullable)) => batch.pin(
-            left,
-            resolve_form::<OfNames, _>(row(nullable), object, None),
-        ),
-        None => batch.pin(left, resolve_item(item, row(false), field)),
+        ObjectRef::Named(object) => batch.pin(left, resolve_form::<OfNames, _>(row, object, None)),
     }
 }
 
-/// What an item has beside its value. There may be very many that wait, so all of an item
-/// is one future.
+/// What an item that is an object has beside that. There may be very many that wait, so
+/// all of it is one future.
 struct RowOf<'a> {
     ctx: ContextSelectionSet<'a>,
-    told: Option<&'a Told<'a>>,
     nullable: bool,
 }
 
@@ -656,11 +655,6 @@ impl Owner for RowOf<'_> {
     #[inline]
     fn ctx(&self) -> &ContextSelectionSet<'_> {
         &self.ctx
-    }
-
-    #[inline]
-    fn told(&self) -> Option<&Told<'_>> {
-        self.told
     }
 
     fn end(&self, result: ServerResult<Value>) -> ServerResult<Value> {
@@ -671,21 +665,47 @@ impl Owner for RowOf<'_> {
     }
 }
 
-/// Any item that is no object. An `async fn` would have room twice for what it is given.
+/// Any other item. An `async fn` would have room twice for what it is given.
 #[allow(clippy::manual_async_fn)] // See above.
 fn resolve_item<'a>(
     item: View<'a>,
-    row: RowOf<'a>,
+    ctx: ContextSelectionSet<'a>,
     field: &'a Positioned<Field>,
 ) -> impl Future<Output = ServerResult<Value>> + Send + 'a {
     async move {
-        let work = pin!(async { resolve_inside!(here: &item, &row.ctx, field, row.told) });
-        match row.told {
-            None => {
-                let result = work.await;
-                row.end(result)
-            }
-            Some(told) => told.around(&row, work).await,
-        }
+        resolve_inside!(here: &item, &ctx, field, None).map_err(|err| ctx.complete_error_path(err))
+    }
+}
+
+/// An item that is an object and that extensions are told of. They are called around what
+/// resolves it, so that a row they are not told of has no room for them.
+#[allow(clippy::manual_async_fn)] // See above.
+fn resolve_told_object<'a>(
+    object: ObjectRef<'a>,
+    nullable: bool,
+    ctx: ContextSelectionSet<'a>,
+    told: &'a Told<'a>,
+) -> impl Future<Output = ServerResult<Value>> + Send + 'a {
+    async move {
+        let ctx = &ctx;
+        let work = pin!(async move {
+            let result = pin!(resolve_object(ctx, object, None)).await;
+            or_null(result, nullable, ctx)
+        });
+        told.around(ctx, work).await
+    }
+}
+
+/// Any other item that extensions are told of.
+#[allow(clippy::manual_async_fn)] // See above.
+fn resolve_told_item<'a>(
+    item: View<'a>,
+    ctx: ContextSelectionSet<'a>,
+    field: &'a Positioned<Field>,
+    told: &'a Told<'a>,
+) -> impl Future<Output = ServerResult<Value>> + Send + 'a {
+    async move {
+        let work = pin!(async { resolve_inside!(here: &item, &ctx, field, Some(told)) });
+        told.around(&ctx, work).await
     }
 }

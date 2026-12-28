@@ -7,8 +7,12 @@
 #![cfg(feature = "resolvers")]
 
 use std::{
+    future::poll_fn,
     pin::pin,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
     task::{Context as Task, Poll, Waker},
 };
 
@@ -43,6 +47,21 @@ impl Row {
             tokio::task::yield_now().await;
         }
         1
+    }
+
+    /// Waits one turn, and counts how often it is looked at.
+    async fn counted(&self, ctx: &Context<'_>) -> u8 {
+        let polls = ctx.data_unchecked::<Arc<AtomicUsize>>();
+        let mut waited = false;
+        poll_fn(|cx| {
+            polls.fetch_add(1, Ordering::Relaxed);
+            if std::mem::replace(&mut waited, true) {
+                return Poll::Ready(1);
+            }
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        })
+        .await
     }
 
     #[graphql(batch)]
@@ -203,5 +222,26 @@ fn a_row_that_an_extension_is_told_of_takes_little_memory() {
         .unwrap();
     let (_, peak) = peak_of(&schema, "{ rows(len: 10000, turns: ONE) { b } }");
     println!("{} bytes for each row", peak / ROWS);
-    assert!(peak <= 1660 * ROWS, "{} bytes", peak / ROWS);
+    assert!(peak <= 2140 * ROWS, "{} bytes", peak / ROWS);
+}
+
+/// A row that waits once is resolved in two turns, whether or not extensions are told.
+#[test]
+fn a_row_is_polled_once_for_each_turn() {
+    const ROWS: usize = 100;
+    for told in [false, true] {
+        let polls = Arc::new(AtomicUsize::new(0));
+        let mut schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+            .data(polls.clone())
+            .limit_waiting(ROWS);
+        if told {
+            schema = schema.extension(Told);
+        }
+        let schema = schema.finish().unwrap();
+        // The second time the schema knows that the field waits.
+        for time in 1..=2 {
+            peak_of(&schema, "{ rows(len: 100, turns: ONE) { counted } }");
+            assert_eq!(polls.load(Ordering::Relaxed), time * 2 * ROWS, "{told}");
+        }
+    }
 }

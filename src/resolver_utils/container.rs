@@ -8,7 +8,6 @@ use crate::dynamic::NamedObject;
 use crate::{
     Context, ContextBase, ContextSelectionSet, ErrorCode, Name, Positioned, ServerError,
     ServerResult, Value,
-    apart::apart,
     extensions::{ResolveFut, ResolveInfo},
     hash::{HashMap, IndexMap},
     merged_fields::differing,
@@ -973,20 +972,13 @@ async fn run_field<'a>(
     ctx: &'a Context<'a>,
     told: Option<&'a Told<'a>>,
 ) -> ServerResult<Option<Value>> {
-    // One of the futures is gone before there is the other, so there is room for one.
-    let called = {
-        let call = std::pin::pin!(call_field(object, planned, way, ctx, told));
-        call.await
-    };
-    let (returned, batch) = match called {
+    match std::pin::pin!(call_field(object, planned, way, ctx, told)).await {
         Ok(Called::Done(value)) => return Ok(value),
-        Ok(Called::Returned(returned, batch)) => (returned, batch),
-        Err(err) => return Err(ctx.complete_error_path(err)),
-    };
-    std::pin::pin!(apart(|| finish(returned, batch, ctx, told)))
-        .await
-        .map(Some)
-        .map_err(|err| ctx.complete_error_path(err))
+        Ok(Called::Returned(returned, batch)) => resolve_called!(returned, batch, ctx, told),
+        Err(err) => Err(err),
+    }
+    .map(Some)
+    .map_err(|err| ctx.complete_error_path(err))
 }
 
 /// What became of a field once its resolver returned.
@@ -1044,14 +1036,13 @@ async fn call_slot<'a>(
     }
 }
 
-/// Resolves what a resolver returned. For `batch`, see [`Called::Returned`].
+/// Resolves what a resolver returned.
 pub(crate) async fn finish(
     returned: Returned<'_>,
-    batch: bool,
     ctx: &Context<'_>,
     told: Option<&Told<'_>>,
 ) -> ServerResult<Value> {
-    resolve_called!(returned, batch, ctx, told)
+    resolve_called!(returned, false, ctx, told)
 }
 
 /// Resolves what the resolver of a plain field returned.
@@ -1149,7 +1140,7 @@ pub(crate) fn resolve_entity<'a>(
     Box::pin(async move {
         if let Some(call) = object.find_entity(ctx, typename, params) {
             let returned = call.wait(ctx).await?;
-            return finish(returned, false, ctx, None).await.map(Some);
+            return finish(returned, ctx, None).await.map(Some);
         }
         for number in 0..object.table().parts {
             if let Ok(Some(part)) = object.part(number).into_object()
