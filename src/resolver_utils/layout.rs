@@ -4488,32 +4488,86 @@ mod tests {
         }
     }
 
-    impl InputType for Tracked {
-        type RawValueType = Self;
+    /// The same without a size, but with an alignment.
+    #[derive(Debug)]
+    struct Nothing(#[allow(dead_code)] [u64; 0]);
 
-        fn type_name() -> Cow<'static, str> {
-            "Tracked".into()
+    impl Nothing {
+        fn new(_: &str) -> Self {
+            LIVE.fetch_add(1, Ordering::Relaxed);
+            MADE.fetch_add(1, Ordering::Relaxed);
+            Self([])
         }
+    }
 
-        fn create_type_info(_: &mut crate::registry::Registry) -> crate::registry::Text {
-            "Tracked!".into()
+    impl Drop for Nothing {
+        fn drop(&mut self) {
+            LIVE.fetch_sub(1, Ordering::Relaxed);
         }
+    }
 
-        fn parse(value: Option<Value>) -> InputValueResult<Self> {
-            match value {
-                Some(Value::String(text)) if text == "panic" => panic!("asked for"),
-                Some(Value::String(text)) => Ok(Self::new(&text)),
-                value => Err(InputValueError::expected_type(value.unwrap_or_default())),
+    macro_rules! tracked {
+        ($($ty:ident)*) => {$(
+            impl InputType for $ty {
+                type RawValueType = Self;
+
+                fn type_name() -> Cow<'static, str> {
+                    stringify!($ty).into()
+                }
+
+                fn create_type_info(_: &mut crate::registry::Registry) -> crate::registry::Text {
+                    concat!(stringify!($ty), "!").into()
+                }
+
+                fn parse(value: Option<Value>) -> InputValueResult<Self> {
+                    match value {
+                        Some(Value::String(text)) if text == "panic" => panic!("asked for"),
+                        Some(Value::String(text)) => Ok(Self::new(&text)),
+                        value => Err(InputValueError::expected_type(value.unwrap_or_default())),
+                    }
+                }
+
+                fn to_value(&self) -> crate::Result<Value> {
+                    Ok(Value::Null)
+                }
+
+                fn as_raw_value(&self) -> Option<&Self> {
+                    Some(self)
+                }
             }
-        }
+        )*};
+    }
 
-        fn to_value(&self) -> crate::Result<Value> {
-            Ok(Value::Null)
-        }
+    tracked!(Tracked Nothing);
 
-        fn as_raw_value(&self) -> Option<&Self> {
-            Some(self)
-        }
+    /// Reads `value`, of which `made` parts are made, and all are dropped if it is not there.
+    fn check_drops<T: InputType>(value: Value, made: usize, is_there: bool) {
+        MADE.store(0, Ordering::Relaxed);
+        let said = value.to_string();
+        let read = catch_unwind(AssertUnwindSafe(|| {
+            T::read_value(&mut Supplied::from(Some(value))).ok()
+        }));
+        assert_eq!(matches!(read, Ok(Some(_))), is_there, "{said}");
+        assert_eq!(MADE.load(Ordering::Relaxed), made, "{said}");
+        let left = if is_there { made } else { 0 };
+        assert_eq!(LIVE.load(Ordering::Relaxed), left, "{said}");
+        drop(read);
+        assert_eq!(LIVE.load(Ordering::Relaxed), 0, "{said}");
+    }
+
+    /// The same for the value by itself, as what is in another one, and after `first`, which
+    /// is right and has `parts`.
+    fn check_drops_in_all<T: InputType>(
+        value: &Value,
+        made: usize,
+        is_there: bool,
+        (first, parts): (&Value, usize),
+    ) {
+        check_drops::<T>(value.clone(), made, is_there);
+        check_drops::<Option<Box<T>>>(value.clone(), made, is_there);
+        check_drops::<Arc<T>>(value.clone(), made, is_there);
+        let list = Value::List(vec![first.clone(), value.clone()]);
+        check_drops::<Vec<T>>(list, parts + made, is_there);
     }
 
     fn refuse(value: &mut Tracked) {
@@ -4589,35 +4643,185 @@ mod tests {
             (value!({"one": "refused whole", "two": "2"}), 2, false),
             (value!({"one": "panic whole", "two": "2"}), 2, false),
         ] {
-            fn check<T: InputType>(value: Value, made: usize, is_there: bool) {
-                MADE.store(0, Ordering::Relaxed);
-                let said = value.to_string();
-                let read = catch_unwind(AssertUnwindSafe(|| {
-                    T::read_value(&mut Supplied::from(Some(value))).ok()
-                }));
-                assert_eq!(matches!(read, Ok(Some(_))), is_there, "{said}");
-                assert_eq!(MADE.load(Ordering::Relaxed), made, "{said}");
-                let left = if is_there { made } else { 0 };
-                assert_eq!(LIVE.load(Ordering::Relaxed), left, "{said}");
-                drop(read);
-                assert_eq!(LIVE.load(Ordering::Relaxed), 0, "{said}");
-            }
-
-            check::<Checked>(value.clone(), made, is_there);
-            check::<Option<Box<Checked>>>(value.clone(), made, is_there);
-            check::<Arc<Checked>>(value.clone(), made, is_there);
             let first = value!({"one": "1", "two": "2"});
-            check::<Vec<Checked>>(Value::List(vec![first, value]), 2 + made, is_there);
+            check_drops_in_all::<Checked>(&value, made, is_there, (&first, 2));
         }
     }
 
+    #[derive(InputObject)]
+    #[graphql(
+        internal,
+        concrete(name = "EachTracked", params(Tracked)),
+        concrete(name = "EachNothing", params(Nothing))
+    )]
+    #[allow(dead_code)]
+    struct Each<T: InputType> {
+        first: Nothing,
+        one: T,
+        two: Nothing,
+        three: T,
+        last: Nothing,
+    }
+
+    fn refuse_each<T: InputType>(object: &EachChecked<T>) -> Result<(), &'static str> {
+        match object.refuse {
+            Some(1) => Err("not this one"),
+            Some(_) => panic!("asked for"),
+            None => Ok(()),
+        }
+    }
+
+    #[derive(InputObject)]
+    #[graphql(
+        internal,
+        validator = "refuse_each",
+        concrete(name = "EachTrackedChecked", params(Tracked)),
+        concrete(name = "EachNothingChecked", params(Nothing))
+    )]
+    #[allow(dead_code)]
+    struct EachChecked<T: InputType> {
+        refuse: Option<i32>,
+        first: Nothing,
+        one: T,
+        two: Nothing,
+        three: T,
+        last: Nothing,
+    }
+
+    /// A struct that is written up to any of its fields when that one is wrong or panics,
+    /// with fields that take no room, and of a type with a parameter.
+    #[test]
+    fn what_is_before_any_field_is_dropped() {
+        let _all = ALL.lock().unwrap();
+        let right = value!({"first": "", "one": "1", "two": "", "three": "3", "last": ""});
+        let first = (&right, 5);
+        check_drops_in_all::<Each<Tracked>>(&right, 5, true, first);
+        check_drops_in_all::<Each<Nothing>>(&right, 5, true, first);
+        check_drops_in_all::<EachChecked<Tracked>>(&right, 5, true, first);
+        check_drops_in_all::<EachChecked<Nothing>>(&right, 5, true, first);
+
+        let with = |name: &str, field: Value| {
+            let Value::Object(mut fields) = right.clone() else {
+                panic!("it is one");
+            };
+            fields.insert(Name::new(name), field);
+            Value::Object(fields)
+        };
+        for (made, name) in ["first", "one", "two", "three", "last"].iter().enumerate() {
+            for wrong in [value!(1), value!("panic")] {
+                let value = with(name, wrong);
+                check_drops_in_all::<Each<Tracked>>(&value, made, false, first);
+                check_drops_in_all::<Each<Nothing>>(&value, made, false, first);
+                check_drops_in_all::<EachChecked<Tracked>>(&value, made, false, first);
+                check_drops_in_all::<EachChecked<Nothing>>(&value, made, false, first);
+            }
+        }
+        for refuse in [1, 2] {
+            let value = with("refuse", value!(refuse));
+            check_drops_in_all::<EachChecked<Tracked>>(&value, 5, false, first);
+            check_drops_in_all::<EachChecked<Nothing>>(&value, 5, false, first);
+        }
+        check_drops::<Vec<Nothing>>(value!(["", "", ""]), 3, true);
+        check_drops::<Vec<Nothing>>(value!(["", "", 1]), 2, false);
+        check_drops::<Vec<Nothing>>(value!(["", "", "panic"]), 2, false);
+    }
+
+    #[derive(InputObject)]
+    #[graphql(internal)]
+    #[allow(dead_code)]
+    struct Outer {
+        one: Tracked,
+        #[graphql(flatten)]
+        inner: Inner,
+        three: Tracked,
+    }
+
+    #[derive(InputObject)]
+    #[graphql(internal)]
+    struct Inner {
+        one: Tracked,
+        #[allow(dead_code)]
+        two: Tracked,
+    }
+
+    /// A key that two objects read, as one is flattened into the other.
+    #[test]
+    fn a_field_of_two_objects() {
+        let _all = ALL.lock().unwrap();
+        let right = value!({"one": "1", "two": "2", "three": "3"});
+        let first = (&right, 4);
+        check_drops_in_all::<Outer>(&right, 4, true, first);
+        for (value, made) in [
+            (value!({"one": "1", "two": 2, "three": "3"}), 2),
+            (value!({"one": "1", "two": "panic", "three": "3"}), 2),
+            (value!({"one": "1", "two": "2", "three": 3}), 3),
+            (value!({"one": "1", "two": "2", "three": "panic"}), 3),
+        ] {
+            check_drops_in_all::<Outer>(&value, made, false, first);
+            // Larger than a value, so the list grows on the way, with those in it.
+            assert!(size_of::<Outer>() > size_of::<Value>());
+            let mut list = vec![right.clone(); 30];
+            check_drops::<Vec<Outer>>(Value::List(list.clone()), 120, true);
+            list.push(value);
+            check_drops::<Vec<Outer>>(Value::List(list), 120 + made, false);
+        }
+    }
+
+    /// JSON can have a key twice. The last one counts, and is read once.
+    #[test]
+    fn a_key_that_is_there_twice() {
+        let _all = ALL.lock().unwrap();
+        let json = r#"{"one": "1", "two": "2", "one": "3"}"#;
+        let value: Value = graphql_turbo_value::json::from_str(json).unwrap();
+        let read = Inner::read_value(&mut Supplied::from(Some(value.clone())));
+        assert_eq!(read.ok().unwrap().one.0, "3");
+        check_drops::<Inner>(value, 2, true);
+    }
+
+    /// It takes no room.
+    #[derive(Enum, Copy, Clone, Debug, Eq, PartialEq)]
+    #[graphql(internal)]
+    enum Only {
+        One,
+    }
+
+    /// Of more than one byte, most of which `One` leaves zero.
+    #[derive(Enum, Copy, Clone, Debug, Eq, PartialEq)]
+    #[graphql(internal)]
+    #[repr(u32)]
+    enum Large {
+        One = 1,
+        Most = u32::MAX,
+    }
+
+    #[test]
+    fn enums_of_other_sizes() {
+        assert_eq!((size_of::<Only>(), size_of::<Large>()), (0, 4));
+        let names = Value::List(vec![Value::Enum(Name::new("ONE")), Value::Null]);
+        assert_eq!(list_of(&names).ok(), Some(vec![Some(Only::One), None]));
+        assert_eq!(list_of(&names).ok(), Some(vec![Some(Large::One), None]));
+        assert!(list_of::<Only>(&names).is_err());
+        let names = Value::List(
+            ["ONE", "MOST"]
+                .map(|name| Value::Enum(Name::new(name)))
+                .into(),
+        );
+        assert_eq!(list_of(&names).ok(), Some(vec![Large::One, Large::Most]));
+        assert!(list_of::<Only>(&names).is_err());
+    }
+
+    // Miri takes minutes for the sizes that fill a stack, and has no use for them: what it
+    // looks for is a write beyond a place or to one that is not there. For that, a field
+    // that is larger than any register and a list and a box in each other a few times do.
+    const WIDTH: usize = if cfg!(miri) { 8 } else { 1024 };
+
     /// Several values of the stack would be needed to have it there for each step.
     #[derive(Clone)]
-    struct Wide([u64; 1024]);
+    struct Wide([u64; WIDTH]);
 
     impl Default for Wide {
         fn default() -> Self {
-            Self([7; 1024])
+            Self([7; WIDTH])
         }
     }
 
@@ -4682,7 +4886,7 @@ mod tests {
                 let mut next = Some(&*object);
                 let mut count = 0;
                 while let Some((wide, more)) = next.map(T::parts) {
-                    assert_eq!(wide.0[1023], 7);
+                    assert_eq!(wide.0[WIDTH - 1], 7);
                     next = more;
                     count += 1;
                 }
@@ -4694,7 +4898,11 @@ mod tests {
             });
         }
 
-        const MOST: usize = graphql_turbo_value::json::MAX_DEPTH;
+        const MOST: usize = if cfg!(miri) {
+            6
+        } else {
+            graphql_turbo_value::json::MAX_DEPTH
+        };
         check::<Deep>(false, MOST);
         check::<Deep>(true, MOST / 2);
         check::<DeepChecked>(false, MOST);
@@ -4709,7 +4917,8 @@ mod tests {
     /// The numbers that are read in one go, and those that are not.
     #[test]
     fn lists_of_numbers() {
-        for len in [0, 1, 2, 255, 256, 257, 5000] {
+        let most = if cfg!(miri) { 257 } else { 5000 };
+        for len in [0, 1, 2, 255, 256, 257, most] {
             let numbers: Vec<i32> = (0..len).map(|number| number - 100).collect();
             let value = Value::from(numbers.clone());
             assert_eq!(list_of::<i32>(&value).ok(), Some(numbers.clone()));
