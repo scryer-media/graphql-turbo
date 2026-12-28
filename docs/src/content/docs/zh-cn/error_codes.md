@@ -77,7 +77,7 @@ assert_eq!(ErrorCode::from_wire("QUERY_TOO_DEEP"), Some(ErrorCode::QueryTooDeep)
 | `RESPONSE_TOO_LARGE` | 422 | `limit_response_bytes` |
 | `TOO_MANY_LOOKAHEAD_SELECTIONS` | 422 | `limit_response_bytes`，针对 resolver 查看的选择 |
 | `BATCH_TOO_LARGE` | 422 | `max_batch_size` |
-| `TOO_MANY_OPERATIONS` | — | WebSocket 的 `max_operations` 和 `max_operations_size` |
+| `TOO_MANY_OPERATIONS` | — | `WebSocketOptions` 的 `max_operations` 和 `max_operations_size` |
 
 ## HTTP
 

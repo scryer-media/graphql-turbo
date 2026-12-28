@@ -24,6 +24,7 @@ macro_rules! wire_names {
             $($(#[$doc])* $variant,)*
         }
 
+        #[allow(dead_code, reason = "a list of this crate alone may not need all of it")]
         impl $list {
             /// All of them.
             pub const ALL: &[Self] = &[$(Self::$variant),*];
@@ -48,6 +49,9 @@ macro_rules! wire_names {
         }
     };
 }
+
+#[cfg(feature = "resolvers")]
+pub(crate) use wire_names;
 
 wire_names! {
     /// What went wrong, for a client to decide on.

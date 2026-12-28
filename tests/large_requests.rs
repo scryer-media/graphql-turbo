@@ -126,7 +126,7 @@ async fn a_lot_of_subscriptions() {
     }
     let mut seen = vec![false; 5_000];
     for _ in 0..5_000 {
-        let message = socket.next().await.unwrap().unwrap_text();
+        let message = socket.next().await.unwrap().into_text().unwrap();
         let message: serde_json::Value = serde_json::from_str(&message).unwrap();
         assert_eq!(message["type"], "next");
         let row = message["payload"]["data"]["row"].as_u64().unwrap();

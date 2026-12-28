@@ -6,7 +6,10 @@
 #![cfg(feature = "ws")]
 
 use axum::{Router, serve::Listener};
-use graphql_turbo::{EmptyMutation, EmptySubscription, Object, Schema, http::RequestOptions};
+use graphql_turbo::{
+    EmptyMutation, EmptySubscription, Object, Schema,
+    http::{RequestOptions, WebSocketOptions},
+};
 use graphql_turbo_axum::{GraphQLOptions, GraphQLSubscription};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt, DuplexStream, duplex},
@@ -130,8 +133,8 @@ async fn a_message_longer_than_the_buffer_arrives_whole() {
     let length = MAX - message(0).len();
     for service in [
         service(),
-        service().read_buffer_size(0),
-        service().read_buffer_size(64 * 1024),
+        service().options(WebSocketOptions::default().read_buffer_size(0)),
+        service().options(WebSocketOptions::default().read_buffer_size(64 * 1024)),
     ] {
         let server = serve(service, MAX);
         let mut client = connect(&server).await;

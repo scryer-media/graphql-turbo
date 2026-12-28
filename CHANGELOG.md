@@ -39,10 +39,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - axum, actix-web: `GraphQLSubscription` refuses a connection that a web page of
   another host or port opens, with status 403, before `request_data` is called. If your
   pages have another origin than the server, or a proxy changes `Host`, set the origins
-  with `origin_policy(OriginPolicy::listed(["https://example.com"])?)`, or
-  `OriginPolicy::any()` for a server that does not go by cookies. Clients that send no
+  with `WebSocketOptions::origin_policy(OriginPolicy::listed(["https://example.com"])?)`,
+  or `OriginPolicy::any()` for a server that does not go by cookies. Clients that send no
   `Origin` are accepted as before. A handler that makes a `GraphQLWebSocket` itself
   calls `OriginPolicy::check`.
+- axum, actix-web: a WebSocket message that a client sends as one frame has at most 1 MiB,
+  and the connection ends for a larger one. With axum it could have 16 MiB. A message of
+  several frames can have `max_json_size`, which is 16 MiB. If your clients send longer
+  messages without splitting them, set `WebSocketOptions::max_frame_size`.
+- axum, actix-web: the server asks the client of a WebSocket every 30 seconds whether it is
+  there, and closes the connection with the code 3008 if nothing came until the next time.
+  Clients of `graphql-transport-ws` get a `ping` message and have to answer it, and those
+  of the older protocol a ping frame and `ka` messages. axum did not ask by default, and
+  actix-web sent a ping frame every 5 seconds. `keepalive_interval(None)` turns this off.
+  A proxy has to keep a connection for longer than the interval.
+- axum, actix-web: the settings of WebSockets are in `http::WebSocketOptions`, which
+  `GraphQLSubscription::options` takes: `on_connection_init`, `on_ping`,
+  `connection_init_timeout`, `max_operations`, `max_operations_size`, `origin_policy` and
+  `read_buffer_size` were methods of `GraphQLSubscription`. `keepalive_timeout` is
+  `keepalive_interval`. `GraphQLWebSocket` of axum has `options` too, and keeps `with_data`,
+  `on_connection_init` and `on_ping`.
+- actix-web: a `MultipartOptions` in `app_data` is not read. Put it into the
+  `RequestOptions` there with `RequestOptions::multipart`.
+- axum: a client that names both WebSocket protocols gets `graphql-transport-ws`, as with
+  actix-web. It got the one that it named first.
+- A `Content-Type` that has other characters than those of ASCII is refused with status 415
+  in both integrations.
+- `http::WsMessage::Close` has a `WsCloseCode` in place of a number, and `code()` of it is
+  the number. `into_text` and `into_close` return an `Option` and take the place of
+  `unwrap_text` and `unwrap_close`, which could panic. `WsMessage` has the variants `Ping`
+  and `Pong`, which only a `WebSocketConnection` sends.
 - An operation is refused if it selects a field twice under one response name with
   differing executable directives: the names, the arguments and the order have to be the
   same, `@skip` and `@include` aside. Such a field is resolved once, and the directives of
@@ -323,13 +349,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - axum: an open WebSocket on which nothing happens takes 6 KB. It took 133 KB, nearly all
   of it for what is read of the client at once, which is 4 KiB now and was 128 KiB. An
   event for one subscription on each of 1,000 connections takes 11,200 instructions, from
-  27,000. `GraphQLSubscription::read_buffer_size` sets another size. A handler of your own
+  27,000. `WebSocketOptions::read_buffer_size` sets another size. A handler of your own
   with `GraphQLWebSocket` sets `WebSocketUpgrade::read_buffer_size`.
 - actix-web: a client that sends many messages over a WebSocket at once does not wait up
   to 5 seconds for the server to read on.
 - actix-web: a message over a WebSocket that comes in one frame has the limit
-  `max_json_size`, as one in several frames. A frame of more than 1 MiB ended the
-  connection without a close code. The code is 1009 now, for a message above the limit.
+  `max_json_size`, as one in several frames, if `max_frame_size` is as high. A frame of
+  more than 1 MiB ended the connection without a close code. The code is 1009 now.
 - `GET` requests: an empty `variables`, `extensions` or `operationName` is as good as
   none. It was an error.
 - A client that wants `application/graphql-response+json`, or any type by a range such as
@@ -479,7 +505,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `Response::take_headers_beside_body`, for an integration that sends a response in
   a body of another type than JSON.
 - `http::accepts_multipart_mixed`, which takes every value of `Accept`.
-- `http::OriginPolicy` and `GraphQLSubscription::origin_policy`, for which web pages may
+- `http::WsTransport`, `WebSocketConnection` and `IncomingRequest`, for an integration of
+  another server: it converts frames, requests and responses, and all else is in this crate.
+- `GraphQL::options` of the actix-web integration, as for axum.
+- `http::OriginPolicy` and `WebSocketOptions::origin_policy`, for which web pages may
   open a WebSocket: `OriginPolicy::same_host()`, the default, `listed(..)` or `any()`.
   `InvalidOrigin::index` says which entry of a list is no origin.
 - `limit_waiting` of both schema builders says how many fields and items of a request, or
@@ -613,9 +642,8 @@ Changes made to that work since are listed in the sections below.
   a stream that are `Send` and `'static`, and `serve` returns a `BoxFuture`.
 - `GraphQL` of the axum integration has `request_data`, which puts data that comes
   from the headers, the URI or the extensions of the HTTP request into each GraphQL
-  request. `GraphQLSubscription` has it too, for each connection, and
-  `on_connection_init`, `on_ping`, `connection_init_timeout`, `keepalive_timeout` and
-  `max_operations`, as `GraphQLWebSocket` does. A server that uses these in place of
+  request. `GraphQLSubscription` has it too, for each connection, and `options`
+  for all else of a connection. A server that uses these in place of
   handlers of its own compiles less: the crate of `benches/compile-server` has 80,037
   lines of LLVM IR, and 105,832 with handlers for two of its four routes. rustc 1.97.1
   takes 3.39 billion instructions for it on an Apple M5 Max, and 4.64 with these.
@@ -1461,7 +1489,7 @@ of the protocol:
   old one.
 - 4429 for a second `connection_init`, also while the first one is not accepted
   yet.
-- 3008 for a client that says nothing in the time of `keepalive_timeout`, also if
+- 3008 for a client that says nothing in the time of `keepalive_interval`, also if
   the last thing it said had no answer. It stayed connected then.
 
 And with both protocols:
@@ -1497,9 +1525,8 @@ And with both protocols:
   messages wait while a callback runs.
 - A `complete` of the client is not answered with another one. The older protocol
   still answers `stop`.
-- With the older protocol, `keepalive_timeout` sets how often a `ka` message is
-  sent, the first one directly after the connection is accepted. It used to close
-  a connection on which the client sent nothing.
+- With the older protocol, a `ka` message is sent directly after the connection is
+  accepted and then twice in each `keepalive_interval`.
 - A callback `on_ping` that takes long does not hold back the responses.
 - A reason to close is cut off where it does not fit into the frame.
 - The payload of a WebSocket message `pong` is not kept, as nothing reads it:
@@ -2333,8 +2360,7 @@ Documents that are read differently:
 - `GraphQLRejection` of the axum integration holds an `http::RequestRefusal`, and
   the rejection of the extractors has to be made from one.
 - `RequestOptions` are set in axum with the layer `GraphQLOptions(options)` or
-  with `GraphQL::options`, and in actix-web with `app_data`. In actix-web
-  `MultipartOptions` in `app_data` are used where there are no `RequestOptions`.
+  with `GraphQL::options`, and in actix-web with `app_data` or `GraphQL::options`.
 - A method other than `GET` and `POST` is answered with status 405 and `Allow:
   GET, POST`. The axum integration used to read a request of any other method.
 - `GraphQLSubscription` and `GraphQLWebSocket` close a connection that is not
