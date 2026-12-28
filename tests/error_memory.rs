@@ -13,7 +13,7 @@ mod counting;
 use counting::Start;
 use futures_util::FutureExt;
 use graphql_turbo::{
-    EmptyMutation, EmptySubscription, Error, Object, PathSegment, Pos, Result, Schema,
+    EmptyMutation, EmptySubscription, Error, Object, PathSegment, Pos, Result, Schema, ServerError,
 };
 
 const ERRORS: usize = 10_000;
@@ -68,4 +68,16 @@ fn an_error_takes_little_memory() {
         println!("{query}: {each}");
         assert!(each <= most, "{query}: {each}");
     }
+}
+
+#[test]
+fn the_errors_are_not_copied_to_the_response() {
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+    let start = Start::now();
+    let response = schema.execute("{ rows { fails } }").now_or_never().unwrap();
+    let cost = start.cost();
+    assert_eq!(response.errors.len(), ERRORS);
+    // A copy is there at the same time as what it is a copy of.
+    let more = (cost.peak - cost.kept) / ERRORS as i64;
+    assert!(more < size_of::<ServerError>() as i64, "{more}");
 }

@@ -225,7 +225,13 @@ impl Answer {
         is_event: bool,
     ) {
         if let Some(errors) = self.errors.get() {
-            response.errors.append(&mut errors.lock().unwrap());
+            let mut errors = std::mem::take(&mut *errors.lock().unwrap());
+            if response.errors.is_empty() {
+                errors.shrink_to_fit();
+                response.errors = errors;
+            } else {
+                response.errors.append(&mut errors);
+            }
         }
         counters.add_bytes(uncounted);
         if let Err(err) = counters.check(limits) {
