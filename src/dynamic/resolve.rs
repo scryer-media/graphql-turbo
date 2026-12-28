@@ -15,8 +15,9 @@ use crate::{
     apart::{apart, boxed},
     budget::side_by_side::{Child, Siblings, one_by_one, side_by_side},
     dynamic::{
-        FieldFuture, FieldValue, Object, ObjectAccessor, ResolverContext, Schema, Type, TypeRef,
+        FieldFuture, FieldValue, Object, ObjectAccessor, ResolverContext, Type, TypeRef, Types,
         field::FieldValueInner, input_value::given_arguments, read::read_arguments,
+        request::root_value,
     },
     extensions::ResolveInfo,
     hash::{HashSet, IndexMap},
@@ -26,7 +27,8 @@ use crate::{
         Selection,
         plan::{Difference, QueryField},
     },
-    resolver_utils::{INT_TOO_WIDE, WriteScope, resolve_field_with_hooks},
+    resolver_utils::{INT_TOO_WIDE, Root, WriteScope, resolve_field_with_hooks},
+    schema::no_object,
     types::{
         check_introspection, introspection_only, resolve_schema, resolve_service, resolve_type,
     },
@@ -87,8 +89,28 @@ fn note(ctx: &Context<'_>, len: usize) -> ServerResult<()> {
     WriteScope::new(ctx).add_bytes(len).map_err(|err| *err)
 }
 
-pub(crate) async fn resolve_container<'a>(
-    schema: &'a Schema,
+/// Resolves the object that an operation starts at.
+pub(crate) async fn resolve_root(
+    types: &Types,
+    ctx: &ContextSelectionSet<'_>,
+    root: Root,
+) -> ServerResult<Value> {
+    let registry = &ctx.schema_env.registry;
+    let name = match root {
+        Root::Query => Some(&registry.query_type),
+        Root::Mutation => registry.mutation_type.as_ref(),
+    };
+    let object = name.and_then(|name| types.by_name.get(name));
+    let object = object.and_then(Type::as_object).ok_or_else(no_object)?;
+    let value = root_value(ctx.query_env);
+    let serial = root == Root::Mutation;
+    let groups = Groups::default();
+    let value = resolve_container(types, object, ctx, &groups, value, serial).await?;
+    Ok(value.unwrap_or_default())
+}
+
+async fn resolve_container<'a>(
+    types: &'a Types,
     object: &'a Object,
     ctx: &'a ContextSelectionSet<'a>,
     groups: &'a Groups,
@@ -102,7 +124,7 @@ pub(crate) async fn resolve_container<'a>(
         .add_bytes(object_len(fields.len()))
         .map_err(|err| *err)?;
     let container = Container {
-        schema,
+        types,
         object,
         ctx,
         parent_value,
@@ -153,7 +175,7 @@ fn group_fields(
 
 /// An object whose fields are resolved.
 struct Container<'a> {
-    schema: &'a Schema,
+    types: &'a Types,
     object: &'a Object,
     ctx: &'a ContextSelectionSet<'a>,
     parent_value: &'a FieldValue<'a>,
@@ -223,7 +245,7 @@ impl<'a> Container<'a> {
         query_field: QueryField,
         merged: &'a Merged,
     ) -> BoxFuture<'a, ServerResult<Value>> {
-        let (schema, object, parent_value) = (self.schema, self.object, self.parent_value);
+        let (types, object, parent_value) = (self.types, self.object, self.parent_value);
         let ctx = self.ctx.with_field(&merged.field);
         let groups = &merged.groups;
         boxed(|| async move {
@@ -240,7 +262,7 @@ impl<'a> Container<'a> {
                     let known = &AtomicU64::new(0);
                     let resolve_fut = apart(|| {
                         run_query_field(
-                            schema,
+                            types,
                             object,
                             ctx,
                             groups,
@@ -265,14 +287,14 @@ impl<'a> Container<'a> {
         field_def: &'a crate::dynamic::Field,
         merged: &'a Merged,
     ) -> BoxFuture<'a, ServerResult<Value>> {
-        let (schema, object, parent_value) = (self.schema, self.object, self.parent_value);
+        let (types, object, parent_value) = (self.types, self.object, self.parent_value);
         let ctx = self.ctx.with_field(&merged.field);
         let groups = &merged.groups;
         boxed(|| async move {
             let ctx = &ctx;
             let known = &AtomicU64::new(0);
             let resolve_fut =
-                apart(|| run_field(schema, object, ctx, groups, parent_value, field_def, known));
+                apart(|| run_field(types, object, ctx, groups, parent_value, field_def, known));
             futures_util::pin_mut!(resolve_fut);
             let type_name = Cow::Borrowed(object.name.as_ref());
             let result =
@@ -290,7 +312,7 @@ fn is_nullable(field: QueryField) -> bool {
 }
 
 async fn run_query_field<'a>(
-    schema: &'a Schema,
+    types: &'a Types,
     object: &'a Object,
     ctx: &'a Context<'a>,
     groups: &'a Groups,
@@ -303,7 +325,7 @@ async fn run_query_field<'a>(
         QueryField::Type => resolve_type(ctx).await?,
         QueryField::Service => resolve_service(ctx).await?,
         QueryField::Entities => {
-            let value = apart(|| call_entity_resolver(schema, ctx, parent_value)).await?;
+            let value = apart(|| call_entity_resolver(types, ctx, parent_value)).await?;
             let unwanted = ctx.query_env.extensions.unwanted(
                 known,
                 &object.name,
@@ -311,7 +333,7 @@ async fn run_query_field<'a>(
                 ctx.is_for_introspection,
             );
             let ty = TypeRef::named_list_nn("_Entity");
-            return resolve(schema, ctx, groups, &ty, value.as_ref(), unwanted).await;
+            return resolve(types, ctx, groups, &ty, value.as_ref(), unwanted).await;
         }
     };
     // `finish_field` notes a null.
@@ -322,12 +344,12 @@ async fn run_query_field<'a>(
 }
 
 async fn call_entity_resolver<'a>(
-    schema: &'a Schema,
+    types: &'a Types,
     ctx: &'a Context<'a>,
     parent_value: &'a FieldValue<'a>,
 ) -> ServerResult<Option<FieldValue<'a>>> {
     let located = |err: Error| ctx.set_error_path(err.into_server_error(ctx.item.pos));
-    let resolver = schema.0.entity_resolver.as_ref().ok_or_else(|| {
+    let resolver = types.entity_resolver.as_ref().ok_or_else(|| {
         located(Error::coded(
             ErrorCode::InternalServerError,
             "internal: missing entity resolver",
@@ -346,7 +368,7 @@ async fn call_entity_resolver<'a>(
 
 /// Calls the resolver of a field, and resolves what it returns.
 async fn run_field<'a>(
-    schema: &'a Schema,
+    types: &'a Types,
     object: &'a Object,
     ctx: &'a Context<'a>,
     groups: &'a Groups,
@@ -354,18 +376,18 @@ async fn run_field<'a>(
     field_def: &'a crate::dynamic::Field,
     known: &'a AtomicU64,
 ) -> ServerResult<Option<Value>> {
-    let value = apart(|| call_field(schema, ctx, parent_value, field_def)).await?;
+    let value = apart(|| call_field(types, ctx, parent_value, field_def)).await?;
     let unwanted = ctx.query_env.extensions.unwanted(
         known,
         &object.name,
         &field_def.name,
         ctx.is_for_introspection,
     );
-    resolve(schema, ctx, groups, &field_def.ty, value.as_ref(), unwanted).await
+    resolve(types, ctx, groups, &field_def.ty, value.as_ref(), unwanted).await
 }
 
 async fn call_field<'a>(
-    schema: &'a Schema,
+    types: &'a Types,
     ctx: &'a Context<'a>,
     parent_value: &'a FieldValue<'a>,
     field_def: &'a crate::dynamic::Field,
@@ -374,7 +396,7 @@ async fn call_field<'a>(
     apart(|| field_def.guards.check(ctx))
         .await
         .map_err(located)?;
-    let args = read_arguments(schema, ctx, &field_def.arguments)?;
+    let args = read_arguments(types, ctx, &field_def.arguments)?;
     match (field_def.resolver_fn)(ResolverContext {
         ctx,
         args,
@@ -506,7 +528,7 @@ pub(super) fn collect_fields(
 /// Resolves a value of a field. The `unwanted` extensions are not told of the items in
 /// it.
 pub(crate) fn resolve<'a>(
-    schema: &'a Schema,
+    types: &'a Types,
     ctx: &'a Context<'a>,
     groups: &'a Groups,
     type_ref: &'a TypeRef,
@@ -515,30 +537,30 @@ pub(crate) fn resolve<'a>(
 ) -> BoxFuture<'a, ServerResult<Option<Value>>> {
     match (type_ref, value) {
         (TypeRef::NonNull(type_ref), value) => boxed(|| async move {
-            let value = resolve(schema, ctx, groups, type_ref, value, unwanted).await?;
+            let value = resolve(types, ctx, groups, type_ref, value, unwanted).await?;
             not_null(value, ctx)
         }),
         (_, None | Some(FieldValue(FieldValueInner::Value(Value::Null)))) => {
             Box::pin(ready(Ok(None)))
         }
         (TypeRef::Named(type_name), Some(value)) => boxed(|| async move {
-            match complete(schema, ctx, &schema.0.types[type_name.as_ref()], value)? {
+            match complete(types, ctx, &types.by_name[type_name.as_ref()], value)? {
                 Completed::Leaf(value) => Ok(Some(value)),
                 Completed::Object(object, value) => {
                     let ctx = &ctx.with_selection_set(&ctx.item.node.selection_set);
-                    apart(|| resolve_container(schema, object, ctx, groups, value, false)).await
+                    apart(|| resolve_container(types, object, ctx, groups, value, false)).await
                 }
             }
         }),
         (TypeRef::List(type_ref), Some(FieldValue(FieldValueInner::List(values)))) => {
-            boxed(|| resolve_list(schema, ctx, groups, type_ref, values, unwanted))
+            boxed(|| resolve_list(types, ctx, groups, type_ref, values, unwanted))
         }
         (
             TypeRef::List(type_ref),
             Some(FieldValue(FieldValueInner::Value(Value::List(values)))),
         ) => boxed(|| async move {
             let values: Vec<_> = values.iter().cloned().map(FieldValue::value).collect();
-            apart(|| resolve_list(schema, ctx, groups, type_ref, &values, unwanted)).await
+            apart(|| resolve_list(types, ctx, groups, type_ref, &values, unwanted)).await
         }),
         (TypeRef::List(_), Some(_)) => {
             boxed(|| async move { Err(internal(ctx, "internal: expects an array")) })
@@ -565,7 +587,7 @@ fn internal(ctx: &Context<'_>, message: impl Into<String>) -> ServerError {
 }
 
 async fn resolve_list<'a>(
-    schema: &'a Schema,
+    types: &'a Types,
     ctx: &'a Context<'a>,
     groups: &'a Groups,
     type_ref: &'a TypeRef,
@@ -580,11 +602,11 @@ async fn resolve_list<'a>(
             return Ok(Child::Nothing);
         };
         let ctx = ctx.with_index(at);
-        if !is_told && let Some(result) = resolve_now(schema, &ctx, type_ref, value) {
+        if !is_told && let Some(result) = resolve_now(types, &ctx, type_ref, value) {
             return finish_field(result, &ctx, type_ref.is_nullable()).map(Child::Done);
         }
         Ok(Child::Waits(boxed(|| {
-            resolve_item(schema, ctx, groups, type_ref, value, unwanted)
+            resolve_item(types, ctx, groups, type_ref, value, unwanted)
         })))
     };
     let (requested, limits) = (ctx.query_env.requested(), &ctx.schema_env.limits);
@@ -596,19 +618,19 @@ async fn resolve_list<'a>(
 /// An item that has nothing to wait for: a null, a scalar or an enum.
 #[cfg_attr(unoptimized, inline(never))]
 fn resolve_now(
-    schema: &Schema,
+    types: &Types,
     ctx: &Context<'_>,
     type_ref: &TypeRef,
     value: &FieldValue<'_>,
 ) -> Option<ServerResult<Option<Value>>> {
     match type_ref {
         TypeRef::NonNull(type_ref) => {
-            let result = resolve_now(schema, ctx, type_ref, value)?;
+            let result = resolve_now(types, ctx, type_ref, value)?;
             Some(result.and_then(|value| not_null(value, ctx)))
         }
         _ if matches!(value.0, FieldValueInner::Value(Value::Null)) => Some(Ok(None)),
-        TypeRef::Named(type_name) => match &schema.0.types[type_name.as_ref()] {
-            ty @ (Type::Scalar(_) | Type::Enum(_)) => match complete(schema, ctx, ty, value) {
+        TypeRef::Named(type_name) => match &types.by_name[type_name.as_ref()] {
+            ty @ (Type::Scalar(_) | Type::Enum(_)) => match complete(types, ctx, ty, value) {
                 Ok(Completed::Leaf(value)) => Some(Ok(Some(value))),
                 Ok(Completed::Object(..)) => None,
                 Err(err) => Some(Err(err)),
@@ -620,14 +642,14 @@ fn resolve_now(
 }
 
 async fn resolve_item<'a>(
-    schema: &'a Schema,
+    types: &'a Types,
     ctx: Context<'a>,
     groups: &'a Groups,
     type_ref: &'a TypeRef,
     value: &'a FieldValue<'a>,
     unwanted: u32,
 ) -> ServerResult<Value> {
-    let resolve = resolve(schema, &ctx, groups, type_ref, Some(value), unwanted);
+    let resolve = resolve(types, &ctx, groups, type_ref, Some(value), unwanted);
     let result = if ctx.query_env.extensions.tells(unwanted) {
         apart(|| tell_item(&ctx, type_ref, resolve, unwanted)).await
     } else {
@@ -667,7 +689,7 @@ enum Completed<'a> {
 }
 
 fn complete<'a>(
-    schema: &'a Schema,
+    types: &'a Types,
     ctx: &Context<'_>,
     field_type: &'a Type,
     value: &'a FieldValue<'a>,
@@ -727,8 +749,10 @@ fn complete<'a>(
             }
         }
         (Type::Interface(interface), FieldValueInner::WithType { value, ty }) => {
-            let types = &schema.0.env.registry.types;
-            let possible = types
+            let possible = ctx
+                .schema_env
+                .registry
+                .types
                 .get(&interface.name)
                 .and_then(|meta_type| meta_type.possible_types());
             if !possible.is_some_and(|types| types.contains(ty.as_ref())) {
@@ -740,7 +764,7 @@ fn complete<'a>(
                     ),
                 ));
             }
-            Ok(Completed::Object(object_named(schema, ctx, ty)?, value))
+            Ok(Completed::Object(object_named(types, ctx, ty)?, value))
         }
         (Type::Interface(interface), _) => Err(internal(
             ctx,
@@ -759,7 +783,7 @@ fn complete<'a>(
                     ),
                 ));
             }
-            Ok(Completed::Object(object_named(schema, ctx, ty)?, value))
+            Ok(Completed::Object(object_named(types, ctx, ty)?, value))
         }
         (Type::Union(union), _) => Err(internal(
             ctx,
@@ -780,8 +804,8 @@ fn complete<'a>(
 }
 
 /// The object that a value of an interface or a union says that it is.
-fn object_named<'a>(schema: &'a Schema, ctx: &Context<'_>, ty: &str) -> ServerResult<&'a Object> {
-    let Some(object_type) = schema.0.types.get(ty) else {
+fn object_named<'a>(types: &'a Types, ctx: &Context<'_>, ty: &str) -> ServerResult<&'a Object> {
+    let Some(object_type) = types.by_name.get(ty) else {
         let message = format!("internal: object \"{}\" does not registered", ty);
         return Err(internal(ctx, message));
     };

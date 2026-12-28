@@ -14,7 +14,9 @@ use futures_util::{
     stream::{BoxStream, FuturesOrdered, StreamExt},
 };
 
-use super::{Checks, ErrorMapper, Schema, SchemaInner};
+use super::{Checks, ErrorMapper, Kind, Schema, SchemaInner};
+#[cfg(feature = "dynamic-schema")]
+use crate::dynamic::{resolve_root, run_dynamic_subscription};
 #[cfg(feature = "persisted-queries")]
 use crate::persisted_queries::{LoadError, PersistedQueryManifest};
 use crate::{
@@ -35,7 +37,7 @@ use crate::{
     persisted_queries::{Lookup, Origin, PersistedQueryError},
     registry::Registry,
     request::{parse_document, share_limits},
-    resolver_utils::{Root, Viewed, resolve_object},
+    resolver_utils::{Root, resolve_object},
     response_stream::ResponseStream,
     subscription::{Begun, Responses, run_subscription},
     types::introspection_only,
@@ -65,11 +67,7 @@ where
         &self,
         manifest: PersistedQueryManifest,
     ) -> Result<(), LoadError> {
-        let schema = &self.0;
-        schema
-            .checks
-            .persisted
-            .load(manifest, &schema.env.registry, &schema.checks)
+        self.0.load_persisted_queries(manifest)
     }
 
     /// Execute a GraphQL query.
@@ -148,12 +146,28 @@ impl DynExecutor for SchemaInner {
 }
 
 impl SchemaInner {
+    #[cfg(feature = "persisted-queries")]
+    pub(crate) fn load_persisted_queries(
+        &self,
+        manifest: PersistedQueryManifest,
+    ) -> Result<(), LoadError> {
+        let checks = &self.checks;
+        checks.persisted.load(manifest, &self.env.registry, checks)
+    }
+
     fn create_extensions(&self, session_data: SharedData) -> Extensions {
         Extensions::new(&self.extensions, self.env.clone(), session_data)
     }
 
     async fn execute_once(&self, env: &QueryEnv, execute_data: Option<&Data>) -> Response {
-        // execute
+        let registry = &self.env.registry;
+        let root = match env.prepared.operation.node.ty {
+            OperationType::Query => Root::Query,
+            // An extension can let one pass that the checks do not.
+            ty @ OperationType::Mutation if registry.mutation_type.is_none() => return no_root(ty),
+            OperationType::Mutation => Root::Mutation,
+            OperationType::Subscription => return no_stream(),
+        };
         let ctx = ContextBase {
             path_node: None,
             is_for_introspection: false,
@@ -163,19 +177,19 @@ impl SchemaInner {
             execute_data,
         };
 
-        let (root, which): (&dyn Viewed, _) = match &env.prepared.operation.node.ty {
-            OperationType::Query => (&*self.objects.query, Root::Query),
-            OperationType::Mutation => (&*self.objects.mutation, Root::Mutation),
-            OperationType::Subscription => return no_stream(),
-        };
-        let view = root.viewed();
-        let res = match view.as_object() {
-            Some(object) => resolve_object(&ctx, object, Some(which)).await,
-            None => Err(ServerError::coded(
-                ErrorCode::InternalServerError,
-                "A root is not an object.",
-                None,
-            )),
+        let res = match &self.kind {
+            Kind::Rust(objects) => {
+                let view = match root {
+                    Root::Query => objects.query.viewed(),
+                    Root::Mutation => objects.mutation.viewed(),
+                };
+                match view.as_object() {
+                    Some(object) => resolve_object(&ctx, object, Some(root)).await,
+                    None => Err(no_object()),
+                }
+            }
+            #[cfg(feature = "dynamic-schema")]
+            Kind::Dynamic(types) => resolve_root(types, &ctx, root).await,
         };
 
         let mut resp = match res {
@@ -184,7 +198,12 @@ impl SchemaInner {
         }
         .http_headers(env.take_http_headers());
 
-        let uncounted = resp.data.take_uncharged();
+        let uncounted = match &self.kind {
+            Kind::Rust(_) => resp.data.take_uncharged(),
+            // All of the data was noted when it was made.
+            #[cfg(feature = "dynamic-schema")]
+            Kind::Dynamic(_) => 0,
+        };
         env.finish(&self.env, &mut resp, uncounted);
         resp
     }
@@ -192,7 +211,7 @@ impl SchemaInner {
     // The futures below are boxed here, not where they are awaited: the crate
     // that turns a future into a `dyn Future` is the one that compiles it.
 
-    fn execute(&self, mut request: Request) -> BoxFuture<'_, Response> {
+    pub(crate) fn execute(&self, mut request: Request) -> BoxFuture<'_, Response> {
         let format = request.response_format;
         let condition = std::mem::take(&mut request.condition);
         let complete = move |response| {
@@ -239,7 +258,17 @@ impl SchemaInner {
                 .unwrap_or_else(|| Extensions::new(&[], self.env.clone(), Default::default()));
             prepare_request(extensions, &mut request, &self.env.registry, &self.checks).await
         };
-        InTurn::new(prepare, move |prepared| async move {
+        InTurn::new(prepare, move |prepared| self.execute_prepared(prepared))
+    }
+
+    /// The response to a query or a mutation, or to what is refused.
+    // Not an `async fn`, which has its arguments twice: as they came, and as variables.
+    #[expect(
+        clippy::manual_async_fn,
+        reason = "an `async fn` holds its arguments twice"
+    )]
+    fn execute_prepared(&self, prepared: PreparedRequest) -> impl Future<Output = Response> + Send {
+        async move {
             let (env, cache_control) = match prepared {
                 Ok(prepared) => prepared,
                 Err(refusal) => return refusal.into_response(),
@@ -258,10 +287,13 @@ impl SchemaInner {
             env.extensions
                 .execute(env.prepared.name.as_deref(), execute)
                 .await
-        })
+        }
     }
 
-    fn execute_batch(&self, batch_request: BatchRequest) -> BoxFuture<'_, BatchResponse> {
+    pub(crate) fn execute_batch(
+        &self,
+        batch_request: BatchRequest,
+    ) -> BoxFuture<'_, BatchResponse> {
         Box::pin(async move {
             match batch_request {
                 BatchRequest::Single(request) => BatchResponse::Single(self.execute(request).await),
@@ -275,7 +307,7 @@ impl SchemaInner {
         })
     }
 
-    fn start_stream(
+    pub(crate) fn start_stream(
         self: Arc<Self>,
         request: Request,
         session_data: Arc<Data>,
@@ -299,36 +331,40 @@ impl SchemaInner {
         let begin = async move {
             let prepared =
                 prepare_request(extensions, &mut request, &self.env.registry, &self.checks);
-            let (env, cache_control) = match prepared.await {
-                Ok(prepared) => prepared,
-                Err(refusal) => return Begun::Answered(refusal.into_response()),
+            let env = match prepared.await {
+                Ok((env, _)) if env.prepared.operation.node.ty == OperationType::Subscription => {
+                    env
+                }
+                prepared => return Begun::Answered(self.execute_prepared(prepared).await),
             };
 
-            if env.prepared.operation.node.ty != OperationType::Subscription {
-                let (env, schema) = (&env, &self);
-                let execute = move |execute_data: Option<Data>| async move {
-                    schema
-                        .execute_once(env, execute_data.as_ref())
-                        .await
-                        .cache_control(cache_control)
-                };
-                let response = env
-                    .extensions
-                    .execute(env.prepared.name.as_deref(), execute);
-                return Begun::Answered(response.await.cache_control(cache_control));
+            // As with a mutation.
+            let has_root = self.env.registry.subscription_type.is_some();
+            if introspection_only(&self.env, &env) || !has_root {
+                return Begun::Answered(no_root(OperationType::Subscription));
             }
-
-            if introspection_only(&self.env, &env) || self.objects.subscription.is_empty() {
-                return Begun::Answered(no_subscription());
-            }
-            Begun::Subscribed(
-                ResponseStream::new(async move {
-                    run_subscription(&self.env, &env, &*self.objects.subscription).await;
-                })
-                .boxed(),
-            )
+            Begun::Subscribed(ResponseStream::new(self.subscribe(env)).boxed())
         };
         Responses::Beginning(Box::pin(begin)).boxed()
+    }
+
+    /// What a subscription needs until it ends, which may be for days. So it holds what
+    /// the request came to, and not the request.
+    // As above, not an `async fn`.
+    #[expect(
+        clippy::manual_async_fn,
+        reason = "an `async fn` holds its arguments twice"
+    )]
+    fn subscribe(self: Arc<Self>, env: QueryEnv) -> impl Future<Output = ()> + Send {
+        async move {
+            match &self.kind {
+                Kind::Rust(objects) => {
+                    run_subscription(&self.env, &env, &*objects.subscription).await;
+                }
+                #[cfg(feature = "dynamic-schema")]
+                Kind::Dynamic(types) => run_dynamic_subscription(types, &self.env, &env).await,
+            }
+        }
     }
 }
 
@@ -391,17 +427,27 @@ where
     }
 }
 
-/// The response to a subscription that the schema, or the request, has none for.
-pub(crate) fn no_subscription() -> Response {
+/// The error of a root that the schema was not to be finished with.
+#[cold]
+pub(crate) fn no_object() -> ServerError {
+    ServerError::coded(
+        ErrorCode::InternalServerError,
+        "A root is not an object.",
+        None,
+    )
+}
+
+/// The response to an operation that the schema, or the request, has no root for.
+fn no_root(operation: OperationType) -> Response {
     Response::from_request_errors(vec![ServerError::coded(
         ErrorCode::OperationNotSupported,
-        "Schema is not configured for subscription.",
+        format!("Schema is not configured for {operation}."),
         None,
     )])
 }
 
 /// The response to a subscription where there can only be one response.
-pub(crate) fn no_stream() -> Response {
+fn no_stream() -> Response {
     Response::from_request_errors(vec![ServerError::coded(
         ErrorCode::OperationNotSupported,
         "Subscriptions are not supported on this transport.",
@@ -411,7 +457,7 @@ pub(crate) fn no_stream() -> Response {
 
 /// The last thing that is done with a response before a transport gets it.
 #[inline]
-pub(crate) fn complete(
+fn complete(
     mut response: Response,
     format: ResponseFormat,
     error_mapper: Option<&ErrorMapper>,
@@ -422,8 +468,11 @@ pub(crate) fn complete(
     response.format(format)
 }
 
+/// What is needed to execute a request, and how long its response may be cached.
+type PreparedRequest = Result<(QueryEnv, CacheControl), Refusal>;
+
 /// Why a request is not executed.
-pub(crate) enum Refusal {
+enum Refusal {
     Errors(Vec<ServerError>),
     /// It is no query, and came with `GET`.
     NeedsPost,
@@ -431,7 +480,7 @@ pub(crate) enum Refusal {
 }
 
 impl Refusal {
-    pub(crate) fn into_response(self) -> Response {
+    fn into_response(self) -> Response {
         match self {
             Self::Errors(errors) => Response::from_request_errors(errors),
             Self::NeedsPost => Response::needs_post(),
@@ -571,12 +620,12 @@ fn call<T>(f: impl FnOnce() -> T) -> T {
 
 /// The future of a request has room for this one in it, so it holds little: there is
 /// only a pointer to what an extension or a store does.
-pub(crate) async fn prepare_request(
+async fn prepare_request(
     mut extensions: Extensions,
     request: &mut Request,
     registry: &Registry,
     checks: &Checks,
-) -> Result<(QueryEnv, CacheControl), Refusal> {
+) -> PreparedRequest {
     if !extensions.is_empty() {
         extensions.prepare_request(request).await?;
     }

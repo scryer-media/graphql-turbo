@@ -61,6 +61,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   request are answered. The whole request was refused, with "Unknown field". The code is
   `INTROSPECTION_DISABLED` as before. The types of introspection are in
   `Schema::registry` and `Schema::names` then as well.
+- A mutation or a subscription that an extension lets pass, and that the schema has no root
+  for, has the error "Schema is not configured for mutation." or "... for subscription.",
+  with the code `OPERATION_NOT_SUPPORTED`. A schema of Rust types answered the mutation
+  with an empty object, and a dynamic schema had other messages.
+- The response of `execute_stream` to a query keeps the cache control that an extension
+  gives it in `Extension::execute`, as that of `execute` does and as it did in a dynamic
+  schema. A schema of Rust types put that of the operation in its place.
 - `SchemaBuilder::with_sorted_fields` and `with_sorted_enums` sort all types, also those
   that are registered after them.
 - An entity enables federation for the check of the schema too, as `enable_federation`
