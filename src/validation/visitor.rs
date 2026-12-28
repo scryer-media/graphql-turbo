@@ -26,7 +26,7 @@ use crate::{
     validation::suggestion::Suggestions,
     validation::usage::{Definition, DefinitionIndex, Reached, Usage, VariablePosition},
     validation::utils::InvalidValue,
-    validation::{Limits, MAX_COMPARISONS},
+    validation::{InputCheck, Limits, MAX_COMPARISONS},
 };
 
 /// The field that every object, interface and union has without a definition.
@@ -379,6 +379,15 @@ impl<'a> VisitorContext<'a> {
             .map_err(|err| *err)
     }
 
+    /// What the values in the document, and those of its variables, are checked against.
+    pub(crate) fn input_check(&self) -> InputCheck<'a> {
+        InputCheck {
+            registry: self.registry,
+            rules: self.limits.input,
+            values: self.values,
+        }
+    }
+
     fn argument<'v>(
         &'v self,
         variable_definitions: &'v [Positioned<VariableDefinition>],
@@ -395,7 +404,7 @@ impl<'a> VisitorContext<'a> {
             None,
             &variable,
             &self.values,
-            self.registry.input,
+            self.limits.input,
         )
     }
 }
@@ -746,15 +755,16 @@ fn visit_selection<'a, V: Visitor<'a>>(
             let schema_field = if name != "__typename" {
                 ty.and_then(|ty| ctx.field_by_name(ty, name))
             } else {
-                if let Some(MetaType::Object {
-                    name,
-                    is_subscription: true,
-                    ..
-                }) = ty
+                if let Some(
+                    ty @ MetaType::Object {
+                        is_subscription: true,
+                        ..
+                    },
+                ) = ty
                 {
                     ctx.report_error(
                         vec![field.pos],
-                        format!("Unknown field \"__typename\" on type \"{name}\"."),
+                        format!("Unknown field \"__typename\" on type \"{}\".", ty.name()),
                     );
                     return;
                 }
@@ -794,7 +804,7 @@ fn visit_field<'a, V: Visitor<'a>>(
     field: &'a Positioned<Field>,
 ) {
     v.enter_field(ctx, field);
-    ctx.arguments = ctx.field.map(|field| &field.args);
+    ctx.arguments = ctx.field.map(MetaField::args);
     visit_arguments(v, ctx, field.pos, &field.node.arguments);
     visit_directives(v, ctx, __DirectiveLocation::FIELD, &field.node.directives);
     visit_selection_set(v, ctx, &field.node.selection_set);
@@ -817,8 +827,8 @@ fn visit_arguments<'a, V: Visitor<'a>>(
         v.enter_argument(ctx, name, value);
         ctx.usage.note_argument(name.pos, &value.node);
         if let Some(argument) = ctx.argument {
-            ctx.has_default = argument.default_value.is_some();
-            let ty = MetaTypeName::create(&argument.ty);
+            ctx.has_default = argument.default_value().is_some();
+            let ty = MetaTypeName::create(argument.ty());
             let named = argument.concrete_type(ctx.registry);
             visit_input_value(ctx, pos, ty, named, None, &value.node);
         }
@@ -854,18 +864,19 @@ fn visit_input_value<'a>(
         }
         Value::Object(values) => {
             // One object may stand for a list of them.
-            if let Some(MetaType::InputObject {
-                name,
-                input_fields,
-                oneof,
-                ..
-            }) = named
+            if let Some(
+                ty @ MetaType::InputObject {
+                    input_fields,
+                    oneof,
+                    ..
+                },
+            ) = named
             {
-                let one_of = oneof.then_some(name.as_ref());
+                let one_of = oneof.then_some(ty.name());
                 for (name, value) in values {
                     if let Some(field) = input_fields.get(name.as_str()) {
-                        ctx.has_default = field.default_value.is_some();
-                        let ty = MetaTypeName::create(&field.ty);
+                        ctx.has_default = field.default_value().is_some();
+                        let ty = MetaTypeName::create(field.ty());
                         let named = field.concrete_type(ctx.registry);
                         visit_input_value(ctx, pos, ty, named, one_of, value);
                     }

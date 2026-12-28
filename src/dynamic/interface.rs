@@ -6,7 +6,7 @@ use crate::hash::{IndexMap, IndexSet, map_for};
 use crate::{
     dynamic::{InputValue, SchemaError, TypeRef, input_value::move_meta_arguments},
     registry::Text,
-    registry::{Deprecation, MetaField, MetaType, Registry, SchemaCoordinate},
+    registry::{Deprecation, InterfaceBuilder, MetaField, Registry, SchemaCoordinate},
 };
 use std::mem::take;
 
@@ -254,58 +254,41 @@ impl Interface {
                         .to_string(),
                 });
             }
-            let args = move_meta_arguments(&mut field.arguments);
-
-            fields.insert(
-                field.name.clone(),
-                MetaField {
-                    name: take(&mut field.name),
-                    description: field.description.take(),
-                    args,
-                    ty: field.ty.to_text(),
-                    type_index: Default::default(),
-                    deprecation: take(&mut field.deprecation),
-                    cache_control: Default::default(),
-                    external: field.external,
-                    requires: field.requires.take(),
-                    provides: field.provides.take(),
-                    visible: field.visible,
-                    shareable: field.shareable,
-                    inaccessible: field.inaccessible,
-                    tags: take(&mut field.tags),
-                    override_from: field.override_from.take(),
-                    compute_complexity: None,
-                    dynamic_complexity: None,
-                    directive_invocations: to_meta_directive_invocation(take(
-                        &mut field.directives,
-                    )),
-                    requires_scopes: take(&mut field.requires_scopes),
-                    sure: false,
-                    name_is_checked: false,
-                },
+            let name = field.name.clone();
+            let mut meta = MetaField::described(
+                take(&mut field.name),
+                field.description.take(),
+                field.ty.to_text(),
             );
+            meta.set_args(move_meta_arguments(&mut field.arguments));
+            meta.set_deprecation(take(&mut field.deprecation));
+            meta.set_visible(field.visible);
+            meta.set_external(field.external);
+            meta.set_requires(field.requires.take());
+            meta.set_provides(field.provides.take());
+            meta.set_shareable(field.shareable);
+            meta.set_inaccessible(field.inaccessible);
+            meta.set_tags(take(&mut field.tags));
+            meta.set_override_from(field.override_from.take());
+            meta.set_requires_scopes(take(&mut field.requires_scopes));
+            meta.set_directive_invocations(to_meta_directive_invocation(take(
+                &mut field.directives,
+            )));
+            fields.insert(name, meta);
         }
 
         registry.types.insert(
             self.name.clone(),
-            MetaType::Interface {
-                name: self.name.clone(),
-                description: self.description.take(),
-                fields,
-                possible_types: Default::default(),
-                extends: self.extends,
-                keys: if !self.keys.is_empty() {
-                    Some(take(&mut self.keys))
-                } else {
-                    None
-                },
-                visible: self.visible,
-                inaccessible: self.inaccessible,
-                tags: take(&mut self.tags),
-                rust_typename: None,
-                directive_invocations: to_meta_directive_invocation(take(&mut self.directives)),
-                requires_scopes: take(&mut self.requires_scopes),
-            },
+            InterfaceBuilder::new(self.name.clone(), fields)
+                .description(self.description.take())
+                .extends(self.extends)
+                .keys(take(&mut self.keys))
+                .visible(self.visible)
+                .inaccessible(self.inaccessible)
+                .tags(take(&mut self.tags))
+                .directive_invocations(to_meta_directive_invocation(take(&mut self.directives)))
+                .requires_scopes(take(&mut self.requires_scopes))
+                .build(),
         );
 
         for interface in &self.implements {

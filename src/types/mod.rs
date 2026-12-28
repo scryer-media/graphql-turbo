@@ -35,6 +35,7 @@ mod external;
 
 #[cfg(feature = "dynamic-schema")]
 pub(crate) use external::not_within;
+pub(crate) use external::plain_whole;
 
 pub use any::Any;
 #[cfg(feature = "big-numbers")]

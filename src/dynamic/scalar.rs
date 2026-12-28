@@ -11,7 +11,7 @@ use super::{Directive, directive::to_meta_directive_invocation};
 use crate::{
     Date, DateTime, InputValueError, LocalTime, Value,
     dynamic::{SchemaError, TypeRef},
-    registry::{MetaType, Registry, ScalarCheckFn, Text, scalar_check},
+    registry::{Registry, ScalarBuilder, ScalarCheckFn, Text, scalar_check},
     types::{NativeScalar, json},
 };
 
@@ -192,18 +192,16 @@ impl Scalar {
     pub(crate) fn register(&mut self, registry: &mut Registry) -> Result<(), SchemaError> {
         registry.types.insert(
             self.name.clone(),
-            MetaType::Scalar {
-                name: self.name.clone(),
-                description: self.description.take(),
-                check: self.validator.clone(),
-                visible: self.visible,
-                inaccessible: self.inaccessible,
-                tags: take(&mut self.tags),
-                specified_by_url: self.specified_by_url.take(),
-                directive_invocations: to_meta_directive_invocation(take(&mut self.directives)),
-                requires_scopes: take(&mut self.requires_scopes),
-                rust_typename: None,
-            },
+            ScalarBuilder::new(self.name.clone())
+                .description(self.description.take())
+                .check(self.validator.clone())
+                .visible(self.visible)
+                .inaccessible(self.inaccessible)
+                .tags(take(&mut self.tags))
+                .specified_by_url(self.specified_by_url.take())
+                .directive_invocations(to_meta_directive_invocation(take(&mut self.directives)))
+                .requires_scopes(take(&mut self.requires_scopes))
+                .build(),
         );
         Ok(())
     }

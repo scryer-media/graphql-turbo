@@ -23,7 +23,7 @@ use crate::{
     hash::{IndexMap, map_for},
     parser::types::Field,
     registry::Text,
-    registry::{Deprecation, MetaField, MetaType, Registry, SchemaCoordinate},
+    registry::{Deprecation, MetaField, ObjectBuilder, Registry, SchemaCoordinate},
     resolver_utils::{Told, resolve_output},
     schema::no_object,
     subscription::{EventKind, Message, Messages, NotStarted, RootSubscription, Start},
@@ -195,61 +195,33 @@ impl Subscription {
                         .to_string(),
                 });
             }
-            let args = move_meta_arguments(&mut field.arguments);
-
-            fields.insert(
-                field.name.clone(),
-                MetaField {
-                    name: take(&mut field.name),
-                    description: field.description.take(),
-                    args,
-                    ty: field.ty.to_text(),
-                    type_index: Default::default(),
-                    deprecation: take(&mut field.deprecation),
-                    cache_control: Default::default(),
-                    external: false,
-                    requires: None,
-                    provides: None,
-                    visible: field.visible,
-                    shareable: false,
-                    inaccessible: false,
-                    tags: vec![],
-                    override_from: None,
-                    compute_complexity: None,
-                    dynamic_complexity: compute_complexity(
-                        field.complexity.as_ref(),
-                        &field.arguments,
-                    ),
-                    directive_invocations: to_meta_directive_invocation(take(
-                        &mut field.directives,
-                    )),
-                    requires_scopes: vec![],
-                    sure: false,
-                    name_is_checked: false,
-                },
+            let name = field.name.clone();
+            let mut meta = MetaField::described(
+                take(&mut field.name),
+                field.description.take(),
+                field.ty.to_text(),
             );
+            meta.set_args(move_meta_arguments(&mut field.arguments));
+            meta.set_deprecation(take(&mut field.deprecation));
+            meta.set_visible(field.visible);
+            meta.set_dynamic_complexity(compute_complexity(
+                field.complexity.as_ref(),
+                &field.arguments,
+            ));
+            meta.set_directive_invocations(to_meta_directive_invocation(take(
+                &mut field.directives,
+            )));
+            fields.insert(name, meta);
         }
 
         registry.types.insert(
             self.name.clone(),
-            MetaType::Object {
-                name: self.name.clone(),
-                description: self.description.take(),
-                fields,
-                cache_control: Default::default(),
-                extends: false,
-                shareable: false,
-                resolvable: true,
-                keys: None,
-                visible: self.visible,
-                inaccessible: false,
-                interface_object: false,
-                tags: vec![],
-                is_subscription: true,
-                rust_typename: None,
-                directive_invocations: to_meta_directive_invocation(take(&mut self.directives)),
-                requires_scopes: vec![],
-            },
+            ObjectBuilder::new(self.name.clone(), fields)
+                .description(self.description.take())
+                .visible(self.visible)
+                .is_subscription(true)
+                .directive_invocations(to_meta_directive_invocation(take(&mut self.directives)))
+                .build(),
         );
 
         Ok(())

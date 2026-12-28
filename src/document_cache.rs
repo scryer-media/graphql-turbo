@@ -5,7 +5,7 @@ use std::{
     ops::Deref,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -19,7 +19,9 @@ use crate::{
         Directive, DocumentOperations, ExecutableDocument, FragmentDefinition, OperationDefinition,
         Selection, SelectionSet, VariableDefinition,
     },
-    validation::{DefinitionIndex, Definitions, Misfits, ValidationResult},
+    validation::{
+        DefinitionIndex, Definitions, LimitMode, Measured, Misfits, PerMode, ValidationResult,
+    },
 };
 
 mod conditions;
@@ -84,6 +86,12 @@ pub(crate) struct Passed {
     pub(crate) document: Arc<ExecutableDocument>,
     /// Which values of its variables have to be looked for.
     pub(crate) misfits: Misfits,
+    /// Which limits it passed.
+    pub(crate) mode: LimitMode,
+    /// How many items the parser counted in it.
+    pub(crate) items: usize,
+    /// How many steps the rules took to compare its fields.
+    pub(crate) compared: usize,
 }
 
 /// A document that passed validation, and its operations as they were run, with
@@ -92,9 +100,17 @@ pub(crate) struct KnownDocument {
     pub(crate) document: Arc<ExecutableDocument>,
     /// Which values of its variables have to be looked for.
     pub(crate) misfits: Misfits,
+    /// How many items the parser counted in it.
+    pub(crate) items: usize,
+    /// How many steps the rules took to compare its fields.
+    pub(crate) compared: usize,
+    /// Whether it passed the limits of a mode. It is checked as a new one with those that
+    /// it did not pass yet.
+    passed: PerMode<AtomicBool>,
     /// What each operation costs that was run, by where it is, unless a field works
-    /// that out from its arguments.
-    costs: Mutex<HashMap<Pos, ValidationResult>>,
+    /// that out from its arguments. It is there for a mode only if the document passed its
+    /// limits, so nothing else has to say that it did.
+    costs: Mutex<HashMap<Pos, OperationCosts>>,
     /// What the `@skip` and `@include` in the document depend on.
     conditions: ConditionIndex,
     /// About how many bytes it takes without what is in `prepared`. Zero if
@@ -104,6 +120,8 @@ pub(crate) struct KnownDocument {
     /// From the one used longest ago to the last one.
     prepared: Mutex<Vec<(PreparedKey, Arc<PreparedOperation>)>>,
 }
+
+type OperationCosts = PerMode<Option<(ValidationResult, Measured)>>;
 
 /// Where the size of a document is counted, while it is in a table.
 #[derive(Default)]
@@ -122,16 +140,27 @@ struct PreparedKey {
 
 impl KnownDocument {
     pub(crate) fn new(passed: Passed) -> Self {
-        let Passed { document, misfits } = passed;
-        Self {
+        let Passed {
+            document,
             misfits,
+            mode,
+            items,
+            compared,
+        } = passed;
+        let known = Self {
+            misfits,
+            items,
+            compared,
+            passed: PerMode::default(),
             costs: Mutex::default(),
             conditions: ConditionIndex::new(&document),
             document,
             base_size: 0,
             account: Mutex::default(),
             prepared: Mutex::default(),
-        }
+        };
+        known.set_passed(mode);
+        known
     }
 
     /// One that knows its size, with `beside` more bytes.
@@ -141,7 +170,7 @@ impl KnownDocument {
         let size = beside
             + size_of::<Self>()
             + size::document(&document.document)
-            + operations * size_of::<(Pos, ValidationResult)>();
+            + operations * size_of::<(Pos, OperationCosts)>();
         let known = Self::new(document);
         Self {
             base_size: size + known.conditions.size(MAX_PREPARED),
@@ -149,19 +178,52 @@ impl KnownDocument {
         }
     }
 
+    /// Whether it passed with the limits of this mode.
+    pub(crate) fn has_passed(&self, mode: LimitMode) -> bool {
+        self.passed.of(mode).load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn set_passed(&self, mode: LimitMode) {
+        self.passed.of(mode).store(true, Ordering::Relaxed);
+    }
+
     pub(crate) fn costs(
         &self,
         operation: &Positioned<OperationDefinition>,
+        mode: LimitMode,
     ) -> Option<ValidationResult> {
-        lock(&self.costs).get(&operation.pos).copied()
+        let known = lock(&self.costs);
+        known.get(&operation.pos)?.of(mode).map(|(costs, _)| costs)
+    }
+
+    /// What else was found with these costs.
+    pub(crate) fn measured_costs(
+        &self,
+        operation: &Positioned<OperationDefinition>,
+        mode: LimitMode,
+    ) -> Option<Measured> {
+        let known = lock(&self.costs);
+        let costs = known.get(&operation.pos)?.of(mode);
+        costs.map(|(_, measured)| measured)
+    }
+
+    /// With the steps of the rules, which are those of all operations together.
+    pub(crate) fn with_compared(&self, measured: Measured) -> Measured {
+        Measured {
+            comparisons: measured.comparisons.saturating_add(self.compared),
+            ..measured
+        }
     }
 
     pub(crate) fn set_costs(
         &self,
         operation: &Positioned<OperationDefinition>,
+        mode: LimitMode,
         costs: ValidationResult,
+        measured: Measured,
     ) {
-        lock(&self.costs).insert(operation.pos, costs);
+        let mut known = lock(&self.costs);
+        *known.entry(operation.pos).or_default().of_mut(mode) = Some((costs, measured));
     }
 
     /// Counts it in a table that it is in from now on.
@@ -636,3 +698,6 @@ fn null_condition(directive: &Positioned<Directive>) -> ServerError {
         Some(directive.pos),
     )
 }
+
+#[cfg(all(test, feature = "resolvers"))]
+mod tests;

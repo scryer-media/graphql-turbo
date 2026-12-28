@@ -2844,6 +2844,65 @@ fn connections(types: &IndexMap<Text, MetaType>) -> usize {
 }
 ```
 
+**The fields of a registry.** `MetaField`, `MetaInputValue` and `MetaEnumValue` have functions in place of public fields. A text is a `&str`, and a list a slice. `new` makes one, and a function whose name starts with `set_` changes a part. The arguments of a field are changed through `args_mut`.
+
+Before:
+
+```rust,ignore
+field.deprecation.is_deprecated() && field.name.starts_with("old")
+field.description = Some("Its number".to_string());
+```
+
+Now:
+
+```rust
+# extern crate graphql_turbo;
+use graphql_turbo::registry::MetaField;
+
+fn is_old(field: &MetaField) -> bool {
+    field.deprecation().is_deprecated() && field.name().starts_with("old")
+}
+
+fn describe(field: &mut MetaField) {
+    field.set_description(Some("Its number".into()));
+}
+```
+
+**What a type of a registry has.** A variant of `MetaType` has only what is of its kind, as `fields`, `possible_types`, `enum_values` and `input_fields`. What any type has is read with a function and changed with one whose name starts with `set_`. A type is made with the builder of its kind: `ScalarBuilder`, `ObjectBuilder`, `InterfaceBuilder`, `UnionBuilder`, `EnumBuilder` or `InputObjectBuilder`.
+
+Before:
+
+```rust,ignore
+let MetaType::Object { name, keys, directive_invocations, .. } = ty else {
+    return;
+};
+if name == "User" && keys.is_none() {
+    directive_invocations.push(shareable);
+}
+```
+
+Now:
+
+```rust
+# extern crate graphql_turbo;
+use graphql_turbo::{
+    hash::IndexMap,
+    registry::{MetaDirectiveInvocation, MetaField, MetaType, ObjectBuilder, Text},
+};
+
+fn share(ty: &mut MetaType, shareable: MetaDirectiveInvocation) {
+    if matches!(ty, MetaType::Object { .. }) && ty.name() == "User" && ty.keys().is_empty() {
+        ty.set_directive_invocations(vec![shareable]);
+    }
+}
+
+fn object(name: Text, fields: IndexMap<Text, MetaField>) -> MetaType {
+    ObjectBuilder::new(name, fields)
+        .tags(vec!["internal".into()])
+        .build()
+}
+```
+
 **Uploads as bytes.** A file may be on disk now, so reading `UploadValue::content` blocks the thread. `into_async_read` does not:
 
 ```rust

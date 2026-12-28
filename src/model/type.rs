@@ -109,14 +109,7 @@ impl<'a> __Type<'a> {
     #[inline]
     async fn description(&self) -> Option<&str> {
         match &self.detail {
-            TypeDetail::Named(ty) => match ty {
-                registry::MetaType::Scalar { description, .. }
-                | registry::MetaType::Object { description, .. }
-                | registry::MetaType::Interface { description, .. }
-                | registry::MetaType::Union { description, .. }
-                | registry::MetaType::Enum { description, .. }
-                | registry::MetaType::InputObject { description, .. } => description.as_deref(),
-            },
+            TypeDetail::Named(ty) => ty.description(),
             TypeDetail::NonNull(_) => None,
             TypeDetail::List(_) => None,
         }
@@ -124,13 +117,9 @@ impl<'a> __Type<'a> {
 
     #[graphql(name = "specifiedByURL")]
     async fn specified_by_url(&self) -> Option<&'a str> {
-        if let TypeDetail::Named(registry::MetaType::Scalar {
-            specified_by_url, ..
-        }) = &self.detail
-        {
-            specified_by_url.as_deref()
-        } else {
-            None
+        match &self.detail {
+            TypeDetail::Named(ty) => ty.specified_by_url(),
+            TypeDetail::NonNull(_) | TypeDetail::List(_) => None,
         }
     }
 
@@ -143,11 +132,11 @@ impl<'a> __Type<'a> {
             ty.fields().map(|fields| {
                 fields
                     .values()
-                    .filter(|field| is_visible(ctx, &field.visible))
-                    .filter(|field| has_visible_type(self.visible_types, &field.ty))
+                    .filter(|field| is_visible(ctx, field.visible()))
+                    .filter(|field| has_visible_type(self.visible_types, field.ty()))
                     .filter(|field| {
-                        (include_deprecated || !field.deprecation.is_deprecated())
-                            && !field.name.starts_with("__")
+                        (include_deprecated || !field.deprecation().is_deprecated())
+                            && !field.name().starts_with("__")
                     })
                     .map(|field| __Field {
                         registry: self.registry,
@@ -163,13 +152,13 @@ impl<'a> __Type<'a> {
 
     async fn interfaces(&self) -> Option<Vec<__Type<'a>>> {
         if let TypeDetail::Named(
-            registry::MetaType::Object { name, .. } | registry::MetaType::Interface { name, .. },
+            ty @ (registry::MetaType::Object { .. } | registry::MetaType::Interface { .. }),
         ) = &self.detail
         {
             Some(
                 self.registry
                     .implements
-                    .get(name)
+                    .get(ty.name())
                     .into_iter()
                     .flatten()
                     .filter(|ty| self.visible_types.contains(ty.as_ref()))
@@ -182,8 +171,8 @@ impl<'a> __Type<'a> {
     }
 
     async fn possible_types(&self) -> Option<Vec<__Type<'a>>> {
-        if let TypeDetail::Named(registry::MetaType::Interface { possible_types, .. })
-        | TypeDetail::Named(registry::MetaType::Union { possible_types, .. }) = &self.detail
+        if let TypeDetail::Named(ty) = &self.detail
+            && let Some(possible_types) = ty.possible_types()
         {
             Some(
                 possible_types
@@ -206,8 +195,8 @@ impl<'a> __Type<'a> {
             Some(
                 enum_values
                     .values()
-                    .filter(|value| is_visible(ctx, &value.visible))
-                    .filter(|value| include_deprecated || !value.deprecation.is_deprecated())
+                    .filter(|value| is_visible(ctx, value.visible()))
+                    .filter(|value| include_deprecated || !value.deprecation().is_deprecated())
                     .map(|value| __EnumValue { value })
                     .collect(),
             )
@@ -228,10 +217,10 @@ impl<'a> __Type<'a> {
                 input_fields
                     .values()
                     .filter(|input_value| {
-                        include_deprecated || !input_value.deprecation.is_deprecated()
+                        include_deprecated || !input_value.deprecation().is_deprecated()
                     })
-                    .filter(|input_value| is_visible(ctx, &input_value.visible))
-                    .filter(|input_value| has_visible_type(self.visible_types, &input_value.ty))
+                    .filter(|input_value| is_visible(ctx, input_value.visible()))
+                    .filter(|input_value| has_visible_type(self.visible_types, input_value.ty()))
                     .map(|input_value| __InputValue {
                         registry: self.registry,
                         visible_types: self.visible_types,

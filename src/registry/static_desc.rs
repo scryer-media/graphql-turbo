@@ -30,9 +30,10 @@ use crate::{
 };
 
 use super::{
-    CacheControl, ComputeComplexityFn, Deprecation, EnumValueDef, Identity, MetaEnumValue,
-    MetaField, MetaInputValue, MetaType, MetaTypeId, MetaVisibleFn, Registry, Text, add_field,
-    add_input_value, enum_value, enum_values, list_name,
+    CacheControl, ComputeComplexityFn, Deprecation, EnumBuilder, EnumValueDef, Identity,
+    InputObjectBuilder, MetaEnumValue, MetaField, MetaInputValue, MetaType, MetaTypeId,
+    MetaVisibleFn, ObjectBuilder, Registry, Text, UnionBuilder, add_field, add_input_value,
+    enum_value, enum_values, list_name,
 };
 
 use crate::hash::{IndexMap, IndexSet};
@@ -569,13 +570,13 @@ const fn joined<const N: usize>(first: &[TypeRef], then: &[TypeRef]) -> [TypeRef
 /// Several texts in one. How many bytes a text has is before it, as the character that is
 /// so many after a space, so that nobody looks for its end. The macros write them.
 #[derive(Clone, Copy)]
-pub(crate) struct Texts(pub(crate) &'static str);
+pub(crate) struct Texts<'a>(pub(crate) &'a str);
 
-impl Iterator for Texts {
-    type Item = &'static str;
+impl<'a> Iterator for Texts<'a> {
+    type Item = &'a str;
 
     #[inline]
-    fn next(&mut self) -> Option<&'static str> {
+    fn next(&mut self) -> Option<&'a str> {
         let mut rest = self.0.chars();
         let mut length = 0;
         loop {
@@ -1186,7 +1187,7 @@ impl Registry {
             EMPTY => Some(Text::Borrowed("")),
             description => text(description).map(Text::Borrowed),
         };
-        let rust_typename = Some(table.rust_typename);
+        let rust_typename = table.rust_typename;
         match table.kind {
             // These have code, which is what makes them.
             TypeKind::Code | TypeKind::CodeObject | TypeKind::OneOf(_) => unreachable!(),
@@ -1209,24 +1210,21 @@ impl Registry {
                     let more = complex.build(self);
                     self.join_fields(&mut fields, more);
                 }
-                MetaType::Object {
-                    name,
-                    description,
-                    fields,
-                    cache_control,
-                    extends: object.extends,
-                    shareable: object.shareable,
-                    resolvable: !object.not_resolvable,
-                    keys: object.keys.map(|keys| vec![Text::Borrowed(keys)]),
-                    visible: object.visible,
-                    inaccessible: object.inaccessible,
-                    interface_object: object.interface_object,
-                    tags: strings(object.tags),
-                    is_subscription: object.subscription,
-                    rust_typename,
-                    directive_invocations: Vec::new(),
-                    requires_scopes: strings(object.requires_scopes),
-                }
+                ObjectBuilder::new(name, fields)
+                    .description(description)
+                    .cache_control(cache_control)
+                    .extends(object.extends)
+                    .shareable(object.shareable)
+                    .resolvable(!object.not_resolvable)
+                    .keys(object.keys.into_iter().map(Text::Borrowed).collect())
+                    .visible(object.visible)
+                    .inaccessible(object.inaccessible)
+                    .interface_object(object.interface_object)
+                    .tags(strings(object.tags))
+                    .is_subscription(object.subscription)
+                    .rust_typename(rust_typename)
+                    .requires_scopes(strings(object.requires_scopes))
+                    .build()
             }
             TypeKind::InputObject(_, input) | TypeKind::InputObjectOf(_, input) => {
                 let fields = match *table.kind {
@@ -1237,42 +1235,35 @@ impl Registry {
                     _ => InputFields::Described(Columns::NONE),
                 };
                 let input_fields = self.described_inputs(fields);
-                MetaType::InputObject {
-                    name,
-                    description,
-                    input_fields,
-                    visible: input.visible,
-                    inaccessible: input.inaccessible,
-                    tags: strings(input.tags),
-                    rust_typename,
-                    oneof: input.oneof,
-                    directive_invocations: Vec::new(),
-                }
+                InputObjectBuilder::new(name, input_fields)
+                    .description(description)
+                    .visible(input.visible)
+                    .inaccessible(input.inaccessible)
+                    .tags(strings(input.tags))
+                    .rust_typename(rust_typename)
+                    .oneof(input.oneof)
+                    .build()
             }
             TypeKind::Enum(values, e, _) => {
                 let enum_values: IndexMap<Text, MetaEnumValue> = values.register();
-                MetaType::Enum {
-                    name,
-                    description,
-                    enum_values,
-                    visible: e.visible,
-                    inaccessible: e.inaccessible,
-                    tags: strings(e.tags),
-                    rust_typename,
-                    directive_invocations: Vec::new(),
-                    requires_scopes: strings(e.requires_scopes),
-                }
+                EnumBuilder::new(name, enum_values)
+                    .description(description)
+                    .visible(e.visible)
+                    .inaccessible(e.inaccessible)
+                    .tags(strings(e.tags))
+                    .rust_typename(rust_typename)
+                    .requires_scopes(strings(e.requires_scopes))
+                    .build()
             }
-            TypeKind::Union(union) => MetaType::Union {
-                name,
-                description,
-                possible_types: self.create_members(union.possible_types),
-                visible: union.visible,
-                inaccessible: union.inaccessible,
-                tags: strings(union.tags),
-                rust_typename,
-                directive_invocations: Vec::new(),
-            },
+            TypeKind::Union(union) => {
+                UnionBuilder::new(name, self.create_members(union.possible_types))
+                    .description(description)
+                    .visible(union.visible)
+                    .inaccessible(union.inaccessible)
+                    .tags(strings(union.tags))
+                    .rust_typename(rust_typename)
+                    .build()
+            }
         }
     }
 
@@ -1289,23 +1280,23 @@ impl Registry {
         field.name_is_checked = true;
         field.sure = ty.is_sure();
         if !args.1.is_empty() {
-            field.args.reserve_exact(args.1.len());
+            field.args_mut().reserve_exact(args.1.len());
+            self.add_desc_inputs(field.args_mut(), args);
         }
-        self.add_desc_inputs(&mut field.args, args);
-        field.description = text(description).map(Text::Borrowed);
+        field.set_description(text(description).map(Text::Borrowed));
         if let Some(extra) = extra {
-            field.deprecation = deprecation(extra.deprecation);
-            field.cache_control = extra.cache_control;
-            field.external = extra.external;
-            field.requires = extra.requires.map(Text::Borrowed);
-            field.provides = extra.provides.map(Text::Borrowed);
-            field.visible = extra.visible;
-            field.shareable = extra.shareable;
-            field.inaccessible = extra.inaccessible;
-            field.tags = strings(extra.tags);
-            field.override_from = extra.override_from.map(Text::Borrowed);
-            field.compute_complexity = extra.compute_complexity;
-            field.requires_scopes = strings(extra.requires_scopes);
+            field.set_deprecation(deprecation(extra.deprecation));
+            field.set_cache_control(extra.cache_control);
+            field.set_external(extra.external);
+            field.set_requires(extra.requires.map(Text::Borrowed));
+            field.set_provides(extra.provides.map(Text::Borrowed));
+            field.set_visible(extra.visible);
+            field.set_shareable(extra.shareable);
+            field.set_inaccessible(extra.inaccessible);
+            field.set_tags(strings(extra.tags));
+            field.set_override_from(extra.override_from.map(Text::Borrowed));
+            field.set_compute_complexity(extra.compute_complexity);
+            field.set_requires_scopes(strings(extra.requires_scopes));
         }
     }
 
@@ -1331,19 +1322,19 @@ impl Registry {
         let value = add_input_value(values, name, self.create_any_type(ty));
         value.type_index = self.recent.last;
         value.name_is_checked = true;
-        value.description = text(description).map(Text::Borrowed);
-        value.default_value = more.default_value.map(|value| match value {
+        value.set_description(text(description).map(Text::Borrowed));
+        value.set_default_value(more.default_value.map(|value| match value {
             DefaultValue::Text(text) => Text::Borrowed(text),
             DefaultValue::Code(code) => code(),
-        });
-        value.is_secret = ty.is_secret();
+        }));
+        value.set_is_secret(ty.is_secret());
         if let Some(extra) = more.extra {
-            value.deprecation = deprecation(extra.deprecation);
-            value.visible = extra.visible;
-            value.inaccessible = extra.inaccessible;
-            value.tags = strings(extra.tags);
-            value.is_secret |= extra.is_secret;
-            value.pattern = extra.pattern.map(Text::Borrowed);
+            value.set_deprecation(deprecation(extra.deprecation));
+            value.set_visible(extra.visible);
+            value.set_inaccessible(extra.inaccessible);
+            value.set_tags(strings(extra.tags));
+            value.set_is_secret(value.is_secret() || extra.is_secret);
+            value.set_pattern(extra.pattern.map(Text::Borrowed));
         }
     }
 }
@@ -1402,21 +1393,32 @@ mod tests {
         // Too short, and in the middle of a character. The macros write neither.
         assert_eq!(read("!a#bc"), ["a"]);
         assert_eq!(read("!é"), [""; 0]);
+        let long = "x".repeat(0x10_f7e1);
         let lengths = |length: &str, count: usize| {
-            let text = [length, &"x".repeat(count), "!y"].concat();
-            let read = Texts(Box::leak(text.into_boxed_str())).map(str::len);
+            let text = [length, &long[..count], "!y"].concat();
+            let read = Texts(&text).map(str::len);
             assert_eq!(read.collect::<Vec<_>>(), [count, 1], "{count}");
         };
-        lengths("~", 94);
-        lengths("\u{7f}", 95);
+        lengths(" ", 0);
+        lengths("!", 1);
+        // Where the character takes another byte, on both sides.
+        lengths("\u{7f}", 0x5f);
+        lengths("\u{80}", 0x60);
+        lengths("\u{7ff}", 0x7df);
+        lengths("\u{800}", 0x7e0);
+        // Without the surrogates.
         lengths("\u{d7ff}", 0xd7df);
         lengths("\u{e000}", 0xd7e0);
+        lengths("\u{ffff}", 0xf7df);
+        lengths("\u{10000}", 0xf7e0);
+        // One character is not enough from here on.
         lengths("\u{10fffe}", 0x10_f7de);
         lengths("\u{10ffff} ", 0x10_f7df);
         lengths("\u{10ffff}\"", 0x10_f7e1);
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "it runs no unsafe code")]
     fn tables_can_be_shared() {
         fn is_sync<T: Sync>(_: &T) {}
         // Nobody's word is taken for the parts, and none is left out.
@@ -1450,14 +1452,13 @@ mod tests {
         assert_eq!(&*name, "Left!");
         let field = |ty: &str, field: &str| {
             let field = registry.types[ty].field_by_name(field).unwrap();
-            (field.ty.to_string(), field.sure)
+            (field.ty().to_string(), field.is_sure())
         };
         assert_eq!(field("Left", "right"), ("Right".to_owned(), true));
         assert_eq!(field("Right", "lefts"), ("[Left!]!".to_owned(), true));
-        assert!(matches!(
-            registry.types["Right"].field_by_name("lefts").unwrap().ty,
-            Text::Borrowed("[Left!]!")
-        ));
+        // The name of the list is that of the table.
+        let lefts = registry.types["Right"].field_by_name("lefts").unwrap();
+        assert!(std::ptr::eq(lefts.ty(), LEFT.listed));
     }
 
     #[test]

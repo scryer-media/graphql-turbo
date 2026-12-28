@@ -263,7 +263,7 @@ fn create_type_info(
         let mut fields = Default::default();
         let mut field = |name, ty, description: &'static str, sure| {
             let field = add_field(&mut fields, name, ty);
-            field.description = Some(description.into());
+            field.set_description(Some(description.into()));
             field.sure = sure;
         };
         field(

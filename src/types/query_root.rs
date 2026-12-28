@@ -26,13 +26,13 @@ struct Service {
 /// runs for it.
 pub(crate) fn introspection_only(schema: &SchemaEnv, request: &QueryEnv) -> bool {
     schema.registry.introspection_mode == IntrospectionMode::IntrospectionOnly
-        || request.introspection_mode == IntrospectionMode::IntrospectionOnly
+        || request.introspection_mode() == IntrospectionMode::IntrospectionOnly
 }
 
 /// The error of a field that asks for the schema, if that is not allowed.
 fn check_introspection(ctx: &Context<'_>) -> ServerResult<()> {
     if ctx.schema_env.registry.introspection_mode == IntrospectionMode::Disabled
-        || ctx.query_env.introspection_mode == IntrospectionMode::Disabled
+        || ctx.query_env.introspection_mode() == IntrospectionMode::Disabled
     {
         let error = ServerError::coded(
             ErrorCode::IntrospectionDisabled,
@@ -154,7 +154,7 @@ pub(crate) async fn resolve_query_field<'a>(
                 let entity = find_entity(root, ctx.with_index(at), &item.0);
                 Ok(Child::Waits(Box::pin(entity)))
             };
-            let (requested, limits) = (ctx.query_env.requested(), &ctx.schema_env.limits);
+            let (requested, limits) = (ctx.query_env.requested(), ctx.limits());
             let len = representations.len();
             let level = SideBySide::new(requested, Siblings::Items, Order::Together);
             let entities = resolve_values(level, limits, len, find).await?;

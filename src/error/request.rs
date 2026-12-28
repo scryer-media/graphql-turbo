@@ -409,7 +409,7 @@ impl ParseRequestError {
     pub fn to_response(&self, format: ResponseFormat) -> Response {
         let mut err = ServerError::coded(self.code(), self.to_string(), None);
         if let Some(limit) = self.limit() {
-            err = err.with_limit(limit, None);
+            err = err.with_extension("limit", limit);
         }
         if let Some(json) = self.json_error() {
             err = err

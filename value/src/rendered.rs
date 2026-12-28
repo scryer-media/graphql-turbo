@@ -195,8 +195,7 @@ impl Rendered {
         }
         let mut rendered = self;
         if rendered.0.holes.is_empty() {
-            let mut out = rendered.take_text();
-            wrap(&mut out, &before, after.len());
+            let mut out = join(before, rendered.take_text(), after.len());
             out.extend_from_slice(after);
             return out;
         }
@@ -221,9 +220,7 @@ impl Rendered {
             keep_spare(rendered.0);
             before
         } else {
-            let mut out = rendered.take_text();
-            wrap(&mut out, &before, after_len);
-            out
+            join(Cow::Owned(before), rendered.take_text(), after_len)
         };
         for after in afters.iter().rev() {
             out.extend_from_slice(after);
@@ -265,10 +262,22 @@ impl Rendered {
     }
 }
 
-/// Puts `before` before a text, and makes room for as many bytes after it.
-fn wrap(text: &mut Vec<u8>, before: &[u8], after: usize) {
-    text.reserve_exact(before.len() + after);
-    text.splice(0..0, before.iter().copied());
+/// `before` and then `text`, in the memory of the longer one, with room for as many bytes
+/// after them.
+fn join(before: Cow<'_, [u8]>, mut text: Vec<u8>, after: usize) -> Vec<u8> {
+    let (shift, len) = (before.len(), text.len());
+    if shift > len {
+        let mut out = before.into_owned();
+        out.reserve_exact(len + after);
+        out.extend_from_slice(&text);
+        return out;
+    }
+    text.reserve_exact(shift + after);
+    // The end moves to where nothing is yet, and then the rest over it.
+    text.extend_from_within(len - shift..);
+    text.copy_within(..len - shift, shift);
+    text[..shift].copy_from_slice(&before);
+    text
 }
 
 impl From<Rendered> for ConstValue {
@@ -1442,6 +1451,48 @@ mod tests {
         let mut writer = JsonWriter::default();
         write(&mut writer);
         json(&writer.finish())
+    }
+
+    #[test]
+    fn text_is_put_between_others_of_any_length() {
+        // The data with its quotes: nothing in it, just under the limit, exactly it, just
+        // over it, and far over it.
+        let lengths = [2, COPY_MAX - 1, COPY_MAX, COPY_MAX + 1, 3 * COPY_MAX];
+        let around = [0, 1, COPY_MAX, COPY_MAX + 1, COPY_MAX + 2, 4 * COPY_MAX];
+        for len in lengths {
+            // The start and the end of it are not the same.
+            let data = format!(
+                "\"{}{}\"",
+                "a".repeat(len / 2 - 1),
+                "b".repeat(len - len / 2 - 1)
+            );
+            assert_eq!(data.len(), len);
+            for size in around {
+                let before = format!("<{}>", "e".repeat(size));
+                for after in ["", "}", &"z".repeat(COPY_MAX + 1)] {
+                    let value = || {
+                        let mut out = JsonWriter::default();
+                        out.raw(&data);
+                        out.finish()
+                    };
+                    let mut list = JsonWriter::default();
+                    list.raw("[1,");
+                    list.put(value());
+                    list.raw(",2]");
+                    let in_list = format!("{before}[1,{data},2]{after}");
+                    for (value, expected) in [
+                        (value(), format!("{before}{data}{after}")),
+                        (list.finish(), in_list),
+                    ] {
+                        let owned = before.clone().into_bytes();
+                        for before in [Cow::Owned(owned), Cow::Borrowed(before.as_bytes())] {
+                            let json = value.clone().into_json_between(before, after.as_bytes());
+                            assert!(json == expected.as_bytes(), "{len} after {size}");
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

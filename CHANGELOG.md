@@ -12,8 +12,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A name that no schema can have is an error of the compiler where a macro sees it: that of
   a type, a field, an argument, a directive or an enum item, given with `name` or made from
   the one in Rust. It was `SchemaError::InvalidName` or `ReservedName` from `finish`, which
-  is still so for `name_type` and for a dynamic schema. `MetaField`, `MetaInputValue` and
-  `MetaEnumValue` have a new hidden field, `name_is_checked`: use `new` to make one.
+  is still so for `name_type` and for a dynamic schema.
+- `registry::MetaField`, `MetaInputValue` and `MetaEnumValue` are read with functions and
+  have no public fields. What an extension reads of a field as `info.field.name` in
+  `wants`, and a program from the registry of a dynamic schema, is `info.field.name()` now.
+  `new` makes one, and what is not in it is set with a function: `field.tags = tags` is
+  `field.set_tags(tags)`, and `field.args.insert(..)` is `field.args_mut().insert(..)`. A
+  text is a `&str`, and a list a slice. A custom directive changes the types of the
+  registry in `register` as before.
+- `registry::MetaType` is made with the builder of its kind and read with functions:
+  `ScalarBuilder`, `InterfaceBuilder` and `UnionBuilder` are new beside `ObjectBuilder`,
+  `EnumBuilder` and `InputObjectBuilder`. A variant still has what is of its kind alone, as
+  `fields`, `possible_types`, `enum_values` and `input_fields`. What any type has is no
+  longer in it: `MetaType::Object { name, tags, .. }` is `ty.name()` and `ty.tags()`, and
+  `directive_invocations.push(..)` is `ty.set_directive_invocations(..)`. The keys of an
+  entity are a list, which is empty if there are none, and `ObjectBuilder::keys` takes a
+  `Vec`. `MetaType::scalar` is `ScalarBuilder`.
+- A field, an argument, an input field and an enum value take less in the registry: 96, 112
+  and 64 bytes, from 336, 208 and 136, and a type takes 160. What few of them have takes
+  memory only for those.
 - axum, actix-web: each part of a `multipart/mixed` response has its result as the
   `payload`, as the protocol `subscriptionSpec=1.0` says: `{"payload":{"data":…}}`, and
   not `{"data":…}`. This is so for results with errors and for the one part of a query
@@ -404,6 +421,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   place of the field. It was line 0 and column 0.
 - With `ValidationMode::Fast`, the error for a `OneofObject` that does not have exactly one
   field has `<secret>` for the value if a variant is marked `secret`.
+- The check of an argument takes less of the stack for each level of its value: 320 bytes
+  with optimizations for an object in a list of another one, which took about 3 KiB, and
+  1.1 KiB without them, which took 14 KiB. The errors are the same.
 
 ### Added
 
@@ -419,6 +439,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of a batch, wait at once. The default is 16,384, as many as without it. It refuses no
   request: what comes after them is begun as some are done. A lower number takes less
   memory for lists whose items wait, and gives a `DataLoader` smaller batches.
+- `LimitKind`, an enum of the limits of a schema that a request can go beyond, and
+  `ErrorCode::limit_kind`, which says which of them an error is about. The errors are sent
+  as before.
+- `LimitMode`, an enum of the limits that a request can be held to. With `Strict`, the
+  default, they are those of the schema, as before. With `SafeMax` each is the larger of
+  what its setter says and a safe maximum: as much as one request can use without a panic,
+  a stack overflow or much more than 2 GiB of memory. `SchemaBuilder::limit_mode` of both
+  schema builders sets it for a schema, and `Request::limit_mode`,
+  `BatchRequest::limit_mode` or a `LimitMode` in the data of a request or its session for
+  a request. One `Strict` request of a batch makes all of it `Strict`. The limits of
+  `RequestOptions` and of connections are the same in both.
+- `extensions::LimitReport`, an extension that adds to a response how much its request used
+  of each limit, and which limits of the schema would have refused it. `ReportLimits` in
+  the data of a request or its session turns it on or off for that request.
+- `Extension::limits_used` with `extensions::LimitUsage`, for what a request used of each
+  limit, and `Extension::wants_limits_used`, which has to say `true` for that.
 
 ## [1.0.0]
 
@@ -821,7 +857,7 @@ What a crate that implements the traits of the library itself has to change:
   too, merged objects, lists and options of them, and connections, also when a
   field has a complexity or a directive of its own. An object of a hand-written
   `OutputType` has a future of its own, as nothing says what it returns.
-- `registry::MetaField` has a new hidden field, `sure`, which says whether that is
+- `registry::MetaField` has the hidden function `is_sure`, which says whether that is
   known of a field, and `registry::TypeRefKind` the variants `Object` and `OneOf`.
 - What a resolver returns after it waited is written in place.
 - The fields of an object that are there at once, or before others in front of
@@ -933,6 +969,11 @@ What a crate that implements the traits of the library itself has to change:
 - `Schema::sdl` runs a quarter of the instructions: it writes into its text, and
   makes no others for indentation, descriptions and names. A schema of 3,000
   types, which is 2.5 MB of SDL, takes 2.3 ms and not 8.5 ms. The text is the same.
+- Counting the values of a list for `limit_input_values` looks into its strings, lists
+  and objects only. The count is the same.
+- A list of integers in an argument is read in one loop, without a call for each number.
+  9,900 resolvers that each read a list of 1,000 numbers from the same variable take a
+  quarter of the instructions.
 
 ### Memory
 
@@ -1005,6 +1046,11 @@ What a crate that implements the traits of the library itself has to change:
   32 objects in one another, lists of lists of them and an extension with `resolve`,
   that was 2,500 KiB, more than the 2 MiB that a thread most often has, and is 860 KiB.
   Without an extension it was 1,240 KiB, and is 510 KiB.
+- An input object is read into its place in the one around it, also with a validator, and
+  not returned from level to level, so the size of its struct does not add to the stack
+  for each level. In a build without optimizations a level takes 1.8 KiB to read in place
+  of 2.6, and 2.4 KiB in place of 3.3 with a list around the objects.
+  `resolver_utils::rejected`, which generated code calls, returns the error alone.
 - The buffers that the text of objects and lists is written to are used again also
   when the object waited, or was kept beside the text around it. A thread keeps 256
   of them at most, with 512 KiB in all. A string of less than 16 bytes with nothing
@@ -1102,7 +1148,8 @@ What a crate that implements the traits of the library itself has to change:
   taken before.
 - The complexity of a query stops at the greatest number instead of wrapping
   around. A complexity expression is given a `child_complexity` of at most
-  `u32::MAX`.
+  `u32::MAX`, and of at most 65,535 where a pointer has 32 bits, so that it has as
+  much room again to multiply it.
 - A long chain of fragments that no operation uses no longer overflows the stack.
 - Validation goes through a document in its order, and so do the errors about
   variables and fragments. Theirs was random.

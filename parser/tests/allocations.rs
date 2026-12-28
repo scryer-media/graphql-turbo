@@ -19,6 +19,7 @@ thread_local! {
     static ALLOCATIONS: Cell<usize> = const { Cell::new(0) };
     static BYTES: Cell<usize> = const { Cell::new(0) };
     static LIVE: Cell<usize> = const { Cell::new(0) };
+    static PEAK: Cell<usize> = const { Cell::new(0) };
 }
 
 // SAFETY: every call goes on to the allocator of the system as it is.
@@ -27,12 +28,21 @@ unsafe impl GlobalAlloc for Counting {
         ALLOCATIONS.set(ALLOCATIONS.get() + 1);
         BYTES.set(BYTES.get() + layout.size());
         LIVE.set(LIVE.get().wrapping_add(layout.size()));
+        PEAK.set(PEAK.get().max(LIVE.get()));
         unsafe { System.alloc(layout) }
     }
 
     unsafe fn dealloc(&self, memory: *mut u8, layout: Layout) {
         LIVE.set(LIVE.get().wrapping_sub(layout.size()));
         unsafe { System.dealloc(memory, layout) }
+    }
+
+    unsafe fn realloc(&self, memory: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+        ALLOCATIONS.set(ALLOCATIONS.get() + 1);
+        BYTES.set(BYTES.get() + size);
+        LIVE.set(LIVE.get().wrapping_sub(layout.size()).wrapping_add(size));
+        PEAK.set(PEAK.get().max(LIVE.get()));
+        unsafe { System.realloc(memory, layout, size) }
     }
 }
 
@@ -107,5 +117,42 @@ fn a_document_with_too_many_items_takes_no_memory_for_them() {
         let (_, bytes, _) = count(|| parse_query_within(&query, &mut budget).unwrap_err());
         // The list grows to 1,024 items of at most 256 bytes, in steps.
         assert!(bytes <= 2 * 1024 * 256, "{}: {bytes}", &query[..12]);
+    }
+}
+
+/// The list of the selections has room for few more than there are while it is read, and
+/// is not there twice when it is complete.
+#[test]
+fn a_long_list_takes_little_more_than_its_items_at_any_time() {
+    let many = |count: usize, item: &dyn Fn(usize) -> String| {
+        format!("{{ {}}}", (0..count).map(item).collect::<String>())
+    };
+    let alias = |at: usize| format!("a{at}: value ");
+    let same = |_: usize| "value ".to_owned();
+    // Those that follow are shorter, or longer, than what was read before.
+    let shorter = |at: usize| match at < 3_000 {
+        true => format!("a{at}: value(of: 1234567890) "),
+        false => "value ".to_owned(),
+    };
+    let longer = |at: usize| match at < 30_000 {
+        true => "value ".to_owned(),
+        false => format!("a{at}: value(of: $a) "),
+    };
+    for (count, item, most) in [
+        (5_000, &alias as &dyn Fn(usize) -> String, 250),
+        (70_000, &alias, 250),
+        (70_000, &same, 250),
+        // Twice as many at the most, and the arguments.
+        (40_000, &shorter, 500),
+        (40_000, &longer, 500),
+    ] {
+        let query = many(count, item);
+        let live = LIVE.get();
+        PEAK.set(live);
+        let document = parse_query(&query).unwrap();
+        let (peak, kept) = (PEAK.get() - live, LIVE.get() - live);
+        println!("{count}: {} at most, {} kept", peak / count, kept / count);
+        assert!(peak <= most * count, "{count}: {}", peak / count);
+        drop(document);
     }
 }

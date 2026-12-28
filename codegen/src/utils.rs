@@ -162,8 +162,13 @@ pub fn texts(values: &[String]) -> Vec<TokenStream> {
 
 /// The description of an item: its docs.
 pub fn description(docs: &Docs) -> GeneratorResult<TokenStream> {
-    let docs = get_rustdoc(docs)?;
-    Ok(some_text(docs.as_ref().map(|docs| docs as &dyn ToTokens)))
+    let none = || quote!(::std::option::Option::None);
+    Ok(description_if_any(docs)?.unwrap_or_else(none))
+}
+
+/// The same for where nothing is written if there are no docs.
+pub fn description_if_any(docs: &Docs) -> GeneratorResult<Option<TokenStream>> {
+    Ok(get_rustdoc(docs)?.map(|docs| some_text(Some(&docs))))
 }
 
 /// Silences what Clippy has against the signatures of resolvers, which the library

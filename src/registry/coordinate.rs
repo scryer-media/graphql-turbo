@@ -307,7 +307,7 @@ impl Registry {
                 }
                 let field = field(found, member)
                     .ok_or_else(|| not_found(SchemaCoordinate::Member { ty: name, member }))?;
-                field.args.get(argument).map(SchemaElement::Argument)
+                field.args().get(argument).map(SchemaElement::Argument)
             }
             SchemaCoordinate::Directive(name) => {
                 self.directives.get(name).map(SchemaElement::Directive)

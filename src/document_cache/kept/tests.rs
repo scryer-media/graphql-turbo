@@ -4,7 +4,11 @@
 use std::time::Duration;
 
 use super::*;
-use crate::{Variables, parser::parse_query, validation::Misfits};
+use crate::{
+    Variables,
+    parser::parse_query,
+    validation::{LimitMode, Misfits},
+};
 
 fn cache(options: DocumentCacheOptions) -> DocumentCache {
     DocumentCache::new(options)
@@ -14,6 +18,9 @@ fn document(query: &str) -> Passed {
     Passed {
         document: Arc::new(parse_query(query).unwrap()),
         misfits: Misfits::None,
+        mode: LimitMode::Strict,
+        items: 0,
+        compared: 0,
     }
 }
 

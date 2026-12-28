@@ -245,7 +245,7 @@ fn told_of<'a>(ctx: &Context<'a>, parent_type: &str) -> Told<'a> {
     let known = AtomicU64::new(0);
     let unwanted = extensions.unwanted(&known, parent_type, &ctx.item.node.name.node, false);
     Told {
-        ty: field.map_or("", |field| &field.ty),
+        ty: field.map_or("", |field| field.ty()),
         unwanted,
     }
 }
@@ -310,7 +310,7 @@ impl MessageField<'_> {
             Err(err) => Response::from_errors(vec![err]),
         };
         let uncounted = response.data.take_uncharged();
-        env.finish(self.ctx.schema_env, &mut response, uncounted);
+        env.finish(&mut response, uncounted);
         response
     }
 

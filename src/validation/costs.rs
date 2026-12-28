@@ -8,7 +8,7 @@
 //! every fragment on the way, so to go every way takes exponential time.
 
 use crate::{
-    CacheControl, ErrorCode, Pos, Positioned, ServerError, ServerResult,
+    CacheControl, ErrorCode, LimitKind, Pos, Positioned, ServerError, ServerResult,
     budget::Steps,
     hash::HashMap,
     parser::types::{
@@ -22,6 +22,11 @@ use crate::{
     },
 };
 
+/// The most that the complexity expression of a field is given for its selections. It is
+/// the user's, and multiplies what a request can make as large as it likes: so half of the
+/// bits of a number are left for the rest of it, whatever the width of a pointer.
+const MOST_FOR_EXPRESSION: usize = usize::MAX >> (usize::BITS / 2);
+
 impl Limits {
     /// Checks what is known when the walk is done.
     ///
@@ -32,21 +37,36 @@ impl Limits {
             && costs.complexity > limit
         {
             let err = ServerError::coded(ErrorCode::QueryTooComplex, "Query is too complex.", None);
-            return Err(err.with_limit(limit, Some(costs.complexity)));
+            return Err(err.with_limit(LimitKind::Complexity, self, Some(costs.complexity)));
         }
         if let Some(limit) = self.depth
             && costs.depth > limit
         {
             let err =
                 ServerError::coded(ErrorCode::QueryTooDeep, "Query is nested too deep.", None);
-            return Err(err.with_limit(limit, Some(costs.depth)));
+            return Err(err.with_limit(LimitKind::Depth, self, Some(costs.depth)));
         }
         Ok(())
     }
 }
 
+/// What the limits of a document are compared with, beside what is in the
+/// [`ValidationResult`]. Each number is refused if it is larger than the limit.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Measured {
+    pub(crate) aliases: usize,
+    pub(crate) recursive_depth: usize,
+    /// The most in one place.
+    pub(crate) directives: usize,
+    pub(crate) nested_directives: usize,
+    pub(crate) introspection_depth: usize,
+    /// The steps of [`Limits::comparisons`] that were taken.
+    pub(crate) comparisons: usize,
+}
+
 pub(super) struct Costs {
     pub(super) result: ValidationResult,
+    pub(super) measured: Measured,
     /// Whether a field computed its complexity, which may read variables.
     pub(super) computed: bool,
     /// What it left of [`Limits::comparisons`].
@@ -76,6 +96,7 @@ pub(super) fn calculate<'a>(
         fragments: HashMap::default(),
         aliases: 0,
         selections: 0,
+        most_directives: 0,
         refused_directives: None,
         refused_nested: None,
         refused_aliases: None,
@@ -116,6 +137,14 @@ pub(super) fn calculate<'a>(
             complexity: measure.complexity,
             depth: measure.depth,
             selections: measure.selections,
+        },
+        measured: Measured {
+            aliases: measure.aliases,
+            recursive_depth: measure.levels,
+            directives: walk.most_directives,
+            nested_directives: measure.directives,
+            introspection_depth: measure.introspection_lists,
+            comparisons: ctx.comparisons.left() - walk.steps.left(),
         },
         computed: walk.computed,
         steps: walk.steps,
@@ -162,6 +191,8 @@ struct Walk<'a, 'w> {
     aliases: usize,
     /// How many selections there are so far.
     selections: usize,
+    /// How many directives there are in the place with the most of them.
+    most_directives: usize,
     refused_directives: Option<ServerError>,
     refused_nested: Option<ServerError>,
     refused_aliases: Option<ServerError>,
@@ -195,7 +226,7 @@ impl<'a> Walk<'a, '_> {
                 format!("The recursion depth of the query cannot be greater than `{max_level}`"),
                 Some(selection_set.pos),
             )
-            .with_limit(max_level, None));
+            .with_limit(LimitKind::RecursiveDepth, self.limits, None));
         }
         self.cache_object(place);
 
@@ -260,7 +291,7 @@ impl<'a> Walk<'a, '_> {
                         ),
                         Some(selection_set.pos),
                     )
-                    .with_limit(max_aliases, None),
+                    .with_limit(LimitKind::Aliases, self.limits, None),
                 );
             }
         }
@@ -307,6 +338,7 @@ impl<'a> Walk<'a, '_> {
         pos: Pos,
         place: impl FnOnce() -> String,
     ) {
+        self.most_directives = self.most_directives.max(directives.len());
         let max_directives = self.limits.directives;
         if directives.len() > max_directives && self.refused_directives.is_none() {
             self.refused_directives = Some(
@@ -318,7 +350,11 @@ impl<'a> Walk<'a, '_> {
                     ),
                     Some(pos),
                 )
-                .with_limit(max_directives, Some(directives.len())),
+                .with_limit(
+                    LimitKind::Directives,
+                    self.limits,
+                    Some(directives.len()),
+                ),
             );
         }
     }
@@ -344,7 +380,7 @@ impl<'a> Walk<'a, '_> {
                     ),
                     Some(field.pos),
                 )
-                .with_limit(limit, None),
+                .with_limit(LimitKind::NestedDirectives, self.limits, None),
             );
         }
         count
@@ -361,7 +397,7 @@ impl<'a> Walk<'a, '_> {
             format!("The query has more than `{limit}` selections with its fragments written out"),
             Some(pos),
         )
-        .with_limit(limit, None))
+        .with_limit(LimitKind::Selections, self.limits, None))
     }
 
     /// Counts the lists that lead from a type of the schema to others, and so back
@@ -388,7 +424,7 @@ impl<'a> Walk<'a, '_> {
             format!("The lists of an introspection query cannot be nested deeper than `{limit}`"),
             Some(field.pos),
         )
-        .with_limit(limit, None))
+        .with_limit(LimitKind::IntrospectionDepth, self.limits, None))
     }
 
     fn field(
@@ -515,13 +551,12 @@ impl<'a> Walk<'a, '_> {
         child: usize,
     ) -> Option<ServerResult<usize>> {
         let variables = &self.operation.variable_definitions;
-        // Leaves the expression of the schema room to calculate.
-        let child = child.min(u32::MAX as usize);
-        if let Some(compute) = meta_field.compute_complexity {
+        let child = child.min(MOST_FOR_EXPRESSION);
+        if let Some(compute) = meta_field.compute_complexity() {
             return Some(compute(self.ctx, variables, node, child));
         }
         #[cfg(feature = "dynamic-schema")]
-        if let Some(compute) = &meta_field.dynamic_complexity {
+        if let Some(compute) = meta_field.dynamic_complexity() {
             return Some(compute(self.ctx, variables, node, child));
         }
         None
@@ -696,6 +731,7 @@ mod tests {
         aliases: None,
         complexity: None,
         depth: None,
+        input: crate::int_width::InputRules::DEFAULT,
     };
 
     #[track_caller]
@@ -931,7 +967,13 @@ mod tests {
         assert_eq!(costs.result.complexity, usize::MAX);
         let query = doubling(100, "a").replacen("obj", "obj2", 1);
         let costs = costs_in_time(query, NO_LIMITS).unwrap();
-        assert_eq!(costs.result.complexity, 5 * u32::MAX as usize);
+        // The expression is given no more than this, and has room for five times as much.
+        let most = if usize::BITS == 64 {
+            4_294_967_295
+        } else {
+            65_535
+        };
+        assert_eq!(costs.result.complexity, 5 * most);
     }
 
     #[test]
@@ -1008,19 +1050,23 @@ mod tests {
 
     #[test]
     fn aliases_of_chained_fragments() {
+        // Far more than can be counted one by one, and one more bit is still a number.
+        const BITS: usize = if usize::BITS == 64 { 39 } else { 30 };
         let limits = Limits {
-            aliases: Some(1 << 39),
+            aliases: Some(1 << BITS),
             ..NO_LIMITS
         };
-        assert!(costs_in_time(doubling(40, "a"), limits).is_ok());
+        assert!(costs_in_time(doubling(BITS + 1, "a"), limits).is_ok());
         // One alias for each way to the last fragment.
-        assert!(costs_in_time(doubling(40, "b: a"), limits).is_ok());
-        let (message, _) = costs_in_time(doubling(41, "b: a"), limits).err().unwrap();
+        assert!(costs_in_time(doubling(BITS + 1, "b: a"), limits).is_ok());
+        let (message, _) = costs_in_time(doubling(BITS + 2, "b: a"), limits)
+            .err()
+            .unwrap();
         assert_eq!(
             message,
             format!(
                 "The amount of aliases of the query cannot be greater than `{}`",
-                1_u64 << 39
+                1_u64 << BITS
             )
         );
     }

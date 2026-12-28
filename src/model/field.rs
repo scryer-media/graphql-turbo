@@ -22,12 +22,12 @@ pub struct __Field<'a> {
 impl<'a> __Field<'a> {
     #[inline]
     async fn name(&self) -> &str {
-        &self.field.name
+        self.field.name()
     }
 
     #[inline]
     async fn description(&self) -> Option<&str> {
-        self.field.description.as_deref()
+        self.field.description()
     }
 
     async fn args(
@@ -36,11 +36,11 @@ impl<'a> __Field<'a> {
         #[graphql(default = false)] include_deprecated: bool,
     ) -> Vec<__InputValue<'a>> {
         self.field
-            .args
+            .args()
             .values()
-            .filter(|input_value| include_deprecated || !input_value.deprecation.is_deprecated())
-            .filter(|input_value| is_visible(ctx, &input_value.visible))
-            .filter(|input_value| has_visible_type(self.visible_types, &input_value.ty))
+            .filter(|input_value| include_deprecated || !input_value.deprecation().is_deprecated())
+            .filter(|input_value| is_visible(ctx, input_value.visible()))
+            .filter(|input_value| has_visible_type(self.visible_types, input_value.ty()))
             .map(|input_value| __InputValue {
                 registry: self.registry,
                 visible_types: self.visible_types,
@@ -51,16 +51,16 @@ impl<'a> __Field<'a> {
 
     #[graphql(name = "type")]
     async fn ty(&self) -> Result<__Type<'a>> {
-        __Type::of(self.registry, self.visible_types, &self.field.ty)
+        __Type::of(self.registry, self.visible_types, self.field.ty())
     }
 
     #[inline]
     async fn is_deprecated(&self) -> bool {
-        self.field.deprecation.is_deprecated()
+        self.field.deprecation().is_deprecated()
     }
 
     #[inline]
     async fn deprecation_reason(&self) -> Option<&str> {
-        self.field.deprecation.reason()
+        self.field.deprecation().reason()
     }
 }

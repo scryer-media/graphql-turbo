@@ -380,7 +380,7 @@ pub use error::{
     Error, ErrorExtensionValues, ErrorExtensions, InputValueError, InputValueResult, PathSegment,
     Result, ResultExt, ServerError, ServerResult,
 };
-pub use error_code::ErrorCode;
+pub use error_code::{ErrorCode, LimitKind};
 #[cfg(feature = "resolvers")]
 pub use executor::{AnyExecutor, Executor};
 pub use futures_core::stream::BoxStream;
@@ -419,7 +419,7 @@ pub use schema_only::json_writer::JsonWriter;
 #[doc(hidden)]
 pub use subscription::SubscriptionType;
 pub use types::*;
-pub use validation::ValidationMode;
+pub use validation::{LimitMode, ValidationMode};
 #[cfg(feature = "resolvers")]
 pub use validation::{ValidationResult, VisitorContext};
 pub use validators::CustomValidator;
