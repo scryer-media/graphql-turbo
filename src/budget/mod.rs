@@ -4,7 +4,7 @@
 //! What a request has used up of what a schema lets it use.
 
 mod ahead;
-mod input;
+pub(crate) mod input;
 mod response;
 pub(crate) mod side_by_side;
 pub(crate) mod turns;
@@ -14,9 +14,7 @@ mod waiting;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
 pub(crate) use self::ahead::Ahead;
-pub(crate) use self::input::{
-    Charged, TOO_MANY, Values, literal_weight, text_weight, weight, weight_of_text,
-};
+pub(crate) use self::input::{Charged, Values, literal_weight, text_weight, weight};
 pub(crate) use self::response::{Answer, CHARGED_ALONE, CHARGED_AT_ONCE, Kept, Noted};
 pub(crate) use self::validation::{Stepped, Steps, Walked};
 pub(crate) use self::waiting::Waits;
