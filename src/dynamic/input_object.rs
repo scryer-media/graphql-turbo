@@ -9,6 +9,7 @@ use crate::{
     registry::Text,
     registry::{MetaType, Registry, SchemaCoordinate},
 };
+use std::mem::take;
 
 /// A GraphQL input object type
 ///
@@ -128,7 +129,7 @@ impl InputObject {
         &self.name
     }
 
-    pub(crate) fn register(&self, registry: &mut Registry) -> Result<(), super::SchemaError> {
+    pub(crate) fn register(&mut self, registry: &mut Registry) -> Result<(), super::SchemaError> {
         if let Some(name) = &self.duplicate {
             return Err(super::SchemaError::Duplicate {
                 at: SchemaCoordinate::Type(&self.name).member(name).to_string(),
@@ -136,22 +137,22 @@ impl InputObject {
         }
         let mut input_fields = map_for(self.fields.len());
 
-        for field in self.fields.values() {
-            input_fields.insert(field.name.clone(), field.to_meta_input_value());
+        for field in self.fields.values_mut() {
+            input_fields.insert(field.name.clone(), field.move_meta_input_value());
         }
 
         registry.types.insert(
             self.name.clone(),
             MetaType::InputObject {
                 name: self.name.clone(),
-                description: self.description.clone(),
+                description: self.description.take(),
                 input_fields,
                 visible: self.visible,
                 inaccessible: self.inaccessible,
-                tags: self.tags.clone(),
+                tags: take(&mut self.tags),
                 rust_typename: None,
                 oneof: self.oneof,
-                directive_invocations: to_meta_directive_invocation(self.directives.clone()),
+                directive_invocations: to_meta_directive_invocation(take(&mut self.directives)),
             },
         );
 

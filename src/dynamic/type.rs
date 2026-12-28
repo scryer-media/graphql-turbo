@@ -60,7 +60,8 @@ impl Type {
         }
     }
 
-    pub(crate) fn register(&self, registry: &mut Registry) -> Result<(), SchemaError> {
+    /// Moves what only the schema shows, such as the descriptions, into the registry.
+    pub(crate) fn register(&mut self, registry: &mut Registry) -> Result<(), SchemaError> {
         if registry.types.contains_key(self.name()) {
             return Err(SchemaError::DuplicateType {
                 name: self.name().to_string(),
