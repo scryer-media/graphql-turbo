@@ -386,6 +386,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   place of the field. It was line 0 and column 0.
 - With `ValidationMode::Fast`, the error for a `OneofObject` that does not have exactly one
   field has `<secret>` for the value if a variant is marked `secret`.
+- The check of an argument takes less of the stack for each level of its value: 320 bytes
+  with optimizations for an object in a list of another one, which took about 3 KiB, and
+  1.1 KiB without them, which took 14 KiB. The errors are the same.
 
 ### Added
 
@@ -401,6 +404,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of a batch, wait at once. The default is 16,384, as many as without it. It refuses no
   request: what comes after them is begun as some are done. A lower number takes less
   memory for lists whose items wait, and gives a `DataLoader` smaller batches.
+- `LimitKind`, an enum of the limits of a schema that a request can go beyond, and
+  `ErrorCode::limit_kind`, which says which of them an error is about. The errors are sent
+  as before.
+- `LimitMode`, an enum of the limits that a request can be held to. With `Strict`, the
+  default, they are those of the schema, as before. With `SafeMax` each is the larger of
+  what its setter says and a safe maximum: as much as one request can use without a panic,
+  a stack overflow or much more than 2 GiB of memory. `SchemaBuilder::limit_mode` of both
+  schema builders sets it for a schema, and `Request::limit_mode`,
+  `BatchRequest::limit_mode` or a `LimitMode` in the data of a request or its session for
+  a request. One `Strict` request of a batch makes all of it `Strict`. The limits of
+  `RequestOptions` and of connections are the same in both.
+- `extensions::LimitReport`, an extension that adds to a response how much its request used
+  of each limit, and which limits of the schema would have refused it. `ReportLimits` in
+  the data of a request or its session turns it on or off for that request.
+- `Extension::limits_used` with `extensions::LimitUsage`, for what a request used of each
+  limit, and `Extension::wants_limits_used`, which has to say `true` for that.
 
 ## [1.0.0]
 

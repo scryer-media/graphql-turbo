@@ -6,6 +6,7 @@ title: 可用的扩展列表
 | --- | --- |
 | `extensions::Analyzer` | 始终可用 |
 | `extensions::ApolloTracing` | `apollo_tracing` |
+| `extensions::LimitReport` | 始终可用 |
 | `extensions::Logger` | `log` |
 | `extensions::Tracing` | `tracing` |
 | `graphql_turbo_extras::OpenTelemetry` | crate `graphql-turbo-extras` 的 `opentelemetry` |
@@ -17,6 +18,10 @@ title: 可用的扩展列表
 ## Apollo Tracing
 
 它把每个 Resolver 所用的时间添加到响应的扩展中，使用 [Apollo Tracing 的格式](https://github.com/apollographql/apollo-tracing)，其作者已不再开发这种格式。例子见 [Apollo Tracing](apollo_tracing.md)。
+
+## 限制报告
+
+`extensions::LimitReport` 在响应中添加 `extensions.limits`：请求对模式的每项限制用了多少，以及其中哪些限制会拒绝它。`LimitReport::always()` 对每个请求都添加，`LimitReport::on_request()` 只对要求它的请求添加。例子见[请求的用量](limits.md#请求的用量)。
 
 ## Logger
 

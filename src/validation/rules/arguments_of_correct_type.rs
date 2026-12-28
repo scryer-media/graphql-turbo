@@ -118,9 +118,8 @@ impl<'a> Visitor<'a> for ArgumentsOfCorrectType<'a> {
                 None => None,
             };
             if let Some(mut invalid) = is_valid_input_value(
-                ctx.registry,
+                &ctx.input_check(),
                 variables,
-                ctx.values,
                 arg.ty(),
                 arg.concrete_type(ctx.registry),
                 Input::Literal(&value.node),

@@ -2,7 +2,7 @@
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
 use std::{
-    any::Any,
+    any::{Any, TypeId},
     fmt::{self, Debug, Formatter},
     sync::Arc,
 };
@@ -17,13 +17,16 @@ use crate::http::RequestOptions;
 #[cfg(feature = "persisted-queries")]
 use crate::persisted_queries::QueryHash;
 use crate::{
-    Data, Extensions, ParseRequestError, ServerError, ServerResult, UploadValue, Value, Variables,
+    Data, ErrorCode, Extensions, LimitKind, ParseRequestError, ServerError, ServerResult,
+    UploadValue, Value, Variables,
     budget::Batch,
+    document_cache::KnownDocument,
     http::{Condition, ResponseFormat},
     members::read_members,
     parser::{self, ItemBudget, parse_query_within, types::ExecutableDocument},
     persisted_queries::{Received, Sent},
     schema::IntrospectionMode,
+    validation::{LimitMode, Limits, PerMode},
 };
 
 /// GraphQL request.
@@ -86,8 +89,8 @@ pub struct Request {
     /// What the requests of its batch use up together.
     pub(crate) batch: Option<Arc<Batch>>,
 
-    /// How long the query was, once it is taken for the cache.
-    pub(crate) query_bytes: u32,
+    /// Which limits it is held to, where the server says so. A client has no way to.
+    pub(crate) limit_mode: Option<LimitMode>,
 }
 
 impl Serialize for Request {
@@ -160,7 +163,7 @@ impl Request {
             )]
             condition: Condition::default(),
             batch: None,
-            query_bytes: 0,
+            limit_mode: None,
         }
     }
 
@@ -273,6 +276,33 @@ impl Request {
         self
     }
 
+    /// Set which limits of the schema this request is held to. Without it the
+    /// [`LimitMode`] in its [data](Request#structfield.data) counts, then that in the data
+    /// of its session, and then the schema's own.
+    ///
+    /// Nothing that a client sends sets it.
+    #[must_use]
+    pub fn limit_mode(mut self, limit_mode: LimitMode) -> Self {
+        self.limit_mode = Some(limit_mode);
+        self
+    }
+
+    /// The limits that it is marked with, itself or in its data.
+    fn own_limit_mode(&self) -> Option<LimitMode> {
+        self.limit_mode.or_else(|| self.limit_mode_of_data())
+    }
+
+    fn limit_mode_of_data(&self) -> Option<LimitMode> {
+        let data = self.data.get(&TypeId::of::<LimitMode>())?;
+        data.downcast_ref().copied()
+    }
+
+    /// Whether either of the two marks is [`LimitMode::Strict`], which is enough in a batch.
+    pub(crate) fn is_marked_strict(&self) -> bool {
+        let marks = [self.limit_mode, self.limit_mode_of_data()];
+        marks.contains(&Some(LimitMode::Strict))
+    }
+
     #[inline]
     /// Performs parsing of query ahead of execution.
     ///
@@ -281,9 +311,13 @@ impl Request {
     /// items as a schema allows without
     /// [`limit_document_items`](crate::SchemaBuilder::limit_document_items).
     pub fn parsed_query(&mut self) -> Result<&ExecutableDocument, ServerError> {
+        static LIMITS: PerMode<Limits> = Limits::DEFAULT.by_mode();
         let parsed = match self.parsed_query.take() {
             Some(parsed) => parsed,
-            None => Arc::new(parse_document(&self.query, ItemBudget::DEFAULT, None)?),
+            None => {
+                let limits = LIMITS.of(self.own_limit_mode().unwrap_or_default());
+                Arc::new(parse_document(&self.query, limits, None)?.0)
+            }
         };
         Ok(self.parsed_query.insert(parsed))
     }
@@ -354,27 +388,57 @@ impl Debug for Request {
     }
 }
 
-/// Parses the document of a request. All that are parsed for a batch have no more items
-/// together than one may have.
+/// Parses the document of a request, and says how many items it has. All that are parsed
+/// for a batch have no more together than one may have.
 pub(crate) fn parse_document(
     query: &str,
-    limit: usize,
+    limits: &Limits,
     batch: Option<&Batch>,
-) -> ServerResult<ExecutableDocument> {
+) -> ServerResult<(ExecutableDocument, usize)> {
+    let limit = limits.document_items;
     let allowed = batch.map_or(limit, |batch| batch.items_left(limit));
     let mut budget = ItemBudget::new(allowed);
     let document = parse_query_within(query, &mut budget);
     if let Some(batch) = batch {
         batch.add_items(allowed - budget.left());
     }
-    document.map_err(|err| {
-        let is_limit = matches!(err, parser::Error::TooManyItems { .. });
-        let err = ServerError::from(err);
-        match is_limit {
-            true => err.with_limit(limit, None),
-            false => err,
+    let items = allowed - budget.left();
+    match document {
+        Ok(document) => Ok((document, items)),
+        Err(err) if matches!(err, parser::Error::TooManyItems { .. }) => {
+            Err(ServerError::from(err).with_limit(LimitKind::DocumentItems, limits, None))
         }
-    })
+        Err(err) => Err(err.into()),
+    }
+}
+
+/// The document of a request that was parsed with other limits, if it has no more items
+/// than these allow. `text` is what it was parsed from, if that is there. Only a request
+/// that is refused parses it again, up to where there are too many: that is the position
+/// of the error.
+#[inline]
+pub(crate) fn parsed_before(
+    known: &KnownDocument,
+    limits: &Limits,
+    text: Option<&str>,
+) -> ServerResult<Arc<ExecutableDocument>> {
+    #[cold]
+    fn refused(limits: &Limits, text: Option<&str>) -> ServerError {
+        if let Some(Err(err)) = text.map(|text| parse_document(text, limits, None)) {
+            return err;
+        }
+        let message = "the document has too many items";
+        ServerError::coded(ErrorCode::TooManyDocumentItems, message, None).with_limit(
+            LimitKind::DocumentItems,
+            limits,
+            None,
+        )
+    }
+
+    if known.items > limits.document_items {
+        return Err(refused(limits, text));
+    }
+    Ok(known.document.clone())
 }
 
 /// Batch support for GraphQL requests, which is either a single query, or an
@@ -392,13 +456,29 @@ pub enum BatchRequest {
 }
 
 /// Has the requests of a batch use up the limits of a schema together, as they come
-/// in one body.
+/// in one body. So they are held to the same ones as well.
 pub(crate) fn share_limits(requests: Vec<Request>) -> impl Iterator<Item = Request> {
     let batch = Arc::<Batch>::default();
+    let limit_mode = shared_limit_mode(&requests);
     requests.into_iter().map(move |request| Request {
         batch: Some(batch.clone()),
+        limit_mode,
         ..request
     })
+}
+
+/// The one mark of a batch: [`LimitMode::Strict`] if a request has it, and
+/// [`LimitMode::SafeMax`] if all have it. Otherwise it is up to the schema: a request
+/// without a mark is held to that one's limits, and the others with it.
+fn shared_limit_mode(requests: &[Request]) -> Option<LimitMode> {
+    let mut all_marked = true;
+    for request in requests {
+        if request.is_marked_strict() {
+            return Some(LimitMode::Strict);
+        }
+        all_marked &= request.own_limit_mode().is_some();
+    }
+    (all_marked && !requests.is_empty()).then_some(LimitMode::SafeMax)
 }
 
 impl BatchRequest {
@@ -464,6 +544,16 @@ impl BatchRequest {
     pub fn data<D: Any + Clone + Send + Sync>(mut self, data: D) -> Self {
         for request in self.iter_mut() {
             request.data.insert(data.clone());
+        }
+        self
+    }
+
+    /// Set which limits of the schema each request is held to. See
+    /// [`Request::limit_mode`].
+    #[must_use]
+    pub fn limit_mode(mut self, limit_mode: LimitMode) -> Self {
+        for request in self.iter_mut() {
+            request.limit_mode = Some(limit_mode);
         }
         self
     }

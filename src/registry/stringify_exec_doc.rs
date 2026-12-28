@@ -571,7 +571,7 @@ impl<'a> Printer<'a> {
                     self.arguments(
                         output,
                         &field.arguments,
-                        meta.map(|meta| meta.args()),
+                        meta.map(super::MetaField::args),
                         are_representations,
                     )?;
                     self.directives(output, &field.directives)?;

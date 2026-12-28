@@ -11,10 +11,14 @@
 //! [`MAX_LEN`] bytes long.
 
 mod check;
+mod limits;
 
 use std::fmt;
 
 pub(crate) use check::check;
+use limits::check_limits;
+#[doc(hidden)]
+pub use limits::{Limited, Refused, has_more_values};
 use serde_core::{Deserialize, Deserializer, Serialize, de::Visitor};
 
 use crate::{ConstValue, escape};
@@ -137,34 +141,6 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// Refuses what one library would read and the other would not.
-fn check_limits(json: &[u8]) -> Result<()> {
-    check_len(json.len())?;
-    // Few texts have enough brackets, and counting them is fast.
-    let brackets = json.iter().filter(|byte| **byte | 0x20 == b'{').count();
-    if brackets > MAX_DEPTH && check::is_too_deep(json) {
-        return Err(check(json)
-            .err()
-            .unwrap_or_else(|| Error::new(ErrorKind::TooDeep)));
-    }
-    // In what nothing reads, `sonic-rs` takes any four bytes for the digits.
-    #[cfg(feature = "sonic-rs")]
-    {
-        let after = json.get(1..).unwrap_or_default();
-        let escapes = json
-            .iter()
-            .zip(after)
-            .filter(|(first, second)| (**first == b'\\') & (**second == b'u'))
-            .count();
-        if escapes > 0 && check::has_bad_escape(json) {
-            return Err(check(json)
-                .err()
-                .unwrap_or_else(|| Error::new(ErrorKind::Syntax)));
-        }
-    }
-    Ok(())
-}
-
 /// Whether JSON of this length may be read.
 #[doc(hidden)]
 pub fn check_len(len: usize) -> Result<()> {
@@ -182,6 +158,11 @@ mod engine {
     pub fn deserializer(json: &[u8]) -> sonic_rs::Deserializer<sonic_rs::Read<'_>> {
         sonic_rs::Deserializer::from_slice(json)
     }
+
+    /// It does not look again whether the text is UTF-8.
+    pub fn text_deserializer(json: &str) -> sonic_rs::Deserializer<sonic_rs::Read<'_>> {
+        sonic_rs::Deserializer::from_str(json)
+    }
 }
 
 /// The JSON library: `serde_json`.
@@ -191,6 +172,11 @@ mod engine {
 
     pub fn deserializer(json: &[u8]) -> serde_json::Deserializer<serde_json::de::SliceRead<'_>> {
         serde_json::Deserializer::from_slice(json)
+    }
+
+    /// It does not look again whether the text is UTF-8.
+    pub fn text_deserializer(json: &str) -> serde_json::Deserializer<serde_json::de::StrRead<'_>> {
+        serde_json::Deserializer::from_str(json)
     }
 }
 
@@ -236,13 +222,17 @@ pub fn from_slice_with<'a, V: Visitor<'a>>(json: &'a [u8], visitor: V) -> Result
 /// When the text is not JSON, or the visitor returns an error. That loses its
 /// message, as every error does.
 pub fn from_str_with<'a, V: Visitor<'a>>(json: &'a str, visitor: V) -> Result<V::Value> {
-    let json = json.as_bytes();
-    check_limits(json)?;
-    let mut deserializer = engine::deserializer(json);
+    check_limits(json.as_bytes())?;
+    read_with(json, visitor)
+}
+
+/// [`from_str_with`] for what is within the limits.
+fn read_with<'a, V: Visitor<'a>>(json: &'a str, visitor: V) -> Result<V::Value> {
+    let mut deserializer = engine::text_deserializer(json);
     deserializer
         .deserialize_any(visitor)
         .and_then(|value| deserializer.end().map(|()| value))
-        .map_err(|err| read_error(&err, json))
+        .map_err(|err| read_error(&err, json.as_bytes()))
 }
 
 /// Hands the value that a JSON text starts with to a visitor.
@@ -502,6 +492,47 @@ mod tests {
         // What comes first is what is wrong.
         let err = read(&format!("[x{}", "[".repeat(1000))).unwrap_err();
         assert_eq!(err.to_string(), "invalid JSON at line 1 column 2");
+    }
+
+    /// Also in what nothing reads, which `serde_json` does not look at.
+    #[test]
+    fn what_is_not_utf_8_is_not_json() {
+        type Case = (&'static [u8], ErrorKind, usize);
+        let cases: [Case; 8] = [
+            // In a string.
+            (b"{\"x\":1,\"y\":\"secret\xff\"}", ErrorKind::Syntax, 19),
+            // A surrogate, and a character with more bytes than it needs.
+            (b"{\"x\":1,\"y\":\"\xed\xa0\x80\"}", ErrorKind::Syntax, 13),
+            (b"{\"x\":1,\"y\":\"\xc0\xaf\"}", ErrorKind::Syntax, 13),
+            // In a key.
+            (b"{\"x\":1,\"secret\xff\":2}", ErrorKind::Syntax, 15),
+            // Between two tokens, and after the last one.
+            (b"{\"x\":1,\xff\"y\":2}", ErrorKind::Syntax, 8),
+            (b"{\"x\":\xff1}", ErrorKind::Syntax, 6),
+            (b"{\"x\":1}\xff", ErrorKind::Syntax, 8),
+            // A character that is cut off.
+            (b"{\"x\":1,\"y\":\"\xe2\x82", ErrorKind::UnexpectedEnd, 15),
+        ];
+        for (json, kind, column) in cases {
+            let name = json.escape_ascii();
+            let errors = [
+                from_slice::<Point>(json).unwrap_err(),
+                from_slice::<ConstValue>(json).unwrap_err(),
+                Limited::with_any_values(json).err().unwrap(),
+                match Limited::from_slice(json, 100) {
+                    Err(Refused::Json(err)) => err,
+                    _ => panic!("{name}"),
+                },
+            ];
+            for err in errors {
+                assert_eq!(
+                    (err.kind(), err.line(), err.column()),
+                    (kind, 1, column),
+                    "{name}"
+                );
+                assert!(!format!("{err:?} {err}").contains("secret"), "{name}");
+            }
+        }
     }
 
     #[test]

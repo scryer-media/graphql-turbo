@@ -22,7 +22,7 @@ use crate::{
         Registry, RootNames, SDLExportOptions, SchemaCoordinate, SchemaCoordinateError,
         SchemaElement, SchemaError,
     },
-    validation::{Limits, ValidationMode},
+    validation::{LimitMode, Limits, PerMode, ValidationMode},
 };
 #[cfg(feature = "resolvers")]
 use crate::{
@@ -88,7 +88,8 @@ pub(crate) struct RootObjects {
 /// and what it keeps of the requests that passed.
 pub(crate) struct Checks {
     pub(crate) validation_mode: ValidationMode,
-    pub(crate) limits: Limits,
+    /// For a request that does not say it itself.
+    pub(crate) limit_mode: LimitMode,
     #[cfg(feature = "resolvers")]
     pub(crate) documents: Option<DocumentCache>,
     #[cfg(feature = "resolvers")]
@@ -101,7 +102,7 @@ impl Default for Checks {
     fn default() -> Self {
         Self {
             validation_mode: ValidationMode::Strict,
-            limits: Limits::default(),
+            limit_mode: LimitMode::Strict,
             #[cfg(feature = "resolvers")]
             documents: None,
             #[cfg(feature = "resolvers")]
@@ -205,7 +206,21 @@ pub struct SchemaEnvInner {
     pub registry: Registry,
     pub data: Data,
     pub custom_directives: HashMap<String, Box<dyn CustomDirectiveFactory>>,
-    pub(crate) limits: Limits,
+    /// Only to be had for a mode, so that nothing goes by those of another request.
+    limits: PerMode<Arc<Limits>>,
+}
+
+impl SchemaEnvInner {
+    /// The limits of a mode. What runs a request has them, and is asked for them instead.
+    #[inline]
+    pub(crate) fn limits_of(&self, mode: LimitMode) -> &Arc<Limits> {
+        self.limits.of(mode)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn limits_of_mut(&mut self, mode: LimitMode) -> &mut Limits {
+        Arc::make_mut(self.limits.of_mut(mode))
+    }
 }
 
 #[doc(hidden)]

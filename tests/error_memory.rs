@@ -1,0 +1,71 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
+//! How much memory a response takes for each of its errors. On its own, since it counts
+//! every allocation of a thread.
+
+#![cfg(feature = "resolvers")]
+
+#[allow(dead_code)]
+#[path = "support/counting.rs"]
+mod counting;
+
+use counting::Start;
+use futures_util::FutureExt;
+use graphql_turbo::{
+    EmptyMutation, EmptySubscription, Error, Object, PathSegment, Pos, Result, Schema,
+};
+
+const ERRORS: usize = 10_000;
+
+struct Row;
+
+#[Object]
+impl Row {
+    async fn fails(&self) -> Result<Option<i32>> {
+        Err(Error::new("not there"))
+    }
+
+    async fn next(&self) -> Row {
+        Row
+    }
+}
+
+struct Query;
+
+#[Object]
+impl Query {
+    async fn rows(&self) -> Vec<Row> {
+        (0..ERRORS).map(|_| Row).collect()
+    }
+}
+
+#[test]
+fn an_error_takes_little_memory() {
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+    // The segments of the path that follow the index, and the bytes for each error.
+    for (query, names, most) in [
+        ("{ rows { fails } }", &["fails"][..], 250),
+        (
+            "{ rows { next { next { fails } } } }",
+            &["next", "next", "fails"],
+            310,
+        ),
+    ] {
+        let start = Start::now();
+        let response = schema.execute(query).now_or_never().unwrap();
+        let kept = start.cost().kept;
+        assert_eq!(response.errors.len(), ERRORS);
+        for (at, error) in response.errors.iter().enumerate() {
+            let mut path = vec![PathSegment::Field("rows".into()), PathSegment::Index(at)];
+            path.extend(names.iter().map(|name| PathSegment::Field((*name).into())));
+            let column = u32::try_from(query.find("fails").unwrap() + 1).unwrap();
+            assert_eq!(error.message, "not there");
+            assert_eq!(error.path(), path);
+            assert_eq!(error.locations(), [Pos { line: 1, column }]);
+        }
+        let each = kept / ERRORS as i64;
+        println!("{query}: {each}");
+        assert!(each <= most, "{query}: {each}");
+    }
+}

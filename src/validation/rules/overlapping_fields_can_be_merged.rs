@@ -187,7 +187,7 @@ impl<'a> FieldUse<'a> {
         if self.field.node.name.node.as_str() == "__typename" {
             return Some("String!");
         }
-        self.meta(ctx).map(|field| field.ty())
+        self.meta(ctx).map(MetaField::ty)
     }
 
     fn meta(&self, ctx: &VisitorContext<'a>) -> Option<&'a MetaField> {

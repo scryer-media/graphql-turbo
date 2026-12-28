@@ -314,7 +314,7 @@ impl MessageField<'_> {
             Err(err) => (Response::from_errors(vec![err]), 0),
         };
         let uncounted = response.data.take_uncharged().saturating_sub(noted);
-        env.finish(self.ctx.schema_env, &mut response, uncounted);
+        env.finish(&mut response, uncounted);
         response
     }
 
