@@ -179,38 +179,27 @@ enum Contexts<'a> {
 impl<'a> Contexts<'a> {
     /// One for each of the plain fields.
     #[inline]
-    fn each(
-        ctx: &'a ContextSelectionSet<'a>,
-        plan: &'a Plan,
-        scope: &WriteScope<'a>,
-    ) -> impl Iterator<Item = Context<'a>> {
+    fn each(ctx: &'a ContextSelectionSet<'a>, plan: &'a Plan) -> impl Iterator<Item = Context<'a>> {
+        let scope = WriteScope::new(ctx);
         let parent = ctx.path_node.as_ref();
         let plain = plan.fields.iter().filter(|planned| planned.is_plain());
         plain.map(move |planned| scope.context(parent, planned))
     }
 
-    /// For no `plain` fields, or the first of them.
-    #[inline]
-    fn few(
-        ctx: &'a ContextSelectionSet<'a>,
-        plan: &'a Plan,
-        scope: &WriteScope<'a>,
-        plain: usize,
-    ) -> Self {
-        let mut all = Self::each(ctx, plan, scope).take(plain);
-        all.next().map_or(Self::None, Self::One)
-    }
-
-    /// For more than that, in the memory of the object.
+    /// For more than one of them: in the memory of the object, or in some of their own if
+    /// it has none.
+    #[inline(never)]
     fn many(
         ctx: &'a ContextSelectionSet<'a>,
         plan: &'a Plan,
-        scope: &WriteScope<'a>,
         plain: usize,
-        together: &mut Together,
+        open: Option<&mut Open<'_>>,
     ) -> Self {
-        let mut many = together.row(plain);
-        Self::each(ctx, plan, scope).for_each(|ctx| many.push(ctx));
+        let mut many = match open {
+            Some(open) => open.fields.together.row(plain),
+            None => Together::beside(Row::<Context<'a>>::bytes(plain), Ahead::NONE).row(plain),
+        };
+        Self::each(ctx, plan).for_each(|ctx| many.push(ctx));
         Self::Many(many)
     }
 
@@ -237,17 +226,20 @@ pub(super) fn resolve_form<'a, F: Form, O: Owner + 'a>(
     async move {
         let ctx = owner.ctx();
         let result = match Asked::of::<F>(ctx, F::near(object), root) {
-            Ok(asked) => {
+            // What is made here is borrowed by the future below and not moved into it: to move
+            // it takes longer than to make it.
+            Ok(ref asked) => {
                 let object = &object;
                 let contexts;
-                let mut open;
-                (contexts, open) = begin(ctx, asked);
+                let mut open = None;
+                contexts = begin(ctx, asked, &mut open);
                 let contexts = contexts.all();
+                let open = &mut open;
                 poll_fn(move |cx| {
                     with_stack!(asked.plan.nests(), {
                         let set = asked.set::<F>(ctx, F::near(*object));
-                        match &mut open {
-                            None => write_at_once(cx, &set, asked.order, contexts, &mut open),
+                        match open {
+                            None => write_at_once(cx, &set, asked.order, contexts, open),
                             Some(open) => open.poll(cx, &set, contexts),
                         }
                     })
@@ -269,64 +261,57 @@ const fn goes_straight(plan: &Plan, waits: usize) -> bool {
     plan.slots >= MANY && waits.saturating_mul(4) <= plan.slots
 }
 
-/// The contexts of an object, and room for those of its fields that wait if some are
-/// expected to. These borrow the contexts, so they are not there for as long.
-#[inline]
+/// The contexts of an object. It is made [`Open`] if some of its fields are expected to
+/// wait.
+// Always inlined: the one context that most objects have is made from what is in registers.
+#[inline(always)]
 fn begin<'a: 'o, 'o>(
     ctx: &'a ContextSelectionSet<'a>,
-    asked: Asked<'a>,
-) -> (Contexts<'a>, Option<Open<'o>>) {
+    asked: &Asked<'a>,
+    open: &mut Option<Open<'o>>,
+) -> Contexts<'a> {
     let plan = asked.plan;
-    let scope = WriteScope::new(ctx);
     let waits = plan.waits.load(Ordering::Relaxed) as usize;
-    if waits != 0 || asked.each() {
-        return begin_waiting(ctx, asked, &scope, waits);
-    }
-    // Most objects are such, and few have more than one context: there is no more to do
-    // for these.
-    let contexts = match plan.plain {
-        plain @ 0..=1 => Contexts::few(ctx, plan, &scope, plain),
-        plain => {
-            let rows = Row::<Context<'a>>::bytes(plain);
-            let mut together = Together::beside(rows, Ahead::NONE);
-            Contexts::many(ctx, plan, &scope, plain, &mut together)
-        }
+    let plain = if waits != 0 || asked.each() {
+        open_first(ctx, asked, waits, open)
+    } else {
+        plan.plain
     };
-    (contexts, None)
+    match plain {
+        0 => Contexts::None,
+        1 => {
+            let first = Contexts::each(ctx, plan).next();
+            first.map_or(Contexts::None, Contexts::One)
+        }
+        _ => Contexts::many(ctx, plan, plain, open.as_mut()),
+    }
 }
 
-/// The same for an object of which something is expected to wait.
+/// Makes an object [`Open`] before its fields are begun, unless it goes straight all the
+/// same. Gives how many contexts it is to have.
 #[inline(never)]
-fn begin_waiting<'a: 'o, 'o>(
+fn open_first<'a: 'o, 'o>(
     ctx: &'a ContextSelectionSet<'a>,
-    asked: Asked<'a>,
-    scope: &WriteScope<'a>,
+    asked: &Asked<'a>,
     waits: usize,
-) -> (Contexts<'a>, Option<Open<'o>>) {
+    open: &mut Option<Open<'o>>,
+) -> usize {
     let plan = asked.plan;
+    let scope = &WriteScope::new(ctx);
     // Once the others have as much memory as they may, it has no more than its text and
     // what waits.
-    let least = scope.requested().holds_enough(scope.limits());
-    let straight = least || (!asked.each() && goes_straight(plan, waits));
-    let plain = if least || asked.each() { 0 } else { plan.plain };
-    let rows = Row::<Context<'a>>::bytes(if plain == 1 { 0 } else { plain });
-    let (bytes, room) = if straight {
-        (rows, Ahead::NONE)
-    } else {
-        let slots = Row::<Slot<'o>>::bytes(slots_of(plan, asked.each()));
-        (rows + slots, room_of(&plan.futures, scope))
-    };
-    let mut together = Together::beside(bytes, room);
-    let contexts = match plain {
-        0..=1 => Contexts::few(ctx, plan, scope, plain),
-        _ => Contexts::many(ctx, plan, scope, plain, &mut together),
-    };
-    let open = (!straight).then(|| {
-        let mut open = Open::new(scope, asked.order, bytes);
-        open.fields.together = together;
-        open
-    });
-    (contexts, open)
+    if scope.requested().holds_enough(scope.limits()) {
+        return 0;
+    }
+    let each = asked.each();
+    let plain = if each { 0 } else { plan.plain };
+    if each || !goes_straight(plan, waits) {
+        let rows = Row::<Context<'a>>::bytes(if plain == 1 { 0 } else { plain });
+        let bytes = rows + Row::<Slot<'o>>::bytes(slots_of(plan, each));
+        let open = open.insert(Open::new(scope, asked.order, bytes));
+        open.fields.together = Together::beside(bytes, room_of(&plan.futures, scope));
+    }
+    plain
 }
 
 /// Whether extensions are told of a field of an object, or of what is in one. Without
