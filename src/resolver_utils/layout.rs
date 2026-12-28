@@ -1574,18 +1574,21 @@ impl<'a> Slice<'a> {
     }
 }
 
-/// What is in the `Option` at `at`, or null if there is nothing in it.
+/// What is in the `Option` at `at`, if there is something in it.
 ///
 /// # Safety
 ///
-/// As for [`view_at`]. The way of the `look` is a [`Way::Nullable`], or this is null.
+/// As for [`view_at`]. The way of the `look` is a [`Way::Nullable`], or there is nothing.
 #[cfg(feature = "resolvers")]
 #[inline(always)]
-unsafe fn in_option(at: *const u8, look: &'static Look) -> *const u8 {
+unsafe fn in_option(at: *const u8, look: &'static Look) -> Option<*const u8> {
     match look.way {
-        // SAFETY: the step is for what is at `at`.
-        Way::Nullable(step, _) => unsafe { step(at) },
-        _ => std::ptr::null(),
+        Way::Nullable(step, _) => {
+            // SAFETY: the step is for what is at `at`.
+            let inside = unsafe { step(at) };
+            (!inside.is_null()).then_some(inside)
+        }
+        _ => None,
     }
 }
 
@@ -1606,10 +1609,10 @@ unsafe fn write_at<S: Spot>(
 ) -> S::Put {
     if comes.in_option {
         // SAFETY: as above.
-        at = unsafe { in_option(at, look) };
-        if at.is_null() {
-            return spot.null();
-        }
+        at = match unsafe { in_option(at, look) } {
+            Some(inside) => inside,
+            None => return spot.null(),
+        };
     }
     match comes.direct {
         // SAFETY: as above. It is not in an option then, so `at` is still where the way
