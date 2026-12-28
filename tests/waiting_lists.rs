@@ -376,8 +376,54 @@ fn an_item_that_fails_after_it_waited_is_null() {
     assert!(log.all_are_dropped());
 }
 
-/// How many fields and items wait at once, unless the schema says otherwise.
-const AT_ONCE: usize = 16 * 1024;
+/// How many fields and items wait at once in a schema, and how many there are to resolve
+/// so that some of them have to be begun later.
+#[derive(Clone, Copy)]
+struct Size {
+    /// What the schema is told, if anything.
+    limit: Option<usize>,
+    at_once: usize,
+    /// The items of a list.
+    items: usize,
+    /// The fields of each of [`Size::OBJECTS`] objects.
+    fields: usize,
+}
+
+impl Size {
+    const OBJECTS: usize = 4;
+
+    const SMALL: Self = Self {
+        limit: Some(32),
+        at_once: 32,
+        items: 80,
+        fields: 40,
+    };
+
+    /// That of a schema that says nothing.
+    const DEFAULT: Self = Self {
+        limit: None,
+        at_once: 16 * 1024,
+        items: 40_000,
+        fields: 20_000,
+    };
+
+    /// Miri would take hours for the futures of the default.
+    const ALL: &[Self] = if cfg!(miri) {
+        &[Self::SMALL]
+    } else {
+        &[Self::SMALL, Self::DEFAULT]
+    };
+
+    fn schema(self) -> Tested {
+        let schema = Schema::build(Query, EmptyMutation, EmptySubscription);
+        match self.limit {
+            Some(limit) => schema.limit_waiting(limit),
+            None => schema,
+        }
+        .finish()
+        .unwrap()
+    }
+}
 
 /// Polls until the answer is there, and says after how many times that it was not. No more
 /// than `most` futures are there in between.
@@ -396,7 +442,6 @@ fn finish(answer: &mut Answer, log: &Log, most: usize) -> (usize, String) {
 
 #[test]
 fn a_list_goes_on_as_its_items_are_done() {
-    const LEN: usize = 40_000;
     // The list and the fields of an item, how many of them wait, and what it gives.
     type Case = (&'static str, &'static str, usize, fn(usize) -> String);
     let cases: [Case; 5] = [
@@ -416,74 +461,88 @@ fn a_list_goes_on_as_its_items_are_done() {
             format!(r#""items":[{},{},{}]"#, item(0), item(1), item(2))
         }),
     ];
-    for (list, fields, each, expected) in cases {
-        let items: Vec<_> = (0..LEN).map(|id| format!("{{{}}}", expected(id))).collect();
-        let expected = format!(r#"{{"data":{{"{list}":[{}]}}}}"#, items.join(","));
-        let log = Arc::new(Log::default());
-        log.waits_once.store(true, SeqCst);
-        let query = format!("{{ {list}(len: {LEN}) {{ {fields} }} }}");
-        let mut answer = start(&schema(), &query, &log);
-        // The last item may have more fields than there was room for.
-        let (waits, text) = finish(&mut answer, &log, AT_ONCE + each);
-        assert!(waits > 0, "{fields}");
-        assert!(text == expected, "{fields}");
-        if fields != "seldom" {
-            assert!(waits >= LEN * each / AT_ONCE, "{fields}: {waits}");
+    for size in Size::ALL {
+        for (list, fields, each, expected) in cases {
+            let items: Vec<_> = (0..size.items)
+                .map(|id| format!("{{{}}}", expected(id)))
+                .collect();
+            let expected = format!(r#"{{"data":{{"{list}":[{}]}}}}"#, items.join(","));
+            let log = Arc::new(Log::default());
+            log.waits_once.store(true, SeqCst);
+            let query = format!("{{ {list}(len: {}) {{ {fields} }} }}", size.items);
+            let mut answer = start(&size.schema(), &query, &log);
+            // The last item may have more fields than there was room for.
+            let (waits, text) = finish(&mut answer, &log, size.at_once + each);
+            assert!(waits > 0, "{fields}");
+            assert!(text == expected, "{fields}");
+            if fields != "seldom" {
+                assert!(
+                    waits >= size.items * each / size.at_once,
+                    "{fields}: {waits}"
+                );
+            }
         }
     }
 }
 
 #[test]
 fn a_long_list_that_waits_is_dropped() {
-    for fields in [
-        "items(len: 40000) { late }",
-        "items(len: 40000) { a: late b: late }",
-        "items(len: 40000) { items { late } }",
-        "rows(len: 40000) { twice late }",
-    ] {
-        let log = Arc::new(Log::default());
-        let query = format!("{{ {fields} }}");
-        let mut answer = start(&schema(), &query, &log);
-        assert!(poll(&mut answer).is_pending());
-        assert!(log.there_are() > 1_000, "{fields}");
-        assert!(log.there_are() <= AT_ONCE + 3, "{fields}");
-        drop(answer);
-        assert!(log.all_are_dropped(), "{fields}");
+    for size in Size::ALL {
+        for (list, fields) in [
+            ("items", "late"),
+            ("items", "a: late b: late"),
+            ("items", "items { late }"),
+            ("rows", "twice late"),
+        ] {
+            let log = Arc::new(Log::default());
+            let query = format!("{{ {list}(len: {}) {{ {fields} }} }}", size.items);
+            let mut answer = start(&size.schema(), &query, &log);
+            assert!(poll(&mut answer).is_pending());
+            let there_are = log.there_are();
+            assert!(there_are > size.at_once / 2, "{fields}: {there_are}");
+            assert!(there_are <= size.at_once + 3, "{fields}: {there_are}");
+            drop(answer);
+            assert!(log.all_are_dropped(), "{fields}");
+        }
     }
 }
 
 /// The items of a list that ended with an error are gone, and leave their room to others.
 #[test]
 fn a_list_that_fails_leaves_none_that_waits() {
-    for fields in [
-        "maybeItems(len: 40000) { never }",
-        "maybeItems(len: 40000) { a: never b: never }",
-        "maybeRows(len: 40000) { twice never }",
-    ] {
-        let log = Arc::new(Log::default());
-        log.waits_once.store(true, SeqCst);
-        let query = format!("{{ {fields} more: items(len: 40000) {{ late }} }}");
-        let mut answer = start(&schema(), &query, &log);
-        assert!(poll(&mut answer).is_pending());
-        // There is no room for the last list but for one.
-        let before = log.made.load(SeqCst);
-        assert!(before <= AT_ONCE + 4, "{fields}: {before}");
-        log.wake_all();
-        assert!(poll(&mut answer).is_pending());
-        log.wake_all();
-        assert!(poll(&mut answer).is_pending());
-        assert!(
-            log.there_are() > AT_ONCE - 10,
-            "{fields}: {}",
-            log.there_are()
-        );
-        let (_, text) = finish(&mut answer, &log, AT_ONCE + 4);
-        assert!(text.contains(r#""never""#), "{fields}");
-        assert!(text.contains(":null,\"more\":[{"), "{fields}");
-        assert!(
-            text.ends_with(r#"{"late":"late n39999 39999 7"}]}}"#),
-            "{fields}"
-        );
+    for size in Size::ALL {
+        for (list, fields) in [
+            ("maybeItems", "never"),
+            ("maybeItems", "a: never b: never"),
+            ("maybeRows", "twice never"),
+        ] {
+            let log = Arc::new(Log::default());
+            log.waits_once.store(true, SeqCst);
+            let len = size.items;
+            let query = format!(
+                "{{ {list}(len: {len}) {{ {fields} }} more: items(len: {len}) {{ late }} }}"
+            );
+            let mut answer = start(&size.schema(), &query, &log);
+            assert!(poll(&mut answer).is_pending());
+            // There is no room for the last list but for one.
+            let before = log.made.load(SeqCst);
+            assert!(before <= size.at_once + 4, "{fields}: {before}");
+            log.wake_all();
+            assert!(poll(&mut answer).is_pending());
+            log.wake_all();
+            assert!(poll(&mut answer).is_pending());
+            assert!(
+                log.there_are() > size.at_once - 10,
+                "{fields}: {}",
+                log.there_are()
+            );
+            let (_, text) = finish(&mut answer, &log, size.at_once + 4);
+            assert!(text.contains(r#""never""#), "{fields}");
+            assert!(text.contains(":null,\"more\":[{"), "{fields}");
+            let last = len - 1;
+            let last = format!(r#"{{"late":"late n{last} {last} 7"}}]}}}}"#);
+            assert!(text.ends_with(&last), "{fields}");
+        }
     }
 }
 
@@ -491,8 +550,6 @@ fn a_list_that_fails_leaves_none_that_waits() {
 /// are.
 #[test]
 fn an_object_goes_on_as_its_fields_are_done() {
-    const ITEMS: usize = 4;
-    const LEN: usize = 20_000;
     // The list, the field of an item that the fields are in, one of them, what it gives,
     // and whether there is another one after them.
     type Case = (
@@ -524,39 +581,45 @@ fn an_object_goes_on_as_its_fields_are_done() {
         ("holders", None, "row { late }", held, false),
         ("holders", None, "row { late }", held, true),
     ];
-    for (list, inside, field, expected, has_last) in cases {
-        let (last, last_given) = if has_last {
-            ("waits", r#","waits":7"#)
-        } else {
-            ("", "")
-        };
-        let fields: String = (0..LEN).map(|at| format!("f{at}: {field} ")).collect();
-        let fields = match inside {
-            Some(inside) => format!("{inside} {{ {fields} }}"),
-            None => fields + last,
-        };
-        let given = |id| {
-            let value = expected(id);
-            let fields: Vec<_> = (0..LEN).map(|at| format!(r#""f{at}":{value}"#)).collect();
-            let fields = fields.join(",");
-            match inside {
-                Some(inside) => format!(r#"{{"{inside}":{{{fields}}}}}"#),
-                None => format!("{{{fields}{last_given}}}"),
+    for size in Size::ALL {
+        for (list, inside, field, expected, has_last) in cases {
+            let (last, last_given) = if has_last {
+                ("waits", r#","waits":7"#)
+            } else {
+                ("", "")
+            };
+            let fields: String = (0..size.fields)
+                .map(|at| format!("f{at}: {field} "))
+                .collect();
+            let fields = match inside {
+                Some(inside) => format!("{inside} {{ {fields} }}"),
+                None => fields + last,
+            };
+            let given = |id| {
+                let value = expected(id);
+                let fields: Vec<_> = (0..size.fields)
+                    .map(|at| format!(r#""f{at}":{value}"#))
+                    .collect();
+                let fields = fields.join(",");
+                match inside {
+                    Some(inside) => format!(r#"{{"{inside}":{{{fields}}}}}"#),
+                    None => format!("{{{fields}{last_given}}}"),
+                }
+            };
+            let items: Vec<_> = (0..Size::OBJECTS).map(given).collect();
+            let expected = format!(r#"{{"data":{{"{list}":[{}]}}}}"#, items.join(","));
+            let query = format!("{{ {list}(len: {}) {{ {fields} }} }}", Size::OBJECTS);
+            let schema = size.schema();
+            // The first request does not know yet which fields wait.
+            for _ in 0..2 {
+                let log = Arc::new(Log::default());
+                log.waits_once.store(true, SeqCst);
+                let mut answer = start(&schema, &query, &log);
+                // Each object has one that waits even so.
+                let (waits, text) = finish(&mut answer, &log, size.at_once + Size::OBJECTS);
+                assert!(text == expected, "{list} {inside:?} {field}");
+                assert!(waits > 1, "{list} {inside:?} {field}: {waits}");
             }
-        };
-        let items: Vec<_> = (0..ITEMS).map(given).collect();
-        let expected = format!(r#"{{"data":{{"{list}":[{}]}}}}"#, items.join(","));
-        let query = format!("{{ {list}(len: {ITEMS}) {{ {fields} }} }}");
-        let schema = schema();
-        // The first request does not know yet which fields wait.
-        for _ in 0..2 {
-            let log = Arc::new(Log::default());
-            log.waits_once.store(true, SeqCst);
-            let mut answer = start(&schema, &query, &log);
-            // Each object has one that waits even so.
-            let (waits, text) = finish(&mut answer, &log, AT_ONCE + ITEMS);
-            assert!(text == expected, "{list} {inside:?} {field}");
-            assert!(waits > 1, "{list} {inside:?} {field}: {waits}");
         }
     }
 }
@@ -595,6 +658,8 @@ fn dynamic_items(waiting: usize) -> AnyExecutor {
 /// The schema says how many wait at once, and that refuses nothing.
 #[test]
 fn as_many_wait_as_the_schema_says() {
+    const LEN: usize = Size::SMALL.items;
+
     let schemas = |waiting| {
         [
             Schema::build(Query, EmptyMutation, EmptySubscription)
@@ -606,24 +671,24 @@ fn as_many_wait_as_the_schema_says() {
             dynamic_items(waiting),
         ]
     };
-    let fields: String = (0..100).map(|at| format!("f{at}: late ")).collect();
+    let fields: String = (0..LEN).map(|at| format!("f{at}: late ")).collect();
     let of_item = |id| format!(r#"{{"late":"late n{id} {id} 7"}}"#);
-    let of_items: Vec<_> = (0..100).map(of_item).collect();
+    let of_items: Vec<_> = (0..LEN).map(of_item).collect();
     let of_fields = |at| format!(r#""f{at}":"late n0 0 7""#);
-    let of_fields: Vec<_> = (0..100).map(of_fields).collect();
+    let of_fields: Vec<_> = (0..LEN).map(of_fields).collect();
     let of_fields = format!("{{{}}}", of_fields.join(","));
     let cases = [
         // One waits for each item.
         (
-            "{ items(len: 100) { late } }".to_owned(),
+            format!("{{ items(len: {LEN}) {{ late }} }}"),
             of_items.join(","),
-            [(0, 1), (1, 1), (3, 3), (1_000, 100)],
+            [(0, 1), (1, 1), (3, 3), (1_000, LEN)],
         ),
         // The item that the fields are in counts for one of them, so there is one more.
         (
             format!("{{ items(len: 1) {{ {fields} }} }}"),
             of_fields,
-            [(0, 1), (1, 2), (3, 4), (1_000, 100)],
+            [(0, 1), (1, 2), (3, 4), (1_000, LEN)],
         ),
     ];
     for (query, items, begun) in cases {
@@ -659,7 +724,7 @@ impl Entities {
 
 /// The same entities as those of [`Entities`].
 #[cfg(feature = "dynamic-schema")]
-fn dynamic_entities() -> AnyExecutor {
+fn dynamic_entities(size: Size) -> AnyExecutor {
     use graphql_turbo::dynamic::{Field, FieldFuture, FieldValue, Object, Schema, TypeRef};
 
     let late = Field::new("late", TypeRef::named_nn(TypeRef::STRING), |ctx| {
@@ -677,7 +742,7 @@ fn dynamic_entities() -> AnyExecutor {
     let none = Field::new("none", TypeRef::named(TypeRef::INT), |_| {
         FieldFuture::from_value(None)
     });
-    Schema::build("Query", None, None)
+    let schema = Schema::build("Query", None, None)
         .register(Object::new("Item").field(id).field(late).key("id"))
         .register(Object::new("Query").field(none))
         .entity_resolver(|ctx| {
@@ -689,39 +754,55 @@ fn dynamic_entities() -> AnyExecutor {
                 }
                 Ok(Some(FieldValue::list(items)))
             })
-        })
-        .finish()
-        .unwrap()
-        .into_any()
+        });
+    match size.limit {
+        Some(limit) => schema.limit_waiting(limit),
+        None => schema,
+    }
+    .finish()
+    .unwrap()
+    .into_any()
+}
+
+fn static_entities(size: Size) -> AnyExecutor {
+    let schema = Schema::build(Entities, EmptyMutation, EmptySubscription);
+    match size.limit {
+        Some(limit) => schema.limit_waiting(limit),
+        None => schema,
+    }
+    .finish()
+    .unwrap()
+    .into_any()
 }
 
 /// They are a list as any other.
 #[test]
 fn the_entities_go_on_as_some_are_done() {
-    const LEN: usize = 40_000;
-    let schemas = [
-        Schema::new(Entities, EmptyMutation, EmptySubscription)
-            .unwrap()
-            .into_any(),
-        #[cfg(feature = "dynamic-schema")]
-        dynamic_entities(),
-    ];
-    let given = |id: usize| value!({ "__typename": "Item", "id": id });
-    let given = Value::List((0..LEN).map(given).collect());
-    let items = |id| format!(r#"{{"id":{id},"late":"late n{id} {id} 7"}}"#);
-    let items: Vec<_> = (0..LEN).map(items).collect();
-    let expected = format!(r#"{{"data":{{"_entities":[{}]}}}}"#, items.join(","));
-    for schema in schemas {
-        let log = Arc::new(Log::default());
-        log.waits_once.store(true, SeqCst);
-        let query =
-            "query($r: [_Any!]!) { _entities(representations: $r) { ... on Item { id late } } }";
-        let request = Request::new(query)
-            .variables(Variables::from_value(value!({ "r": (given.clone()) })))
-            .data(log.clone());
-        let mut answer: Answer = Box::pin(async move { schema.execute(request).await });
-        let (waits, text) = finish(&mut answer, &log, AT_ONCE + 1);
-        assert!(text == expected, "{}", &text[..200]);
-        assert!(waits >= LEN / AT_ONCE, "{waits}");
+    for size in Size::ALL {
+        let schemas = [
+            static_entities(*size),
+            #[cfg(feature = "dynamic-schema")]
+            dynamic_entities(*size),
+        ];
+        let given = |id: usize| value!({ "__typename": "Item", "id": id });
+        let given = Value::List((0..size.items).map(given).collect());
+        let items = |id| format!(r#"{{"id":{id},"late":"late n{id} {id} 7"}}"#);
+        let items: Vec<_> = (0..size.items).map(items).collect();
+        let expected = format!(r#"{{"data":{{"_entities":[{}]}}}}"#, items.join(","));
+        for schema in schemas {
+            let log = Arc::new(Log::default());
+            log.waits_once.store(true, SeqCst);
+            let query = concat!(
+                "query($r: [_Any!]!) ",
+                "{ _entities(representations: $r) { ... on Item { id late } } }"
+            );
+            let request = Request::new(query)
+                .variables(Variables::from_value(value!({ "r": (given.clone()) })))
+                .data(log.clone());
+            let mut answer: Answer = Box::pin(async move { schema.execute(request).await });
+            let (waits, text) = finish(&mut answer, &log, size.at_once + 1);
+            assert!(text == expected, "{}", &text[..200]);
+            assert!(waits >= size.items / size.at_once, "{waits}");
+        }
     }
 }
