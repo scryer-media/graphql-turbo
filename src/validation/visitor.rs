@@ -737,7 +737,7 @@ fn visit_selection_set<'a, V: Visitor<'a>>(
 ) {
     if !selection_set.node.items.is_empty() {
         v.enter_selection_set(ctx, selection_set);
-        with_stack(|| {
+        with_stack!({
             for selection in &selection_set.node.items {
                 if ctx.is_stopped() {
                     return;

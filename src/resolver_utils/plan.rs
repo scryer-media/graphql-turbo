@@ -403,9 +403,6 @@ impl<'a> WriteScope<'a> {
             is_checked,
             batches: any(&|source| matches!(source, Source::Batch(_))),
             calls,
-            nests: fields
-                .iter()
-                .any(|field| !field.field.node.selection_set.node.items.is_empty()),
             settled: Settled::default(),
             keys,
             // The first object has to do with a guess.
@@ -479,14 +476,22 @@ impl<'a> WriteScope<'a> {
                     if self.applies(Some(&fragment.node.type_condition), type_name)
                         && spread.insert(name)
                     {
-                        let selection_set = &fragment.node.selection_set.node;
-                        with_stack(|| self.select(selection_set, type_name, selected, spread))?;
+                        with_stack!(self.select(
+                            &fragment.node.selection_set.node,
+                            type_name,
+                            selected,
+                            spread,
+                        ))?;
                     }
                 }
                 Selection::InlineFragment(fragment) => {
                     if self.applies(fragment.node.type_condition.as_ref(), type_name) {
-                        let selection_set = &fragment.node.selection_set.node;
-                        with_stack(|| self.select(selection_set, type_name, selected, spread))?;
+                        with_stack!(self.select(
+                            &fragment.node.selection_set.node,
+                            type_name,
+                            selected,
+                            spread,
+                        ))?;
                     }
                 }
             }

@@ -5,7 +5,7 @@
 //! feature `grow-stack` is for. Without it, or where the stack cannot grow, there is as much
 //! as the thread has, and the limits are for that.
 
-/// Whether [`with_stack`] adds to the stack.
+/// Whether [`with_stack!`] adds to the stack.
 #[doc(hidden)] // For `graphql-turbo`.
 pub const STACK_GROWS: bool = cfg!(all(
     feature = "grow-stack",
@@ -24,33 +24,55 @@ pub const STACK_GROWS: bool = cfg!(all(
     )
 ));
 
-/// How much there is for one level and all that it calls before the next one, which is the
-/// code of a resolver too. The deepest value of an argument takes 0.6 MiB of it without
-/// optimizations.
-#[cfg(all(feature = "grow-stack", not(target_family = "wasm")))]
-const FREE: usize = 768 << 10;
-
-/// How much there is added at once. Only what is used of it takes memory.
-#[cfg(all(feature = "grow-stack", not(target_family = "wasm")))]
-const MORE: usize = 4 << 20;
-
-/// Runs what goes one level deeper, with more stack if there is little left.
+/// Evaluates an expression that goes one level deeper, with more stack if there is little
+/// left. A condition before it says whether it does go deeper, for what often does not.
+///
+/// Without the feature this is the expression and nothing else, not even a closure: that is
+/// code of its own for the compiler, which then inlines other functions than before.
+#[cfg(not(all(feature = "grow-stack", not(target_family = "wasm"))))]
 #[doc(hidden)] // For `graphql-turbo`.
-#[inline(always)]
-pub fn with_stack<T>(run: impl FnOnce() -> T) -> T {
-    with_stack_if(true, run)
+#[macro_export]
+macro_rules! with_stack {
+    ($goes:expr, $run:expr) => {
+        $run
+    };
+    ($run:expr) => {
+        $run
+    };
 }
 
-/// The same for what may go deeper, and `goes` says whether it does. The last level has the
-/// room of the one before, so what is there most often, such as each object of a list, does
-/// not ask how much stack is left.
+#[cfg(all(feature = "grow-stack", not(target_family = "wasm")))]
 #[doc(hidden)] // For `graphql-turbo`.
-#[inline(always)]
-pub fn with_stack_if<T>(goes: bool, run: impl FnOnce() -> T) -> T {
-    #[cfg(all(feature = "grow-stack", not(target_family = "wasm")))]
-    if STACK_GROWS && goes && stacker::remaining_stack().is_none_or(|left| left < FREE) {
-        return stacker::grow(MORE, run);
+#[macro_export]
+macro_rules! with_stack {
+    ($goes:expr, $run:expr) => {
+        $crate::grown::with_stack($goes, || $run)
+    };
+    ($run:expr) => {
+        $crate::grown::with_stack(true, || $run)
+    };
+}
+
+/// What the macro calls.
+#[cfg(all(feature = "grow-stack", not(target_family = "wasm")))]
+#[doc(hidden)] // For the macro.
+pub mod grown {
+    /// How much there is for one level and all that it calls before the next one, which is
+    /// the code of a resolver too. The deepest value of an argument takes 0.6 MiB of it
+    /// without optimizations.
+    const FREE: usize = 768 << 10;
+
+    /// How much there is added at once. Only what is used of it takes memory.
+    const MORE: usize = 4 << 20;
+
+    /// If `goes` is false this is the last level, which has the room of the one before. So
+    /// what is there most often, such as each object of a list, does not ask how much is
+    /// left.
+    #[inline(always)]
+    pub fn with_stack<T>(goes: bool, run: impl FnOnce() -> T) -> T {
+        if super::STACK_GROWS && goes && stacker::remaining_stack().is_none_or(|left| left < FREE) {
+            return stacker::grow(MORE, run);
+        }
+        run()
     }
-    let _ = goes;
-    run()
 }

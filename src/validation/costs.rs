@@ -307,9 +307,11 @@ impl<'a> Walk<'a, '_> {
                         Some(condition) => self.narrow(place, &condition.node),
                         None => place,
                     };
-                    let mut measure = with_stack(|| {
-                        self.selection_set(&fragment.selection_set, place, level.in_fragment())
-                    })?;
+                    let mut measure = with_stack!(self.selection_set(
+                        &fragment.selection_set,
+                        place,
+                        level.in_fragment()
+                    ))?;
                     measure.inside = measure.inside.in_fragment();
                     measure
                 }
@@ -385,7 +387,7 @@ impl<'a> Walk<'a, '_> {
         }
         // One that spreads itself is never done, and ends at the limit.
         let mut measure =
-            with_stack(|| self.selection_set(&fragment.selection_set, place, level.in_fragment()))?;
+            with_stack!(self.selection_set(&fragment.selection_set, place, level.in_fragment()))?;
         measure.inside = measure.inside.in_fragment();
         self.fragments.insert(key, measure);
         Ok(measure)
@@ -526,7 +528,7 @@ impl<'a> Walk<'a, '_> {
                 is_entity: ty.is_some_and(MetaType::is_entity_union),
             };
             measure =
-                with_stack(|| self.selection_set(&node.selection_set, inside, level.in_field()))?;
+                with_stack!(self.selection_set(&node.selection_set, inside, level.in_field()))?;
             measure.inside = measure.inside.in_field();
             measure.introspection_lists =
                 self.introspection_lists(field, place, measure.introspection_lists)?;
