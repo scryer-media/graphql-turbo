@@ -465,6 +465,11 @@ impl PreparedOperation {
         self.size.fetch_add(bytes, Ordering::Relaxed);
     }
 
+    /// Does not keep it for other requests, as it was not to be prepared to its end.
+    pub(crate) fn let_go(&self) {
+        self.grew(MAX_PREPARED_SIZE + 1);
+    }
+
     fn size(&self) -> usize {
         self.size.load(Ordering::Relaxed)
     }

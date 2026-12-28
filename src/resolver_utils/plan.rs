@@ -11,7 +11,7 @@ use graphql_turbo_value::{Key, Rendered};
 use crate::{
     Context, ContextBase, Data, ErrorCode, JsonWriter, Name, Positioned, QueryPathNode,
     QueryPathSegment, SchemaEnv, ServerError, ServerResult, Value,
-    budget::{CHARGED_ALONE, CHARGED_AT_ONCE, Counters, Kept, KeptText, Requested},
+    budget::{CHARGED_ALONE, CHARGED_AT_ONCE, Counters, Kept, KeptText, Requested, Selected},
     context::{QueryEnv, is_same_name},
     hash::{HashMap, IndexSet},
     merged_fields::difference,
@@ -263,18 +263,33 @@ impl<'a> WriteScope<'a> {
             };
             self.query_env.prepared.grew(Plans::PLACE);
             if let Some(of_all) = self.only_fragment(selection_set, name) {
+                let mut is_there = true;
                 let plan = of_all.plans.get_or_build(table, || {
+                    is_there = false;
                     self.query_env.prepared.grew(Plans::PLACE);
                     let plan = self.build(of_all, name, object);
                     plan.map(|plan| Made::Shared(Arc::new(plan)))
                 })?;
                 if let Made::Shared(plan) = plan {
+                    if is_there {
+                        self.count_planned(Selected::Fields, 1)?;
+                    }
                     return Ok(Made::Shared(plan.clone()));
                 }
             }
             self.build(selection_set, name, object).map(Made::Here)
         });
         plan.map(|plan| &**plan)
+    }
+
+    /// Notes what is planned before there is memory for it. An operation of which some is
+    /// not planned is not kept: another request would go on with it.
+    fn count_planned(&self, selected: Selected, count: usize) -> ServerResult<()> {
+        let counted = self.query_env.meter().plan(selected, count, self.limits);
+        counted.map_err(|err| {
+            self.query_env.prepared.let_go();
+            *err
+        })
     }
 
     /// The selection set of a fragment if another one is nothing but that. It has the
@@ -333,11 +348,12 @@ impl<'a> WriteScope<'a> {
         };
         let mut fields;
         if only_fields(selection_set) {
+            self.count_planned(Selected::Fields, selection_set.items.len().max(1))?;
             fields = Vec::with_capacity(selection_set.items.len());
             fields_of(selection_set).for_each(|field| add(&mut fields, None, field.clone(), None));
         } else {
-            let mut selected = Selected {
-                fields: Vec::with_capacity(room_for(selection_set).max(Selected::FEW)),
+            let mut selected = Fields {
+                fields: Vec::with_capacity(room_for(selection_set).max(Fields::FEW)),
                 index: None,
             };
             self.select(
@@ -346,6 +362,7 @@ impl<'a> WriteScope<'a> {
                 &mut selected,
                 &mut UniqueNames::default(),
             )?;
+            self.count_planned(Selected::Fields, selected.fields.len().max(1))?;
             // It is kept for as long as the document is, so there is no room to spare.
             fields = Vec::with_capacity(selected.fields.len());
             let places = Places::for_many(object, selected.fields.len());
@@ -411,7 +428,7 @@ impl<'a> WriteScope<'a> {
         self,
         selection_set: &'s SelectionSet,
         type_name: &str,
-        selected: &mut Selected<'s>,
+        selected: &mut Fields<'s>,
         spread: &mut UniqueNames<'a>,
     ) -> ServerResult<()>
     where
@@ -432,6 +449,12 @@ impl<'a> WriteScope<'a> {
                     if more.is_empty() || first.conflict.is_some() {
                         continue;
                     }
+                    // The first ones are copied with the second ones.
+                    let copied = match &first.merged {
+                        Some(_) => 0,
+                        None => first.field.node.selection_set.node.items.len(),
+                    };
+                    self.count_planned(Selected::Merged, copied + more.len())?;
                     let first = &mut first.merged().node.selection_set.node.items;
                     first.to_mut().extend(more.iter().cloned());
                     // The list is no longer the one in the query.
@@ -505,7 +528,7 @@ impl<'a> WriteScope<'a> {
 }
 
 /// The fields that were selected so far, each once.
-struct Selected<'s> {
+struct Fields<'s> {
     fields: Vec<Picked<'s>>,
     /// Where they are, by the name that they have in the response. Only once there
     /// are many, a few are found sooner without.
@@ -540,7 +563,7 @@ impl<'s> Picked<'s> {
     }
 }
 
-impl<'s> Selected<'s> {
+impl<'s> Fields<'s> {
     const FEW: usize = 16;
 
     /// The field that has the name in the response already.

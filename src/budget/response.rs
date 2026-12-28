@@ -36,7 +36,7 @@ impl Counters {
 
     /// How long the response is so far.
     pub(crate) fn bytes(&self) -> usize {
-        self.bytes.load(Ordering::Relaxed)
+        Self::written(self.bytes.load(Ordering::Relaxed))
     }
 
     /// How many errors of fields there were.
@@ -71,7 +71,8 @@ impl Counters {
     /// resolves it gives up then: a field with an error does not become null, but
     /// the whole operation ends with the error.
     pub(crate) fn is_over(&self, limits: &Limits) -> bool {
-        self.bytes.load(Ordering::Relaxed) > limits.response_bytes
+        // One that is refused for its plans is too long for any limit.
+        self.bytes.load(Ordering::Relaxed) > limits.response_bytes.min(usize::MAX / 2)
             || self.errors.load(Ordering::Relaxed) as usize > limits.execution_errors
     }
 
@@ -90,6 +91,7 @@ impl Counters {
         if !self.is_over(limits) {
             return Ok(());
         }
+        self.check_planned(limits)?;
         let bytes = self.bytes.load(Ordering::Relaxed);
         let looked_at = self.looked_at.load(Ordering::Relaxed);
         // What the response has without the selections that count as some of it.

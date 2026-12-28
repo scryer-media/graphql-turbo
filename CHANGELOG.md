@@ -222,6 +222,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The lists of a dynamic schema take no more memory than their items and the text of the
   response. A list of integers took about 300 bytes for each item beside them.
+- `limit_selections` counts the selections on an interface or a union for each type of
+  object that the data has there. They are worked out once for each, which was not counted.
+  An operation that goes beyond the limit with them ends with `TOO_MANY_SELECTIONS` and has
+  no data.
 - A fragment that is used in many places, each of which selects nothing else, is worked out
   once for each type and not once for each place. 200,000 fields through such a fragment
   took 46 MB, and take 5 MB.
