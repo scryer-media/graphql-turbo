@@ -758,6 +758,8 @@ What a crate that implements the traits of the library itself has to change:
   building a schema does not look for where each one ends.
 - A schema that is built knows where the type of a field is from when it is registered,
   and does not look for it by name to find the types that are not used.
+- A merged object takes the fields of its members, which are copied only for a member that
+  something else in the schema leads to.
 - `cargo xtask run-bench` counts the instructions of requests with the default codegen
   units and with one, and the book has a page on the settings of the release profile.
 - Fields whose resolvers do not wait, and fields without a resolver, are written

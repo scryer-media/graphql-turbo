@@ -71,6 +71,8 @@ impl Settings {
     ///
     /// Returns the first rule that the schema breaks.
     pub(crate) fn finish(self, mut registry: Registry) -> Result<Finished, SchemaError> {
+        // Types that are registered late are there whether something uses them or not.
+        registry.take_all_back();
         registry.description = self.description;
         registry.default_max_age = self.default_max_age;
         registry.int_width = self.input.int_width;

@@ -1520,6 +1520,28 @@ pub struct Registry {
     pub(crate) clash: Option<Text>,
     /// The types that were asked for last. It is there while the types are collected.
     pub(crate) recent: Recent,
+    /// The objects whose fields are in a merged one, until it is known which types are
+    /// used.
+    pub(super) lent: HashMap<usize, Lent>,
+}
+
+/// An object that gave its fields to the merged one that it is a member of. Most often
+/// nothing else leads to it, so that it is removed, and nobody made a copy of them.
+#[derive(Clone, Copy)]
+pub(super) struct Lent {
+    /// Where the merged object is in [`Registry::types`], in which `lent` has them by where
+    /// the member is.
+    merged: usize,
+    /// The first of the fields in the merged object, and how many there are.
+    first: usize,
+    count: usize,
+}
+
+impl Lent {
+    /// The same in a merged object that is there.
+    pub(super) fn within(self, merged: usize) -> Self {
+        Self { merged, ..self }
+    }
 }
 
 /// The names of the types that operations start at.
@@ -1541,6 +1563,8 @@ pub(crate) struct Recent {
     /// Where the type is that was registered or asked for last. Most often it is the one
     /// that code gave the name of.
     pub(super) last: TypeIndex,
+    /// Where the type is that is being made.
+    making: Option<usize>,
 }
 
 #[derive(Clone, Copy)]
@@ -1932,7 +1956,9 @@ impl Registry {
                 }
                 // The type may be made while another one is.
                 let outer = self.clash.take();
+                let outer_type = self.recent.making.replace(at);
                 let ty = f(self);
+                self.recent.making = outer_type;
                 if let Some(member) = std::mem::replace(&mut self.clash, outer) {
                     self.error.get_or_insert_with(|| SchemaError::Duplicate {
                         at: SchemaCoordinate::Member {
@@ -1957,8 +1983,12 @@ impl Registry {
         name: fn() -> Cow<'static, str>,
     ) -> MetaType {
         create(self);
+        let name = name();
+        if let Some(at) = self.types.get_index_of(&*name) {
+            self.take_back(at);
+        }
         self.types
-            .get(&*name())
+            .get(&*name)
             .cloned()
             .expect("You definitely encountered a bug!")
     }
@@ -2048,21 +2078,28 @@ impl Registry {
     }
 
     /// The same for objects that are there already.
+    ///
+    /// The fields of a member are moved. Those that turn out to be used get them back, see
+    /// [`take_back`](Self::take_back).
     fn merge_fields(&mut self, names: &[Text]) -> (IndexMap<Text, MetaField>, CacheControl) {
-        let members: Vec<_> = names
-            .iter()
-            .filter_map(|name| {
-                let name = MetaTypeName::concrete_typename(name);
-                match self.types.get(name)? {
-                    MetaType::Object {
-                        fields,
-                        cache_control,
-                        ..
-                    } => Some((fields, cache_control)),
-                    _ => None,
-                }
-            })
-            .collect();
+        let mut count = 0;
+        let mut members = Vec::with_capacity(names.len());
+        for name in names {
+            let name = MetaTypeName::concrete_typename(name);
+            let Some(at) = self.types.get_index_of(name) else {
+                continue;
+            };
+            self.take_back(at);
+            if let Some(MetaType::Object {
+                fields,
+                cache_control,
+                ..
+            }) = self.types.get(name)
+            {
+                count += fields.len();
+                members.push((at, *cache_control));
+            }
+        }
         let mut merged_cache_control = members
             .iter()
             .fold(CacheControl::default(), |merged, (_, it)| merged.merge(it));
@@ -2072,16 +2109,37 @@ impl Registry {
         if is_mixed {
             merged_cache_control.max_age = 0;
         }
-        let mut merged = IndexMap::default();
+        let mut merged = IndexMap::with_capacity_and_hasher(count, Default::default());
         let mut clash = None;
-        for (fields, cache_control) in members {
-            for (name, field) in fields {
-                let mut field = field.clone();
-                if is_mixed && cache_control.max_age != 0 {
-                    self.set_max_age(&mut field, cache_control.max_age);
+        for (at, &(member, cache_control)) in members.iter().enumerate() {
+            let changes = is_mixed && cache_control.max_age != 0;
+            // One that is there twice has them for the second time as well.
+            let is_last = members[at + 1..].iter().all(|(other, _)| *other != member);
+            let Some((_, MetaType::Object { fields, .. })) = self.types.get_index_mut(member)
+            else {
+                continue;
+            };
+            // Those that change here are not those of the member any more.
+            let mut fields = match self.recent.making.filter(|_| is_last && !changes) {
+                Some(merged_type) if !fields.is_empty() => {
+                    let lent = Lent {
+                        merged: merged_type,
+                        first: merged.len(),
+                        count: fields.len(),
+                    };
+                    self.lent.insert(member, lent);
+                    std::mem::take(fields)
                 }
-                if merged.insert(name.clone(), field).is_some() {
-                    clash.get_or_insert_with(|| name.clone());
+                _ => fields.clone(),
+            };
+            if changes {
+                for field in fields.values_mut() {
+                    self.set_max_age(field, cache_control.max_age);
+                }
+            }
+            for (name, field) in fields {
+                if let Some(other) = merged.insert(name, field) {
+                    clash.get_or_insert(other.name);
                 }
             }
         }
@@ -2089,6 +2147,54 @@ impl Registry {
             self.clash(name);
         }
         (merged, merged_cache_control)
+    }
+
+    /// Gives an object its fields back, if a merged one has them: those of that one are
+    /// copied. Whoever looks at the fields of an object before it is known which types are
+    /// used has to call this.
+    pub(super) fn take_back(&mut self, member: usize) {
+        let Some(lent) = self.lent.remove(&member) else {
+            return;
+        };
+        // It may be a member of another one. As a type is there before those that it is
+        // merged into are done, this ends.
+        self.take_back(lent.merged);
+        let fields = self.types.get_index(lent.merged).and_then(|(_, ty)| {
+            let fields = ty.fields()?;
+            fields.get_range(lent.first..lent.first + lent.count)
+        });
+        // Without them two had one name, which is an error of its own.
+        let own: IndexMap<_, _> = fields
+            .into_iter()
+            .flatten()
+            .map(|(name, field)| (name.clone(), field.clone()))
+            .collect();
+        if let Some((_, MetaType::Object { fields, .. })) = self.types.get_index_mut(member) {
+            *fields = own;
+        }
+    }
+
+    /// The same for all of them.
+    pub(crate) fn take_all_back(&mut self) {
+        while let Some(member) = self.lent.keys().next().copied() {
+            self.take_back(member);
+        }
+    }
+
+    /// The fields of an object, which are also those of another one, with more.
+    pub(crate) fn fields_of(
+        &mut self,
+        create_type_info: fn(&mut Registry) -> Text,
+    ) -> Vec<(Text, MetaField)> {
+        let name = create_type_info(self);
+        let name = MetaTypeName::concrete_typename(&name);
+        if let Some(at) = self.types.get_index_of(name) {
+            self.take_back(at);
+        }
+        match self.types.get(name) {
+            Some(MetaType::Object { fields, .. }) => fields.clone().into_iter().collect(),
+            _ => Vec::new(),
+        }
     }
 
     /// Gives a field the max age of the object it is in, unless it has one.

@@ -119,7 +119,11 @@ impl Registry {
                 walk.add(TypeIndex::of(at));
             }
         }
-        while let Some((name, ty)) = walk.left.pop().and_then(|at| self.types.get_index(at)) {
+        while let Some(at) = walk.left.pop() {
+            self.take_back(at);
+            let Some((name, ty)) = self.types.get_index(at) else {
+                continue;
+            };
             for interface in self.implements.get(name).into_iter().flatten() {
                 walk.add(self.index_of(interface));
             }
@@ -135,6 +139,8 @@ impl Registry {
             }
         }
 
+        // Nothing leads to the others.
+        self.lent.clear();
         let mut seen = walk.seen.into_iter();
         let mut left = 0..;
         let mut places = Vec::with_capacity(self.types.len());
@@ -152,6 +158,11 @@ impl Registry {
     fn moved(&mut self, places: &[TypeIndex]) {
         // It goes by where the types were.
         self.recent = Default::default();
+        let place = |at: usize| places.get(at).and_then(|at| at.get());
+        self.lent = std::mem::take(&mut self.lent)
+            .into_iter()
+            .filter_map(|(member, lent)| Some((place(member)?, lent.within(place(lent.merged)?))))
+            .collect();
         self.each_index(&mut |index| {
             let place = index.get().and_then(|at| places.get(at));
             *index = place.copied().unwrap_or_default();
