@@ -108,7 +108,8 @@ const MAX_RESPONSE_BYTES: usize = 256 * 1024 * 1024;
 
 /// How many input values a request reads at most without its own, unless the schema
 /// says otherwise. One takes up to 64 bytes while a field runs, and 4 in a list of
-/// `i32`. A list of 1,000 ids to filter by for each of 10,000 objects is as many.
+/// `i32`. What is read into a Rust type that takes more counts for each 64 bytes of it.
+/// A list of 1,000 ids to filter by for each of 10,000 objects is as many.
 const MAX_INPUT_VALUES: usize = 10_000_000;
 
 /// How many fields and items of a request wait at once, or of a batch of them, unless the

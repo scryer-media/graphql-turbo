@@ -327,8 +327,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   header, and in every case the `Vary` that a response without errors has.
 - `MultipartOptions::max_file_size` holds for the parts `operations` and `map` of a
   multipart request too, if it is smaller than `max_json_size`.
+- axum: an open WebSocket on which nothing happens takes 6 KB. It took 133 KB, nearly all
+  of it for what is read of the client at once, which is 4 KiB now and was 128 KiB. An
+  event for one subscription on each of 1,000 connections takes 11,200 instructions, from
+  27,000. `GraphQLSubscription::read_buffer_size` sets another size. A handler of your own
+  with `GraphQLWebSocket` sets `WebSocketUpgrade::read_buffer_size`.
+- actix-web: a client that sends many messages over a WebSocket at once does not wait up
+  to 5 seconds for the server to read on.
 - actix-web: a message over a WebSocket that comes in one frame has the limit
-  `max_json_size`, as one in several frames.
+  `max_json_size`, as one in several frames. A frame of more than 1 MiB ended the
+  connection without a close code. The code is 1009 now, for a message above the limit.
 - `GET` requests: an empty `variables`, `extensions` or `operationName` is as good as
   none. It was an error.
 - A client that wants `application/graphql-response+json`, or any type by a range such as
@@ -415,6 +423,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   defaults inside of defaults, and the default of an argument if such a field is missing in
   it. A few input objects with two such fields of the next type could make millions of
   objects from `{}`.
+- An input object counts towards `limit_input_values` by the memory it takes: one for each
+  64 bytes of its Rust type, before there is room for it. This is so for the items of a
+  list, for what is in a `Box` or an `Arc`, and for an argument, whether the value is in a
+  variable, in the query or a default. A type of up to 64 bytes counts one, as it did. A
+  dynamic schema reads the objects where they are, and counts them as before.
 - A `BigDecimal` argument with an exponent counts towards `limit_input_values` with the
   digits that it stands for, before they are written out. `"1e4095"` counted as a text of 6
   bytes and took 4,096. It counts 65 now.
