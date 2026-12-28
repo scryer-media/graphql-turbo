@@ -7,7 +7,8 @@
 //! ```sh
 //! cargo bench --bench instructions
 //! cargo bench --bench instructions --features dataloader # and a `DataLoader`
-//! cargo bench --bench instructions --features dynamic-schema # and a schema of 3,000 types
+//! cargo bench --bench instructions --features dynamic-schema # and dynamic schemas, one of
+//!                                                            # them of 3,000 types
 //! ```
 //!
 //! `cargo xtask run-bench` runs it for a default build and for one with
@@ -609,6 +610,158 @@ impl Lists {
     }
 }
 
+/// Requests to a dynamic schema, with the rows and values of the static ones.
+#[cfg(feature = "dynamic-schema")]
+mod named {
+    use std::{future::ready, hint::black_box};
+
+    use futures_util::FutureExt;
+    use graphql_turbo::{ScalarType, Value, dynamic::*};
+
+    use super::Held;
+
+    /// What the fields of a row give.
+    const LEAVES: [(&str, fn(&Held) -> Value); 5] = [
+        ("a", |row| Value::from(row.a)),
+        ("b", |row| Value::from(row.b.as_str())),
+        ("c", |row| Value::from(row.c)),
+        ("d", |row| ScalarType::to_value(&row.d)),
+        ("e", |row| Value::from(row.e)),
+    ];
+
+    fn type_of(field: &str) -> TypeRef {
+        match field {
+            "a" => TypeRef::named_nn(TypeRef::INT),
+            "b" => TypeRef::named_nn(TypeRef::STRING),
+            "c" => TypeRef::named_nn(TypeRef::BOOLEAN),
+            "d" => TypeRef::named_nn(TypeRef::FLOAT),
+            _ => TypeRef::named(TypeRef::INT),
+        }
+    }
+
+    /// Rows whose values are there at once.
+    fn held() -> Object {
+        LEAVES
+            .into_iter()
+            .fold(Object::new("Held"), |it, (name, leaf)| {
+                it.field(Field::new(name, type_of(name), move |ctx| {
+                    let row = ctx.parent_value.downcast_ref::<Held>();
+                    FieldFuture::from_value(row.map(leaf))
+                }))
+            })
+    }
+
+    /// The same with a future for each field.
+    fn called() -> Object {
+        LEAVES
+            .into_iter()
+            .fold(Object::new("Called"), |it, (name, leaf)| {
+                it.field(Field::new(name, type_of(name), move |ctx| {
+                    FieldFuture::new(async move {
+                        let row = ctx.parent_value.try_downcast_ref::<Held>()?;
+                        Ok(Some(leaf(row)))
+                    })
+                }))
+            })
+    }
+
+    /// Resolvers that return an object.
+    fn nesting() -> Object {
+        let held = TypeRef::named_nn("Held");
+        Object::new("Nesting").field(Field::new("child", held, |ctx| {
+            let row = ctx.parent_value.downcast_ref::<Held>();
+            FieldFuture::Value(row.map(|row| FieldValue::borrowed_any(row)))
+        }))
+    }
+
+    /// Resolvers with an argument.
+    fn arguments() -> Object {
+        let int = TypeRef::named_nn(TypeRef::INT);
+        let text = TypeRef::named_nn(TypeRef::STRING);
+        let boolean = TypeRef::named_nn(TypeRef::BOOLEAN);
+        Object::new("Arguments")
+            .field(
+                Field::new("int", int.clone(), |ctx| {
+                    FieldFuture::new(ready(
+                        ctx.args
+                            .try_get("value")
+                            .and_then(|value| value.i64())
+                            .map(|value| Some(Value::from(value))),
+                    ))
+                })
+                .argument(InputValue::new("value", int.clone())),
+            )
+            .field(
+                Field::new("text", boolean, |ctx| {
+                    FieldFuture::new(ready(
+                        ctx.args
+                            .try_get("value")
+                            .and_then(|value| Ok(Some(Value::from(value.string()?.is_empty())))),
+                    ))
+                })
+                .argument(InputValue::new("value", text)),
+            )
+            .field(
+                Field::new("sent", int, |ctx| {
+                    FieldFuture::new(ready(ctx.args.try_get("row").and_then(|row| {
+                        let row = black_box(row.object()?);
+                        Ok(Some(Value::from(row.try_get("a")?.i64()?)))
+                    })))
+                })
+                .argument(InputValue::new("row", TypeRef::named_nn("Sent"))),
+            )
+    }
+
+    fn sent() -> InputObject {
+        LEAVES
+            .into_iter()
+            .fold(InputObject::new("Sent"), |it, (name, _)| {
+                it.field(InputValue::new(name, type_of(name)))
+            })
+    }
+
+    pub fn cases(row: &Held) {
+        let rows = |name: &str, of: &str| {
+            Field::new(name, TypeRef::named_nn_list_nn(of), move |ctx| {
+                let rows = ctx.data_unchecked::<Vec<Held>>().iter();
+                let rows = rows.map(|row| FieldValue::borrowed_any(row));
+                FieldFuture::Value(Some(FieldValue::list(rows)))
+            })
+        };
+        let query = Object::new("Query")
+            .field(rows("held", "Held"))
+            .field(rows("called", "Called"))
+            .field(rows("nested", "Nesting"))
+            .field(rows("arguments", "Arguments"));
+        let schema = [held(), called(), nesting(), arguments(), query]
+            .into_iter()
+            .fold(Schema::build("Query", None, None), SchemaBuilder::register)
+            .register(sent())
+            .data(vec![row.clone(); 100])
+            .document_cache(super::cache())
+            .finish()
+            .unwrap();
+        for (name, query) in [
+            ("dyn-held", "{ held { a b c d e } }"),
+            ("dyn-called", "{ called { a b c d e } }"),
+            ("dyn-nested", "{ nested { child { a b c d e } } }"),
+            (
+                "dyn-args",
+                r#"{ arguments {
+                    int(value: 7)
+                    text(value: "7")
+                    sent(row: { a: 1, b: "hello world", c: true, d: 1.5, e: 7 })
+                } }"#,
+            ),
+        ] {
+            super::measure(name, 1000, || {
+                let response = schema.execute(query).now_or_never().unwrap();
+                assert!(response.is_ok(), "{:?}", response.errors);
+            });
+        }
+    }
+}
+
 /// The making of a large schema and of its SDL, which takes about 2.5 MB. That of
 /// half the size shows whether anything takes more time for each type then.
 #[cfg(feature = "dynamic-schema")]
@@ -920,7 +1073,10 @@ fn main() {
     #[cfg(feature = "dataloader")]
     loads::cases();
     #[cfg(feature = "dynamic-schema")]
-    large::cases();
+    {
+        named::cases(&row);
+        large::cases();
+    }
 }
 
 fn wide() {
