@@ -11,8 +11,8 @@ use crate::{
     code::code,
     item::Docs,
     utils::{
-        GeneratorResult, gen_directive_calls, get_crate_path, get_rustdoc, get_type_path_and_name,
-        texts, visible_fn,
+        GeneratorResult, Named, gen_directive_calls, get_crate_path, get_rustdoc,
+        get_type_path_and_name, texts, visible_fn,
     },
 };
 
@@ -28,6 +28,7 @@ pub fn generate(
             .name
             .clone()
             .unwrap_or_else(|| RenameTarget::Type.rename(self_name.clone()));
+        Named::ty(scalar_args.internal).check(&name, &item_impl.self_ty)?;
         quote!(::std::borrow::Cow::Borrowed(#name))
     } else {
         quote!(<Self as #crate_name::TypeName>::type_name())

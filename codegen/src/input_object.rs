@@ -16,7 +16,7 @@ use crate::{
     static_desc::{self, FieldTable},
     table::{allow_unsafe, fields_impl, made_places, places, slot, where_self},
     utils::{
-        GeneratorResult, Names, converted_number, default_text, gen_directive_calls,
+        GeneratorResult, Named, Names, converted_number, default_text, gen_directive_calls,
         generate_default, get_crate_path, get_rustdoc, plain_default, quiet, some_text, texts,
         type_name_of, visible_fn,
     },
@@ -73,7 +73,13 @@ fn expand(
         .clone()
         .or_else(|| object_args.name.clone())
         .unwrap_or_else(|| RenameTarget::Type.rename(ident.to_string()));
-    let gql_typename = type_name_of(&crate_name, object_args.name_type, &type_name);
+    let gql_typename = type_name_of(
+        &crate_name,
+        Named::ty(object_args.internal),
+        object_args.name_type,
+        &type_name,
+        ident,
+    )?;
 
     let desc = get_rustdoc(&object_args.attrs)?.map(|docs| some_text(Some(&docs)));
 
@@ -102,7 +108,7 @@ fn expand(
     // All that is needed then is the table and the names of the fields.
     let only_table = tabled && mode == Mode::SchemaOnly;
 
-    let mut names = Names::of("a field");
+    let mut names = Names::of(Named::Field);
     for field in &s.fields {
         let ident = field.ident.as_ref().unwrap();
         let ty = &field.ty;
@@ -378,14 +384,15 @@ fn expand(
             quote_spanned!(at=> [#and #given #all.#slot](#options))
         });
         let all = (!read_options.is_empty()).then(|| quote!(__gql_all));
-        let descriptions = if descriptions.iter().all(String::is_empty) {
-            String::new()
-        } else {
-            descriptions.join("\0")
-        };
+        let mut texts = String::new();
+        if !descriptions.iter().all(String::is_empty) {
+            for description in &descriptions {
+                static_desc::push_text(&mut texts, description);
+            }
+        }
         let fields = places(read_fields.iter().copied());
         let skipped = made_places(&skipped);
-        quote!(#count [#(#read_names)*] #descriptions #fields [#all #(#options)*] #skipped)
+        quote!(#count [#(#read_names)*] #texts #fields [#all #(#options)*] #skipped)
     };
     let in_one = tabled
         && mode == Mode::Full
@@ -487,12 +494,12 @@ fn expand(
             return static_desc::input_object(&crate_name, names, &input, fields);
         }
         let desc = static_desc::input_object_desc(&crate_name, names, &input, fields)?;
-        let (qualified, description) = (&desc.qualified, &desc.description);
+        let (listed, description) = (&desc.listed, &desc.description);
         let more = desc.more_or(&crate_name, false);
         let allow = allow_unsafe(object_args.internal);
         Some(
-            code! {[crate_name, allow, ident, qualified, description, entries, more]
-                #crate_name::__read_object! { #ident #allow #qualified #description #entries #more }
+            code! {[crate_name, allow, ident, listed, description, entries, more]
+                #crate_name::__read_object! { #ident #allow #listed #description #entries #more }
             },
         )
     });
@@ -593,6 +600,7 @@ fn expand(
 
         for concrete in &object_args.concretes {
             let gql_typename = concrete.input_name.as_ref().unwrap_or(&concrete.name);
+            Named::Type.check(gql_typename, ident)?;
             let params = &concrete.params.0;
             let concrete_type = quote! { #ident<#(#params),*> };
 

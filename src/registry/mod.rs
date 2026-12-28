@@ -21,13 +21,13 @@ use std::{
 
 use abstract_types::AbstractType;
 pub use cache_control::CacheControl;
-use check::INTROSPECTION_TYPES;
 pub use check::SchemaError;
+use check::{INTROSPECTION_TYPES, is_of_introspection};
 pub use coordinate::{SchemaCoordinate, SchemaCoordinateError, SchemaElement};
 pub use export_sdl::SDLExportOptions;
-#[doc(hidden)]
-pub(crate) use static_desc::Kept;
 pub use static_desc::*;
+#[doc(hidden)]
+pub(crate) use static_desc::{Kept, Texts, name_in_list};
 #[doc(hidden)]
 pub use type_index::TypeIndex;
 
@@ -71,8 +71,14 @@ pub(crate) fn non_null_name(name: &str) -> Text {
 }
 
 /// The name of a list, which is not nullable, of items of this type.
+/// The name of a list. Those of the scalars that most lists are of are there.
 pub(crate) fn list_name(item: &str) -> Text {
-    Text::Owned(["[", item, "]!"].concat())
+    Text::Borrowed(match item {
+        "String!" => "[String!]!",
+        "Int!" => "[Int!]!",
+        "ID!" => "[ID!]!",
+        item => return Text::Owned(["[", item, "]!"].concat()),
+    })
 }
 
 fn strip_brackets(type_name: &str) -> Option<&str> {
@@ -252,6 +258,9 @@ pub struct MetaInputValue {
     pub pattern: Option<Text>,
     /// Custom directive invocations
     pub directive_invocations: Vec<MetaDirectiveInvocation>,
+    /// Whether a macro has seen that the name is one, so that nobody looks again.
+    #[doc(hidden)]
+    pub name_is_checked: bool,
 }
 
 impl MetaInputValue {
@@ -269,6 +278,7 @@ impl MetaInputValue {
             is_secret: false,
             pattern: None,
             directive_invocations: Vec::new(),
+            name_is_checked: false,
         }
     }
 }
@@ -381,6 +391,9 @@ pub struct MetaField {
     /// `OutputType` that is written by hand may give any object.
     #[doc(hidden)]
     pub sure: bool,
+    /// Whether a macro has seen that the name is one, so that nobody looks again.
+    #[doc(hidden)]
+    pub name_is_checked: bool,
 }
 
 /// Inserts a field into a type's field map and returns it for further setup.
@@ -412,10 +425,13 @@ pub fn add_input<'a, T: InputType>(
     name: &'static str,
 ) -> &'a mut MetaInputValue {
     let ty = T::create_type_info(registry);
+    let type_index = registry.recent.last;
     if values.contains_key(name) {
         registry.clash(Text::Borrowed(name));
     }
     let value = add_input_value(values, name, ty);
+    value.type_index = type_index;
+    value.name_is_checked = true;
     value.is_secret = T::TYPE_REF.is_secret();
     value
 }
@@ -453,6 +469,7 @@ impl MetaField {
             directive_invocations: Vec::new(),
             requires_scopes: Vec::new(),
             sure: false,
+            name_is_checked: false,
         }
     }
 }
@@ -466,6 +483,9 @@ pub struct MetaEnumValue {
     pub inaccessible: bool,
     pub tags: Vec<Text>,
     pub directive_invocations: Vec<MetaDirectiveInvocation>,
+    /// Whether a macro has seen that the name is one, so that nobody looks again.
+    #[doc(hidden)]
+    pub name_is_checked: bool,
 }
 
 impl MetaEnumValue {
@@ -478,6 +498,7 @@ impl MetaEnumValue {
             inaccessible: false,
             tags: Vec::new(),
             directive_invocations: Vec::new(),
+            name_is_checked: false,
         }
     }
 }
@@ -538,6 +559,7 @@ pub fn enum_values(defs: &[EnumValueDef]) -> IndexMap<Text, MetaEnumValue> {
                 inaccessible: def.inaccessible,
                 tags: def.tags.iter().copied().map(Text::Borrowed).collect(),
                 directive_invocations: Vec::new(),
+                name_is_checked: true,
             };
             (Text::Borrowed(def.name), value)
         })
@@ -1504,6 +1526,31 @@ pub struct Registry {
     pub(crate) clash: Option<Text>,
     /// The types that were asked for last. It is there while the types are collected.
     pub(crate) recent: Recent,
+    /// The objects whose fields are in a merged one, until it is known which types are
+    /// used.
+    pub(super) lent: HashMap<usize, Lent>,
+    /// Once the types of introspection are there: those of their names that other types
+    /// want.
+    pub(super) wanted: Option<Vec<Text>>,
+}
+
+/// An object that gave its fields to the merged one that it is a member of. Most often
+/// nothing else leads to it, so that it is removed, and nobody made a copy of them.
+#[derive(Clone, Copy)]
+pub(super) struct Lent {
+    /// Where the merged object is in [`Registry::types`], in which `lent` has them by where
+    /// the member is.
+    merged: usize,
+    /// The first of the fields in the merged object, and how many there are.
+    first: usize,
+    count: usize,
+}
+
+impl Lent {
+    /// The same in a merged object that is there.
+    pub(super) fn within(self, merged: usize) -> Self {
+        Self { merged, ..self }
+    }
 }
 
 /// The names of the types that operations start at.
@@ -1522,6 +1569,11 @@ pub(crate) struct Recent {
     /// Which Rust type each one is, by where it is in [`Registry::types`]. `None` for one
     /// that is put there in another way.
     identities: Vec<Option<Identity>>,
+    /// Where the type is that was registered or asked for last. Most often it is the one
+    /// that code gave the name of.
+    pub(super) last: TypeIndex,
+    /// Where the type is that is being made.
+    making: Option<usize>,
 }
 
 #[derive(Clone, Copy)]
@@ -1530,6 +1582,8 @@ struct RegisteredType {
     rust_typename: &'static str,
     type_id: MetaTypeId,
     identity: Identity,
+    /// Where it is in [`Registry::types`].
+    at: usize,
 }
 
 /// What tells a Rust type from others that have the same name in the schema.
@@ -1564,22 +1618,34 @@ impl Recent {
     /// Each type has one place, which it may lose to another.
     const PLACES: usize = 64;
 
-    /// Whether the same was asked for before. If not, it is from now on.
-    fn has(&mut self, ty: RegisteredType) -> bool {
+    fn place(name: &'static str, rust_typename: &'static str) -> usize {
+        // A type has its own name most often, but all generic ones share theirs.
+        let at = rust_typename.as_ptr().addr() ^ (name.as_ptr().addr() << 1);
+        (at ^ (at >> 6)) % Self::PLACES
+    }
+
+    /// Where the type is, if the same was asked for before.
+    fn find(
+        &self,
+        name: &'static str,
+        rust_typename: &'static str,
+        type_id: MetaTypeId,
+        identity: Identity,
+    ) -> Option<usize> {
+        let place = self.places.get(Self::place(name, rust_typename))?;
+        let other = place.as_ref()?;
+        (std::ptr::eq(other.name, name)
+            && std::ptr::eq(other.rust_typename, rust_typename)
+            && other.type_id == type_id
+            && other.identity == identity)
+            .then_some(other.at)
+    }
+
+    fn put(&mut self, ty: RegisteredType) {
         if self.places.is_empty() {
             self.places.resize(Self::PLACES, None);
         }
-        // A type has its own name most often, but all generic ones share theirs.
-        let at = ty.rust_typename.as_ptr().addr() ^ (ty.name.as_ptr().addr() << 1);
-        let place = &mut self.places[(at ^ (at >> 6)) % Self::PLACES];
-        let is_same = place.is_some_and(|other| {
-            std::ptr::eq(other.name, ty.name)
-                && std::ptr::eq(other.rust_typename, ty.rust_typename)
-                && other.type_id == ty.type_id
-                && other.identity == ty.identity
-        });
-        *place = Some(ty);
-        is_same
+        self.places[Self::place(ty.name, ty.rust_typename)] = Some(ty);
     }
 }
 
@@ -1629,7 +1695,8 @@ impl Registry {
                     tags: Default::default(),
                     is_secret: false,
                     pattern: None,
-                    directive_invocations: vec![]
+                    directive_invocations: vec![],
+                    name_is_checked: false,
                 });
                 args
             },
@@ -1661,7 +1728,8 @@ impl Registry {
                     tags: Default::default(),
                     is_secret: false,
                     pattern: None,
-                    directive_invocations: vec![]
+                    directive_invocations: vec![],
+                    name_is_checked: false,
                 });
                 args
             },
@@ -1703,6 +1771,7 @@ impl Registry {
                         is_secret: false,
                         pattern: None,
                         directive_invocations: vec![],
+                        name_is_checked: false,
                     },
                 );
                 args
@@ -1734,6 +1803,7 @@ impl Registry {
                         is_secret: false,
                         pattern: None,
                         directive_invocations: vec![],
+                        name_is_checked: false,
                     },
                 );
                 args
@@ -1833,18 +1903,36 @@ impl Registry {
         type_id: MetaTypeId,
         identity: Identity,
     ) {
-        if let Text::Borrowed(name) = name
-            && self.recent.has(RegisteredType {
+        let literal = match name {
+            Text::Borrowed(name) => Some(name),
+            Text::Owned(_) => None,
+        };
+        let known =
+            literal.and_then(|name| self.recent.find(name, rust_typename, type_id, identity));
+        if let Some(at) = known {
+            self.recent.last = TypeIndex::of(at);
+            return;
+        }
+        let asked = |at| {
+            literal.map(|name| RegisteredType {
                 name,
                 rust_typename,
                 type_id,
                 identity,
+                at,
             })
-        {
-            return;
-        }
+        };
         match self.types.get_full(&name) {
             Some((at, _, ty)) => {
+                self.recent.last = TypeIndex::of(at);
+                if let Some(wanted) = &mut self.wanted
+                    && is_of_introspection(&name)
+                {
+                    return wanted.push(name);
+                }
+                if let Some(ty) = asked(at) {
+                    self.recent.put(ty);
+                }
                 if let Some(prev_typename) = ty.rust_typename() {
                     if prev_typename == "__fake_type__" {
                         return;
@@ -1877,9 +1965,14 @@ impl Registry {
                 let fake = type_id.create_fake_type(rust_typename);
                 let (at, _) = self.types.insert_full(name.clone(), fake);
                 self.recent.identify(at, identity);
+                if let Some(ty) = asked(at) {
+                    self.recent.put(ty);
+                }
                 // The type may be made while another one is.
                 let outer = self.clash.take();
+                let outer_type = self.recent.making.replace(at);
                 let ty = f(self);
+                self.recent.making = outer_type;
                 if let Some(member) = std::mem::replace(&mut self.clash, outer) {
                     self.error.get_or_insert_with(|| SchemaError::Duplicate {
                         at: SchemaCoordinate::Member {
@@ -1890,6 +1983,7 @@ impl Registry {
                     });
                 }
                 *self.types.get_mut(&name).unwrap() = ty;
+                self.recent.last = TypeIndex::of(at);
             }
         }
     }
@@ -1903,8 +1997,12 @@ impl Registry {
         name: fn() -> Cow<'static, str>,
     ) -> MetaType {
         create(self);
+        let name = name();
+        if let Some(at) = self.types.get_index_of(&*name) {
+            self.take_back(at);
+        }
         self.types
-            .get(&*name())
+            .get(&*name)
             .cloned()
             .expect("You definitely encountered a bug!")
     }
@@ -1994,21 +2092,28 @@ impl Registry {
     }
 
     /// The same for objects that are there already.
+    ///
+    /// The fields of a member are moved. Those that turn out to be used get them back, see
+    /// [`take_back`](Self::take_back).
     fn merge_fields(&mut self, names: &[Text]) -> (IndexMap<Text, MetaField>, CacheControl) {
-        let members: Vec<_> = names
-            .iter()
-            .filter_map(|name| {
-                let name = MetaTypeName::concrete_typename(name);
-                match self.types.get(name)? {
-                    MetaType::Object {
-                        fields,
-                        cache_control,
-                        ..
-                    } => Some((fields, cache_control)),
-                    _ => None,
-                }
-            })
-            .collect();
+        let mut count = 0;
+        let mut members = Vec::with_capacity(names.len());
+        for name in names {
+            let name = MetaTypeName::concrete_typename(name);
+            let Some(at) = self.types.get_index_of(name) else {
+                continue;
+            };
+            self.take_back(at);
+            if let Some(MetaType::Object {
+                fields,
+                cache_control,
+                ..
+            }) = self.types.get(name)
+            {
+                count += fields.len();
+                members.push((at, *cache_control));
+            }
+        }
         let mut merged_cache_control = members
             .iter()
             .fold(CacheControl::default(), |merged, (_, it)| merged.merge(it));
@@ -2018,16 +2123,37 @@ impl Registry {
         if is_mixed {
             merged_cache_control.max_age = 0;
         }
-        let mut merged = IndexMap::default();
+        let mut merged = IndexMap::with_capacity_and_hasher(count, Default::default());
         let mut clash = None;
-        for (fields, cache_control) in members {
-            for (name, field) in fields {
-                let mut field = field.clone();
-                if is_mixed && cache_control.max_age != 0 {
-                    self.set_max_age(&mut field, cache_control.max_age);
+        for (at, &(member, cache_control)) in members.iter().enumerate() {
+            let changes = is_mixed && cache_control.max_age != 0;
+            // One that is there twice has them for the second time as well.
+            let is_last = members[at + 1..].iter().all(|(other, _)| *other != member);
+            let Some((_, MetaType::Object { fields, .. })) = self.types.get_index_mut(member)
+            else {
+                continue;
+            };
+            // Those that change here are not those of the member any more.
+            let mut fields = match self.recent.making.filter(|_| is_last && !changes) {
+                Some(merged_type) if !fields.is_empty() => {
+                    let lent = Lent {
+                        merged: merged_type,
+                        first: merged.len(),
+                        count: fields.len(),
+                    };
+                    self.lent.insert(member, lent);
+                    std::mem::take(fields)
                 }
-                if merged.insert(name.clone(), field).is_some() {
-                    clash.get_or_insert_with(|| name.clone());
+                _ => fields.clone(),
+            };
+            if changes {
+                for field in fields.values_mut() {
+                    self.set_max_age(field, cache_control.max_age);
+                }
+            }
+            for (name, field) in fields {
+                if let Some(other) = merged.insert(name, field) {
+                    clash.get_or_insert(other.name);
                 }
             }
         }
@@ -2035,6 +2161,54 @@ impl Registry {
             self.clash(name);
         }
         (merged, merged_cache_control)
+    }
+
+    /// Gives an object its fields back, if a merged one has them: those of that one are
+    /// copied. Whoever looks at the fields of an object before it is known which types are
+    /// used has to call this.
+    pub(super) fn take_back(&mut self, member: usize) {
+        let Some(lent) = self.lent.remove(&member) else {
+            return;
+        };
+        // It may be a member of another one. As a type is there before those that it is
+        // merged into are done, this ends.
+        self.take_back(lent.merged);
+        let fields = self.types.get_index(lent.merged).and_then(|(_, ty)| {
+            let fields = ty.fields()?;
+            fields.get_range(lent.first..lent.first + lent.count)
+        });
+        // Without them two had one name, which is an error of its own.
+        let own: IndexMap<_, _> = fields
+            .into_iter()
+            .flatten()
+            .map(|(name, field)| (name.clone(), field.clone()))
+            .collect();
+        if let Some((_, MetaType::Object { fields, .. })) = self.types.get_index_mut(member) {
+            *fields = own;
+        }
+    }
+
+    /// The same for all of them.
+    pub(crate) fn take_all_back(&mut self) {
+        while let Some(member) = self.lent.keys().next().copied() {
+            self.take_back(member);
+        }
+    }
+
+    /// The fields of an object, which are also those of another one, with more.
+    pub(crate) fn fields_of(
+        &mut self,
+        create_type_info: fn(&mut Registry) -> Text,
+    ) -> Vec<(Text, MetaField)> {
+        let name = create_type_info(self);
+        let name = MetaTypeName::concrete_typename(&name);
+        if let Some(at) = self.types.get_index_of(name) {
+            self.take_back(at);
+        }
+        match self.types.get(name) {
+            Some(MetaType::Object { fields, .. }) => fields.clone().into_iter().collect(),
+            _ => Vec::new(),
+        }
     }
 
     /// Gives a field the max age of the object it is in, unless it has one.
@@ -2064,10 +2238,13 @@ impl Registry {
         ty: TypeRef,
     ) -> &'a mut MetaField {
         let created = self.create_type_by_ref(ty);
+        let type_index = self.recent.last;
         if fields.contains_key(name) {
             self.clash(Text::Borrowed(name));
         }
         let field = add_field(fields, name, created);
+        field.type_index = type_index;
+        field.name_is_checked = true;
         field.sure = ty.is_sure();
         field
     }
@@ -2082,6 +2259,8 @@ impl Registry {
         ty: TypeRef,
     ) -> &'a mut MetaField {
         let mut field = MetaField::new(name, self.create_type_by_ref(ty));
+        field.type_index = self.recent.last;
+        field.name_is_checked = true;
         field.sure = ty.is_sure();
         let index = fields.len();
         fields.push((Text::Borrowed(name), field));
@@ -2567,6 +2746,7 @@ impl Registry {
                     directive_invocations: vec![],
                     requires_scopes: vec![],
                     sure: false,
+                    name_is_checked: false,
                 },
             );
         }
@@ -2609,6 +2789,7 @@ impl Registry {
                                     is_secret: false,
                                     pattern: None,
                                     directive_invocations: vec![],
+                                    name_is_checked: false,
                                 },
                             );
                             args
@@ -2631,6 +2812,7 @@ impl Registry {
                         directive_invocations: vec![],
                         requires_scopes: vec![],
                         sure: false,
+                        name_is_checked: false,
                     },
                 );
             }
@@ -2642,7 +2824,10 @@ impl Registry {
     fn refuse_introspection_names(&mut self) {
         let mut is_there = INTROSPECTION_TYPES
             .iter()
-            .filter(|name| self.types.contains_key(**name))
+            .filter(|name| match &self.wanted {
+                Some(wanted) => wanted.contains(&Text::Borrowed(**name)),
+                None => self.types.contains_key(**name),
+            })
             .map(|name| SchemaCoordinate::Type(name).to_string());
         let query = SchemaCoordinate::Type(&self.query_type);
         let fields = self.types.get(&self.query_type).and_then(MetaType::fields);
@@ -2655,11 +2840,30 @@ impl Registry {
         }
     }
 
+    /// Adds the types of introspection when the others are there, so that all are sorted at
+    /// once. If one has the name of another, [`finish_introspection`] has the error for it.
+    ///
+    /// [`finish_introspection`]: Self::finish_introspection
     pub(crate) fn create_introspection_types(&mut self) {
+        if self.wanted.is_none()
+            && !INTROSPECTION_TYPES
+                .iter()
+                .any(|name| self.types.contains_key(*name))
+        {
+            __Schema::create_type_info(self);
+            self.wanted = Some(Vec::new());
+        }
+    }
+
+    /// Adds the fields of introspection to the query, and the types if they are missing.
+    pub(crate) fn finish_introspection(&mut self) {
         self.refuse_introspection_names();
-        __Schema::create_type_info(self);
+        if self.wanted.is_none() {
+            __Schema::create_type_info(self);
+        }
 
         if let Some(MetaType::Object { fields, .. }) = self.types.get_mut(&self.query_type) {
+            fields.reserve_exact(2);
             fields.insert(
                 Text::Borrowed("__schema"),
                 MetaField {
@@ -2686,6 +2890,7 @@ impl Registry {
                     directive_invocations: vec![],
                     requires_scopes: vec![],
                     sure: false,
+                    name_is_checked: false,
                 },
             );
 
@@ -2713,6 +2918,7 @@ impl Registry {
                                 is_secret: false,
                                 pattern: None,
                                 directive_invocations: vec![],
+                                name_is_checked: false,
                             },
                         );
                         args
@@ -2735,6 +2941,7 @@ impl Registry {
                     directive_invocations: vec![],
                     requires_scopes: vec![],
                     sure: false,
+                    name_is_checked: false,
                 },
             );
         }
@@ -2774,6 +2981,7 @@ impl Registry {
                             directive_invocations: vec![],
                             requires_scopes: vec![],
                             sure: false,
+                            name_is_checked: false,
                         },
                     );
                     fields
@@ -2861,7 +3069,9 @@ impl Registry {
                 MetaType::Object { fields, .. } | MetaType::Interface { fields, .. } => {
                     sort_map(fields);
                 }
-                MetaType::InputObject { input_fields, .. } => sort_map(input_fields),
+                MetaType::InputObject { input_fields, .. } => {
+                    sort_map(input_fields);
+                }
                 MetaType::Scalar { .. } | MetaType::Enum { .. } | MetaType::Union { .. } => {}
             }
         }
@@ -2903,120 +3113,6 @@ impl Registry {
             directive.args.values().for_each(|arg| look(&arg.ty));
         }
         found
-    }
-
-    pub fn remove_unused_types(&mut self) {
-        let mut used_types =
-            HashSet::with_capacity_and_hasher(self.types.len(), Default::default());
-
-        fn traverse_field<'a>(
-            registry: &'a Registry,
-            used_types: &mut HashSet<&'a str>,
-            field: &'a MetaField,
-        ) {
-            traverse_type(
-                registry,
-                used_types,
-                MetaTypeName::concrete_typename(&field.ty),
-            );
-            for arg in field.args.values() {
-                traverse_input_value(registry, used_types, arg);
-            }
-        }
-
-        fn traverse_input_value<'a>(
-            registry: &'a Registry,
-            used_types: &mut HashSet<&'a str>,
-            input_value: &'a MetaInputValue,
-        ) {
-            traverse_type(
-                registry,
-                used_types,
-                MetaTypeName::concrete_typename(&input_value.ty),
-            );
-        }
-
-        fn traverse_type<'a>(
-            registry: &'a Registry,
-            used_types: &mut HashSet<&'a str>,
-            type_name: &'a str,
-        ) {
-            if used_types.contains(type_name) {
-                return;
-            }
-
-            if let Some(ty) = registry.types.get(type_name) {
-                used_types.insert(type_name);
-                for name in registry.implements.get(type_name).into_iter().flatten() {
-                    traverse_type(registry, used_types, name);
-                }
-                match ty {
-                    MetaType::Object { fields, .. } => {
-                        for field in fields.values() {
-                            traverse_field(registry, used_types, field);
-                        }
-                    }
-                    MetaType::Interface {
-                        fields,
-                        possible_types,
-                        ..
-                    } => {
-                        for field in fields.values() {
-                            traverse_field(registry, used_types, field);
-                        }
-                        for type_name in possible_types.iter() {
-                            traverse_type(registry, used_types, type_name);
-                        }
-                    }
-                    MetaType::Union { possible_types, .. } => {
-                        for type_name in possible_types.iter() {
-                            traverse_type(registry, used_types, type_name);
-                        }
-                    }
-                    MetaType::InputObject { input_fields, .. } => {
-                        for field in input_fields.values() {
-                            traverse_input_value(registry, used_types, field);
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-
-        for directive in self.directives.values() {
-            for arg in directive.args.values() {
-                traverse_input_value(self, &mut used_types, arg);
-            }
-        }
-
-        for type_name in Some(&self.query_type)
-            .into_iter()
-            .chain(self.mutation_type.iter())
-            .chain(self.subscription_type.iter())
-        {
-            traverse_type(self, &mut used_types, type_name);
-        }
-
-        for ty in self.types.values().filter(|ty| match ty {
-            MetaType::Object {
-                keys: Some(keys), ..
-            }
-            | MetaType::Interface {
-                keys: Some(keys), ..
-            } => !keys.is_empty(),
-            _ => false,
-        }) {
-            traverse_type(self, &mut used_types, ty.name());
-        }
-
-        let names = self.types.keys();
-        let used: Vec<bool> = names
-            .map(|name| is_system_type(name) || used_types.contains(name.as_ref()))
-            .collect();
-        let mut used = used.into_iter();
-        self.types.retain(|_, _| used.next().unwrap_or(true));
-        // What was asked for may be gone, and nothing is any more.
-        self.recent = Recent::default();
     }
 
     #[cfg(feature = "resolvers")]

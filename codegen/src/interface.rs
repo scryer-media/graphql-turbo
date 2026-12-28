@@ -17,7 +17,7 @@ use crate::{
     output_type::OutputType,
     static_desc,
     utils::{
-        GeneratorResult, Names, at, converted_number, default_text, description,
+        GeneratorResult, Named, Names, at, converted_number, default_text, description,
         gen_directive_calls, generate_default, get_crate_path, schema_type, texts, type_name_of,
         visible_fn, without_lifetimes,
     },
@@ -40,6 +40,7 @@ pub fn generate(interface_args: &args::Interface, mode: Mode) -> GeneratorResult
 fn expand(interface_args: &args::Interface, mode: Mode) -> GeneratorResult<TokenStream> {
     let crate_name = get_crate_path(&interface_args.crate_path, interface_args.internal);
     let ident = &interface_args.ident;
+    let interface = ident;
     let type_params = interface_args.generics.type_params().collect::<Vec<_>>();
     let (impl_generics, ty_generics, where_clause) = interface_args.generics.split_for_impl();
 
@@ -103,7 +104,13 @@ fn expand(interface_args: &args::Interface, mode: Mode) -> GeneratorResult<Token
         .name
         .clone()
         .unwrap_or_else(|| RenameTarget::Type.rename(ident.to_string()));
-    let gql_typename = type_name_of(&crate_name, interface_args.name_type, &type_name);
+    let gql_typename = type_name_of(
+        &crate_name,
+        Named::ty(interface_args.internal),
+        interface_args.name_type,
+        &type_name,
+        ident,
+    )?;
 
     let desc = description(&interface_args.attrs)?;
 
@@ -173,7 +180,7 @@ fn expand(interface_args: &args::Interface, mode: Mode) -> GeneratorResult<Token
 
     let mut methods = Vec::new();
     let mut schema_fields = Vec::new();
-    let mut names = Names::of("a field");
+    let mut names = Names::of(Named::Field);
 
     if interface_args.fields.is_empty() {
         return Err(Error::new_spanned(
@@ -230,6 +237,7 @@ fn expand(interface_args: &args::Interface, mode: Mode) -> GeneratorResult<Token
             let name = interface_args
                 .rename_args
                 .rename(&arg.name, RenameTarget::Argument);
+            Named::Argument.check(&name, interface)?;
             let value = InputValue {
                 name: &name,
                 default: generate_default(&arg.default, &arg.default_with, ty)?,

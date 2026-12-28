@@ -13,7 +13,7 @@ use crate::{
     item::Docs,
     resolver::arg_name,
     utils::{
-        GeneratorResult, Text, description, doc_or, gen_deprecation, gen_directive_calls,
+        GeneratorResult, Named, Text, description, doc_or, gen_deprecation, gen_directive_calls,
         get_crate_path, odd_name, parse_graphql_attrs, quiet, remove_graphql_attrs, visible_fn,
         while_checked,
     },
@@ -38,6 +38,7 @@ pub fn generate(
             .name
             .clone()
             .unwrap_or_else(|| ident.unraw().to_string());
+        Named::Directive.check(&name, ident)?;
         quote!(::std::borrow::Cow::Borrowed(#name))
     } else {
         quote!(<Self as #crate_name::TypeName>::type_name())
@@ -71,6 +72,7 @@ pub fn generate(
         Text::refuse(&arg_ty, "a directive")?;
         let marks: Argument = parse_graphql_attrs(&arg_attrs)?.unwrap_or_default();
         let name = arg_name(&arg_ident, &marks, directive_args.rename_args);
+        Named::Argument.check(&name, &arg_ident)?;
         let value = InputValue::argument(&name, &arg_ty, &marks)?;
         let directives = gen_directive_calls(
             &crate_name,

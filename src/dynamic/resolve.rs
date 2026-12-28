@@ -371,7 +371,7 @@ async fn run_field<'a>(
     let unwanted = ctx.query_env.extensions.unwanted(
         known,
         &object.name,
-        &field_def.name,
+        &ctx.item.node.name.node,
         ctx.is_for_introspection,
     );
     resolve(types, ctx, groups, &field_def.ty, value.as_ref(), unwanted).await

@@ -16,8 +16,8 @@ use crate::{
     code::code,
     static_desc,
     utils::{
-        GeneratorResult, description, gen_directive_calls, get_crate_path, texts, type_name_of,
-        visible_fn, without_lifetimes,
+        GeneratorResult, Named, description, gen_directive_calls, get_crate_path, texts,
+        type_name_of, visible_fn, without_lifetimes,
     },
 };
 
@@ -51,7 +51,13 @@ fn expand(union_args: &args::Union, mode: Mode) -> GeneratorResult<TokenStream> 
         .name
         .clone()
         .unwrap_or_else(|| RenameTarget::Type.rename(ident.to_string()));
-    let gql_typename = type_name_of(&crate_name, union_args.name_type, &type_name);
+    let gql_typename = type_name_of(
+        &crate_name,
+        Named::ty(union_args.internal),
+        union_args.name_type,
+        &type_name,
+        ident,
+    )?;
 
     let inaccessible = union_args.inaccessible;
     let tags = texts(&union_args.tags);
@@ -302,6 +308,7 @@ fn expand(union_args: &args::Union, mode: Mode) -> GeneratorResult<TokenStream> 
 
         for concrete in &union_args.concretes {
             let gql_typename = &concrete.name;
+            Named::Type.check(gql_typename, ident)?;
             let params = &concrete.params.0;
             let concrete_type = quote! { #ident<#type_lifetimes #(#params),*> };
 

@@ -4,60 +4,15 @@
 //! One request, from the bytes of the body to those of the answer, and what each
 //! stage of it takes.
 //!
-//! The schema is the one that `cargo xtask compile-bench` builds, with one field
-//! more that has something to answer: 100 objects with lists of objects in them.
-//!
-//! The generated files refer to each other from the root of the crate, so the root
-//! has to say `use support::stages::*;`. They stay as their generator writes them, and
-//! this is the only way that `cargo fmt` gets to them.
-
-#![allow(dead_code, unused_imports)]
-
-#[rustfmt::skip]
-#[path = "../../benches/compile-schema/src/common.rs"]
-pub mod common;
-#[rustfmt::skip]
-#[path = "../../benches/compile-schema/src/merged.rs"]
-pub mod merged;
-#[rustfmt::skip]
-#[path = "../../benches/compile-schema/src/mutation.rs"]
-pub mod mutation;
-#[rustfmt::skip]
-#[path = "../../benches/compile-schema/src/part0.rs"]
-pub mod part0;
-#[rustfmt::skip]
-#[path = "../../benches/compile-schema/src/part1.rs"]
-pub mod part1;
-#[rustfmt::skip]
-#[path = "../../benches/compile-schema/src/part2.rs"]
-pub mod part2;
-#[rustfmt::skip]
-#[path = "../../benches/compile-schema/src/part3.rs"]
-pub mod part3;
-#[rustfmt::skip]
-#[path = "../../benches/compile-schema/src/part4.rs"]
-pub mod part4;
-#[rustfmt::skip]
-#[path = "../../benches/compile-schema/src/part5.rs"]
-pub mod part5;
-#[rustfmt::skip]
-#[path = "../../benches/compile-schema/src/part6.rs"]
-pub mod part6;
-#[rustfmt::skip]
-#[path = "../../benches/compile-schema/src/part7.rs"]
-pub mod part7;
-#[rustfmt::skip]
-#[path = "../../benches/compile-schema/src/part8.rs"]
-pub mod part8;
-#[rustfmt::skip]
-#[path = "../../benches/compile-schema/src/part9.rs"]
-pub mod part9;
-#[rustfmt::skip]
-#[path = "../../benches/compile-schema/src/query.rs"]
-pub mod query;
+//! The schema has the types of `records`, and one field that has something to answer:
+//! 100 objects with lists of objects in them.
 
 use std::{cell::RefCell, hint::black_box, num::NonZeroUsize, sync::Arc};
 
+use super::{
+    counting::{Cost, Start},
+    records::{Filter0, Kind0, List0, Query, Record0x0, Record0x1, Record0x2, Store},
+};
 use graphql_turbo::{
     extensions::{
         Extension, ExtensionContext, ExtensionFactory, NextExecute, NextParseQuery, NextValidation,
@@ -65,9 +20,6 @@ use graphql_turbo::{
     parser::types::ExecutableDocument,
     *,
 };
-use part0::{Kind0, Record0x0, Record0x1, Record0x2};
-
-use super::counting::{Cost, Start};
 
 thread_local! {
     /// Of the request that runs now.
@@ -143,7 +95,7 @@ pub struct Feed(Vec<Record0x2>);
 /// already, so only what the library does is measured.
 #[Object]
 impl Feed {
-    async fn feed(&self, count: usize, filter: Option<part0::Filter0>) -> &[Record0x2] {
+    async fn feed(&self, count: usize, filter: Option<Filter0>) -> &[Record0x2] {
         let from = filter.map_or(0, |filter| filter.value_3 as usize);
         self.0.get(from..from + count).unwrap_or_default()
     }
@@ -196,14 +148,7 @@ fn outer(id: i32) -> Record0x2 {
 }
 
 #[derive(MergedObject)]
-pub struct Queries(
-    query::Query,
-    merged::List0,
-    merged::List1,
-    merged::List2,
-    merged::List3,
-    Feed,
-);
+pub struct Queries(Query, List0, Feed);
 
 pub const QUERY: &str = r#"
 query Feed($count: Int!, $filter: Filter0, $nodes: Boolean = false, $long: Boolean!) {
@@ -362,7 +307,7 @@ fn with_hash(mut request: Value, sent: Sent) -> Value {
     request
 }
 
-pub type BenchSchema = Schema<Queries, mutation::Mutation, EmptySubscription>;
+pub type BenchSchema = Schema<Queries, EmptyMutation, EmptySubscription>;
 
 /// What the resolver of the list answers with.
 pub struct Records(Vec<Record0x2>);
@@ -374,18 +319,11 @@ pub fn records() -> Records {
 /// Builds the schema, with a cache of `documents` if there is a number.
 pub fn schema(records: Records, documents: Option<NonZeroUsize>) -> BenchSchema {
     let schema = Schema::build(
-        Queries(
-            query::Query,
-            merged::List0,
-            merged::List1,
-            merged::List2,
-            merged::List3,
-            Feed(records.0),
-        ),
-        mutation::Mutation,
+        Queries(Query, List0, Feed(records.0)),
+        EmptyMutation,
         EmptySubscription,
     )
-    .data(common::Store)
+    .data(Store)
     // The sizes in the answer are those of files.
     .int_width(IntWidth::Bits64)
     .extension(Stages);

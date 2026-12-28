@@ -19,10 +19,10 @@ use crate::{
     schema_only, static_desc,
     table::{Sent, check, located, read_args, sent_pair_alone},
     utils::{
-        GeneratorResult, Names, allow_async, allow_signatures, description, extract_input_args,
-        gen_complexity, gen_directive_calls, get_cfg_attrs, get_crate_path, get_rustdoc,
-        get_type_path_and_name, mentions, parse_graphql_attrs, remove_graphql_attrs, some_text,
-        type_name_of, visible_fn, without_lifetimes,
+        GeneratorResult, Named, Names, allow_async, allow_signatures, description,
+        extract_input_args, gen_complexity, gen_directive_calls, get_cfg_attrs, get_crate_path,
+        get_rustdoc, get_type_path_and_name, mentions, parse_graphql_attrs, remove_graphql_attrs,
+        some_text, type_name_of, visible_fn, without_lifetimes,
     },
 };
 
@@ -46,7 +46,13 @@ pub fn generate(
         .name
         .clone()
         .unwrap_or_else(|| RenameTarget::Type.rename(self_name.clone()));
-    let gql_typename = type_name_of(&crate_name, subscription_args.name_type, &type_name);
+    let gql_typename = type_name_of(
+        &crate_name,
+        Named::ty(subscription_args.internal),
+        subscription_args.name_type,
+        &type_name,
+        &self_ty,
+    )?;
 
     let desc = if subscription_args.use_type_description {
         some_text(Some(
@@ -69,7 +75,7 @@ pub fn generate(
         .then(Vec::new);
 
     allow_signatures(&mut item_impl.attrs, mode);
-    let mut names = Names::of("a field");
+    let mut names = Names::of(Named::Field);
     for item in &mut item_impl.items {
         if let ImplItem::Fn(method) = item {
             let field: SubscriptionField = parse_graphql_attrs(&method.attrs)?.unwrap_or_default();
@@ -87,6 +93,8 @@ pub fn generate(
             let cfg_attrs = get_cfg_attrs(&method.attrs);
             if cfg_attrs.is_empty() {
                 names.add(&field_name, &ident)?;
+            } else {
+                Named::Field.check(&field_name, &ident)?;
             }
 
             if method.sig.asyncness.is_none() {

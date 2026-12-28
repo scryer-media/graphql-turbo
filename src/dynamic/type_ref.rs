@@ -6,6 +6,8 @@ use std::{
     fmt::{self, Display},
 };
 
+use crate::registry::Text;
+
 /// A type reference
 #[derive(Debug, Clone, Eq, PartialEq, Hash)]
 pub enum TypeRef {
@@ -28,6 +30,30 @@ impl Display for TypeRef {
 }
 
 impl TypeRef {
+    /// The same text, made at once.
+    pub(crate) fn to_text(&self) -> Text {
+        let mut count = 0;
+        self.each_part(&mut |part| count += part.len());
+        let mut text = String::with_capacity(count);
+        self.each_part(&mut |part| text.push_str(part));
+        Text::Owned(text)
+    }
+
+    fn each_part(&self, add: &mut dyn FnMut(&str)) {
+        match self {
+            Self::Named(name) => add(name),
+            Self::NonNull(ty) => {
+                ty.each_part(add);
+                add("!");
+            }
+            Self::List(ty) => {
+                add("[");
+                ty.each_part(add);
+                add("]");
+            }
+        }
+    }
+
     /// A int scalar type
     pub const INT: &'static str = "Int";
 
@@ -176,5 +202,17 @@ mod tests {
         assert_eq!(TypeRef::named_list_nn("MyObj").to_string(), "[MyObj]!");
         assert_eq!(TypeRef::named_nn_list("MyObj").to_string(), "[MyObj!]");
         assert_eq!(TypeRef::named_nn_list_nn("MyObj").to_string(), "[MyObj!]!");
+    }
+
+    #[test]
+    fn texts() {
+        for (ty, text) in [
+            (TypeRef::named("A"), "A"),
+            (TypeRef::named_nn("A"), "A!"),
+            (TypeRef::named_nn_list_nn("Abc"), "[Abc!]!"),
+            (TypeRef::List(Box::new(TypeRef::named_list("A"))), "[[A]]"),
+        ] {
+            assert_eq!((&*ty.to_text(), &*ty.to_string()), (text, text));
+        }
     }
 }

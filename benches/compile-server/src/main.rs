@@ -11,7 +11,7 @@ use std::sync::{
 };
 
 use axum::{Router, http::request::Parts};
-use compile_schema::{common, merged, mutation, query};
+use compile_schema::{common, roots};
 use graphql_turbo::{
     Data, MergedObject, MergedSubscription, Result, Schema, SchemaError, Value,
     dataloader::DataLoader,
@@ -24,13 +24,13 @@ use graphql_turbo_axum::{GraphQL, GraphQLSubscription};
 // Types of this crate, so nothing that is generic over them was compiled with
 // `compile-schema`.
 #[derive(MergedObject)]
-struct Query(merged::Queries);
+struct Query(roots::Queries);
 
 #[derive(MergedObject)]
-struct Mutation(merged::Mutations);
+struct Mutation(roots::Mutations);
 
 #[derive(MergedSubscription)]
-struct Subscription(merged::Subscriptions);
+struct Subscription(roots::Subscriptions);
 
 type AppSchema = Schema<Query, Mutation, Subscription>;
 
@@ -62,20 +62,10 @@ fn schema() -> std::result::Result<AppSchema, SchemaError> {
         TokioSpawner::current(),
         TokioTimer::default(),
     );
-    let queries = merged::Queries(
-        query::Query,
-        merged::List0,
-        merged::List1,
-        merged::List2,
-        merged::List3,
-    );
-    let mutations = merged::Mutations(mutation::Mutation, merged::Jobs0, merged::Jobs1);
-    let subscriptions =
-        merged::Subscriptions(common::Subscription, merged::Alerts0, merged::Alerts1);
     Schema::build(
-        Query(queries),
-        Mutation(mutations),
-        Subscription(subscriptions),
+        Query(roots::Queries::default()),
+        Mutation(roots::Mutations::default()),
+        Subscription(roots::Subscriptions::default()),
     )
     .data(common::Store)
     .data(names)
