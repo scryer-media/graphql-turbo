@@ -184,6 +184,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   each list, before it is made. A list of numbers for an argument of 32 lists in each other
   took 31 lists for each number, which nothing limited. This is so for static and dynamic
   schemas, and where a complexity reads the argument.
+- The default of a field of an input object counts towards `limit_input_values` for each
+  object that leaves the field out, as the same value would if the request gave it. A
+  literal of `#[graphql(default = …)]` counts before it is made. For `default_with` and
+  `#[graphql(default)]` the first value counts before, and the rest of it right after. A
+  field with `#[graphql(skip)]` counts nothing.
 
 ### Added
 

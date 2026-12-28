@@ -22,7 +22,7 @@ title: 限制
 | `limit_introspection_depth` | 2 | `INTROSPECTION_TOO_DEEP` | 内省查询中 `fields`、`interfaces`、`possibleTypes` 和 `inputFields` 列表的嵌套层数。 |
 | `limit_field_comparisons` | 1,000,000 | `TOO_MANY_FIELD_COMPARISONS` | 校验时因响应名称相同而需要比较的字段、其参数的值，以及通向这些字段的片段。在接口上选择的字段，每多一个计算其复杂度的对象就计一次。 |
 | `limit_validation_errors` | 100 | `TOO_MANY_VALIDATION_ERRORS` | 响应中的校验错误。 |
-| `limit_input_values` | 10,000,000 | `TOO_MANY_INPUT_VALUES` | 操作或批量请求读取的、不是写在它自身之中的输入值：变量每使用一次就读取一次，参数则为每个带有该参数的字段所在的对象读取一次。为单个值补上的列表也计算在内。 |
+| `limit_input_values` | 10,000,000 | `TOO_MANY_INPUT_VALUES` | 操作或批量请求读取的、不是写在它自身之中的输入值：变量每使用一次就读取一次，参数则为每个带有该参数的字段所在的对象读取一次。为单个值补上的列表也计算在内，输入对象省略的字段所用的默认值同样计算在内。 |
 | `limit_execution_errors` | 100,000 | `TOO_MANY_EXECUTION_ERRORS` | 一个响应中字段的错误，或者一个批量请求的所有响应中的总数。 |
 | `limit_response_bytes` | 256 MiB | `RESPONSE_TOO_LARGE` | 响应连同其错误的长度，或者一个批量请求的所有响应的总长度。 |
 | `limit_decoded_bytes` | 16 MiB | `BAD_USER_INPUT` | 一个 [`Bytes`](custom_scalars.md#字节) 的文本所代表的字节。 |

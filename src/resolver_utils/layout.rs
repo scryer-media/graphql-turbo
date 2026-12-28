@@ -40,6 +40,7 @@ use crate::{
         r#enum::{EnumTable, enum_name, enum_ref, find_name},
         output::Viewed,
     },
+    spent::{text_weight, weight},
     validators::limits::{self, Limit},
 };
 #[cfg(feature = "resolvers")]
@@ -1509,6 +1510,14 @@ impl ReadOptions {
         secret: false,
         extra: None,
     };
+
+    /// How many values the default counts for, if the schema has it as text.
+    const fn weight(&self) -> Option<usize> {
+        match self.default_value {
+            Some(DefaultValue::Text(text)) => Some(text_weight(text)),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2730,16 +2739,23 @@ unsafe fn read_all(
         let at = unsafe { object.add(field.offset) };
         let read = match options.default {
             Some(preset) if !given => {
-                // SAFETY: as above, and the options are for the type of the field.
-                unsafe {
-                    match preset {
-                        Preset::Made(fill, default) => fill(at, default),
-                        Preset::Copied(value) => {
-                            at.copy_from_nonoverlapping(value, ops.get().size);
+                // What is skipped is no input value.
+                let refused = match options.role {
+                    Role::Skipped => None,
+                    _ => value.spend(options.weight().unwrap_or(1)),
+                };
+                if refused.is_none() {
+                    // SAFETY: as above, and the options are for the type of the field.
+                    unsafe {
+                        match preset {
+                            Preset::Made(fill, default) => fill(at, default),
+                            Preset::Copied(value) => {
+                                at.copy_from_nonoverlapping(value, ops.get().size);
+                            }
                         }
                     }
                 }
-                None
+                refused
             }
             // SAFETY: as above.
             _ => unsafe { read_one(ops.get(), at, &mut value) },
@@ -2751,10 +2767,25 @@ unsafe fn read_all(
             }),
             None => {
                 filled.fields = &fields[..=index];
-                // SAFETY: the field is there now, and nothing else uses it.
-                options
-                    .check
-                    .and_then(|check| unsafe { check.of(at, given) })
+                let is_known = options.weight().is_some() || options.role == Role::Skipped;
+                let refused = if given || is_known {
+                    None
+                } else {
+                    // It took one that the default is there, and the rest is known now.
+                    // SAFETY: the field is there now, and nothing else uses it.
+                    let weight = unsafe { weight_at(ops.get(), at) };
+                    value.spend(weight.saturating_sub(1))
+                };
+                match refused {
+                    Some(error) => Some(Refusal {
+                        error,
+                        from: ops.get().name(),
+                    }),
+                    // SAFETY: as above.
+                    None => options
+                        .check
+                        .and_then(|check| unsafe { check.of(at, given) }),
+                }
             }
         };
         if let Some(Refusal { mut error, from }) = refusal {
@@ -3118,6 +3149,51 @@ unsafe fn write_from(ops: &'static ReadOps, at: *const u8) -> crate::Result<Valu
                     .map(|index| write_from(inner, items.cast::<u8>().add(index * inner.size)))
                     .collect::<crate::Result<_>>()
                     .map(Value::List)
+            }
+        }
+    }
+}
+
+/// How many input values the value at `at` counts for, as the same one from a request does.
+/// It is not made for this, unless a type with code of its own has memory of its own.
+///
+/// # Safety
+///
+/// As for [`write_from`].
+unsafe fn weight_at(ops: &'static ReadOps, at: *const u8) -> usize {
+    // SAFETY: as in `write_from`.
+    unsafe {
+        match ops.how {
+            How::Code { write, .. } => match ops.gone {
+                Gone::Nothing => 1,
+                Gone::By(_) | Gone::Within => write(at).map_or(1, |value| weight(&value)),
+            },
+            How::Enum(_) => 1,
+            How::Object { fields, .. } => {
+                let of_field = |field: &'static ReadField| {
+                    let at = at.add(field.offset);
+                    match field.options.role {
+                        // The name counts as well.
+                        Role::Named => 1 + weight_at(field.ops.get(), at),
+                        Role::Flattened => weight_at(field.ops.get(), at).saturating_sub(1),
+                        Role::Skipped => 0,
+                    }
+                };
+                1 + fields.iter().map(of_field).sum::<usize>()
+            }
+            How::Nullable { inner, step, .. } => {
+                let at = step(at);
+                if at.is_null() {
+                    return 1;
+                }
+                weight_at(inner.get(), at)
+            }
+            How::Boxed(inner) => weight_at(inner.get(), at.cast::<*const u8>().read()),
+            How::Shared { inner, step, .. } => weight_at(inner.get(), step(at)),
+            How::List { inner, items, .. } => {
+                let (inner, items) = (inner.get(), items(at));
+                let of_item = |index| weight_at(inner, items.cast::<u8>().add(index * inner.size));
+                1 + (0..items.len()).map(of_item).sum::<usize>()
             }
         }
     }

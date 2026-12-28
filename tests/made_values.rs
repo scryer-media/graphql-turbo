@@ -10,6 +10,62 @@ use std::collections::{LinkedList, VecDeque};
 
 use graphql_turbo::*;
 
+#[derive(InputObject)]
+struct Inner {
+    #[graphql(default = 7)]
+    number: i32,
+    #[graphql(default)]
+    names: Vec<String>,
+}
+
+impl Default for Inner {
+    fn default() -> Self {
+        Self {
+            number: 1,
+            names: vec!["a".to_owned(), "b".repeat(64)],
+        }
+    }
+}
+
+/// 60 characters, and two quotes around them.
+const SHORT: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+#[derive(InputObject)]
+struct Numbers {
+    id: i32,
+    #[graphql(default_with = "vec![1, 2, 3]")]
+    numbers: Vec<i32>,
+}
+
+#[derive(InputObject)]
+struct Literals {
+    id: i32,
+    #[graphql(default = 7)]
+    number: i32,
+    #[graphql(default = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")]
+    short: String,
+    #[graphql(default = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")]
+    long: String,
+}
+
+#[derive(InputObject)]
+struct Nested {
+    id: i32,
+    #[graphql(default)]
+    inner: Inner,
+}
+
+#[derive(InputObject)]
+struct Optional {
+    id: i32,
+    more: Option<Vec<i32>>,
+    #[graphql(skip)]
+    skipped: Vec<Skipped>,
+}
+
+/// Not an input type.
+struct Skipped;
+
 type Deep = Vec<Vec<Vec<Vec<i32>>>>;
 type OtherDeep = Vec<VecDeque<LinkedList<Vec<i32>>>>;
 
@@ -28,6 +84,28 @@ impl Query {
     #[graphql(complexity = "it.len() + child_complexity")]
     async fn costly(&self, it: Deep) -> usize {
         it.len()
+    }
+
+    async fn numbers(&self, of: Vec<Numbers>) -> i32 {
+        of.iter()
+            .map(|it| it.id * it.numbers.iter().sum::<i32>())
+            .sum()
+    }
+
+    async fn literals(&self, of: Vec<Literals>) -> bool {
+        of.iter()
+            .all(|it| it.id == 1 && it.number == 7 && it.short == SHORT && it.long.len() == 70)
+    }
+
+    async fn nested(&self, of: Vec<Nested>) -> i32 {
+        of.iter()
+            .map(|it| it.id * it.inner.number * it.inner.names.len() as i32)
+            .sum()
+    }
+
+    async fn optional(&self, of: Vec<Optional>) -> bool {
+        of.iter()
+            .all(|it| it.id == 1 && it.more.is_none() && it.skipped.is_empty())
     }
 }
 
@@ -61,6 +139,10 @@ async fn assert_made(query: &str, variable: Value, made: usize, data: Value) {
     assert_eq!(error.locations().len(), 1);
 }
 
+fn objects() -> Value {
+    Value::List(vec![value!({ "id": 1 }); 100])
+}
+
 #[tokio::test]
 async fn lists_around_single_values_count() {
     let numbers = value!((vec![1; 100]));
@@ -91,4 +173,26 @@ async fn lists_around_single_values_count_in_the_validation() {
     assert_eq!(response.errors[0].path(), []);
     assert_eq!(response.data, Value::Null);
     assert_eq!(run(10_000, query, numbers).await.errors, []);
+}
+
+#[tokio::test]
+async fn defaults_of_input_objects_count() {
+    // The list and its three numbers.
+    let query = "query($it: [Numbers!]!) { numbers(of: $it) }";
+    assert_made(query, objects(), 400, value!({ "numbers": 600 })).await;
+    // A number, a short text and a long one, which counts for two.
+    let query = "query($it: [Literals!]!) { literals(of: $it) }";
+    assert_made(query, objects(), 400, value!({ "literals": true })).await;
+    // The object, the names of its two fields, the number, the list, and the texts with one
+    // and two.
+    let query = "query($it: [Nested!]!) { nested(of: $it) }";
+    assert_made(query, objects(), 800, value!({ "nested": 200 })).await;
+}
+
+#[tokio::test]
+async fn a_field_that_is_left_out_without_a_default_does_not_count() {
+    let query = "query($it: [Optional!]!) { optional(of: $it) }";
+    let response = run(0, query, objects()).await;
+    assert_eq!(response.errors, []);
+    assert_eq!(response.data, value!({ "optional": true }));
 }
