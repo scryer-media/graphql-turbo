@@ -9,7 +9,7 @@ use futures_util::future::BoxFuture;
 
 use super::{
     DEFAULT_CONNECTION_INIT_TIMEOUT, DEFAULT_KEEPALIVE_INTERVAL, DEFAULT_MAX_OPERATIONS_SIZE,
-    Protocols,
+    Protocols, WebSocketShutdown,
 };
 use crate::{
     Data, Result, Value,
@@ -65,6 +65,7 @@ pub(super) struct Settings {
     max_frame_size: usize,
     read_buffer_size: usize,
     origin_policy: OriginPolicy,
+    pub(super) shutdown: Option<WebSocketShutdown>,
 }
 
 impl Default for WebSocketOptions {
@@ -80,6 +81,7 @@ impl Default for WebSocketOptions {
             max_frame_size: DEFAULT_MAX_FRAME_SIZE,
             read_buffer_size: DEFAULT_READ_BUFFER_SIZE,
             origin_policy: OriginPolicy::default(),
+            shutdown: None,
         }))
     }
 }
@@ -238,6 +240,15 @@ impl WebSocketOptions {
         self
     }
 
+    /// Lets the server close its connections when it stops, with
+    /// [`WebSocketShutdown::close`]. Without this they end when their tasks do, and the
+    /// client gets no close frame.
+    #[must_use]
+    pub fn shutdown(mut self, shutdown: &WebSocketShutdown) -> Self {
+        self.settings_mut().shutdown = Some(shutdown.clone());
+        self
+    }
+
     /// How many bytes one frame of a client may have, for an integration to tell the
     /// server.
     #[must_use]
@@ -256,8 +267,8 @@ impl WebSocketOptions {
     ///
     /// # Errors
     ///
-    /// If the page is not one of the [`origin_policy`](Self::origin_policy), or if the
-    /// client knows neither protocol.
+    /// If the page is not one of the [`origin_policy`](Self::origin_policy), if the client
+    /// knows neither protocol, or if the server stops.
     pub fn accept(
         &self,
         head: &RequestHead<'_, impl RequestHeaders>,
@@ -266,6 +277,9 @@ impl WebSocketOptions {
             .origin_policy
             .check(head.headers.iter(), head.authority)
             .map_err(WebSocketRefusal::Origin)?;
+        if (self.0.shutdown.as_ref()).is_some_and(WebSocketShutdown::is_closing) {
+            return Err(WebSocketRefusal::ShuttingDown);
+        }
         Protocols::negotiate(&head.headers).ok_or(WebSocketRefusal::Protocol)
     }
 }
@@ -278,6 +292,8 @@ pub enum WebSocketRefusal {
     /// The header `Sec-WebSocket-Protocol` has none of
     /// [`ALL_WEBSOCKET_PROTOCOLS`](crate::http::ALL_WEBSOCKET_PROTOCOLS).
     Protocol,
+    /// The server stops, by [`WebSocketShutdown::close`].
+    ShuttingDown,
 }
 
 impl WebSocketRefusal {
@@ -287,6 +303,7 @@ impl WebSocketRefusal {
         match self {
             Self::Origin(_) => StatusCode::FORBIDDEN,
             Self::Protocol => StatusCode::BAD_REQUEST,
+            Self::ShuttingDown => StatusCode::SERVICE_UNAVAILABLE,
         }
     }
 
@@ -310,6 +327,7 @@ impl fmt::Display for WebSocketRefusal {
             Self::Protocol => f.write_str(
                 "`Sec-WebSocket-Protocol` has to be `graphql-transport-ws` or `graphql-ws`",
             ),
+            Self::ShuttingDown => f.write_str("The server is shutting down"),
         }
     }
 }

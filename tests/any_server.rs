@@ -23,8 +23,8 @@ use graphql_turbo::{
     http::{
         DEFAULT_CONNECTION_INIT_TIMEOUT, DEFAULT_KEEPALIVE_INTERVAL, DEFAULT_WRITE_TIMEOUT,
         HttpResponse, IncomingRequest, OriginPolicy, RequestHead, RequestOptions, ResponseBody,
-        WebSocketConnection, WebSocketOptions, WebSocketProtocols, WsCloseCode, WsClosed, WsFrame,
-        WsMessage, WsTransport,
+        WebSocketConnection, WebSocketOptions, WebSocketProtocols, WebSocketRefusal,
+        WebSocketShutdown, WsCloseCode, WsClosed, WsFrame, WsMessage, WsTransport,
     },
     runtime::TokioTimer,
 };
@@ -485,6 +485,136 @@ async fn the_limit_of_operations_goes_by_the_mode() {
             assert_eq!(running.load(Ordering::SeqCst), 0);
         }
     }
+}
+
+const GOES_AWAY: &str = "The server is shutting down";
+
+/// A server that stops lets the operations go on for some time, and then ends them.
+#[tokio::test(start_paused = true)]
+async fn a_server_that_stops_closes_its_connections() {
+    const TIMEOUT: Duration = Duration::from_secs(10);
+    let running = Arc::new(AtomicUsize::new(0));
+    let schema = Schema::new(Query, EmptyMutation, Silent(running.clone())).unwrap();
+    for protocol in PROTOCOLS {
+        let shutdown = WebSocketShutdown::default();
+        let options = WebSocketOptions::default()
+            .keepalive_interval(None)
+            .write_timeout(None)
+            .connection_init_timeout(None)
+            .shutdown(&shutdown);
+        let connect = || {
+            Client::connect(WebSocketConnection::new(schema.clone(), protocol).options(&options))
+        };
+        let mut idle = connect();
+        idle.send(INIT);
+        assert_eq!(idle.text().await, ACK);
+        let not_initialised = connect();
+        let mut stops = connect();
+        let mut runs = connect();
+        for client in [&mut stops, &mut runs] {
+            client.send(INIT);
+            assert_eq!(client.text().await, ACK);
+            client.send(&subscribe(protocol, 1, "subscription { silent }"));
+        }
+        // This one takes nothing.
+        let mut blocked = connect();
+        blocked.send(INIT);
+        assert_eq!(blocked.text().await, ACK);
+        blocked.gate.shut();
+        blocked.send(&subscribe(protocol, 1, "subscription { silent }"));
+        blocked.send(&subscribe(protocol, 2, "{ value }"));
+        tokio::time::sleep(Duration::from_secs(3_600)).await;
+        assert_eq!(running.load(Ordering::SeqCst), 3);
+
+        let start = Instant::now();
+        // Without waiting for it, this starts as well.
+        drop(shutdown.close(TIMEOUT));
+        idle.is_closed(WsCloseCode::GoingAway, GOES_AWAY).await;
+        not_initialised
+            .is_closed(WsCloseCode::GoingAway, GOES_AWAY)
+            .await;
+        // One that came just before is closed as well.
+        connect().is_closed(WsCloseCode::GoingAway, GOES_AWAY).await;
+
+        runs.send(&subscribe(protocol, 2, "{ value }"));
+        let refused = runs.text().await;
+        assert!(refused.contains(r#""type":"error","id":"2""#), "{refused}");
+        assert!(
+            refused.contains(r#""code":"SERVER_SHUTTING_DOWN""#),
+            "{refused}"
+        );
+        assert!(runs.received.try_recv().is_err());
+
+        // It ends with its last operation.
+        let stop = match protocol {
+            WebSocketProtocols::GraphQLWS => "complete",
+            WebSocketProtocols::SubscriptionsTransportWS => "stop",
+        };
+        stops.send(&format!(r#"{{"type":"{stop}","id":"1"}}"#));
+        if protocol == WebSocketProtocols::SubscriptionsTransportWS {
+            assert_eq!(stops.text().await, r#"{"type":"complete","id":"1"}"#);
+        }
+        stops.is_closed(WsCloseCode::GoingAway, GOES_AWAY).await;
+        assert_eq!(start.elapsed(), Duration::ZERO);
+
+        // The others end at the deadline, which the first call has set.
+        tokio::join!(
+            shutdown.close(Duration::ZERO),
+            shutdown.close(Duration::from_secs(60)),
+        );
+        assert_eq!(start.elapsed(), TIMEOUT);
+        assert_eq!(running.load(Ordering::SeqCst), 0);
+        runs.is_closed(WsCloseCode::GoingAway, GOES_AWAY).await;
+        blocked.server.await.unwrap();
+        // There is none left to wait for.
+        shutdown.close(TIMEOUT).await;
+        assert_eq!(start.elapsed(), TIMEOUT);
+    }
+}
+
+/// An operation that has an end gets to it.
+#[tokio::test(start_paused = true)]
+async fn an_operation_ends_before_a_server_that_stops() {
+    for protocol in PROTOCOLS {
+        let shutdown = WebSocketShutdown::default();
+        let options = WebSocketOptions::default().shutdown(&shutdown);
+        let mut client =
+            Client::connect(WebSocketConnection::new(schema(), protocol).options(&options));
+        client.send(INIT);
+        assert_eq!(client.text().await, ACK);
+        client.gate.shut();
+        client.send(&subscribe(protocol, 1, "{ value }"));
+        client.send(&subscribe(protocol, 2, "{ value }"));
+        // It waits for the client with the first answer now.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let closed = shutdown.close(Duration::from_secs(10));
+        client.gate.open();
+        closed.await;
+        let mut texts = Vec::new();
+        while let WsMessage::Text(text) = client.next().await {
+            texts.push(text);
+        }
+        let ended = |id: usize| format!(r#"{{"type":"complete","id":"{id}"}}"#);
+        assert!(texts.contains(&ended(1)), "{texts:?}");
+        assert!(
+            texts
+                .iter()
+                .any(|text| text.contains(r#""data":{"value":1}"#))
+        );
+    }
+}
+
+#[test]
+fn a_server_that_stops_accepts_no_connection() {
+    let shutdown = WebSocketShutdown::default();
+    let options = WebSocketOptions::default().shutdown(&shutdown);
+    let headers = [("sec-websocket-protocol", "graphql-transport-ws")];
+    let head = head("GET", "", headers);
+    assert_eq!(options.accept(&head), Ok(WebSocketProtocols::GraphQLWS));
+    drop(shutdown.close(Duration::ZERO));
+    let refusal = options.accept(&head).unwrap_err();
+    assert_eq!(refusal, WebSocketRefusal::ShuttingDown);
+    assert_eq!(refusal.status().as_u16(), 503);
 }
 
 #[tokio::test(start_paused = true)]

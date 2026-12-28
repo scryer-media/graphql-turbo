@@ -18,7 +18,9 @@ use bytes::Bytes;
 use futures_util::task::AtomicWaker;
 
 use super::{
-    Connection, DEFAULT_WRITE_TIMEOUT, Protocols, Received, WebSocketOptions, WsMessage, read,
+    Connection, DEFAULT_WRITE_TIMEOUT, Protocols, Received, WebSocketOptions, WebSocketShutdown,
+    WsMessage, read,
+    shutdown::{Member, Phase},
 };
 use crate::{
     Data, Executor, Result, Value,
@@ -189,6 +191,9 @@ pub struct WebSocketConnection {
     parts: Vec<u8>,
     max_message_size: usize,
     outgoing: Outgoing,
+    shutdown: Option<WebSocketShutdown>,
+    /// There once it is served, if it has a shutdown.
+    member: Option<Member>,
 }
 
 /// The message that is being sent.
@@ -251,6 +256,8 @@ impl WebSocketConnection {
             parts: Vec::new(),
             max_message_size: RequestOptions::default().max_json_size,
             outgoing: Outgoing::default(),
+            shutdown: None,
+            member: None,
         }
     }
 
@@ -262,6 +269,7 @@ impl WebSocketConnection {
         self.keepalive_interval = settings.keepalive_interval;
         self.connection_init_timeout = settings.connection_init_timeout;
         self.write_timeout = settings.write_timeout;
+        self.shutdown.clone_from(&settings.shutdown);
         self.connection.max_operations = settings.max_operations;
         self.connection.max_operations_size = settings.max_operations_size;
         if let Some(callback) = settings.on_connection_init.clone() {
@@ -342,12 +350,23 @@ impl WebSocketConnection {
         self.outgoing.timeout = self
             .write_timeout
             .map(|timeout| Interval::new(timer.clone(), timeout));
+        self.member = (self.shutdown.as_ref()).map(|shutdown| shutdown.join(timer.clone()));
         self.connection
             .keep_alive_each(timer, self.keepalive_interval);
     }
 
     /// The only loop there is for a transport. It is compiled once, in this crate.
     fn poll(&mut self, transport: &mut dyn WsTransport, cx: &mut Context<'_>) -> Poll<()> {
+        if let Some(member) = &mut self.member {
+            match member.poll(cx) {
+                Phase::Open => {}
+                Phase::Closing => self.connection.is_closing = true,
+                Phase::Over => {
+                    self.end(transport, cx);
+                    return Poll::Ready(());
+                }
+            }
+        }
         let Self {
             connection,
             parts,
@@ -380,6 +399,19 @@ impl WebSocketConnection {
                 }
                 None => return Poll::Ready(()),
             }
+        }
+    }
+}
+
+impl WebSocketConnection {
+    /// Closes the connection with what the socket takes now, and waits for nothing.
+    fn end(&mut self, transport: &mut dyn WsTransport, cx: &mut Context<'_>) {
+        let sent = self.outgoing.poll(transport, cx);
+        if matches!(sent, Poll::Ready(Ok(_))) && !self.connection.close {
+            self.outgoing.message = Some(self.connection.go_away());
+            self.outgoing.is_sending = true;
+            // Nobody is there to tell that this could not be sent.
+            let _ = self.outgoing.poll(transport, cx);
         }
     }
 }

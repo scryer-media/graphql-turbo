@@ -429,10 +429,18 @@ pub struct Held {
     pub extra: Option<TokenStream>,
 }
 
-/// Whether a guard may look at the object that has the field. This goes by the text, so
-/// that nothing is missed: a macro may read `self` out of a string.
+/// Whether a guard may look at the object that has the field. A macro may read `self` out
+/// of a string, so one with that in it counts as well.
 fn may_read_object(guard: &Expr) -> bool {
-    guard.to_token_stream().to_string().contains("self")
+    fn reads(tokens: TokenStream) -> bool {
+        tokens.into_iter().any(|token| match token {
+            TokenTree::Ident(ident) => ident == "self",
+            TokenTree::Group(group) => reads(group.stream()),
+            TokenTree::Literal(literal) => literal.to_string().contains("self"),
+            TokenTree::Punct(_) => false,
+        })
+    }
+    reads(guard.to_token_stream())
 }
 
 /// The fields of an object.

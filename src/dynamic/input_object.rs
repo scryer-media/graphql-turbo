@@ -266,7 +266,7 @@ mod tests {
                 .unwrap_err(),
             vec![ServerError::coded(
                 crate::ErrorCode::BadUserInput,
-                "Invalid value for argument \"input\", Oneof input objects requires have exactly one field",
+                "Invalid value for argument \"input\", Oneof input objects require exactly one field",
                 Some(Pos { column: 9, line: 1 })
             )]
         );
@@ -279,7 +279,7 @@ mod tests {
                 .unwrap_err(),
             vec![ServerError::coded(
                 crate::ErrorCode::BadUserInput,
-                "Invalid value for argument \"input\", Oneof input objects requires have exactly one field",
+                "Invalid value for argument \"input\", Oneof input objects require exactly one field",
                 Some(Pos { column: 9, line: 1 })
             )]
         );

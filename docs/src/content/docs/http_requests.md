@@ -47,7 +47,7 @@ A completed operation returns 200 even if some fields failed. Check `errors` in 
 | 400 | The body is not JSON or cannot be decoded, or the document does not parse. |
 | 422 | Invalid GraphQL request, unknown operation, invalid variables, validation failure or a [schema limit](limits.md) exceeded. |
 | 405, 406, 415 | The method, the `Accept` header, the content type or the compression of the request is not supported. |
-| 413 | The JSON or a file is larger than its limit. |
+| 413 | The JSON or a file is larger than its limit, or there are too many values, files, parts or headers. |
 
 When either integration rejects a request, the response body is still a GraphQL error response. Read `errors[].extensions.code` even on a non-200 status. [Error codes](error_codes.md) lists the status for each library error.
 
@@ -67,7 +67,7 @@ A resolver sets headers with [`Context::insert_http_header`](context.md#headers)
 
 ## Requests for what has changed
 
-With the feature `persisted-queries`, `conditional_get(true)` gives the response to a `GET` request an `ETag`, and a client that sends the tag back gets `304 Not Modified` with no body if the response is still the same. [Cache control](cache_control.md#requests-for-what-has-changed) has the details.
+`conditional_get(true)` gives the response to a `GET` request an `ETag`, and a client that sends the tag back gets `304 Not Modified` with no body if the response is still the same. [Cache control](cache_control.md#requests-for-what-has-changed) has the details.
 
 ## Compression
 

@@ -232,8 +232,8 @@ impl Values<'_> {
 
     #[cold]
     pub(crate) fn error(&self, pos: Option<Pos>) -> ServerError {
-        ServerError::coded(ErrorCode::TooManyInputValues, TOO_MANY, pos)
-            .with_extension("limit", self.limit)
+        let code = ErrorCode::TooManyInputValues;
+        ServerError::past_limit(code, TOO_MANY, pos, Some(self.limit), None)
     }
 
     /// The same error where a value is read. It is about no value in particular.

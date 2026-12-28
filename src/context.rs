@@ -83,6 +83,11 @@ pub struct Seldom {
     pub(crate) introspection_mode: IntrospectionMode,
     /// See [`QueryEnvInner::has_many_fields`].
     pub(crate) has_many_fields: bool,
+    /// Whether a resolver of a dynamic schema is called without all of the rules having
+    /// looked at the values. They do not in the fast mode, and an extension may answer for
+    /// them.
+    #[cfg(feature = "dynamic-schema")]
+    pub(crate) is_unchecked: bool,
     /// What it used of the limits before it ran, if an extension wants to know that.
     pub(crate) limits_used: Option<Box<LimitsUsed>>,
 }
@@ -123,6 +128,12 @@ impl QueryEnvInner {
     pub(crate) fn introspection_mode(&self) -> IntrospectionMode {
         let seldom = self.seldom.as_deref();
         seldom.map_or_else(Default::default, |seldom| seldom.introspection_mode)
+    }
+
+    /// Whether all of the rules looked at the values, see [`Seldom::is_unchecked`].
+    #[cfg(feature = "dynamic-schema")]
+    pub(crate) fn is_checked(&self) -> bool {
+        !matches!(self.seldom.as_deref(), Some(seldom) if seldom.is_unchecked)
     }
 
     /// Whether there are so many fields that the length of the response is looked

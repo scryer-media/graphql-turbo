@@ -155,6 +155,23 @@ impl<'de> Deserialize<'de> for Digest {
     }
 }
 
+/// The hash in a value of the extension that was made in the program.
+pub(super) fn hash_of(extension: &Value) -> Option<QueryHash> {
+    let Value::Object(fields) = extension else {
+        return None;
+    };
+    let hash = match fields.get("sha256Hash")? {
+        Value::String(text) => text.parse().ok()?,
+        _ => return None,
+    };
+    is_version(fields.get("version")?).then_some(hash)
+}
+
+/// Whether this is the version of the extension that there is.
+fn is_version(version: &Value) -> bool {
+    matches!(version, Value::Number(version) if version.as_i64() == Some(1))
+}
+
 /// Reads the hash where it is in the text of the request.
 struct AskedVisitor {
     /// Whether this is the member of the object with the hash.
@@ -205,9 +222,7 @@ impl<'de> Visitor<'de> for AskedVisitor {
         })?;
         let hash = fields.hash.map(|digest| digest.0);
         Ok(match (fields.version.unwrap_or_default(), hash) {
-            (Value::Number(version), Some(Asked::Hash(hash))) if version.as_i64() == Some(1) => {
-                Asked::Hash(hash)
-            }
+            (version, Some(Asked::Hash(hash))) if is_version(&version) => Asked::Hash(hash),
             // Something is wrong with it, and it is refused later.
             (version, hash) => {
                 let hash = match hash {

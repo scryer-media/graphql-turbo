@@ -1131,6 +1131,7 @@ dependencies = [
  "futures-util",
  "graphql-turbo",
  "http-body-util",
+ "hyper",
  "tokio",
  "tower-http",
  "tower-layer",

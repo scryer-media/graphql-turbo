@@ -23,7 +23,7 @@ fn a_member_that_comes_twice_is_refused() {
 
 #[test]
 fn a_query_string_is_read_once() {
-    use graphql_turbo::http::parse_query_string;
+    use graphql_turbo::http::{RequestOptions, parse_query_string};
     for text in [
         "query={a}&query={b}",
         "query={a}&variables={}&variables={}",
@@ -34,9 +34,15 @@ fn a_query_string_is_read_once() {
         "",
         "Query={a}",
     ] {
-        assert!(parse_query_string(text).is_err(), "{text}");
+        assert!(
+            parse_query_string(text, &RequestOptions::default()).is_err(),
+            "{text}"
+        );
     }
-    let request = parse_query_string("query=%7Ba%zz%7D+%+%2&x=1&x=2&variables=%7B%22a%22:1%7D");
+    let request = parse_query_string(
+        "query=%7Ba%zz%7D+%+%2&x=1&x=2&variables=%7B%22a%22:1%7D",
+        &RequestOptions::default(),
+    );
     let request = request.unwrap();
     assert_eq!(request.query, "{a%zz} % %2");
     assert_eq!(request.variables.get("a"), Some(&value!(1)));

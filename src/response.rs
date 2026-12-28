@@ -18,7 +18,7 @@ use crate::delivery::Delivery;
 use crate::{
     CacheControl, ErrorCode, Result, ServerError, Value,
     budget::length_of,
-    error_code::status_for,
+    error_code::{status_for, status_of},
     http::{Condition, ResponseFormat},
     members::read_members,
 };
@@ -163,7 +163,7 @@ enum Outcome {
     /// It was a GraphQL request, and was refused before that.
     Refused(Option<ErrorCode>),
     /// It was not one that HTTP lets the server take.
-    NotTaken(http::StatusCode),
+    NotTaken(Option<ErrorCode>),
     /// It was executed, and an earlier response has its data.
     #[cfg(feature = "incremental-delivery")]
     Delivered,
@@ -266,23 +266,21 @@ impl Response {
         self.outcome = Outcome::Refused(refusal_code(&self.errors));
     }
 
-    /// The response to a request that is refused with a status of its own.
-    pub(crate) fn refused_with(status: http::StatusCode, error: ServerError) -> Self {
+    /// The response to what HTTP does not let the server take. Its status is that of
+    /// the code of the error, whatever format the response has.
+    pub(crate) fn refused_with(error: ServerError) -> Self {
         let mut response = Self::from_request_errors(vec![error]);
-        response.outcome = Outcome::NotTaken(status);
+        response.outcome = Outcome::NotTaken(response.errors[0].code);
         response
     }
 
     /// The response to a mutation or a subscription that came with `GET`.
     pub(crate) fn needs_post() -> Self {
-        let mut response = Self::refused_with(
-            http::StatusCode::METHOD_NOT_ALLOWED,
-            ServerError::coded(
-                ErrorCode::MethodNotAllowed,
-                "Only queries can be sent with the HTTP method GET.",
-                None,
-            ),
-        );
+        let mut response = Self::refused_with(ServerError::coded(
+            ErrorCode::MethodNotAllowed,
+            "Only queries can be sent with the HTTP method GET.",
+            None,
+        ));
         response
             .http_headers
             .insert(http::header::ALLOW, http::HeaderValue::from_static("POST"));
@@ -326,11 +324,13 @@ impl Response {
     /// it does not have, are no failure but the start of an exchange: the client
     /// sends the request again with its query. These have 200 as well.
     ///
-    /// Only [`ResponseFormat::LegacyJson`] has 200 instead of 400, 422 and 500.
+    /// Only [`ResponseFormat::LegacyJson`] has 200 instead of 400, 422 and 500, for a
+    /// GraphQL request that was read. What is no such request, is past a limit of the
+    /// transport or came with the wrong method has its status in each format.
     #[must_use]
     pub fn http_status(&self) -> http::StatusCode {
         match self.outcome {
-            Outcome::NotTaken(status) => status,
+            Outcome::NotTaken(code) => status_of(code),
             Outcome::Refused(code) if self.is_request_error() => status_for(code, self.format),
             Outcome::Refused(_) | Outcome::Executed => http::StatusCode::OK,
             #[cfg(feature = "incremental-delivery")]

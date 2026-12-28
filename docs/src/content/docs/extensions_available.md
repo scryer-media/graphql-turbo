@@ -25,12 +25,14 @@ It adds the time that each resolver took to the extensions of the response, in t
 
 ## Logger
 
-It writes each query and each error to the crate [log](https://crates.io/crates/log), at the level `info` with the target `graphql-turbo`. A query is there with its arguments and the values of its variables, except for those that are marked [`secret`](define_input_object.md#redacting-sensitive-data), so think of who can read the log.
+It writes the type and the name of each operation, and the `code` and the `path` of each error, to the crate [log](https://crates.io/crates/log), at the level `info` with the target `graphql-turbo`. A request that is refused has its errors there too.
+
+There are no values of a client or a resolver in it, as those can be personal data. `Logger::with_options` takes the `TellOptions` that all of these extensions have in common: `with_document` writes the document with its arguments and variables, except for those that are marked [`secret`](define_input_object.md#redacting-sensitive-data), `with_variables` the variables as they were sent, and `with_error_messages` the text of an error. Think of who can read the log before you turn one on.
 
 ## OpenTelemetry
 It makes the spans of a request, its steps and its resolvers for the crate [opentelemetry](https://crates.io/crates/opentelemetry). The [README of `graphql-turbo-extras`](https://github.com/scryer-media/graphql-turbo/tree/main/extras) shows how to set it up.
 
-Its spans have no values of a client or a resolver, as those can be personal data. `with_document`, `with_variables` and `with_error_messages` add them. If the span of a request does not record, because the request is not sampled, there are no other spans.
+Its spans have no values of a client or a resolver, as those can be personal data. `with_options` takes `TellOptions`, of which `with_document`, `with_variables` and `with_error_messages` add them. If the span of a request does not record, because the request is not sampled, there are no other spans.
 
 ## Tracing
 It is an extension that tells the subscriber of the [tracing crate](https://crates.io/crates/tracing) what a request does. It needs the feature `tracing`. All of it has the target `graphql_turbo::graphql`:
@@ -50,17 +52,17 @@ There are no values of a client or a resolver in them, as those can be personal 
 # struct Query;
 # #[Object]
 # impl Query { async fn version(&self) -> &str { "1.0" } }
-use graphql_turbo::extensions::Tracing;
+use graphql_turbo::extensions::{TellOptions, Tracing};
 
-let tracing = Tracing::config()
+let options = TellOptions::new()
     // The document with its arguments and variables, as `source` of `parse`.
     .with_document(true)
     // The text of an error, as `error` of its event.
     .with_error_messages(true)
     // Spans for scalars and enums as well.
-    .with_trace_scalars(true);
+    .with_scalars(true);
 let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
-    .extension(tracing)
+    .extension(Tracing::with_options(options))
     .finish()
     .unwrap();
 ```

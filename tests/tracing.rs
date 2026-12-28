@@ -18,7 +18,7 @@ use std::{
 
 use futures_util::{FutureExt, StreamExt, stream};
 use graphql_turbo::{
-    extensions::{Extension, ExtensionFactory, Tracing},
+    extensions::{Extension, ExtensionFactory, TellOptions, Tracing},
     *,
 };
 use tracing::{
@@ -173,7 +173,7 @@ fn the_level_debug_has_the_fields() {
     expected[4..10].sort();
     assert_eq!(found, expected);
 
-    let scalars = build(Tracing::config().with_trace_scalars(true));
+    let scalars = build(Tracing::with_options(TellOptions::new().with_scalars(true)));
     let found = lines(Level::DEBUG, || run(&scalars));
     let ids = found.iter().filter(|line| line.contains(".id "));
     assert_eq!(ids.count(), 4);
@@ -181,7 +181,7 @@ fn the_level_debug_has_the_fields() {
 
 #[test]
 fn values_are_only_there_if_asked_for() {
-    let config = Tracing::config()
+    let options = TellOptions::new()
         .with_document(true)
         .with_error_messages(true);
     for level in [Level::INFO, Level::TRACE] {
@@ -190,7 +190,7 @@ fn values_are_only_there_if_asked_for() {
             !found.iter().any(|line| line.contains("secret")),
             "{found:?}"
         );
-        let found = lines(level, || run(&build(config)));
+        let found = lines(level, || run(&build(Tracing::with_options(options))));
         let source = found.iter().find(|line| line.starts_with("later source="));
         assert_eq!(source.unwrap().matches("secret").count(), 2, "{found:?}");
         let error = found.iter().find(|line| line.starts_with("event"));

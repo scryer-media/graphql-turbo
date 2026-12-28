@@ -75,10 +75,9 @@ The safe maximum is not the same as no limit. It is meant to be as far as one re
 
 A request has the mode that the first of these says:
 
-1. `Request::limit_mode`, or `BatchRequest::limit_mode` for all requests of a batch.
-2. A `LimitMode` in the data of the request.
-3. A `LimitMode` in the data of its session, such as what `on_connection_init` returns for a WebSocket.
-4. `SchemaBuilder::limit_mode`, which is `Strict` unless you say otherwise. A `LimitMode` that is given to `SchemaBuilder::data` does nothing.
+1. A `LimitMode` in the data of the request. `Request::limit_mode` puts it there, and `BatchRequest::limit_mode` does so for all requests of a batch. The last one that is set counts.
+2. A `LimitMode` in the data of its session, such as what `on_connection_init` returns for a WebSocket.
+3. `SchemaBuilder::limit_mode`, which is `Strict` unless you say otherwise. A `LimitMode` that is given to `SchemaBuilder::data` does nothing.
 
 Nothing that a client sends sets the mode. With an integration, `request_data` can put a `LimitMode` into the data of a request once you know who sent it. A batch has one mode: if any of its requests is `Strict`, all of them are.
 
@@ -171,7 +170,7 @@ No setting changes these:
 | --- | --- | --- |
 | Lists and objects in each other in a value of a document | 127 | `RECURSION_LIMIT_EXCEEDED` |
 | Lists in each other in the type of a variable | 128 | `RECURSION_LIMIT_EXCEEDED` |
-| Lists and objects in each other in the JSON of a request, with the request itself | 127 | 400 `BAD_REQUEST` |
+| Lists and objects in each other in the JSON of a request, with the request itself | 127 | 400 `INVALID_JSON` |
 
 ## Requests over HTTP
 
@@ -180,7 +179,7 @@ These are methods of `http::RequestOptions`, which the integrations take:
 | Method | Default | Status and code | What it counts |
 | --- | --- | --- | --- |
 | `max_json_size` | 16 MiB | 413 `PAYLOAD_TOO_LARGE` | The bytes of the JSON after decompression. Also those of a message over a WebSocket. |
-| `max_json_values` | 250,000 | 413 `TOO_MANY_INPUT_VALUES` | The values in the variables and extensions of a body. |
+| `max_json_values` | 250,000 | 413 `TOO_MANY_JSON_VALUES` | The values in the variables and extensions of a body. |
 | `max_batch_size` | 1,000 | 422 `BATCH_TOO_LARGE` | The requests of a batch. `allow_batch(false)` refuses all batches. |
 
 `http::MultipartOptions` has those for uploads. `RequestOptions::multipart` takes them:

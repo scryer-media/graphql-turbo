@@ -75,10 +75,9 @@ assert_eq!(response.errors[0].sent_code().as_deref(), Some("ALIAS_LIMIT_EXCEEDED
 
 请求的模式取以下各项中第一个有设置的：
 
-1. `Request::limit_mode`，或者用于批量请求中所有请求的 `BatchRequest::limit_mode`。
-2. 请求数据中的 `LimitMode`。
-3. 会话数据中的 `LimitMode`，例如 WebSocket 的 `on_connection_init` 所返回的数据。
-4. `SchemaBuilder::limit_mode`，未设置时为 `Strict`。传给 `SchemaBuilder::data` 的 `LimitMode` 不起作用。
+1. 请求数据中的 `LimitMode`。`Request::limit_mode` 会把它放入请求数据，`BatchRequest::limit_mode` 则对批量请求中的所有请求这样做。多次设置时，以最后一次为准。
+2. 会话数据中的 `LimitMode`，例如 WebSocket 的 `on_connection_init` 所返回的数据。
+3. `SchemaBuilder::limit_mode`，未设置时为 `Strict`。传给 `SchemaBuilder::data` 的 `LimitMode` 不起作用。
 
 客户端发送的任何内容都不能设置该模式。使用集成时，可以在确认发送者身份之后，通过 `request_data` 将 `LimitMode` 放入请求数据。一个批量请求只有一种模式：只要其中有一个请求是 `Strict`，所有请求就都是 `Strict`。
 
@@ -171,7 +170,7 @@ assert_eq!(
 | --- | --- | --- |
 | 文档的一个值中相互嵌套的列表和对象 | 127 | `RECURSION_LIMIT_EXCEEDED` |
 | 变量类型中相互嵌套的列表 | 128 | `RECURSION_LIMIT_EXCEEDED` |
-| 请求的 JSON 中相互嵌套的列表和对象，包括请求本身 | 127 | 400 `BAD_REQUEST` |
+| 请求的 JSON 中相互嵌套的列表和对象，包括请求本身 | 127 | 400 `INVALID_JSON` |
 
 ## 通过 HTTP 的请求
 
@@ -180,7 +179,7 @@ assert_eq!(
 | 方法 | 默认值 | 状态和错误码 | 计算什么 |
 | --- | --- | --- | --- |
 | `max_json_size` | 16 MiB | 413 `PAYLOAD_TOO_LARGE` | JSON 解压之后的字节。也包括 WebSocket 消息的字节。 |
-| `max_json_values` | 250,000 | 413 `TOO_MANY_INPUT_VALUES` | 一个正文的变量和扩展中的值。 |
+| `max_json_values` | 250,000 | 413 `TOO_MANY_JSON_VALUES` | 一个正文的变量和扩展中的值。 |
 | `max_batch_size` | 1,000 | 422 `BATCH_TOO_LARGE` | 一个批量请求中的请求。`allow_batch(false)` 拒绝所有批量请求。 |
 
 上传的限制在 `http::MultipartOptions` 中，用 `RequestOptions::multipart` 设置：

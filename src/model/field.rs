@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
-#[cfg(feature = "resolvers")]
-use crate::registry::{has_visible_type, is_visible};
 use crate::{
     Context, Object, Result,
     hash::HashSet,
@@ -35,18 +33,14 @@ impl<'a> __Field<'a> {
         ctx: &Context<'_>,
         #[graphql(default = false)] include_deprecated: bool,
     ) -> Vec<__InputValue<'a>> {
-        self.field
-            .args()
-            .values()
-            .filter(|input_value| include_deprecated || !input_value.deprecation().is_deprecated())
-            .filter(|input_value| is_visible(ctx, input_value.visible()))
-            .filter(|input_value| has_visible_type(self.visible_types, input_value.ty()))
-            .map(|input_value| __InputValue {
-                registry: self.registry,
-                visible_types: self.visible_types,
-                input_value,
-            })
-            .collect()
+        let args = self.field.args();
+        __InputValue::visible(
+            self.registry,
+            self.visible_types,
+            args,
+            ctx,
+            include_deprecated,
+        )
     }
 
     #[graphql(name = "type")]

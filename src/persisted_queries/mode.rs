@@ -8,14 +8,13 @@ use std::{
 
 use super::{
     EXTENSION, LoadError, Lookup, Origin, PersistedQueryError, PersistedQueryEvent,
-    PersistedQueryManifest, QueryHash, manifest::List, only_hash,
+    PersistedQueryManifest, QueryHash, manifest::List, only_hash, received,
 };
 use crate::{
-    Request, Value,
+    Request,
     document_cache::{DocumentCache, KnownDocument, Passed, size_of_text},
     extensions::{BoxFuture, Extensions},
     http::Room,
-    schema::SchemaEnv,
     validation::InForce,
 };
 
@@ -98,13 +97,12 @@ impl Persisted {
     pub(crate) fn load(
         &self,
         manifest: PersistedQueryManifest,
-        env: &SchemaEnv,
         in_force: InForce<'_>,
     ) -> Result<(), LoadError> {
         if !matches!(self.mode, PersistedQueries::Allowlist { .. }) {
             return Err(LoadError::NotAnAllowlist);
         }
-        let list = Arc::new(List::new(manifest, env, in_force)?);
+        let list = Arc::new(List::new(manifest, in_force)?);
         let before = self
             .list
             .write()
@@ -300,19 +298,11 @@ fn asked_for(request: &Request) -> Result<Option<QueryHash>, PersistedQueryError
     if request.persisted_query.is_some() {
         return Ok(request.persisted_query);
     }
-    let Some(extension) = request.extensions.get(EXTENSION) else {
-        return Ok(None);
-    };
-    let Value::Object(fields) = extension else {
-        return Err(PersistedQueryError::Invalid);
-    };
-    match fields.get("version") {
-        Some(Value::Number(version)) if version.as_i64() == Some(1) => {}
-        _ => return Err(PersistedQueryError::Invalid),
-    }
-    match fields.get("sha256Hash") {
-        Some(Value::String(hash)) => hash.parse().map(Some),
-        _ => Err(PersistedQueryError::Invalid),
+    match request.extensions.get(EXTENSION) {
+        Some(extension) => received::hash_of(extension)
+            .ok_or(PersistedQueryError::Invalid)
+            .map(Some),
+        None => Ok(None),
     }
 }
 

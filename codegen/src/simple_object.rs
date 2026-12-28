@@ -72,7 +72,7 @@ fn expand(
         &crate_name,
         &object_args.directives,
         TypeDirectiveLocation::Object,
-    );
+    )?;
     let type_name = object_args
         .name
         .clone()
@@ -88,11 +88,9 @@ fn expand(
     let s = match &object_args.data {
         Data::Struct(e) => e,
         _ => {
-            return Err(Error::new_spanned(
-                ident,
-                "SimpleObject can only be applied to an struct.",
-            )
-            .into());
+            return Err(
+                Error::new_spanned(ident, "SimpleObject can only be applied to a struct.").into(),
+            );
         }
     };
     let mut getters = Vec::new();
@@ -246,7 +244,7 @@ fn expand(
                             &crate_name,
                             &field.directives,
                             TypeDirectiveLocation::FieldDefinition,
-                        ),
+                        )?,
                         ..FieldCode::default()
                     },
                 )
@@ -347,29 +345,22 @@ fn expand(
     let keys = match &object_args.resolvability {
         Resolvability::Resolvable => None,
         Resolvability::Unresolvable { key: Some(key) } => Some(key.clone()),
-        Resolvability::Unresolvable { key: None } => Some(
-            processed_fields
-                .iter()
-                .filter(|g| !g.field.skip && !g.field.skip_output)
-                .map(|generator| {
-                    let ident = if let Some(derived) = &generator.derived {
-                        &derived.ident
-                    } else {
-                        generator.field.ident.as_ref().unwrap()
-                    };
-                    generator.field.name.clone().unwrap_or_else(|| {
-                        object_args
-                            .rename_fields
-                            .rename(ident.unraw().to_string(), RenameTarget::Field)
-                    })
-                })
-                .reduce(|mut keys, key| {
-                    keys.push(' ');
-                    keys.push_str(&key);
-                    keys
-                })
-                .unwrap(),
-        ),
+        Resolvability::Unresolvable { key: None } => {
+            let mut names = Vec::new();
+            for generator in &processed_fields {
+                if generator.field.skip || generator.field.skip_output {
+                    continue;
+                }
+                let derived = generator.derived.as_ref().map(|derived| &derived.ident);
+                let ident = derived.or(generator.field.ident.as_ref());
+                let name = generator.field.name.clone().or_else(|| {
+                    let ident = ident?.unraw().to_string();
+                    Some(object_args.rename_fields.rename(ident, RenameTarget::Field))
+                });
+                names.extend(name);
+            }
+            Some(names.join(" "))
+        }
     };
     let object = Object {
         cache_control: &object_args.cache_control,

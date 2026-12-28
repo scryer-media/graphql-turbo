@@ -36,7 +36,7 @@ pub(crate) use static_desc::{Kept, Texts, name_in_list};
 pub use type_index::TypeIndex;
 pub use types::{
     EnumBuilder, InputObjectBuilder, InterfaceBuilder, MetaType, MetaTypeAbout, MetaTypeId,
-    ObjectBuilder, ScalarBuilder, UnionBuilder,
+    ObjectBuilder, ScalarBuilder, ScalarParts, UnionBuilder,
 };
 
 pub use crate::model::{__DirectiveLocation, location_traits};
@@ -53,6 +53,21 @@ use crate::{
     schema::IntrospectionMode,
     validation::VisitorContext,
 };
+
+/// The names of what federation adds to a schema.
+pub(crate) mod federation {
+    /// The scalar of [`Any`](crate::Any).
+    pub(crate) const ANY: &str = "_Any";
+    pub(crate) const ENTITY: &str = "_Entity";
+    pub(crate) const SERVICE: &str = "_Service";
+    pub(crate) const TYPES: [&str; 3] = [ANY, ENTITY, SERVICE];
+
+    /// The field of the query for the objects of other subgraphs.
+    pub(crate) const ENTITIES_FIELD: &str = "_entities";
+    /// The field of the query for the SDL.
+    pub(crate) const SERVICE_FIELD: &str = "_service";
+    pub(crate) const FIELDS: [&str; 2] = [SERVICE_FIELD, ENTITIES_FIELD];
+}
 
 /// A name or a text of a schema. What the macros know when they run is
 /// borrowed from the program itself. Only what is made while the program runs is
@@ -234,6 +249,30 @@ pub fn add_directive_argument<T: InputType>(
     value: &T,
 ) -> std::result::Result<(), SchemaError> {
     directive.add_argument(name, value.to_value())
+}
+
+/// What calculates the complexity of a field.
+#[derive(Clone)]
+pub(crate) enum Complexity {
+    Static(ComputeComplexityFn),
+    #[cfg(feature = "dynamic-schema")]
+    Dynamic(DynamicComplexityFn),
+}
+
+impl Complexity {
+    pub(crate) fn compute(
+        &self,
+        ctx: &VisitorContext<'_>,
+        variables: &[Positioned<VariableDefinition>],
+        field: &Field,
+        child: usize,
+    ) -> ServerResult<usize> {
+        match self {
+            Self::Static(compute) => compute(ctx, variables, field, child),
+            #[cfg(feature = "dynamic-schema")]
+            Self::Dynamic(compute) => compute(ctx, variables, field, child),
+        }
+    }
 }
 
 type ComputeComplexityFn = fn(
@@ -887,10 +926,9 @@ impl Registry {
                 }
             }
             None => {
-                // Inserting a fake type before calling the function allows recursive types to
-                // exist.
-                let fake = type_id.create_fake_type(rust_typename);
-                let (at, _) = self.types.insert_full(name.clone(), fake);
+                // A type that has itself in it finds this while it is made.
+                let placeholder = type_id.placeholder(rust_typename);
+                let (at, _) = self.types.insert_full(name.clone(), placeholder);
                 self.recent.identify(at, identity);
                 if let Some(ty) = asked(at) {
                     self.recent.put(ty);
@@ -909,29 +947,30 @@ impl Registry {
                         .to_string(),
                     });
                 }
-                *self.types.get_mut(&name).unwrap() = ty;
+                // Types are only added, so it is where it was.
+                if let Some((_, placeholder)) = self.types.get_index_mut(at) {
+                    *placeholder = ty;
+                }
                 self.recent.last = TypeIndex::of(at);
             }
         }
     }
 
-    /// Adds a type and returns a copy. Not generic, so that copying one, which is
+    /// Adds a type and returns a copy, or nothing if it did not register itself under its
+    /// name. Not generic, so that copying one, which is
     /// long, is compiled once.
     #[inline(never)]
     fn create_and_get(
         &mut self,
         create: fn(&mut Registry) -> Text,
         name: fn() -> Cow<'static, str>,
-    ) -> MetaType {
+    ) -> Option<MetaType> {
         create(self);
         let name = name();
         if let Some(at) = self.types.get_index_of(&*name) {
             self.take_back(at);
         }
-        self.types
-            .get(&*name)
-            .cloned()
-            .expect("You definitely encountered a bug!")
+        self.types.get(&*name).cloned()
     }
 
     /// Notes that the type which is being made has two fields of this name. No
@@ -960,7 +999,7 @@ impl Registry {
     #[doc(hidden)]
     pub fn flattened_fields<T: OutputType>(&mut self) -> Vec<(Text, MetaField)> {
         match self.create_fake_output_type::<T>() {
-            MetaType::Object { fields, .. } => fields.into_iter().collect(),
+            Some(MetaType::Object { fields, .. }) => fields.into_iter().collect(),
             _ => Vec::new(),
         }
     }
@@ -979,11 +1018,11 @@ impl Registry {
 
     fn flatten_input_fields(
         &mut self,
-        ty: MetaType,
+        ty: Option<MetaType>,
         fields: &mut IndexMap<Text, MetaInputValue>,
         is_secret: bool,
     ) {
-        if let MetaType::InputObject { input_fields, .. } = ty {
+        if let Some(MetaType::InputObject { input_fields, .. }) = ty {
             for (name, mut field) in input_fields {
                 field.set_is_secret(field.is_secret() || is_secret);
                 if fields.contains_key(&name) {
@@ -1199,15 +1238,11 @@ impl Registry {
         &mut fields[index].1
     }
 
-    pub fn create_fake_output_type<T: OutputType>(&mut self) -> MetaType {
+    pub fn create_fake_output_type<T: OutputType>(&mut self) -> Option<MetaType> {
         self.create_and_get(T::create_type_info, T::type_name)
     }
 
-    pub fn create_fake_input_type<T: InputType>(&mut self) -> MetaType {
-        self.create_and_get(T::create_type_info, T::type_name)
-    }
-
-    pub fn create_fake_subscription_type<T: SubscriptionType>(&mut self) -> MetaType {
+    pub fn create_fake_input_type<T: InputType>(&mut self) -> Option<MetaType> {
         self.create_and_get(T::create_type_info, T::type_name)
     }
 
@@ -1564,8 +1599,8 @@ impl Registry {
         let field = match name {
             "__schema" => QueryField::Schema,
             "__type" => QueryField::Type,
-            "_entities" => QueryField::Entities,
-            "_service" => QueryField::Service,
+            federation::ENTITIES_FIELD => QueryField::Entities,
+            federation::SERVICE_FIELD => QueryField::Service,
             _ => return None,
         };
         let is_there = field.is_introspection() || self.enable_federation || self.has_entities();
@@ -1619,19 +1654,27 @@ impl Registry {
 
         // Without it the check of the roots has the error.
         if let Some(MetaType::Object { fields, .. }) = self.types.get_mut(&self.query_type) {
-            add_field(fields, "_service", Text::Borrowed("_Service!"));
+            add_field(
+                fields,
+                federation::SERVICE_FIELD,
+                Text::Borrowed("_Service!"),
+            );
         }
 
         if !possible_types.is_empty() {
             self.types.insert(
-                Text::Borrowed("_Entity"),
-                UnionBuilder::new(Text::Borrowed("_Entity"), possible_types)
+                Text::Borrowed(federation::ENTITY),
+                UnionBuilder::new(Text::Borrowed(federation::ENTITY), possible_types)
                     .rust_typename("graphql_turbo::federation::Entity")
                     .build(),
             );
 
             if let Some(MetaType::Object { fields, .. }) = self.types.get_mut(&self.query_type) {
-                let entities = add_field(fields, "_entities", Text::Borrowed("[_Entity]!"));
+                let entities = add_field(
+                    fields,
+                    federation::ENTITIES_FIELD,
+                    Text::Borrowed("[_Entity]!"),
+                );
                 let args = entities.args_mut();
                 add_input_value(args, "representations", Text::Borrowed("[_Any!]!"));
             }
@@ -1700,10 +1743,11 @@ impl Registry {
 
         let mut fields = IndexMap::default();
         add_field(&mut fields, "sdl", Text::Borrowed("String!"));
-        let service = ObjectBuilder::new("_Service", fields)
+        let service = ObjectBuilder::new(federation::SERVICE, fields)
             .rust_typename("graphql_turbo::federation::Service")
             .build();
-        self.types.insert(Text::Borrowed("_Service"), service);
+        self.types
+            .insert(Text::Borrowed(federation::SERVICE), service);
 
         self.create_entity_type_and_root_field();
     }

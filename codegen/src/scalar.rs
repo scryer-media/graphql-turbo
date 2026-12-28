@@ -88,7 +88,7 @@ pub fn generate(
         &crate_name,
         &scalar_args.directives,
         TypeDirectiveLocation::Scalar,
-    );
+    )?;
 
     // Those of the library write the default values that are in the schema.
     if mode == Mode::SchemaOnly && !scalar_args.internal {
@@ -103,18 +103,18 @@ pub fn generate(
 
                     fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
                         registry.create_input_type::<#self_ty, _>(#crate_name::registry::MetaTypeId::Scalar, |registry| {
-                            #crate_name::registry::MetaType::scalar(
-                                #gql_typename,
-                                #desc,
-                                ::std::option::Option::None,
-                                #visible,
-                                #inaccessible,
-                                ::std::vec![ #(#tags),* ],
-                                #specified_by_url,
-                                ::std::vec![ #(#directives),* ],
-                                ::std::vec![ #(#requires_scopes),* ],
-                                ::std::any::type_name::<#registered>(),
-                            )
+                            #crate_name::registry::ScalarParts {
+                                name: #gql_typename,
+                                description: #desc,
+                                check: ::std::option::Option::None,
+                                visible: #visible,
+                                inaccessible: #inaccessible,
+                                tags: ::std::vec![ #(#tags),* ],
+                                specified_by_url: #specified_by_url,
+                                directive_invocations: ::std::vec![ #(#directives),* ],
+                                requires_scopes: ::std::vec![ #(#requires_scopes),* ],
+                                rust_typename: ::std::any::type_name::<#registered>(),
+                            }.build()
                         })
                     }
 
@@ -159,18 +159,18 @@ pub fn generate(
             #qualified
 
             fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
-                registry.create_input_type::<#registered, _>(#crate_name::registry::MetaTypeId::Scalar, |registry| #crate_name::registry::MetaType::scalar(
-                    #gql_typename,
-                    #desc,
-                    #crate_name::registry::scalar_check::<#self_ty>(),
-                    #visible,
-                    #inaccessible,
-                    ::std::vec![ #(#tags),* ],
-                    #specified_by_url,
-                    ::std::vec![ #(#directives),* ],
-                    ::std::vec![ #(#requires_scopes),* ],
-                    ::std::any::type_name::<#registered>(),
-                ))
+                registry.create_input_type::<#registered, _>(#crate_name::registry::MetaTypeId::Scalar, |registry| #crate_name::registry::ScalarParts {
+                    name: #gql_typename,
+                    description: #desc,
+                    check: #crate_name::registry::scalar_check::<#self_ty>(),
+                    visible: #visible,
+                    inaccessible: #inaccessible,
+                    tags: ::std::vec![ #(#tags),* ],
+                    specified_by_url: #specified_by_url,
+                    directive_invocations: ::std::vec![ #(#directives),* ],
+                    requires_scopes: ::std::vec![ #(#requires_scopes),* ],
+                    rust_typename: ::std::any::type_name::<#registered>(),
+                }.build())
             }
 
             fn parse(value: ::std::option::Option<#crate_name::Value>) -> #crate_name::InputValueResult<Self> {
@@ -198,18 +198,18 @@ pub fn generate(
             #qualified
 
             fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
-                registry.create_output_type::<#registered, _>(#crate_name::registry::MetaTypeId::Scalar, |registry| #crate_name::registry::MetaType::scalar(
-                    #gql_typename,
-                    #desc,
-                    #crate_name::registry::scalar_check::<#self_ty>(),
-                    #visible,
-                    #inaccessible,
-                    ::std::vec![ #(#tags),* ],
-                    #specified_by_url,
-                    ::std::vec![ #(#directives),* ],
-                    ::std::vec![ #(#requires_scopes),* ],
-                    ::std::any::type_name::<#registered>(),
-                ))
+                registry.create_output_type::<#registered, _>(#crate_name::registry::MetaTypeId::Scalar, |registry| #crate_name::registry::ScalarParts {
+                    name: #gql_typename,
+                    description: #desc,
+                    check: #crate_name::registry::scalar_check::<#self_ty>(),
+                    visible: #visible,
+                    inaccessible: #inaccessible,
+                    tags: ::std::vec![ #(#tags),* ],
+                    specified_by_url: #specified_by_url,
+                    directive_invocations: ::std::vec![ #(#directives),* ],
+                    requires_scopes: ::std::vec![ #(#requires_scopes),* ],
+                    rust_typename: ::std::any::type_name::<#registered>(),
+                }.build())
             }
 
         }

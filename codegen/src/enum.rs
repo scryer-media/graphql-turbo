@@ -57,9 +57,8 @@ fn expand(
         &crate_name,
         &enum_args.directives,
         TypeDirectiveLocation::Enum,
-    );
+    )?;
     let desc = get_rustdoc(&enum_args.attrs)?;
-    let has_desc = desc.is_some();
 
     let mut enum_items = Vec::new();
     let mut enum_names = Vec::new();
@@ -97,7 +96,7 @@ fn expand(
             &crate_name,
             &variant.directives,
             TypeDirectiveLocation::EnumValue,
-        );
+        )?;
 
         enum_items.push(item_ident);
         enum_names.push(gql_item_name.clone());
@@ -247,8 +246,7 @@ fn expand(
     let has_directives = !enum_args.directives.is_empty();
     let has_requires_scopes = !enum_args.requires_scopes.is_empty();
     let mut enum_builder_calls = Vec::new();
-    if has_desc {
-        let desc = desc.as_ref().expect("checked desc");
+    if let Some(desc) = &desc {
         enum_builder_calls.push(code! {[desc]
             .description(::std::option::Option::Some(::std::borrow::Cow::Borrowed(#desc)))
         });
