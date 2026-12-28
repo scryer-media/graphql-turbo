@@ -21,6 +21,7 @@ mod multipart_reader;
 mod multipart_scan;
 mod multipart_subscribe;
 mod operations;
+mod origin;
 mod query_string;
 mod request_options;
 mod websocket;
@@ -48,6 +49,7 @@ pub use multipart_subscribe::{
 };
 #[cfg(feature = "persisted-queries")]
 pub(crate) use operations::Room;
+pub use origin::{InvalidOrigin, Origin, OriginPolicy, OriginRefused};
 pub use request_options::{RequestOptions, RequestSource, check_request};
 pub use websocket::{
     ALL_WEBSOCKET_PROTOCOLS, ClientMessage, DEFAULT_CONNECTION_INIT_TIMEOUT,

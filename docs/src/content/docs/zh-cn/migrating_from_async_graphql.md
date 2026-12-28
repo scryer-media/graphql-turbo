@@ -3008,6 +3008,7 @@ axum 的 `DefaultBodyLimit` 对处理函数和提取器不起作用。如果你�
 - 一个连接最多同时有 10,000 个操作，用 `max_operations` 更改。超出的操作以一条代码为 `TOO_MANY_OPERATIONS` 的 `error` 消息结束。
 - 这些操作的请求合计最多占用约 64 MiB，用 `max_operations_size` 更改。超出的操作以同样的方式结束，其错误的 `unit` 为 `BYTES`。查询的每个字节按 40 字节计算，因为它的文档会保留到操作结束。
 - 使用 `GraphQLSubscription` 时，一条消息最多为 `RequestOptions` 的 `max_json_size`，即 16 MiB。在 axum 中原来是 64 MiB。
+- 主机或端口与请求不同的网页以状态 403 被拒绝。如果[你的页面在别处](websockets.md#其他网站的页面)，请设置 `GraphQLSubscription::origin_policy`。以前没有检查。
 - 使用较旧的协议 `graphql-ws` 时，`keepalive_timeout` 是两条 `ka` 消息之间的时间。以前它会关闭客户端没有发送任何内容的连接。
 
 需要更长时间才发送 `connection_init` 的客户端，以前和现在：

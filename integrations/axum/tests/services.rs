@@ -70,10 +70,19 @@ async fn each_request_has_data_of_the_http_request() {
 
 #[cfg(feature = "ws")]
 mod websocket {
-    use std::time::Duration;
+    use std::{
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
+        time::Duration,
+    };
 
     use axum::Router;
-    use graphql_turbo::{Value, http::RequestOptions};
+    use graphql_turbo::{
+        Value,
+        http::{OriginPolicy, RequestOptions},
+    };
     use graphql_turbo_axum::{GraphQLOptions, GraphQLSubscription};
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
@@ -213,6 +222,50 @@ mod websocket {
                 assert_eq!(first == Some(TEXT), is_taken, "{first:?}");
                 server.abort();
             }
+        }
+    }
+
+    /// A page of another site cannot open a connection with the cookies of a user.
+    #[tokio::test]
+    async fn a_page_of_another_host_is_refused() {
+        for (origin, status) in [
+            (None, 101),
+            (Some("origin: http://localhost"), 101),
+            (Some("origin: https://other.example"), 403),
+            (Some("origin: null"), 403),
+        ] {
+            let asked = Arc::new(AtomicUsize::new(0));
+            let count = asked.clone();
+            let service = service().request_data(move |_, _| {
+                count.fetch_add(1, Ordering::Relaxed);
+            });
+            let app = Router::new().route_service("/ws", service);
+            let mut headers = vec!["cookie: session=1", "x-forwarded-host: other.example"];
+            headers.extend(origin);
+            let (_client, server, answer) = open(app, &headers).await;
+            let expected = format!("HTTP/1.1 {status} ");
+            assert!(answer.starts_with(&expected), "{origin:?} {answer}");
+            let calls = asked.load(Ordering::Relaxed);
+            assert_eq!(calls, usize::from(status == 101), "{origin:?}");
+            server.abort();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_service_says_which_pages_it_accepts() {
+        let listed = OriginPolicy::listed(["https://app.example"]).unwrap();
+        for (policy, origin, status) in [
+            (listed.clone(), "origin: https://app.example", 101),
+            (listed.clone(), "origin: http://localhost", 403),
+            (listed, "origin: null", 403),
+            (OriginPolicy::Any, "origin: https://other.example", 101),
+            (OriginPolicy::Any, "origin: null", 101),
+        ] {
+            let app = Router::new().route_service("/ws", service().origin_policy(policy));
+            let (_client, server, answer) = open(app, &[origin]).await;
+            let expected = format!("HTTP/1.1 {status} ");
+            assert!(answer.starts_with(&expected), "{origin} {answer}");
+            server.abort();
         }
     }
 

@@ -13,6 +13,20 @@ The client names the protocol in the header `Sec-WebSocket-Protocol`:
 | `graphql-transport-ws` | The one of the library [graphql-ws](https://github.com/enisdenjo/graphql-ws). Use it for new clients. |
 | `graphql-ws` | The older one of [subscriptions-transport-ws](https://github.com/apollographql/subscriptions-transport-ws). |
 
+## Pages of other sites
+
+A browser sends the cookies of a user with a connection that a page of any other site opens, and does not ask the server first. So `GraphQLSubscription` reads the header `Origin`, and by default only accepts a page of the host and port that the header `Host` of the request names. Any other page is refused with status 403, before `request_data` is called. A client that sends no `Origin`, as most that are no browser, is accepted.
+
+`origin_policy` changes this. It takes an `http::OriginPolicy`:
+
+| Policy | Accepts |
+| --- | --- |
+| `OriginPolicy::SameHost` | Pages of the same host and port. The default. |
+| `OriginPolicy::listed(["https://example.com"])` | Pages of these origins only, by scheme, host and port. |
+| `OriginPolicy::Any` | All pages. For a server that does not go by cookies. |
+
+Set a list if your pages are on another host or port than the server, or if a proxy in front of it changes `Host`. `X-Forwarded-Host` and headers like it do not count. A handler of your own that accepts the connection itself calls `OriginPolicy::check` before that.
+
 ## The life of a connection
 
 <figure class="diagram">

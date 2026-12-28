@@ -160,6 +160,6 @@ let app: Router = Router::new()
     .route_service("/ws", GraphQLSubscription::new(schema));
 ```
 
-[WebSockets](websockets.md) has the protocols, the limits and the methods that change them.
+[WebSockets](websockets.md) has the protocols, the limits and the methods that change them. By default, only a web page of the same host can open a connection: see [pages of other sites](websockets.md#pages-of-other-sites).
 
 `GraphQL` also runs subscriptions, over HTTP. A client that prefers `multipart/mixed;boundary=graphql;subscriptionSpec=1.0` in its `Accept` header to the types of JSON gets each event as a part of the response, with the result as the `payload`: `{"payload":{"data":{"value":1}}}`. The answer to a query has one such part.

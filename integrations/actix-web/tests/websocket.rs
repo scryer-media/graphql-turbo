@@ -8,6 +8,10 @@
 use std::{
     future::poll_fn,
     pin::{Pin, pin},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 use actix_web::{
@@ -19,7 +23,8 @@ use actix_web::{
 };
 use futures_util::{Stream, StreamExt, stream};
 use graphql_turbo::{
-    Context, Data, EmptyMutation, EmptySubscription, Object, Schema, Value, http::RequestOptions,
+    Context, Data, EmptyMutation, EmptySubscription, Object, Schema, Value,
+    http::{OriginPolicy, RequestOptions},
 };
 use graphql_turbo_actix_web::GraphQLSubscription;
 
@@ -164,6 +169,56 @@ async fn a_message_in_one_frame_has_the_same_limit() {
         let (kind, reason) = ask(99).await.remove(0);
         assert_eq!(kind, CLOSE, "{reason:?}");
         assert!(reason.ends_with("The message is too large"), "{reason:?}");
+    }
+}
+
+/// A page of another site cannot open a connection with the cookies of a user.
+#[actix_rt::test]
+async fn a_page_of_another_host_is_refused() {
+    let asked = Arc::new(AtomicUsize::new(0));
+    let count = asked.clone();
+    let handler = GraphQLSubscription::new(schema()).request_data(move |_, _| {
+        count.fetch_add(1, Ordering::Relaxed);
+    });
+    let app = test::init_service(App::new().route("/", web::get().to(handler))).await;
+    for (origin, status) in [
+        (None, 101),
+        (Some("https://api.example"), 101),
+        (Some("https://other.example"), 403),
+        (Some("null"), 403),
+    ] {
+        let before = asked.load(Ordering::Relaxed);
+        let mut request = upgrade()
+            .insert_header(("host", "api.example"))
+            .insert_header(("cookie", "session=1"))
+            .insert_header(("x-forwarded-host", "other.example"));
+        if let Some(origin) = origin {
+            request = request.insert_header(("origin", origin));
+        }
+        let response = test::call_service(&app, request.to_request()).await;
+        assert_eq!(response.status(), status, "{origin:?}");
+        let calls = asked.load(Ordering::Relaxed) - before;
+        assert_eq!(calls, usize::from(status == 101), "{origin:?}");
+    }
+}
+
+#[actix_rt::test]
+async fn a_handler_says_which_pages_it_accepts() {
+    let listed = OriginPolicy::listed(["https://app.example"]).unwrap();
+    for (policy, origin, status) in [
+        (listed.clone(), "https://app.example", 101),
+        (listed.clone(), "https://api.example", 403),
+        (listed, "null", 403),
+        (OriginPolicy::Any, "https://other.example", 101),
+        (OriginPolicy::Any, "null", 101),
+    ] {
+        let handler = GraphQLSubscription::new(schema()).origin_policy(policy);
+        let app = test::init_service(App::new().route("/", web::get().to(handler))).await;
+        let request = upgrade()
+            .insert_header(("host", "api.example"))
+            .insert_header(("origin", origin));
+        let response = test::call_service(&app, request.to_request()).await;
+        assert_eq!(response.status(), status, "{origin}");
     }
 }
 

@@ -13,6 +13,20 @@ WebSocket 可以传输[订阅](subscription.md)、查询和变更。请在 [axum
 | `graphql-transport-ws` | 库 [graphql-ws](https://github.com/enisdenjo/graphql-ws) 的协议。新的客户端请使用它。 |
 | `graphql-ws` | [subscriptions-transport-ws](https://github.com/apollographql/subscriptions-transport-ws) 的较旧的协议。 |
 
+## 其他网站的页面
+
+任何其他网站的页面建立连接时，浏览器都会带上用户的 Cookie，而且不会事先询问服务端。因此 `GraphQLSubscription` 会读取请求头 `Origin`，默认只接受与请求头 `Host` 的主机和端口相同的页面。其他页面在调用 `request_data` 之前就以状态 403 被拒绝。不发送 `Origin` 的客户端（大多数不是浏览器的客户端）会被接受。
+
+`origin_policy` 可以更改这一点。它接受 `http::OriginPolicy`：
+
+| 策略 | 接受 |
+| --- | --- |
+| `OriginPolicy::SameHost` | 主机和端口相同的页面。这是默认值。 |
+| `OriginPolicy::listed(["https://example.com"])` | 只接受这些来源的页面，比较协议、主机和端口。 |
+| `OriginPolicy::Any` | 所有页面。用于不依赖 Cookie 的服务端。 |
+
+如果你的页面与服务端的主机或端口不同，或者前面的代理会更改 `Host`，请设置列表。`X-Forwarded-Host` 之类的请求头不起作用。自己接受连接的处理函数要在此之前调用 `OriginPolicy::check`。
+
 ## 连接的过程
 
 <figure class="diagram">

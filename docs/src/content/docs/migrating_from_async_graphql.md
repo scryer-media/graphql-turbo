@@ -3008,6 +3008,7 @@ With the protocol `graphql-transport-ws`:
 - A connection has at most 10,000 operations at once, set with `max_operations`. One more ends with an `error` message with the code `TOO_MANY_OPERATIONS`.
 - The requests of these operations hold at most about 64 MiB together, set with `max_operations_size`. One more ends in the same way, and its error has the `unit` `BYTES`. For a query, 40 bytes are counted for each of its bytes, as its document stays until the operation ends.
 - With `GraphQLSubscription`, a message has at most `max_json_size` of the `RequestOptions`, which is 16 MiB. In axum it was 64 MiB.
+- A web page of another host or port than that of the request is refused with status 403. Set `GraphQLSubscription::origin_policy` if [your pages are elsewhere](websockets.md#pages-of-other-sites). There was no check.
 - With the older protocol `graphql-ws`, `keepalive_timeout` is the time between two `ka` messages. It closed the connection of a client that sent nothing.
 
 A client that takes longer for `connection_init`, before and now:

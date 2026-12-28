@@ -16,7 +16,7 @@ use graphql_turbo::{
     AnyExecutor, Data, Executor, Result, Value,
     http::{
         DEFAULT_CONNECTION_INIT_TIMEOUT, DEFAULT_MAX_OPERATIONS, DEFAULT_MAX_OPERATIONS_SIZE,
-        WebSocket, WebSocketProtocols, WsMessage,
+        OriginPolicy, WebSocket, WebSocketProtocols, WsMessage,
     },
     runtime::TokioTimer,
 };
@@ -75,6 +75,7 @@ struct Settings {
     connection_init_timeout: Option<Duration>,
     max_operations: usize,
     max_operations_size: usize,
+    origin_policy: OriginPolicy,
 }
 
 type OnInit = Arc<dyn Fn(Value) -> BoxFuture<'static, Result<Data>> + Send + Sync>;
@@ -107,6 +108,7 @@ impl GraphQLSubscription {
                 connection_init_timeout: Some(DEFAULT_CONNECTION_INIT_TIMEOUT),
                 max_operations: DEFAULT_MAX_OPERATIONS,
                 max_operations_size: DEFAULT_MAX_OPERATIONS_SIZE,
+                origin_policy: OriginPolicy::default(),
             }),
         }
     }
@@ -229,6 +231,32 @@ impl GraphQLSubscription {
         self
     }
 
+    /// Sets which web pages may open a connection. The default is
+    /// [`OriginPolicy::SameHost`]: a page of the host and the port that the request is
+    /// for, by its header `Host`. Any other page is refused with `403 Forbidden`
+    /// before anything of the connection is done, as a browser sends the cookies of
+    /// the user for such a page as well.
+    ///
+    /// ```
+    /// use graphql_turbo::http::OriginPolicy;
+    /// use graphql_turbo_actix_web::GraphQLSubscription;
+    /// # use graphql_turbo::{EmptyMutation, EmptySubscription, Object, Schema};
+    /// # struct Query;
+    /// # #[Object]
+    /// # impl Query {
+    /// #     async fn value(&self) -> i32 { 1 }
+    /// # }
+    /// # let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+    ///
+    /// let origins = OriginPolicy::listed(["https://example.com"]).unwrap();
+    /// let subscriptions = GraphQLSubscription::new(schema).origin_policy(origins);
+    /// ```
+    #[must_use]
+    pub fn origin_policy(mut self, policy: OriginPolicy) -> Self {
+        self.settings().origin_policy = policy;
+        self
+    }
+
     /// Starts a connection, in a handler of your own.
     ///
     /// A message can have
@@ -268,8 +296,18 @@ impl GraphQLSubscription {
         stream: web::Payload,
         mut data: Data,
     ) -> Result<HttpResponse, Error> {
-        let protocol = protocol(request)?;
         let settings = &*self.settings;
+        let headers = request.headers().iter();
+        let headers = headers.map(|(name, value)| (name.as_str(), value.as_bytes()));
+        let authority = request
+            .uri()
+            .authority()
+            .map(|authority| authority.as_str());
+        settings
+            .origin_policy
+            .check(headers, authority)
+            .map_err(actix_web::error::ErrorForbidden)?;
+        let protocol = protocol(request)?;
         if let Some(set) = &settings.request_data {
             set(request, &mut data);
         }

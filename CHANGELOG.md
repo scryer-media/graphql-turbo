@@ -14,6 +14,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   not `{"data":…}`. This is so for results with errors and for the one part of a query
   as well. An error of the transport is `{"payload":null,"errors":[…]}`, and the
   last part. A client that read the bare result has to read `payload`.
+- axum, actix-web: `GraphQLSubscription` refuses a connection that a web page of
+  another host or port opens, with status 403, before `request_data` is called. If your
+  pages have another origin than the server, or a proxy changes `Host`, set the origins
+  with `origin_policy(OriginPolicy::listed(["https://example.com"])?)`, or
+  `OriginPolicy::Any` for a server that does not go by cookies. Clients that send no
+  `Origin` are accepted as before. A handler that makes a `GraphQLWebSocket` itself
+  calls `OriginPolicy::check`.
 
 ### Fixed
 
@@ -96,6 +103,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `Response::take_headers_beside_body`, for an integration that sends a response in
   a body of another type than JSON.
 - `http::accepts_multipart_mixed`, which takes every value of `Accept`.
+- `http::OriginPolicy` and `GraphQLSubscription::origin_policy`, for which web pages may
+  open a WebSocket.
 
 ## [1.0.0]
 

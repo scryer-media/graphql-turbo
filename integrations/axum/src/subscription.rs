@@ -26,7 +26,8 @@ use graphql_turbo::{
     futures_util::task::{Context, Poll},
     http::{
         ALL_WEBSOCKET_PROTOCOLS, DEFAULT_CONNECTION_INIT_TIMEOUT, DEFAULT_MAX_OPERATIONS,
-        DEFAULT_MAX_OPERATIONS_SIZE, WebSocket as Connection, WebSocketProtocols, WsMessage,
+        DEFAULT_MAX_OPERATIONS_SIZE, OriginPolicy, WebSocket as Connection, WebSocketProtocols,
+        WsMessage,
     },
     runtime::TokioTimer,
 };
@@ -92,6 +93,7 @@ struct Settings {
     connection_init_timeout: Option<Duration>,
     max_operations: usize,
     max_operations_size: usize,
+    origin_policy: OriginPolicy,
 }
 
 type OnInit = Arc<dyn Fn(Value) -> BoxFuture<'static, Result<Data>> + Send + Sync>;
@@ -127,6 +129,7 @@ impl GraphQLSubscription {
                 connection_init_timeout: Some(DEFAULT_CONNECTION_INIT_TIMEOUT),
                 max_operations: DEFAULT_MAX_OPERATIONS,
                 max_operations_size: DEFAULT_MAX_OPERATIONS_SIZE,
+                origin_policy: OriginPolicy::default(),
             }),
         }
     }
@@ -245,6 +248,32 @@ impl GraphQLSubscription {
         self.settings().keepalive_timeout = timeout.into();
         self
     }
+
+    /// Sets which web pages may open a connection. The default is
+    /// [`OriginPolicy::SameHost`]: a page of the host and the port that the request is
+    /// for, by its header `Host`. Any other page is refused with `403 Forbidden`
+    /// before anything of the connection is done, as a browser sends the cookies of
+    /// the user for such a page as well.
+    ///
+    /// ```
+    /// use graphql_turbo::http::OriginPolicy;
+    /// use graphql_turbo_axum::GraphQLSubscription;
+    /// # use graphql_turbo::{EmptyMutation, EmptySubscription, Object, Schema};
+    /// # struct Query;
+    /// # #[Object]
+    /// # impl Query {
+    /// #     async fn value(&self) -> i32 { 1 }
+    /// # }
+    /// # let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+    ///
+    /// let origins = OriginPolicy::listed(["https://example.com"]).unwrap();
+    /// let subscriptions = GraphQLSubscription::new(schema).origin_policy(origins);
+    /// ```
+    #[must_use]
+    pub fn origin_policy(mut self, policy: OriginPolicy) -> Self {
+        self.settings().origin_policy = policy;
+        self
+    }
 }
 
 impl<B> Service<Request<B>> for GraphQLSubscription {
@@ -266,6 +295,13 @@ fn upgrade(
     service: GraphQLSubscription,
 ) -> BoxFuture<'static, Result<Response<Body>, Infallible>> {
     Box::pin(async move {
+        let headers = parts.headers.iter();
+        let headers = headers.map(|(name, value)| (name.as_str(), value.as_bytes()));
+        let authority = parts.uri.authority().map(|authority| authority.as_str());
+        let policy = &service.settings.origin_policy;
+        if let Err(refused) = policy.check(headers, authority) {
+            return Ok((StatusCode::FORBIDDEN, refused.to_string()).into_response());
+        }
         let protocol = match protocol(&parts) {
             Ok(protocol) => protocol,
             Err(err) => return Ok(err.into_response()),
@@ -318,6 +354,10 @@ impl GraphQLSubscription {
 }
 
 /// A Websocket connection for GraphQL subscription.
+///
+/// This is for a handler of your own that accepts the connection. Any web page can open
+/// one, with the cookies of the user, so such a handler checks where the page is from
+/// with [`OriginPolicy::check`] first. A [`GraphQLSubscription`] does that.
 pub struct GraphQLWebSocket {
     connection: Connection<Socket>,
     keepalive_timeout: Option<Duration>,
