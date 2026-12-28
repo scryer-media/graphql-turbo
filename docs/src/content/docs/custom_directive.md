@@ -105,6 +105,8 @@ type SimpleValue @testDirective(scope: "simple object type", input: 1, opt: 3) {
 directive @testDirective(scope: String!, input: Int!, opt: Int) on FIELD_DEFINITION | OBJECT
 ```
 
+An argument of either macro takes `validator`, `process_with` and `secret`, as that of a [resolver](input_value_validators.md) does. For an executable directive they run for each request. For a type system directive they run where it is applied, and a value that is refused is an error of `finish()`.
+
 A directive can be on one thing once. With `repeatable` in the macro it can be there
 more often; without it the second is an error of `finish()`.
 

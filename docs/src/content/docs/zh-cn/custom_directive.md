@@ -105,6 +105,8 @@ type SimpleValue @testDirective(scope: "simple object type", input: 1, opt: 3) {
 directive @testDirective(scope: String!, input: Int!, opt: Int) on FIELD_DEFINITION | OBJECT
 ```
 
+两个宏的参数都接受 `validator`、`process_with` 和 `secret`，与[解析器](input_value_validators.md)的参数相同。可执行指令在每个请求中运行它们。类型系统指令在应用指令的地方运行它们，被拒绝的值是 `finish()` 的错误。
+
 一个指令在同一处只能出现一次。如果宏中有 `repeatable`，它就可以出现多次；否则第二个指令是 `finish()` 的错误。
 
 两个宏都接受 `deprecation` 或 `deprecation = "原因"`。这时指令在 SDL 中带有 `@deprecated`，并且只有 `directives(includeDeprecated: true)` 的内省才会列出它。用于 Federation 的 SDL 不包含这个 `@deprecated`，因为读取它的工具不认识这个位置上的 `@deprecated`。

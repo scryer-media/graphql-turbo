@@ -25,6 +25,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Option`, and `create_fake_subscription_type` is gone.
 - An interface or a subscription of a dynamic schema with more than 65,535 fields is the
   error `SchemaError::TooManyFields`, as an object is.
+- `process_with` and `validator` on an argument of a `#[TypeDirective]` do what they say, and
+  did nothing before. A value that a validator refuses is the error
+  `SchemaError::InvalidDirectiveArgument` where the directive is applied, and with `secret`
+  the error does not show the value.
+- Two arguments of one name, and `key` on an argument, are compile errors for `#[Directive]`
+  and `#[TypeDirective]`, as they are for a resolver.
 - `registry::MetaType::scalar` is gone. `registry::ScalarParts { .. }.build()` makes the
   same, with a name for each part.
 - The extensions `Logger`, `Tracing` and `OpenTelemetry` have one type for what they tell,

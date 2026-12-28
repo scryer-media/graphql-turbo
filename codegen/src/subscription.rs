@@ -288,8 +288,7 @@ pub fn generate(
     let subscribe = (mode == Mode::Full).then(|| {
         let sent = sent.prove(&crate_name);
         code! {[crate_name, sent; slots, subscribes]
-            const FIELDS: #crate_name::resolver_utils::SubscriptionTable =
-                #crate_name::resolver_utils::SubscriptionTable::new(&[#(#slots),*]);
+            const NAMES: &'static [&'static ::std::primitive::str] = &[#(#slots),*];
 
             fn subscribe<'__gql>(
                 &'__gql self,

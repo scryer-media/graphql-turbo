@@ -180,6 +180,10 @@ fn argument(
     };
     Text::refuse(&ty, "a directive")?;
     let marks: Argument = parse_graphql_attrs(&attrs)?.unwrap_or_default();
+    if marks.key {
+        let message = "Only an argument of an `entity` resolver can be a `key`.";
+        return Err(Error::new_spanned(&ident, message).into());
+    }
     let name = arg_name(&ident, &marks, settings.rename_args);
     names.add(&name, &ident)?;
     for used in &marks.directives {

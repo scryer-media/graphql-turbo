@@ -58,9 +58,13 @@ pub trait SubscriptionType: Send + Sync {
         false
     }
 
-    /// The fields by their slots.
+    /// The names of its own fields by their slots.
     #[doc(hidden)]
-    const FIELDS: SubscriptionTable = SubscriptionTable::new(&[]);
+    const NAMES: &'static [&'static str] = &[];
+
+    /// All fields by their slots.
+    #[doc(hidden)]
+    const FIELDS: SubscriptionTable = SubscriptionTable::new(Self::NAMES);
 
     /// Subscribes to the field with this slot of [`FIELDS`](Self::FIELDS).
     #[doc(hidden)]
