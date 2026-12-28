@@ -118,12 +118,6 @@ impl Rendered {
         })))
     }
 
-    pub(crate) fn from_value(value: &ConstValue) -> Self {
-        let mut writer = JsonWriter::default();
-        writer.value(value);
-        writer.0
-    }
-
     /// The tree of values this text stands for.
     ///
     /// # Errors

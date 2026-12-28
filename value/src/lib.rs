@@ -176,6 +176,10 @@ impl<'de> Deserialize<'de> for Name {
 /// Attempting to serialize `Upload` will fail, and `Enum` and `Upload` cannot
 /// be deserialized.
 ///
+/// An enum equals the string of its name, and `Rendered` equals the value that its JSON
+/// stands for. JSON has no binaries, so a `Binary` only equals another one, and not the
+/// list of numbers that it is written as.
+///
 /// [Reference](https://spec.graphql.org/June2018/#Value).
 #[derive(Clone, Debug, Default, Eq)]
 pub enum ConstValue {
@@ -237,10 +241,10 @@ impl PartialEq for ConstValue {
             }
             #[cfg(feature = "json")]
             (ConstValue::Rendered(a), ConstValue::Rendered(b)) => a == b,
-            // Compared as JSON, which has no enums or binaries.
+            // The value that the JSON stands for, which has no binary in it.
             #[cfg(feature = "json")]
             (ConstValue::Rendered(a), b) | (b, ConstValue::Rendered(a)) => {
-                *a == Rendered::from_value(b)
+                a.to_value().is_ok_and(|a| a == *b)
             }
             _ => false,
         }

@@ -96,6 +96,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   one of the library, such as `@deprecated`, `@specifiedBy` or `@oneOf`, and one
   that types have. It replaced the definition of the other one; only `@skip` and
   `@include` were refused. Give it another name.
+- `Value::Rendered` equals the value that its JSON stands for, and so does not equal a
+  `Value::Binary`, for which JSON has a list of numbers. It equalled both, which are not
+  equal to each other. Compare the data of a response with the list.
 
 ### Fixed
 
