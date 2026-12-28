@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize},
+};
 
 use graphql_turbo_value::{Key, Rendered};
 
@@ -15,8 +18,8 @@ use crate::{
     parser::types::{
         Field, Selection, SelectionSet, TypeCondition,
         plan::{
-            Difference, IMMEDIATE, IMMEDIATE_CHECKED, NOT_IMMEDIATE, Plan, PlannedField, Settled,
-            Source,
+            Difference, IMMEDIATE, IMMEDIATE_CHECKED, NOT_IMMEDIATE, Plan, PlannedField, Plans,
+            Settled, Source,
         },
     },
     registry::{MetaField, MetaType, MetaTypeName},
@@ -210,7 +213,8 @@ impl<'a> WriteScope<'a> {
         selection_set: &'s SelectionSet,
         object: ObjectRef<'_>,
     ) -> ServerResult<&'s Plan> {
-        selection_set.plans.get_or_build(object.key(), || {
+        let table = object.key();
+        let plan = selection_set.plans.get_or_build(table, || {
             let name = object.type_name();
             // Only the root that stands in for the query has none.
             let name = if name.is_empty() {
@@ -218,8 +222,40 @@ impl<'a> WriteScope<'a> {
             } else {
                 &*name
             };
-            self.build(selection_set, name, object)
-        })
+            self.query_env.prepared.grew(Plans::PLACE);
+            let build = |selection_set| self.build(selection_set, name, object).map(Arc::new);
+            match self.only_fragment(selection_set, name) {
+                Some(of_all) => {
+                    let plan = of_all.plans.get_or_build(table, || {
+                        self.query_env.prepared.grew(Plans::PLACE);
+                        build(of_all)
+                    });
+                    plan.cloned()
+                }
+                None => build(selection_set),
+            }
+        });
+        plan.map(|plan| &**plan)
+    }
+
+    /// The selection set of a fragment if another one is nothing but that. It has the
+    /// plans for all places where this is so: each would have a copy of all its fields.
+    fn only_fragment(
+        &self,
+        selection_set: &SelectionSet,
+        type_name: &str,
+    ) -> Option<&'a SelectionSet> {
+        let [only] = &*selection_set.items else {
+            return None;
+        };
+        let Selection::FragmentSpread(spread) = &only.node else {
+            return None;
+        };
+        // An unknown one is an error of the place.
+        let fragments = &self.query_env.prepared.fragments;
+        let fragment = &fragments.get(&spread.node.fragment_name.node)?.node;
+        let applies = self.applies(Some(&fragment.type_condition), type_name);
+        applies.then_some(&fragment.selection_set.node)
     }
 
     /// Kept out of line: it runs once per type and selection set.
@@ -291,9 +327,7 @@ impl<'a> WriteScope<'a> {
                 Source::Typename | Source::Now(_) | Source::Nested(_)
             )
         });
-        // The first object has to do with a guess.
-        let size = |field: &PlannedField| field.key.json_len() + 8;
-        let size = fields.iter().map(size).sum();
+        let keys = fields.iter().map(|field| field.key.json_len()).sum();
         Ok(Plan {
             type_name: known_name
                 .cloned()
@@ -308,7 +342,9 @@ impl<'a> WriteScope<'a> {
             batches: any(&|source| matches!(source, Source::Batch(_))),
             calls,
             settled: Settled::default(),
-            size: AtomicUsize::new(size),
+            keys,
+            // The first object has to do with a guess.
+            size: AtomicUsize::new(keys + 8 * fields.len()),
             futures: AtomicUsize::new(0),
             beside: AtomicUsize::new(0),
             slots: fields

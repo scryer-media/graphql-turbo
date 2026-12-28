@@ -365,7 +365,8 @@ async fn names_of_fields_that_wait_count_too() {
         }
     }
 
-    // It is written before that is known, once for each place in the document.
+    // Once for each place in the document. The first one tells that the field waits, and
+    // then there is no text before the value.
     let places = (0..1000).map(|at| format!("a{at}: item {{ ...F }} "));
     let query = format!(
         "{{ {} }} fragment F on Item {{ {name}: starts }}",

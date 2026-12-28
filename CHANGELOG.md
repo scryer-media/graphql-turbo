@@ -187,6 +187,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The lists of a dynamic schema take no more memory than their items and the text of the
   response. A list of integers took about 300 bytes for each item beside them.
+- A fragment that is used in many places, each of which selects nothing else, is worked out
+  once for each type and not once for each place. 200,000 fields through such a fragment
+  took 46 MB, and take 5 MB.
+- The keys of an object whose fields all wait count for `limit_response_bytes` before the
+  next object begins, if they are long.
+- A request for many fields of a type that has many takes time for each field that it asks
+  for, and no longer for each of these times those of the type.
 - A method or an argument can have more than one `#[graphql(...)]` in `#[Object]`,
   `#[ComplexObject]`, `#[Subscription]` and directives, as fields of the derive macros can.
   Only the first was read, and the second was an attribute that does not exist.

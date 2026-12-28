@@ -19,7 +19,7 @@ use crate::{
     Context, ContextSelectionSet, Error, ErrorCode, JsonWriter, Positioned, QueryPathNode,
     ServerError, ServerResult, Value,
     budget::{
-        Ahead, Kept,
+        Ahead, CHARGED_ALONE, Kept,
         side_by_side::{Begun, Children, Next, Order, Siblings, SideBySide, Turn},
     },
     parser::types::{
@@ -653,12 +653,32 @@ impl<'a> Fields<'a> {
             }
         }
         if polled.is_pending() {
-            self.check_kept(set)?;
+            self.check_begun(is_start, set)?;
             return Poll::Pending;
         }
         self.step = Step::Rest;
         level.begin_again();
         Poll::Ready(Ok(()))
+    }
+
+    /// The same for an object whose slots have to wait, which may have begun just now.
+    #[inline]
+    fn check_begun<F: Form>(&mut self, is_start: bool, set: &Set<'a, F>) -> ServerResult<()> {
+        if is_start && self.out.is_none() && set.plan.keys >= CHARGED_ALONE {
+            self.count_keys(set)?;
+        }
+        self.check_kept(set)
+    }
+
+    /// Notes the keys of an object that has no text yet. Others may begin before it has
+    /// some, and none is to if the response is too long with the keys alone.
+    #[cold]
+    #[inline(never)]
+    fn count_keys<F: Form>(&mut self, set: &Set<'a, F>) -> ServerResult<()> {
+        let mut out = JsonWriter::default();
+        out.add_charged(set.plan.keys);
+        self.out = Some(out);
+        set.scope.add_bytes(set.plan.keys).map_err(|err| *err)
     }
 
     /// Notes the text there is so far, as it is kept.
