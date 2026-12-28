@@ -20,17 +20,9 @@ use crate::{
     },
     registry::{MetaField, MetaType, MetaTypeName},
     resolver_utils::container::{Found, Located, ObjectRef, locate},
-    spent::{Noted, Spent},
-    validation::UniqueNames,
+    spent::{CHARGED_ALONE, CHARGED_AT_ONCE, Noted, Spent},
+    validation::{Limits, UniqueNames},
 };
-
-/// How much text there is before it is noted. All threads that work on a batch
-/// count together, so this is not done for each value.
-pub(super) const CHARGED_AT_ONCE: usize = 64 * 1024;
-
-/// The same for text that is kept on its own. There can be one for each item of a
-/// list.
-pub(crate) const CHARGED_ALONE: usize = 256;
 
 /// What writing a value needs to know about the request.
 #[derive(Clone, Copy)]
@@ -90,6 +82,11 @@ impl<'a> WriteScope<'a> {
     /// What the request has used up.
     pub(crate) fn spent(&self) -> &'a Spent {
         self.query_env.spent()
+    }
+
+    /// What it may use up.
+    pub(super) fn limits(&self) -> &'a Limits {
+        &self.schema_env.limits
     }
 
     /// How much longer the response may get.

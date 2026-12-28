@@ -14,8 +14,8 @@ use crate::{
         list::{Items, Told},
         output::{Kind, Leaf, Returned, View, Viewed, signed_fits, unsigned_fits},
         pinned::Pinned,
-        plan::CHARGED_AT_ONCE,
     },
+    spent::CHARGED_AT_ONCE,
 };
 
 pub(super) type BoxValue<'a> = Pinned<dyn Future<Output = ServerResult<Value>> + Send + 'a>;

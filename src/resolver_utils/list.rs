@@ -173,7 +173,7 @@ impl<'a> ItemTexts<'a> {
 
     /// Keeps the next item until those before it are there.
     fn keep(&mut self, value: Value, scope: &WriteScope<'_>) -> Result<(), Box<ServerError>> {
-        let noted = self.kept.add(&value, scope)?;
+        let noted = self.kept.add(&value, scope.spent(), scope.limits())?;
         self.items.push(Item::Done(value, noted));
         Ok(())
     }
@@ -238,7 +238,10 @@ impl<'a> ItemTexts<'a> {
                     self.write(value, scope)?;
                     self.written += 1;
                 } else {
-                    let noted = self.kept.add(&value, scope).map_err(|err| *err)?;
+                    let noted = self
+                        .kept
+                        .add(&value, scope.spent(), scope.limits())
+                        .map_err(|err| *err)?;
                     self.items[at] = Item::Done(value, noted);
                 }
             }

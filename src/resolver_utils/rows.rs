@@ -774,7 +774,10 @@ impl<'e, 'r> Waiting<'e, 'r> {
             column.cells[cell] = match value {
                 Ok(value) => {
                     let noted = if is_output {
-                        column.kept.add(&value, scope).map_err(|_| Over)?
+                        column
+                            .kept
+                            .add(&value, scope.spent(), scope.limits())
+                            .map_err(|_| Over)?
                     } else {
                         Noted::NO_OUTPUT
                     };

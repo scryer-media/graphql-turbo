@@ -16,7 +16,6 @@ use crate::{
     error::InputErrorParts,
     error_order,
     parser::{self, ItemBudget, parse_query_within, types::ExecutableDocument},
-    resolver_utils::{CHARGED_ALONE, WriteScope},
     validation::Limits,
 };
 
@@ -139,7 +138,7 @@ impl Spent {
             .store(bytes.saturating_add(count), Ordering::Relaxed);
     }
 
-    /// The same for a request of a batch, whose others may do so as well.
+    /// The same where the requests of a batch may do so at once.
     pub(crate) fn add_bytes(&self, count: usize) {
         self.bytes.fetch_add(count, Ordering::Relaxed);
     }
@@ -330,6 +329,14 @@ impl Drop for Waits<'_> {
     }
 }
 
+/// How much text there is before it is noted. All threads that work on a batch
+/// count together, so this is not done for each value.
+pub(crate) const CHARGED_AT_ONCE: usize = 64 * 1024;
+
+/// The same for text that is kept on its own. There can be one for each item of a
+/// list.
+pub(crate) const CHARGED_ALONE: usize = 256;
+
 /// Says that a part of the response is noted, so that it may be kept. What is only a
 /// little is noted by [`Kept`] once it is more.
 #[derive(Copy, Clone, Debug)]
@@ -384,7 +391,8 @@ impl Kept {
     pub(crate) fn add(
         &mut self,
         value: &Value,
-        scope: &WriteScope<'_>,
+        spent: &Spent,
+        limits: &Limits,
     ) -> Result<Noted, Box<ServerError>> {
         let len = usize::from(self.unnoted).saturating_add(value.uncharged());
         if len < CHARGED_ALONE
@@ -396,7 +404,8 @@ impl Kept {
         self.unnoted = 0;
         let noted = u32::try_from(len).unwrap_or(u32::MAX);
         self.noted = self.noted.saturating_add(noted);
-        scope.add_bytes(len)
+        spent.add_bytes(len);
+        spent.noted(limits)
     }
 
     /// How much was noted for a value that now goes into a text.

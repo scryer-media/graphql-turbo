@@ -957,7 +957,10 @@ impl<'a> Fields<'a> {
         } else {
             match came.keep(cx, &set.scope)? {
                 Ok(value) => {
-                    let noted = self.kept.add(&value, &set.scope).map_err(|err| *err)?;
+                    let noted = self
+                        .kept
+                        .add(&value, set.scope.spent(), set.scope.limits())
+                        .map_err(|err| *err)?;
                     self.slots[at] = Slot::Done(value, noted);
                     self.unresolved -= 1;
                     return Ok(true);
