@@ -24,7 +24,7 @@ use crate::{
             part_of, resolve_field,
         },
         list::{Begun, begin_items},
-        output::{Call, Kind, Returned, Started, Waiting, resolver_error},
+        output::{Call, Kind, Returned, Started, View, Waiting, resolver_error},
         pinned::{Lender, Row, TOGETHER_ALL, Together},
         plan::{Kept, field_path},
         rows::may_batch,
@@ -438,16 +438,14 @@ enum Rest {
 
 /// Writes a plain value that has something to drop.
 #[inline(never)]
-fn write_kept(
-    view: &super::output::View<'_>,
-    scope: &WriteScope<'_>,
-    out: &mut JsonWriter,
-) -> bool {
+fn write_kept(view: &View<'_>, scope: &WriteScope<'_>, out: &mut JsonWriter) -> bool {
     match &view.kind {
         Kind::Text(value) => out.string(value),
-        Kind::Value(value) => out.value(value),
+        Kind::Value(value) if view.nullable || !matches!(**value, Value::Null) => out.value(value),
         Kind::Owned(output) => {
-            let view = output.get().viewed();
+            let inner = output.get().viewed();
+            let nullable = view.nullable || inner.nullable;
+            let view = View { nullable, ..inner };
             return write_leaf(&view, scope, out)
                 || (!matches!(view.kind, Kind::Owned(_)) && write_kept(&view, scope, out));
         }

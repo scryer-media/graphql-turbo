@@ -847,6 +847,14 @@ impl JsonWriter {
         self.0.0.charged += len;
     }
 
+    /// Whether nothing but `null` was written since `mark`.
+    #[doc(hidden)]
+    #[must_use]
+    #[inline]
+    pub fn is_null_since(&self, mark: Mark) -> bool {
+        self.0.0.text.get(mark.text..) == Some(b"null")
+    }
+
     /// Makes room for `bytes` more, and no more than that.
     #[doc(hidden)]
     pub fn reserve_exact(&mut self, bytes: usize) {

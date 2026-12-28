@@ -44,7 +44,8 @@ fn json_type() -> MetaType {
 /// and with the feature `serde_json`, `serde_json::Value` is too.
 ///
 /// If the inner type cannot be serialized as JSON (e.g. it has non-string keys)
-/// that is an error at the field.
+/// that is an error at the field. So is a value that is `null`, as `JSON!` does not
+/// allow it: use `Option<Json<T>>` where it may be that.
 #[derive(Clone, Debug, Eq, PartialEq, Hash, Default)]
 pub struct Json<T>(pub T);
 

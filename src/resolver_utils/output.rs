@@ -254,11 +254,11 @@ impl<'a> View<'a> {
         Self::of(Kind::Enum(name))
     }
 
-    /// Any value there is a [`Value`] for.
+    /// Any value there is a [`Value`] for. An error if it is null, unless the view may be
+    /// that, see [`View::nullable`].
     #[must_use]
     pub fn value(value: Value) -> Self {
         Self::of(match value {
-            Value::Null => Kind::Null,
             Value::Boolean(value) => Kind::Bool(value),
             Value::Number(value) => Kind::Number(value),
             Value::String(text) => Kind::Text(text),
@@ -442,7 +442,7 @@ impl<'a> Returned<'a> {
         Self(view)
     }
 
-    /// A value.
+    /// A value, see [`View::value`].
     #[must_use]
     pub fn value(value: Value) -> Self {
         Self::view(View::value(value))
@@ -473,6 +473,8 @@ impl<'a> Returned<'a> {
     /// The value itself, if nothing has to be asked of it.
     pub(super) fn into_value(self) -> Result<Value, Self> {
         let Self(View { kind, nullable }) = self;
+        // One that is null and must not be that is an error.
+        let may_be = |value: &Value| nullable || !matches!(value, Value::Null);
         Ok(match kind {
             Kind::Null => Value::Null,
             Kind::Bool(value) => Value::Boolean(value),
@@ -485,8 +487,13 @@ impl<'a> Returned<'a> {
             Kind::Enum(name) => Value::Enum(Name::new(name)),
             Kind::Text(value) => Value::String(value),
             Kind::Number(value) => Value::Number(value),
-            Kind::Value(value) => *value,
-            Kind::Leaf(leaf) if let Ok(value) = leaf.value() => value,
+            Kind::Value(value) if may_be(&value) => *value,
+            Kind::Leaf(leaf)
+                if let Ok(value) = leaf.value()
+                    && may_be(&value) =>
+            {
+                value
+            }
             Kind::Short(scalar) if let Ok(value) = scalar.leaf().value() => value,
             kind => return Err(Self(View { kind, nullable })),
         })

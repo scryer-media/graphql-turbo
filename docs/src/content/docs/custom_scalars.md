@@ -268,6 +268,8 @@ impl Query {
 }
 ```
 
+The type in the schema is `JSON!`, so a value that is `null` as a whole is an error at the field. Return an `Option<Json<T>>` where it can be that. A `null` in an object or a list is a value like any other.
+
 A client cannot select fields of it, and a change to what is in it is not visible in the schema, so prefer an object where the fields are known. In a dynamic schema, use `TypeRef::JSON`.
 
 ## A scalar of a type with `serde`

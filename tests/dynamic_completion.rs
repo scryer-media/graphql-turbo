@@ -412,3 +412,47 @@ async fn nonmatching_union_and_interface_fragments_complete_as_empty_objects() {
         value!({"node": {}, "nullableNode": {}, "nodes": [{}, {}], "interface": {}})
     );
 }
+
+/// `null` is no value of a scalar whose type does not have one, whatever the scalar is.
+#[tokio::test]
+async fn a_scalar_that_is_null() {
+    let field = |name: &str, ty: TypeRef| {
+        Field::new(name, ty, |_| {
+            FieldFuture::Value(Some(FieldValue::value(Value::Null)))
+        })
+    };
+    let list = Field::new("list", TypeRef::named_nn_list("Any"), |_| {
+        FieldFuture::Value(Some(FieldValue::value(value!([1, null]))))
+    });
+    let query = Object::new("Query")
+        .field(field("needed", TypeRef::named_nn("Any")))
+        .field(field("allowed", TypeRef::named("Any")))
+        .field(list);
+    let schema = Schema::build("Query", None, None)
+        .register(graphql_turbo::dynamic::Scalar::new("Any"))
+        .register(query)
+        .finish()
+        .unwrap();
+    let response = schema.execute("{ allowed }").await;
+    assert_eq!(
+        response.into_result().unwrap().data,
+        value!({ "allowed": null })
+    );
+    for (query, data, path) in [
+        (
+            "{ needed }",
+            Value::Null,
+            vec![PathSegment::Field("needed".into())],
+        ),
+        (
+            "{ list }",
+            value!({ "list": null }),
+            vec![PathSegment::Field("list".into()), PathSegment::Index(1)],
+        ),
+    ] {
+        let response = schema.execute(query).await;
+        assert_eq!(response.data, data);
+        assert_eq!(response.errors.len(), 1);
+        assert_eq!(response.errors[0].path(), path);
+    }
+}

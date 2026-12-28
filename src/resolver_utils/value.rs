@@ -12,7 +12,7 @@ use crate::{
         container::ObjectRef,
         fields::write_object_now,
         list::{Items, Told},
-        output::{Kind, Returned, View, Viewed, signed_fits, unsigned_fits},
+        output::{Kind, Leaf, Returned, View, Viewed, signed_fits, unsigned_fits},
         pinned::Pinned,
         plan::CHARGED_AT_ONCE,
     },
@@ -115,10 +115,17 @@ pub(super) fn plain_value(
     field: &Positioned<Field>,
 ) -> ServerResult<Value> {
     let mut view = view;
+    let mut nullable = view.nullable;
     while let Kind::Borrowed(inner) = &view.kind {
         view = inner;
+        nullable |= view.nullable;
     }
-    match &view.kind {
+    let failed = |message| {
+        let code = ErrorCode::InternalServerError;
+        ctx.set_error_path(ServerError::coded(code, message, Some(field.pos)))
+    };
+    let value = match &view.kind {
+        Kind::Null => return Ok(Value::Null),
         Kind::Error(err) => {
             let err = Clone::clone(&**err).into_server_error(field.pos);
             Err(ctx.set_error_path(err))
@@ -131,15 +138,18 @@ pub(super) fn plain_value(
             .value()
             .map_err(|err| ctx.set_error_path(err.into_server_error(field.pos))),
         kind if let Some(err) = out_of_range(kind, ctx.schema_env.registry.int_width) => {
-            let code = ErrorCode::InternalServerError;
-            Err(ctx.set_error_path(ServerError::coded(code, err, Some(field.pos))))
+            Err(failed(err))
         }
-        kind => simple(kind).map_err(|err| {
-            let code = ErrorCode::InternalServerError;
-            ctx.set_error_path(ServerError::coded(code, err, Some(field.pos)))
-        }),
+        kind => simple(kind).map_err(failed),
+    }?;
+    // A scalar may have no other value for what it is made of.
+    if matches!(value, Value::Null) && !nullable {
+        return Err(failed(NOT_NULLABLE.to_owned()));
     }
+    Ok(value)
 }
+
+const NOT_NULLABLE: &str = "A value that is not nullable is null.";
 
 pub(crate) const INT_TOO_WIDE: &str = "Int cannot represent a value that does not fit in 32 bits.";
 
@@ -226,6 +236,10 @@ pub(super) fn write_inner(
         Kind::Text(value) => out.string(value),
         Kind::Short(scalar) if scalar.leaf().write(out) => {}
         Kind::Number(value) => out.value(&Value::Number(*value)),
+        // The error is that of `plain_value`.
+        Kind::Value(value) if matches!(**value, Value::Null) && !view.nullable => {
+            return Wrote::Waits;
+        }
         Kind::Value(value) => out.value(value),
         Kind::Object(object) => return write_in(object, view.nullable, scope, at, field, out),
         Kind::OwnedObject(object) => {
@@ -302,10 +316,23 @@ pub(super) fn write_leaf(view: &View<'_>, scope: &WriteScope<'_>, out: &mut Json
         Kind::Float(value) => return out.float(*value).is_ok(),
         Kind::Str(value) => out.string(value),
         Kind::Enum(name) => out.string(name),
-        Kind::Leaf(leaf) => return leaf.write(out),
+        Kind::Leaf(leaf) => return write_scalar(*leaf, view.nullable, out),
         _ => return false,
     }
     true
+}
+
+/// Writes a scalar, unless it is null and must not be that.
+fn write_scalar(leaf: &dyn Leaf, nullable: bool, out: &mut JsonWriter) -> bool {
+    let mark = out.mark();
+    if !leaf.write(out) {
+        return false;
+    }
+    if nullable || !out.is_null_since(mark) {
+        return true;
+    }
+    out.rollback(mark);
+    false
 }
 
 pub(super) fn write_in(

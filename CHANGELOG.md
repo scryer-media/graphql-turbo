@@ -54,6 +54,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   wait. All of them were begun at once, each with a future of its own, whatever the size
   of the list. The order and the results are the same. A `DataLoader` that is asked by
   more fields than that gets the keys in several batches.
+- A value of a type that is not nullable, such as `JSON!`, is an error if it is `null`: at
+  the field, with the code `INTERNAL_SERVER_ERROR`, and the nearest parent that may be null
+  is null. `Json(None)`, `Json(Value::Null)` and `serde_json::Value::Null` gave `null`
+  without an error. Return an `Option<Json<T>>` where there may be none. A `null` within
+  the value stays as it is. The same goes for a `Leaf` or a `scalar!` that writes `null`,
+  and for `View::value(Value::Null)` in an `Output` of your own: use `View::null()`, or
+  `nullable()`.
 
 ### Fixed
 
