@@ -1643,6 +1643,8 @@ impl<T> CodedBy<T> {
 
 /// Reads a value into the room for it that there is at the address. It is there unless
 /// an error is returned.
+///
+/// Whoever calls it says that there is the room.
 type ReadAt = unsafe fn(*mut u8, &mut Supplied<'_>) -> Option<Box<InputErrorParts>>;
 
 /// Reads the first of these values into the room for all of them that there is at the
@@ -2815,7 +2817,8 @@ const fn gives_flattened(given: &[Given]) -> bool {
     false
 }
 
-/// The function of a [`CheckObject`], for the object at an address.
+/// The function of a [`CheckObject`], for the object at an address. Whoever calls it says that
+/// there is one, of the type that the function is for.
 type CheckObjectAt = unsafe fn(*const u8) -> Option<Box<InputErrorParts>>;
 
 /// What is known of an input object that is asked to read itself.
@@ -2828,6 +2831,8 @@ struct CodedObject {
 }
 
 impl CodedObject {
+    /// It is right about `S`: a [`Fields`] of `S` is only made by who says that it has all
+    /// fields of `S`, each one once, with its place and its type.
     const fn of<S: ReadFields + InputType>() -> Self {
         let fields = S::FIELDS.entries().fields;
         Self {
@@ -2835,8 +2840,8 @@ impl CodedObject {
             fields,
             flattened: any_flattened(fields),
             check: match S::READS.check {
-                // SAFETY: a reference is passed as a pointer is, and who calls it knows
-                // that there is an `S`.
+                // SAFETY: a reference is passed as a pointer is, the rest of the two types is
+                // the same, and who calls it knows that there is an `S`.
                 Some(check) => {
                     Some(unsafe { std::mem::transmute::<CheckObject<S>, CheckObjectAt>(check) })
                 }
@@ -2852,10 +2857,11 @@ impl CodedObject {
     ///
     /// It is right about a struct that there is room for at `to`.
     unsafe fn read(&self, to: *mut u8, value: &mut Supplied<'_>) -> Option<Box<InputErrorParts>> {
-        // SAFETY: as above.
+        // SAFETY: there is room for the struct that the fields are right about.
         let error = unsafe { read_whole(value, self.fields, self.flattened, self.name, to) };
         match self.check {
-            // SAFETY: there was no error, so the object is there.
+            // SAFETY: there was no error, so the object is there. Nobody has it yet, and the
+            // two were made for the same type.
             Some(check) if error.is_none() => unsafe { self.checked(check, to) },
             _ => error,
         }
@@ -2882,7 +2888,7 @@ impl CodedObject {
         }
 
         let object = Placed(at, self.gone);
-        // SAFETY: as above.
+        // SAFETY: the object is there, and `check` is for its type.
         let error = unsafe { check(at) };
         if error.is_none() {
             std::mem::forget(object);
@@ -2901,7 +2907,7 @@ unsafe fn read_object_at<S: ReadFields + InputType>(
     to: *mut u8,
     value: &mut Supplied<'_>,
 ) -> Option<Box<InputErrorParts>> {
-    // SAFETY: as above.
+    // SAFETY: there is room for an `S`, and `CodedObject::of` is right about it.
     unsafe { const { &CodedObject::of::<S>() }.read(to, value) }
 }
 
@@ -3164,8 +3170,9 @@ impl Room {
             return false;
         };
         if new.size() > 0 {
-            // SAFETY: neither has the size 0, and the memory there is, if there is
-            // any, was allocated here with the layout `old`.
+            // SAFETY: `new` does not have the size 0. If `old` has not either, there is
+            // memory, which was allocated here with that layout, and the alignment of the
+            // two is the same.
             let start = unsafe {
                 if old.size() == 0 {
                     alloc::alloc(new)
@@ -3191,7 +3198,8 @@ impl Room {
         if self.len == self.room && !self.grow(all) {
             return Some(too_many_items());
         }
-        // SAFETY: there is room for one more after the `len` that are there.
+        // SAFETY: there is room for one more after the `len` that are there, of the type
+        // that `ops` is for.
         let error = unsafe {
             let at = self.start.add(self.len * self.ops.size);
             read_one(self.ops, at, value)
@@ -3334,7 +3342,7 @@ unsafe fn read_one(
     value: &mut Supplied<'_>,
 ) -> Option<Box<InputErrorParts>> {
     if let How::Code { read, .. } = ops.how {
-        // SAFETY: as above.
+        // SAFETY: as above, and `coded_of` has the function from the type of `ops`.
         return unsafe { read(to, value) };
     }
     // SAFETY: as above.
@@ -3366,7 +3374,8 @@ unsafe fn read_into(
         }
         _ => (ops, None),
     };
-    // SAFETY: as above.
+    // SAFETY: there is room for a value of the type of these `ops`, also if they are of
+    // what is in an `Option`, and what is in them was made for that type.
     let error = unsafe {
         match &ops.how {
             How::Code { read, .. } => read(to, value),
