@@ -65,7 +65,7 @@ fn execute(
         .variables(Variables::from_value(variables));
     let response = schema.execute(request).now_or_never().unwrap();
     assert_eq!(response.errors, []);
-    response.data.into_json().unwrap()
+    serde_json::to_value(response.data).unwrap()
 }
 
 /// The conditions of `Other` do not look at a variable that `This` does not have,

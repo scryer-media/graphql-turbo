@@ -272,7 +272,7 @@ async fn a_document_with_differing_directives_is_refused() {
 async fn without_the_check_it_is_an_error_of_the_field() {
     for document in DIFFERING {
         for (response, ran) in run(document, ValidationMode::Fast, 64).await {
-            let data = response.data.clone().into_json().unwrap();
+            let data = serde_json::to_value(&response.data).unwrap();
             assert_eq!(data["maybe"], serde_json::Value::Null, "{document}");
             assert!(data.is_object(), "{document}");
             assert_eq!(response.errors.len(), 1, "{document}: {response:?}");

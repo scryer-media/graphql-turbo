@@ -1194,7 +1194,7 @@ mod closed {
     async fn data(schema: &AnyExecutor, query: &str, admin: bool) -> serde_json::Value {
         let request = Request::new(query).data(IsAdmin(admin));
         let response = schema.execute(request).await;
-        response.into_result().unwrap().data.into_json().unwrap()
+        serde_json::to_value(response.into_result().unwrap().data).unwrap()
     }
 
     fn names(list: &serde_json::Value) -> Vec<&str> {
