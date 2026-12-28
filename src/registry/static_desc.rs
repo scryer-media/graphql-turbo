@@ -1263,6 +1263,7 @@ impl Registry {
     ) {
         let field = add_field(fields, name, self.create_any_type(ty));
         field.type_index = self.recent.last;
+        field.name_is_checked = true;
         field.sure = ty.is_sure();
         self.add_desc_inputs(&mut field.args, args);
         field.description = text(description).map(Text::Borrowed);
@@ -1303,6 +1304,7 @@ impl Registry {
     ) {
         let value = add_input_value(values, name, self.create_any_type(ty));
         value.type_index = self.recent.last;
+        value.name_is_checked = true;
         value.description = text(description).map(Text::Borrowed);
         value.default_value = more.default_value.map(|value| match value {
             DefaultValue::Text(text) => Text::Borrowed(text),

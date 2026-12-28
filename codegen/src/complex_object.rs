@@ -12,7 +12,7 @@ use crate::{
     schema_only, static_desc,
     table::Table,
     utils::{
-        GeneratorResult, Names, allow_signatures, get_crate_path, get_type_path_and_name,
+        GeneratorResult, Named, Names, allow_signatures, get_crate_path, get_type_path_and_name,
         parse_graphql_attrs, remove_graphql_attrs,
     },
 };
@@ -41,7 +41,7 @@ pub fn generate(
         rename_args: object_args.rename_args,
         guard: object_args.guard.as_ref(),
         complex: true,
-        names: Names::of("a field"),
+        names: Names::of(Named::Field),
         table: Table::new(&crate_name, mode),
         fields: Vec::new(),
         entries,

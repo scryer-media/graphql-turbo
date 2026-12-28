@@ -617,10 +617,12 @@ impl Registry {
                     let at = at.member(value);
                     let location = __DirectiveLocation::ENUM_VALUE;
                     self.check_directives(at, location, &meta.directive_invocations)?;
-                    if matches!(value.as_ref(), "true" | "false" | "null") {
-                        return Err(SchemaError::ReservedName { at: at.to_string() });
+                    if !meta.name_is_checked {
+                        if matches!(value.as_ref(), "true" | "false" | "null") {
+                            return Err(SchemaError::ReservedName { at: at.to_string() });
+                        }
+                        check_name(value, at)?;
                     }
-                    check_name(value, at)?;
                 }
                 enum_values.is_empty()
             }
@@ -681,7 +683,9 @@ impl Registry {
 
     fn check_field(&self, parent: &str, field: &MetaField) -> Result {
         let at = SchemaCoordinate::Type(parent).member(&field.name);
-        check_name(&field.name, at)?;
+        if !field.name_is_checked {
+            check_name(&field.name, at)?;
+        }
         if matches!(
             self.known_type(at, field.concrete_type(self), &field.ty)?,
             MetaType::InputObject { .. }
@@ -788,7 +792,9 @@ impl Registry {
     }
 
     fn check_input_value(&self, value: &MetaInputValue, at: SchemaCoordinate<'_>) -> Result {
-        check_name(&value.name, at)?;
+        if !value.name_is_checked {
+            check_name(&value.name, at)?;
+        }
         let location = match at {
             SchemaCoordinate::Member { .. } => __DirectiveLocation::INPUT_FIELD_DEFINITION,
             _ => __DirectiveLocation::ARGUMENT_DEFINITION,
@@ -1169,12 +1175,74 @@ fn check_name(name: &str, at: SchemaCoordinate<'_>) -> Result {
     if name.starts_with("__") {
         return Err(SchemaError::ReservedName { at: at.to_string() });
     }
-    let mut bytes = name.bytes();
-    let is_start = |byte: u8| byte == b'_' || byte.is_ascii_alphabetic();
-    let is_name = bytes.next().is_some_and(is_start)
-        && bytes.all(|byte| is_start(byte) || byte.is_ascii_digit());
-    match is_name {
+    match is_name(name.as_bytes()) {
         true => Ok(()),
         false => Err(SchemaError::InvalidName { at: at.to_string() }),
+    }
+}
+
+/// Whether it is a `Name` of the specification. It looks at eight bytes at a time.
+fn is_name(name: &[u8]) -> bool {
+    if name.first().is_none_or(u8::is_ascii_digit) {
+        return false;
+    }
+    let (words, rest) = name.as_chunks::<8>();
+    let end = match (name.last_chunk::<8>(), name.first_chunk::<4>()) {
+        // The last word may have some of the bytes of the one before it.
+        (Some(end), _) => u64::from_le_bytes(*end),
+        (None, Some(start)) => {
+            let end = name.last_chunk::<4>().copied().unwrap_or(*start);
+            u64::from(u32::from_le_bytes(*start)) << 32 | u64::from(u32::from_le_bytes(end))
+        }
+        (None, None) => {
+            let mut word = [b'_'; 8];
+            word.iter_mut().zip(rest).for_each(|(to, from)| *to = *from);
+            u64::from_le_bytes(word)
+        }
+    };
+    words
+        .iter()
+        .all(|word| has_name_bytes(u64::from_le_bytes(*word)))
+        && has_name_bytes(end)
+}
+
+/// Whether all bytes of the word are letters of ASCII, digits or `_`.
+fn has_name_bytes(word: u64) -> bool {
+    const ONES: u64 = u64::from_le_bytes([1; 8]);
+    const HIGH: u64 = ONES << 7;
+    if word & HIGH != 0 {
+        return false;
+    }
+    // No byte is over 0x7f, so that no sum goes into the next byte. The high bit of each
+    // says whether the byte is at least that large.
+    let from = |word: u64, byte: u8| word + ONES * u64::from(0x80 - byte);
+    let within = |word, first: u8, last: u8| from(word, first) & !from(word, last + 1);
+    let letters = within(word | (ONES * 0x20), b'a', b'z');
+    let others = within(word, b'0', b'9') | within(word, b'_', b'_');
+    (letters | others) & HIGH == HIGH
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each byte at each place of names of each length.
+    #[test]
+    fn names() {
+        assert!(!is_name(b""));
+        for length in 1..=20 {
+            for at in 0..length {
+                for byte in 0..=u8::MAX {
+                    let mut name = b"aZ_z0A9b8Yq_x7Kc1_dE"[..length].to_vec();
+                    name[at] = byte;
+                    let is_right = match byte {
+                        b'a'..=b'z' | b'A'..=b'Z' | b'_' => true,
+                        b'0'..=b'9' => at > 0,
+                        _ => false,
+                    };
+                    assert_eq!(is_name(&name), is_right, "{byte} at {at} of {length}");
+                }
+            }
+        }
     }
 }

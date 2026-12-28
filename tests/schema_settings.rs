@@ -12,7 +12,7 @@ use futures_util::Stream;
 use graphql_turbo::{
     Bytes, CustomDirective, Directive, EmptyMutation, EmptySubscription, Enum, ErrorCode, Executor,
     ID, InputType, InputValueError, InputValueResult, IntWidth, PathSegment, Request, Response,
-    SDLExportOptions, SchemaError, SimpleObject, Value, Variables,
+    SDLExportOptions, SchemaError, SimpleObject, TypeName, Value, Variables,
     dynamic::{self, FieldFuture, FieldValue, InputValue, TypeRef},
     registry::{MetaDirectiveInvocation, MetaType, Registry, Text},
     value,
@@ -739,10 +739,17 @@ extend schema @link(
     assert_eq!(made(shareable()).finish().map(drop), Err(unknown()));
 }
 
+/// The macro does not see its name.
 #[derive(SimpleObject)]
-#[graphql(name = "__Type")]
+#[graphql(name_type)]
 struct Taken {
     a: i32,
+}
+
+impl TypeName for Taken {
+    fn type_name() -> std::borrow::Cow<'static, str> {
+        "__Type".into()
+    }
 }
 
 struct GivesTaken;

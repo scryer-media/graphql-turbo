@@ -123,6 +123,173 @@ fn arguments_of_a_type() {
     }
 }
 
+/// It was an error when the schema was built.
+#[test]
+fn names_that_no_schema_can_have() {
+    const LETTERS: &str = "a name has the letters `a` to `z` and `A` to `Z`, `_`, and digits \
+                           after the first of these";
+    const RESERVED: &str = "names with `__` in front are for introspection";
+    use MacroKind::*;
+    for (kind, args, item, named, why) in [
+        (
+            SimpleObject,
+            "",
+            "#[graphql(name = \"A-b\")] struct A { a: i32 }",
+            "`A-b` cannot be the name of a type",
+            LETTERS,
+        ),
+        (
+            SimpleObject,
+            "",
+            "#[graphql(name = \"__A\")] struct A { a: i32 }",
+            "`__A` cannot be the name of a type",
+            RESERVED,
+        ),
+        (
+            SimpleObject,
+            "",
+            "struct A { #[graphql(name = \"\")] a: i32 }",
+            "`` cannot be the name of a field",
+            LETTERS,
+        ),
+        (
+            SimpleObject,
+            "",
+            "struct A { é: i32 }",
+            "`é` cannot be the name of a field",
+            LETTERS,
+        ),
+        (
+            SimpleObject,
+            "",
+            "#[graphql(concrete(name = \"1st\", params(i32)))] struct A<T> { a: T }",
+            "`1st` cannot be the name of a type",
+            LETTERS,
+        ),
+        (
+            InputObject,
+            "",
+            "struct A { #[graphql(name = \"1st\")] a: i32 }",
+            "`1st` cannot be the name of a field",
+            LETTERS,
+        ),
+        (
+            InputObject,
+            "",
+            "#[graphql(input_name = \"a b\")] struct A { a: i32 }",
+            "`a b` cannot be the name of a type",
+            LETTERS,
+        ),
+        (
+            OneofObject,
+            "",
+            "enum A { #[graphql(name = \"__b\")] B(i32) }",
+            "`__b` cannot be the name of a field",
+            RESERVED,
+        ),
+        (
+            Enum,
+            "",
+            "enum A { #[graphql(name = \"true\")] B }",
+            "`true` cannot be the name of an item",
+            "it is a value of its own",
+        ),
+        (
+            Enum,
+            "",
+            "enum A { #[graphql(name = \"B.C\")] B }",
+            "`B.C` cannot be the name of an item",
+            LETTERS,
+        ),
+        (
+            Union,
+            "",
+            "#[graphql(name = \"A!\")] enum A { B(B) }",
+            "`A!` cannot be the name of a type",
+            LETTERS,
+        ),
+        (
+            Interface,
+            "",
+            "#[graphql(field(name = \"a-b\", method = \"a\", ty = \"i32\"))] enum A { B(B) }",
+            "`a-b` cannot be the name of a field",
+            LETTERS,
+        ),
+        (
+            Interface,
+            "",
+            "#[graphql(field(name = \"a\", ty = \"i32\", arg(name = \"1b\", ty = \"i32\")))] enum A { B(B) }",
+            "`1b` cannot be the name of an argument",
+            LETTERS,
+        ),
+        (
+            Object,
+            "name = \"__Type\"",
+            "impl A { fn a(&self) -> i32 { 1 } }",
+            "`__Type` cannot be the name of a type",
+            RESERVED,
+        ),
+        (
+            Object,
+            "",
+            "impl A { #[graphql(name = \"__type\")] fn a(&self) -> i32 { 1 } }",
+            "`__type` cannot be the name of a field",
+            RESERVED,
+        ),
+        (
+            Object,
+            "",
+            "impl A { #[cfg(a)] #[graphql(name = \"a b\")] fn a(&self) -> i32 { 1 } }",
+            "`a b` cannot be the name of a field",
+            LETTERS,
+        ),
+        (
+            Object,
+            "",
+            "impl A { fn a(&self, #[graphql(name = \"b:\")] b: i32) -> i32 { 1 } }",
+            "`b:` cannot be the name of an argument",
+            LETTERS,
+        ),
+        (
+            Subscription,
+            "",
+            "impl A { #[graphql(name = \"a/b\")] async fn a(&self) -> impl Stream<Item = i32> { b() } }",
+            "`a/b` cannot be the name of a field",
+            LETTERS,
+        ),
+        (
+            Scalar,
+            "name = \"Da-te\"",
+            "impl ScalarType for A {}",
+            "`Da-te` cannot be the name of a type",
+            LETTERS,
+        ),
+        (
+            NewType,
+            "",
+            "#[graphql(name = \"2d\")] struct A(i32);",
+            "`2d` cannot be the name of a type",
+            LETTERS,
+        ),
+        (
+            TypeDirective,
+            "location = \"Object\", name = \"a b\"",
+            "fn a() {}",
+            "`a b` cannot be the name of a directive",
+            LETTERS,
+        ),
+    ] {
+        assert_eq!(
+            errors(kind, args, item),
+            [format!("{named}: {why}")],
+            "{item}"
+        );
+    }
+    // The names of introspection are those of the library.
+    let item = "#[graphql(internal, name = \"__A\")] struct A { _a1: i32 }";
+    assert_eq!(errors(SimpleObject, "", item), [""; 0]);
+}
+
 #[test]
 fn arguments_of_fields_are_read_with_those_of_the_type() {
     let item = "#[graphql(foo)] #[graphql(name = \"B\")] #[graphql]

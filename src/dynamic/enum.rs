@@ -132,6 +132,7 @@ impl Enum {
                     inaccessible: item.inaccessible,
                     tags: item.tags.clone(),
                     directive_invocations: to_meta_directive_invocation(item.directives.clone()),
+                    name_is_checked: false,
                 },
             );
         }

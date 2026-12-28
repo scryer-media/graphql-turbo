@@ -25,9 +25,9 @@ use check::INTROSPECTION_TYPES;
 pub use check::SchemaError;
 pub use coordinate::{SchemaCoordinate, SchemaCoordinateError, SchemaElement};
 pub use export_sdl::SDLExportOptions;
+pub use static_desc::*;
 #[doc(hidden)]
 pub(crate) use static_desc::{Kept, Texts};
-pub use static_desc::*;
 #[doc(hidden)]
 pub use type_index::TypeIndex;
 
@@ -252,6 +252,9 @@ pub struct MetaInputValue {
     pub pattern: Option<Text>,
     /// Custom directive invocations
     pub directive_invocations: Vec<MetaDirectiveInvocation>,
+    /// Whether a macro has seen that the name is one, so that nobody looks again.
+    #[doc(hidden)]
+    pub name_is_checked: bool,
 }
 
 impl MetaInputValue {
@@ -269,6 +272,7 @@ impl MetaInputValue {
             is_secret: false,
             pattern: None,
             directive_invocations: Vec::new(),
+            name_is_checked: false,
         }
     }
 }
@@ -381,6 +385,9 @@ pub struct MetaField {
     /// `OutputType` that is written by hand may give any object.
     #[doc(hidden)]
     pub sure: bool,
+    /// Whether a macro has seen that the name is one, so that nobody looks again.
+    #[doc(hidden)]
+    pub name_is_checked: bool,
 }
 
 /// Inserts a field into a type's field map and returns it for further setup.
@@ -418,6 +425,7 @@ pub fn add_input<'a, T: InputType>(
     }
     let value = add_input_value(values, name, ty);
     value.type_index = type_index;
+    value.name_is_checked = true;
     value.is_secret = T::TYPE_REF.is_secret();
     value
 }
@@ -455,6 +463,7 @@ impl MetaField {
             directive_invocations: Vec::new(),
             requires_scopes: Vec::new(),
             sure: false,
+            name_is_checked: false,
         }
     }
 }
@@ -468,6 +477,9 @@ pub struct MetaEnumValue {
     pub inaccessible: bool,
     pub tags: Vec<Text>,
     pub directive_invocations: Vec<MetaDirectiveInvocation>,
+    /// Whether a macro has seen that the name is one, so that nobody looks again.
+    #[doc(hidden)]
+    pub name_is_checked: bool,
 }
 
 impl MetaEnumValue {
@@ -480,6 +492,7 @@ impl MetaEnumValue {
             inaccessible: false,
             tags: Vec::new(),
             directive_invocations: Vec::new(),
+            name_is_checked: false,
         }
     }
 }
@@ -540,6 +553,7 @@ pub fn enum_values(defs: &[EnumValueDef]) -> IndexMap<Text, MetaEnumValue> {
                 inaccessible: def.inaccessible,
                 tags: def.tags.iter().copied().map(Text::Borrowed).collect(),
                 directive_invocations: Vec::new(),
+                name_is_checked: true,
             };
             (Text::Borrowed(def.name), value)
         })
@@ -1648,7 +1662,8 @@ impl Registry {
                     tags: Default::default(),
                     is_secret: false,
                     pattern: None,
-                    directive_invocations: vec![]
+                    directive_invocations: vec![],
+                    name_is_checked: false,
                 });
                 args
             },
@@ -1680,7 +1695,8 @@ impl Registry {
                     tags: Default::default(),
                     is_secret: false,
                     pattern: None,
-                    directive_invocations: vec![]
+                    directive_invocations: vec![],
+                    name_is_checked: false,
                 });
                 args
             },
@@ -1722,6 +1738,7 @@ impl Registry {
                         is_secret: false,
                         pattern: None,
                         directive_invocations: vec![],
+                        name_is_checked: false,
                     },
                 );
                 args
@@ -1753,6 +1770,7 @@ impl Registry {
                         is_secret: false,
                         pattern: None,
                         directive_invocations: vec![],
+                        name_is_checked: false,
                     },
                 );
                 args
@@ -2106,6 +2124,7 @@ impl Registry {
         }
         let field = add_field(fields, name, created);
         field.type_index = type_index;
+        field.name_is_checked = true;
         field.sure = ty.is_sure();
         field
     }
@@ -2121,6 +2140,7 @@ impl Registry {
     ) -> &'a mut MetaField {
         let mut field = MetaField::new(name, self.create_type_by_ref(ty));
         field.type_index = self.recent.last;
+        field.name_is_checked = true;
         field.sure = ty.is_sure();
         let index = fields.len();
         fields.push((Text::Borrowed(name), field));
@@ -2606,6 +2626,7 @@ impl Registry {
                     directive_invocations: vec![],
                     requires_scopes: vec![],
                     sure: false,
+                    name_is_checked: false,
                 },
             );
         }
@@ -2648,6 +2669,7 @@ impl Registry {
                                     is_secret: false,
                                     pattern: None,
                                     directive_invocations: vec![],
+                                    name_is_checked: false,
                                 },
                             );
                             args
@@ -2670,6 +2692,7 @@ impl Registry {
                         directive_invocations: vec![],
                         requires_scopes: vec![],
                         sure: false,
+                        name_is_checked: false,
                     },
                 );
             }
@@ -2725,6 +2748,7 @@ impl Registry {
                     directive_invocations: vec![],
                     requires_scopes: vec![],
                     sure: false,
+                    name_is_checked: false,
                 },
             );
 
@@ -2752,6 +2776,7 @@ impl Registry {
                                 is_secret: false,
                                 pattern: None,
                                 directive_invocations: vec![],
+                                name_is_checked: false,
                             },
                         );
                         args
@@ -2774,6 +2799,7 @@ impl Registry {
                     directive_invocations: vec![],
                     requires_scopes: vec![],
                     sure: false,
+                    name_is_checked: false,
                 },
             );
         }
@@ -2813,6 +2839,7 @@ impl Registry {
                             directive_invocations: vec![],
                             requires_scopes: vec![],
                             sure: false,
+                            name_is_checked: false,
                         },
                     );
                     fields

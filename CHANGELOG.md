@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A name that no schema can have is an error of the compiler where a macro sees it: that of
+  a type, a field, an argument, a directive or an enum item, given with `name` or made from
+  the one in Rust. It was `SchemaError::InvalidName` or `ReservedName` from `finish`, which
+  is still so for `name_type` and for a dynamic schema. `MetaField`, `MetaInputValue` and
+  `MetaEnumValue` have a new hidden field, `name_is_checked`: use `new` to make one.
 - axum, actix-web: each part of a `multipart/mixed` response has its result as the
   `payload`, as the protocol `subscriptionSpec=1.0` says: `{"payload":{"data":…}}`, and
   not `{"data":…}`. This is so for results with errors and for the one part of a query

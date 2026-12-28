@@ -1242,6 +1242,7 @@ extend schema @link(
                         is_secret: false,
                         pattern: None,
                         directive_invocations: vec![],
+                        name_is_checked: false,
                     },
                 ),
                 (
@@ -1259,6 +1260,7 @@ extend schema @link(
                         is_secret: false,
                         pattern: None,
                         directive_invocations: vec![],
+                        name_is_checked: false,
                     },
                 ),
             ]
@@ -1443,6 +1445,7 @@ schema {
                     is_secret: false,
                     pattern: None,
                     directive_invocations: invocations(&value.directives),
+                    name_is_checked: false,
                 };
                 (text_of(&value.name), input)
             })

@@ -131,6 +131,7 @@ impl InputValue {
             is_secret: self.secret,
             pattern: None,
             directive_invocations: to_meta_directive_invocation(self.directives.clone()),
+            name_is_checked: false,
         }
     }
 
