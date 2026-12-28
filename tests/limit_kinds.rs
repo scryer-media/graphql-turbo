@@ -139,6 +139,13 @@ fn uses(kind: LimitKind, count: usize) -> Request {
         LimitKind::Depth => nested(count - 1),
         LimitKind::Aliases => format!("{{ {} }}", "a: value ".repeat(count)),
         LimitKind::RecursiveDepth => nested(count),
+        LimitKind::NestedSelections => {
+            format!(
+                "{}{{ value }}{}",
+                "{ ... ".repeat(count),
+                " }".repeat(count)
+            )
+        }
         LimitKind::Selections => {
             let (spreads, fields) = (count / 250, count % 250);
             let fragment = format!("fragment F on Query {{ {} }}", "value ".repeat(249));
@@ -196,6 +203,7 @@ fn limited(kind: LimitKind, limit: usize) -> [AnyExecutor; 2] {
         LimitKind::Depth => both!(.limit_depth(limit)),
         LimitKind::Aliases => both!(.limit_aliases(limit)),
         LimitKind::RecursiveDepth => both!(.limit_recursive_depth(limit)),
+        LimitKind::NestedSelections => both!(.limit_nested_selections(limit)),
         LimitKind::Selections => both!(.limit_selections(limit)),
         LimitKind::DocumentItems => both!(.limit_document_items(limit)),
         LimitKind::Directives => both!(.limit_directives(limit)),
@@ -284,6 +292,7 @@ async fn each_limit_has_a_default() {
             LimitKind::Complexity | LimitKind::Aliases => (both!(), usize::MAX),
             LimitKind::Depth => (both!(), usize::MAX),
             LimitKind::RecursiveDepth => (both!(), 32),
+            LimitKind::NestedSelections => (both!(), 128),
             LimitKind::Selections | LimitKind::DocumentItems => (both!(), 50_000),
             LimitKind::Directives => (both!(), 32),
             LimitKind::NestedDirectives => (both!(), 64),
@@ -321,6 +330,7 @@ async fn the_larger_of_each_setter_and_its_safe_maximum() {
             LimitKind::Complexity | LimitKind::Depth | LimitKind::Aliases => None,
             LimitKind::Directives | LimitKind::IntrospectionDepth => None,
             LimitKind::RecursiveDepth => Some(32),
+            LimitKind::NestedSelections => Some(128),
             LimitKind::Selections | LimitKind::ExecutionErrors => Some(500_000),
             LimitKind::DocumentItems => Some(1_000_000),
             LimitKind::NestedDirectives => Some(64),
@@ -331,10 +341,15 @@ async fn the_larger_of_each_setter_and_its_safe_maximum() {
             kind => panic!("the safe maximum of {kind:?} is missing"),
         };
         let more = safe_max.unwrap_or(1_000) + 1;
-        for (setter, expected) in [
-            (500, safe_max.map(|max| max.max(500))),
-            (more, safe_max.map(|_| more)),
-        ] {
+        let setters = match kind {
+            // It cannot be more than the safe maximum.
+            LimitKind::NestedSelections => [(100, safe_max), (128, safe_max)],
+            _ => [
+                (500, safe_max.map(|max| max.max(500))),
+                (more, safe_max.map(|_| more)),
+            ],
+        };
+        for (setter, expected) in setters {
             for schema in limited(kind, setter) {
                 for (mode, limit) in [(Strict, Some(setter)), (SafeMax, expected)] {
                     let response = schema
@@ -357,6 +372,7 @@ async fn the_larger_of_each_setter_and_its_safe_maximum() {
 async fn a_request_is_refused_beyond_the_safe_maximum() {
     for (kind, limit) in [
         (LimitKind::RecursiveDepth, 32),
+        (LimitKind::NestedSelections, 128),
         (LimitKind::NestedDirectives, 64),
         (LimitKind::Selections, 500_000),
         (LimitKind::DocumentItems, 1_000_000),

@@ -16,10 +16,10 @@ fn too_many(column: u32) -> Error {
 #[track_caller]
 fn check(query: &str, items: usize, last: u32) {
     let mut budget = ItemBudget::new(items + 3);
-    parse_query_within(query, &mut budget).unwrap();
+    parse_query_within(query, &mut budget, MAX_NESTED_SELECTIONS).unwrap();
     assert_eq!(budget.left(), 3, "{query}");
     let mut budget = ItemBudget::new(items - 1);
-    let error = parse_query_within(query, &mut budget).unwrap_err();
+    let error = parse_query_within(query, &mut budget, MAX_NESTED_SELECTIONS).unwrap_err();
     assert_eq!(error, too_many(last), "{query}");
     assert_eq!(budget.left(), 0);
 }

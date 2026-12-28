@@ -72,6 +72,7 @@ impl Settings {
     ///
     /// Returns the first rule that the schema breaks.
     pub(crate) fn finish(self, mut registry: Registry) -> Result<Finished, SchemaError> {
+        self.limits.check_nesting()?;
         // Types that are registered late are there whether something uses them or not.
         registry.take_all_back();
         registry.description = self.description;
@@ -316,10 +317,14 @@ macro_rules! shared_setters {
             self
         }
 
-        /// Set the maximum recursive depth a query can have. (default: 32)
+        /// Set how many fields with selections can be in each other. (default: 32)
         ///
-        /// If the value is too large, stack overflow may occur, usually `32` is
-        /// enough.
+        /// Fragments do not count: a field is as deep in one as with the fragment written
+        /// out. [`limit_nested_selections`](Self::limit_nested_selections) is for both.
+        ///
+        /// The fields are on the stack together, with what each extension that has
+        /// [`Extension::resolve`](crate::extensions::Extension::resolve) takes there. If the
+        /// value is too large, that overflows, first in a build without optimizations.
         ///
         /// ```
         /// use graphql_turbo::*;
@@ -342,6 +347,42 @@ macro_rules! shared_setters {
         #[must_use]
         pub fn limit_recursive_depth(mut self, depth: usize) -> Self {
             self.$($settings).+.limits.recursive_depth = depth;
+            self
+        }
+
+        /// Set how many selection sets can be in each other, of fields, of inline fragments
+        /// and of fragments that are spread. (default: 128)
+        ///
+        /// Those of fields have a limit of their own,
+        /// [`limit_recursive_depth`](Self::limit_recursive_depth). An operation with more is
+        /// refused with the code
+        /// [`ErrorCode::TooManyNestedSelections`](crate::ErrorCode::TooManyNestedSelections).
+        ///
+        /// It can be 128 at most. `finish` returns
+        /// [`SchemaError::LimitTooLarge`](crate::SchemaError::LimitTooLarge) for more.
+        ///
+        /// ```
+        /// use graphql_turbo::*;
+        /// # struct Query;
+        /// # #[Object]
+        /// # impl Query {
+        /// #     async fn me(&self) -> Query { Query }
+        /// #     async fn value(&self) -> i32 { 1 }
+        /// # }
+        ///
+        /// # tokio::runtime::Runtime::new().unwrap().block_on(async {
+        /// let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+        ///     .limit_nested_selections(2)
+        ///     .finish()
+        ///     .unwrap();
+        /// let response = schema.execute("{ me { ... { ... { value } } } }").await;
+        /// let error = &response.errors[0];
+        /// assert_eq!(error.code, Some(ErrorCode::TooManyNestedSelections));
+        /// # });
+        /// ```
+        #[must_use]
+        pub fn limit_nested_selections(mut self, depth: usize) -> Self {
+            self.$($settings).+.limits.nested_selections = depth;
             self
         }
 

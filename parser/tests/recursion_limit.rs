@@ -3,26 +3,55 @@
 
 use graphql_turbo_parser::*;
 
-/// The error of the nesting that is one too deep, at a column of the only line.
-fn too_deep(column: usize) -> Error {
-    Error::RecursionLimitExceeded {
-        pos: Pos {
-            line: 1,
-            column: column.try_into().unwrap(),
-        },
+/// A column of the only line.
+fn at(column: usize) -> Pos {
+    Pos {
+        line: 1,
+        column: column.try_into().unwrap(),
     }
+}
+
+/// The error of the value or type that is one too deep.
+fn too_deep(column: usize) -> Error {
+    Error::RecursionLimitExceeded { pos: at(column) }
+}
+
+/// The error of the selection set that is one too deep.
+fn too_many_nested(column: usize) -> Error {
+    Error::TooManyNestedSelections { pos: at(column) }
 }
 
 #[test]
 fn test_recursion_limit() {
     for open in ["{a", "{...", "{...on A"] {
         let query = |depth| format!("{}{{b}}{}", open.repeat(depth), "}".repeat(depth));
-        parse_query(query(64)).unwrap();
+        parse_query(query(128)).unwrap();
         assert_eq!(
-            parse_query(query(65)).unwrap_err(),
-            too_deep(65 * open.len() + 1)
+            parse_query(query(129)).unwrap_err(),
+            too_many_nested(129 * open.len() + 1)
+        );
+        let in_fragment = |depth| format!("{{...F}}fragment F on A{}", query(depth));
+        parse_query(in_fragment(128)).unwrap();
+        assert_eq!(
+            parse_query(in_fragment(129)).unwrap_err(),
+            too_many_nested(129 * open.len() + 22)
         );
     }
+}
+
+#[test]
+fn test_recursion_limit_of_the_caller() {
+    let query = |depth| format!("{}{{b}}{}", "{a".repeat(depth), "}".repeat(depth));
+    let parse = |depth, nesting| {
+        parse_query_within(&query(depth), &mut ItemBudget::default(), nesting).map(|_| ())
+    };
+    assert_eq!(parse(0, 0), Ok(()));
+    assert_eq!(parse(1, 0), Err(too_many_nested(3)));
+    assert_eq!(parse(5, 5), Ok(()));
+    assert_eq!(parse(6, 5), Err(too_many_nested(13)));
+    // No more than there is stack for.
+    assert_eq!(parse(128, usize::MAX), Ok(()));
+    assert_eq!(parse(129, usize::MAX), Err(too_many_nested(259)));
 }
 
 fn nested_value(depth: usize, open: &str, close: &str) -> String {
@@ -33,25 +62,25 @@ fn nested_value(depth: usize, open: &str, close: &str) -> String {
 fn test_value_recursion_limit() {
     for (open, close) in [("{b:", "}"), ("[", "]")] {
         let query = |depth| format!("{{a(x:{})}}", nested_value(depth, open, close));
-        parse_query(query(64)).unwrap();
+        parse_query(query(127)).unwrap();
         assert_eq!(
-            parse_query(query(65)).unwrap_err(),
-            too_deep(65 * open.len() + 6)
+            parse_query(query(128)).unwrap_err(),
+            too_deep(128 * open.len() + 6)
         );
         // Without a value in it, one more is fine.
-        parse_query(query(65).replace("b:1", "").replace('1', "")).unwrap();
+        parse_query(query(128).replace("b:1", "").replace('1', "")).unwrap();
     }
 }
 
 #[test]
 fn test_const_value_recursion_limit() {
     let query = |depth| format!("query($v:T={}){{a}}", nested_value(depth, "[", "]"));
-    parse_query(query(64)).unwrap();
-    assert_eq!(parse_query(query(65)).unwrap_err(), too_deep(77));
+    parse_query(query(127)).unwrap();
+    assert_eq!(parse_query(query(128)).unwrap_err(), too_deep(140));
 
     let schema = |depth| format!("type A{{b(c:D={}):E}}", nested_value(depth, "{b:", "}"));
-    parse_schema(schema(64)).unwrap();
-    assert_eq!(parse_schema(schema(65)).unwrap_err(), too_deep(209));
+    parse_schema(schema(127)).unwrap();
+    assert_eq!(parse_schema(schema(128)).unwrap_err(), too_deep(398));
 }
 
 #[test]
@@ -73,10 +102,10 @@ fn test_type_recursion_limit() {
 /// the usual size.
 #[test]
 fn test_nesting_does_not_use_up_the_stack() {
-    let deepest = |value: &str| format!("{}{{a(x:{value})}}{}", "{a".repeat(64), "}".repeat(64));
+    let deepest = |value: &str| format!("{}{{a(x:{value})}}{}", "{a".repeat(128), "}".repeat(128));
     let run = move || {
-        parse_query(deepest(&nested_value(64, "{b: ", "}"))).unwrap();
-        parse_query(deepest(&nested_value(64, "[", "]"))).unwrap();
+        parse_query(deepest(&nested_value(127, "{b: ", "}"))).unwrap();
+        parse_query(deepest(&nested_value(127, "[", "]"))).unwrap();
         for deep in ["[", "{a:"] {
             let deep = deep.repeat(100_000);
             for query in [
@@ -91,7 +120,7 @@ fn test_nesting_does_not_use_up_the_stack() {
             assert!(matches!(error, Error::RecursionLimitExceeded { .. }));
         }
         let error = parse_query("{a".repeat(100_000)).unwrap_err();
-        assert_eq!(error, too_deep(131));
+        assert_eq!(error, too_many_nested(259));
         let deep = "[".repeat(100_000);
         assert_eq!(
             parse_query(format!("query($v:{deep}")).unwrap_err(),

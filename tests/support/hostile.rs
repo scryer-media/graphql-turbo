@@ -18,6 +18,7 @@ pub mod limits {
     pub const EXECUTION_ERRORS: usize = 200;
     pub const VALIDATION_ERRORS: usize = 20;
     pub const RECURSIVE_DEPTH: usize = 24;
+    pub const NESTED_SELECTIONS: usize = 64;
     pub const WAITING: usize = 16 * 1024;
 }
 
@@ -35,6 +36,7 @@ macro_rules! with_limits {
             .limit_execution_errors(limits::EXECUTION_ERRORS)
             .limit_validation_errors(limits::VALIDATION_ERRORS)
             .limit_recursive_depth(limits::RECURSIVE_DEPTH)
+            .limit_nested_selections(limits::NESTED_SELECTIONS)
             .limit_waiting(limits::WAITING)
     }};
 }
@@ -145,7 +147,11 @@ fn shapes() -> Vec<(&'static str, Make, Vec<(usize, Outcome)>)> {
         ), vec![(3, Data), (10, Data), (30, Refused(RecursionLimitExceeded)), (2_000, Refused(RecursionLimitExceeded))]),
         ("fragments that multiply", |n| plain(
             format!("{{ item {{ ...F0 }} }}{}", fragments(n, 2))
-        ), vec![(3, Data), (8, Data), (11, Refused(TooManySelections)), (20, Refused(RecursionLimitExceeded))]),
+        ), vec![(3, Data), (8, Data), (11, Refused(TooManySelections)), (20, Refused(TooManySelections)), (30, Refused(RecursionLimitExceeded))]),
+        ("fragments of nothing but the next one", |n| plain(format!(
+            "{{ item {{ ...N0 }} }}{} fragment N{n} on Item {{ id }}",
+            repeat(n, |at| format!(" fragment N{at} on Item {{ ...N{} }}", at + 1))
+        )), vec![(3, Data), (60, Data), (70, Refused(TooManyNestedSelections)), (2_000, Refused(TooManyNestedSelections))]),
         ("fragments in a ring", |n| plain(format!(
             "{{ item {{ ...R0 }} }}{}",
             repeat(n, |at| format!(" fragment R{at} on Item {{ id ...R{} }}", (at + 1) % n))
@@ -317,7 +323,7 @@ fn shapes() -> Vec<(&'static str, Make, Vec<(usize, Outcome)>)> {
             vec![(3, Data), (8, Refused(BadUserInput)), (20_000, Refused(BadUserInput))]),
         ("input objects in each other", |n| plain(format!(
             "{{ count(filter: {}{{}}{}) }}", "{ and: ".repeat(n), "}".repeat(n)
-        )), vec![(3, Data), (20, Data), (2_000, Refused(ParseFailed))]),
+        )), vec![(3, Data), (20, Data), (2_000, Refused(RecursionLimitExceeded))]),
         ("input objects in each other in a variable", |n| (
             "query($f: Filter!) { count(filter: $f) }".to_owned(),
             object([("f", (0..n).fold(no_variables(), |inner, _| object([("and", inner)])))]),

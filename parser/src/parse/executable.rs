@@ -11,26 +11,37 @@ use super::*;
 ///
 /// Fails if the query is not a valid GraphQL document, or if it has more than 50,000 items:
 /// definitions, selections, variables, arguments, directives, items of lists, fields of
-/// input objects, and lists of a type.
+/// input objects, and lists of a type. It also fails if selection sets or the lists of a type
+/// are nested deeper than 128, or lists and objects of a value deeper than 127.
 pub fn parse_query<T: AsRef<str>>(input: T) -> Result<ExecutableDocument> {
-    parse_query_within(input.as_ref(), &mut ItemBudget::default())
+    parse_query_within(
+        input.as_ref(),
+        &mut ItemBudget::default(),
+        MAX_NESTED_SELECTIONS,
+    )
 }
 
 /// Parse a GraphQL query document that has no more items than are left in `budget`, from
-/// which they are taken. Those that were read before an error are taken as well.
+/// which they are taken. Those that were read before an error are taken as well. Selection
+/// sets nest `nesting` levels deep, or [`MAX_NESTED_SELECTIONS`] if that is less.
 ///
 /// # Errors
 ///
 /// Fails if the query is not a valid GraphQL document, or if it has more items.
 #[doc(hidden)]
-pub fn parse_query_within(input: &str, budget: &mut ItemBudget) -> Result<ExecutableDocument> {
+pub fn parse_query_within(
+    input: &str,
+    budget: &mut ItemBudget,
+    nesting: usize,
+) -> Result<ExecutableDocument> {
     let mut cursor = Cursor::new(input, std::mem::replace(budget, ItemBudget::new(0)));
-    let document = executable_document(&mut cursor);
+    let nesting = nesting.min(MAX_NESTED_SELECTIONS);
+    let document = executable_document(&mut cursor, nesting);
     *budget = cursor.budget;
     document
 }
 
-fn executable_document(cursor: &mut Cursor<'_>) -> Result<ExecutableDocument> {
+fn executable_document(cursor: &mut Cursor<'_>, nesting: usize) -> Result<ExecutableDocument> {
     let mut anonymous: Option<Positioned<OperationDefinition>> = None;
     let mut named: IndexMap<Name, Positioned<OperationDefinition>> = IndexMap::default();
     let mut fragments: IndexMap<Name, Positioned<FragmentDefinition>> = IndexMap::default();
@@ -45,7 +56,7 @@ fn executable_document(cursor: &mut Cursor<'_>) -> Result<ExecutableDocument> {
             "subscription" => OperationType::Subscription,
             "fragment" => {
                 cursor.word()?;
-                let (name, fragment) = cursor.fragment_definition(description)?;
+                let (name, fragment) = cursor.fragment_definition(description, nesting)?;
                 match fragments.entry(name) {
                     Entry::Occupied(first) => {
                         return Err(Error::FragmentDuplicated {
@@ -67,7 +78,7 @@ fn executable_document(cursor: &mut Cursor<'_>) -> Result<ExecutableDocument> {
             _ => return Err(cursor.unexpected(Expected::ExecutableDefinition)),
         };
 
-        let (name, definition) = cursor.operation_definition(ty, description)?;
+        let (name, definition) = cursor.operation_definition(ty, description, nesting)?;
         let operation = Positioned::new(definition, pos);
         // The first of the operations that cannot be there next to this one.
         let other = match name {
@@ -126,6 +137,7 @@ impl Cursor<'_> {
         &mut self,
         ty: OperationType,
         description: Option<Positioned<String>>,
+        nesting: usize,
     ) -> Result<(Option<Name>, OperationDefinition)> {
         let mut name = None;
         let mut variable_definitions = Vec::new();
@@ -143,7 +155,7 @@ impl Cursor<'_> {
             ty,
             variable_definitions,
             directives,
-            selection_set: self.selection_set(MAX_RECURSION_DEPTH)?,
+            selection_set: self.selection_set(nesting)?,
         };
         Ok((name, definition))
     }
@@ -151,6 +163,7 @@ impl Cursor<'_> {
     fn fragment_definition(
         &mut self,
         description: Option<Positioned<String>>,
+        nesting: usize,
     ) -> Result<(Name, FragmentDefinition)> {
         if self.peek_word() == "on" {
             return Err(self.reserved_name());
@@ -163,7 +176,7 @@ impl Cursor<'_> {
             description,
             type_condition: Positioned::new(TypeCondition { on }, pos),
             directives: self.directives()?,
-            selection_set: self.selection_set(MAX_RECURSION_DEPTH)?,
+            selection_set: self.selection_set(nesting)?,
         };
         Ok((name, definition))
     }
@@ -219,7 +232,7 @@ impl Cursor<'_> {
     fn nested_selection_set(&mut self, remaining_depth: usize) -> Result<Positioned<SelectionSet>> {
         match remaining_depth.checked_sub(1) {
             Some(remaining_depth) => self.selection_set(remaining_depth),
-            None if self.peek() == Some(b'{') => Err(self.too_deep()),
+            None if self.peek() == Some(b'{') => Err(self.too_many_nested()),
             None => Err(self.unexpected(Expected::Punctuator('{'))),
         }
     }

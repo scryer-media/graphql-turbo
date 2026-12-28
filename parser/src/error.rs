@@ -67,8 +67,13 @@ pub enum Error {
     },
     /// The document does not contain any operation.
     MissingOperation,
-    /// Selection sets, values or types are nested too deep.
+    /// Values or types are nested too deep.
     RecursionLimitExceeded {
+        /// The position of the first one that is too deep.
+        pos: Pos,
+    },
+    /// Selection sets are nested too deep.
+    TooManyNestedSelections {
         /// The position of the first one that is too deep.
         pos: Pos,
     },
@@ -154,6 +159,7 @@ impl Error {
             | Self::MissingQueryRoot { pos }
             | Self::InputFieldDuplicated { pos, .. }
             | Self::RecursionLimitExceeded { pos }
+            | Self::TooManyNestedSelections { pos }
             | Self::TooManyItems { pos } => (Some(pos), None),
             Self::MultipleRoots { schema, pos, .. } => (Some(pos), Some(schema)),
             Self::MultipleOperations {
@@ -188,6 +194,9 @@ impl Display for Error {
             }
             Self::MissingOperation => f.write_str("document does not contain an operation"),
             Self::RecursionLimitExceeded { .. } => f.write_str("recursion limit exceeded."),
+            Self::TooManyNestedSelections { .. } => {
+                f.write_str("selection sets are nested too deep.")
+            }
             Self::TooManyItems { .. } => f.write_str("the document has too many items"),
         }
     }

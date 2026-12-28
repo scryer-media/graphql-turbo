@@ -2474,7 +2474,9 @@ subscription Tick { tick { __typename } }
 
 ### 查询的限制
 
-`limit_depth`、`limit_complexity`、`limit_recursive_depth`、`limit_directives`、`limit_nested_directives` 和 `limit_aliases` 只计算要执行的操作及其片段，文档中的其他操作不计算在内。这些限制最先检查，所以超过限制的请求只有这一个错误。`limit_directives` 适用于每个可以写指令的位置：字段、片段、片段展开、变量和操作本身，而不仅是字段；不设置时为 32。关于限制的错误在扩展中带有 `limit`。
+`limit_depth`、`limit_complexity`、`limit_recursive_depth`、`limit_nested_selections`、`limit_directives`、`limit_nested_directives` 和 `limit_aliases` 只计算要执行的操作及其片段，文档中的其他操作不计算在内。这些限制最先检查，所以超过限制的请求只有这一个错误。`limit_directives` 适用于每个可以写指令的位置：字段、片段、片段展开、变量和操作本身，而不仅是字段；不设置时为 32。关于限制的错误在扩展中带有 `limit`。
+
+`limit_recursive_depth` 只计算字段。内联片段和展开的片段不计入其中，而是与字段一起受 `limit_nested_selections` 限制；它不设置时为 128，也不能更大。
 
 有些限制现在带有默认值，见[限制](limits.md)。
 
@@ -3102,7 +3104,7 @@ async fn serve(stream: WebSocket, schema: impl Executor, protocol: GraphQLProtoc
 | 以前 | 现在 |
 | --- | --- |
 | `Error::Syntax { message, start, end }` | `Error::Syntax { kind, pos }`。文字由 `kind` 给出 |
-| `Error::RecursionLimitExceeded` | 带有 `pos` |
+| `Error::RecursionLimitExceeded` | 带有 `pos`，只用于值和类型。选择集使用 `Error::TooManyNestedSelections` |
 | `Pos { line: usize, column: usize }` | 两者都是 `u32` |
 | 指令、参数和选择使用 `Vec` | 使用 `Shared`，读取方式与切片一样。`Shared::to_mut` 给出可修改的 `Vec` |
 | 片段和操作使用 `HashMap` | 使用按文档顺序的 `IndexMap`，参见[映射](#映射) |

@@ -222,7 +222,7 @@ async fn each_limit_of_a_document_follows_the_mode() {
             1,
             ONE,
         ),
-        // The two whose safe maximum is their default follow it if the schema says less.
+        // The three whose safe maximum is their default follow it if the schema says less.
         (
             both!(.limit_recursive_depth(1)),
             both!(.limit_recursive_depth(32)),
@@ -230,6 +230,14 @@ async fn each_limit_of_a_document_follows_the_mode() {
             RecursionLimitExceeded,
             1,
             r#"{"data":{"me":{"me":{"value":1}}}}"#,
+        ),
+        (
+            both!(.limit_nested_selections(1)),
+            both!(.limit_nested_selections(128)),
+            "{ me { ... { value } } }",
+            TooManyNestedSelections,
+            1,
+            DEEP_ANSWER,
         ),
         (
             both!(.directive(plain).limit_nested_directives(1)),

@@ -3,7 +3,12 @@
 
 //! What a schema says about how requests are checked.
 
-use crate::{LimitKind, int_width::InputRules, parser::ItemBudget};
+use crate::{
+    LimitKind,
+    int_width::InputRules,
+    parser::{self, ItemBudget},
+    registry::SchemaError,
+};
 
 /// Validation mode
 #[derive(Copy, Clone, Debug)]
@@ -73,6 +78,19 @@ pub(crate) const MAX_ERRORS: usize = 100;
 /// otherwise. A document takes a few for each selection.
 pub(crate) const MAX_COMPARISONS: usize = 1_000_000;
 
+/// How many fields are in each other at most besides the last one, unless the schema says
+/// otherwise. Each is polled by the one that it is in, so they are on the stack together
+/// while the last one runs, with what the extensions have there for each.
+const MAX_RECURSIVE_DEPTH: usize = 32;
+
+/// How many selection sets are in each other at most, of fields and of fragments, unless
+/// the schema says otherwise. A client that has a fragment for each of its components
+/// gets to several times the fields.
+const MAX_NESTED_SELECTIONS: usize = 128;
+
+/// The most that a schema can say for it, which is as deep as the parser goes.
+const MOST_NESTED_SELECTIONS: usize = parser::MAX_NESTED_SELECTIONS;
+
 /// How many selections an operation has at most with its fragments written out,
 /// unless the schema says otherwise. How a field is resolved is worked out for each
 /// place it is asked for in, so this bounds the time and the memory of that.
@@ -140,6 +158,7 @@ pub(crate) struct Limits {
     pub(crate) errors: usize,
     pub(crate) comparisons: usize,
     pub(crate) recursive_depth: usize,
+    pub(crate) nested_selections: usize,
     pub(crate) selections: usize,
     pub(crate) document_items: usize,
     pub(crate) introspection_depth: usize,
@@ -166,7 +185,8 @@ impl Limits {
     pub(crate) const DEFAULT: Self = Self {
         errors: MAX_ERRORS,
         comparisons: MAX_COMPARISONS,
-        recursive_depth: 32,
+        recursive_depth: MAX_RECURSIVE_DEPTH,
+        nested_selections: MAX_NESTED_SELECTIONS,
         selections: MAX_SELECTIONS,
         document_items: MAX_DOCUMENT_ITEMS,
         introspection_depth: MAX_INTROSPECTION_DEPTH,
@@ -198,7 +218,10 @@ impl Limits {
         comparisons: 10_000_000,
         // The default. Each level takes up to 28 KiB of the stack without optimizations, and
         // 32 of them with all directives half of the 2 MiB of a thread.
-        recursive_depth: 32,
+        recursive_depth: MAX_RECURSIVE_DEPTH,
+        // The default. The levels of fragments are not there any more when a field runs, but
+        // while the document is read and checked: up to 7.4 KiB each without optimizations.
+        nested_selections: MAX_NESTED_SELECTIONS,
         // How a selection is resolved takes up to 450 bytes. It counts for each type of the
         // objects that it is on.
         selections: 500_000,
@@ -248,6 +271,7 @@ impl Limits {
             errors,
             comparisons,
             recursive_depth,
+            nested_selections,
             selections,
             document_items,
             introspection_depth,
@@ -272,6 +296,7 @@ impl Limits {
             errors: larger(errors, safe.errors),
             comparisons: larger(comparisons, safe.comparisons),
             recursive_depth: larger(recursive_depth, safe.recursive_depth),
+            nested_selections: larger(nested_selections, safe.nested_selections),
             selections: larger(selections, safe.selections),
             document_items: larger(document_items, safe.document_items),
             introspection_depth: larger(introspection_depth, safe.introspection_depth),
@@ -300,6 +325,34 @@ impl Limits {
         }
     }
 
+    /// Whether the stack is enough for what the setters allow.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first limit that is larger than it can be.
+    pub(crate) const fn check_nesting(&self) -> Result<(), SchemaError> {
+        if self.nested_selections > MOST_NESTED_SELECTIONS {
+            return Err(SchemaError::LimitTooLarge {
+                limit: LimitKind::NestedSelections,
+                value: self.nested_selections,
+                most: MOST_NESTED_SELECTIONS,
+            });
+        }
+        Ok(())
+    }
+
+    /// How deep the parser goes into the selection sets of one definition. It is the same
+    /// for each mode, as a document that was parsed for one is kept for the other. The walk
+    /// of the operation holds it to the limit itself.
+    pub(crate) const fn parsed_nesting(&self) -> usize {
+        let safe = Self::SAFE_MAX.nested_selections;
+        if self.nested_selections > safe {
+            self.nested_selections
+        } else {
+            safe
+        }
+    }
+
     /// The number for one of the limits, or `None` if there is no such limit.
     pub(crate) const fn of(&self, kind: LimitKind) -> Option<usize> {
         Some(match kind {
@@ -307,6 +360,7 @@ impl Limits {
             LimitKind::Depth => return self.depth,
             LimitKind::Aliases => return self.aliases,
             LimitKind::RecursiveDepth => self.recursive_depth,
+            LimitKind::NestedSelections => self.nested_selections,
             LimitKind::Selections => self.selections,
             LimitKind::DocumentItems => self.document_items,
             LimitKind::Directives => self.directives,

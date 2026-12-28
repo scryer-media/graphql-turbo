@@ -262,7 +262,7 @@ mod tests {
     use super::*;
     use crate::{
         EmptyMutation, Object, Schema, Subscription, ValidationMode,
-        parser::{ItemBudget, parse_query_within},
+        parser::{ItemBudget, MAX_NESTED_SELECTIONS, parse_query_within},
     };
 
     struct Query;
@@ -296,7 +296,7 @@ mod tests {
     fn validate(query: &str, max_errors: usize) -> Outcome {
         let schema = Schema::new(Query, EmptyMutation, Events).unwrap();
         let mut items = ItemBudget::new(1_000_000);
-        let document = parse_query_within(query, &mut items).unwrap();
+        let document = parse_query_within(query, &mut items, MAX_NESTED_SELECTIONS).unwrap();
         let mut ctx = VisitorContext::new(&schema.0.env.registry, &document, None, None);
         ctx.limits.errors = max_errors;
         let mut rule = SingleRootField::default();
