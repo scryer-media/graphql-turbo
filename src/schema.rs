@@ -24,12 +24,8 @@ use crate::{
 };
 #[cfg(feature = "resolvers")]
 use crate::{
-    document_cache::{DocumentCache, DocumentCacheOptions},
-    extensions::ExtensionFactory,
-    introspection::LastIntrospection,
-    persisted_queries::Persisted,
-    resolver_utils::Viewed,
-    subscription::RootSubscription,
+    document_cache::DocumentCache, extensions::ExtensionFactory, introspection::LastIntrospection,
+    persisted_queries::Persisted, resolver_utils::Viewed, subscription::RootSubscription,
 };
 
 #[cfg(feature = "resolvers")]
@@ -116,7 +112,7 @@ impl Checks {
     pub(crate) fn set_persisted_queries(&mut self, mode: PersistedQueries) {
         self.persisted = Persisted::new(mode);
         if self.persisted.needs_cache() && self.documents.is_none() {
-            self.documents = Some(DocumentCache::new(DocumentCacheOptions::default()));
+            self.documents = Some(DocumentCache::new(Default::default()));
         }
     }
 }
