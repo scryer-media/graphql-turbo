@@ -149,10 +149,11 @@ impl<'a> WriteScope<'a> {
     }
 
     /// Notes how long the text is, once there is some more. It is an error if the
-    /// response is too long with it.
+    /// response is too long with it, or was without it: what resolvers look at counts too,
+    /// also where they give next to no text.
     #[inline]
     pub(super) fn check(&self, out: &mut JsonWriter) -> Result<(), Box<ServerError>> {
-        if out.uncharged() < CHARGED_AT_ONCE {
+        if out.uncharged() < CHARGED_AT_ONCE && !self.is_over() {
             return Ok(());
         }
         self.charge(out)

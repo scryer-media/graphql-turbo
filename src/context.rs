@@ -30,10 +30,13 @@ use crate::{
     document_cache::Prepared,
     error::{InputErrorParts, input_server_error},
     extensions::Extensions,
-    hash::IndexMap,
+    hash::{HashSet, IndexMap},
     int_width::InputRules,
     introspection::KnownSchema,
-    parser::types::{Directive, Field, FragmentDefinition, Selection, SelectionSet, TypeCondition},
+    parser::types::{
+        Directive, Field, FragmentDefinition, FragmentSpread, Selection, SelectionSet,
+        TypeCondition,
+    },
     resolver_utils::{Source, Supplied},
     schema::{IntrospectionMode, SchemaEnv},
     spent::{Answer, Batch, Spent, Values},
@@ -1037,6 +1040,23 @@ pub struct SelectionField<'a> {
     pub(crate) on: Option<&'a str>,
 }
 
+/// The fragments that a walk over the selections of a field went into. It goes into each
+/// once, as spreads can lead to one in very many ways, and all of them to the same fields.
+#[derive(Default)]
+pub(crate) struct SeenFragments(HashSet<usize>);
+
+impl SeenFragments {
+    /// The fragment that is spread, the first time.
+    pub(crate) fn first<'a>(
+        &mut self,
+        fragments: &'a IndexMap<Name, Positioned<FragmentDefinition>>,
+        spread: &Positioned<FragmentSpread>,
+    ) -> Option<&'a FragmentDefinition> {
+        let (at, _, fragment) = fragments.get_full(&spread.node.fragment_name.node)?;
+        self.0.insert(at).then_some(&fragment.node)
+    }
+}
+
 /// The selections in a fragment on `condition`, if these are for objects of the
 /// type that is asked for.
 pub(crate) fn selected_on<'a>(
@@ -1138,8 +1158,10 @@ impl<'a> SelectionField<'a> {
     /// the document: which type each is on, and what is in it.
     ///
     /// [`selection_set`](Self::selection_set) goes into the fragments instead and has
-    /// the fields only. After [`for_type`](Self::for_type) the fragments that are not
-    /// about that type are left out here too.
+    /// the fields only, each once. Here a fragment is there for each of its spreads, so
+    /// going into all of them can take very many steps. After
+    /// [`for_type`](Self::for_type) the fragments that are not about that type are left
+    /// out here too.
     ///
     /// ```
     /// use graphql_turbo::{context::Selected, *};
@@ -1195,15 +1217,20 @@ impl<'a> SelectionField<'a> {
 
     /// Get all subfields of the current selection set.
     ///
+    /// One in a fragment is there once, however many spreads lead to it.
+    ///
     /// The field may return an interface or a union. Then these are the
     /// subfields of every type, unless [`for_type`](Self::for_type) named one.
     pub fn selection_set(&self) -> impl Iterator<Item = SelectionField<'a>> {
-        SelectionFieldsIter {
+        let mut fields = SelectionFieldsIter {
             fragments: self.fragments,
-            iter: vec![self.field.selection_set.node.items.iter()],
+            seen: SeenFragments::default(),
+            iter: Vec::new(),
             context: self.context,
             on: self.on,
-        }
+        };
+        fields.enter(&self.field.selection_set.node.items);
+        fields
     }
 }
 
@@ -1261,6 +1288,8 @@ impl<'a> SelectedFragment<'a> {
     /// The selections directly in the fragment.
     pub fn selections(&self) -> impl Iterator<Item = Selected<'a>> + use<'a> {
         let around = *self;
+        let spent = around.context.query_env.spent();
+        spent.add_looked_at(around.items.len());
         around.items.iter().filter_map(move |item| {
             let (condition, selection_set) = match &item.node {
                 Selection::Field(field) => {
@@ -1306,9 +1335,18 @@ impl Debug for SelectedFragment<'_> {
 
 struct SelectionFieldsIter<'a> {
     fragments: &'a IndexMap<Name, Positioned<FragmentDefinition>>,
+    seen: SeenFragments,
     iter: Vec<std::slice::Iter<'a, Positioned<Selection>>>,
     context: &'a Context<'a>,
     on: Option<&'a str>,
+}
+
+impl<'a> SelectionFieldsIter<'a> {
+    fn enter(&mut self, items: &'a [Positioned<Selection>]) {
+        let spent = self.context.query_env.spent();
+        spent.add_looked_at(items.len());
+        self.iter.push(items.iter());
+    }
 }
 
 impl<'a> Iterator for SelectionFieldsIter<'a> {
@@ -1330,16 +1368,14 @@ impl<'a> Iterator for SelectionFieldsIter<'a> {
                         });
                     }
                     Selection::FragmentSpread(fragment_spread) => {
-                        if let Some(fragment) =
-                            self.fragments.get(&fragment_spread.node.fragment_name.node)
-                        {
+                        if let Some(fragment) = self.seen.first(self.fragments, fragment_spread) {
                             let selected = selected_on(
                                 self.context,
                                 self.on,
-                                Some(&fragment.node.type_condition),
-                                &fragment.node.selection_set,
+                                Some(&fragment.type_condition),
+                                &fragment.selection_set,
                             );
-                            self.iter.push(selected.iter());
+                            self.enter(selected);
                         }
                     }
                     Selection::InlineFragment(inline_fragment) => {
@@ -1349,7 +1385,7 @@ impl<'a> Iterator for SelectionFieldsIter<'a> {
                             inline_fragment.node.type_condition.as_ref(),
                             &inline_fragment.node.selection_set,
                         );
-                        self.iter.push(selected.iter());
+                        self.enter(selected);
                     }
                 },
                 None => {

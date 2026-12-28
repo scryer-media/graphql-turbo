@@ -158,6 +158,8 @@ impl Query {
 }
 ```
 
+A field in a fragment is there once, however many spreads lead to it. Each call goes over the selections of the field again, so in a resolver that runs for many objects ask once and keep the answer.
+
 ### Interfaces and unions
 
 A field that returns an interface or a union can have fragments for one type only. `look_ahead()` and `field()` answer for all types together: a field is selected if it is selected for any of them. Ask for one type with `on::<T>()`, or with `for_type("Name")`, which also works for a dynamic schema:

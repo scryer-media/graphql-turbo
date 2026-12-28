@@ -442,6 +442,10 @@ impl<Query, Mutation, Subscription> SchemaBuilder<Query, Mutation, Subscription>
     /// together, and each event of a subscription for itself: one that is too long
     /// has null and the error, and the next ones come.
     ///
+    /// The selections that resolvers look at, with a [`Lookahead`](crate::Lookahead) or a
+    /// [`SelectionField`](crate::SelectionField), count a byte each once a request has looked
+    /// at 1,048,576 of them.
+    ///
     /// ```
     /// use graphql_turbo::*;
     /// # struct Query;

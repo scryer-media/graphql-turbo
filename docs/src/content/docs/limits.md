@@ -25,7 +25,7 @@ These are methods of `SchemaBuilder`, for static and dynamic schemas alike:
 | `limit_validation_errors` | 100 | `TOO_MANY_VALIDATION_ERRORS` | The validation errors in a response. |
 | `limit_input_values` | 10,000,000 | `TOO_MANY_INPUT_VALUES` | The input values that the operation, or the batch, reads and does not have itself: a variable is read wherever it is used, and an argument for each object whose field has it. A list that is made around a single value counts as well, and so does the default of a field that an input object leaves out. A `BigDecimal` with an exponent counts as the digits that it stands for. |
 | `limit_execution_errors` | 100,000 | `TOO_MANY_EXECUTION_ERRORS` | The errors of fields in a response, or in the responses of a batch together. |
-| `limit_response_bytes` | 256 MiB | `RESPONSE_TOO_LARGE` | The length of a response with its errors, or of the responses of a batch together. |
+| `limit_response_bytes` | 256 MiB | `RESPONSE_TOO_LARGE` | The length of a response with its errors, or of the responses of a batch together. A selection that a resolver [looks at](context.md#selection--lookahead) counts a byte too, after the first 1,048,576 of a request. |
 | `limit_decoded_bytes` | 16 MiB | `BAD_USER_INPUT` | The bytes that the text of one [`Bytes`](custom_scalars.md#bytes) stands for. |
 | `limit_big_number_digits` | 4,096 | `BAD_USER_INPUT` | The digits of one [`BigInt` or `BigDecimal`](custom_scalars.md#numbers-of-any-size). |
 

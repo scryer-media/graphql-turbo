@@ -47,14 +47,21 @@ pub(crate) struct Spent {
     /// Those of its variables, once it matters how many these are. 0 until then.
     variables: AtomicUsize,
     /// How much memory it asked for because others like it took so much, see
-    /// [`Self::takes_ahead`].
-    ahead: AtomicUsize,
+    /// [`Self::takes_ahead`]. It takes no more than fits here.
+    ahead: AtomicU32,
+    /// How many selections its resolvers looked at, see [`Self::add_looked_at`]. It hardly
+    /// grows any more once they count.
+    looked_at: AtomicU32,
 }
 
 /// The most memory that a request takes for no other reason than that others like it took
 /// as much, beyond what it has in its response so far. There is no more than a little
 /// for each object of a query, but a short query can have thousands of them.
 const AHEAD: usize = 1024 * 1024;
+
+/// How many selections the resolvers of a request look at before it counts. A thousand
+/// objects that each look at a thousand are as many.
+const LOOKED_AT: u32 = 1024 * 1024;
 
 impl Batch {
     /// Counts the selections of a request of a batch, which keeps the limit itself.
@@ -120,11 +127,31 @@ impl Spent {
     pub(crate) fn takes_ahead(&self, size: usize) -> bool {
         let ahead = self.ahead.load(Ordering::Relaxed);
         let most = AHEAD.saturating_add(self.bytes.load(Ordering::Relaxed));
-        let takes = ahead.saturating_add(size) <= most;
+        let size = u32::try_from(size).ok();
+        let Some(after) = size.and_then(|size| ahead.checked_add(size)) else {
+            return false;
+        };
+        let takes = after as usize <= most;
         if takes {
-            self.ahead.fetch_add(size, Ordering::Relaxed);
+            self.ahead.fetch_add(after - ahead, Ordering::Relaxed);
         }
         takes
+    }
+
+    /// Notes that a resolver goes over so many selections of its field. It may do that for
+    /// each of a lot of objects, whose part of the response can be short. So beyond a number
+    /// that few requests get to, each counts as a byte of the response, which is less than
+    /// it takes if it is resolved.
+    pub(crate) fn add_looked_at(&self, count: usize) {
+        let left = LOOKED_AT.saturating_sub(self.looked_at.load(Ordering::Relaxed));
+        let free = u32::try_from(count).map_or(left, |count| count.min(left));
+        if free > 0 {
+            self.looked_at.fetch_add(free, Ordering::Relaxed);
+        }
+        let counted = count - free as usize;
+        if counted > 0 {
+            self.add_bytes(counted);
+        }
     }
 
     #[cfg(feature = "dynamic-schema")]
@@ -418,6 +445,7 @@ impl Answer {
         self.spent.errors.store(0, Ordering::Relaxed);
         self.spent.values.store(0, Ordering::Relaxed);
         self.spent.ahead.store(0, Ordering::Relaxed);
+        self.spent.looked_at.store(0, Ordering::Relaxed);
     }
 
     /// `spent` may be that of a batch.

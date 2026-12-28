@@ -261,6 +261,10 @@ impl SchemaBuilder {
     /// length is an estimate that is a little less. The requests of a batch count
     /// together, and each event of a subscription for itself: one that is too long
     /// has null and the error, and the next ones come.
+    ///
+    /// The selections that resolvers look at, with a [`Lookahead`](crate::Lookahead) or a
+    /// [`SelectionField`](crate::SelectionField), count a byte each once a request has looked
+    /// at 1,048,576 of them.
     #[must_use]
     pub fn limit_response_bytes(mut self, max_bytes: usize) -> Self {
         self.checks.limits.response_bytes = max_bytes;

@@ -71,6 +71,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `parser::parse_query` has the same limit, with the error `parser::Error::TooManyItems`.
   `parser::parse_query_within` takes an `ItemBudget`. `parse_schema` and
   `parse_const_value` have no limit.
+- A `Lookahead` and `SelectionField::selection_set` go into each fragment once, however
+  many spreads lead to it. A field in a fragment that is spread several times is there once
+  in `selection_fields()` and `selection_set()`, where it was there for each spread.
+- The selections that resolvers look at, with a `Lookahead` or a `SelectionField`, count
+  towards `limit_response_bytes`: a byte each, after the first 1,048,576 of a request, of a
+  batch or of an event. A query that has each of a lot of objects go over a lot of
+  selections ends with `RESPONSE_TOO_LARGE`.
 
 ### Fixed
 
