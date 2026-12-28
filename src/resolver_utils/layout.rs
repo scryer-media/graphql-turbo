@@ -1647,6 +1647,9 @@ type ReadAt = unsafe fn(*mut u8, &mut Supplied<'_>) -> Option<Box<InputErrorPart
 
 /// Reads the first of these values into the room for all of them that there is at the
 /// address, up to one that it leaves to a [`ReadAt`]. Says how many are there.
+///
+/// Whoever makes one says that this is no more than there are values, and that so many
+/// places from the first on have been written. Whoever calls it says that there is the room.
 type ReadRun = unsafe fn(*mut u8, &[Value]) -> usize;
 
 /// A [`ReadOps`], which may lead to a type that leads to it again. See [`TypeRef`].
@@ -1999,10 +2002,12 @@ impl<T: InputType> Reads<T> {
     }
 
     /// An integer, whose code is only asked for what is not within an `i32`.
+    ///
+    /// As it is `Copy`, there is nothing to drop of those before one whose `try_from` panics.
     #[must_use]
     pub const fn whole() -> Self
     where
-        T: TryFrom<i32>,
+        T: TryFrom<i32> + Copy,
     {
         let mut reads = Self::UNKNOWN;
         reads.known.coded.run = Some(run_at::<T>);
@@ -2541,10 +2546,12 @@ unsafe fn read_at<T: InputType>(
     }
 }
 
+/// It is a [`ReadRun`]: a place is written for each that it counts, from the first on.
+///
 /// # Safety
 ///
 /// There is room for as many `T` as there are values at `to`.
-unsafe fn run_at<T: TryFrom<i32>>(to: *mut u8, values: &[Value]) -> usize {
+unsafe fn run_at<T: TryFrom<i32> + Copy>(to: *mut u8, values: &[Value]) -> usize {
     let to = to.cast::<T>();
     let mut len = 0;
     for value in values {
@@ -3164,11 +3171,11 @@ impl Room {
     }
 
     /// Reads the first of `values`, up to one that `read` leaves to [`read`](Self::read).
-    /// Nothing was read before.
+    /// Those that are in here are the first of them already.
     ///
     /// # Safety
     ///
-    /// `read` is for the type of the values in here.
+    /// `read` is for the type of the values in here, and does what [`ReadRun`] says.
     #[inline(never)]
     unsafe fn read_run(&mut self, read: ReadRun, values: &[Value]) {
         while let Some(rest) = values.get(self.len..).filter(|rest| !rest.is_empty()) {
@@ -3178,6 +3185,8 @@ impl Room {
             let rest = rest.get(..self.room - self.len).unwrap_or(rest);
             // SAFETY: there is room for `rest` after the `len` that are there.
             let len = unsafe { read(self.start.add(self.len * self.ops.size), rest) };
+            debug_assert!(len <= rest.len(), "it says that more are there than can be");
+            // So many are there, as `read` says.
             self.len += len;
             if len < rest.len() {
                 return;
@@ -3190,7 +3199,8 @@ impl Room {
     #[inline]
     fn start_with(&mut self, values: &[Value]) -> usize {
         if let How::Code { run: Some(run), .. } = self.ops.how {
-            // SAFETY: it is for the type of `ops`.
+            // SAFETY: `ops` is what `coded_of` made for the type of the values in here, with
+            // the function that the `Reads` of the same type has.
             unsafe { self.read_run(run, values) };
         }
         values.len()
