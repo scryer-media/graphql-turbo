@@ -3,7 +3,7 @@
 
 use crate::{
     Error, ErrorCode, InputValueError, InputValueResult, JsonWriter, Value,
-    resolver_utils::{Returned, View},
+    resolver_utils::{Returned, Shown, View},
 };
 
 /// A GraphQL scalar.
@@ -50,6 +50,10 @@ pub trait ScalarType: Sized + Send {
     /// moved to be read.
     #[doc(hidden)]
     const LOOKS: bool = false;
+
+    /// What a value of it is, for those that the library reads without a view.
+    #[doc(hidden)]
+    const SHOWN: Shown<Self> = Shown::BY_VIEW;
 
     /// Parse a scalar value.
     fn parse(value: Value) -> InputValueResult<Self>;

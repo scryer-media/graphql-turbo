@@ -107,6 +107,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   batch of requests, wait, and one of them is of that list. The next ones are begun as
   some of these are done. The response is the same. A `DataLoader` that is asked by more
   items than that gets the keys in several batches, also with a larger `max_batch_size`.
+- An object that holds all of the fields it is asked for, four or more, writes up to 16 of
+  them at a time, with one look at the room in the text. Numbers, booleans, `String`,
+  `&str`, `ID`, enums, and an `Option` of one of these, are read where they are in the
+  object, and no function is called for each. Lists of more than four numbers or booleans
+  are written the same way. The text is the same. In a request with more than 256 fields,
+  the length of the response is looked at before each 16 fields of such an object, and not
+  before each one, so the text may get longer than the limit by up to 16 fields before it
+  is refused with `RESPONSE_TOO_LARGE`. NUMBERS
 
 ### Fixed
 

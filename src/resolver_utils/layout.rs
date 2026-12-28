@@ -19,7 +19,13 @@ use std::{
 };
 
 #[cfg(feature = "resolvers")]
-use super::Leaf;
+use graphql_turbo_value::{Mixed, Narrow};
+
+#[cfg(feature = "resolvers")]
+use super::{
+    Leaf,
+    output::{signed_fits, unsigned_fits},
+};
 #[cfg(feature = "resolvers")]
 use crate::{
     Context, JsonWriter, ObjectType, ServerError, TypeName,
@@ -28,7 +34,8 @@ use crate::{
     types::connection::NodesFieldSwitcherSealed,
 };
 use crate::{
-    InputType, InputValueError, InputValueResult, Name, Output, OutputType, PathSegment, Value,
+    ID, InputType, InputValueError, InputValueResult, Name, Output, OutputType, PathSegment,
+    ScalarType, Value,
     error::InputErrorParts,
     hash::IndexMap,
     registry::{
@@ -90,7 +97,31 @@ pub trait ReadFields: Sized {
 #[derive(Clone, Copy)]
 pub struct HeldField {
     look: Kept<Look>,
-    offset: usize,
+    offset: u32,
+    /// That of the `look`, which is not loaded for most values then.
+    reach: Reach,
+}
+
+impl HeldField {
+    /// A field of `S` that is `offset` bytes into it.
+    #[cfg(feature = "resolvers")]
+    const fn within<S>(look: &'static Look, offset: usize) -> Self {
+        assert!(offset <= size_of::<S>());
+        Self {
+            look: Kept::new(look),
+            offset: offset_in::<S>(offset),
+            reach: look.reach,
+        }
+    }
+}
+
+/// The offset of a field of `S`, in half of a word.
+const fn offset_in<S>(offset: usize) -> u32 {
+    assert!(
+        size_of::<S>() as u64 <= u32::MAX as u64,
+        "an object may not have more than 4 GB"
+    );
+    offset as u32
 }
 
 /// The fields that an object holds.
@@ -310,7 +341,8 @@ pub const unsafe fn held_fields<S, P: HeldPlaces, const N: usize>(
     assert!(size_of::<P>() == size_of::<[*const u8; N]>());
     let mut fields = [HeldField {
         look: Kept::new(Look::NONE),
-        offset: 0,
+        offset: offset_in::<S>(0),
+        reach: Reach::View,
     }; N];
     let places = ManuallyDrop::new(places);
     // SAFETY: the size of `P` is that of as many places, and there is nothing else in it.
@@ -352,8 +384,10 @@ const unsafe fn place_held(
                 panic!("{}", PACKED);
             }
             fields[done].look = Kept::new(look);
+            fields[done].reach = look.reach;
+            // `offset_in` has looked at the size of the struct.
             // SAFETY: as above.
-            fields[done].offset = unsafe { places[done].offset_from(object) } as usize;
+            fields[done].offset = unsafe { places[done].offset_from(object) } as u32;
             index += 1;
             done += 1;
         }
@@ -388,9 +422,13 @@ impl AnyType {
             Self::Ref(ty) => Around::Nothing(ty),
             Self::Shown(mut way) => loop {
                 way = match way {
-                    // The first two are not in a table.
-                    Way::Unknown | Way::Coded(_) => return Around::Nothing(TypeRef::UNSET),
-                    Way::Code(_, ty) => return Around::Nothing(ty),
+                    // The first three are not in a table.
+                    Way::Unknown | Way::Coded(..) | Way::Str => {
+                        return Around::Nothing(TypeRef::UNSET);
+                    }
+                    Way::Code(_, _, ty) | Way::Text(ty) => {
+                        return Around::Nothing(ty);
+                    }
                     Way::Enum(head) => return Around::Nothing(head.get().ty),
                     Way::Object(table) => {
                         return Around::Nothing(TypeRef::new(&table.get().ty));
@@ -429,10 +467,15 @@ pub struct Shows<T: ?Sized> {
 /// function of the standard library that gives access to what is in there.
 #[derive(Clone, Copy)]
 pub(crate) enum Way {
-    /// [`Output::view`], and what the type is in the schema.
-    Code(ViewAt, TypeRef),
-    /// The first only, for a type that says so itself.
-    Coded(ViewAt),
+    /// [`Output::view`], what the value is if it can be read without that, and what the
+    /// type is in the schema.
+    Code(ViewAt, Option<Direct>, TypeRef),
+    /// The first two only, for a type that says so itself.
+    Coded(ViewAt, Option<Direct>),
+    /// A `str` itself, to which a pointer is two words.
+    Str,
+    /// A reference to one, as a `&str` is, and what the type is in the schema.
+    Text(TypeRef),
     /// The type says nothing, so [`Output::view`] is to be asked.
     Unknown,
     /// An object that only holds its fields.
@@ -450,6 +493,252 @@ pub(crate) enum Way {
     List(SliceAt, Kept<Item>),
 }
 
+/// What a value is, for those that are read from where they are without a view. The type
+/// says it in [`ScalarType::SHOWN`], where it cannot say what is not so.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Direct {
+    Number(Numeric),
+    Text(Textual),
+}
+
+/// The types whose text is short.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Numeric {
+    Bool,
+    I8,
+    I16,
+    I32,
+    I64,
+    Isize,
+    U8,
+    U16,
+    U32,
+    U64,
+    Usize,
+    F32,
+    F64,
+}
+
+/// The types that own a text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Textual {
+    String,
+    Id,
+}
+
+/// What a value of the type `T` is, if the library can read it without code for `T`.
+///
+/// It is made here for each type that it is known of, and for no other.
+#[doc(hidden)]
+pub struct Shown<T: ?Sized> {
+    direct: Option<Direct>,
+    of: PhantomData<fn(&mut T)>,
+}
+
+impl<T: ?Sized> Shown<T> {
+    /// It has a view, as any type does.
+    pub const BY_VIEW: Self = Self {
+        direct: None,
+        of: PhantomData,
+    };
+}
+
+macro_rules! shown {
+    ($($ty:ty => $direct:expr;)*) => {$(
+        impl Shown<$ty> {
+            pub(crate) const DIRECT: Self = Self {
+                direct: Some($direct),
+                of: PhantomData,
+            };
+        }
+    )*};
+}
+
+shown! {
+    bool => Direct::Number(Numeric::Bool);
+    i8 => Direct::Number(Numeric::I8);
+    i16 => Direct::Number(Numeric::I16);
+    i32 => Direct::Number(Numeric::I32);
+    i64 => Direct::Number(Numeric::I64);
+    isize => Direct::Number(Numeric::Isize);
+    u8 => Direct::Number(Numeric::U8);
+    u16 => Direct::Number(Numeric::U16);
+    u32 => Direct::Number(Numeric::U32);
+    u64 => Direct::Number(Numeric::U64);
+    usize => Direct::Number(Numeric::Usize);
+    f32 => Direct::Number(Numeric::F32);
+    f64 => Direct::Number(Numeric::F64);
+    String => Direct::Text(Textual::String);
+    ID => Direct::Text(Textual::Id);
+}
+
+/// How the library gets to a value without a view, which a [`Way`] tells.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Reach {
+    /// It is there.
+    Number(Numeric),
+    Text(Textual),
+    /// By the steps of the way, at the end of which there is a number.
+    ToNumber,
+    /// The same for a text, which may be the name of a value of an enum.
+    ToText,
+    /// It does not.
+    View,
+}
+
+impl Reach {
+    const fn of(way: &Way) -> Self {
+        match *way {
+            Way::Code(_, Some(direct), _) | Way::Coded(_, Some(direct)) => match direct {
+                Direct::Number(number) => Self::Number(number),
+                Direct::Text(text) => Self::Text(text),
+            },
+            Way::Enum(_) | Way::Text(_) => Self::ToText,
+            Way::Nullable(_, inner) | Way::Through(_, inner) | Way::Behind(inner) => {
+                match Self::of(inner.get()) {
+                    Self::Number(_) | Self::ToNumber => Self::ToNumber,
+                    Self::Text(_) | Self::ToText => Self::ToText,
+                    Self::View => Self::View,
+                }
+            }
+            Way::Code(_, None, _)
+            | Way::Coded(_, None)
+            | Way::Str
+            | Way::Unknown
+            | Way::Object(_)
+            | Way::List(..) => Self::View,
+        }
+    }
+}
+
+/// What the text of a value is like, for who wants to write many at once.
+#[cfg(feature = "resolvers")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Shape {
+    /// A number, a boolean or `null`.
+    Number,
+    /// A string or `null`.
+    Text,
+    /// Only the view of it tells.
+    Other,
+}
+
+#[cfg(feature = "resolvers")]
+impl Reach {
+    const fn shape(self) -> Shape {
+        match self {
+            Self::Number(_) | Self::ToNumber => Shape::Number,
+            Self::Text(_) | Self::ToText => Shape::Text,
+            Self::View => Shape::Other,
+        }
+    }
+}
+
+#[cfg(feature = "resolvers")]
+impl Numeric {
+    /// The number at `at`. `None` if an `Int` or a `Float` cannot be it, where `long` is
+    /// whether an `Int` may have 64 bits.
+    ///
+    /// # Safety
+    ///
+    /// There is a value of the type that this names.
+    #[inline(always)]
+    unsafe fn read(self, at: *const u8, long: bool) -> Option<Narrow> {
+        let signed = |value: i64| (long || signed_fits(value)).then_some(Narrow::Int(value));
+        let unsigned = |value: u64| (long || unsigned_fits(value)).then_some(Narrow::UInt(value));
+        let float = |value: f64| value.is_finite().then_some(Narrow::Float(value));
+        // SAFETY: as above, and a value is aligned as its type is. All of these are copied.
+        unsafe {
+            match self {
+                Self::Bool => Some(Narrow::Bool(at.cast::<bool>().read())),
+                Self::I8 => Some(Narrow::Int(at.cast::<i8>().read().into())),
+                Self::I16 => Some(Narrow::Int(at.cast::<i16>().read().into())),
+                Self::I32 => Some(Narrow::Int(at.cast::<i32>().read().into())),
+                Self::I64 => signed(at.cast::<i64>().read()),
+                Self::Isize => signed(at.cast::<isize>().read() as i64),
+                Self::U8 => Some(Narrow::UInt(at.cast::<u8>().read().into())),
+                Self::U16 => Some(Narrow::UInt(at.cast::<u16>().read().into())),
+                Self::U32 => unsigned(at.cast::<u32>().read().into()),
+                Self::U64 => unsigned(at.cast::<u64>().read()),
+                Self::Usize => unsigned(at.cast::<usize>().read() as u64),
+                Self::F32 => float(at.cast::<f32>().read().into()),
+                Self::F64 => float(at.cast::<f64>().read()),
+            }
+        }
+    }
+}
+
+#[cfg(feature = "resolvers")]
+impl Textual {
+    /// The text of the value at `at`.
+    ///
+    /// # Safety
+    ///
+    /// There is a value of the type that this names, for `'a`, and it does not change.
+    #[inline(always)]
+    unsafe fn read<'a>(self, at: *const u8) -> &'a str {
+        // SAFETY: as above.
+        unsafe {
+            match self {
+                Self::String => (*at.cast::<String>()).as_str(),
+                Self::Id => (*at.cast::<ID>()).0.as_str(),
+            }
+        }
+    }
+}
+
+/// The value that is at the end of `way`, from `at` on. `None` if it has to be asked for
+/// its view.
+///
+/// # Safety
+///
+/// As for [`view_at`], for the way of the type of the value.
+#[cfg(feature = "resolvers")]
+#[inline]
+unsafe fn read_through<'a>(
+    mut at: *const u8,
+    mut way: &'static Way,
+    long: bool,
+) -> Option<Mixed<'a>> {
+    loop {
+        // SAFETY: as in `view_through`: `at` is where a value of the type of `way` is, and
+        // all of it is there for as long as the first one is.
+        way = unsafe {
+            match way {
+                Way::Nullable(step, inner) => {
+                    at = step(at);
+                    if at.is_null() {
+                        return Some(Mixed::Narrow(Narrow::Null));
+                    }
+                    inner.get()
+                }
+                Way::Through(step, inner) => {
+                    at = step(at);
+                    inner.get()
+                }
+                Way::Behind(inner) => {
+                    at = at.cast::<*const u8>().read();
+                    inner.get()
+                }
+                Way::Code(_, Some(direct), _) | Way::Coded(_, Some(direct)) => {
+                    return match direct {
+                        Direct::Number(number) => number.read(at, long).map(Mixed::Narrow),
+                        Direct::Text(text) => Some(Mixed::Str(text.read(at))),
+                    };
+                }
+                Way::Enum(head) => return Some(Mixed::Str(head.get().name_at(at))),
+                Way::Text(_) => return Some(Mixed::Str(at.cast::<&'a str>().read())),
+                Way::Code(_, None, _)
+                | Way::Coded(_, None)
+                | Way::Str
+                | Way::Unknown
+                | Way::Object(_)
+                | Way::List(..) => return None,
+            }
+        };
+    }
+}
+
 /// A `fn(&A) -> &B` or a `fn(&A) -> Option<&B>`.
 type Step = unsafe fn(*const u8) -> *const u8;
 /// A `fn(&A) -> &[B]`. The length is that of the items, not of bytes.
@@ -465,10 +754,11 @@ impl<T: ?Sized> Shows<T> {
         }
     }
 
-    /// A step before `way`, unless that is `Unknown`.
+    /// A step before `way`, unless that is `Unknown`, or of a type without a size: then
+    /// the pointer to it is another one.
     const fn before(way: &'static Way, step: Option<Step>) -> Self {
         Self::by(match (way, step) {
-            (Way::Unknown, _) => Way::Unknown,
+            (Way::Unknown | Way::Str, _) => Way::Unknown,
             (way, Some(step)) => Way::Through(step, Kept::new(way)),
             (way, None) => Way::Behind(Kept::new(way)),
         })
@@ -479,32 +769,50 @@ impl<T: Output> Shows<T> {
     /// By its `view`.
     #[must_use]
     pub const fn coded() -> Self {
-        Self::by(Way::Coded(ViewOf::<T>::AT))
+        Self::by(Way::Coded(ViewOf::<T>::AT, None))
+    }
+}
+
+impl<T: Output + ScalarType> Shows<T> {
+    /// The same for a scalar, which may be read without that.
+    #[must_use]
+    pub const fn scalar() -> Self {
+        Self::by(Way::Coded(ViewOf::<T>::AT, T::SHOWN.direct))
+    }
+}
+
+impl Shows<str> {
+    pub(crate) const fn text() -> Self {
+        Self::by(Way::Str)
     }
 }
 
 /// The way of a type that may have no size, and is not known then.
 const fn any_way_of<T: OutputType + ?Sized>() -> Way {
     match T::SHOWS.way {
-        Way::Coded(view) => with_ref::<T>(view),
+        Way::Coded(view, direct) => with_ref::<T>(view, direct),
         way => way,
     }
 }
 
 /// A function, as the compiler makes the constants of a branch that it does not take, but
 /// not those of a function that is not called.
-const fn with_ref<T: OutputType + ?Sized>(view: ViewAt) -> Way {
-    Way::Code(view, T::TYPE_REF)
+const fn with_ref<T: OutputType + ?Sized>(view: ViewAt, direct: Option<Direct>) -> Way {
+    Way::Code(view, direct, T::TYPE_REF)
+}
+
+const fn text_ref<T: OutputType + ?Sized>() -> Way {
+    Way::Text(T::TYPE_REF)
 }
 
 const fn asked<T: OutputType>() -> Way {
-    Way::Code(ViewOf::<T>::AT, T::TYPE_REF)
+    Way::Code(ViewOf::<T>::AT, None, T::TYPE_REF)
 }
 
 /// The way of a type with a size, which is always known.
 const fn way_of<T: OutputType>() -> Way {
     match T::SHOWS.way {
-        Way::Coded(view) => with_ref::<T>(view),
+        Way::Coded(view, direct) => with_ref::<T>(view, direct),
         Way::Unknown => asked::<T>(),
         way => way,
     }
@@ -764,7 +1072,11 @@ impl<T: OutputType + ?Sized> Shows<Box<T>> {
 
 impl<T: OutputType + ?Sized> Shows<&T> {
     pub(crate) const fn reference() -> Self {
-        Self::before(const { &any_way_of::<T>() }, None)
+        match T::SHOWS.way {
+            // Only `str` has this one, so it is a `&str`.
+            Way::Str => Self::by(text_ref::<T>()),
+            _ => Self::before(const { &any_way_of::<T>() }, None),
+        }
     }
 }
 
@@ -802,6 +1114,8 @@ pub struct Look {
     way: Way,
     /// The alignment of the type.
     align: usize,
+    /// What the way comes to, if that is known.
+    reach: Reach,
 }
 
 impl Look {
@@ -810,9 +1124,10 @@ impl Look {
     const fn by<T>(way: Way) -> Self {
         Self {
             view: match way {
-                Way::Coded(view) | Way::Code(view, _) => Some(view),
+                Way::Coded(view, _) | Way::Code(view, ..) => Some(view),
                 _ => None,
             },
+            reach: Reach::of(&way),
             way,
             align: align_of::<T>(),
         }
@@ -889,7 +1204,7 @@ unsafe fn view_nullable<'a>(at: *const u8, inner: &'static Way) -> View<'a> {
     if at.is_null() {
         return View::null();
     }
-    if let Way::Coded(view) | Way::Code(view, _) = inner {
+    if let Way::Coded(view, _) | Way::Code(view, ..) = inner {
         // SAFETY: as above.
         let mut view = unsafe { view(at) };
         view.nullable = true;
@@ -913,8 +1228,10 @@ unsafe fn view_through<'a>(mut at: *const u8, mut way: &'static Way) -> View<'a>
     // there for as long as the value is.
     let mut view = loop {
         way = match way {
-            Way::Unknown => break View::null(),
-            Way::Coded(view) | Way::Code(view, _) => break unsafe { view(at) },
+            // There is no pointer of one word to a `str`, so nothing leads to one.
+            Way::Unknown | Way::Str => break View::null(),
+            Way::Coded(view, _) | Way::Code(view, ..) => break unsafe { view(at) },
+            Way::Text(_) => break View::string(unsafe { at.cast::<&'a str>().read() }),
             Way::Object(table) => {
                 break View::plain(HeldObject {
                     start: at,
@@ -974,16 +1291,14 @@ where
                 fields: HeldColumns::new(
                     const {
                         &[
-                            HeldField {
-                                look: Kept::new(Known::<T>::LOOK),
-                                offset: offset_of!(Edge<C, T, F, N>, node),
-                            },
-                            HeldField {
-                                look: Kept::new(
-                                    const { &Look::by::<C>(Way::Coded(cursor_at::<C>())) },
-                                ),
-                                offset: offset_of!(Edge<C, T, F, N>, cursor),
-                            },
+                            HeldField::within::<Edge<C, T, F, N>>(
+                                Known::<T>::LOOK,
+                                offset_of!(Edge<C, T, F, N>, node),
+                            ),
+                            HeldField::within::<Edge<C, T, F, N>>(
+                                const { &Look::by::<C>(Way::Coded(cursor_at::<C>(), None)) },
+                                offset_of!(Edge<C, T, F, N>, cursor),
+                            ),
                         ]
                     },
                     "node\0\0cursor\0",
@@ -1019,48 +1334,43 @@ where
             )]
             let fields: &'static [HeldField; 3] = const {
                 &[
-                    HeldField {
-                        look: Kept::new(
-                            const {
-                                let view: for<'a> fn(
-                                    &'a Connection<C, T, F, E, N, M, S>,
-                                ) -> View<'a> = Connection::page_info;
-                                // SAFETY: as in `ViewOf`.
-                                let view = unsafe {
-                                    std::mem::transmute::<
-                                        for<'a> fn(&'a Connection<C, T, F, E, N, M, S>) -> View<'a>,
-                                        ViewAt,
-                                    >(view)
-                                };
-                                &Look::by::<Connection<C, T, F, E, N, M, S>>(Way::Coded(view))
-                            },
-                        ),
-                        offset: 0,
-                    },
-                    HeldField {
-                        look: Kept::new(Known::<Vec<Edge<C, T, E, M>>>::LOOK),
-                        offset: offset_of!(Connection<C, T, F, E, N, M, S>, edges),
-                    },
-                    HeldField {
-                        look: Kept::new(
-                            const {
-                                &Look::by::<Vec<Edge<C, T, E, M>>>(Way::List(
-                                    slice_of_vec::<Edge<C, T, E, M>>(),
-                                    Kept::new(
-                                        const {
-                                            // From the node of one edge to that of the next.
-                                            &Item {
-                                                size: size_of::<Edge<C, T, E, M>>(),
-                                                offset: offset_of!(Edge<C, T, E, M>, node),
-                                                look: Known::<T>::LOOK,
-                                            }
-                                        },
-                                    ),
-                                ))
-                            },
-                        ),
-                        offset: offset_of!(Connection<C, T, F, E, N, M, S>, edges),
-                    },
+                    HeldField::within::<Connection<C, T, F, E, N, M, S>>(
+                        const {
+                            let view: for<'a> fn(&'a Connection<C, T, F, E, N, M, S>) -> View<'a> =
+                                Connection::page_info;
+                            // SAFETY: as in `ViewOf`.
+                            let view = unsafe {
+                                std::mem::transmute::<
+                                    for<'a> fn(&'a Connection<C, T, F, E, N, M, S>) -> View<'a>,
+                                    ViewAt,
+                                >(view)
+                            };
+                            &Look::by::<Connection<C, T, F, E, N, M, S>>(Way::Coded(view, None))
+                        },
+                        0,
+                    ),
+                    HeldField::within::<Connection<C, T, F, E, N, M, S>>(
+                        Known::<Vec<Edge<C, T, E, M>>>::LOOK,
+                        offset_of!(Connection<C, T, F, E, N, M, S>, edges),
+                    ),
+                    HeldField::within::<Connection<C, T, F, E, N, M, S>>(
+                        const {
+                            &Look::by::<Vec<Edge<C, T, E, M>>>(Way::List(
+                                slice_of_vec::<Edge<C, T, E, M>>(),
+                                Kept::new(
+                                    const {
+                                        // From the node of one edge to that of the next.
+                                        &Item {
+                                            size: size_of::<Edge<C, T, E, M>>(),
+                                            offset: offset_of!(Edge<C, T, E, M>, node),
+                                            look: Known::<T>::LOOK,
+                                        }
+                                    },
+                                ),
+                            ))
+                        },
+                        offset_of!(Connection<C, T, F, E, N, M, S>, edges),
+                    ),
                 ]
             };
             let (fields, _) = fields.split_at(if S::NODES { 3 } else { 2 });
@@ -1104,7 +1414,7 @@ const fn cursor_at<C: CursorType + Send + Sync>() -> ViewAt {
 /// How to get to the view of a value whose type may have code for it.
 const fn held_way<T: Output>() -> Way {
     match T::HELD.way {
-        Way::Unknown => Way::Coded(ViewOf::<T>::AT),
+        Way::Unknown => Way::Coded(ViewOf::<T>::AT, None),
         way => way,
     }
 }
@@ -1173,6 +1483,52 @@ impl<'a> Slice<'a> {
         // what is at the offset in each. They are there for `'a`.
         unsafe { view_at(self.start.add(place), self.item.look) }
     }
+
+    /// What the items are.
+    #[cfg(feature = "resolvers")]
+    pub(super) const fn shape(self) -> Shape {
+        self.item.look.reach.shape()
+    }
+
+    /// The item at `index`, if that is a number, a boolean or `null` that is read without
+    /// a view. `long` is as in [`HeldObject::reader`].
+    #[cfg(feature = "resolvers")]
+    #[inline(always)]
+    pub(super) fn number(self, index: usize, long: bool) -> Option<Narrow> {
+        if index >= self.len {
+            return None;
+        }
+        let place = index * self.item.size + self.item.offset;
+        let look = self.item.look;
+        // SAFETY: as in `at`.
+        unsafe { read_number(self.start.add(place), look.reach, look, long) }
+    }
+}
+
+/// The number, the boolean or the `null` at `at`. `None` if it is something else, or has to
+/// be asked for its view.
+///
+/// # Safety
+///
+/// As for [`view_at`], and `reach` is that of `look`.
+#[cfg(feature = "resolvers")]
+#[inline(always)]
+unsafe fn read_number(
+    at: *const u8,
+    reach: Reach,
+    look: &'static Look,
+    long: bool,
+) -> Option<Narrow> {
+    match reach {
+        // SAFETY: the type has said that it is this one.
+        Reach::Number(number) => unsafe { number.read(at, long) },
+        // SAFETY: as above.
+        Reach::ToNumber => match unsafe { read_through(at, &look.way, long) } {
+            Some(Mixed::Narrow(value)) => Some(value),
+            Some(Mixed::Str(_)) | None => None,
+        },
+        Reach::Text(_) | Reach::ToText | Reach::View => None,
+    }
 }
 
 /// The value of a field that an object holds.
@@ -1227,6 +1583,76 @@ impl<'a> HeldObject<'a> {
         // there for `'a`.
         unsafe { view_of(self.start, self.table.fields.fields, slot) }
     }
+
+    /// What the value of a field is.
+    #[cfg(feature = "resolvers")]
+    pub(super) fn shape(self, slot: u16) -> Shape {
+        match self.table.fields.fields.get(usize::from(slot)) {
+            Some(field) => field.reach.shape(),
+            None => Shape::Other,
+        }
+    }
+
+    /// To read its fields without views, where `long` is whether an `Int` may have 64
+    /// bits.
+    #[cfg(feature = "resolvers")]
+    #[inline]
+    pub(super) fn reader(self, long: bool) -> Reader<'a> {
+        Reader {
+            start: self.start,
+            fields: self.table.fields.fields,
+            long,
+            of: PhantomData,
+        }
+    }
+}
+
+/// The fields of an object that holds them, which are read from where they are. It is only
+/// made from the object, whose own table says where that is and what is there: no one else
+/// has to be right about it.
+#[cfg(feature = "resolvers")]
+#[derive(Clone, Copy)]
+pub(super) struct Reader<'a> {
+    start: *const u8,
+    /// Those of the object at `start`.
+    fields: &'static [HeldField],
+    long: bool,
+    of: PhantomData<&'a dyn Viewed>,
+}
+
+#[cfg(feature = "resolvers")]
+impl<'a> Reader<'a> {
+    /// The field at `slot` if it is a number, a boolean or `null` that is read without a
+    /// view, and an `Int` or a `Float` can be it.
+    #[inline(always)]
+    pub(super) fn number(self, slot: u16) -> Option<Narrow> {
+        let field = self.fields.get(usize::from(slot))?;
+        // SAFETY: the fields are those of the object, which is there for `'a`. So the place
+        // is in it, and there is a value of the type of the `look`, which the `reach` is of.
+        unsafe {
+            let at = self.start.add(field.offset as usize);
+            read_number(at, field.reach, field.look.get(), self.long)
+        }
+    }
+
+    /// The same for a field that may be a text too.
+    #[inline(always)]
+    pub(super) fn value(self, slot: u16) -> Option<Mixed<'a>> {
+        let field = self.fields.get(usize::from(slot))?;
+        // SAFETY: as above. The text is borrowed from the object by the lifetime that this
+        // function returns it with.
+        unsafe {
+            let at = self.start.add(field.offset as usize);
+            match field.reach {
+                Reach::Number(number) => number.read(at, self.long).map(Mixed::Narrow),
+                Reach::Text(text) => Some(Mixed::Str(text.read(at))),
+                Reach::ToNumber | Reach::ToText => {
+                    read_through(at, &field.look.get().way, self.long)
+                }
+                Reach::View => None,
+            }
+        }
+    }
 }
 
 /// An object whose type has a table with its name.
@@ -1257,7 +1683,7 @@ pub fn plain_coded<S: HeldFields + OutputType + Send + Sync>(object: &S) -> Held
 unsafe fn view_of<'a>(object: *const u8, fields: &'static [HeldField], slot: u16) -> View<'a> {
     match fields.get(usize::from(slot)) {
         // SAFETY: as above, so the place is in the object.
-        Some(field) => unsafe { view_at(object.add(field.offset), field.look.get()) },
+        Some(field) => unsafe { view_at(object.add(field.offset as usize), field.look.get()) },
         None => View::null(),
     }
 }
@@ -4095,6 +4521,105 @@ mod tests {
              byte: 3, next: null, numbers: [], color: null, wide: -0.5}, numbers: [1, 2], \
              color: GREEN, wide: 2.5}"
         );
+    }
+
+    /// A row reads the fields of each type from where they are.
+    #[test]
+    fn fields_are_read_without_views() {
+        use graphql_turbo_value::Mixed as Read;
+
+        #[derive(SimpleObject)]
+        #[graphql(internal)]
+        struct Each {
+            yes: bool,
+            a: i8,
+            b: i16,
+            c: i32,
+            d: i64,
+            e: isize,
+            f: u8,
+            g: u16,
+            h: u32,
+            i: u64,
+            j: usize,
+            k: f32,
+            l: f64,
+            text: String,
+            lent: &'static str,
+            id: ID,
+            color: Color,
+            some: Option<i32>,
+            none: Option<String>,
+            boxed: Box<String>,
+            shared: Option<Arc<Option<u8>>>,
+            list: Vec<i32>,
+            shared_str: Arc<str>,
+        }
+
+        let each = Each {
+            yes: true,
+            a: -1,
+            b: -2,
+            c: -3,
+            d: 1 << 40,
+            e: -5,
+            f: 6,
+            g: 7,
+            h: u32::MAX,
+            i: 9,
+            j: 10,
+            k: 0.5,
+            l: f64::NAN,
+            text: "text".to_owned(),
+            lent: "lent",
+            id: ID::from("id"),
+            color: Color::Green,
+            some: Some(11),
+            none: None,
+            boxed: Box::new("boxed".to_owned()),
+            shared: Some(Arc::new(Some(12))),
+            list: vec![1],
+            shared_str: "shared".into(),
+        };
+        let view = each.view();
+        let Kind::Object(ObjectRef::Plain(object)) = view.kind else {
+            panic!("no object");
+        };
+        let texts = |long| {
+            let reader = object.reader(long);
+            // One more than there are.
+            let texts = (0..24).map(|slot| {
+                let number = reader.number(slot);
+                let text = reader.value(slot).map(|value| match value {
+                    Read::Narrow(Narrow::Null) => "null".to_owned(),
+                    Read::Narrow(Narrow::Bool(value)) => value.to_string(),
+                    Read::Narrow(Narrow::Int(value)) => value.to_string(),
+                    Read::Narrow(Narrow::UInt(value)) => value.to_string(),
+                    Read::Narrow(Narrow::Float(value)) => value.to_string(),
+                    Read::Str(value) => format!("'{value}'"),
+                });
+                match object.shape(slot) {
+                    Shape::Number => assert_eq!(number.is_some(), text.is_some()),
+                    Shape::Text => assert!(number.is_none()),
+                    Shape::Other => assert!(number.is_none() && text.is_none()),
+                }
+                text.unwrap_or_default()
+            });
+            texts.collect::<Vec<_>>().join(" ")
+        };
+        assert_eq!(
+            texts(true),
+            "true -1 -2 -3 1099511627776 -5 6 7 4294967295 9 10 0.5  'text' 'lent' 'id' \
+             'GREEN' 11 null 'boxed' 12   "
+        );
+        assert_eq!(
+            texts(false),
+            "true -1 -2 -3  -5 6 7  9 10 0.5  'text' 'lent' 'id' 'GREEN' 11 null 'boxed' 12   "
+        );
+        let list = Slice::new(&[1_i16, 2]);
+        assert_eq!(list.shape(), Shape::Number);
+        assert!(matches!(list.number(1, false), Some(Narrow::Int(2))));
+        assert!(list.number(2, false).is_none());
     }
 
     fn text(view: &View<'_>) -> String {

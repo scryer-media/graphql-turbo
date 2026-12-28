@@ -8,14 +8,17 @@ use std::{
     task::{Poll, Waker, ready},
 };
 
-use graphql_turbo_value::{Key, Mark};
+use graphql_turbo_value::{Key, Mark, Mixed, MixedRow, Narrow, NarrowRow};
 
 use crate::{
     Context, ContextSelectionSet, Error, ErrorCode, JsonWriter, Positioned, QueryPathNode,
     ServerError, ServerResult, Value,
     parser::types::{
         Field,
-        plan::{IMMEDIATE, IMMEDIATE_CHECKED, NOT_IMMEDIATE, Plan, PlannedField, Source},
+        plan::{
+            IMMEDIATE, IMMEDIATE_CHECKED, IMMEDIATE_MIXED, IMMEDIATE_NUMBERS, NOT_IMMEDIATE, Plan,
+            PlannedField, Source,
+        },
     },
     resolver_utils::{
         WriteScope,
@@ -23,13 +26,14 @@ use crate::{
             ContainerType, FieldFuture, ObjectRef, Way, failed, finish, finish_field, finish_list,
             part_of, resolve_field,
         },
+        layout::{HeldObject, Reader},
         list::{Begun, begin_items},
         output::{Call, Kind, Returned, Started, View, Waiting, resolver_error},
         pinned::{Lender, Row, TOGETHER_ALL, Together},
         plan::field_path,
         rows::may_batch,
         turns::{BLOCK, Turns},
-        value::{Wrote, write_leaf, write_now, write_view},
+        value::{Wrote, short, write_leaf, write_now, write_view},
     },
     spent::{Ahead, Kept, Noted, Spent},
     types::introspection_only,
@@ -1676,6 +1680,16 @@ pub(super) fn write_object_now(
     if immediate == IMMEDIATE_CHECKED {
         return write_all_held::<true>(object, plan, scope, out);
     }
+    if immediate == IMMEDIATE_NUMBERS || immediate == IMMEDIATE_MIXED {
+        return match object {
+            ObjectRef::Plain(object) if immediate == IMMEDIATE_NUMBERS => {
+                write_rows::<false>(*object, plan, scope, out)
+            }
+            ObjectRef::Plain(object) => write_rows::<true>(*object, plan, scope, out),
+            // A plan is for objects with one table, and only these have it.
+            ObjectRef::Dyn(_) => write_all_held::<true>(object, plan, scope, out),
+        };
+    }
     let written = match at {
         // Once a resolver was called there is no way back, so this is only
         // for objects in which nothing has to wait.
@@ -1715,6 +1729,112 @@ fn write_all_held<const CHECK: bool>(
                 plan.immediate.store(NOT_IMMEDIATE, Ordering::Relaxed);
                 return Wrote::Waits;
             }
+        }
+    }
+    end_object(plan, out);
+    Wrote::Done
+}
+
+/// Fields of an object that holds them, as long as they are numbers and the like.
+struct NumberFields<'s, 'a> {
+    reader: Reader<'a>,
+    fields: &'s [PlannedField],
+}
+
+impl NarrowRow<{ Key::ROOM }> for NumberFields<'_, '_> {
+    #[inline(always)]
+    fn at(&mut self, index: usize) -> Option<(&[u8; Key::ROOM], usize, Narrow)> {
+        let planned = self.fields.get(index)?;
+        let Source::Now(slot) = planned.source else {
+            return None;
+        };
+        let (key, len) = planned.key.block()?;
+        Some((key, len, self.reader.number(slot)?))
+    }
+}
+
+/// The same for fields that may be texts too, or anything else.
+struct MixedFields<'s, 'a> {
+    object: HeldObject<'a>,
+    reader: Reader<'a>,
+    fields: &'s [PlannedField],
+    scope: &'s WriteScope<'s>,
+    /// The value that ended the row, as it is not asked for a second time.
+    other: Option<View<'a>>,
+}
+
+impl MixedRow<{ Key::ROOM }> for MixedFields<'_, '_> {
+    #[inline(always)]
+    fn at(&mut self, index: usize) -> Option<(&[u8; Key::ROOM], usize, Mixed<'_>)> {
+        let planned = self.fields.get(index)?;
+        let Source::Now(slot) = planned.source else {
+            return None;
+        };
+        let (key, len) = planned.key.block()?;
+        if let Some(value) = self.reader.value(slot) {
+            return Some((key, len, value));
+        }
+        let view = self.object.held(slot);
+        let Some(value) = short(&view, self.scope) else {
+            self.other = Some(view);
+            return None;
+        };
+        // There is nothing in it to drop, see `write_now`.
+        std::mem::forget(view);
+        Some((key, len, value))
+    }
+}
+
+/// Writes an object that holds all of its fields, as many at a time as there can be.
+/// `MIXED` is whether some may be no numbers.
+///
+/// The length of the response is looked at before each of these rows, if it is at all.
+#[inline(never)]
+fn write_rows<const MIXED: bool>(
+    object: HeldObject<'_>,
+    plan: &Plan,
+    scope: &WriteScope<'_>,
+    out: &mut JsonWriter,
+) -> Wrote {
+    let reader = object.reader(scope.has_long_ints());
+    let mut fields = plan.fields.as_slice();
+    while !fields.is_empty() {
+        if plan.is_checked
+            && let Err(err) = scope.check(out)
+        {
+            return Wrote::Failed(err);
+        }
+        let (wrote, other) = if MIXED {
+            let mut row = MixedFields {
+                object,
+                reader,
+                fields,
+                scope,
+                other: None,
+            };
+            (out.mixed(fields.len(), &mut row), row.other)
+        } else {
+            let mut row = NumberFields { reader, fields };
+            (out.narrow(fields.len(), &mut row), None)
+        };
+        fields = fields.get(wrote..).unwrap_or_default();
+        if wrote == JsonWriter::ROW {
+            continue;
+        }
+        // There was no room, or this one is none of these.
+        let Some((planned, rest)) = fields.split_first() else {
+            break;
+        };
+        fields = rest;
+        begin_field(planned, out);
+        let view = match (other, &planned.source) {
+            (Some(view), _) => Some(view),
+            (None, Source::Now(slot)) => Some(object.held(*slot)),
+            (None, _) => None,
+        };
+        if !view.is_some_and(|view| write_now(view, scope, &planned.field, out)) {
+            plan.immediate.store(NOT_IMMEDIATE, Ordering::Relaxed);
+            return Wrote::Waits;
         }
     }
     end_object(plan, out);

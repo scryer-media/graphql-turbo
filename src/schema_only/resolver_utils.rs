@@ -35,7 +35,7 @@ pub use input::{
     InputFieldValue, InputFieldValues, InputFields, input_field, input_object, input_object_value,
     table_value,
 };
-pub use layout::{HeldColumns, HeldObject, ReadColumns, Reads, Shows, from_read, rejected};
+pub use layout::{HeldColumns, HeldObject, ReadColumns, Reads, Shown, Shows, from_read, rejected};
 pub use scalar::*;
 #[doc(hidden)]
 pub(crate) use supplied::Source;

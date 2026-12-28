@@ -12,7 +12,7 @@ use graphql_turbo_value::ConstValue;
 use crate::{
     InputValueError, InputValueResult, JsonWriter, Scalar, ScalarType, Value,
     members::transparent,
-    resolver_utils::{Returned, View},
+    resolver_utils::{Returned, Shown, View},
 };
 
 /// ID scalar
@@ -129,6 +129,8 @@ impl PartialEq<&str> for ID {
 
 #[Scalar(internal, name = "ID")]
 impl ScalarType for ID {
+    const SHOWN: Shown<Self> = Shown::<Self>::DIRECT;
+
     fn parse(value: Value) -> InputValueResult<Self> {
         match value {
             Value::Number(n) if let Some(n) = n.as_i64() => Ok(ID(n.to_string())),

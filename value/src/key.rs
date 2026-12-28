@@ -66,6 +66,17 @@ impl Key {
         }
     }
 
+    /// The JSON as the first bytes of a block, if it is short enough.
+    #[cfg(feature = "json")]
+    #[inline(always)]
+    #[must_use]
+    pub fn block(&self) -> Option<(&[u8; Self::ROOM], usize)> {
+        match &self.0 {
+            Text::Short { len, text } => Some((text, usize::from(*len))),
+            Text::Long { .. } => None,
+        }
+    }
+
     /// Appends the JSON.
     #[cfg(feature = "json")]
     #[inline]
