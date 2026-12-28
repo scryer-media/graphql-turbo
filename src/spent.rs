@@ -16,6 +16,7 @@ use crate::{
     error::InputErrorParts,
     error_order,
     parser::{self, ItemBudget, parse_query_within, types::ExecutableDocument},
+    resolver_utils::{CHARGED_ALONE, WriteScope},
     validation::Limits,
 };
 
@@ -123,8 +124,18 @@ impl Spent {
         self.errors.load(Ordering::Relaxed)
     }
 
-    /// Whether the request may take so much memory before it has a use for it.
-    pub(crate) fn takes_ahead(&self, size: usize) -> bool {
+    /// Memory of this size that the request has no use for yet, or of the `least` size if
+    /// it took too much of it already.
+    #[inline]
+    pub(crate) fn take_ahead(&self, size: usize, least: usize) -> Ahead {
+        if size <= least || self.takes_ahead(size) {
+            Ahead(size)
+        } else {
+            Ahead(least)
+        }
+    }
+
+    fn takes_ahead(&self, size: usize) -> bool {
         let ahead = self.ahead.load(Ordering::Relaxed);
         let most = AHEAD.saturating_add(self.bytes.load(Ordering::Relaxed));
         let size = u32::try_from(size).ok();
@@ -182,6 +193,15 @@ impl Spent {
             || self.errors.load(Ordering::Relaxed) as usize > limits.execution_errors
     }
 
+    /// Says that what was added is noted, unless the response is refused.
+    #[inline]
+    pub(crate) fn noted(&self, limits: &Limits) -> Result<Noted, Box<ServerError>> {
+        if self.is_over(limits) {
+            self.check(limits).map_err(Box::new)?;
+        }
+        Ok(Noted(()))
+    }
+
     /// The error if it is.
     #[cold]
     pub(crate) fn check(&self, limits: &Limits) -> ServerResult<()> {
@@ -214,6 +234,86 @@ impl Spent {
         // A value takes at least one byte there.
         let own = (query_bytes as usize).saturating_add(batched.map_or(0, weight_of_all));
         self.own_values.fetch_add(own, Ordering::Relaxed);
+    }
+}
+
+/// Says that a part of the response is noted, so that it may be kept. What is only a
+/// little is noted by [`Kept`] once it is more.
+#[derive(Copy, Clone, Debug)]
+pub(crate) struct Noted(());
+
+impl Noted {
+    /// For what does not go into the response.
+    pub(crate) const NO_OUTPUT: Self = Self(());
+}
+
+/// Room that a request has for a text or for futures before it has a use for it, see
+/// [`Spent::take_ahead`].
+#[derive(Copy, Clone, Debug)]
+pub(crate) struct Ahead(usize);
+
+impl Ahead {
+    pub(crate) const NONE: Self = Self(0);
+
+    #[cfg(test)]
+    pub(crate) const fn of(size: usize) -> Self {
+        Self(size)
+    }
+
+    #[inline]
+    pub(crate) const fn size(self) -> usize {
+        self.0
+    }
+}
+
+/// The values that an object or a list keeps until there is what goes before them.
+///
+/// Every object that is resolved has one of these, so it is small.
+#[derive(Default)]
+pub(crate) struct Kept {
+    /// How much was noted for them, beside what they noted themselves. If that is more than
+    /// fits here, the rest is noted again with the text.
+    noted: u32,
+    /// How much was not, which is less than [`CHARGED_ALONE`].
+    unnoted: u16,
+}
+
+impl Kept {
+    pub(crate) const fn new() -> Self {
+        Self {
+            unnoted: 0,
+            noted: 0,
+        }
+    }
+
+    /// Notes values once there is some more of them. It is an error if the response is too
+    /// long with them.
+    pub(crate) fn add(
+        &mut self,
+        value: &Value,
+        scope: &WriteScope<'_>,
+    ) -> Result<Noted, Box<ServerError>> {
+        let len = usize::from(self.unnoted).saturating_add(value.uncharged());
+        if len < CHARGED_ALONE
+            && let Ok(len) = u16::try_from(len)
+        {
+            self.unnoted = len;
+            return Ok(Noted(()));
+        }
+        self.unnoted = 0;
+        let noted = u32::try_from(len).unwrap_or(u32::MAX);
+        self.noted = self.noted.saturating_add(noted);
+        scope.add_bytes(len)
+    }
+
+    /// How much was noted for a value that now goes into a text.
+    pub(crate) fn take(&mut self, value: &Value) -> usize {
+        let len = u32::try_from(value.uncharged()).unwrap_or(u32::MAX);
+        let noted = len.min(self.noted);
+        self.noted -= noted;
+        let rest = u16::try_from(len - noted).unwrap_or(u16::MAX);
+        self.unnoted = self.unnoted.saturating_sub(rest);
+        noted as usize
     }
 }
 

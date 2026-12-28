@@ -28,6 +28,7 @@ use crate::{
         plan::{Difference, QueryField},
     },
     resolver_utils::{INT_TOO_WIDE, WriteScope, resolve_field_with_hooks},
+    spent::Noted,
     types::{
         check_introspection, introspection_only, resolve_schema, resolve_service, resolve_type,
     },
@@ -84,7 +85,7 @@ impl Groups {
 }
 
 /// Notes some more of the response.
-fn note(ctx: &Context<'_>, len: usize) -> ServerResult<()> {
+fn note(ctx: &Context<'_>, len: usize) -> ServerResult<Noted> {
     WriteScope::new(ctx).add_bytes(len).map_err(|err| *err)
 }
 
@@ -98,7 +99,7 @@ pub(crate) async fn resolve_container<'a>(
 ) -> ServerResult<Option<Value>> {
     let fields = groups.of(object, ctx)?;
     let scope = WriteScope::new(ctx);
-    scope
+    let noted = scope
         .add_bytes(object_len(fields.len()))
         .map_err(|err| *err)?;
     let container = Container {
@@ -118,13 +119,23 @@ pub(crate) async fn resolve_container<'a>(
     } else {
         apart(|| side_by_side(scope.spent(), fields.len(), begin)).await?
     };
+    Ok(Some(object_of(fields, values, noted)))
+}
+
+/// The keys and the values were noted on their own.
+fn object_of(fields: &IndexMap<Name, Merged>, values: Vec<Option<Value>>, _noted: Noted) -> Value {
     let mut map = IndexMap::with_capacity_and_hasher(values.len(), Default::default());
     for (name, value) in fields.keys().zip(values) {
         if let Some(value) = value {
             map.insert(name.clone(), value);
         }
     }
-    Ok(Some(Value::Object(map)))
+    Value::Object(map)
+}
+
+/// The items were noted on their own.
+fn list_of(items: Vec<Option<Value>>, _noted: Noted) -> Value {
+    Value::List(items.into_iter().flatten().collect())
 }
 
 #[cfg_attr(unoptimized, inline(never))]
@@ -509,7 +520,7 @@ pub(crate) fn resolve<'a>(
         }
         (TypeRef::Named(type_name), Some(value)) => boxed(|| async move {
             match complete(schema, ctx, &schema.0.types[type_name.as_ref()], value)? {
-                Completed::Leaf(value) => Ok(Some(value)),
+                Completed::Leaf(value, _) => Ok(Some(value)),
                 Completed::Object(object, value) => {
                     let ctx = &ctx.with_selection_set(&ctx.item.node.selection_set);
                     apart(|| resolve_container(schema, object, ctx, groups, value, false)).await
@@ -558,7 +569,7 @@ async fn resolve_list<'a>(
     values: &'a [FieldValue<'a>],
     unwanted: u32,
 ) -> ServerResult<Option<Value>> {
-    note(ctx, list_len(values.len()))?;
+    let noted = note(ctx, list_len(values.len()))?;
     let is_told = ctx.query_env.extensions.tells(unwanted);
     let begin = &mut |at: usize| {
         let Some(value) = values.get(at) else {
@@ -574,7 +585,7 @@ async fn resolve_list<'a>(
     };
     let spent = WriteScope::new(ctx).spent();
     let items = apart(|| side_by_side(spent, values.len(), begin)).await?;
-    Ok(Some(Value::List(items.into_iter().flatten().collect())))
+    Ok(Some(list_of(items, noted)))
 }
 
 /// An item that has nothing to wait for: a null, a scalar or an enum.
@@ -593,7 +604,7 @@ fn resolve_now(
         _ if matches!(value.0, FieldValueInner::Value(Value::Null)) => Some(Ok(None)),
         TypeRef::Named(type_name) => match &schema.0.types[type_name.as_ref()] {
             ty @ (Type::Scalar(_) | Type::Enum(_)) => match complete(schema, ctx, ty, value) {
-                Ok(Completed::Leaf(value)) => Some(Ok(Some(value))),
+                Ok(Completed::Leaf(value, _)) => Some(Ok(Some(value))),
                 Ok(Completed::Object(..)) => None,
                 Err(err) => Some(Err(err)),
             },
@@ -645,7 +656,7 @@ async fn tell_item(
 
 /// What a value is, once it is known to go with the type of the field.
 enum Completed<'a> {
-    Leaf(Value),
+    Leaf(Value, Noted),
     Object(&'a Object, &'a FieldValue<'a>),
 }
 
@@ -673,8 +684,8 @@ fn complete<'a>(
                 }
                 _ => None,
             };
-            note(ctx, id.as_ref().unwrap_or(value).json_len())?;
-            Ok(Completed::Leaf(id.unwrap_or_else(|| value.clone())))
+            let noted = note(ctx, id.as_ref().unwrap_or(value).json_len())?;
+            Ok(Completed::Leaf(id.unwrap_or_else(|| value.clone()), noted))
         }
         (Type::Scalar(scalar), _) => Err(internal(
             ctx,
@@ -700,8 +711,8 @@ fn complete<'a>(
             match name.filter(|name| e.enum_values.contains_key(name.as_str())) {
                 Some(name) => {
                     let value = Value::Enum(name);
-                    note(ctx, value.json_len())?;
-                    Ok(Completed::Leaf(value))
+                    let noted = note(ctx, value.json_len())?;
+                    Ok(Completed::Leaf(value, noted))
                 }
                 None => Err(internal(
                     ctx,

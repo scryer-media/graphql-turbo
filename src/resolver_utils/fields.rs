@@ -26,12 +26,12 @@ use crate::{
         list::{Begun, begin_items},
         output::{Call, Kind, Returned, Started, View, Waiting, resolver_error},
         pinned::{Lender, Row, TOGETHER_ALL, Together},
-        plan::{Kept, field_path},
+        plan::field_path,
         rows::may_batch,
         turns::{BLOCK, Turns},
         value::{Wrote, write_leaf, write_now, write_view},
     },
-    spent::Spent,
+    spent::{Ahead, Kept, Noted, Spent},
     types::introspection_only,
 };
 
@@ -85,7 +85,7 @@ pub(crate) async fn resolve_object<'a>(
     let (one, many);
     let mut fields = Fields::new(parallel);
     fields.together = if straight {
-        Together::beside(rows, 0)
+        Together::beside(rows, Ahead::NONE)
     } else {
         let slots = Row::<Slot<'a>>::bytes(set.slots());
         Together::beside(rows + slots, room_of(&plan.futures, set.scope.spent()))
@@ -494,7 +494,7 @@ enum Slot<'a> {
     /// Its resolver is not done.
     Open(Resolver<'a>, Turn),
     /// Its value is there.
-    Done(Value),
+    Done(Value, Noted),
     /// It is in the text beside, from one place to the other.
     Beside(Mark, Mark),
     /// The object holds it, and it is written with the rest unless something in
@@ -583,7 +583,7 @@ impl<'a> Fields<'a> {
             late_left: 0,
             beside: None,
             kept: Kept::new(),
-            together: Together::beside(0, 0),
+            together: Together::beside(0, Ahead::NONE),
         }
     }
 
@@ -948,8 +948,8 @@ impl<'a> Fields<'a> {
         } else {
             match came.keep(cx, &set.scope)? {
                 Ok(value) => {
-                    self.kept.add(&value, &set.scope).map_err(|err| *err)?;
-                    self.slots[at] = Slot::Done(value);
+                    let noted = self.kept.add(&value, &set.scope).map_err(|err| *err)?;
+                    self.slots[at] = Slot::Done(value, noted);
                     self.unresolved -= 1;
                     return Ok(true);
                 }
@@ -1015,7 +1015,7 @@ impl<'a> Fields<'a> {
         if Self::has_slot(set, planned) {
             let slot = &mut self.slots[self.next];
             match slot {
-                Slot::Done(value) => {
+                Slot::Done(value, _) => {
                     let noted = self.kept.take(value);
                     out.put(std::mem::take(value));
                     out.add_charged(noted);
@@ -1545,14 +1545,16 @@ const AROUND: usize = 9;
 /// The text of an object, with room for about what the last one took.
 fn text_of(plan: &Plan, spent: &Spent) -> JsonWriter {
     // A key asks for more room than it takes.
-    JsonWriter::with_capacity(take_room(&plan.size, spent) + Key::ROOM)
+    writer(take_room(&plan.size, spent))
+}
+
+fn writer(room: Ahead) -> JsonWriter {
+    JsonWriter::with_capacity(room.size() + Key::ROOM)
 }
 
 /// The text beside that of an object.
 fn beside<'t>(text: &'t mut Option<JsonWriter>, plan: &Plan, spent: &Spent) -> &'t mut JsonWriter {
-    text.get_or_insert_with(|| {
-        JsonWriter::with_capacity(take_room(&plan.beside, spent) + Key::ROOM)
-    })
+    text.get_or_insert_with(|| writer(take_room(&plan.beside, spent)))
 }
 
 /// The most room for a text of which nothing is written yet. One that gets longer than
@@ -1567,12 +1569,12 @@ const LEAST_ROOM: usize = 512;
 /// it waits, with thousands of others. So each that is begun leaves the next one half of
 /// the room, until one is done and says how long it was. However many wait, all of them
 /// together have no more than twice [`MOST_ROOM`] beyond [`LEAST_ROOM`] for each. A
-/// request with thousands of plans has [`Spent::takes_ahead`] for all of them.
+/// request with thousands of plans has [`Spent::take_ahead`] for all of them.
 #[inline]
-fn take_room(size: &AtomicUsize, spent: &Spent) -> usize {
+fn take_room(size: &AtomicUsize, spent: &Spent) -> Ahead {
     let room = room_of(size, spent);
-    if room > LEAST_ROOM {
-        size.store((room / 2).max(LEAST_ROOM), Ordering::Relaxed);
+    if room.size() > LEAST_ROOM {
+        size.store((room.size() / 2).max(LEAST_ROOM), Ordering::Relaxed);
     }
     room
 }
@@ -1580,13 +1582,8 @@ fn take_room(size: &AtomicUsize, spent: &Spent) -> usize {
 /// As much as the last ones took, or [`LEAST_ROOM`] for a request that took too much for
 /// this reason already.
 #[inline]
-fn room_of(size: &AtomicUsize, spent: &Spent) -> usize {
-    let room = size.load(Ordering::Relaxed);
-    if room <= LEAST_ROOM || spent.takes_ahead(room) {
-        room
-    } else {
-        LEAST_ROOM
-    }
+fn room_of(size: &AtomicUsize, spent: &Spent) -> Ahead {
+    spent.take_ahead(size.load(Ordering::Relaxed), LEAST_ROOM)
 }
 
 /// Notes how long the text of an object is, for the room the next one gets.

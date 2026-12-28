@@ -31,7 +31,7 @@ use super::{
     output::{Call, Output, Returned, Viewed, Wait, Waiter},
     sent::Sent,
 };
-use crate::{OutputType, base::ResolverError};
+use crate::{OutputType, base::ResolverError, spent::Ahead};
 
 /// The most bytes that a thread keeps for the next futures.
 const KEPT: usize = 128 * 1024;
@@ -327,11 +327,12 @@ impl Together {
     /// memory yet.
     #[cfg(test)]
     const fn new(room: usize) -> Self {
-        Self::beside(0, room)
+        Self::beside(0, Ahead::of(room))
     }
 
     /// The same with room for `rows` bytes of [`Together::row`] before the futures.
-    pub(super) const fn beside(rows: usize, room: usize) -> Self {
+    pub(super) const fn beside(rows: usize, room: Ahead) -> Self {
+        let room = room.size();
         let room = if room < TOGETHER_ALL {
             room
         } else {
@@ -1937,7 +1938,7 @@ mod tests {
     fn lists_are_in_the_memory_of_the_futures() {
         let gone = Arc::new(AtomicUsize::new(0));
         let rows = Row::<Gone>::bytes(3) + Row::<u8>::bytes(5);
-        let mut together = Together::beside(rows, 64);
+        let mut together = Together::beside(rows, Ahead::of(64));
         let mut first = together.row::<Gone>(3);
         let mut second = together.row::<u8>(5);
         let mut future = together.lend_to(|| call(count::<20>(1)));
@@ -1991,7 +1992,7 @@ mod tests {
 
     #[test]
     fn a_list_that_grows_leaves_the_memory_to_the_others() {
-        let mut together = Together::beside(Row::<u32>::bytes(4) * 2, 0);
+        let mut together = Together::beside(Row::<u32>::bytes(4) * 2, Ahead::NONE);
         let mut first = together.row::<u32>(4);
         let mut second = together.row::<u32>(4);
         second.push(9);
@@ -2012,7 +2013,7 @@ mod tests {
             }
         }
 
-        let mut together = Together::beside(Row::<Box<u8>>::bytes(2), 0);
+        let mut together = Together::beside(Row::<Box<u8>>::bytes(2), Ahead::NONE);
         let mut list = together.row::<Option<Panics>>(1);
         list.push(Some(Panics));
         let users = |together: &Together| {

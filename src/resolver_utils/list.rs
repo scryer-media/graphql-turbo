@@ -19,7 +19,6 @@ use crate::{
         layout::Slice,
         output::{Kind, List, View},
         pinned::{Batch, Lender},
-        plan::Kept,
         rows::{may_batch, resolve_list_rows},
         turns::Turns,
         value::{
@@ -27,6 +26,7 @@ use crate::{
             write_view,
         },
     },
+    spent::{Kept, Noted},
 };
 
 /// The items of a list, however it keeps them.
@@ -88,7 +88,7 @@ fn item_of(list: &str) -> &str {
 /// An item whose place in the text is after one that waits.
 enum Item<'a> {
     Waiting(BoxValue<'a>),
-    Done(Value),
+    Done(Value, Noted),
     Written,
 }
 
@@ -170,8 +170,8 @@ impl<'a> ItemTexts<'a> {
 
     /// Keeps the next item until those before it are there.
     fn keep(&mut self, value: Value, scope: &WriteScope<'_>) -> Result<(), Box<ServerError>> {
-        self.kept.add(&value, scope)?;
-        self.items.push(Item::Done(value));
+        let noted = self.kept.add(&value, scope)?;
+        self.items.push(Item::Done(value, noted));
         Ok(())
     }
 
@@ -240,8 +240,8 @@ impl<'a> ItemTexts<'a> {
                         self.write(value, scope)?;
                         self.written += 1;
                     } else {
-                        self.kept.add(&value, scope).map_err(|err| *err)?;
-                        self.items[at] = Item::Done(value);
+                        let noted = self.kept.add(&value, scope).map_err(|err| *err)?;
+                        self.items[at] = Item::Done(value, noted);
                     }
                 }
                 self.write_done(scope)?;
@@ -260,8 +260,8 @@ impl<'a> ItemTexts<'a> {
     }
 
     fn write_done(&mut self, scope: &WriteScope<'_>) -> ServerResult<()> {
-        while let Some(item @ Item::Done(_)) = self.items.get_mut(self.written) {
-            if let Item::Done(value) = std::mem::replace(item, Item::Written) {
+        while let Some(item @ Item::Done(..)) = self.items.get_mut(self.written) {
+            if let Item::Done(value, _) = std::mem::replace(item, Item::Written) {
                 let noted = self.kept.take(&value);
                 self.out.add_charged(noted);
                 self.write(value, scope)?;

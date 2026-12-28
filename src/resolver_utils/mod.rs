@@ -85,7 +85,7 @@ pub use output::{Output, Returned, View};
 #[cfg(any(feature = "resolvers", feature = "dynamic-schema"))]
 pub(crate) use pinned::pin;
 pub use pinned::{later, try_later};
-pub(crate) use plan::WriteScope;
+pub(crate) use plan::{CHARGED_ALONE, WriteScope};
 pub use scalar::*;
 #[doc(hidden)]
 pub(crate) use sent::{Assured, AssuredThen};

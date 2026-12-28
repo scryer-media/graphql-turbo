@@ -20,7 +20,7 @@ use crate::{
     },
     registry::{MetaField, MetaType, MetaTypeName},
     resolver_utils::container::{Found, Located, ObjectRef, locate},
-    spent::Spent,
+    spent::{Noted, Spent},
     validation::UniqueNames,
 };
 
@@ -30,58 +30,7 @@ pub(super) const CHARGED_AT_ONCE: usize = 64 * 1024;
 
 /// The same for text that is kept on its own. There can be one for each item of a
 /// list.
-const CHARGED_ALONE: usize = 256;
-
-/// The values that an object or a list keeps until there is what goes before them.
-///
-/// Every object that is resolved has one of these, so it is small.
-#[derive(Default)]
-pub(super) struct Kept {
-    /// How much was noted for them, beside what they noted themselves. If that is more than
-    /// fits here, the rest is noted again with the text.
-    noted: u32,
-    /// How much was not, which is less than [`CHARGED_ALONE`].
-    unnoted: u16,
-}
-
-impl Kept {
-    pub(super) const fn new() -> Self {
-        Self {
-            unnoted: 0,
-            noted: 0,
-        }
-    }
-
-    /// Notes values once there is some more of them. It is an error if the response is too
-    /// long with them.
-    pub(super) fn add(
-        &mut self,
-        value: &Value,
-        scope: &WriteScope<'_>,
-    ) -> Result<(), Box<ServerError>> {
-        let len = usize::from(self.unnoted).saturating_add(value.uncharged());
-        if len < CHARGED_ALONE
-            && let Ok(len) = u16::try_from(len)
-        {
-            self.unnoted = len;
-            return Ok(());
-        }
-        self.unnoted = 0;
-        let noted = u32::try_from(len).unwrap_or(u32::MAX);
-        self.noted = self.noted.saturating_add(noted);
-        scope.add_bytes(len)
-    }
-
-    /// How much was noted for a value that now goes into a text.
-    pub(super) fn take(&mut self, value: &Value) -> usize {
-        let len = u32::try_from(value.uncharged()).unwrap_or(u32::MAX);
-        let noted = len.min(self.noted);
-        self.noted -= noted;
-        let rest = u16::try_from(len - noted).unwrap_or(u16::MAX);
-        self.unnoted = self.unnoted.saturating_sub(rest);
-        noted as usize
-    }
-}
+pub(crate) const CHARGED_ALONE: usize = 256;
 
 /// What writing a value needs to know about the request.
 #[derive(Clone, Copy)]
@@ -164,17 +113,13 @@ impl<'a> WriteScope<'a> {
     fn charge(&self, out: &mut JsonWriter) -> Result<(), Box<ServerError>> {
         let len = out.uncharged();
         out.charge();
-        self.add_bytes(len)
+        self.add_bytes(len).map(|_| ())
     }
 
     /// Notes some of the response that is no text yet.
-    pub(crate) fn add_bytes(&self, len: usize) -> Result<(), Box<ServerError>> {
+    pub(crate) fn add_bytes(&self, len: usize) -> Result<Noted, Box<ServerError>> {
         self.query_env.add_bytes(len);
-        if self.is_over() {
-            self.check_over()
-        } else {
-            Ok(())
-        }
+        self.query_env.spent().noted(&self.schema_env.limits)
     }
 
     /// Notes text that is kept while something is waited for: there may be many that are
@@ -188,7 +133,7 @@ impl<'a> WriteScope<'a> {
         if out.uncharged() < CHARGED_ALONE {
             return Ok(());
         }
-        self.add_bytes(out.charge_all_but(later))
+        self.add_bytes(out.charge_all_but(later)).map(|_| ())
     }
 
     /// Ends a text that is kept until there is what goes before it.

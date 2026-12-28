@@ -24,10 +24,10 @@ use crate::{
         list::Items,
         output::{Kind, View},
         pinned::pin,
-        plan::Kept,
         turns::Turns,
         value::{BoxValue, Room, Wrote, resolve_view, write_view},
     },
+    spent::{Kept, Noted},
 };
 
 /// A boxed future of a whole column.
@@ -227,7 +227,7 @@ fn has_batches(object: ObjectRef<'_>) -> bool {
 enum Cell {
     /// Its text, from one place in the column's text to another.
     Text(Mark, Mark),
-    Value(Value),
+    Value(Value, Noted),
     Null,
     Error(Box<ServerError>),
 }
@@ -277,7 +277,7 @@ impl Column {
         };
         match cell {
             Cell::Text(from, to) => out.copy(&mut self.out, *from, *to),
-            Cell::Value(value) => {
+            Cell::Value(value, _) => {
                 let noted = self.kept.take(value);
                 out.copy_value(value);
                 out.add_charged(noted);
@@ -421,7 +421,7 @@ async fn resolve_batch<'a>(batch: Batch<'a>, ctx: &'a Context<'a>) -> Column {
     if scope.is_over() {
         return Column::nulls(paths.len());
     }
-    let is_allowed = |cell: &Cell| matches!(cell, Cell::Value(_));
+    let is_allowed = |cell: &Cell| matches!(cell, Cell::Value(..));
     if asked.cells.iter().all(is_allowed) {
         return call_batch(batch, None, ctx).await;
     }
@@ -430,7 +430,7 @@ async fn resolve_batch<'a>(batch: Batch<'a>, ctx: &'a Context<'a>) -> Column {
     let mut refused = Vec::new();
     for (at, cell) in (0..).zip(asked.cells) {
         match cell {
-            Cell::Value(_) => allowed.push(at),
+            Cell::Value(..) => allowed.push(at),
             Cell::Error(err) if planned.nullable => {
                 ctx.add_error(*err);
                 if scope.is_over() {
@@ -716,10 +716,12 @@ impl<'r> Waiting<'r> {
             *left -= 1;
             column.cells[cell] = match value {
                 Ok(value) => {
-                    if is_output && column.kept.add(&value, scope).is_err() {
-                        return Err(Over);
-                    }
-                    Cell::Value(value)
+                    let noted = if is_output {
+                        column.kept.add(&value, scope).map_err(|_| Over)?
+                    } else {
+                        Noted::NO_OUTPUT
+                    };
+                    Cell::Value(value, noted)
                 }
                 Err(_) if scope.is_over() => return Err(Over),
                 Err(err) => Cell::Error(Box::new(err)),
