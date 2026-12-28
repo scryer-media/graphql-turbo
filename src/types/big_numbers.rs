@@ -18,9 +18,9 @@ use crate::{
 };
 #[cfg(feature = "resolvers")]
 use crate::{
+    budget::{text_weight, weight_of_text},
     error::InputErrorParts,
     resolver_utils::Supplied,
-    spent::{text_weight, weight_of_text},
 };
 
 /// How many digits a number may have if nothing else is set on the schema.

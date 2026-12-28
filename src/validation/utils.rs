@@ -7,11 +7,11 @@ use graphql_turbo_value::{ConstValue, Name, Number, Value};
 
 use crate::{
     ErrorExtensionValues, Pos, QueryPathSegment, ServerError,
+    budget::{Values, literal_weight, weight},
     context::{FindVariable, QueryPathNode, find_field, resolve_input_value},
     error::{Reason, Shown, hide_value},
     hash::{HashSet, IndexMap},
     registry::{MetaInputValue, MetaType, MetaTypeName, Registry},
-    spent::{Values, literal_weight, weight},
 };
 
 /// What is wrong with a value for a type.

@@ -11,11 +11,11 @@ use crate::hash::IndexMap;
 use crate::{
     Any, Context, CustomValidator, ErrorCode, InputType, InputValueError, Name, PathSegment,
     ServerError, ServerResult, ValidationMode, Value,
+    budget::{Charged, TOO_MANY, Values},
     dynamic::{ObjectAccessor, Schema, Type, TypeRef},
     error::InputErrorParts,
     registry::Text,
     registry::{Deprecation, MetaInputValue, MetaType},
-    spent::{Charged, TOO_MANY, Values},
 };
 
 /// A GraphQL input value type

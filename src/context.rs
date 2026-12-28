@@ -27,6 +27,7 @@ pub use path::{Parents, QueryPathNode, QueryPathSegment};
 use crate::{
     Error, ErrorCode, InputType, InputValueError, Lookahead, Name, OneofObjectType, OutputType,
     PathSegment, Pos, Positioned, Response, Result, ServerError, ServerResult, UploadValue, Value,
+    budget::{Answer, Batch, Charged, Spent, Values, text_weight},
     document_cache::Prepared,
     error::{InputErrorParts, input_server_error},
     extensions::Extensions,
@@ -39,7 +40,6 @@ use crate::{
     },
     resolver_utils::{Source, Supplied},
     schema::{IntrospectionMode, SchemaEnv},
-    spent::{Answer, Batch, Charged, Spent, Values, text_weight},
     validation::Limits,
 };
 

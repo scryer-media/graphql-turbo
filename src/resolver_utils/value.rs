@@ -6,6 +6,7 @@ use std::future::Future;
 use crate::{
     ContextSelectionSet, ErrorCode, IntWidth, JsonWriter, Name, Positioned, QueryPathNode,
     ServerError, ServerResult, Value,
+    budget::CHARGED_AT_ONCE,
     parser::types::Field,
     resolver_utils::{
         WriteScope,
@@ -15,7 +16,6 @@ use crate::{
         output::{Kind, Leaf, Returned, View, Viewed, signed_fits, unsigned_fits},
         pinned::Pinned,
     },
-    spent::CHARGED_AT_ONCE,
 };
 
 pub(super) type BoxValue<'a> = Pinned<dyn Future<Output = ServerResult<Value>> + Send + 'a>;

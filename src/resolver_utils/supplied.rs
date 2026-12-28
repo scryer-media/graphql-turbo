@@ -7,10 +7,10 @@ use graphql_turbo_value::Value as InputValue;
 
 use crate::{
     Name, ScalarType, Value,
+    budget::{Charged, Values},
     context::{QueryEnv, copy_of_written, find_field, position_of_field},
     error::InputErrorParts,
     hash::IndexMap,
-    spent::{Charged, Values},
 };
 
 /// A value that an argument, or a field of an input object, is read from.

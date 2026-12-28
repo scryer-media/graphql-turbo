@@ -10,13 +10,13 @@ use serde_core::{
 use super::QueryHash;
 use crate::{
     ServerError,
+    budget::parse_document,
     document_cache::{KnownDocument, Passed},
     hash::HashMap,
     json,
     members::read_members,
     registry::Registry,
     schema::Checks,
-    spent::parse_document,
     validation::check_document,
 };
 

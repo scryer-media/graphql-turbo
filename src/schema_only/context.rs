@@ -15,8 +15,8 @@ use graphql_turbo_value::Value as InputValue;
 use crate::{
     InputType, InputValueError, Lookahead, Name, OneofObjectType, Pos, Positioned, Result,
     ServerError, ServerResult, Value,
+    budget::Charged,
     parser::types::{ConstDirective, Directive, Field, SelectionSet},
-    spent::Charged,
 };
 
 #[path = "../context/data.rs"]

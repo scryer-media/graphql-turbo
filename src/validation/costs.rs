@@ -9,13 +9,13 @@
 
 use crate::{
     CacheControl, ErrorCode, Pos, Positioned, ServerError, ServerResult,
+    budget::Steps,
     hash::HashMap,
     parser::types::{
         Directive, Field, FragmentDefinition, OperationDefinition, Selection, SelectionSet,
         TypeCondition,
     },
     registry::{MetaField, MetaType},
-    spent::Steps,
     validation::{
         Limits, ValidationResult, too_many_steps,
         visitor::{RuleError, VisitorContext},

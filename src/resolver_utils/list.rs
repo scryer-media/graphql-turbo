@@ -12,6 +12,7 @@ use graphql_turbo_value::Mark;
 use crate::{
     ContextSelectionSet, JsonWriter, Positioned, QueryPathNode, QueryPathSegment, ServerError,
     ServerResult, Value,
+    budget::{Kept, Noted, Waits},
     extensions::ResolveInfo,
     parser::types::Field,
     resolver_utils::{
@@ -26,7 +27,6 @@ use crate::{
             write_view,
         },
     },
-    spent::{Kept, Noted, Waits},
 };
 
 /// The items of a list, however it keeps them.

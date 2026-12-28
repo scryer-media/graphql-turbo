@@ -10,10 +10,10 @@ use std::{
 use crate::hash::{HashMap, HashSet};
 use crate::{
     Positioned,
+    budget::{Stepped, Steps},
     merged_fields::{conflict, same_arguments, same_directives},
     parser::types::{ExecutableDocument, Field, Selection, SelectionSet},
     registry::{MetaField, MetaType, MetaTypeName, Registry},
-    spent::{Stepped, Steps},
     validation::{
         usage::Definition,
         visitor::{RuleError, Visitor, VisitorContext},

@@ -3,7 +3,7 @@
 
 use std::fmt::Write;
 
-use crate::{hash::HashMap, spent::Steps};
+use crate::{budget::Steps, hash::HashMap};
 
 const MAX_SUGGESTIONS: usize = 5;
 

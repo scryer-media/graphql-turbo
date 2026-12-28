@@ -4,9 +4,9 @@
 use crate::hash::IndexMap;
 use crate::{
     Context, ErrorCode, InputType, Name, ServerError, ServerResult, Value,
+    budget::Charged,
     context::Argument,
     resolver_utils::{ObjectRef, Source, Supplied},
-    spent::Charged,
 };
 
 /// The name and the keys in a representation of an entity.

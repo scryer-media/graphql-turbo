@@ -281,6 +281,11 @@ mod apart;
 #[doc(hidden)]
 pub mod assertions;
 mod base;
+#[cfg(feature = "resolvers")]
+mod budget;
+#[cfg(not(feature = "resolvers"))]
+#[path = "schema_only/budget.rs"]
+mod budget;
 mod by_name;
 mod custom_directive;
 #[cfg(feature = "resolvers")]
@@ -314,11 +319,6 @@ mod response;
 mod response_stream;
 mod schema;
 mod schema_only;
-#[cfg(feature = "resolvers")]
-mod spent;
-#[cfg(not(feature = "resolvers"))]
-#[path = "schema_only/spent.rs"]
-mod spent;
 mod subscription;
 #[cfg(feature = "resolvers")]
 mod validation;

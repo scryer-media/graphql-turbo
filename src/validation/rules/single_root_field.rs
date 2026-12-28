@@ -6,10 +6,10 @@ use std::slice;
 use crate::hash::{HashMap, HashSet};
 use crate::{
     Name, Positioned,
+    budget::{Stepped, Walked},
     parser::types::{
         Directive, FragmentDefinition, OperationDefinition, OperationType, Selection, SelectionSet,
     },
-    spent::{Stepped, Walked},
     validation::visitor::{Visitor, VisitorContext},
 };
 

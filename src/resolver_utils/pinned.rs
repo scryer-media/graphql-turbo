@@ -31,7 +31,7 @@ use super::{
     output::{Call, Output, Returned, Viewed, Wait, Waiter},
     sent::Sent,
 };
-use crate::{OutputType, base::ResolverError, spent::Ahead};
+use crate::{OutputType, base::ResolverError, budget::Ahead};
 
 /// The most bytes that a thread keeps for the next futures.
 const KEPT: usize = 128 * 1024;

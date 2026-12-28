@@ -13,6 +13,7 @@ use crate::hash::{HashMap, IndexMap};
 use crate::{
     ErrorCode, ErrorExtensionValues, InputType, Name, Pos, Positioned, ServerError, ServerResult,
     Variables,
+    budget::{Steps, Values},
     context::Argument,
     model::__DirectiveLocation,
     parser::types::{
@@ -22,7 +23,6 @@ use crate::{
     },
     registry::{self, MetaDirective, MetaField, MetaInputValue, MetaType, MetaTypeName},
     resolver_utils::Supplied,
-    spent::{Steps, Values},
     validation::suggestion::Suggestions,
     validation::usage::{Definition, DefinitionIndex, Reached, Usage, VariablePosition},
     validation::utils::InvalidValue,

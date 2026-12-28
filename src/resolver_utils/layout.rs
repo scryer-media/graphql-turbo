@@ -29,6 +29,7 @@ use crate::{
 };
 use crate::{
     InputType, InputValueError, InputValueResult, Name, Output, OutputType, PathSegment, Value,
+    budget::{Charged, text_weight, weight},
     error::InputErrorParts,
     hash::IndexMap,
     registry::{
@@ -40,7 +41,6 @@ use crate::{
         r#enum::{EnumTable, enum_name, enum_ref, find_name},
         output::Viewed,
     },
-    spent::{Charged, text_weight, weight},
     validators::limits::{self, Limit},
 };
 #[cfg(feature = "resolvers")]

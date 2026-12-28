@@ -13,6 +13,7 @@ use crate::hash::HashMap;
 use crate::{
     Context, ContextBase, ContextSelectionSet, ErrorCode, JsonWriter, Positioned, QueryPathNode,
     QueryPathSegment, ServerError, ServerResult, Value,
+    budget::{Kept, Noted, Waits},
     parser::types::{
         Field,
         plan::{Plan, PlannedField, Source},
@@ -27,7 +28,6 @@ use crate::{
         turns::Turns,
         value::{BoxValue, Room, Wrote, resolve_view, write_view},
     },
-    spent::{Kept, Noted, Waits},
 };
 
 /// A boxed future of a whole column.

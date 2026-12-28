@@ -17,12 +17,12 @@ use graphql_turbo_value::Value;
 use crate::hash::HashMap;
 use crate::{
     Name, Pos, Positioned,
+    budget::{Stepped, Walked},
     parser::types::{
         ExecutableDocument, FragmentDefinition, FragmentSpread, OperationDefinition,
         VariableDefinition,
     },
     registry::MetaTypeName,
-    spent::{Stepped, Walked},
 };
 
 #[derive(Copy, Clone)]

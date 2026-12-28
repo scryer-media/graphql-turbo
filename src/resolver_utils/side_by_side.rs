@@ -11,7 +11,7 @@ use futures_util::future::{BoxFuture, poll_fn};
 use super::turns::Turns;
 use crate::{
     ServerError, ServerResult, Value,
-    spent::{Spent, Waits},
+    budget::{Spent, Waits},
 };
 
 /// A field or an item that was begun.

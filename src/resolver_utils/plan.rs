@@ -8,6 +8,7 @@ use graphql_turbo_value::Key;
 use crate::{
     Context, ContextBase, Data, ErrorCode, JsonWriter, Name, Positioned, QueryPathNode,
     QueryPathSegment, SchemaEnv, ServerError, ServerResult, Value,
+    budget::{CHARGED_ALONE, CHARGED_AT_ONCE, Noted, Spent},
     context::{QueryEnv, is_same_name},
     hash::{HashMap, IndexSet},
     merged_fields::difference,
@@ -20,7 +21,6 @@ use crate::{
     },
     registry::{MetaField, MetaType, MetaTypeName},
     resolver_utils::container::{Found, Located, ObjectRef, locate},
-    spent::{CHARGED_ALONE, CHARGED_AT_ONCE, Noted, Spent},
     validation::{Limits, UniqueNames},
 };
 

@@ -23,11 +23,11 @@ use visitor::{VisitorNil, visit};
 
 use crate::{
     CacheControl, ErrorCode, ServerError, Variables,
+    budget::{Steps, Values},
     document_cache::{KnownDocument, selected_operation},
     parser::types::ExecutableDocument,
     registry::Registry,
     schema::Checks,
-    spent::{Steps, Values},
 };
 
 /// Validation results.
