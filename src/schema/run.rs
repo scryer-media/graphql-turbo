@@ -34,7 +34,7 @@ use crate::{
     response_stream::ResponseStream,
     spent::{Answer, Spent, Values},
     subscription::{Begun, Responses, run_subscription},
-    validation::{Input, check_rules, is_valid_input_value},
+    validation::{Definitions, Input, check_rules, is_valid_input_value},
 };
 
 impl<Query, Mutation, Subscription> Schema<Query, Mutation, Subscription>
@@ -403,7 +403,13 @@ fn check_variables(
     variables: &Variables,
     values: Values<'_>,
 ) -> ServerResult<()> {
-    for definition in definitions {
+    let first = Definitions::new(definitions);
+    for (at, definition) in definitions.iter().enumerate() {
+        // The first one with a name is the one that counts, and any further one is an
+        // error of the document. The value may be long, so it is checked once.
+        if first.find(&definition.node.name.node) != Some(at) {
+            continue;
+        }
         let VariableDefinition {
             name,
             var_type,

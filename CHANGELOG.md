@@ -52,6 +52,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   an earlier use than its last one.
 - The check for required arguments goes through the arguments of a field or directive
   once, and not again for each argument of the schema.
+- The value of a variable is checked once, however often the operation defines the
+  variable. With `ValidationMode::Fast`, which does not refuse a repeated definition,
+  only the first one counts, for the check of the value as for its use.
 
 ### Added
 

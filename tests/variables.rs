@@ -903,3 +903,60 @@ pub async fn test_null_for_a_oneof_field() {
         .await;
     assert!(response.is_request_error());
 }
+
+/// The value of a variable is checked once, however often the variable is defined.
+#[tokio::test]
+pub async fn test_repeated_variable_definitions() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static CHECKED: AtomicUsize = AtomicUsize::new(0);
+
+    struct Counted;
+
+    #[Scalar]
+    impl ScalarType for Counted {
+        fn parse(_: Value) -> InputValueResult<Self> {
+            Ok(Self)
+        }
+
+        fn check(_: &Value) -> Result<(), InputValueError<Self>> {
+            CHECKED.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        }
+
+        fn to_value(&self) -> Value {
+            Value::Null
+        }
+    }
+
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn count(&self, of: Vec<Counted>) -> usize {
+            of.len()
+        }
+    }
+
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+    let variables = Variables::from_value(value!({ "x": [1, 2, 3, 4, 5] }));
+    // Few names are compared, and many are hashed.
+    for repeated in [1, 2, 200] {
+        CHECKED.store(0, Ordering::Relaxed);
+        let definitions = "$x: [Counted!]! ".repeat(repeated);
+        let query = format!("query({definitions}) {{ count(of: $x) }}");
+        let response = schema
+            .execute(Request::new(query).variables(variables.clone()))
+            .await;
+        assert_eq!(CHECKED.load(Ordering::Relaxed), 5, "{repeated}");
+        if repeated == 1 {
+            assert_eq!(response.into_result().unwrap().data, value!({ "count": 5 }));
+            continue;
+        }
+        let messages = response.errors.iter().map(|err| &*err.message);
+        let repeats = messages
+            .take_while(|text| *text == "There can only be one variable named \"$x\"")
+            .count();
+        assert_eq!(repeats, (repeated - 1).min(100), "{:?}", response.errors);
+    }
+}
