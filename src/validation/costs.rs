@@ -552,11 +552,11 @@ impl<'a> Walk<'a, '_> {
     ) -> Option<ServerResult<usize>> {
         let variables = &self.operation.variable_definitions;
         let child = child.min(MOST_FOR_EXPRESSION);
-        if let Some(compute) = meta_field.compute_complexity {
+        if let Some(compute) = meta_field.compute_complexity() {
             return Some(compute(self.ctx, variables, node, child));
         }
         #[cfg(feature = "dynamic-schema")]
-        if let Some(compute) = &meta_field.dynamic_complexity {
+        if let Some(compute) = meta_field.dynamic_complexity() {
             return Some(compute(self.ctx, variables, node, child));
         }
         None

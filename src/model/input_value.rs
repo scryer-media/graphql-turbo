@@ -16,32 +16,32 @@ pub struct __InputValue<'a> {
 impl<'a> __InputValue<'a> {
     #[inline]
     async fn name(&self) -> &str {
-        &self.input_value.name
+        self.input_value.name()
     }
 
     #[inline]
     async fn description(&self) -> Option<&str> {
-        self.input_value.description.as_deref()
+        self.input_value.description()
     }
 
     #[graphql(name = "type")]
     #[inline]
     async fn ty(&self) -> Result<__Type<'a>> {
-        __Type::of(self.registry, self.visible_types, &self.input_value.ty)
+        __Type::of(self.registry, self.visible_types, self.input_value.ty())
     }
 
     #[inline]
     async fn default_value(&self) -> Option<&str> {
-        self.input_value.default_value.as_deref()
+        self.input_value.default_value()
     }
 
     #[inline]
     async fn is_deprecated(&self) -> bool {
-        self.input_value.deprecation.is_deprecated()
+        self.input_value.deprecation().is_deprecated()
     }
 
     #[inline]
     async fn deprecation_reason(&self) -> Option<&str> {
-        self.input_value.deprecation.reason()
+        self.input_value.deprecation().reason()
     }
 }

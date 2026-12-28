@@ -99,7 +99,7 @@ impl<'a> __Schema<'a> {
             .directives
             .values()
             .filter(|directive| include_deprecated || !directive.deprecation.is_deprecated())
-            .filter(|directive| is_visible(ctx, &directive.visible))
+            .filter(|directive| is_visible(ctx, directive.visible))
             .map(|directive| __Directive {
                 registry: self.registry,
                 visible_types: self.visible_types,

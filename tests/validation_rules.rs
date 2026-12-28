@@ -172,9 +172,9 @@ impl CustomDirectiveFactory for Marker {
         use __DirectiveLocation::*;
         let everywhere = self.0 == "everywhere";
         let mut a = MetaInputValue::new("a", "Int!");
-        a.is_secret = false;
+        a.set_is_secret(false);
         let mut b = MetaInputValue::new("b", "[Command!]");
-        b.default_value = Some("[SIT]".into());
+        b.set_default_value(Some("[SIT]".into()));
         registry.add_directive(MetaDirective {
             name: self.0.into(),
             description: None,

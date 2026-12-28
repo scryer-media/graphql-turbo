@@ -227,62 +227,41 @@ impl Registry {
             false => 1,
         };
         // Quotes and ends of lines, and it is on three lines.
-        let of_text = |text: &Option<Text>, level: usize| {
-            text.as_ref()
-                .map_or(0, |text| text.len() + 9 + 3 * level * step)
+        let of_text = |text: Option<&str>, level: usize| {
+            text.map_or(0, |text| text.len() + 9 + 3 * level * step)
         };
         let of_value = |value: &MetaInputValue, level: usize| {
-            let default = value.default_value.as_ref().map_or(0, |it| it.len() + 3);
-            of_text(&value.description, level)
-                + (level * step + value.name.len() + value.ty.len() + default + 4)
+            let default = value.default_value().map_or(0, |it| it.len() + 3);
+            of_text(value.description(), level)
+                + (level * step + value.name().len() + value.ty().len() + default + 4)
         };
-        let of_type = |ty: &MetaType| match ty {
-            MetaType::Scalar { description, .. } => of_text(description, 0),
-            MetaType::Object {
-                description,
-                fields,
-                ..
-            }
-            | MetaType::Interface {
-                description,
-                fields,
-                ..
-            } => {
+        let of_members = |ty: &MetaType| match ty {
+            MetaType::Scalar { .. } => 0,
+            MetaType::Object { fields, .. } | MetaType::Interface { fields, .. } => {
                 let fields = fields.values().map(|field| {
-                    let args = field.args.values().map(|arg| of_value(arg, 2));
-                    of_text(&field.description, 1)
-                        + (2 * step + field.name.len() + field.ty.len() + 6)
+                    let args = field.args().values().map(|arg| of_value(arg, 2));
+                    of_text(field.description(), 1)
+                        + (2 * step + field.name().len() + field.ty().len() + 6)
                         + args.sum::<usize>()
                 });
-                of_text(description, 0) + fields.sum::<usize>()
+                fields.sum::<usize>()
             }
-            MetaType::InputObject {
-                description,
-                input_fields,
-                ..
-            } => {
+            MetaType::InputObject { input_fields, .. } => {
                 let fields = input_fields.values().map(|field| of_value(field, 1));
-                of_text(description, 0) + fields.sum::<usize>()
+                fields.sum::<usize>()
             }
-            MetaType::Enum {
-                description,
-                enum_values,
-                ..
-            } => {
+            MetaType::Enum { enum_values, .. } => {
                 let values = enum_values
                     .values()
-                    .map(|value| of_text(&value.description, 1) + step + value.name.len() + 1);
-                of_text(description, 0) + values.sum::<usize>()
+                    .map(|value| of_text(value.description(), 1) + step + value.name().len() + 1);
+                values.sum::<usize>()
             }
-            MetaType::Union {
-                description,
-                possible_types,
-                ..
-            } => {
+            MetaType::Union { possible_types, .. } => {
                 let members = possible_types.iter().map(|name| name.len() + 3);
-                of_text(description, 0) + members.sum::<usize>()
+                members.sum::<usize>()
             }
         };
+        let of_type = |ty: &MetaType| of_text(ty.description(), 0) + of_members(ty);
         let types = self
             .types
             .iter()
@@ -363,61 +342,61 @@ impl Registry {
         let mut fields = it.collect::<Vec<_>>();
 
         if options.sorted_fields {
-            sort_by_name(&mut fields, |field| &field.name);
+            sort_by_name(&mut fields, |field| field.name());
         }
 
         for field in fields {
-            if field.name.starts_with("__")
-                || (options.federation && matches!(&*field.name, "_service" | "_entities"))
+            if field.name().starts_with("__")
+                || (options.federation && matches!(field.name(), "_service" | "_entities"))
             {
                 continue;
             }
 
-            if let Some(description) = &field.description {
+            if let Some(description) = field.description() {
                 write_description(sdl, options, 1, description);
             }
 
             indent(sdl, options, 1);
-            sdl.push_str(&field.name);
-            let mut args = field.args.values().collect::<Vec<_>>();
+            sdl.push_str(field.name());
+            let mut args = field.args().values().collect::<Vec<_>>();
             if options.sorted_arguments {
-                sort_by_name(&mut args, |value| &value.name);
+                sort_by_name(&mut args, |value| value.name());
             }
             write_arguments(sdl, options, 1, &args);
             sdl.push_str(": ");
-            sdl.push_str(&field.ty);
+            sdl.push_str(field.ty());
 
-            write_deprecated(sdl, &field.deprecation);
+            write_deprecated(sdl, field.deprecation());
 
-            for directive in &field.directive_invocations {
+            for directive in field.directive_invocations() {
                 write!(sdl, " {}", directive.sdl()).ok();
             }
 
             if options.federation {
-                if field.external {
+                if field.external() {
                     write!(sdl, " @external").ok();
                 }
-                if let Some(requires) = &field.requires {
+                if let Some(requires) = field.requires() {
                     write!(sdl, " @requires(fields: \"{}\")", escape_string(requires)).ok();
                 }
-                if let Some(provides) = &field.provides {
+                if let Some(provides) = field.provides() {
                     write!(sdl, " @provides(fields: \"{}\")", escape_string(provides)).ok();
                 }
-                if field.shareable {
+                if field.shareable() {
                     write!(sdl, " @shareable").ok();
                 }
-                if field.inaccessible {
+                if field.inaccessible() {
                     write!(sdl, " @inaccessible").ok();
                 }
-                for tag in &field.tags {
+                for tag in field.tags() {
                     write!(sdl, " @tag(name: \"{}\")", escape_string(tag)).ok();
                 }
-                if let Some(from) = &field.override_from {
+                if let Some(from) = field.override_from() {
                     write!(sdl, " @override(from: \"{}\")", escape_string(from)).ok();
                 }
 
-                if !&field.requires_scopes.is_empty() {
-                    write_requires_scopes(sdl, &field.requires_scopes);
+                if !field.requires_scopes().is_empty() {
+                    write_requires_scopes(sdl, field.requires_scopes());
                 }
             }
 
@@ -429,16 +408,11 @@ impl Registry {
         match ty {
             MetaType::Scalar {
                 name,
-                description,
-                inaccessible,
-                tags,
                 specified_by_url,
-                directive_invocations,
-                requires_scopes,
                 ..
             } => {
                 if !SYSTEM_SCALARS.contains(&name.as_ref()) {
-                    if let Some(description) = description {
+                    if let Some(description) = ty.description() {
                         write_description(sdl, options, 0, description);
                     }
                     write!(sdl, "scalar {}", name).ok();
@@ -453,18 +427,18 @@ impl Registry {
                     }
 
                     if options.federation {
-                        if *inaccessible {
+                        if ty.inaccessible() {
                             write!(sdl, " @inaccessible").ok();
                         }
-                        for tag in tags {
+                        for tag in ty.tags() {
                             write!(sdl, " @tag(name: \"{}\")", escape_string(tag)).ok();
                         }
-                        if !requires_scopes.is_empty() {
-                            write_requires_scopes(sdl, requires_scopes);
+                        if !ty.requires_scopes().is_empty() {
+                            write_requires_scopes(sdl, ty.requires_scopes());
                         }
                     }
 
-                    for directive in directive_invocations {
+                    for directive in ty.directive_invocations() {
                         write!(sdl, " {}", directive.sdl()).ok();
                     }
 
@@ -475,15 +449,9 @@ impl Registry {
                 name,
                 fields,
                 extends,
-                keys,
-                description,
                 shareable,
                 resolvable,
-                inaccessible,
                 interface_object,
-                tags,
-                directive_invocations: raw_directives,
-                requires_scopes,
                 ..
             } => {
                 if Some(name.as_ref()) == self.subscription_type.as_deref()
@@ -497,7 +465,7 @@ impl Registry {
                     return;
                 }
 
-                if let Some(description) = description {
+                if let Some(description) = ty.description() {
                     write_description(sdl, options, 0, description);
                 }
 
@@ -508,25 +476,23 @@ impl Registry {
                 write!(sdl, "type {}", name).ok();
                 self.write_implements(sdl, name);
 
-                for directive_invocation in raw_directives {
+                for directive_invocation in ty.directive_invocations() {
                     write!(sdl, " {}", directive_invocation.sdl()).ok();
                 }
 
                 if options.federation {
-                    if let Some(keys) = keys {
-                        for key in keys {
-                            write!(sdl, " @key(fields: \"{}\"", escape_string(key)).ok();
-                            if !resolvable {
-                                write!(sdl, ", resolvable: false").ok();
-                            }
-                            write!(sdl, ")").ok();
+                    for key in ty.keys() {
+                        write!(sdl, " @key(fields: \"{}\"", escape_string(key)).ok();
+                        if !resolvable {
+                            write!(sdl, ", resolvable: false").ok();
                         }
+                        write!(sdl, ")").ok();
                     }
                     if *shareable {
                         write!(sdl, " @shareable").ok();
                     }
 
-                    if *inaccessible {
+                    if ty.inaccessible() {
                         write!(sdl, " @inaccessible").ok();
                     }
 
@@ -534,12 +500,12 @@ impl Registry {
                         write!(sdl, " @interfaceObject").ok();
                     }
 
-                    for tag in tags {
+                    for tag in ty.tags() {
                         write!(sdl, " @tag(name: \"{}\")", escape_string(tag)).ok();
                     }
 
-                    if !requires_scopes.is_empty() {
-                        write_requires_scopes(sdl, requires_scopes);
+                    if !ty.requires_scopes().is_empty() {
+                        write_requires_scopes(sdl, ty.requires_scopes());
                     }
                 }
 
@@ -551,15 +517,9 @@ impl Registry {
                 name,
                 fields,
                 extends,
-                keys,
-                description,
-                inaccessible,
-                tags,
-                directive_invocations,
-                requires_scopes,
                 ..
             } => {
-                if let Some(description) = description {
+                if let Some(description) = ty.description() {
                     write_description(sdl, options, 0, description);
                 }
 
@@ -570,25 +530,23 @@ impl Registry {
                 self.write_implements(sdl, name);
 
                 if options.federation {
-                    if let Some(keys) = keys {
-                        for key in keys {
-                            write!(sdl, " @key(fields: \"{}\")", escape_string(key)).ok();
-                        }
+                    for key in ty.keys() {
+                        write!(sdl, " @key(fields: \"{}\")", escape_string(key)).ok();
                     }
-                    if *inaccessible {
+                    if ty.inaccessible() {
                         write!(sdl, " @inaccessible").ok();
                     }
 
-                    for tag in tags {
+                    for tag in ty.tags() {
                         write!(sdl, " @tag(name: \"{}\")", escape_string(tag)).ok();
                     }
 
-                    if !requires_scopes.is_empty() {
-                        write_requires_scopes(sdl, requires_scopes);
+                    if !ty.requires_scopes().is_empty() {
+                        write_requires_scopes(sdl, ty.requires_scopes());
                     }
                 }
 
-                for directive in directive_invocations {
+                for directive in ty.directive_invocations() {
                     write!(sdl, " {}", directive.sdl()).ok();
                 }
 
@@ -597,34 +555,27 @@ impl Registry {
                 writeln!(sdl, "}}\n").ok();
             }
             MetaType::Enum {
-                name,
-                enum_values,
-                description,
-                inaccessible,
-                tags,
-                directive_invocations,
-                requires_scopes,
-                ..
+                name, enum_values, ..
             } => {
-                if let Some(description) = description {
+                if let Some(description) = ty.description() {
                     write_description(sdl, options, 0, description);
                 }
 
                 write!(sdl, "enum {}", name).ok();
                 if options.federation {
-                    if *inaccessible {
+                    if ty.inaccessible() {
                         write!(sdl, " @inaccessible").ok();
                     }
-                    for tag in tags {
+                    for tag in ty.tags() {
                         write!(sdl, " @tag(name: \"{}\")", escape_string(tag)).ok();
                     }
 
-                    if !requires_scopes.is_empty() {
-                        write_requires_scopes(sdl, requires_scopes);
+                    if !ty.requires_scopes().is_empty() {
+                        write_requires_scopes(sdl, ty.requires_scopes());
                     }
                 }
 
-                for directive in directive_invocations {
+                for directive in ty.directive_invocations() {
                     write!(sdl, " {}", directive.sdl()).ok();
                 }
 
@@ -632,28 +583,28 @@ impl Registry {
 
                 let mut values = enum_values.values().collect::<Vec<_>>();
                 if options.sorted_enum_values {
-                    sort_by_name(&mut values, |value| &value.name);
+                    sort_by_name(&mut values, |value| value.name());
                 }
 
                 for value in values {
-                    if let Some(description) = &value.description {
+                    if let Some(description) = value.description() {
                         write_description(sdl, options, 1, description);
                     }
                     indent(sdl, options, 1);
-                    sdl.push_str(&value.name);
-                    write_deprecated(sdl, &value.deprecation);
+                    sdl.push_str(value.name());
+                    write_deprecated(sdl, value.deprecation());
 
                     if options.federation {
-                        if value.inaccessible {
+                        if value.inaccessible() {
                             write!(sdl, " @inaccessible").ok();
                         }
 
-                        for tag in &value.tags {
+                        for tag in value.tags() {
                             write!(sdl, " @tag(name: \"{}\")", escape_string(tag)).ok();
                         }
                     }
 
-                    for directive in &value.directive_invocations {
+                    for directive in value.directive_invocations() {
                         write!(sdl, " {}", directive.sdl()).ok();
                     }
 
@@ -665,14 +616,10 @@ impl Registry {
             MetaType::InputObject {
                 name,
                 input_fields,
-                description,
-                inaccessible,
-                tags,
                 oneof,
-                directive_invocations: raw_directives,
                 ..
             } => {
-                if let Some(description) = description {
+                if let Some(description) = ty.description() {
                     write_description(sdl, options, 0, description);
                 }
 
@@ -682,15 +629,15 @@ impl Registry {
                     write!(sdl, " @oneOf").ok();
                 }
                 if options.federation {
-                    if *inaccessible {
+                    if ty.inaccessible() {
                         write!(sdl, " @inaccessible").ok();
                     }
-                    for tag in tags {
+                    for tag in ty.tags() {
                         write!(sdl, " @tag(name: \"{}\")", escape_string(tag)).ok();
                     }
                 }
 
-                for directive in raw_directives {
+                for directive in ty.directive_invocations() {
                     write!(sdl, " {}", directive.sdl()).ok();
                 }
 
@@ -698,24 +645,24 @@ impl Registry {
 
                 let mut fields = input_fields.values().collect::<Vec<_>>();
                 if options.sorted_fields {
-                    sort_by_name(&mut fields, |value| &value.name);
+                    sort_by_name(&mut fields, |value| value.name());
                 }
 
                 for field in fields {
-                    if let Some(description) = &field.description {
+                    if let Some(description) = field.description() {
                         write_description(sdl, options, 1, description);
                     }
                     indent(sdl, options, 1);
                     write_input_value(sdl, field);
                     if options.federation {
-                        if field.inaccessible {
+                        if field.inaccessible() {
                             write!(sdl, " @inaccessible").ok();
                         }
-                        for tag in &field.tags {
+                        for tag in field.tags() {
                             write!(sdl, " @tag(name: \"{}\")", escape_string(tag)).ok();
                         }
                     }
-                    for directive in &field.directive_invocations {
+                    for directive in field.directive_invocations() {
                         write!(sdl, " {}", directive.sdl()).ok();
                     }
                     writeln!(sdl).ok();
@@ -726,27 +673,23 @@ impl Registry {
             MetaType::Union {
                 name,
                 possible_types,
-                description,
-                inaccessible,
-                tags,
-                directive_invocations,
                 ..
             } => {
-                if let Some(description) = description {
+                if let Some(description) = ty.description() {
                     write_description(sdl, options, 0, description);
                 }
 
                 write!(sdl, "union {}", name).ok();
                 if options.federation {
-                    if *inaccessible {
+                    if ty.inaccessible() {
                         write!(sdl, " @inaccessible").ok();
                     }
-                    for tag in tags {
+                    for tag in ty.tags() {
                         write!(sdl, " @tag(name: \"{}\")", escape_string(tag)).ok();
                     }
                 }
 
-                for directive in directive_invocations {
+                for directive in ty.directive_invocations() {
                     write!(sdl, " {}", directive.sdl()).ok();
                 }
 
@@ -823,7 +766,7 @@ fn write_arguments(
     if args.is_empty() {
         return;
     }
-    let need_multiline = args.iter().any(|arg| arg.description.is_some());
+    let need_multiline = args.iter().any(|arg| arg.description().is_some());
 
     sdl.push('(');
     for (idx, arg) in args.iter().enumerate() {
@@ -832,7 +775,7 @@ fn write_arguments(
         }
         if need_multiline {
             sdl.push('\n');
-            if let Some(description) = &arg.description {
+            if let Some(description) = arg.description() {
                 write_description(sdl, options, level + 1, description);
             }
             indent(sdl, options, level + 1);
@@ -842,14 +785,14 @@ fn write_arguments(
 
         write_input_value(sdl, arg);
         if options.federation {
-            if arg.inaccessible {
+            if arg.inaccessible() {
                 write!(sdl, " @inaccessible").ok();
             }
-            for tag in &arg.tags {
+            for tag in arg.tags() {
                 write!(sdl, " @tag(name: \"{}\")", escape_string(tag)).ok();
             }
         }
-        for directive in &arg.directive_invocations {
+        for directive in arg.directive_invocations() {
             write!(sdl, " {}", directive.sdl()).ok();
         }
     }
@@ -950,15 +893,15 @@ fn is_block_string(text: &str) -> bool {
 }
 
 fn write_input_value(sdl: &mut String, input_value: &MetaInputValue) {
-    sdl.push_str(&input_value.name);
+    sdl.push_str(input_value.name());
     sdl.push_str(": ");
-    sdl.push_str(&input_value.ty);
-    if let Some(default_value) = &input_value.default_value {
+    sdl.push_str(input_value.ty());
+    if let Some(default_value) = input_value.default_value() {
         sdl.push_str(" = ");
         sdl.push_str(default_value);
     }
 
-    write_deprecated(sdl, &input_value.deprecation);
+    write_deprecated(sdl, input_value.deprecation());
 }
 
 fn write_deprecated(sdl: &mut String, deprecation: &Deprecation) {
@@ -1227,43 +1170,14 @@ extend schema @link(
                 __DirectiveLocation::OBJECT,
             ],
             args: [
-                (
-                    "optionalWithoutDefault".into(),
-                    MetaInputValue {
-                        name: "optionalWithoutDefault".into(),
-                        description: None,
-                        ty: "String".into(),
-                        type_index: Default::default(),
-                        deprecation: Deprecation::NoDeprecated,
-                        default_value: None,
-                        visible: None,
-                        inaccessible: false,
-                        tags: vec![],
-                        is_secret: false,
-                        pattern: None,
-                        directive_invocations: vec![],
-                        name_is_checked: false,
-                    },
-                ),
-                (
-                    "optionalWithDefault".into(),
-                    MetaInputValue {
-                        name: "optionalWithDefault".into(),
-                        description: None,
-                        ty: "String".into(),
-                        type_index: Default::default(),
-                        deprecation: Deprecation::NoDeprecated,
-                        default_value: Some("\"DEFAULT\"".into()),
-                        visible: None,
-                        inaccessible: false,
-                        tags: vec![],
-                        is_secret: false,
-                        pattern: None,
-                        directive_invocations: vec![],
-                        name_is_checked: false,
-                    },
-                ),
+                ("optionalWithoutDefault", None),
+                ("optionalWithDefault", Some("\"DEFAULT\"")),
             ]
+            .map(|(name, default)| {
+                let mut value = MetaInputValue::new(name, "String");
+                value.set_default_value(default.map(Text::Borrowed));
+                (Text::Borrowed(name), value)
+            })
             .into_iter()
             .collect(),
             is_repeatable: false,
@@ -1432,21 +1346,11 @@ schema {
             .iter()
             .map(|value| {
                 let value = &value.node;
-                let input = MetaInputValue {
-                    name: text_of(&value.name),
-                    description: said(&value.description),
-                    ty: text_of(&value.ty),
-                    type_index: Default::default(),
-                    deprecation: deprecation(&value.directives),
-                    default_value: value.default_value.as_ref().map(text_of),
-                    visible: None,
-                    inaccessible: false,
-                    tags: vec![],
-                    is_secret: false,
-                    pattern: None,
-                    directive_invocations: invocations(&value.directives),
-                    name_is_checked: false,
-                };
+                let mut input = MetaInputValue::new(text_of(&value.name), text_of(&value.ty));
+                input.set_description(said(&value.description));
+                input.set_deprecation(deprecation(&value.directives));
+                input.set_default_value(value.default_value.as_ref().map(text_of));
+                input.set_directive_invocations(invocations(&value.directives));
                 (text_of(&value.name), input)
             })
             .collect()
@@ -1458,10 +1362,10 @@ schema {
             .map(|field| {
                 let field = &field.node;
                 let mut meta = MetaField::new(text_of(&field.name), text_of(&field.ty));
-                meta.description = said(&field.description);
-                meta.args = inputs(&field.arguments);
-                meta.deprecation = deprecation(&field.directives);
-                meta.directive_invocations = invocations(&field.directives);
+                meta.set_description(said(&field.description));
+                meta.set_args(inputs(&field.arguments));
+                meta.set_deprecation(deprecation(&field.directives));
+                meta.set_directive_invocations(invocations(&field.directives));
                 (text_of(&field.name), meta)
             })
             .collect()
@@ -1580,9 +1484,9 @@ schema {
                 let values = def.values.iter().map(|value| {
                     let value = &value.node;
                     let mut meta = MetaEnumValue::new(text_of(&value.value));
-                    meta.description = said(&value.description);
-                    meta.deprecation = deprecation(&value.directives);
-                    meta.directive_invocations = invocations(&value.directives);
+                    meta.set_description(said(&value.description));
+                    meta.set_deprecation(deprecation(&value.directives));
+                    meta.set_directive_invocations(invocations(&value.directives));
                     (text_of(&value.value), meta)
                 });
                 let builder = EnumBuilder::new(name.clone(), values.collect())
@@ -1654,8 +1558,8 @@ schema {
             registry.types.get_mut("Query").map(|ty| match ty {
                 MetaType::Object { fields, .. } => {
                     let field = &mut fields["a"];
-                    field.description = said.clone();
-                    field.args["b"].description = said.clone();
+                    field.set_description(said.clone());
+                    field.args_mut()["b"].set_description(said.clone());
                 }
                 _ => unreachable!(),
             });
@@ -1667,8 +1571,9 @@ schema {
                 let read = registry_of(&sdl);
                 let field = read.types["Query"].field_by_name("a").unwrap();
                 assert_eq!(read.description, said, "{sdl}");
-                assert_eq!(field.description, said, "{sdl}");
-                assert_eq!(field.args["b"].description, said, "{sdl}");
+                let said = said.as_deref();
+                assert_eq!(field.description(), said, "{sdl}");
+                assert_eq!(field.args()["b"].description(), said, "{sdl}");
             }
         }
     }

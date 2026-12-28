@@ -138,7 +138,7 @@ fn expand(
         }
         if !variant.directives.is_empty() {
             schema_enum_directives.push(code! {[gql_item_name; directives]
-                enum_items[#gql_item_name].directive_invocations = ::std::vec![ #(#directives),* ];
+                enum_items[#gql_item_name].set_directive_invocations(::std::vec![ #(#directives),* ]);
             });
         }
     }

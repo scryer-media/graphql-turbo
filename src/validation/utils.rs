@@ -215,7 +215,7 @@ impl<'a> Fields<'a> {
 }
 
 fn is_required(field: &MetaInputValue) -> bool {
-    field.default_value.is_none() && field.ty.ends_with('!')
+    field.default_value().is_none() && field.ty().ends_with('!')
 }
 
 /// Says what is wrong with the default of an argument or input field.
@@ -226,7 +226,7 @@ pub(crate) fn invalid_default(
 ) -> Option<String> {
     let path_node = QueryPathNode {
         parent: None,
-        segment: QueryPathSegment::Name(&definition.name),
+        segment: QueryPathSegment::Name(definition.name()),
     };
     is_valid_input_value(
         &InputCheck {
@@ -235,7 +235,7 @@ pub(crate) fn invalid_default(
             values: Values::UNCOUNTED,
         },
         None,
-        &definition.ty,
+        definition.ty(),
         definition.concrete_type(registry),
         Input::Const(default),
         path_node,
@@ -421,12 +421,12 @@ impl Check<'_, '_> {
     fn field(&self, field: &MetaInputValue, value: Input<'_>, parent: &QueryPathNode<'_>) -> Fault {
         let path_node = QueryPathNode {
             parent: Some(parent),
-            segment: QueryPathSegment::Name(&field.name),
+            segment: QueryPathSegment::Name(field.name()),
         };
         let ty = field.concrete_type(self.against.registry);
-        let mut fault = self.value(&field.ty, ty, value, &path_node);
+        let mut fault = self.value(field.ty(), ty, value, &path_node);
         if let Some(invalid) = &mut fault
-            && field.is_secret
+            && field.is_secret()
         {
             invalid.hide_value();
         }
@@ -548,11 +548,12 @@ fn incomplete(
     };
     let mut all_required = input_fields.values().filter(|field| is_required(field));
     if all_required.clone().count() != required
-        && let Some(field) = all_required.find(|field| fields.get(&field.name).is_none())
+        && let Some(field) = all_required.find(|field| fields.get(field.name()).is_none())
     {
         let message = format!(
             r#"field "{}" of type "{}" is required but not provided"#,
-            field.name, field.ty,
+            field.name(),
+            field.ty(),
         );
         return fault(path_node, &message);
     }

@@ -120,15 +120,15 @@ impl<'a> Visitor<'a> for ArgumentsOfCorrectType<'a> {
             if let Some(mut invalid) = is_valid_input_value(
                 &ctx.input_check(),
                 variables,
-                &arg.ty,
+                arg.ty(),
                 arg.concrete_type(ctx.registry),
                 Input::Literal(&value.node),
                 QueryPathNode {
                     parent: None,
-                    segment: QueryPathSegment::Name(&arg.name),
+                    segment: QueryPathSegment::Name(arg.name()),
                 },
             ) {
-                if arg.is_secret {
+                if arg.is_secret() {
                     invalid.hide_value();
                 }
                 ctx.report_value(name.pos, "Invalid value for argument", invalid);
