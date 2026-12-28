@@ -122,6 +122,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   not keep its events back.
 - Introspection leaves out the fields, arguments and input fields whose type is hidden,
   also in directives. The hidden type could be read through them.
+- A guard of a `batch` field that mentions `self` is asked for each object, and the
+  resolver gets those that it lets through. It was asked for the first object only, whose
+  answer was that of all. A guard that does not mention `self` is asked once, as before,
+  and its error is at the path of each object.
+- An `Arc` that is in a list more than once has the path of each place, and its errors
+  are at each, also if a `batch` field is selected. All places had what was resolved for
+  the first. Only the `batch` resolvers are given it once; its other fields are resolved
+  for each place.
 
 ### Added
 

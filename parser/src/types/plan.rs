@@ -160,6 +160,9 @@ pub struct PlannedField {
     pub table: usize,
     /// Whether the field has a guard.
     pub guard: bool,
+    /// Whether the guard does not look at the object. Then a [`Source::Batch`] asks it
+    /// once for all objects, and otherwise for each.
+    pub guard_once: bool,
     /// Whether the field may be `null`: then it is when there is an error in
     /// it, and otherwise the object it is in fails with it.
     pub nullable: bool,
@@ -433,6 +436,7 @@ mod tests {
             parts: Box::default(),
             table: 0,
             guard: false,
+            guard_once: false,
             nullable: false,
             types,
             settled: Settled::default(),

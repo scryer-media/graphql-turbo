@@ -507,6 +507,7 @@ fn plan_field(object: ObjectRef<'_>, key: Key, field: Positioned<Field>) -> Plan
         parts: Box::default(),
         table: object.table().address(),
         guard: false,
+        guard_once: false,
         nullable: false,
         types: 0,
         settled: Settled::default(),
@@ -544,5 +545,6 @@ fn plan_field(object: ObjectRef<'_>, key: Key, field: Positioned<Field>) -> Plan
     planned.parts = place.parts.into();
     planned.table = place.table;
     planned.guard = place.guard;
+    planned.guard_once = place.guard_once;
     planned
 }

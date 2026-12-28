@@ -429,6 +429,12 @@ pub struct Held {
     pub extra: Option<TokenStream>,
 }
 
+/// Whether a guard may look at the object that has the field. This goes by the text, so
+/// that nothing is missed: a macro may read `self` out of a string.
+fn may_read_object(guard: &Expr) -> bool {
+    guard.to_token_stream().to_string().contains("self")
+}
+
 /// The fields of an object.
 pub struct Table {
     crate_name: syn::Path,
@@ -442,6 +448,8 @@ pub struct Table {
     /// The methods whose futures one proof is for.
     sent: Sent,
     batches: Vec<Slot>,
+    /// Which of these have a guard that gives one answer for all objects.
+    guarded_once: Vec<usize>,
     parts: Vec<TokenStream>,
     flattened: Vec<(Vec<Attribute>, TokenStream)>,
     /// Methods the slots call, for an `impl` of the type itself.
@@ -461,6 +469,7 @@ impl Table {
             now: 0,
             sent: Sent::default(),
             batches: Vec::new(),
+            guarded_once: Vec::new(),
             parts: Vec::new(),
             flattened: Vec::new(),
             shims: Vec::new(),
@@ -642,6 +651,9 @@ impl Table {
     /// Adds a field with a resolver that takes many objects at once.
     pub fn batch(&mut self, name: String, method: Method<'_>, guard: Option<&Expr>) {
         let crate_name = &self.crate_name;
+        if guard.is_some_and(|guard| !may_read_object(guard)) {
+            self.guarded_once.push(self.batches.len());
+        }
         let guard = self.guard(guard, &method.args);
         let (ident, constructor, shim) = (method.ident, method.constructor(), method.shim());
         let sent = method.sent(crate_name);
@@ -772,6 +784,12 @@ impl Table {
             .collect();
         if !guards.is_empty() {
             sets.push(quote!(guards: &[ #(#guards),* ]));
+        }
+        if !self.guarded_once.is_empty() {
+            let from = self.held.len() + self.calls.len();
+            let slots = self.guarded_once.iter();
+            let slots = slots.map(|slot| Literal::usize_unsuffixed(from + slot));
+            sets.push(quote!(guards_once: &[ #(#slots),* ]));
         }
         for (key, count) in [
             (quote!(now), self.now),

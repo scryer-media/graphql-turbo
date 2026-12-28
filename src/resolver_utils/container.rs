@@ -273,6 +273,9 @@ pub struct ObjectTable {
     pub batches: &'static [&'static str],
     /// The slots of the fields with a guard.
     pub guards: &'static [u16],
+    /// Those of `batches` whose guard does not look at the object, so that it is asked
+    /// once for all objects. The others are asked for each.
+    pub guards_once: &'static [u16],
     /// How many parts [`ContainerType::part`] knows.
     pub parts: u16,
     /// How many resolvers [`ContainerType::flattened`] knows.
@@ -312,6 +315,7 @@ impl ObjectTable {
         now: 0,
         batches: &[],
         guards: &[],
+        guards_once: &[],
         parts: 0,
         flattened: 0,
         complex: None,
@@ -385,6 +389,8 @@ pub(super) struct Place {
     pub found: Found,
     pub slot: u16,
     pub guard: bool,
+    /// Whether the guard gives one answer for all objects.
+    pub guard_once: bool,
 }
 
 /// Whether an object has a field.
@@ -420,6 +426,7 @@ fn locate_in(
             found,
             slot: u16::try_from(from + slot).ok()?,
             guard: of.has_guard(slot),
+            guard_once: of.guards_once.iter().any(|it| usize::from(*it) == slot),
         })
     };
     if let Some(found) = table.find(name) {
