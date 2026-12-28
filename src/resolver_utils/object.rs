@@ -6,6 +6,7 @@ use crate::{
     Context, ErrorCode, InputType, Name, ServerError, ServerResult, Value,
     context::Argument,
     resolver_utils::{ObjectRef, Source, Supplied},
+    spent::Charged,
 };
 
 /// The name and the keys in a representation of an entity.
@@ -45,7 +46,8 @@ pub fn entity_param<T: InputType>(
 ) -> ServerResult<T> {
     let values = ctx.values();
     let value = params.get(name).map_or(Source::Absent, Source::Lent);
-    let value = Ok(Supplied::new(value, &values));
+    // It counted as part of the argument that has the entity.
+    let value = Ok(Supplied::new(value, &values, Charged::ELSEWHERE));
     let mut argument = Argument::new(ctx.item.pos);
     argument.enter(ctx.schema_env.registry.input);
     argument.parse(value, None).map(|(_, value)| value)

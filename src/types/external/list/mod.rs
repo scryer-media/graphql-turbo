@@ -84,8 +84,8 @@ fn for_each_item(
         error.push_step(PathSegment::Index(index));
         Some(error)
     };
-    let counted = value.values();
-    let supplied = |from| Supplied::new(from, counted);
+    let (counted, charged) = (value.values(), value.charged());
+    let supplied = |from| Supplied::new(from, counted, charged);
     match &mut value.from {
         Source::Lent(Value::List(values)) => values
             .iter()
@@ -106,6 +106,9 @@ fn for_each_item(
             Some(value.unexpected(list_name()))
         }
         // The list that is made around it counts.
-        _ => value.spend(1).or_else(|| read(value)),
+        _ => match value.spend(1) {
+            Ok(_) => read(value),
+            Err(error) => Some(error),
+        },
     }
 }

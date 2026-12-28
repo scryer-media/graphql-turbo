@@ -8,11 +8,20 @@ use crate::{Pos, ServerError, Value, error::InputErrorParts};
 #[derive(Copy, Clone)]
 pub(crate) struct Values<'a>(std::marker::PhantomData<&'a ()>);
 
+/// Says that something was counted, and there is nothing to count.
+#[derive(Copy, Clone)]
+#[must_use]
+pub(crate) struct Charged(());
+
+impl Charged {
+    pub(crate) const ELSEWHERE: Self = Self(());
+}
+
 impl Values<'_> {
     pub(crate) const UNCOUNTED: Self = Self(std::marker::PhantomData);
 
-    pub(crate) const fn add(self, _count: usize) -> bool {
-        true
+    pub(crate) const fn add(self, _count: usize) -> Option<Charged> {
+        Some(Charged(()))
     }
 
     /// There is never one, as nothing is refused.

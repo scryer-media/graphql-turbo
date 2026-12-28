@@ -511,7 +511,7 @@ impl NativeScalar for BigDecimal {
         let number = Decimal::parse(text).ok()?;
         let size = number.size(InputRules::current().digits)?;
         let more = weight_of_text(size).saturating_sub(text_weight(text));
-        value.spend(more)
+        value.spend(more).err()
     }
 }
 

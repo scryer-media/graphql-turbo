@@ -40,7 +40,7 @@ use crate::{
         r#enum::{EnumTable, enum_name, enum_ref, find_name},
         output::Viewed,
     },
-    spent::{text_weight, weight},
+    spent::{Charged, text_weight, weight},
     validators::limits::{self, Limit},
 };
 #[cfg(feature = "resolvers")]
@@ -1540,6 +1540,24 @@ enum Preset {
     Copied(*const u8),
 }
 
+impl Preset {
+    /// Puts the value at `to`.
+    ///
+    /// # Safety
+    ///
+    /// It is for a type of this size, and there is room for one at `to`.
+    #[inline]
+    unsafe fn write(self, to: *mut u8, size: usize, _charged: Charged) {
+        // SAFETY: as above.
+        unsafe {
+            match self {
+                Self::Made(fill, default) => fill(to, default),
+                Self::Copied(value) => to.copy_from_nonoverlapping(value, size),
+            }
+        }
+    }
+}
+
 // SAFETY: the only pointer is to a value that is there for good and that any thread may
 // read, as `Options::is` only takes those.
 unsafe impl Send for Preset {}
@@ -2731,7 +2749,7 @@ unsafe fn read_all(
         let mut value = match options.role {
             Role::Named => value.field(name),
             Role::Flattened => value.lend(),
-            Role::Skipped => Supplied::new(Source::Absent, value.values()),
+            Role::Skipped => value.part(Source::Absent),
         };
         let given = !matches!(value.from, Source::Absent) || options.default.is_none();
         // SAFETY: `fields` is right, so there is room for the field, and nothing is
@@ -2739,23 +2757,19 @@ unsafe fn read_all(
         let at = unsafe { object.add(field.offset) };
         let read = match options.default {
             Some(preset) if !given => {
-                // What is skipped is no input value.
-                let refused = match options.role {
-                    Role::Skipped => None,
+                let charged = match options.role {
+                    // What is skipped is no input value.
+                    Role::Skipped => Ok(value.charged()),
                     _ => value.spend(options.weight().unwrap_or(1)),
                 };
-                if refused.is_none() {
+                match charged {
                     // SAFETY: as above, and the options are for the type of the field.
-                    unsafe {
-                        match preset {
-                            Preset::Made(fill, default) => fill(at, default),
-                            Preset::Copied(value) => {
-                                at.copy_from_nonoverlapping(value, ops.get().size);
-                            }
-                        }
-                    }
+                    Ok(charged) => unsafe {
+                        preset.write(at, ops.get().size, charged);
+                        None
+                    },
+                    Err(error) => Some(error),
                 }
-                refused
             }
             // SAFETY: as above.
             _ => unsafe { read_one(ops.get(), at, &mut value) },
@@ -2774,7 +2788,7 @@ unsafe fn read_all(
                     // It took one that the default is there, and the rest is known now.
                     // SAFETY: the field is there now, and nothing else uses it.
                     let weight = unsafe { weight_at(ops.get(), at) };
-                    value.spend(weight.saturating_sub(1))
+                    value.spend(weight.saturating_sub(1)).err()
                 };
                 match refused {
                     Some(error) => Some(Refusal {
@@ -2829,7 +2843,7 @@ impl Room {
     /// Makes room for one more, and more than that if there are to be `all` of them.
     /// `false` if there cannot be.
     #[inline(never)]
-    fn grow(&mut self, all: usize) -> bool {
+    fn grow(&mut self, all: usize, _charged: Charged) -> bool {
         /// A list that takes no more than this many bytes gets them at once. For a
         /// longer one, whoever sent it has to send what is right first.
         const FIRST: usize = 1024;
@@ -2862,10 +2876,10 @@ impl Room {
         true
     }
 
-    /// Reads one more.
+    /// Reads one more, which has counted.
     #[inline]
     fn read(&mut self, all: usize, value: &mut Supplied<'_>) -> Option<Box<InputErrorParts>> {
-        if self.len == self.room && !self.grow(all) {
+        if self.len == self.room && !self.grow(all, value.charged()) {
             return Some(InputErrorParts::new(
                 "There are too many items.".to_owned(),
                 None,
@@ -3088,8 +3102,8 @@ unsafe fn read_list(
             error
         })
     };
-    let counted = value.values();
-    let supplied = |from| Supplied::new(from, counted);
+    let (counted, charged) = (value.values(), value.charged());
+    let supplied = |from| Supplied::new(from, counted, charged);
     let error = match &mut value.from {
         Source::Lent(Value::List(values)) => values
             .iter()
@@ -3108,7 +3122,10 @@ unsafe fn read_list(
             return Some(value.unexpected(ops.name()));
         }
         // The list that is made around it counts.
-        _ => value.spend(1).or_else(|| items.read(1, value).map(wrong)),
+        _ => match value.spend(1) {
+            Ok(_) => items.read(1, value).map(wrong),
+            Err(error) => Some(error),
+        },
     };
     if error.is_some() {
         // As in `read_all`.

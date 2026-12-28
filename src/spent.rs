@@ -231,6 +231,23 @@ pub(crate) struct Values<'a> {
     variables: Option<&'a Variables>,
 }
 
+/// Says that the [`Values`] have counted what is read. What copies a value, or makes room
+/// for one, asks for it. It is for a whole value, so it can be used for each part of it.
+#[derive(Copy, Clone, Debug)]
+#[must_use]
+pub(crate) struct Charged(());
+
+impl Charged {
+    /// For what no request has a say in, and for what was counted in another step. That
+    /// is said at each use.
+    pub(crate) const ELSEWHERE: Self = Self(());
+
+    #[inline]
+    pub(crate) fn copy(self, value: &Value) -> Value {
+        value.clone()
+    }
+}
+
 impl<'a> Values<'a> {
     pub(crate) const UNCOUNTED: Self = Self {
         spent: None,
@@ -246,13 +263,13 @@ impl<'a> Values<'a> {
         }
     }
 
-    /// Counts some that are read, and says whether there may be as many. However few
-    /// they are, they may be read for each of a lot of objects.
+    /// Counts some that are read, if there may be as many. However few they are, they may
+    /// be read for each of a lot of objects.
     // This is all there is for most arguments, so it is where they are read.
     #[inline]
-    pub(crate) fn add(self, count: usize) -> bool {
+    pub(crate) fn add(self, count: usize) -> Option<Charged> {
         let Some(spent) = self.spent else {
-            return true;
+            return Some(Charged(()));
         };
         let values = if self.variables.is_some() {
             // One task reads all values of a request that is not in a batch.
@@ -265,7 +282,7 @@ impl<'a> Values<'a> {
                 .fetch_add(count, Ordering::Relaxed)
                 .saturating_add(count)
         };
-        values <= self.limit || !self.is_beyond_own(spent, values)
+        (values <= self.limit || !self.is_beyond_own(spent, values)).then_some(Charged(()))
     }
 
     #[inline]
@@ -292,11 +309,12 @@ impl<'a> Values<'a> {
         values > self.limit.saturating_add(own).saturating_add(variables)
     }
 
-    /// Counts a value, and says whether it may be read. The caller makes the error, as a result with one in it takes longer to hand over than the rest.
+    /// Counts a value, if it may be read. The caller makes the error, as a result with one
+    /// in it takes longer to hand over than the rest.
     // One call less for each argument: left to itself, the compiler makes it one if the
     // library is compiled as one unit.
     #[inline(always)]
-    pub(crate) fn spend(self, value: &Value) -> bool {
+    pub(crate) fn spend(self, value: &Value) -> Option<Charged> {
         match value {
             Value::List(_) | Value::Object(_) => self.spend_items(value),
             _ => self.add(weight(value)),
@@ -305,22 +323,25 @@ impl<'a> Values<'a> {
 
     /// Counts a text that is lent to a resolver, or null in its place.
     #[inline]
-    pub(crate) fn spend_text(self, text: Option<&str>) -> bool {
+    pub(crate) fn spend_text(self, text: Option<&str>) -> Option<Charged> {
         self.add(text.map_or(1, text_weight))
     }
 
     /// Does not look into a value once all is used up. So all that is looked at is
     /// counted, but for the one value that uses up the rest.
     #[inline]
-    fn spend_items(self, value: &Value) -> bool {
-        !self.is_used_up() && self.add(weight_of_items(value))
+    fn spend_items(self, value: &Value) -> Option<Charged> {
+        if self.is_used_up() {
+            return None;
+        }
+        self.add(weight_of_items(value))
     }
 
     /// Counts a literal without the values of its variables.
     // One call less for each argument: left to itself, the compiler makes it one if the
     // library is compiled as one unit.
     #[inline(always)]
-    pub(crate) fn spend_literal(self, value: &InputValue) -> bool {
+    pub(crate) fn spend_literal(self, value: &InputValue) -> Option<Charged> {
         match value {
             InputValue::List(_) | InputValue::Object(_) => self.spend_literal_items(value),
             _ => self.add(literal_weight(value)),
@@ -328,8 +349,11 @@ impl<'a> Values<'a> {
     }
 
     #[inline]
-    fn spend_literal_items(self, value: &InputValue) -> bool {
-        !self.is_used_up() && self.add(literal_weight_of_items(value))
+    fn spend_literal_items(self, value: &InputValue) -> Option<Charged> {
+        if self.is_used_up() {
+            return None;
+        }
+        self.add(literal_weight_of_items(value))
     }
 
     #[cold]

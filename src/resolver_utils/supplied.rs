@@ -10,7 +10,7 @@ use crate::{
     context::{QueryEnv, copy_of_written, find_field, position_of_field},
     error::InputErrorParts,
     hash::IndexMap,
-    spent::Values,
+    spent::{Charged, Values},
 };
 
 /// A value that an argument, or a field of an input object, is read from.
@@ -28,6 +28,7 @@ pub struct Supplied<'a> {
     /// What is made for it, such as the default of a field, counts there. The value itself
     /// did before.
     values: &'a Values<'a>,
+    charged: Charged,
 }
 
 /// Where a [`Supplied`] has its value.
@@ -72,26 +73,26 @@ impl<'a> Source<'a> {
     }
 
     #[cfg(feature = "dynamic-schema")]
-    pub(crate) fn into_cow(self) -> Option<Cow<'a, Value>> {
+    pub(crate) fn into_cow(self, charged: Charged) -> Option<Cow<'a, Value>> {
         match self {
             Self::Lent(value) => Some(Cow::Borrowed(value)),
-            value => value.into_value().map(Cow::Owned),
+            value => value.into_value(charged).map(Cow::Owned),
         }
     }
 
     /// The value for one that needs it whole, which copies what is lent.
-    pub(crate) fn into_value(self) -> Option<Value> {
+    pub(crate) fn into_value(self, charged: Charged) -> Option<Value> {
         match self {
             Self::Absent => None,
             Self::Lent(value) => Some(value.clone()),
             Self::Owned(value) => Some(value),
             Self::WrittenList(items, env) => {
-                let copies = items.iter().map(|item| copy_of_written(item, env));
+                let copies = items.iter().map(|item| copy_of_written(item, env, charged));
                 Some(Value::List(copies.map(Option::unwrap_or_default).collect()))
             }
             Self::WrittenObject(fields, env) => {
                 let copies = fields.iter().filter_map(|(name, value)| {
-                    copy_of_written(value, env).map(|value| (name.clone(), value))
+                    copy_of_written(value, env, charged).map(|value| (name.clone(), value))
                 });
                 Some(Value::Object(copies.collect()))
             }
@@ -108,15 +109,35 @@ impl From<Option<Value>> for Source<'_> {
 
 impl<'a> Supplied<'a> {
     #[inline]
-    pub(crate) const fn new(from: Source<'a>, values: &'a Values<'a>) -> Self {
-        Self { from, values }
+    pub(crate) const fn new(from: Source<'a>, values: &'a Values<'a>, charged: Charged) -> Self {
+        Self {
+            from,
+            values,
+            charged,
+        }
+    }
+
+    /// Something that is part of this, so it counted with it.
+    #[inline]
+    pub(crate) const fn part<'p>(&self, from: Source<'p>) -> Supplied<'p>
+    where
+        'a: 'p,
+    {
+        Supplied::new(from, self.values, self.charged)
+    }
+
+    /// That this has counted.
+    #[inline]
+    pub(crate) const fn charged(&self) -> Charged {
+        self.charged
     }
 
     /// One whose values belong to no request.
     #[inline]
     pub(crate) fn uncounted(from: Source<'a>) -> Self {
         static UNCOUNTED: Values<'static> = Values::UNCOUNTED;
-        Self::new(from, &UNCOUNTED)
+        // Nothing counts them.
+        Self::new(from, &UNCOUNTED, Charged::ELSEWHERE)
     }
 
     /// Where the values that are made for this count.
@@ -127,17 +148,17 @@ impl<'a> Supplied<'a> {
 
     /// Counts values that are to be made. There is an error if there may not be as many.
     #[inline]
-    pub(crate) fn spend(&self, count: usize) -> Option<Box<InputErrorParts>> {
-        if self.values.add(count) {
-            return None;
+    pub(crate) fn spend(&self, count: usize) -> Result<Charged, Box<InputErrorParts>> {
+        match self.values.add(count) {
+            Some(charged) => Ok(charged),
+            None => Err(self.values.refused()),
         }
-        Some(self.values.refused())
     }
 
     /// The value for one that needs it whole, which copies what is lent. Nothing is
     /// left of it.
     pub fn take(&mut self) -> Option<Value> {
-        take(&mut self.from).into_value()
+        take(&mut self.from).into_value(self.charged)
     }
 
     /// Whether it is left out or null.
@@ -211,7 +232,7 @@ impl<'a> Supplied<'a> {
             }
             _ => Source::Absent,
         };
-        Self::new(from, self.values)
+        self.part(from)
     }
 
     /// The same value for one of those that read it one after the other.
@@ -223,7 +244,7 @@ impl<'a> Supplied<'a> {
             Source::WrittenList(items, env) => Source::WrittenList(items, env),
             Source::WrittenObject(fields, env) => Source::WrittenObject(fields, env),
         };
-        Supplied::new(from, self.values)
+        self.part(from)
     }
 
     /// Drops it. Most values have nothing to drop, and need no call for it then.
@@ -260,11 +281,12 @@ pub fn read_scalar<T: ScalarType>(value: &mut Supplied<'_>) -> Result<T, Box<Inp
     let read = if T::LOOKS {
         T::parse_ref(value.get())
     } else {
+        let charged = value.charged();
         match take(&mut value.from) {
             Source::Owned(value) => T::parse(value),
             Source::Lent(value) => T::parse_ref(value),
             Source::Absent => T::parse(Value::Null),
-            value => T::parse(value.into_value().unwrap_or_default()),
+            value => T::parse(value.into_value(charged).unwrap_or_default()),
         }
     };
     match read {

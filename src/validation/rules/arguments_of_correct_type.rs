@@ -5,7 +5,7 @@ use graphql_turbo_value::Value;
 
 use crate::{
     Name, Positioned, QueryPathSegment,
-    context::{FindVariable, QueryPathNode},
+    context::QueryPathNode,
     document_cache::selected_operation,
     hash::HashSet,
     parser::types::{
@@ -13,7 +13,7 @@ use crate::{
         VariableDefinition,
     },
     validation::{
-        utils::{Input, is_valid_input_value},
+        utils::{FindValue, Input, is_valid_input_value},
         visitor::{Visitor, VisitorContext},
     },
 };
@@ -109,7 +109,7 @@ impl<'a> Visitor<'a> for ArgumentsOfCorrectType<'a> {
     ) {
         if let Some(arg) = ctx.argument {
             let find;
-            let variables: Option<&FindVariable<'_, '_>> = match self.definitions {
+            let variables: Option<&FindValue<'_, '_>> = match self.definitions {
                 Some(definitions) => {
                     let ctx = &*ctx;
                     find = move |name: &str, pos| ctx.variable(definitions, name, pos);

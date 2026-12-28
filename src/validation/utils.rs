@@ -6,7 +6,7 @@ use std::fmt::{self, Display, Formatter};
 use graphql_turbo_value::{ConstValue, Name, Number, Value};
 
 use crate::{
-    ErrorExtensionValues, Pos, QueryPathSegment,
+    ErrorExtensionValues, Pos, QueryPathSegment, ServerError,
     context::{FindVariable, QueryPathNode, find_field, resolve_input_value},
     error::{Reason, Shown, hide_value},
     hash::{HashSet, IndexMap},
@@ -210,6 +210,10 @@ pub(crate) fn invalid_default(
     .map(|reason| reason.to_string())
 }
 
+/// Finds the value of a variable, `None` for one that is left out. It is not counted.
+pub(crate) type FindValue<'a, 'v> =
+    dyn Fn(&str, Pos) -> Result<Option<&'v ConstValue>, Box<ServerError>> + 'a;
+
 /// Says what is wrong with a value for a type, if anything is.
 ///
 /// `ty` is what the type is without the lists and non-nulls around it.
@@ -224,7 +228,7 @@ pub(crate) fn invalid_default(
 /// `values` are used up.
 pub(crate) fn is_valid_input_value(
     registry: &Registry,
-    variables: Option<&FindVariable<'_, '_>>,
+    variables: Option<&FindValue<'_, '_>>,
     values: Values<'_>,
     type_name: &str,
     ty: Option<&MetaType>,
@@ -302,20 +306,21 @@ pub(crate) fn is_valid_input_value(
                         Input::Const(value) | Input::Variable(value) => check(value),
                         Input::Literal(value) => {
                             // A scalar may be an object with variables in it.
-                            if !values.add(literal_weight(value)) {
-                                return None;
-                            }
+                            let charged = values.add(literal_weight(value))?;
                             let value = match variables {
                                 // As the field will have it.
                                 Some(variables) => {
                                     let counted: &FindVariable<'_, '_> = &|name, pos| {
-                                        let value = variables(name, pos)?;
-                                        match value.is_none_or(|value| values.add(weight(value))) {
-                                            true => Ok(value),
-                                            false => Err(Box::new(values.error(Some(pos)))),
+                                        let Some(value) = variables(name, pos)? else {
+                                            return Ok(None);
+                                        };
+                                        match values.add(weight(value)) {
+                                            Some(charged) => Ok(Some((value, charged))),
+                                            None => Err(Box::new(values.error(Some(pos)))),
                                         }
                                     };
-                                    resolve_input_value(value, Pos::default(), counted).ok()??
+                                    resolve_input_value(value, Pos::default(), counted, charged)
+                                        .ok()??
                                 }
                                 None => value.clone().into_const()?,
                             };
@@ -369,9 +374,7 @@ pub(crate) fn is_valid_input_value(
                     }
 
                     // The Rust type has room for all fields, whichever there are.
-                    if !values.add(input_fields.len() / FIELDS_PER_VALUE) {
-                        return None;
-                    }
+                    let _charged = values.add(input_fields.len() / FIELDS_PER_VALUE)?;
 
                     // A type may have a lot more fields than are written. Each is
                     // looked up once, as long as there is nothing wrong.

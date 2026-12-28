@@ -39,7 +39,7 @@ use crate::{
     },
     resolver_utils::{Source, Supplied},
     schema::{IntrospectionMode, SchemaEnv},
-    spent::{Answer, Batch, Spent, Values},
+    spent::{Answer, Batch, Charged, Spent, Values},
     validation::Limits,
 };
 
@@ -524,7 +524,7 @@ impl<'a, T> ContextBase<'a, T> {
     ) -> ServerResult<Option<std::borrow::Cow<'a, Value>>> {
         self.query_env
             .supply_input_value(&self.schema_env.limits, &value.node, value.pos)
-            .map(Source::into_cow)
+            .map(|(value, charged)| value.into_cow(charged))
             .map_err(|err| *err)
     }
 
@@ -602,12 +602,13 @@ impl Argument {
         self.enter(rules);
         let Some(value) = value else {
             self.is_absent = true;
-            return Ok(Supplied::new(Source::Absent, values));
+            // There is nothing to count.
+            return Ok(Supplied::new(Source::Absent, values, Charged::ELSEWHERE));
         };
         self.pos = value.pos;
-        let value = read_input_value(&value.node, value.pos, env, *values, variable)?;
+        let (value, charged) = read_input_value(&value.node, value.pos, env, *values, variable)?;
         self.is_absent = matches!(value, Source::Absent);
-        Ok(Supplied::new(value, values))
+        Ok(Supplied::new(value, values, charged))
     }
 
     #[inline]
@@ -681,7 +682,7 @@ impl QueryEnv {
         &self,
         limits: &Limits,
         arguments: &Arguments,
-    ) -> Result<Source<'static>, Box<ServerError>> {
+    ) -> Result<(Source<'static>, Charged), Box<ServerError>> {
         let mut object = IndexMap::default();
         for (name, value) in arguments {
             // Skip omitted variable-backed arguments so input objects can observe
@@ -690,7 +691,8 @@ impl QueryEnv {
                 object.insert(name.node.clone(), value);
             }
         }
-        Ok(Source::Owned(Value::Object(object)))
+        // Each of them has counted.
+        Ok((Source::Owned(Value::Object(object)), Charged::ELSEWHERE))
     }
 
     /// The value of a variable, `None` if the request leaves it out.
@@ -699,7 +701,7 @@ impl QueryEnv {
         values: Values<'_>,
         name: &str,
         pos: Pos,
-    ) -> Result<Option<&Value>, Box<ServerError>> {
+    ) -> Result<Option<(&Value, Charged)>, Box<ServerError>> {
         let Some(def) = self.prepared.variable(name) else {
             return Err(Box::new(ServerError::coded(
                 ErrorCode::BadUserInput,
@@ -714,12 +716,13 @@ impl QueryEnv {
             .variables
             .get(&def.node.name.node)
             .or_else(|| def.node.default_value.as_ref().map(|value| &value.node));
-        if let Some(value) = value
-            && !values.spend(value)
-        {
-            return Err(Box::new(values.error(Some(pos))));
+        let Some(value) = value else {
+            return Ok(None);
+        };
+        match values.spend(value) {
+            Some(charged) => Ok(Some((value, charged))),
+            None => Err(Box::new(values.error(Some(pos)))),
         }
-        Ok(value)
     }
 
     #[inline]
@@ -736,7 +739,7 @@ impl QueryEnv {
         pos: Pos,
     ) -> Result<Option<Value>, Box<ServerError>> {
         self.supply_input_value(limits, value, pos)
-            .map(Source::into_value)
+            .map(|(value, charged)| value.into_value(charged))
     }
 
     /// What is written is copied, and the value of a variable is lent.
@@ -745,7 +748,7 @@ impl QueryEnv {
         limits: &Limits,
         value: &'v InputValue,
         pos: Pos,
-    ) -> Result<Source<'v>, Box<ServerError>> {
+    ) -> Result<(Source<'v>, Charged), Box<ServerError>> {
         let values = self.values(limits);
         read_input_value(value, pos, None, values, &|name, pos| {
             self.var_value(values, name, pos)
@@ -753,10 +756,9 @@ impl QueryEnv {
     }
 }
 
-/// Gives the value of a variable, `None` if the request leaves it out.
-/// Finds the value of a variable, `None` for one that is left out.
+/// Finds the value of a variable and counts it, `None` for one that is left out.
 pub(crate) type FindVariable<'a, 'v> =
-    dyn Fn(&str, Pos) -> Result<Option<&'v Value>, Box<ServerError>> + 'a;
+    dyn Fn(&str, Pos) -> Result<Option<(&'v Value, Charged)>, Box<ServerError>> + 'a;
 
 /// Counts what is written in a value, and copies it. A variable is lent, and with an
 /// `env` a list or an object is not copied either.
@@ -766,28 +768,33 @@ fn read_input_value<'v>(
     env: Option<&'v QueryEnv>,
     values: Values<'v>,
     variable: &FindVariable<'_, 'v>,
-) -> Result<Source<'v>, Box<ServerError>> {
+) -> Result<(Source<'v>, Charged), Box<ServerError>> {
     // It counts what it reads.
     if let InputValue::Variable(name) = value {
-        return Ok(variable(name, pos)?.map_or(Source::Absent, Source::Lent));
+        return Ok(match variable(name, pos)? {
+            Some((value, charged)) => (Source::Lent(value), charged),
+            // There is nothing to count.
+            None => (Source::Absent, Charged::ELSEWHERE),
+        });
     }
-    if !values.spend_literal(value) {
+    let Some(charged) = values.spend_literal(value) else {
         return Err(Box::new(values.error(Some(pos))));
-    }
+    };
+    let owned = |value| Ok((Source::Owned(value), charged));
     // Most are one of the first three, for which this is all.
     match value {
-        InputValue::Number(number) => return Ok(Source::Owned(Value::Number(*number))),
-        InputValue::Boolean(value) => return Ok(Source::Owned(Value::Boolean(*value))),
-        InputValue::String(text) => return Ok(Source::Owned(Value::String(text.clone()))),
+        InputValue::Number(number) => return owned(Value::Number(*number)),
+        InputValue::Boolean(value) => return owned(Value::Boolean(*value)),
+        InputValue::String(text) => return owned(Value::String(text.clone())),
         InputValue::List(_) | InputValue::Object(_) => {
             if let Some(env) = env {
                 check_variables(value, pos, variable)?;
-                return Ok(Source::written(value, env));
+                return Ok((Source::written(value, env), charged));
             }
         }
         _ => {}
     }
-    resolve_input_value(value, pos, variable).map(Source::from)
+    resolve_input_value(value, pos, variable, charged).map(|value| (Source::from(value), charged))
 }
 
 /// Counts the variables in a value, each as often as it is there. It is an error if
@@ -809,10 +816,16 @@ fn check_variables(
     }
 }
 
-/// A copy of what is written in the query, `None` for a variable that is left out.
-pub(crate) fn copy_of_written(value: &InputValue, env: &QueryEnv) -> Option<Value> {
-    let variable: &FindVariable<'_, '_> = &|name, _| Ok(env.value_of(name));
-    resolve_input_value(value, Pos::default(), variable)
+/// A copy of what is written in the query, `None` for a variable that is left out. Its
+/// variables were counted with it.
+pub(crate) fn copy_of_written(
+    value: &InputValue,
+    env: &QueryEnv,
+    charged: Charged,
+) -> Option<Value> {
+    let variable: &FindVariable<'_, '_> =
+        &|name, _| Ok(env.value_of(name).map(|value| (value, charged)));
+    resolve_input_value(value, Pos::default(), variable, charged)
         .ok()
         .flatten()
 }
@@ -822,17 +835,21 @@ pub(crate) fn resolve_input_value(
     value: &InputValue,
     pos: Pos,
     variable: &FindVariable<'_, '_>,
+    charged: Charged,
 ) -> Result<Option<Value>, Box<ServerError>> {
     Ok(Some(match value {
-        InputValue::Variable(name) => return Ok(variable(name, pos)?.cloned()),
+        InputValue::Variable(name) => {
+            let value = variable(name, pos)?;
+            return Ok(value.map(|(value, charged)| charged.copy(value)));
+        }
         InputValue::Null => Value::Null,
         InputValue::Number(value) => Value::Number(*value),
         InputValue::String(value) => Value::String(value.clone()),
         InputValue::Boolean(value) => Value::Boolean(*value),
         InputValue::Binary(value) => Value::Binary(value.clone()),
         InputValue::Enum(value) => Value::Enum(value.clone()),
-        InputValue::List(items) => resolve_input_list(items, pos, variable)?,
-        InputValue::Object(fields) => resolve_input_object(fields, pos, variable)?,
+        InputValue::List(items) => resolve_input_list(items, pos, variable, charged)?,
+        InputValue::Object(fields) => resolve_input_object(fields, pos, variable, charged)?,
     }))
 }
 
@@ -842,11 +859,12 @@ fn resolve_input_list(
     items: &[InputValue],
     pos: Pos,
     variable: &FindVariable<'_, '_>,
+    charged: Charged,
 ) -> Result<Value, Box<ServerError>> {
     let mut values = Vec::with_capacity(items.len());
     for item in items {
         // Lists still need a concrete slot value, so omitted entries become `null`.
-        values.push(resolve_input_value(item, pos, variable)?.unwrap_or_default());
+        values.push(resolve_input_value(item, pos, variable, charged)?.unwrap_or_default());
     }
     Ok(Value::List(values))
 }
@@ -856,11 +874,12 @@ fn resolve_input_object(
     fields: &IndexMap<Name, InputValue>,
     pos: Pos,
     variable: &FindVariable<'_, '_>,
+    charged: Charged,
 ) -> Result<Value, Box<ServerError>> {
     let mut values = IndexMap::with_capacity_and_hasher(fields.len(), Default::default());
     for (name, value) in fields {
         // Omit object fields whose variables were not provided.
-        if let Some(value) = resolve_input_value(value, pos, variable)? {
+        if let Some(value) = resolve_input_value(value, pos, variable, charged)? {
             values.insert(name.clone(), value);
         }
     }
@@ -908,7 +927,7 @@ impl<'a> ContextBase<'a, &'a Positioned<Field>> {
             .query_env
             .arguments_as_object(&self.schema_env.limits, &self.item.node.arguments);
         let values = self.values();
-        let object = object.map(|object| Supplied::new(object, &values));
+        let object = object.map(|(object, charged)| Supplied::new(object, &values, charged));
         let mut argument = Argument::new(self.item.pos);
         argument.enter(self.schema_env.registry.input);
         argument.parse(object, None)

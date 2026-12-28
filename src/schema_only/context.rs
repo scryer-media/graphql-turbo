@@ -16,6 +16,7 @@ use crate::{
     InputType, InputValueError, Lookahead, Name, OneofObjectType, Pos, Positioned, Result,
     ServerError, ServerResult, Value,
     parser::types::{ConstDirective, Directive, Field, SelectionSet},
+    spent::Charged,
 };
 
 #[path = "../context/data.rs"]
@@ -161,13 +162,14 @@ impl<'a> ContextBase<'a, &'a Positioned<Directive>> {
 
 /// Finds the value of a variable. No request has any here.
 pub(crate) type FindVariable<'a, 'v> =
-    dyn Fn(&str, Pos) -> Result<Option<&'v Value>, Box<ServerError>> + 'a;
+    dyn Fn(&str, Pos) -> Result<Option<(&'v Value, Charged)>, Box<ServerError>> + 'a;
 
 /// Only a request has a literal with variables to resolve.
 pub(crate) const fn resolve_input_value(
     _value: &InputValue,
     _pos: Pos,
     _variable: &FindVariable<'_, '_>,
+    _charged: Charged,
 ) -> Result<Option<Value>, Box<ServerError>> {
     Ok(None)
 }
@@ -182,7 +184,11 @@ impl QueryEnv {
     }
 }
 
-pub(crate) const fn copy_of_written(_value: &InputValue, env: &QueryEnv) -> Option<Value> {
+pub(crate) const fn copy_of_written(
+    _value: &InputValue,
+    env: &QueryEnv,
+    _charged: Charged,
+) -> Option<Value> {
     match *env {}
 }
 

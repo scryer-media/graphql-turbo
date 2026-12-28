@@ -14,7 +14,7 @@ use crate::{
     dynamic::{ObjectAccessor, Schema, Type, TypeRef},
     registry::Text,
     registry::{Deprecation, MetaInputValue, MetaType},
-    spent::{TOO_MANY, Values},
+    spent::{Charged, TOO_MANY, Values},
 };
 
 /// A GraphQL input value type
@@ -334,9 +334,8 @@ fn complete_given<'a>(
         let mut value = Cow::Borrowed(default);
         if !is_complete(schema, definition, default) {
             // It is copied then, which counts. Otherwise it is lent.
-            if !completing.values.spend(default) {
-                return Err(Refused::TooMany);
-            }
+            let charged = completing.values.spend(default).ok_or(Refused::TooMany)?;
+            value = Cow::Owned(charged.copy(default));
             complete(completing, definition, value.to_mut())?;
         }
         values.insert(Name::new(name), value);
@@ -357,10 +356,8 @@ fn complete_field<'a>(
     } else if let Some(default) = &definition.default_value {
         // The name counts as well.
         let counted = completing.values;
-        if !(counted.add(1) && counted.spend(default)) {
-            return Err(Refused::TooMany);
-        }
-        let mut value = default.clone();
+        let charged = counted.add(1).and_then(|_| counted.spend(default));
+        let mut value = charged.ok_or(Refused::TooMany)?.copy(default);
         complete(completing, definition, &mut value)?;
         values.insert(Name::new(name), value);
     } else if !definition.ty.is_nullable() {
@@ -441,6 +438,10 @@ fn integer_zero(value: &mut Value) {
     }
 }
 
+fn list_of_one(value: Value, _charged: Charged) -> Value {
+    Value::List(vec![value])
+}
+
 fn complete_value<'a>(
     completing: Completing<'a>,
     ty: &'a TypeRef,
@@ -462,11 +463,9 @@ fn complete_value<'a>(
         }
         (TypeRef::List(ty), value) => {
             // A single value is a list with that value, which counts as well.
-            if !counted.add(1) {
-                return Err(Refused::TooMany);
-            }
+            let charged = counted.add(1).ok_or(Refused::TooMany)?;
             complete_value(completing, ty, value)?;
-            *value = Value::List(vec![std::mem::take(value)]);
+            *value = list_of_one(std::mem::take(value), charged);
         }
         (TypeRef::Named(name), value @ Value::Number(_)) if name == TypeRef::ID => {
             integer_zero(value);

@@ -399,12 +399,13 @@ impl<'a> VisitorContext<'a> {
     ) -> Result<Supplied<'v>, Box<ServerError>> {
         let variable = |name: &str, pos| {
             let value = self.variable(variable_definitions, name, pos)?;
-            if let Some(value) = value
-                && !self.values.spend(value)
-            {
-                return Err(Box::new(self.values.error(Some(pos))));
+            let Some(value) = value else {
+                return Ok(None);
+            };
+            match self.values.spend(value) {
+                Some(charged) => Ok(Some((value, charged))),
+                None => Err(Box::new(self.values.error(Some(pos)))),
             }
-            Ok(value)
         };
         argument.find(
             self.written.borrow_mut().find(field, name),
