@@ -474,9 +474,10 @@ fn derive(
         .receiver()
         .map_or_else(Default::default, |it| it.self_token);
     // The base method returns a plain value or a `Result`, as written.
+    let wait = base.sig.asyncness.map(|_| quote!(.await));
     let base = &base.sig.ident;
-    let value = code! {[crate_name, base, receiver; params]
-        #crate_name::__returned!(Self::#base(&#receiver, #(#params),*).await)?
+    let value = code! {[crate_name, base, receiver, wait; params]
+        #crate_name::__returned!(Self::#base(&#receiver, #(#params),*)#wait)?
     };
     let value = match &derived.with {
         Some(with) => quote!(#with(#value)),

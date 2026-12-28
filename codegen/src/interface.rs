@@ -262,7 +262,7 @@ fn expand(interface_args: &args::Interface, mode: Mode) -> GeneratorResult<Token
             calls.push(
                 code! {[ident, enum_name, crate_name, method_name; use_params]
                     #ident::#enum_name(obj) => {
-                        #crate_name::__returned!(obj.#method_name(#(#use_params),*).await)
+                        #crate_name::__awaited!(obj.#method_name(#(#use_params),*))
                             .map(::std::convert::Into::into)
                     }
                 },

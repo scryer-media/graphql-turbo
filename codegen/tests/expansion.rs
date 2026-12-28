@@ -552,3 +552,21 @@ fn an_entity_is_compiled_with_its_method() {
     }
 }
 
+/// A derived field waits for its method if that is `async`, and is no future otherwise.
+#[test]
+fn a_derived_field_is_async_as_its_method_is() {
+    let item = |method: &str| {
+        format!(
+            "impl Item {{
+                #[graphql(derived(name = \"wide\", into = \"i64\"))]
+                {method} id(&self) -> i32 {{ 1 }}
+            }}"
+        )
+    };
+    for kind in [MacroKind::Object, MacroKind::ComplexObject] {
+        let sync = text(kind, &item("fn"));
+        assert!(!sync.contains("await"), "{kind:?}: {sync}");
+        let waits = text(kind, &item("async fn"));
+        assert!(waits.contains(". await"), "{kind:?}: {waits}");
+    }
+}
