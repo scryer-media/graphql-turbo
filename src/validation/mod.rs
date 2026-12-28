@@ -24,7 +24,7 @@ pub use visitor::VisitorContext;
 use visitor::{VisitorNil, visit};
 
 use crate::{
-    CacheControl, ErrorCode, ServerError, Variables,
+    CacheControl, ErrorCode, LimitKind, ServerError, Variables,
     budget::{Steps, Values},
     document_cache::{KnownDocument, selected_operation},
     parser::types::ExecutableDocument,
@@ -221,7 +221,7 @@ fn visit_all_rules<'a>(ctx: &mut VisitorContext<'a>, doc: &'a ExecutableDocument
 /// The error for the steps of `limit_field_comparisons`, with the code of what took them.
 #[cold]
 fn too_many_steps(limits: &Limits, code: ErrorCode, message: &'static str) -> ServerError {
-    ServerError::coded(code, message, None).with_limit(limits.comparisons, None)
+    ServerError::coded(code, message, None).with_limit(LimitKind::FieldComparisons, limits, None)
 }
 
 /// What the rules found.
@@ -253,7 +253,7 @@ fn outcome(ctx: VisitorContext<'_>, limits: &Limits) -> Result<Misfits, Vec<Serv
                 "Too many validation errors. The rest of the document was not checked.",
                 None,
             )
-            .with_limit(limits.errors, None),
+            .with_limit(LimitKind::ValidationErrors, limits, None),
         );
     }
     if errors.is_empty() {

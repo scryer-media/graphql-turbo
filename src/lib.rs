@@ -380,7 +380,7 @@ pub use error::{
     Error, ErrorExtensionValues, ErrorExtensions, InputValueError, InputValueResult, PathSegment,
     Result, ResultExt, ServerError, ServerResult,
 };
-pub use error_code::ErrorCode;
+pub use error_code::{ErrorCode, LimitKind};
 #[cfg(feature = "resolvers")]
 pub use executor::{AnyExecutor, Executor};
 pub use futures_core::stream::BoxStream;

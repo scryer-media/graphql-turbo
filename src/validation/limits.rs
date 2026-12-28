@@ -3,7 +3,7 @@
 
 //! What a schema says about how requests are checked.
 
-use crate::parser::ItemBudget;
+use crate::{LimitKind, parser::ItemBudget};
 
 /// Validation mode
 #[derive(Copy, Clone, Debug)]
@@ -108,6 +108,28 @@ pub(crate) struct Limits {
     pub(crate) depth: Option<usize>,
 }
 
+impl Limits {
+    /// The number for one of the limits, or `None` if there is no such limit.
+    pub(crate) const fn of(&self, kind: LimitKind) -> Option<usize> {
+        Some(match kind {
+            LimitKind::Complexity => return self.complexity,
+            LimitKind::Depth => return self.depth,
+            LimitKind::Aliases => return self.aliases,
+            LimitKind::RecursiveDepth => self.recursive_depth,
+            LimitKind::Selections => self.selections,
+            LimitKind::DocumentItems => self.document_items,
+            LimitKind::Directives => self.directives,
+            LimitKind::NestedDirectives => self.nested_directives,
+            LimitKind::IntrospectionDepth => self.introspection_depth,
+            LimitKind::FieldComparisons => self.comparisons,
+            LimitKind::ValidationErrors => self.errors,
+            LimitKind::InputValues => self.input_values,
+            LimitKind::ExecutionErrors => self.execution_errors,
+            LimitKind::ResponseBytes => self.response_bytes,
+        })
+    }
+}
+
 impl Default for Limits {
     fn default() -> Self {
         Self {
@@ -133,3 +155,6 @@ impl Default for Limits {
         }
     }
 }
+
+#[cfg(all(test, feature = "resolvers"))]
+mod tests;

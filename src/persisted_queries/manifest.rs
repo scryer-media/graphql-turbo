@@ -435,7 +435,7 @@ impl List {
         if self.documents.contains_key(&hash) {
             return Err(ManifestErrorCause::Duplicate);
         }
-        let document = parse_document(&operation.body, checks.limits.document_items, None)
+        let document = parse_document(&operation.body, &checks.limits, None)
             .map_err(ManifestErrorCause::Syntax)?;
         let misfits =
             check_document(registry, &document, checks).map_err(ManifestErrorCause::Invalid)?;

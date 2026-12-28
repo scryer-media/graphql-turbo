@@ -192,7 +192,7 @@ impl Values<'_> {
     #[cold]
     pub(crate) fn error(self, pos: Option<Pos>) -> ServerError {
         ServerError::coded(ErrorCode::TooManyInputValues, TOO_MANY, pos)
-            .with_limit(self.limit, None)
+            .with_extension("limit", self.limit)
     }
 
     /// The same error where a value is read. It is about no value in particular.

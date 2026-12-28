@@ -8,7 +8,7 @@
 //! every fragment on the way, so to go every way takes exponential time.
 
 use crate::{
-    CacheControl, ErrorCode, Pos, Positioned, ServerError, ServerResult,
+    CacheControl, ErrorCode, LimitKind, Pos, Positioned, ServerError, ServerResult,
     budget::Steps,
     hash::HashMap,
     parser::types::{
@@ -32,14 +32,14 @@ impl Limits {
             && costs.complexity > limit
         {
             let err = ServerError::coded(ErrorCode::QueryTooComplex, "Query is too complex.", None);
-            return Err(err.with_limit(limit, Some(costs.complexity)));
+            return Err(err.with_limit(LimitKind::Complexity, self, Some(costs.complexity)));
         }
         if let Some(limit) = self.depth
             && costs.depth > limit
         {
             let err =
                 ServerError::coded(ErrorCode::QueryTooDeep, "Query is nested too deep.", None);
-            return Err(err.with_limit(limit, Some(costs.depth)));
+            return Err(err.with_limit(LimitKind::Depth, self, Some(costs.depth)));
         }
         Ok(())
     }
@@ -195,7 +195,7 @@ impl<'a> Walk<'a, '_> {
                 format!("The recursion depth of the query cannot be greater than `{max_level}`"),
                 Some(selection_set.pos),
             )
-            .with_limit(max_level, None));
+            .with_limit(LimitKind::RecursiveDepth, self.limits, None));
         }
         self.cache_object(place);
 
@@ -260,7 +260,7 @@ impl<'a> Walk<'a, '_> {
                         ),
                         Some(selection_set.pos),
                     )
-                    .with_limit(max_aliases, None),
+                    .with_limit(LimitKind::Aliases, self.limits, None),
                 );
             }
         }
@@ -318,7 +318,11 @@ impl<'a> Walk<'a, '_> {
                     ),
                     Some(pos),
                 )
-                .with_limit(max_directives, Some(directives.len())),
+                .with_limit(
+                    LimitKind::Directives,
+                    self.limits,
+                    Some(directives.len()),
+                ),
             );
         }
     }
@@ -344,7 +348,7 @@ impl<'a> Walk<'a, '_> {
                     ),
                     Some(field.pos),
                 )
-                .with_limit(limit, None),
+                .with_limit(LimitKind::NestedDirectives, self.limits, None),
             );
         }
         count
@@ -361,7 +365,7 @@ impl<'a> Walk<'a, '_> {
             format!("The query has more than `{limit}` selections with its fragments written out"),
             Some(pos),
         )
-        .with_limit(limit, None))
+        .with_limit(LimitKind::Selections, self.limits, None))
     }
 
     /// Counts the lists that lead from a type of the schema to others, and so back
@@ -388,7 +392,7 @@ impl<'a> Walk<'a, '_> {
             format!("The lists of an introspection query cannot be nested deeper than `{limit}`"),
             Some(field.pos),
         )
-        .with_limit(limit, None))
+        .with_limit(LimitKind::IntrospectionDepth, self.limits, None))
     }
 
     fn field(

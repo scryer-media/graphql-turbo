@@ -17,13 +17,15 @@ use crate::http::RequestOptions;
 #[cfg(feature = "persisted-queries")]
 use crate::persisted_queries::QueryHash;
 use crate::{
-    Data, Extensions, ParseRequestError, ServerError, ServerResult, UploadValue, Value, Variables,
+    Data, Extensions, LimitKind, ParseRequestError, ServerError, ServerResult, UploadValue, Value,
+    Variables,
     budget::Batch,
     http::{Condition, ResponseFormat},
     members::read_members,
     parser::{self, ItemBudget, parse_query_within, types::ExecutableDocument},
     persisted_queries::{Received, Sent},
     schema::IntrospectionMode,
+    validation::Limits,
 };
 
 /// GraphQL request.
@@ -283,7 +285,7 @@ impl Request {
     pub fn parsed_query(&mut self) -> Result<&ExecutableDocument, ServerError> {
         let parsed = match self.parsed_query.take() {
             Some(parsed) => parsed,
-            None => Arc::new(parse_document(&self.query, ItemBudget::DEFAULT, None)?),
+            None => Arc::new(parse_document(&self.query, &Limits::default(), None)?),
         };
         Ok(self.parsed_query.insert(parsed))
     }
@@ -358,9 +360,10 @@ impl Debug for Request {
 /// together than one may have.
 pub(crate) fn parse_document(
     query: &str,
-    limit: usize,
+    limits: &Limits,
     batch: Option<&Batch>,
 ) -> ServerResult<ExecutableDocument> {
+    let limit = limits.document_items;
     let allowed = batch.map_or(limit, |batch| batch.items_left(limit));
     let mut budget = ItemBudget::new(allowed);
     let document = parse_query_within(query, &mut budget);
@@ -371,7 +374,7 @@ pub(crate) fn parse_document(
         let is_limit = matches!(err, parser::Error::TooManyItems { .. });
         let err = ServerError::from(err);
         match is_limit {
-            true => err.with_limit(limit, None),
+            true => err.with_limit(LimitKind::DocumentItems, limits, None),
             false => err,
         }
     })

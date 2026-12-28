@@ -627,9 +627,9 @@ pub(crate) async fn prepare_request(
         let document = match parsed_query {
             Some(document) => document,
             None => {
-                let limit = checks.limits.document_items;
+                let limits = &checks.limits;
                 let batch = request.batch.as_deref();
-                Arc::new(parse_document(&request.query, limit, batch)?)
+                Arc::new(parse_document(&request.query, limits, batch)?)
             }
         };
         if documents.is_some() {
@@ -692,7 +692,7 @@ pub(crate) async fn prepare_request(
         extensions.validation(validate).await
     }?;
     if let Some(batch) = &request.batch {
-        batch.add_selections(costs.selections, checks.limits.selections)?;
+        batch.add_selections(costs.selections, &checks.limits)?;
     }
     let cache_control = costs.cache_control;
     let has_many_fields = costs.selections > MANY_FIELDS;

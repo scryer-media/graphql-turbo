@@ -315,6 +315,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of a batch, wait at once. The default is 16,384, as many as without it. It refuses no
   request: what comes after them is begun as some are done. A lower number takes less
   memory for lists whose items wait, and gives a `DataLoader` smaller batches.
+- `LimitKind`, an enum of the limits of a schema that a request can go beyond, and
+  `ErrorCode::limit_kind`, which says which of them an error is about. The errors are sent
+  as before.
 
 ## [1.0.0]
 
