@@ -311,6 +311,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that waits, took 882 bytes for each row, and take 607.
 - With an extension that is told of the fields and of the items of lists, a row that waits
   takes less memory.
+- The memory that objects take while they wait is counted for the request. While they have
+  128 MiB, no further item of a list or field of an object is begun next to one that
+  waits, and those that go on take as little as they can. The response is the same.
+- An object with 32 fields or more, of which few have to wait, writes the others into the
+  response at once and keeps nothing else for them. A list of 16,000 such objects with 100
+  fields took 136 MB while one field of each waited, and takes 32 MB, of which most is the
+  response. On a dynamic schema these were 238 MB and 154 MB.
 - The keys of an object whose fields all wait count for `limit_response_bytes` before the
   next object begins, if they are long.
 - A request for many fields of a type that has many takes time for each field that it asks
@@ -1166,6 +1173,8 @@ What a crate that implements the traits of the library itself has to change:
   one when a resolver returns them, and none in a field without a resolver.
 - What a query run keeps to run again is stored at its size, and all of it counts
   toward the limit of one document.
+- A query that asks for more than 16 fields of a type is planned with an index of the
+  fields that it asks for, not of all that the type has.
 - What a cached document remembers of the objects before is a hint for how much memory
   the next one gets, and has a limit: 16 KiB for a text and 4 KiB for the futures of an
   object. Of many objects that wait, each that begins leaves the next one half of it,

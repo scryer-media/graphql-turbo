@@ -71,8 +71,7 @@ impl Counters {
     /// resolves it gives up then: a field with an error does not become null, but
     /// the whole operation ends with the error.
     pub(crate) fn is_over(&self, limits: &Limits) -> bool {
-        // One that is refused for its plans is too long for any limit.
-        self.bytes.load(Ordering::Relaxed) > limits.response_bytes.min(usize::MAX / 2)
+        self.bytes.load(Ordering::Relaxed) > limits.response_bytes
             || self.errors.load(Ordering::Relaxed) as usize > limits.execution_errors
     }
 

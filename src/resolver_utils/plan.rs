@@ -3,7 +3,7 @@
 
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize},
+    atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize},
 };
 
 use graphql_turbo_value::{Key, Rendered};
@@ -329,7 +329,7 @@ impl<'a> WriteScope<'a> {
         let registry = &self.schema_env.registry;
         let is_query = type_name == registry.query_type;
         let add = |fields: &mut Vec<PlannedField>,
-                   places: Option<&Places>,
+                   places: Option<&Places<'_>>,
                    field: Positioned<Field>,
                    conflict: Option<Difference>| {
             let key = Key::new(&field.node.response_key().node, fields.is_empty());
@@ -368,7 +368,8 @@ impl<'a> WriteScope<'a> {
             self.count_planned(Selected::Fields, selected.fields.len().max(1))?;
             // It is kept for as long as the document is, so there is no room to spare.
             fields = Vec::with_capacity(selected.fields.len());
-            let places = Places::for_many(object, selected.fields.len());
+            let names = selected.fields.iter().map(Picked::name);
+            let places = Places::for_many(object, names);
             for field in selected.fields {
                 let conflict = field.conflict;
                 add(&mut fields, places.as_ref(), field.into_field(), conflict);
@@ -415,7 +416,7 @@ impl<'a> WriteScope<'a> {
                 .count(),
             plain: fields.iter().filter(|field| field.is_plain()).count(),
             nested_waits: AtomicBool::new(false),
-            waits: AtomicBool::new(false),
+            waits: AtomicU32::new(0),
             fields,
         })
     }
@@ -553,6 +554,10 @@ impl<'s> Picked<'s> {
         &self.field.node.response_key().node
     }
 
+    fn name(&self) -> &'s str {
+        &self.field.node.name.node
+    }
+
     fn merged(&mut self) -> &mut Positioned<Field> {
         let field = self.field;
         self.merged.get_or_insert_with(|| Box::new(field.clone()))
@@ -646,7 +651,7 @@ pub(super) fn field_path<'a>(
 /// Works out how an object's field is had.
 fn plan_field(
     object: ObjectRef<'_>,
-    places: Option<&Places>,
+    places: Option<&Places<'_>>,
     key: Key,
     field: Positioned<Field>,
 ) -> PlannedField {

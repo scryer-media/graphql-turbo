@@ -788,6 +788,7 @@ mod tests {
         directives: usize::MAX,
         nested_directives: usize::MAX,
         waiting: usize::MAX,
+        held: usize::MAX,
         ahead: usize::MAX,
         looked_at: u32::MAX,
         walk_least: usize::MAX,
