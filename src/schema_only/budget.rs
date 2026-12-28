@@ -1,9 +1,14 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
-//! Without the feature `resolvers` there is no request whose values are counted.
+//! Without the feature `resolvers` there is no request whose values are counted. So
+//! [`Values`] has neither counters nor a limit here, but what a value weighs is the same.
 
-use crate::{Pos, ServerError, Value, error::InputErrorParts};
+#[path = "../budget/weight.rs"]
+mod weight;
+
+pub(crate) use self::weight::{literal_weight, text_weight, weight};
+use crate::{Pos, ServerError, error::InputErrorParts};
 
 #[derive(Copy, Clone)]
 pub(crate) struct Values<'a>(std::marker::PhantomData<&'a ()>);
@@ -38,16 +43,4 @@ impl Values<'_> {
     pub(crate) fn refused(self) -> Box<InputErrorParts> {
         InputErrorParts::new(String::new(), None)
     }
-}
-
-pub(crate) const fn text_weight(_text: &str) -> usize {
-    0
-}
-
-pub(crate) const fn literal_weight(_value: &graphql_turbo_value::Value) -> usize {
-    0
-}
-
-pub(crate) const fn weight(_value: &Value) -> usize {
-    0
 }

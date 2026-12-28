@@ -10,14 +10,16 @@ pub(crate) mod side_by_side;
 pub(crate) mod turns;
 mod validation;
 mod waiting;
+pub(crate) mod weight;
 
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
 pub(crate) use self::ahead::Ahead;
-pub(crate) use self::input::{Charged, Values, literal_weight, text_weight, weight};
+pub(crate) use self::input::{Charged, Values};
 pub(crate) use self::response::{Answer, CHARGED_ALONE, CHARGED_AT_ONCE, Kept, KeptText};
 pub(crate) use self::validation::{Stepped, Steps, Walked};
 pub(crate) use self::waiting::Waits;
+pub(crate) use self::weight::{literal_weight, text_weight, weight};
 use crate::{ErrorCode, ServerError, ServerResult};
 
 /// What the requests of a batch count together: what each has of its own if it is not in

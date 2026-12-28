@@ -18,7 +18,7 @@ use crate::{
 };
 #[cfg(feature = "resolvers")]
 use crate::{
-    budget::{input::weight_of_text, text_weight},
+    budget::{text_weight, weight::weight_of_text},
     error::InputErrorParts,
     resolver_utils::Supplied,
 };
