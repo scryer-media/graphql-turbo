@@ -1286,7 +1286,7 @@ impl<'a> Left<'a> {
         late: &mut Vec<Option<LateField<'a>>>,
     ) -> ServerResult<Begun> {
         let (plan, scope) = (set.plan, &set.scope);
-        while let Some(planned) = self.fields.next() {
+        for planned in self.fields.by_ref() {
             if plan.is_checked {
                 scope.check(out).map_err(|err| *err)?;
             }

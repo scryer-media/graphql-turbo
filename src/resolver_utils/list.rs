@@ -337,10 +337,9 @@ impl<'a> ItemTexts<'a> {
 
     /// Notes the text there is so far, as it is kept.
     fn check_kept(&mut self) -> ServerResult<()> {
-        for out in [Some(&mut self.out), self.beside.as_mut()] {
-            if let Some(out) = out {
-                self.scope.check_kept(out).map_err(|err| *err)?;
-            }
+        self.scope.check_kept(&mut self.out).map_err(|err| *err)?;
+        if let Some(beside) = self.beside.as_mut() {
+            self.scope.check_kept(beside).map_err(|err| *err)?;
         }
         Ok(())
     }
