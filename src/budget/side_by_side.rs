@@ -169,6 +169,8 @@ impl<'a> SideBySide<'a> {
     }
 
     /// Takes them as far as they get. It is not to be called again after an error.
+    ///
+    /// Until one of them has to wait, this does no more than to begin them.
     #[inline]
     pub(crate) fn poll<C: Children>(
         &mut self,
@@ -177,37 +179,72 @@ impl<'a> SideBySide<'a> {
         children: &mut C,
     ) -> Poll<Result<(), C::Error>> {
         if self.waiting > 0 {
-            self.go_on(cx, children)?;
+            return self.go_on(cx, limits, children);
         }
-        if !self.is_begun && self.has_room(limits, children) {
-            let mut round = C::Round::default();
-            loop {
-                let mut next = Next {
-                    turns: &mut self.turns,
-                    task: cx.waker(),
-                    others_wait: self.waiting > 0,
-                };
-                match children.begin(&mut next, &mut round)? {
-                    Begun::Waits => self.set_waiting(self.waiting + 1),
-                    Begun::All => {
-                        self.is_begun = true;
-                        break;
-                    }
-                }
-                if !self.has_room(limits, children) {
+        let mut round = C::Round::default();
+        match self.begin_next(cx, children, &mut round)? {
+            Begun::Waits => self.begin_others(cx, limits, children, &mut round),
+            Begun::All => Poll::Ready(Ok(())),
+        }
+    }
+
+    #[inline]
+    fn begin_next<C: Children>(
+        &mut self,
+        cx: &Context<'_>,
+        children: &mut C,
+        round: &mut C::Round,
+    ) -> Result<Begun, C::Error> {
+        let mut next = Next {
+            turns: &mut self.turns,
+            task: cx.waker(),
+            others_wait: self.waiting > 0,
+        };
+        children.begin(&mut next, round)
+    }
+
+    /// For a level that is made only now: its first one was begun with the waker of the
+    /// task, as [`Turns`] would give it, and has to wait. Begins others as long as there is
+    /// room.
+    pub(crate) fn first_waits<C: Children>(
+        &mut self,
+        cx: &Context<'_>,
+        limits: &Limits,
+        children: &mut C,
+    ) -> Poll<Result<(), C::Error>> {
+        self.begin_others(cx, limits, children, &mut C::Round::default())
+    }
+
+    /// Counts the one that was begun last, and begins others as long as there is room.
+    #[inline(never)]
+    fn begin_others<C: Children>(
+        &mut self,
+        cx: &Context<'_>,
+        limits: &Limits,
+        children: &mut C,
+        round: &mut C::Round,
+    ) -> Poll<Result<(), C::Error>> {
+        self.set_waiting(self.waiting + 1);
+        while self.has_room(limits, children) {
+            match self.begin_next(cx, children, round)? {
+                Begun::Waits => self.set_waiting(self.waiting + 1),
+                Begun::All => {
+                    self.is_begun = true;
                     break;
                 }
             }
         }
-        if self.waiting > 0 {
-            Poll::Pending
-        } else {
-            Poll::Ready(Ok(()))
-        }
+        Poll::Pending
     }
 
+    /// Polls those that wait and may go on, and begins others if there is room then.
     #[inline(never)]
-    fn go_on<C: Children>(&mut self, cx: &Context<'_>, children: &mut C) -> Result<(), C::Error> {
+    fn go_on<C: Children>(
+        &mut self,
+        cx: &Context<'_>,
+        limits: &Limits,
+        children: &mut C,
+    ) -> Poll<Result<(), C::Error>> {
         let there = children.there();
         let mut waiting = self.waiting;
         self.turns.begin(cx.waker(), there.start);
@@ -223,7 +260,18 @@ impl<'a> SideBySide<'a> {
                 })
             })?;
         self.set_waiting(waiting);
-        Ok(())
+        if !self.is_begun && self.has_room(limits, children) {
+            let mut round = C::Round::default();
+            match self.begin_next(cx, children, &mut round)? {
+                Begun::Waits => return self.begin_others(cx, limits, children, &mut round),
+                Begun::All => self.is_begun = true,
+            }
+        }
+        if self.waiting > 0 {
+            Poll::Pending
+        } else {
+            Poll::Ready(Ok(()))
+        }
     }
 }
 
