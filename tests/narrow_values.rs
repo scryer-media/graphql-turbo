@@ -641,6 +641,49 @@ fn names_and_fields_that_are_left_out() {
     assert_eq!(data, format!(r#"{{"kinds":[{object},{object}]}}"#));
 }
 
+/// At each place of a row, among numbers alone and among others, and more than once.
+#[test]
+fn the_name_of_the_type() {
+    let schema = values(vec![kinds(); 2]);
+    for (field, value) in [("i32", "-2147483648"), ("string", r#""a \"text\"""#)] {
+        for count in [1, 3, 4, 5, 15, 16, 17, 18, 33] {
+            for place in 0..count {
+                let asked = (0..count).map(|at| match at == place {
+                    true => "__typename".to_owned(),
+                    false => format!("n{at}: {field}"),
+                });
+                let asked = asked.collect::<Vec<_>>().join(" ");
+                let (data, errors) = ask(&schema, &format!("{{ kinds {{ {asked} }} }}"));
+                assert_eq!(errors, [""; 0]);
+                let object = joined((0..count).map(|at| match at == place {
+                    true => r#""__typename":"Kinds""#.to_owned(),
+                    false => format!(r#""n{at}":{value}"#),
+                }));
+                assert_eq!(
+                    data,
+                    format!(r#"{{"kinds":[{{{object}}},{{{object}}}]}}"#),
+                    "{asked}"
+                );
+            }
+        }
+    }
+    let (data, errors) = ask(
+        &schema,
+        "{ kinds { name: __typename i8 ...rest u8 __typename } }
+         fragment rest on Kinds { bool a: __typename __typename }",
+    );
+    assert_eq!(errors, [""; 0]);
+    let object =
+        r#"{"name":"Kinds","i8":-128,"bool":false,"a":"Kinds","__typename":"Kinds","u8":255}"#;
+    assert_eq!(data, format!(r#"{{"kinds":[{object},{object}]}}"#));
+    let names = (0..20).map(|at| format!("n{at}: __typename"));
+    let names = names.collect::<Vec<_>>().join(" ");
+    let (data, errors) = ask(&schema, &format!("{{ kinds {{ {names} }} }}"));
+    assert_eq!(errors, [""; 0]);
+    let object = joined((0..20).map(|at| format!(r#""n{at}":"Kinds""#)));
+    assert_eq!(data, format!(r#"{{"kinds":[{{{object}}},{{{object}}}]}}"#));
+}
+
 const TOO_WIDE: &str = "Int cannot represent a value that does not fit in 32 bits.";
 
 /// The error is that of the field, whatever is written before and after it, and in the

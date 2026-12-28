@@ -3,7 +3,7 @@
 
 use std::future::Future;
 
-use graphql_turbo_value::{Mixed, Narrow, NarrowRow};
+use graphql_turbo_value::{Spot, TextRow};
 
 use crate::{
     ContextSelectionSet, ErrorCode, IntWidth, JsonWriter, Name, Positioned, QueryPathNode,
@@ -325,34 +325,6 @@ pub(super) fn write_leaf(view: &View<'_>, scope: &WriteScope<'_>, out: &mut Json
     true
 }
 
-/// The value of a view as one whose text is short, whatever it is. `None` for others,
-/// and for one that [`write_leaf`] does not write.
-#[inline(always)]
-pub(super) fn narrow(view: &View<'_>, scope: &WriteScope<'_>) -> Option<Narrow> {
-    Some(match &view.kind {
-        Kind::Null => Narrow::Null,
-        Kind::Bool(value) => Narrow::Bool(*value),
-        Kind::Int(value) => Narrow::Int(*value),
-        Kind::UInt(value) => Narrow::UInt(*value),
-        Kind::WideInt(value) if signed_fits(*value) || scope.has_long_ints() => Narrow::Int(*value),
-        Kind::WideUInt(value) if unsigned_fits(*value) || scope.has_long_ints() => {
-            Narrow::UInt(*value)
-        }
-        Kind::Float(value) if value.is_finite() => Narrow::Float(*value),
-        _ => return None,
-    })
-}
-
-/// The same with a text, which is as long as it is.
-#[inline(always)]
-pub(super) fn short<'v>(view: &View<'v>, scope: &WriteScope<'_>) -> Option<Mixed<'v>> {
-    match &view.kind {
-        Kind::Str(value) => Some(Mixed::Str(value)),
-        Kind::Enum(name) => Some(Mixed::Str(name)),
-        _ => narrow(view, scope).map(Mixed::Narrow),
-    }
-}
-
 /// Writes a scalar, unless it is null and must not be that.
 fn write_scalar(leaf: &dyn Leaf, nullable: bool, out: &mut JsonWriter) -> bool {
     let mark = out.mark();
@@ -476,51 +448,6 @@ impl Room {
     }
 }
 
-/// The items of a list to write.
-trait Listed<'a>: Copy {
-    /// Whether [`number`](Self::number) has all of them, as far as the type tells.
-    fn are_numbers(self) -> bool;
-
-    /// The item at `index` without a view, if it is a number or the like.
-    fn number(self, index: usize, long: bool) -> Option<Narrow>;
-
-    fn view(self, index: usize) -> View<'a>;
-}
-
-impl<'a> Listed<'a> for Items<'a> {
-    #[inline(always)]
-    fn are_numbers(self) -> bool {
-        false
-    }
-
-    #[inline(always)]
-    fn number(self, _index: usize, _long: bool) -> Option<Narrow> {
-        None
-    }
-
-    #[inline(always)]
-    fn view(self, index: usize) -> View<'a> {
-        self.at(index)
-    }
-}
-
-impl<'a> Listed<'a> for Slice<'a> {
-    #[inline(always)]
-    fn are_numbers(self) -> bool {
-        self.shape() == Shape::Number
-    }
-
-    #[inline(always)]
-    fn number(self, index: usize, long: bool) -> Option<Narrow> {
-        Slice::number(self, index, long)
-    }
-
-    #[inline(always)]
-    fn view(self, index: usize) -> View<'a> {
-        self.at(index)
-    }
-}
-
 fn write_items(
     items: Items<'_>,
     scope: &WriteScope<'_>,
@@ -530,15 +457,18 @@ fn write_items(
     let len = items.len();
     // Which kind of list it is does not have to be asked for each item.
     match items {
-        Items::Slice(items) => write_each(len, items, scope, field, out),
-        items => write_each(len, items, scope, field, out),
+        Items::Slice(items) if len > FEW && items.shape() == Shape::Number => {
+            write_numbers(items, scope, field, out)
+        }
+        Items::Slice(items) => write_each(len, |index| items.at(index), scope, field, out),
+        items => write_each(len, |index| items.at(index), scope, field, out),
     }
 }
 
 #[inline]
 fn write_each<'a>(
     len: usize,
-    items: impl Listed<'a>,
+    at: impl Fn(usize) -> View<'a>,
     scope: &WriteScope<'_>,
     field: &Positioned<Field>,
     out: &mut JsonWriter,
@@ -552,20 +482,8 @@ fn write_each<'a>(
         }
         if index > 0 {
             out.raw(",");
-        } else if is_long {
-            let first = items.view(0);
-            // `null` tells nothing about the others.
-            let is_number = items.are_numbers()
-                || (!matches!(first.kind, Kind::Null) && narrow(&first, scope).is_some());
-            if !write_now(first, scope, field, out) {
-                return Wrote::Waits;
-            }
-            if is_number {
-                return write_numbers(len, items, room, scope, field, out);
-            }
-            continue;
         }
-        if !write_now(items.view(index), scope, field, out) {
+        if !write_now(at(index), scope, field, out) {
             return Wrote::Waits;
         }
     }
@@ -573,61 +491,56 @@ fn write_each<'a>(
     Wrote::Done
 }
 
-/// Items that are numbers and the like.
-struct Numbers<'s, 'a, I> {
-    items: I,
+/// Items of a list that are numbers and the like, from one on.
+struct Numbers<'a> {
+    items: Slice<'a>,
     from: usize,
     long: bool,
-    scope: &'s WriteScope<'a>,
 }
 
-impl<'v, I: Listed<'v>> NarrowRow<1> for Numbers<'_, '_, I> {
+impl TextRow<1> for Numbers<'_> {
     #[inline(always)]
-    fn at(&mut self, index: usize) -> Option<(&[u8; 1], usize, Narrow)> {
-        if let Some(value) = self.items.number(self.from + index, self.long) {
-            return Some((b",", 1, value));
-        }
-        let view = self.items.view(self.from + index);
-        let value = narrow(&view, self.scope)?;
-        // There is nothing in it to drop, see `write_now`.
-        std::mem::forget(view);
-        Some((b",", 1, value))
+    fn before(&self, _index: usize) -> Option<(&[u8; 1], usize)> {
+        Some((b",", 1))
+    }
+
+    #[inline(always)]
+    fn value<S: Spot>(&self, index: usize, spot: S) -> S::Put {
+        self.items.write(self.from + index, self.long, spot)
     }
 }
 
-/// The rest of [`write_each`] for a list whose items are numbers or the like, or whose
-/// first item was. The others most likely are.
+/// The same as [`write_each`] for a list of numbers and the like, which are written many at
+/// a time.
 #[inline(never)]
-fn write_numbers<'a>(
-    len: usize,
-    items: impl Listed<'a>,
-    mut room: Room,
+fn write_numbers(
+    items: Slice<'_>,
     scope: &WriteScope<'_>,
     field: &Positioned<Field>,
     out: &mut JsonWriter,
 ) -> Wrote {
     let long = scope.has_long_ints();
-    let mut index = 1;
-    while index < len {
-        if let Err(err) = room.make(out, index, scope) {
+    let len = items.len();
+    out.raw("[");
+    let mut room = Room::new(out.len(), len);
+    let mut from = 0;
+    while from < len {
+        if let Err(err) = room.make(out, from, scope) {
             return Wrote::Failed(err);
         }
-        let mut row = Numbers {
-            items,
-            from: index,
-            long,
-            scope,
-        };
-        let wrote = out.narrow(len - index, &mut row);
-        index += wrote;
-        if wrote > 0 {
-            continue;
+        if from > 0 {
+            let wrote = out.narrow(len - from, &Numbers { items, from, long });
+            from += wrote;
+            if wrote > 0 {
+                continue;
+            }
+            out.raw(",");
         }
-        out.raw(",");
-        if !write_now(items.view(index), scope, field, out) {
+        // The first one, one that there was no room for, or one that has no such text.
+        if !write_now(items.at(from), scope, field, out) {
             return Wrote::Waits;
         }
-        index += 1;
+        from += 1;
     }
     out.raw("]");
     Wrote::Done

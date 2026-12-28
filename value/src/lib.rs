@@ -53,7 +53,7 @@ pub use bytes::Bytes;
 pub use deserializer::{DeserializerError, from_value};
 #[cfg(feature = "json")]
 #[doc(hidden)]
-pub use escape::{Mixed, MixedRow, Narrow, NarrowRow};
+pub use escape::{Spot, TextRow};
 pub use extensions::Extensions;
 use hash::IndexMap;
 #[doc(hidden)]

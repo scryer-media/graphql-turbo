@@ -17,9 +17,7 @@ use serde_core::{
     ser::{Error as _, SerializeMap, SerializeSeq},
 };
 
-use crate::{
-    ConstValue, Key, MixedRow, Name, NarrowRow, Number, SerializerError, escape, json, write_quoted,
-};
+use crate::{ConstValue, Key, Name, Number, SerializerError, TextRow, escape, json, write_quoted};
 
 /// A value that is already JSON text.
 ///
@@ -732,18 +730,18 @@ impl JsonWriter {
     }
 
     /// Writes numbers and the like as long as `row` has a next one, and says how many.
-    /// These are at most [`JsonWriter::ROW`] of the `count` there are, and none if there
-    /// may not be the room for them: then they are to be written one by one.
+    /// These are at most [`JsonWriter::ROW`] of the `count` there are, and fewer if there
+    /// may not be the room for them: then the next one is to be written by itself.
     #[doc(hidden)]
     #[inline(always)]
-    pub fn narrow<const N: usize>(&mut self, count: usize, row: &mut impl NarrowRow<N>) -> usize {
+    pub fn narrow<const N: usize>(&mut self, count: usize, row: &impl TextRow<N>) -> usize {
         escape::append_narrow(&mut self.0.0.text, count, row)
     }
 
     /// The same for values that may be strings.
     #[doc(hidden)]
     #[inline(always)]
-    pub fn mixed<const N: usize>(&mut self, count: usize, row: &mut impl MixedRow<N>) -> usize {
+    pub fn mixed<const N: usize>(&mut self, count: usize, row: &impl TextRow<N>) -> usize {
         escape::append_mixed(&mut self.0.0.text, count, row)
     }
 

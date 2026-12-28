@@ -366,44 +366,215 @@ unsafe fn copy_few(bytes: &[u8], to: *mut u8) {
     }
 }
 
-/// A value whose text is no longer than [`NARROW`] bytes, whatever it is.
-#[doc(hidden)]
-#[derive(Clone, Copy, Debug)]
-pub enum Narrow {
-    Null,
-    Bool(bool),
-    Int(i64),
-    UInt(u64),
-    /// One that is finite.
-    Float(f64),
-}
-
-/// Values to write with something before each, see [`JsonWriter::narrow`].
+/// Values to write with something before each, see [`JsonWriter::narrow`] and
+/// [`JsonWriter::mixed`].
 ///
-/// No closure, as it cannot be said of one that it is to be inlined.
+/// No closures, as it cannot be said of one that it is to be inlined.
 ///
 /// [`JsonWriter::narrow`]: crate::JsonWriter::narrow
-#[doc(hidden)]
-pub trait NarrowRow<const N: usize> {
-    /// The next one: the first bytes of a block, how many of these count, and the value.
-    fn at(&mut self, index: usize) -> Option<(&[u8; N], usize, Narrow)>;
-}
-
-/// A value to write in a row: one with a short text, or a string of any length.
-#[doc(hidden)]
-#[derive(Clone, Copy, Debug)]
-pub enum Mixed<'v> {
-    Narrow(Narrow),
-    Str(&'v str),
-}
-
-/// The same as [`NarrowRow`] for values that may be strings, see [`JsonWriter::mixed`].
-///
 /// [`JsonWriter::mixed`]: crate::JsonWriter::mixed
 #[doc(hidden)]
-pub trait MixedRow<const N: usize> {
-    /// The next one, as [`NarrowRow::at`].
-    fn at(&mut self, index: usize) -> Option<(&[u8; N], usize, Mixed<'_>)>;
+pub trait TextRow<const N: usize> {
+    /// What comes before the value at `index`: the first bytes of a block, and how many of
+    /// these count.
+    fn before(&self, index: usize) -> Option<(&[u8; N], usize)>;
+
+    /// Writes the value at `index` to the `spot`, or says there that it has none for it.
+    ///
+    /// The value is not returned, as it would have to be asked then of what kind it is, which
+    /// is known where it is read.
+    fn value<S: Spot>(&self, index: usize, spot: S) -> S::Put;
+}
+
+/// Where one value goes. There is a [`Spot::Put`] for who has used it, and no other way to
+/// one.
+#[doc(hidden)]
+pub trait Spot: Sized {
+    type Put;
+
+    /// There is no value that can be written here. The row ends before it.
+    fn none(self) -> Self::Put;
+    fn null(self) -> Self::Put;
+    fn bool(self, value: bool) -> Self::Put;
+    fn int(self, value: i64) -> Self::Put;
+    fn uint(self, value: u64) -> Self::Put;
+    /// The same as [`Spot::none`] for one that is not finite.
+    fn float(self, value: f64) -> Self::Put;
+    /// The same as [`Spot::none`] in a row of [`JsonWriter::narrow`].
+    ///
+    /// [`JsonWriter::narrow`]: crate::JsonWriter::narrow
+    fn string(self, value: &str) -> Self::Put;
+}
+
+/// [`NARROW`] bytes can be written at `to`: whoever makes one is right about that. No one
+/// outside of this module can.
+struct NarrowSpot {
+    to: *mut u8,
+}
+
+/// The end of what was written, or `None` if nothing was.
+struct NarrowPut(Option<*mut u8>);
+
+impl Spot for NarrowSpot {
+    type Put = NarrowPut;
+
+    #[inline(always)]
+    fn none(self) -> NarrowPut {
+        NarrowPut(None)
+    }
+
+    #[inline(always)]
+    fn null(self) -> NarrowPut {
+        // SAFETY: four bytes are no more than `NARROW`, for which there is room.
+        unsafe {
+            self.to.cast::<[u8; 4]>().write(*b"null");
+            NarrowPut(Some(self.to.add(4)))
+        }
+    }
+
+    #[inline(always)]
+    fn bool(self, value: bool) -> NarrowPut {
+        // SAFETY: as above, for eight bytes. All that count are written.
+        unsafe {
+            self.to
+                .cast::<[u8; 8]>()
+                .write(if value { *b"true    " } else { *b"false   " });
+            NarrowPut(Some(self.to.add(5 - usize::from(value))))
+        }
+    }
+
+    #[inline(always)]
+    fn int(self, value: i64) -> NarrowPut {
+        match u64::try_from(value) {
+            Ok(value) => self.uint(value),
+            // SAFETY: there is room for `NARROW` bytes, and `put_text` tells how many it
+            // wrote.
+            Err(_) => unsafe {
+                let len = put_text(itoa::Buffer::new().format(value), self.to);
+                NarrowPut(Some(self.to.add(len)))
+            },
+        }
+    }
+
+    #[inline(always)]
+    fn uint(self, value: u64) -> NarrowPut {
+        // SAFETY: there is room for `NARROW` bytes, and neither one nor four are more. All
+        // that count are written.
+        unsafe {
+            let len = if value < 10 {
+                self.to.write(b'0' + value as u8);
+                1
+            } else if value < 10_000 {
+                let (text, len) = crate::json::few_digits(value as u32);
+                self.to.cast::<[u8; 4]>().write(text);
+                len
+            } else {
+                put_text(itoa::Buffer::new().format(value), self.to)
+            };
+            NarrowPut(Some(self.to.add(len)))
+        }
+    }
+
+    #[inline(always)]
+    fn float(self, value: f64) -> NarrowPut {
+        if !value.is_finite() {
+            return self.none();
+        }
+        // SAFETY: as in `int`.
+        unsafe {
+            let len = put_text(zmij::Buffer::new().format_finite(value), self.to);
+            NarrowPut(Some(self.to.add(len)))
+        }
+    }
+
+    #[inline(always)]
+    fn string(self, _value: &str) -> NarrowPut {
+        self.none()
+    }
+}
+
+/// The same for a value that may be a string: what is before `to` in the room of `out` is
+/// written, and is UTF-8.
+struct MixedSpot<'o> {
+    to: *mut u8,
+    out: &'o mut Vec<u8>,
+}
+
+/// What became of a [`MixedSpot`].
+enum MixedPut {
+    None,
+    /// The end of what was written.
+    Narrow(*mut u8),
+    /// It is in `out`, whose room may be elsewhere now.
+    Text,
+}
+
+impl MixedSpot<'_> {
+    /// Writes a value that is no string.
+    #[inline(always)]
+    fn narrow(self, put: impl FnOnce(NarrowSpot) -> NarrowPut) -> MixedPut {
+        match put(NarrowSpot { to: self.to }) {
+            NarrowPut(Some(end)) => MixedPut::Narrow(end),
+            NarrowPut(None) => MixedPut::None,
+        }
+    }
+}
+
+impl Spot for MixedSpot<'_> {
+    type Put = MixedPut;
+
+    #[inline(always)]
+    fn none(self) -> MixedPut {
+        MixedPut::None
+    }
+
+    #[inline(always)]
+    fn null(self) -> MixedPut {
+        self.narrow(NarrowSpot::null)
+    }
+
+    #[inline(always)]
+    fn bool(self, value: bool) -> MixedPut {
+        self.narrow(
+            #[inline(always)]
+            |spot| spot.bool(value),
+        )
+    }
+
+    #[inline(always)]
+    fn int(self, value: i64) -> MixedPut {
+        self.narrow(
+            #[inline(always)]
+            |spot| spot.int(value),
+        )
+    }
+
+    #[inline(always)]
+    fn uint(self, value: u64) -> MixedPut {
+        self.narrow(
+            #[inline(always)]
+            |spot| spot.uint(value),
+        )
+    }
+
+    #[inline(always)]
+    fn float(self, value: f64) -> MixedPut {
+        self.narrow(
+            #[inline(always)]
+            |spot| spot.float(value),
+        )
+    }
+
+    #[inline(always)]
+    fn string(self, value: &str) -> MixedPut {
+        // SAFETY: `to` is in the room of `out`, and all before it is written.
+        unsafe {
+            let len = self.to.offset_from_unsigned(self.out.as_ptr());
+            self.out.set_len(len);
+        }
+        write_string(self.out, value);
+        MixedPut::Text
+    }
 }
 
 /// The longest text of a number: a float with a sign, 17 digits, a point and an
@@ -417,34 +588,38 @@ pub(crate) const NARROW_ROW: usize = 16;
 /// there are. It ends before the first one that `row` has none for, and says how many it
 /// wrote.
 ///
-/// Nothing is written if there is not the room for the longest text of all of them. It
-/// makes none: they are mostly much shorter, and text that has as much as it needs would
-/// move for that.
+/// It writes no more of them than there is room for if each had the longest text. It makes
+/// none: they are mostly much shorter, and text that has as much as it needs would move
+/// for that.
 #[inline(always)]
 pub(crate) fn append_narrow<const N: usize>(
     out: &mut Vec<u8>,
     count: usize,
-    row: &mut impl NarrowRow<N>,
+    row: &impl TextRow<N>,
 ) -> usize {
-    let count = count.min(NARROW_ROW);
-    if out.capacity() - out.len() < count * (N + NARROW) {
-        return 0;
-    }
+    let count = fitting::<N>(out, count.min(NARROW_ROW));
     let mut done = 0;
     // SAFETY: there is room for `count` times `N + NARROW` bytes after the end of `out`,
     // which nothing else can change meanwhile. Each turn moves `to` by no more than
-    // that, so there is as much at `to` in each of the `count` turns. All bytes before
-    // `to` are written: `put_narrow` tells how many it wrote, and of a block only the
-    // bytes in it count. Were `row` to panic, `out` ends where it did.
+    // that, so there is as much at `to` in each of the `count` turns, and room for a value
+    // after the block. All bytes before `to` are written: only the end of what is comes
+    // back from a spot, and of a block only the bytes in it count. The `end` is that of this
+    // spot, as a row knows nothing of what `S::Put` is. Were `row` to panic, `out` ends
+    // where it did.
     unsafe {
         let mut to = out.as_mut_ptr().add(out.len());
         while done < count {
-            let Some((before, len, value)) = row.at(done) else {
+            let Some((before, len)) = row.before(done) else {
                 break;
             };
             to.cast::<[u8; N]>().write(*before);
-            to = to.add(len.min(N));
-            to = to.add(put_narrow(value, to));
+            let spot = NarrowSpot {
+                to: to.add(len.min(N)),
+            };
+            let NarrowPut(Some(end)) = row.value(done, spot) else {
+                break;
+            };
+            to = end;
             done += 1;
         }
         out.set_len(to.offset_from_unsigned(out.as_ptr()));
@@ -452,45 +627,65 @@ pub(crate) fn append_narrow<const N: usize>(
     done
 }
 
+/// How many of `count` values with a block of `N` bytes before each fit in the room there
+/// is, whatever they are.
+#[inline(always)]
+fn fitting<const N: usize>(out: &Vec<u8>, count: usize) -> usize {
+    let room = out.capacity() - out.len();
+    if room >= count * (N + NARROW) {
+        return count;
+    }
+    fewer(room, N + NARROW)
+}
+
+/// How many of this `size` fit in the `room`. On its own, as it is a division, which is not
+/// to be done for each string.
+#[cold]
+#[inline(never)]
+fn fewer(room: usize, size: usize) -> usize {
+    room / size
+}
+
 /// The same as [`append_narrow`] for values that may be strings.
 ///
 /// It is another function, as numbers alone take fewer steps without asking of each
-/// whether it is one. A string goes the usual way, with room of its own, and the row ends
-/// after it if what is left is too little for the others.
+/// whether it is one. A string goes the usual way, with room of its own, and after it the
+/// row is no longer than what is left has room for.
 #[inline(always)]
 pub(crate) fn append_mixed<const N: usize>(
     out: &mut Vec<u8>,
     count: usize,
-    row: &mut impl MixedRow<N>,
+    row: &impl TextRow<N>,
 ) -> usize {
-    let count = count.min(NARROW_ROW);
-    if out.capacity() - out.len() < count * (N + NARROW) {
-        return 0;
-    }
+    let mut count = fitting::<N>(out, count.min(NARROW_ROW));
     let mut done = 0;
     // SAFETY: at the start of each turn there is room at `to` for `count - done` times
-    // `N + NARROW` bytes: at first, as there is so much after the end of `out`; after a
+    // `N + NARROW` bytes: at first, as `count` is no more than there is room for; after a
     // short value, as it moves `to` by no more than one of these; and after a string, as
-    // that is asked for again, and `to` is the new end of `out`. Nothing else can change
-    // `out` meanwhile. All bytes before `to` are written, as in `append_narrow`, so `out`
-    // may end there. They are UTF-8 if the blocks are, which is for the caller.
+    // `count` is made anew, and `to` is the new end of `out`. Only a string changes `out`
+    // meanwhile, and what comes back from its spot tells so. All bytes before `to` are
+    // written, as in `append_narrow`, so `out` may end there. They are UTF-8 if the blocks
+    // are, which is for the caller.
     unsafe {
         let mut to = out.as_mut_ptr().add(out.len());
         while done < count {
-            let Some((before, len, value)) = row.at(done) else {
+            let Some((before, len)) = row.before(done) else {
                 break;
             };
             to.cast::<[u8; N]>().write(*before);
-            to = to.add(len.min(N));
-            done += 1;
-            match value {
-                Mixed::Narrow(value) => to = to.add(put_narrow(value, to)),
-                Mixed::Str(text) => {
-                    out.set_len(to.offset_from_unsigned(out.as_ptr()));
-                    write_string(out, text);
-                    if out.capacity() - out.len() < (count - done) * (N + NARROW) {
-                        return done;
-                    }
+            let spot = MixedSpot {
+                to: to.add(len.min(N)),
+                out: &mut *out,
+            };
+            match row.value(done, spot) {
+                MixedPut::None => break,
+                MixedPut::Narrow(end) => {
+                    to = end;
+                    done += 1;
+                }
+                MixedPut::Text => {
+                    done += 1;
+                    count = done + fitting::<N>(out, count - done);
                     to = out.as_mut_ptr().add(out.len());
                 }
             }
@@ -500,56 +695,11 @@ pub(crate) fn append_mixed<const N: usize>(
     done
 }
 
-/// Writes a value, and says how long its text is.
-///
-/// # Safety
-///
-/// [`NARROW`] bytes must be writable at `to`.
-#[inline(always)]
-unsafe fn put_narrow(value: Narrow, to: *mut u8) -> usize {
-    let value = match value {
-        // SAFETY: that of the caller, as eight bytes are no more than `NARROW`.
-        Narrow::Null => unsafe {
-            to.cast::<[u8; 4]>().write(*b"null");
-            return 4;
-        },
-        // SAFETY: as above.
-        Narrow::Bool(value) => unsafe {
-            to.cast::<[u8; 8]>()
-                .write(if value { *b"true    " } else { *b"false   " });
-            return 5 - usize::from(value);
-        },
-        Narrow::Int(value) => match u64::try_from(value) {
-            Ok(value) => value,
-            // SAFETY: that of the caller.
-            Err(_) => return unsafe { put_text(itoa::Buffer::new().format(value), to) },
-        },
-        Narrow::UInt(value) => value,
-        Narrow::Float(value) => {
-            // SAFETY: that of the caller.
-            return unsafe { put_text(zmij::Buffer::new().format_finite(value), to) };
-        }
-    };
-    if value < 10 {
-        // SAFETY: that of the caller.
-        unsafe { to.write(b'0' + value as u8) };
-        1
-    } else if value < 10_000 {
-        let (text, len) = crate::json::few_digits(value as u32);
-        // SAFETY: that of the caller.
-        unsafe { to.cast::<[u8; 4]>().write(text) };
-        len
-    } else {
-        // SAFETY: that of the caller.
-        unsafe { put_text(itoa::Buffer::new().format(value), to) }
-    }
-}
-
 /// Copies the text of a number, and says how long it is.
 ///
 /// # Safety
 ///
-/// That of [`put_narrow`].
+/// [`NARROW`] bytes must be writable at `to`.
 #[inline(never)]
 unsafe fn put_text(text: &str, to: *mut u8) -> usize {
     // None is longer. What counts here is that no more than there is room for is
@@ -909,37 +1059,59 @@ mod tests {
 
     use super::*;
 
-    struct Row<'v>(&'v [Narrow]);
+    #[derive(Clone, Copy)]
+    enum Value<'v> {
+        Null,
+        Bool(bool),
+        Int(i64),
+        UInt(u64),
+        Float(f64),
+        Str(&'v str),
+    }
 
-    impl NarrowRow<8> for Row<'_> {
-        fn at(&mut self, index: usize) -> Option<(&[u8; 8], usize, Narrow)> {
+    struct Values<'v>(&'v [Value<'v>]);
+
+    impl TextRow<8> for Values<'_> {
+        fn before(&self, _index: usize) -> Option<(&[u8; 8], usize)> {
             // Only three of these count.
-            Some((b",k:-----", 3, *self.0.get(index)?))
+            Some((b",k:-----", 3))
+        }
+
+        fn value<S: Spot>(&self, index: usize, spot: S) -> S::Put {
+            match self.0.get(index) {
+                Some(Value::Null) => spot.null(),
+                Some(Value::Bool(value)) => spot.bool(*value),
+                Some(Value::Int(value)) => spot.int(*value),
+                Some(Value::UInt(value)) => spot.uint(*value),
+                Some(Value::Float(value)) => spot.float(*value),
+                Some(Value::Str(value)) => spot.string(value),
+                None => spot.none(),
+            }
         }
     }
 
     /// Each with the longest text that its kind has, or where there is one digit more.
-    const VALUES: [(Narrow, &str); NARROW_ROW + 1] = [
-        (Narrow::Null, "null"),
-        (Narrow::Bool(true), "true"),
-        (Narrow::Bool(false), "false"),
-        (Narrow::Int(0), "0"),
-        (Narrow::Int(-7), "-7"),
-        (Narrow::Int(9), "9"),
-        (Narrow::UInt(10), "10"),
-        (Narrow::UInt(999), "999"),
-        (Narrow::Int(1000), "1000"),
-        (Narrow::Int(9_999), "9999"),
-        (Narrow::Int(10_000), "10000"),
-        (Narrow::Int(i64::MIN), "-9223372036854775808"),
-        (Narrow::UInt(u64::MAX), "18446744073709551615"),
-        (Narrow::Float(1.5), "1.5"),
+    const VALUES: [(Value<'static>, &str); NARROW_ROW + 1] = [
+        (Value::Null, "null"),
+        (Value::Bool(true), "true"),
+        (Value::Bool(false), "false"),
+        (Value::Int(0), "0"),
+        (Value::Int(-7), "-7"),
+        (Value::Int(9), "9"),
+        (Value::UInt(10), "10"),
+        (Value::UInt(999), "999"),
+        (Value::Int(1000), "1000"),
+        (Value::Int(9_999), "9999"),
+        (Value::Int(10_000), "10000"),
+        (Value::Int(i64::MIN), "-9223372036854775808"),
+        (Value::UInt(u64::MAX), "18446744073709551615"),
+        (Value::Float(1.5), "1.5"),
         (
-            Narrow::Float(-2.225_073_858_507_201_4e-308),
+            Value::Float(-2.225_073_858_507_201_4e-308),
             "-2.2250738585072014e-308",
         ),
-        (Narrow::Float(-0.0), "-0.0"),
-        (Narrow::Int(1), "1"),
+        (Value::Float(-0.0), "-0.0"),
+        (Value::Int(1), "1"),
     ];
 
     #[test]
@@ -948,7 +1120,7 @@ mod tests {
         for count in 0..=values.len() {
             let mut out = Vec::with_capacity(4096);
             out.extend_from_slice(b"[");
-            let done = append_narrow(&mut out, count, &mut Row(&values));
+            let done = append_narrow(&mut out, count, &Values(&values));
             assert_eq!(done, count.min(NARROW_ROW));
             let text = VALUES[..done].iter().map(|(_, text)| format!(",k:{text}"));
             assert_eq!(
@@ -958,29 +1130,38 @@ mod tests {
         }
         // It ends where there is no next one.
         let mut out = Vec::with_capacity(4096);
-        assert_eq!(append_narrow(&mut out, 9, &mut Row(&values[..2])), 2);
+        assert_eq!(append_narrow(&mut out, 9, &Values(&values[..2])), 2);
         assert_eq!(out, b",k:null,k:true");
+    }
+
+    /// These end a row, whatever is after them, and leave nothing of what is before them.
+    #[test]
+    fn values_that_end_a_row() {
+        let ends = [Value::Float(f64::NAN), Value::Float(f64::INFINITY)];
+        for end in ends {
+            let values = [Value::Int(1), end, Value::Int(2)];
+            let mut out = Vec::with_capacity(4096);
+            assert_eq!(append_narrow(&mut out, 3, &Values(&values)), 1);
+            assert_eq!(out, b",k:1");
+            assert_eq!(append_mixed(&mut out, 3, &Values(&values)), 1);
+            assert_eq!(out, b",k:1,k:1");
+        }
+        let values = [Value::Int(1), Value::Str("text"), Value::Int(2)];
+        let mut out = Vec::with_capacity(4096);
+        assert_eq!(append_narrow(&mut out, 3, &Values(&values)), 1);
+        assert_eq!(out, b",k:1");
     }
 
     #[test]
     fn narrow_values_ask_for_no_room() {
-        let values = [Narrow::Float(-2.225_073_858_507_201_4e-308); 3];
-        let needed = 3 * (8 + NARROW);
-        for room in 0..=needed {
+        let values = [Value::Float(-2.225_073_858_507_201_4e-308); 3];
+        for room in 0..=3 * (8 + NARROW) {
             let mut out = Vec::with_capacity(room);
             let capacity = out.capacity();
-            let done = append_narrow(&mut out, 3, &mut Row(&values));
-            assert_eq!(done, if capacity < needed { 0 } else { 3 });
+            let done = append_narrow(&mut out, 3, &Values(&values));
+            assert_eq!(done, (capacity / (8 + NARROW)).min(3));
             assert_eq!(out.capacity(), capacity);
             assert_eq!(out.len(), done * (3 + NARROW));
-        }
-    }
-
-    struct MixedValues<'v>(&'v [Mixed<'v>]);
-
-    impl MixedRow<8> for MixedValues<'_> {
-        fn at(&mut self, index: usize) -> Option<(&[u8; 8], usize, Mixed<'_>)> {
-            Some((b",k:-----", 3, *self.0.get(index)?))
         }
     }
 
@@ -1002,14 +1183,14 @@ mod tests {
     /// A string at each place of a row of any length, among the longest numbers.
     #[test]
     fn strings_among_numbers() {
-        let long = Mixed::Narrow(Narrow::Float(-2.225_073_858_507_201_4e-308));
+        let long = Value::Float(-2.225_073_858_507_201_4e-308);
         for (text, json) in &texts() {
             for count in 1..=NARROW_ROW + 1 {
                 for place in 0..count {
                     let mut values = vec![long; count];
-                    values[place] = Mixed::Str(text);
+                    values[place] = Value::Str(text);
                     let mut out = Vec::with_capacity(4096);
-                    let done = append_mixed(&mut out, count, &mut MixedValues(&values));
+                    let done = append_mixed(&mut out, count, &Values(&values));
                     assert_eq!(done, count.min(NARROW_ROW));
                     let expected = (0..done).map(|at| match at == place {
                         true => format!(",k:{json}"),
@@ -1026,21 +1207,21 @@ mod tests {
 
     #[test]
     fn mixed_values_of_each_kind() {
-        let values = VALUES.map(|(value, _)| Mixed::Narrow(value));
+        let values = VALUES.map(|(value, _)| value);
         let mut out = Vec::with_capacity(4096);
-        let done = append_mixed(&mut out, values.len(), &mut MixedValues(&values));
+        let done = append_mixed(&mut out, values.len(), &Values(&values));
         assert_eq!(done, NARROW_ROW);
         let text = VALUES[..done].iter().map(|(_, text)| format!(",k:{text}"));
         assert_eq!(String::from_utf8(out).unwrap(), text.collect::<String>());
         let mut out = Vec::with_capacity(4096);
-        assert_eq!(append_mixed(&mut out, 9, &mut MixedValues(&values[..2])), 2);
+        assert_eq!(append_mixed(&mut out, 9, &Values(&values[..2])), 2);
         assert_eq!(out, b",k:null,k:true");
     }
 
     /// Whatever room there is, what is written is right, and what is not is told.
     #[test]
     fn mixed_values_with_any_room() {
-        let long = Mixed::Narrow(Narrow::Float(-2.225_073_858_507_201_4e-308));
+        let long = Value::Float(-2.225_073_858_507_201_4e-308);
         let texts = ["", "seventeen letters", &"y".repeat(200)];
         let json = [
             r#",k:"""#.to_owned(),
@@ -1050,17 +1231,17 @@ mod tests {
             ",k:-2.2250738585072014e-308".to_owned(),
         ];
         let values = [
-            Mixed::Str(texts[0]),
-            Mixed::Str(texts[1]),
+            Value::Str(texts[0]),
+            Value::Str(texts[1]),
             long,
-            Mixed::Str(texts[2]),
+            Value::Str(texts[2]),
             long,
         ];
         let step = if cfg!(miri) { 7 } else { 1 };
         for room in (0..600).step_by(step) {
             let mut out = Vec::with_capacity(room);
-            let has_room = out.capacity() >= values.len() * (8 + NARROW);
-            let done = append_mixed(&mut out, values.len(), &mut MixedValues(&values));
+            let has_room = out.capacity() >= 8 + NARROW;
+            let done = append_mixed(&mut out, values.len(), &Values(&values));
             assert_eq!(done > 0, has_room);
             assert_eq!(String::from_utf8(out).unwrap(), json[..done].concat());
         }

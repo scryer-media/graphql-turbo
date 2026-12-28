@@ -8,7 +8,7 @@ use std::{
     task::{Poll, Waker, ready},
 };
 
-use graphql_turbo_value::{Key, Mark, Mixed, MixedRow, Narrow, NarrowRow};
+use graphql_turbo_value::{Key, Mark, Spot, TextRow};
 
 use crate::{
     Context, ContextSelectionSet, Error, ErrorCode, JsonWriter, Positioned, QueryPathNode,
@@ -16,8 +16,8 @@ use crate::{
     parser::types::{
         Field,
         plan::{
-            IMMEDIATE, IMMEDIATE_CHECKED, IMMEDIATE_MIXED, IMMEDIATE_NUMBERS, NOT_IMMEDIATE, Plan,
-            PlannedField, Source,
+            IMMEDIATE, IMMEDIATE_MIXED, IMMEDIATE_NUMBERS, NOT_IMMEDIATE, Plan, PlannedField,
+            Source,
         },
     },
     resolver_utils::{
@@ -33,7 +33,7 @@ use crate::{
         plan::field_path,
         rows::may_batch,
         turns::{BLOCK, Turns},
-        value::{Wrote, short, write_leaf, write_now, write_view},
+        value::{Wrote, write_leaf, write_now, write_view},
     },
     spent::{Ahead, Kept, Noted, Spent},
     types::introspection_only,
@@ -1677,17 +1677,16 @@ pub(super) fn write_object_now(
     if immediate == IMMEDIATE {
         return write_all_held::<false>(object, plan, scope, out);
     }
-    if immediate == IMMEDIATE_CHECKED {
-        return write_all_held::<true>(object, plan, scope, out);
-    }
-    if immediate == IMMEDIATE_NUMBERS || immediate == IMMEDIATE_MIXED {
+    // Only one more for a plan with resolvers to call.
+    if immediate != NOT_IMMEDIATE {
         return match object {
             ObjectRef::Plain(object) if immediate == IMMEDIATE_NUMBERS => {
                 write_rows::<false>(*object, plan, scope, out)
             }
-            ObjectRef::Plain(object) => write_rows::<true>(*object, plan, scope, out),
-            // A plan is for objects with one table, and only these have it.
-            ObjectRef::Dyn(_) => write_all_held::<true>(object, plan, scope, out),
+            ObjectRef::Plain(object) if immediate == IMMEDIATE_MIXED => {
+                write_rows::<true>(*object, plan, scope, out)
+            }
+            _ => write_all_held::<true>(object, plan, scope, out),
         };
     }
     let written = match at {
@@ -1735,54 +1734,33 @@ fn write_all_held<const CHECK: bool>(
     Wrote::Done
 }
 
-/// Fields of an object that holds them, as long as they are numbers and the like.
-struct NumberFields<'s, 'a> {
+/// Fields of an object that holds them, and `__typename`.
+struct RowFields<'s, 'a> {
     reader: Reader<'a>,
     fields: &'s [PlannedField],
+    type_name: &'s str,
 }
 
-impl NarrowRow<{ Key::ROOM }> for NumberFields<'_, '_> {
+impl TextRow<{ Key::ROOM }> for RowFields<'_, '_> {
     #[inline(always)]
-    fn at(&mut self, index: usize) -> Option<(&[u8; Key::ROOM], usize, Narrow)> {
-        let planned = self.fields.get(index)?;
-        let Source::Now(slot) = planned.source else {
-            return None;
-        };
-        let (key, len) = planned.key.block()?;
-        Some((key, len, self.reader.number(slot)?))
+    fn before(&self, index: usize) -> Option<(&[u8; Key::ROOM], usize)> {
+        self.fields.get(index)?.key.block()
     }
-}
 
-/// The same for fields that may be texts too, or anything else.
-struct MixedFields<'s, 'a> {
-    object: HeldObject<'a>,
-    reader: Reader<'a>,
-    fields: &'s [PlannedField],
-    scope: &'s WriteScope<'s>,
-    /// The value that ended the row, as it is not asked for a second time.
-    other: Option<View<'a>>,
-}
-
-impl MixedRow<{ Key::ROOM }> for MixedFields<'_, '_> {
     #[inline(always)]
-    fn at(&mut self, index: usize) -> Option<(&[u8; Key::ROOM], usize, Mixed<'_>)> {
-        let planned = self.fields.get(index)?;
-        let Source::Now(slot) = planned.source else {
-            return None;
-        };
-        let (key, len) = planned.key.block()?;
-        if let Some(value) = self.reader.value(slot) {
-            return Some((key, len, value));
+    fn value<S: Spot>(&self, index: usize, spot: S) -> S::Put {
+        match self.fields.get(index).map(|planned| planned.source) {
+            Some(Source::Now(slot)) => self.reader.write(slot, spot),
+            Some(Source::Typename) => write_type_name(self.type_name, spot),
+            _ => spot.none(),
         }
-        let view = self.object.held(slot);
-        let Some(value) = short(&view, self.scope) else {
-            self.other = Some(view);
-            return None;
-        };
-        // There is nothing in it to drop, see `write_now`.
-        std::mem::forget(view);
-        Some((key, len, value))
     }
+}
+
+/// Not in the loop over a row, which has a string written at one place then.
+#[inline(never)]
+fn write_type_name<S: Spot>(name: &str, spot: S) -> S::Put {
+    spot.string(name)
 }
 
 /// Writes an object that holds all of its fields, as many at a time as there can be.
@@ -1798,47 +1776,61 @@ fn write_rows<const MIXED: bool>(
 ) -> Wrote {
     let reader = object.reader(scope.has_long_ints());
     let mut fields = plan.fields.as_slice();
-    while !fields.is_empty() {
+    loop {
         if plan.is_checked
             && let Err(err) = scope.check(out)
         {
             return Wrote::Failed(err);
         }
-        let (wrote, other) = if MIXED {
-            let mut row = MixedFields {
-                object,
-                reader,
-                fields,
-                scope,
-                other: None,
-            };
-            (out.mixed(fields.len(), &mut row), row.other)
-        } else {
-            let mut row = NumberFields { reader, fields };
-            (out.narrow(fields.len(), &mut row), None)
+        let row = RowFields {
+            reader,
+            fields,
+            type_name: &plan.type_name,
+        };
+        let wrote = match MIXED {
+            true => out.mixed(fields.len(), &row),
+            false => out.narrow(fields.len(), &row),
         };
         fields = fields.get(wrote..).unwrap_or_default();
+        let Some((planned, rest)) = fields.split_first() else {
+            break;
+        };
         if wrote == JsonWriter::ROW {
             continue;
         }
         // There was no room, or this one is none of these.
-        let Some((planned, rest)) = fields.split_first() else {
-            break;
-        };
-        fields = rest;
-        begin_field(planned, out);
-        let view = match (other, &planned.source) {
-            (Some(view), _) => Some(view),
-            (None, Source::Now(slot)) => Some(object.held(*slot)),
-            (None, _) => None,
-        };
-        if !view.is_some_and(|view| write_now(view, scope, &planned.field, out)) {
+        if !write_between(object, planned, plan, scope, out) {
             plan.immediate.store(NOT_IMMEDIATE, Ordering::Relaxed);
             return Wrote::Waits;
+        }
+        fields = rest;
+        if fields.is_empty() {
+            break;
         }
     }
     end_object(plan, out);
     Wrote::Done
+}
+
+/// Writes a field that is in none of the rows of [`write_rows`]. Not in there, which has
+/// less to keep then.
+#[inline(never)]
+fn write_between(
+    object: HeldObject<'_>,
+    planned: &PlannedField,
+    plan: &Plan,
+    scope: &WriteScope<'_>,
+    out: &mut JsonWriter,
+) -> bool {
+    begin_field(planned, out);
+    match planned.source {
+        Source::Now(slot) => write_now(object.held(slot), scope, &planned.field, out),
+        Source::Typename => {
+            out.string(&plan.type_name);
+            true
+        }
+        _ => false,
+    }
 }
 
 /// The same for an object with resolvers to call, in it or in an object that it

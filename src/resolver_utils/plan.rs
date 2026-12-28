@@ -50,13 +50,12 @@ fn in_rows(object: ObjectRef<'_>, fields: &[PlannedField]) -> Option<u8> {
     }
     let (mut numbers, mut texts) = (0, 0);
     for field in fields {
-        let Source::Now(slot) = field.source else {
-            return None;
+        let shape = match field.source {
+            Source::Now(slot) if field.parts.is_empty() => object.shape(slot),
+            Source::Typename => Shape::Text,
+            _ => return None,
         };
-        if !field.parts.is_empty() {
-            return None;
-        }
-        match object.shape(slot) {
+        match shape {
             Shape::Number => numbers += 1,
             Shape::Text => texts += 1,
             Shape::Other => {}
