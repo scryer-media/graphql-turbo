@@ -21,8 +21,8 @@ use std::{
 
 use abstract_types::AbstractType;
 pub use cache_control::CacheControl;
-use check::INTROSPECTION_TYPES;
 pub use check::SchemaError;
+use check::{INTROSPECTION_TYPES, is_of_introspection};
 pub use coordinate::{SchemaCoordinate, SchemaCoordinateError, SchemaElement};
 pub use export_sdl::SDLExportOptions;
 pub use static_desc::*;
@@ -1523,6 +1523,9 @@ pub struct Registry {
     /// The objects whose fields are in a merged one, until it is known which types are
     /// used.
     pub(super) lent: HashMap<usize, Lent>,
+    /// Once the types of introspection are there: those of their names that other types
+    /// want.
+    pub(super) wanted: Option<Vec<Text>>,
 }
 
 /// An object that gave its fields to the merged one that it is a member of. Most often
@@ -1916,6 +1919,11 @@ impl Registry {
         match self.types.get_full(&name) {
             Some((at, _, ty)) => {
                 self.recent.last = TypeIndex::of(at);
+                if let Some(wanted) = &mut self.wanted
+                    && is_of_introspection(&name)
+                {
+                    return wanted.push(name);
+                }
                 if let Some(ty) = asked(at) {
                     self.recent.put(ty);
                 }
@@ -2810,7 +2818,10 @@ impl Registry {
     fn refuse_introspection_names(&mut self) {
         let mut is_there = INTROSPECTION_TYPES
             .iter()
-            .filter(|name| self.types.contains_key(**name))
+            .filter(|name| match &self.wanted {
+                Some(wanted) => wanted.contains(&Text::Borrowed(**name)),
+                None => self.types.contains_key(**name),
+            })
             .map(|name| SchemaCoordinate::Type(name).to_string());
         let query = SchemaCoordinate::Type(&self.query_type);
         let fields = self.types.get(&self.query_type).and_then(MetaType::fields);
@@ -2823,9 +2834,27 @@ impl Registry {
         }
     }
 
+    /// Adds the types of introspection when the others are there, so that all are sorted at
+    /// once. If one has the name of another, [`finish_introspection`] has the error for it.
+    ///
+    /// [`finish_introspection`]: Self::finish_introspection
     pub(crate) fn create_introspection_types(&mut self) {
+        if self.wanted.is_none()
+            && !INTROSPECTION_TYPES
+                .iter()
+                .any(|name| self.types.contains_key(*name))
+        {
+            __Schema::create_type_info(self);
+            self.wanted = Some(Vec::new());
+        }
+    }
+
+    /// Adds the fields of introspection to the query, and the types if they are missing.
+    pub(crate) fn finish_introspection(&mut self) {
         self.refuse_introspection_names();
-        __Schema::create_type_info(self);
+        if self.wanted.is_none() {
+            __Schema::create_type_info(self);
+        }
 
         if let Some(MetaType::Object { fields, .. }) = self.types.get_mut(&self.query_type) {
             fields.insert(

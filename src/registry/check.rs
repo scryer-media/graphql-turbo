@@ -498,6 +498,11 @@ pub(super) const INTROSPECTION_TYPES: [&str; 8] = [
     "__DirectiveLocation",
 ];
 
+/// Whether introspection has a type of this name.
+pub(super) fn is_of_introspection(name: &str) -> bool {
+    name.starts_with("__") && INTROSPECTION_TYPES.contains(&name)
+}
+
 impl Registry {
     /// Checks what the types, and what builds the registry, do not rule out.
     ///
@@ -521,7 +526,7 @@ impl Registry {
             self.check_arguments(at, &directive.args)?;
         }
         for (name, ty) in &self.types {
-            if !(name.starts_with("__") && INTROSPECTION_TYPES.contains(&name.as_ref())) {
+            if !is_of_introspection(name) {
                 self.check_type(name, ty)?;
             }
         }

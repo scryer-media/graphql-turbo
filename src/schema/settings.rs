@@ -83,7 +83,7 @@ impl Settings {
         registry.enable_federation = self.enable_federation || registry.has_entities();
         // They are there if introspection is disabled as well: it is refused where it is
         // asked for.
-        registry.create_introspection_types();
+        registry.finish_introspection();
         if self.sorted_fields {
             registry.sort_fields();
         }
