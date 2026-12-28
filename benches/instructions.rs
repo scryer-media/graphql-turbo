@@ -775,9 +775,37 @@ mod large {
     use graphql_turbo::{Name, Result, Value, dynamic::*, value};
 
     use super::shape::{
-        self, DefaultValue, Enum as EnumShape, Input, Named, Of, Scalar as ScalarShape, Shape,
-        Type, Wrap,
+        self, DefaultValue, Input, Named, Of, Scalar as ScalarShape, Shape, Type, Wrap,
     };
+
+    /// A field, an argument, an input field or a value of an enum, with all its texts. They
+    /// are made before anything is counted: a program has them in it, or reads them.
+    struct Row {
+        name: String,
+        description: Option<String>,
+        deprecation: Option<String>,
+        /// The name of its type, and what is around that. An enum's value has none.
+        ty: (String, Wrap),
+        default: Option<Value>,
+        arguments: Vec<Row>,
+    }
+
+    struct Table {
+        name: String,
+        description: String,
+        one_of: bool,
+        rows: Vec<Row>,
+    }
+
+    struct Texts {
+        objects: Vec<Table>,
+        unions: Vec<Table>,
+        inputs: Vec<Table>,
+        enums: Vec<Table>,
+        query: Table,
+        mutation: Table,
+        subscription: Table,
+    }
 
     /// The name of a field or an argument.
     fn camel(named: &Named) -> String {
@@ -790,8 +818,8 @@ mod large {
         named.snake().to_uppercase()
     }
 
-    fn ty(shape: &Shape, ty: Type) -> TypeRef {
-        let name = match ty.of {
+    fn name_of(shape: &Shape, of: Of) -> String {
+        match of {
             Of::Scalar(scalar) => match scalar {
                 ScalarShape::Id => TypeRef::ID,
                 ScalarShape::String => TypeRef::STRING,
@@ -808,8 +836,110 @@ mod large {
             Of::Object(at) => shape.objects[at].named.pascal(),
             Of::Union(at) => shape.unions[at].0.pascal(),
             Of::Input(at) => shape.inputs[at].named.pascal(),
+        }
+    }
+
+    fn row(named: &Named, name: String, ty: (String, Wrap)) -> Row {
+        Row {
+            name,
+            description: named.description.clone(),
+            deprecation: named.deprecation.clone(),
+            ty,
+            default: None,
+            arguments: Vec::new(),
+        }
+    }
+
+    fn typed(shape: &Shape, named: &Named, ty: Type) -> Row {
+        row(named, camel(named), (name_of(shape, ty.of), ty.wrap))
+    }
+
+    fn input_row(shape: &Shape, input: &Input) -> Row {
+        let default = input.default.map(|default| match default {
+            DefaultValue::Empty => value!([]),
+            DefaultValue::False => value!(false),
+            DefaultValue::Text => value!("amber"),
+            DefaultValue::Number => value!(25),
+            DefaultValue::First => match input.ty.of {
+                Of::Enum(at) => Value::Enum(Name::new(upper(&shape.enums[at].values[0]))),
+                _ => Value::Null,
+            },
+        });
+        Row {
+            default,
+            ..typed(shape, &input.named, input.ty)
+        }
+    }
+
+    fn table(named: &Named, rows: Vec<Row>) -> Table {
+        Table {
+            name: named.pascal(),
+            description: named.description.clone().unwrap_or_default(),
+            one_of: false,
+            rows,
+        }
+    }
+
+    fn field_rows(shape: &Shape, fields: &[shape::Field]) -> Vec<Row> {
+        let row = |it: &shape::Field| Row {
+            arguments: it.arguments.iter().map(|it| input_row(shape, it)).collect(),
+            ..typed(shape, &it.named, it.ty)
         };
-        match ty.wrap {
+        fields.iter().map(row).collect()
+    }
+
+    fn root(shape: &Shape, name: &str, fields: &[shape::Field]) -> Table {
+        Table {
+            name: name.to_owned(),
+            description: String::new(),
+            one_of: false,
+            rows: field_rows(shape, fields),
+        }
+    }
+
+    fn texts(shape: &Shape) -> Texts {
+        let objects = shape.objects.iter();
+        let unions = shape.unions.iter();
+        let inputs = shape.inputs.iter();
+        let enums = shape.enums.iter();
+        Texts {
+            objects: objects
+                .map(|it| table(&it.named, field_rows(shape, &it.fields)))
+                .collect(),
+            unions: unions
+                .map(|(named, members)| {
+                    let members = members.iter().map(|at| {
+                        let member = &shape.objects[*at].named;
+                        row(member, member.pascal(), (String::new(), Wrap::Nullable))
+                    });
+                    table(named, members.collect())
+                })
+                .collect(),
+            inputs: inputs
+                .map(|it| Table {
+                    one_of: it.one_of,
+                    ..table(
+                        &it.named,
+                        it.fields.iter().map(|it| input_row(shape, it)).collect(),
+                    )
+                })
+                .collect(),
+            enums: enums
+                .map(|it| {
+                    let values = it.values.iter();
+                    let values =
+                        values.map(|it| row(it, upper(it), (String::new(), Wrap::Nullable)));
+                    table(&it.named, values.collect())
+                })
+                .collect(),
+            query: root(shape, "Query", &shape.queries),
+            mutation: root(shape, "Mutation", &shape.mutations),
+            subscription: root(shape, "Subscription", &shape.subscriptions),
+        }
+    }
+
+    fn ty((name, wrap): &(String, Wrap)) -> TypeRef {
+        match wrap {
             Wrap::Nullable => TypeRef::named(name),
             Wrap::Required => TypeRef::named_nn(name),
             Wrap::List => TypeRef::named_nn_list(name),
@@ -819,98 +949,81 @@ mod large {
 
     /// With the description and the deprecation, if there are any.
     macro_rules! described {
-        ($item:expr, $named:expr) => {{
+        ($item:expr, $row:expr) => {{
             let mut item = $item;
-            if let Some(description) = &$named.description {
+            if let Some(description) = &$row.description {
                 item = item.description(description);
             }
-            if let Some(reason) = &$named.deprecation {
+            if let Some(reason) = &$row.deprecation {
                 item = item.deprecation(Some(reason));
             }
             item
         }};
     }
 
-    fn input(shape: &Shape, input: &Input) -> InputValue {
-        let value = InputValue::new(camel(&input.named), ty(shape, input.ty));
-        let value = described!(value, input.named);
-        let Some(default) = input.default else {
-            return value;
-        };
-        value.default_value(match default {
-            DefaultValue::Empty => value!([]),
-            DefaultValue::False => value!(false),
-            DefaultValue::Text => value!("amber"),
-            DefaultValue::Number => value!(25),
-            DefaultValue::First => match input.ty.of {
-                Of::Enum(at) => Value::Enum(Name::new(upper(&shape.enums[at].values[0]))),
-                _ => Value::Null,
-            },
-        })
+    fn input(row: &Row) -> InputValue {
+        let value = described!(InputValue::new(&row.name, ty(&row.ty)), row);
+        match &row.default {
+            Some(default) => value.default_value(default.clone()),
+            None => value,
+        }
     }
 
     macro_rules! field {
-        ($shape:expr, $field:expr, $kind:ident, $resolver:expr) => {{
-            let ty = ty($shape, $field.ty);
-            let field = described!(
-                $kind::new(camel(&$field.named), ty, $resolver),
-                $field.named
-            );
-            let arguments = $field.arguments.iter();
-            arguments.fold(field, |field, it| field.argument(input($shape, it)))
+        ($row:expr, $kind:ident, $resolver:expr) => {{
+            let row = $row;
+            let field = described!($kind::new(&row.name, ty(&row.ty), $resolver), row);
+            row.arguments
+                .iter()
+                .fold(field, |field, it| field.argument(input(it)))
         }};
     }
 
-    fn object(shape: &Shape, object: Object, fields: &[shape::Field]) -> Object {
-        fields.iter().fold(object, |object, it| {
-            object.field(field!(shape, it, Field, |_| FieldFuture::Value(None)))
+    fn object(object: Object, table: &Table) -> Object {
+        table.rows.iter().fold(object, |object, it| {
+            object.field(field!(it, Field, |_| FieldFuture::Value(None)))
         })
     }
 
-    fn enumeration(of: &EnumShape) -> Enum {
-        let made = Enum::new(of.named.pascal()).description(described(&of.named));
-        let items = of.values.iter();
-        made.items(items.map(|it| described!(EnumItem::new(upper(it)), it)))
+    fn enumeration(table: &Table) -> Enum {
+        let made = Enum::new(&table.name).description(&table.description);
+        let items = table.rows.iter();
+        made.items(items.map(|it| described!(EnumItem::new(&it.name), it)))
     }
 
-    fn described(named: &Named) -> &str {
-        named.description.as_deref().unwrap_or_default()
-    }
-
-    fn schema(shape: &Shape) -> SchemaBuilder {
+    fn schema(texts: &Texts) -> SchemaBuilder {
         let mut schema = Schema::build("Query", Some("Mutation"), Some("Subscription"));
         for name in ["Long", "DateTime", "Date", "JSON"] {
             schema = schema.register(Scalar::new(name));
         }
-        for it in &shape.objects {
-            let made = Object::new(it.named.pascal()).description(described(&it.named));
-            schema = schema.register(object(shape, made, &it.fields));
+        for it in &texts.objects {
+            let made = Object::new(&it.name).description(&it.description);
+            schema = schema.register(object(made, it));
         }
-        for (named, members) in &shape.unions {
-            let made = Union::new(named.pascal()).description(described(named));
-            let members = members.iter().map(|at| shape.objects[*at].named.pascal());
+        for it in &texts.unions {
+            let made = Union::new(&it.name).description(&it.description);
+            let members = it.rows.iter().map(|member| &member.name);
             schema = schema.register(members.fold(made, Union::possible_type));
         }
-        for it in &shape.inputs {
-            let made = InputObject::new(it.named.pascal()).description(described(&it.named));
+        for it in &texts.inputs {
+            let made = InputObject::new(&it.name).description(&it.description);
             let made = if it.one_of { made.oneof() } else { made };
-            let fields = it.fields.iter().map(|field| input(shape, field));
-            schema = schema.register(fields.fold(made, InputObject::field));
+            schema = schema.register(it.rows.iter().map(input).fold(made, InputObject::field));
         }
-        for it in &shape.enums {
+        for it in &texts.enums {
             schema = schema.register(enumeration(it));
         }
-        let subscription = shape.subscriptions.iter();
+        let subscription = texts.subscription.rows.iter();
         let subscription = subscription.fold(Subscription::new("Subscription"), |all, it| {
-            all.field(field!(shape, it, SubscriptionField, |_| {
+            all.field(field!(it, SubscriptionField, |_| {
                 SubscriptionFieldFuture::new(async {
                     Ok(futures_util::stream::empty::<Result<Value>>())
                 })
             }))
         });
         schema
-            .register(object(shape, Object::new("Query"), &shape.queries))
-            .register(object(shape, Object::new("Mutation"), &shape.mutations))
+            .register(object(Object::new(&texts.query.name), &texts.query))
+            .register(object(Object::new(&texts.mutation.name), &texts.mutation))
             .register(subscription)
     }
 
@@ -919,13 +1032,13 @@ mod large {
             (shape::LARGE, ["make-1600", "build-1600", "sdl-1600"]),
             (2 * shape::LARGE, ["make-3200", "build-3200", "sdl-3200"]),
         ] {
-            let shape = shape::shape(types);
-            let made = schema(&shape).finish().unwrap();
+            let texts = texts(&shape::shape(types));
+            let made = schema(&texts).finish().unwrap();
             super::measure(make, 4, || {
-                black_box(schema(&shape));
+                black_box(schema(&texts));
             });
             super::measure(build, 4, || {
-                black_box(schema(&shape).finish().unwrap());
+                black_box(schema(&texts).finish().unwrap());
             });
             super::measure(sdl, 8, || {
                 black_box(made.sdl());
