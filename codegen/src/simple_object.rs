@@ -422,7 +422,7 @@ fn expand(
     // Only an object with a resolver for many objects at once is asked for its
     // type, and those resolvers are all in the `ComplexObject` impl.
     let as_any = |generics: bool| {
-        (object_args.complex && !object_args.serial && !generics).then(|| {
+        (object_args.complex && !generics).then(|| {
             code! {[]
                 fn as_any(&self) -> ::std::option::Option<&dyn ::std::any::Any> {
                     ::std::option::Option::Some(self)

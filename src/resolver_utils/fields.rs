@@ -55,10 +55,7 @@ pub(crate) async fn resolve_object<'a>(
     object: ObjectRef<'a>,
     root: Option<Root>,
 ) -> ServerResult<Value> {
-    let parallel = match root {
-        Some(root) => root == Root::Query,
-        None => !object.table().serial,
-    };
+    let parallel = root != Some(Root::Mutation) && !object.table().serial;
     let plan = WriteScope::new(ctx).plan(&ctx.item.node, object)?;
     let hooks = ctx.query_env.extensions.has_resolve_hooks() && has_told(ctx, plan);
     let closed = root.is_some() && introspection_only(ctx.schema_env, ctx.query_env);

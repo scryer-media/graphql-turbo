@@ -130,6 +130,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   are at each, also if a `batch` field is selected. All places had what was resolved for
   the first. Only the `batch` resolvers are given it once; its other fields are resolved
   for each place.
+- The fields of a `serial` object run one after the other in the root of a query, and
+  beside a `batch` field. They ran side by side there.
+- The `batch` resolvers of a `serial` object are called once for a list. They were called
+  for each object.
 
 ### Added
 

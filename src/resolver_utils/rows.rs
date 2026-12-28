@@ -826,12 +826,13 @@ async fn resolve_objects<'a>(
         hooks: false,
         closed: false,
     };
+    let serial = objects.first().is_some_and(|first| first.table().serial);
     let distinct = Distinct::of(objects);
     let objects_at: Vec<_> = rows.iter().map(|row| place.paths[*row as usize]).collect();
     let others: Vec<_> = plan
         .fields
         .iter()
-        .filter(|planned| !matches!(planned.source, Source::Typename | Source::Now(_)))
+        .filter(|planned| !is_beside(planned, serial))
         .map(|planned| {
             let name = &planned.field.node.response_key().node;
             let paths: Vec<_> = objects_at
@@ -847,6 +848,7 @@ async fn resolve_objects<'a>(
     let mut columns = resolve_columns(
         objects,
         distinct.as_ref(),
+        serial,
         way,
         &place.base,
         &others,
@@ -871,6 +873,7 @@ async fn resolve_objects<'a>(
                 objects,
                 at,
                 plan,
+                serial,
                 &scope,
                 &mut columns,
                 &mut out,
@@ -964,10 +967,23 @@ fn resolve_late<'r>(
     })
 }
 
-/// Resolves the fields that objects do not simply hold, side by side.
+/// Whether a field is written with the object, and has no column. The fields of a
+/// `serial` object all have one, or what it holds would be read after the resolvers that
+/// come later.
+fn is_beside(planned: &PlannedField, serial: bool) -> bool {
+    match planned.source {
+        Source::Typename => true,
+        Source::Now(_) => !serial,
+        _ => false,
+    }
+}
+
+/// Resolves the fields that objects do not simply hold: side by side, or one after the
+/// other if they are `serial`.
 async fn resolve_columns<'r>(
     objects: &'r [ObjectRef<'r>],
     distinct: Option<&'r Distinct>,
+    serial: bool,
     way: Way<'r>,
     base: &ContextBase<'r, &'r Positioned<Field>>,
     fields: &'r [(&'r PlannedField, Vec<QueryPathNode<'r>>)],
@@ -1012,6 +1028,13 @@ async fn resolve_columns<'r>(
             column
         })
     });
+    if serial {
+        let mut done = Vec::with_capacity(fields.len());
+        for column in columns {
+            done.push(column.await);
+        }
+        return done;
+    }
     futures_util::future::join_all(columns).await
 }
 
@@ -1020,6 +1043,7 @@ fn write_object<'r>(
     objects: &[ObjectRef<'_>],
     at: usize,
     plan: &'r Plan,
+    serial: bool,
     scope: &WriteScope<'_>,
     columns: &mut [Column],
     out: &mut JsonWriter,
@@ -1030,7 +1054,7 @@ fn write_object<'r>(
         begin_field(planned, out);
         match planned.source {
             Source::Typename => out.string(&plan.type_name),
-            Source::Now(slot) => {
+            Source::Now(slot) if !serial => {
                 let mark = out.mark();
                 if !write_held(&objects[at], planned, slot, scope, out) {
                     out.rollback(mark);
