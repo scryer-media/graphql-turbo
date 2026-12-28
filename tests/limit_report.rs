@@ -114,34 +114,36 @@ fn request() -> Request {
 
 #[tokio::test]
 async fn the_whole_report() {
-    let numbers = |of: [Option<usize>; 14], limits: [Option<usize>; 14]| {
+    let numbers = |of: [Option<usize>; 15], limits: [Option<usize>; 15]| {
         let pair = |at: usize| json!({ "used": of[at], "limit": limits[at] });
         json!({
             "COMPLEXITY": pair(0),
             "DEPTH": pair(1),
             "ALIASES": pair(2),
             "RECURSIVE_DEPTH": pair(3),
-            "SELECTIONS": pair(4),
-            "DOCUMENT_ITEMS": pair(5),
-            "DIRECTIVES": pair(6),
-            "NESTED_DIRECTIVES": pair(7),
-            "INTROSPECTION_DEPTH": pair(8),
-            "FIELD_COMPARISONS": pair(9),
-            "VALIDATION_ERRORS": pair(10),
-            "INPUT_VALUES": pair(11),
-            "EXECUTION_ERRORS": pair(12),
-            "RESPONSE_BYTES": pair(13),
+            "NESTED_SELECTIONS": pair(4),
+            "SELECTIONS": pair(5),
+            "DOCUMENT_ITEMS": pair(6),
+            "DIRECTIVES": pair(7),
+            "NESTED_DIRECTIVES": pair(8),
+            "INTROSPECTION_DEPTH": pair(9),
+            "FIELD_COMPARISONS": pair(10),
+            "VALIDATION_ERRORS": pair(11),
+            "INPUT_VALUES": pair(12),
+            "EXECUTION_ERRORS": pair(13),
+            "RESPONSE_BYTES": pair(14),
         })
     };
     // The list has 1,001 values. It is read twice and sent once, with 66 bytes of text. The
     // response is `{"a":1000,"b":1000}`.
-    let of = [2, 1, 2, 0, 2, 7, 0, 0, 0, 0, 0, 935, 0, 19].map(Some);
+    let of = [2, 1, 2, 0, 0, 2, 7, 0, 0, 0, 0, 0, 935, 0, 19].map(Some);
     for schema in both!(.limit_aliases(10).limit_depth(1).extension(LimitReport::always())) {
         let limits = [
             None,
             Some(1),
             Some(10),
             Some(32),
+            Some(128),
             Some(250_000),
             Some(250_000),
             Some(32),
@@ -172,6 +174,7 @@ async fn the_whole_report() {
             None,
             None,
             Some(32),
+            Some(128),
             Some(500_000),
             Some(1_000_000),
             None,

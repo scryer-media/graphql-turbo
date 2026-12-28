@@ -11,7 +11,9 @@ use std::{
     cell::Cell,
 };
 
-use graphql_turbo_parser::{ItemBudget, parse_query, parse_query_within, parse_schema};
+use graphql_turbo_parser::{
+    ItemBudget, MAX_NESTED_SELECTIONS, parse_query, parse_query_within, parse_schema,
+};
 
 struct Counting;
 
@@ -114,7 +116,8 @@ fn a_document_with_too_many_items_takes_no_memory_for_them() {
         list("query($v:A ", "@b ", "){a}"),
     ] {
         let mut budget = ItemBudget::new(1000);
-        let (_, bytes, _) = count(|| parse_query_within(&query, &mut budget).unwrap_err());
+        let (_, bytes, _) =
+            count(|| parse_query_within(&query, &mut budget, MAX_NESTED_SELECTIONS).unwrap_err());
         // The list grows to 1,024 items of at most 256 bytes, in steps.
         assert!(bytes <= 2 * 1024 * 256, "{}: {bytes}", &query[..12]);
     }

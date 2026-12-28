@@ -7,7 +7,7 @@ use std::fmt::{self, Display, Formatter};
 
 use crate::hash::{HashMap, HashSet, IndexMap, IndexSet};
 use crate::{
-    Value as ConstValue,
+    LimitKind, Value as ConstValue,
     parser::{parse_const_value, types::OperationType},
     registry::{
         __DirectiveLocation, Deprecation, MetaDirective, MetaDirectiveInvocation, MetaField,
@@ -299,6 +299,16 @@ pub enum SchemaError {
         /// The directive.
         at: String,
     },
+    /// A setter of the builder allows requests that are nested deeper than there is stack
+    /// for.
+    LimitTooLarge {
+        /// The limit.
+        limit: LimitKind,
+        /// What the setter was given.
+        value: usize,
+        /// The most that it can be given.
+        most: usize,
+    },
 }
 
 // As the text says, since `unwrap` shows this. A derived one is `#[inline]`, so
@@ -484,6 +494,11 @@ impl Display for SchemaError {
             ),
             Self::TooManyFields { at } => write!(f, "\"{at}\" has more than 65535 fields"),
             Self::NoLocations { at } => write!(f, "\"{at}\" has no locations"),
+            Self::LimitTooLarge { limit, value, most } => write!(
+                f,
+                "The limit {} is {value}, and can be {most} at most",
+                limit.as_str()
+            ),
         }
     }
 }

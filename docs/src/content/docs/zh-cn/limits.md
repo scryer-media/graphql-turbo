@@ -15,7 +15,8 @@ title: 限制
 | `limit_depth` | 无 | 无 | `QUERY_TOO_DEEP` | 从根开始的最长路径上的字段数。 |
 | `limit_complexity` | 无 | 无 | `QUERY_TOO_COMPLEX` | 字段的代价，[由你设置](depth_and_complexity.md)。 |
 | `limit_aliases` | 无 | 无 | `ALIAS_LIMIT_EXCEEDED` | 查询中的别名。 |
-| `limit_recursive_depth` | 32 | 32 | `RECURSION_LIMIT_EXCEEDED` | 嵌套选择集的层数，包括片段中的选择集。 |
+| `limit_recursive_depth` | 32 | 32 | `RECURSION_LIMIT_EXCEEDED` | 相互嵌套的、带有选择集的字段数。片段中的字段按片段展开后的层数计算。 |
+| `limit_nested_selections` | 128 | 128 | `TOO_MANY_NESTED_SELECTIONS` | 嵌套选择集的层数，包括字段、内联片段和展开的片段。最大只能是 128：超过时 `finish` 返回 `SchemaError::LimitTooLarge`。解析器对文档的每个定义也限制为 128 层。 |
 | `limit_selections` | 250,000 | 500,000 | `TOO_MANY_SELECTIONS` | 操作的字段和片段，或者一个批量请求中所有操作的总数。片段每展开一次就计算一次。对接口或联合类型的选择，数据中出现的每种对象类型都会再计算一次。 |
 | `limit_document_items` | 250,000 | 1,000,000 | `TOO_MANY_DOCUMENT_ITEMS` | 文档文本的组成部分，在解析时计算：定义、选择、变量、参数、指令、列表的元素、输入对象的字段和类型中的列表。为一个批量请求解析的文档一起计算。 |
 | `limit_directives` | 32 | 无 | `DIRECTIVE_LIMIT_EXCEEDED` | 一处的指令：字段、片段、片段的展开、变量或操作上的指令。 |
@@ -66,7 +67,7 @@ assert_eq!(response.errors[0].sent_code().as_deref(), Some("ALIAS_LIMIT_EXCEEDED
 
 默认情况下，模式按自身的限制检查每个请求，即 `LimitMode::Strict`。使用 `LimitMode::SafeMax` 时，请求改为受每项限制的安全上限约束；如果设置方法给出的值更大，则以该值为准。它适用于开发环境，或者你信任其发送者的请求。
 
-安全上限并不等于没有限制。它是单个请求在不导致进程终止的前提下所能达到的最大值：不会 panic，不会栈溢出，并且在仅用尽其中一项限制时，占用的内存约为 2 GiB，最坏情况下为 2.7 GiB。这些数值是在 64 位目标上以优化构建测得的。这样的请求仍可能耗时很长，许多这样的请求同时执行时，所需内存也可能超过可用内存。如果设置方法给出的值大于安全上限，该值不会被降低，它所允许的请求需要由你自行测试。
+安全上限并不等于没有限制。它是单个请求在不导致进程终止的前提下所能达到的最大值：不会 panic，不会栈溢出，并且在仅用尽其中一项限制时，占用的内存约为 2 GiB，最坏情况下为 2.7 GiB。这些数值是在 64 位目标上以优化构建测得的。这样的请求仍可能耗时很长，许多这样的请求同时执行时，所需内存也可能超过可用内存。如果设置方法给出的值大于安全上限，该值不会被降低，它所允许的请求需要由你自行测试。`limit_nested_selections` 不能大于安全上限。
 
 请求的模式取以下各项中第一个有设置的：
 
@@ -158,6 +159,16 @@ assert_eq!(
 
 在执行前就被拒绝的请求没有报告，其错误中有相应的限制。报告会告诉响应的读者一个请求最多能用多少，因此请只在开发环境中使用，或只提供给可以了解这些信息的人。如果要自行统计，请实现 `Extension::limits_used`。
 
+## 固定的限制
+
+以下限制没有对应的设置：
+
+| 内容 | 最大值 | 错误 |
+| --- | --- | --- |
+| 文档的一个值中相互嵌套的列表和对象 | 127 | `RECURSION_LIMIT_EXCEEDED` |
+| 变量类型中相互嵌套的列表 | 128 | `RECURSION_LIMIT_EXCEEDED` |
+| 请求的 JSON 中相互嵌套的列表和对象，包括请求本身 | 127 | 400 `BAD_REQUEST` |
+
 ## 通过 HTTP 的请求
 
 以下是 `http::RequestOptions` 的方法，集成接受它：
@@ -187,6 +198,6 @@ assert_eq!(
 
 ## 栈和内存
 
-查询的各层是相互包含的 future，因此很深的查询需要栈。未经优化的构建所需的栈是 release 构建的几倍。`limit_recursive_depth`、`limit_nested_directives` 和 `limit_depth` 限制了它。如果要提高前两个，请同时编写测试，在与服务端的栈大小相同的线程上执行它们所允许的最深的查询：`tokio` 的线程有 2 MiB，除非其运行时的 `thread_stack_size` 另有设置。栈不够会使整个进程结束。
+查询的各个字段是相互包含的 future，因此很深的查询需要栈。带有 `resolve` 的扩展在每个字段外层运行，所以每增加一个这样的扩展，每一层所需的栈都会增加，约相当于没有扩展时一层所需的栈。片段只在读取和检查文档时占用栈。未经优化的构建所需的栈是 release 构建的几倍。`limit_recursive_depth`、`limit_nested_directives` 和 `limit_depth` 限制了它。如果要提高前两个，请同时编写测试，在与服务端的栈大小相同的线程上执行它们所允许的最深的查询：`tokio` 的线程有 2 MiB，除非其运行时的 `thread_stack_size` 另有设置。栈不够会使整个进程结束。
 
 变量中的值占用的内存比它的文本多：一个很小的值最多约 180 字节。`max_json_values` 对一个请求限制了这一点。请把它乘以你同时允许的请求数量，后者不是本库的设置：请使用 Web 服务器的层。

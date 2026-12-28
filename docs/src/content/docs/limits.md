@@ -15,7 +15,8 @@ These are methods of `SchemaBuilder`, for static and dynamic schemas alike:
 | `limit_depth` | none | none | `QUERY_TOO_DEEP` | Fields on the longest path from the root. |
 | `limit_complexity` | none | none | `QUERY_TOO_COMPLEX` | What the fields cost, [as you set it](depth_and_complexity.md). |
 | `limit_aliases` | none | none | `ALIAS_LIMIT_EXCEEDED` | The aliases of a query. |
-| `limit_recursive_depth` | 32 | 32 | `RECURSION_LIMIT_EXCEEDED` | Nested selection sets, including those in fragments. |
+| `limit_recursive_depth` | 32 | 32 | `RECURSION_LIMIT_EXCEEDED` | Fields with selections that are in each other. A field in a fragment is as deep as with the fragment written out. |
+| `limit_nested_selections` | 128 | 128 | `TOO_MANY_NESTED_SELECTIONS` | Nested selection sets, of fields, inline fragments and fragments that are spread. It can be 128 at most: `finish` returns `SchemaError::LimitTooLarge` for more. The parser holds each definition of the document to 128 as well. |
 | `limit_selections` | 250,000 | 500,000 | `TOO_MANY_SELECTIONS` | The fields and fragments of the operation, or of those of a batch together. A fragment counts each time it is spread. Selections on an interface or a union count again for each type of object that the data has there. |
 | `limit_document_items` | 250,000 | 1,000,000 | `TOO_MANY_DOCUMENT_ITEMS` | What the text of a document is made of, counted while it is parsed: definitions, selections, variables, arguments, directives, items of lists, fields of input objects and lists of a type. The documents that are parsed for a batch count together. |
 | `limit_directives` | 32 | none | `DIRECTIVE_LIMIT_EXCEEDED` | The directives in one place: on a field, a fragment, a spread of one, a variable or the operation. |
@@ -66,7 +67,7 @@ Set depth and complexity limits to match the cost of your fields. If you control
 
 A schema holds each request to its limits, which is `LimitMode::Strict`. With `LimitMode::SafeMax` a request is held to the safe maximum of each limit instead, or to what the setter says if that is more. This is for development, or for requests of people that you trust with more.
 
-The safe maximum is not the same as no limit. It is as far as one request can go without ending the process: no panic, no stack overflow, and about 2 GiB of memory, or 2.7 GiB in the worst case, if one of these limits alone is used up. The numbers were measured with optimizations on a 64-bit target. Such a request can still take long, and many of them at once can take more memory than there is. A setter that says more than the safe maximum is not lowered, and what it allows is yours to test.
+The safe maximum is not the same as no limit. It is as far as one request can go without ending the process: no panic, no stack overflow, and about 2 GiB of memory, or 2.7 GiB in the worst case, if one of these limits alone is used up. The numbers were measured with optimizations on a 64-bit target. Such a request can still take long, and many of them at once can take more memory than there is. A setter that says more than the safe maximum is not lowered, and what it allows is yours to test. `limit_nested_selections` cannot say more.
 
 A request has the mode that the first of these says:
 
@@ -158,6 +159,16 @@ assert_eq!(
 
 A request that is refused before it runs has the limit in its error, and no report. The report tells whoever reads the response how far a request can go, so leave it to development or to people who may know that. To count in your own way, implement `Extension::limits_used`.
 
+## Fixed limits
+
+No setting changes these:
+
+| What | Most | Error |
+| --- | --- | --- |
+| Lists and objects in each other in a value of a document | 127 | `RECURSION_LIMIT_EXCEEDED` |
+| Lists in each other in the type of a variable | 128 | `RECURSION_LIMIT_EXCEEDED` |
+| Lists and objects in each other in the JSON of a request, with the request itself | 127 | 400 `BAD_REQUEST` |
+
 ## Requests over HTTP
 
 These are methods of `http::RequestOptions`, which the integrations take:
@@ -187,6 +198,6 @@ The limits of a connection are on the page of [WebSockets](websockets.md#limits)
 
 ## Stack and memory
 
-The levels of a query are futures inside of each other, so a deep query takes stack. A build without optimisations takes several times as much of it as a release build. `limit_recursive_depth`, `limit_nested_directives` and `limit_depth` bound it. Raise the first two only together with a test that runs a query as deep as they allow, on a thread with the stack of your server: a thread of `tokio` has 2 MiB, unless `thread_stack_size` of its runtime says more. A stack that is not enough ends the whole process.
+The fields of a query are futures inside of each other, so a deep query takes stack. An extension with `resolve` runs around every field, so each one adds to what every level takes, about as much as a level takes without it. Fragments take stack only while the document is read and checked. A build without optimisations takes several times as much of it as a release build. `limit_recursive_depth`, `limit_nested_directives` and `limit_depth` bound it. Raise the first two only together with a test that runs a query as deep as they allow, on a thread with the stack of your server: a thread of `tokio` has 2 MiB, unless `thread_stack_size` of its runtime says more. A stack that is not enough ends the whole process.
 
 A value in the variables takes more memory than its text: up to some 180 bytes for a small one. `max_json_values` bounds that for one request. Multiply it by the number of requests that you let in at once, which is not a setting of this library: use a layer of your web server.

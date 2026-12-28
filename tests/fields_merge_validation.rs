@@ -118,7 +118,6 @@ impl Query {
 
 fn schema() -> Schema<Query, EmptyMutation, EmptySubscription> {
     Schema::build(Query, EmptyMutation, EmptySubscription)
-        .limit_recursive_depth(1000)
         .limit_selections(usize::MAX)
         .finish()
         .unwrap()
@@ -257,13 +256,13 @@ async fn many_equal_fields() {
 #[tokio::test]
 async fn many_paths_to_a_fragment() {
     let mut query = "{ dog { friend { ...F0 } } }".to_string();
-    for i in 0..60 {
+    for i in 0..28 {
         let next = i + 1;
         query += &format!(
             " fragment F{i} on Dog {{ friend {{ ...F{next} }} b: friend {{ name ...F{next} }} }}"
         );
     }
-    query += " fragment F60 on Dog { name }";
+    query += " fragment F28 on Dog { name }";
     assert_eq!(assert_quick(query).await, [""; 0]);
 }
 
@@ -282,7 +281,7 @@ async fn many_sets_of_fields() {
         );
     }
 
-    const DEPTH: usize = 40;
+    const DEPTH: usize = 30;
     let mut query = "{ dog { ...S0 } }".to_string();
     for i in 0..DEPTH {
         let next = i + 1;
@@ -300,11 +299,8 @@ async fn many_sets_of_fields() {
     for k in 0..DEPTH {
         query += &format!(" fragment N{k}x{DEPTH} on Dog {{ name }}");
     }
-    let build = || {
-        Schema::build(Query, EmptyMutation, EmptySubscription)
-            .limit_recursive_depth(100)
-            .limit_selections(usize::MAX)
-    };
+    let build =
+        || Schema::build(Query, EmptyMutation, EmptySubscription).limit_selections(usize::MAX);
     let schema = build().finish().unwrap();
     let response = schema.execute(&*query).await;
     assert_eq!(response.errors.len(), 1);

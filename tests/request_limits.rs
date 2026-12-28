@@ -96,8 +96,8 @@ fn doubling(levels: usize) -> String {
 
 #[tokio::test]
 async fn fragments_do_not_multiply_without_an_end() {
-    let schema = build().limit_recursive_depth(100).finish().unwrap();
-    let response = schema.execute(doubling(40)).await;
+    let schema = build().finish().unwrap();
+    let response = schema.execute(doubling(30)).await;
     assert_eq!(refusal(response), (ErrorCode::TooManySelections, 250_000));
 }
 

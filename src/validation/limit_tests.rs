@@ -131,6 +131,14 @@ fn each_error_has_the_limit_of_its_kind() {
                 ErrorCode::RecursionLimitExceeded,
                 r#"{"code":"RECURSION_LIMIT_EXCEEDED","limit":1}"#,
             )],
+            LimitKind::NestedSelections => vec![(
+                errors(
+                    build().limit_nested_selections(1),
+                    "{ nested { ... { value } } }",
+                ),
+                ErrorCode::TooManyNestedSelections,
+                r#"{"code":"TOO_MANY_NESTED_SELECTIONS","limit":1}"#,
+            )],
             LimitKind::Selections => vec![(
                 errors(build().limit_selections(2), nested),
                 ErrorCode::TooManySelections,
@@ -277,6 +285,7 @@ fn the_safe_max_of_each_limit() {
         let expected = match kind {
             LimitKind::Complexity | LimitKind::Depth | LimitKind::Aliases => None,
             LimitKind::RecursiveDepth => Some(32),
+            LimitKind::NestedSelections => Some(128),
             LimitKind::Selections => Some(500_000),
             LimitKind::DocumentItems => Some(1_000_000),
             LimitKind::Directives | LimitKind::IntrospectionDepth => Some(usize::MAX),
@@ -301,6 +310,7 @@ fn all(number: u32) -> Limits {
         errors: size,
         comparisons: size,
         recursive_depth: size,
+        nested_selections: size,
         selections: size,
         document_items: size,
         introspection_depth: size,
@@ -372,11 +382,22 @@ fn what_is_on_the_stack_is_refused_beyond_the_safe_max() {
         "The recursion depth of the query cannot be greater than `32`",
     );
     assert_eq!(at_the_safe_max(&levels(33)), too_deep);
-    // The parser has a limit of its own.
-    assert_eq!(at_the_safe_max(&levels(64)), too_deep);
-    let not_parsed = refused(ErrorCode::ParseFailed, "recursion limit exceeded.");
-    assert_eq!(at_the_safe_max(&levels(65)), not_parsed);
-    assert_eq!(at_the_safe_max(&levels(10_000)), not_parsed);
+    assert_eq!(at_the_safe_max(&levels(128)), too_deep);
+    let nested = refused(
+        ErrorCode::TooManyNestedSelections,
+        "The selection sets of the query cannot be nested deeper than `128`",
+    );
+    assert_eq!(at_the_safe_max(&levels(129)), nested);
+    assert_eq!(at_the_safe_max(&levels(10_000)), nested);
+    let inline = |count: usize| {
+        format!(
+            "{}{{ value }}{}",
+            "{ ... ".repeat(count),
+            " }".repeat(count)
+        )
+    };
+    assert_eq!(at_the_safe_max(&inline(128)), []);
+    assert_eq!(at_the_safe_max(&inline(129)), nested);
 
     // No schema has this directive, which is what the error is for if there are not too
     // many.
@@ -397,6 +418,10 @@ fn a_fragment_that_spreads_itself_has_its_error_at_the_safe_max() {
     let cycle = "Cannot spread fragment \"F\"".to_owned();
     assert_eq!(
         at_the_safe_max("{ ...F } fragment F on Query { nested { ...F } }"),
+        [(Some(ErrorCode::ValidationFailed), cycle.clone())]
+    );
+    assert_eq!(
+        at_the_safe_max("{ ...F } fragment F on Query { ...F }"),
         [(Some(ErrorCode::ValidationFailed), cycle)]
     );
 }

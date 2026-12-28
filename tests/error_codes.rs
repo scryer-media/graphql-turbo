@@ -292,6 +292,11 @@ async fn limits_tell_what_they_are() {
             json!({"code": "RECURSION_LIMIT_EXCEEDED", "limit": 1}),
         ),
         (
+            build().limit_nested_selections(1),
+            "{ nested { ... { value } } }",
+            json!({"code": "TOO_MANY_NESTED_SELECTIONS", "limit": 1}),
+        ),
+        (
             build().limit_aliases(1),
             "{ a: value b: value }",
             json!({"code": "ALIAS_LIMIT_EXCEEDED", "limit": 1}),

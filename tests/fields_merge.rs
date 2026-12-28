@@ -199,7 +199,6 @@ async fn a_fragment_is_followed_once() {
         "{{ query {{ ...F0 ... {{ ...F0 }} }} }} {levels} fragment F60 on Query {{ value }}"
     );
     let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
-        .limit_recursive_depth(100)
         .limit_selections(usize::MAX)
         .finish()
         .unwrap();

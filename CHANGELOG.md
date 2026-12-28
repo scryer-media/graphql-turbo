@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `limit_recursive_depth` counts fields only: one in a fragment is as deep as with the
+  fragment written out. The default is still 32. Fragments counted as a level each, so a
+  client with a fragment for each of its components was refused with far fewer fields. The
+  new `limit_nested_selections` of both schema builders is for the selection sets of fields
+  and of fragments together. It is 128 by default, and `finish` returns the new
+  `SchemaError::LimitTooLarge` for more. The code is the new `TOO_MANY_NESTED_SELECTIONS`,
+  and `LimitKind::NestedSelections` is in the report of `LimitReport`.
+- The parser reads selection sets that are nested 128 levels deep in one definition, and
+  lists and objects of a value 127 deep, as in JSON. Both were 64. A document that is nested
+  deeper has the code `TOO_MANY_NESTED_SELECTIONS`, or `RECURSION_LIMIT_EXCEEDED` for a
+  value or a type, and the status 422. The code was `GRAPHQL_PARSE_FAILED`, with 400. In
+  `graphql-turbo-parser` the error for selection sets is
+  `Error::TooManyNestedSelections`, and `RecursionLimitExceeded` is for values and types. Its
+  `parse_query_within` takes the most levels of selection sets as a third argument.
 - A name that no schema can have is an error of the compiler where a macro sees it: that of
   a type, a field, an argument, a directive or an enum item, given with `name` or made from
   the one in Rust. It was `SchemaError::InvalidName` or `ReservedName` from `finish`, which

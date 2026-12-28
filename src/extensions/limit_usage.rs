@@ -94,6 +94,7 @@ impl<'a> LimitUsage<'a> {
             LimitKind::Selections => Some(self.used.costs.selections),
             LimitKind::Aliases => measured.map(|it| it.aliases),
             LimitKind::RecursiveDepth => measured.map(|it| it.recursive_depth),
+            LimitKind::NestedSelections => measured.map(|it| it.nested_selections),
             LimitKind::Directives => measured.map(|it| it.directives),
             LimitKind::NestedDirectives => measured.map(|it| it.nested_directives),
             LimitKind::IntrospectionDepth => measured.map(|it| it.introspection_depth),
