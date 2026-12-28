@@ -2,8 +2,8 @@
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
 //! The text of a document that the extensions for logs and traces record has nothing
-//! that is marked as secret, wherever the mark is: on what an entity resolver takes, or
-//! on the field of an object behind an interface.
+//! that is marked as secret, wherever the mark is: on what an entity resolver takes, on
+//! a flattened input object, or on the field of an object behind an interface.
 
 #![cfg(all(feature = "resolvers", feature = "dynamic-schema"))]
 
@@ -74,6 +74,27 @@ struct Account {
     id: i32,
 }
 
+#[derive(InputObject)]
+struct Inner {
+    a: i32,
+    #[graphql(secret)]
+    b: Option<i32>,
+}
+
+#[derive(InputObject)]
+struct Outer {
+    #[graphql(flatten, secret)]
+    inner: Inner,
+    c: i32,
+}
+
+#[derive(InputObject)]
+struct Open {
+    #[graphql(flatten)]
+    inner: Inner,
+    c: i32,
+}
+
 struct Plain;
 
 #[Object]
@@ -120,6 +141,13 @@ impl Query {
 
     async fn plain(&self) -> Plain {
         Plain
+    }
+
+    async fn flat(&self, outer: Option<Outer>, open: Option<Open>, inner: Option<Inner>) -> i32 {
+        let sum = |inner: Inner| inner.a + inner.b.unwrap_or_default();
+        let outer = outer.map(|outer| sum(outer.inner) + outer.c);
+        let open = open.map(|open| sum(open.inner) + open.c);
+        outer.or(open).or(inner.map(sum)).unwrap_or_default()
     }
 
     #[graphql(entity)]
@@ -369,6 +397,34 @@ async fn representations_of_a_dynamic_schema() {
     .await;
     let expected = r#"[{__typename: "User", id: 1}, "<secret>", "<secret>"]"#;
     assert_eq!(texts, [expected, expected]);
+}
+
+#[tokio::test]
+async fn a_secret_flattened_input_object() {
+    let (schema, kept) = of_types();
+    for (query, variables, expected) in [
+        (
+            "{ flat(outer: {a: 1, b: 2, c: 3}) }",
+            value!({}),
+            r#"query { flat(outer: {a: "<secret>", b: "<secret>", c: 3}) }"#,
+        ),
+        (
+            "query($o: Outer, $a: Int! = 4) { flat(outer: $o) b: flat(outer: {a: $a, c: 1}) }",
+            value!({ "o": { "a": 1, "c": 3 } }),
+            "query ($o: Outer, $a: Int! = \"<secret>\") { flat(outer: {a: \"<secret>\", c: 3}) \
+             b: flat(outer: {a: \"<secret>\", c: 1}) }",
+        ),
+        // The object itself, and one that is flattened without the mark, stay as they are.
+        (
+            "query($i: Inner) { flat(inner: $i) b: flat(open: {a: 1, b: 2, c: 3}) }",
+            value!({ "i": { "a": 1, "b": 2 } }),
+            "query ($i: Inner) { flat(inner: {a: 1, b: \"<secret>\"}) \
+             b: flat(open: {a: 1, b: \"<secret>\", c: 3}) }",
+        ),
+    ] {
+        let variables = Variables::from_value(variables);
+        assert_eq!(text(&schema, &kept, query, variables).await, expected);
+    }
 }
 
 /// The object that has the field may be the one that marks it.

@@ -232,9 +232,10 @@ fn expand(
                 TypeKind::InputObject,
             );
 
-            schema_fields.push(code! {[assertion, ty]
+            let is_secret = field.secret;
+            schema_fields.push(code! {[assertion, ty, is_secret]
                 #assertion
-                registry.flatten_input::<#ty>(&mut fields);
+                registry.flatten_input::<#ty>(&mut fields, #is_secret);
             });
 
             read_options.push((read_fields.len(), quote!(.flattened() #check #secret)));

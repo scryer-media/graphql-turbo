@@ -142,6 +142,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An argument of an interface is secret if it is marked so for one of the types that
   implement it. Its value was in the errors and in the text that extensions record
   when the field was selected on the interface.
+- `#[graphql(flatten, secret)]` on a field of an input object makes every field secret
+  that it adds to the object. The mark was ignored for the text that extensions record
+  and for the errors of validation.
 
 ### Added
 

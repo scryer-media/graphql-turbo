@@ -1837,11 +1837,27 @@ impl Registry {
         }
     }
 
-    /// Adds the fields of the flattened input object `T`.
+    /// Adds the fields of the flattened input object `T`. If that is secret, each of
+    /// them is, as part of the object around it.
     #[doc(hidden)]
-    pub fn flatten_input<T: InputType>(&mut self, fields: &mut IndexMap<Text, MetaInputValue>) {
-        if let MetaType::InputObject { input_fields, .. } = self.create_fake_input_type::<T>() {
-            for (name, field) in input_fields {
+    pub fn flatten_input<T: InputType>(
+        &mut self,
+        fields: &mut IndexMap<Text, MetaInputValue>,
+        is_secret: bool,
+    ) {
+        let ty = self.create_fake_input_type::<T>();
+        self.flatten_input_fields(ty, fields, is_secret);
+    }
+
+    fn flatten_input_fields(
+        &mut self,
+        ty: MetaType,
+        fields: &mut IndexMap<Text, MetaInputValue>,
+        is_secret: bool,
+    ) {
+        if let MetaType::InputObject { input_fields, .. } = ty {
+            for (name, mut field) in input_fields {
+                field.is_secret |= is_secret;
                 if fields.contains_key(&name) {
                     self.clash(name.clone());
                 }
