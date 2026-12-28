@@ -17,10 +17,9 @@ use crate::{
     context::Data,
     custom_directive::CustomDirectiveFactory,
     hash::{HashMap, HashSet},
-    int_width::InputRules,
     registry::{
-        Registry, SDLExportOptions, SchemaCoordinate, SchemaCoordinateError, SchemaElement,
-        SchemaError,
+        Registry, RootNames, SDLExportOptions, SchemaCoordinate, SchemaCoordinateError,
+        SchemaElement, SchemaError,
     },
     validation::{Limits, ValidationMode},
 };
@@ -1238,30 +1237,12 @@ fn create_registry(
 ) -> Registry {
     let mutation = (roots.has_mutation)().then_some(&roots.mutation);
     let subscription = (roots.has_subscription)().then_some(&roots.subscription);
-    let mut registry = Registry {
-        description: None,
-        default_max_age: None,
-        int_width: IntWidth::default(),
-        input: InputRules::default(),
-        uses_cache_control: false,
-        types: Default::default(),
-        directives: Default::default(),
-        implements: Default::default(),
-        query_type: (roots.query.name)(),
-        mutation_type: mutation.map(|root| (root.name)()),
-        subscription_type: subscription.map(|root| (root.name)()),
-        introspection_mode: IntrospectionMode::Enabled,
-        enable_federation: false,
-        federation_subscription: false,
-        ignore_name_conflicts,
-        enable_suggestions: true,
-        abstract_types: Default::default(),
-        entity_params: Default::default(),
-        error: None,
-        clash: None,
-        recent: Default::default(),
+    let names = RootNames {
+        query: (roots.query.name)(),
+        mutation: mutation.map(|root| (root.name)()),
+        subscription: subscription.map(|root| (root.name)()),
     };
-    registry.add_system_types();
+    let mut registry = Registry::new(names, ignore_name_conflicts);
 
     (roots.query.create)(&mut registry);
     registry.create_introspection_types();

@@ -1505,6 +1505,13 @@ pub struct Registry {
     pub(crate) recent: Recent,
 }
 
+/// The names of the types that operations start at.
+pub(crate) struct RootNames {
+    pub(crate) query: Text,
+    pub(crate) mutation: Option<Text>,
+    pub(crate) subscription: Option<Text>,
+}
+
 /// Types that are registered, as they are asked for by code and tables: by the
 /// addresses of their names. Most fields are of one that was asked for before, and to
 /// find it here takes no comparison of text.
@@ -1583,7 +1590,22 @@ enum Defined<'a> {
 }
 
 impl Registry {
-    pub(crate) fn add_system_types(&mut self) {
+    /// What every schema starts with: the directives and the scalars of the
+    /// specification.
+    pub(crate) fn new(roots: RootNames, ignore_name_conflicts: HashSet<Text>) -> Self {
+        let mut registry = Self {
+            query_type: roots.query,
+            mutation_type: roots.mutation,
+            subscription_type: roots.subscription,
+            ignore_name_conflicts,
+            enable_suggestions: true,
+            ..Self::default()
+        };
+        registry.add_system_types();
+        registry
+    }
+
+    fn add_system_types(&mut self) {
         self.add_directive(MetaDirective {
             name: Text::Borrowed("skip"),
             description: Some(Text::Borrowed("Directs the executor to skip this field or fragment when the `if` argument is true.")),

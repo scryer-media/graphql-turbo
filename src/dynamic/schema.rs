@@ -34,8 +34,8 @@ use crate::{
     hash::{HashMap, HashSet, IndexMap},
     int_width::{InputRules, OwnRules, OwnRulesStream},
     registry::{
-        MetaType, Registry, ScalarCheckFn, SchemaCoordinate, SchemaCoordinateError, SchemaElement,
-        Text, scalar_check,
+        MetaType, Registry, RootNames, ScalarCheckFn, SchemaCoordinate, SchemaCoordinateError,
+        SchemaElement, Text, scalar_check,
     },
     response_stream::ResponseStream,
     schema::{
@@ -485,36 +485,24 @@ impl SchemaBuilder {
 
     /// Consumes this builder and returns a schema.
     pub fn finish(mut self) -> Result<Schema, SchemaError> {
-        let mut registry = Registry {
-            description: self.description,
-            default_max_age: self.default_max_age,
-            int_width: self.input.int_width,
-            input: self.input,
-            uses_cache_control: false,
-            types: Default::default(),
-            directives: Default::default(),
-            implements: Default::default(),
-            query_type: self.query_type,
-            mutation_type: self.mutation_type,
-            subscription_type: self.subscription_type,
-            introspection_mode: self.introspection_mode,
-            enable_federation: false,
-            federation_subscription: false,
-            ignore_name_conflicts: Default::default(),
-            enable_suggestions: self.enable_suggestions,
-            abstract_types: Default::default(),
-            entity_params: Default::default(),
-            error: None,
-            clash: None,
-            recent: Default::default(),
-        };
         if let Some(name) = self.duplicate {
             return Err(SchemaError::DuplicateType {
                 name: name.into(),
                 rust_types: None,
             });
         }
-        registry.add_system_types();
+        let roots = RootNames {
+            query: self.query_type,
+            mutation: self.mutation_type,
+            subscription: self.subscription_type,
+        };
+        let mut registry = Registry::new(roots, HashSet::default());
+        registry.description = self.description;
+        registry.default_max_age = self.default_max_age;
+        registry.int_width = self.input.int_width;
+        registry.input = self.input;
+        registry.introspection_mode = self.introspection_mode;
+        registry.enable_suggestions = self.enable_suggestions;
 
         for ty in self.types.values() {
             ty.register(&mut registry)?;
