@@ -196,10 +196,30 @@ fn items(len: usize) -> Vec<Item> {
     (0..len).map(item).collect()
 }
 
+/// It holds what waits.
+#[derive(SimpleObject)]
+#[graphql(complex)]
+struct Holder {
+    row: Row,
+}
+
+#[ComplexObject]
+impl Holder {
+    async fn waits(&self, ctx: &Context<'_>) -> usize {
+        let held = Held::new(ctx);
+        held.log.wait().await;
+        *held.value
+    }
+}
+
 struct Query;
 
 #[Object]
 impl Query {
+    async fn holders(&self, len: usize) -> Vec<Holder> {
+        rows(len).into_iter().map(|row| Holder { row }).collect()
+    }
+
     async fn items(&self, len: usize) -> Vec<Item> {
         items(len)
     }
@@ -464,6 +484,80 @@ fn a_list_that_fails_leaves_none_that_waits() {
             text.ends_with(r#"{"late":"late n39999 39999 7"}]}}"#),
             "{fields}"
         );
+    }
+}
+
+/// The fields of an object are begun as those before them are done, as the items of a list
+/// are.
+#[test]
+fn an_object_goes_on_as_its_fields_are_done() {
+    const ITEMS: usize = 4;
+    const LEN: usize = 20_000;
+    // The list, the field of an item that the fields are in, one of them, what it gives,
+    // and whether there is another one after them.
+    type Case = (
+        &'static str,
+        Option<&'static str>,
+        &'static str,
+        fn(usize) -> String,
+        bool,
+    );
+    let held = |id| format!(r#"{{"late":{}}}"#, 7 * id);
+    let cases: [Case; 5] = [
+        (
+            "items",
+            None,
+            "late",
+            |id| format!(r#""late n{id} {id} 7""#),
+            false,
+        ),
+        (
+            "items",
+            Some("next"),
+            "late",
+            |id| format!(r#""late n{id} {} 7""#, id + 1),
+            false,
+        ),
+        // Not all of them wait.
+        ("items", None, "seldom", |id| format!("{}", 7 * id), false),
+        // The object holds what they are in, and the other one waits before them.
+        ("holders", None, "row { late }", held, false),
+        ("holders", None, "row { late }", held, true),
+    ];
+    for (list, inside, field, expected, has_last) in cases {
+        let (last, last_given) = if has_last {
+            ("waits", r#","waits":7"#)
+        } else {
+            ("", "")
+        };
+        let fields: String = (0..LEN).map(|at| format!("f{at}: {field} ")).collect();
+        let fields = match inside {
+            Some(inside) => format!("{inside} {{ {fields} }}"),
+            None => fields + last,
+        };
+        let given = |id| {
+            let value = expected(id);
+            let fields: Vec<_> = (0..LEN).map(|at| format!(r#""f{at}":{value}"#)).collect();
+            let fields = fields.join(",");
+            match inside {
+                Some(inside) => format!(r#"{{"{inside}":{{{fields}}}}}"#),
+                None => format!("{{{fields}{last_given}}}"),
+            }
+        };
+        let items: Vec<_> = (0..ITEMS).map(given).collect();
+        let expected = format!(r#"{{"data":{{"{list}":[{}]}}}}"#, items.join(","));
+        let query = format!("{{ {list}(len: {ITEMS}) {{ {fields} }} }}");
+        let schema = schema();
+        // The first request does not know yet which fields wait.
+        for _ in 0..2 {
+            let log = Arc::new(Log::default());
+            log.waits_once.store(true, SeqCst);
+            let mut answer = start(&schema, &query, &log);
+            // Each object has one that waits even so.
+            let (waits, text) = finish(&mut answer, &log, AT_ONCE + ITEMS);
+            assert!(text == expected, "{list} {inside:?} {field}");
+            assert!(waits > 1, "{list} {inside:?} {field}: {waits}");
+        }
     }
 }
 

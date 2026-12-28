@@ -49,8 +49,9 @@ pub(crate) struct Spent {
     /// How much memory it asked for because others like it took so much, see
     /// [`Self::takes_ahead`]. It takes no more than fits here.
     ahead: AtomicU32,
-    /// How many selections its resolvers looked at, see [`Self::add_looked_at`].
-    looked_at: AtomicUsize,
+    /// How many selections its resolvers looked at, see [`Self::add_looked_at`]. It stays
+    /// at the most that fits here.
+    looked_at: AtomicU32,
 }
 
 /// The most memory that a request takes for no other reason than that others like it took
@@ -60,7 +61,7 @@ const AHEAD: usize = 1024 * 1024;
 
 /// How many selections the resolvers of a request look at before it counts. A thousand
 /// objects that each look at a thousand are as many.
-const LOOKED_AT: usize = 1024 * 1024;
+const LOOKED_AT: u32 = 1024 * 1024;
 
 impl Batch {
     /// Counts the selections of a request of a batch, which keeps the limit itself.
@@ -107,12 +108,20 @@ impl Spent {
     /// Counts all but one of the `waiting` that wait together, of which `counted` are
     /// already. Returns how many are then, for [`Self::remove_others`].
     #[inline(never)]
-    pub(crate) fn add_others(&self, counted: u32, waiting: usize) -> u32 {
-        // More do not fit in memory.
-        let others = u32::try_from(waiting.saturating_sub(1)).unwrap_or(u32::MAX);
-        let more = others.saturating_sub(counted);
-        self.pending.fetch_add(more, Ordering::Relaxed);
-        counted + more
+    pub(crate) fn count_others(&self, counted: u32, waiting: u32) -> u32 {
+        let others = waiting.saturating_sub(1);
+        if others < counted {
+            self.pending.fetch_sub(counted - others, Ordering::Relaxed);
+        } else {
+            self.pending.fetch_add(others - counted, Ordering::Relaxed);
+        }
+        others
+    }
+
+    /// Whether another field or item may be begun next to one that waits.
+    #[inline]
+    pub(crate) fn has_room(&self) -> bool {
+        self.pending.load(Ordering::Relaxed) < PENDING_AT_ONCE
     }
 
     #[inline]
@@ -170,8 +179,14 @@ impl Spent {
     /// that few requests get to, each counts as a byte of the response, which is less than
     /// it takes if it is resolved.
     pub(crate) fn add_looked_at(&self, count: usize) {
-        let before = self.looked_at.fetch_add(count, Ordering::Relaxed);
-        let counted = count.saturating_sub(LOOKED_AT.saturating_sub(before));
+        let more = u32::try_from(count).unwrap_or(u32::MAX);
+        let before = self
+            .looked_at
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |looked_at| {
+                Some(looked_at.saturating_add(more))
+            })
+            .unwrap_or_else(|looked_at| looked_at);
+        let counted = count.saturating_sub(LOOKED_AT.saturating_sub(before) as usize);
         if counted > 0 {
             self.add_bytes(counted);
         }
@@ -208,7 +223,7 @@ impl Spent {
         let bytes = self.bytes.load(Ordering::Relaxed);
         let looked_at = self.looked_at.load(Ordering::Relaxed);
         // What the response has without the selections that count as some of it.
-        let written = bytes.saturating_sub(looked_at.saturating_sub(LOOKED_AT));
+        let written = bytes.saturating_sub(looked_at.saturating_sub(LOOKED_AT) as usize);
         let (limit, code, message) = if bytes > limits.response_bytes
             && written <= limits.response_bytes
         {
@@ -253,8 +268,8 @@ impl Spent {
 }
 
 /// How many fields and items of a request wait at once, or of a batch of them. Items of
-/// lists that come after them are not begun before some of these are there. Each list has
-/// one that waits even so, or it would not go on.
+/// lists and fields of objects that come after them are not begun before some of these are
+/// there. Each list and each object has one that waits even so, or it would not go on.
 const PENDING_AT_ONCE: u32 = 16 * 1024;
 
 /// How many items of a list wait, or fields of an object. The request counts them too,
@@ -278,7 +293,7 @@ impl<'a> Waits<'a> {
     /// Whether another one may be begun.
     #[inline]
     pub(crate) fn has_room(&self) -> bool {
-        self.count == 0 || self.spent.pending.load(Ordering::Relaxed) < PENDING_AT_ONCE
+        self.count == 0 || self.spent.has_room()
     }
 
     /// One more waits.
@@ -300,8 +315,10 @@ impl<'a> Waits<'a> {
     /// dropped.
     #[inline]
     pub(crate) fn add_others(&mut self, count: usize) {
-        if count > self.count as usize + 1 {
-            self.count = self.spent.add_others(self.count, count);
+        // More do not fit in memory.
+        let count = u32::try_from(count).unwrap_or(u32::MAX);
+        if count.saturating_sub(1) > self.count {
+            self.count = self.spent.count_others(self.count, count);
         }
     }
 }

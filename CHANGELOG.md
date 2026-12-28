@@ -104,11 +104,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   nullable is the error that a static schema has: `Expected input type "Int", found
   null.`, with the types around it, the `path` in the extensions and the place of the
   value. It was `A value of type "Int!" must not be null.` at the field.
-- No further item of a list is begun while 16,384 fields and items of a request, or of a
-  batch of requests, wait, and one of them is of that list. The next ones are begun as
-  some of these are done. The response is the same. A `DataLoader` that is asked by more
-  items than that gets the keys in several batches, also with a larger `max_batch_size`.
-  The representations of `_entities` are such a list.
+- No further item of a list, or field of an object, is begun while 16,384 fields and items
+  of a request, or of a batch of requests, wait, and one of them is of that list or
+  object. The next ones are begun as some of these are done. The response is the same. A
+  `DataLoader` that is asked by more of them than that gets the keys in several batches,
+  also with a larger `max_batch_size`. The representations of `_entities` are such a list.
 
 ### Fixed
 
