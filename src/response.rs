@@ -15,6 +15,7 @@ use serde_core::{Deserialize, Deserializer, Serialize, Serializer, ser::Serializ
 
 use crate::{
     CacheControl, ErrorCode, Result, ServerError, Value,
+    budget::length_of,
     error_code::status_for,
     http::{Condition, ResponseFormat},
     members::read_members,
@@ -399,7 +400,7 @@ impl Response {
 
     /// Writes the response after what `out` has already.
     pub(crate) fn append_json(&self, out: &mut Vec<u8>) {
-        self.start_json(out);
+        self.start_json(out, self.data.json_size_hint());
         if !self.is_request_error() {
             self.data.write_json(out);
         }
@@ -443,7 +444,7 @@ impl Response {
         if before.is_empty() && end.is_empty() && self.is_ok() && self.extensions.is_empty() {
             return data.into_json_between(Cow::Borrowed(b"{\"data\":"), b"}");
         }
-        self.start_json(&mut before);
+        self.start_json(&mut before, 0);
         let mut after = Vec::new();
         let after = match (self.extensions.is_empty(), end) {
             (true, b"") => &b"}"[..],
@@ -472,7 +473,7 @@ impl Response {
 
     fn write_pieces(&self, pieces: &mut JsonPieces<'_>) {
         let mut around = Vec::new();
-        self.start_json(&mut around);
+        self.start_json(&mut around, 0);
         pieces.raw(&around);
         if !self.is_request_error() {
             pieces.value(&self.data);
@@ -489,10 +490,13 @@ impl Response {
         self.data.json_size_hint()
     }
 
-    /// Writes what comes before the data, if there is any.
-    fn start_json(&self, out: &mut Vec<u8>) {
+    /// Writes what comes before the data, if there is any. With errors, it makes room for
+    /// them and for `more` bytes after them.
+    fn start_json(&self, out: &mut Vec<u8>, more: usize) {
         out.push(b'{');
         if !self.errors.is_empty() {
+            let errors: usize = self.errors.iter().map(room_for).sum();
+            out.reserve(errors + more + 64);
             out.extend_from_slice(b"\"errors\":");
             json::write_list(out, &self.errors, |out, error| error.write_json(out));
             if self.is_request_error() {
@@ -534,6 +538,14 @@ impl Response {
             Ok(self)
         }
     }
+}
+
+/// How much room to make for an error as JSON: the numbers in it may have a few digits. More
+/// is made if that is not enough.
+fn room_for(error: &ServerError) -> usize {
+    const CODE: usize = r#","extensions":{"code":""}"#.len();
+    let code = error.code.map_or(0, |code| CODE + code.as_str().len());
+    length_of(error) + code + 4 * (error.locations().len() + error.path().len())
 }
 
 /// Response for batchable queries

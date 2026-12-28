@@ -253,7 +253,7 @@ impl Answer {
 }
 
 /// How long an error is as JSON, about.
-fn length_of(error: &ServerError) -> usize {
+pub(crate) fn length_of(error: &ServerError) -> usize {
     const AROUND: usize = r#"{"message":"","locations":[{"line":1,"column":1}],"path":[]},"#.len();
     let path = error.path().iter().map(|segment| match segment {
         PathSegment::Field(name) => name.len() + 3,
