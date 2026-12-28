@@ -348,6 +348,12 @@ fn clippy() -> bool {
         &["-p", "xtask"],
         &["--no-deps", "--", "-D", "warnings"],
     ])
+    // What is behind a feature, such as a dynamic schema, is looked at as well.
+    & cargo(&[
+        &["clippy", "--locked"],
+        CRATES,
+        &["--all-features", "--no-deps", "--", "-D", "warnings"],
+    ])
 }
 
 fn build(chosen: &Chosen) -> bool {
