@@ -1707,10 +1707,12 @@ pub(super) fn write_held<F: Holds>(
     let view = if planned.parts.is_empty() {
         F::held(*object, slot)
     } else {
-        match F::held_in_part(*object, planned, slot) {
-            Some(view) => view,
-            None => return false,
+        // As in `write_quick`.
+        let mut inner = *object;
+        if !F::enter_part(&mut inner, planned) {
+            return false;
         }
+        F::held(inner, slot)
     };
     write_now(view, scope, &planned.field, out)
 }
@@ -1978,19 +1980,28 @@ fn write_all_held<const CHECK: bool, F: Holds>(
     scope: &WriteScope<'_>,
     out: &mut JsonWriter,
 ) -> Wrote {
+    let waits = || {
+        plan.immediate.store(NOT_IMMEDIATE, Ordering::Relaxed);
+        Wrote::Waits
+    };
+    // Fields of one part are mostly next to each other.
+    let mut part = *object;
     for planned in &plan.fields {
         if CHECK && let Err(err) = scope.check(out) {
             return Wrote::Failed(err);
         }
         begin_field(planned, out);
+        if planned.moves {
+            match part_of::<F>(*object, planned) {
+                Some(of) => part = of,
+                None => return waits(),
+            }
+        }
         match planned.source {
             Source::Typename => out.string(&plan.type_name),
             Source::Now(slot) | Source::Nested(slot)
-                if write_held::<F>(object, planned, slot, scope, out) => {}
-            _ => {
-                plan.immediate.store(NOT_IMMEDIATE, Ordering::Relaxed);
-                return Wrote::Waits;
-            }
+                if write_now(F::held(part, slot), scope, &planned.field, out) => {}
+            _ => return waits(),
         }
     }
     end_object(plan, out);

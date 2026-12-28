@@ -225,6 +225,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A fragment that is used in many places, each of which selects nothing else, is worked out
   once for each type and not once for each place. 200,000 fields through such a fragment
   took 46 MB, and take 5 MB.
+- The fields that a `MergedObject` holds are written with a sixth fewer instructions. The
+  part of it that they are in was looked up for each of them.
 - A row of a list that waits takes a third less memory: 10,000 rows, each with one field
   that waits, took 882 bytes for each row, and take 607.
 - The keys of an object whose fields all wait count for `limit_response_bytes` before the
