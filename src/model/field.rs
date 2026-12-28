@@ -2,9 +2,9 @@
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
 #[cfg(feature = "resolvers")]
-use crate::registry::is_visible;
+use crate::registry::{has_visible_type, is_visible};
 use crate::{
-    Context, Object,
+    Context, Object, Result,
     hash::HashSet,
     model::{__InputValue, __Type},
     registry,
@@ -40,6 +40,7 @@ impl<'a> __Field<'a> {
             .values()
             .filter(|input_value| include_deprecated || !input_value.deprecation.is_deprecated())
             .filter(|input_value| is_visible(ctx, &input_value.visible))
+            .filter(|input_value| has_visible_type(self.visible_types, &input_value.ty))
             .map(|input_value| __InputValue {
                 registry: self.registry,
                 visible_types: self.visible_types,
@@ -49,8 +50,8 @@ impl<'a> __Field<'a> {
     }
 
     #[graphql(name = "type")]
-    async fn ty(&self) -> __Type<'a> {
-        __Type::new(self.registry, self.visible_types, &self.field.ty)
+    async fn ty(&self) -> Result<__Type<'a>> {
+        __Type::of(self.registry, self.visible_types, &self.field.ty)
     }
 
     #[inline]

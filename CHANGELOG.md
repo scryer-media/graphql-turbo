@@ -120,6 +120,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Executable directives on the field of a subscription run for each event, in the same
   order as for a field of a query. They were ignored, so one that refuses a field did
   not keep its events back.
+- Introspection leaves out the fields, arguments and input fields whose type is hidden,
+  also in directives. The hidden type could be read through them.
 
 ### Added
 

@@ -43,6 +43,8 @@ fn is_admin(ctx: &Context<'_>) -> bool {
 }
 ```
 
+A field, an argument or an input field whose type is hidden is left out as well, so that nothing in introspection leads to the type.
+
 **This only hides.** A client that knows the name of a hidden field gets its value, and the SDL of `Schema::sdl` has the field. To refuse it, use a [guard](field_guard.md).
 
 ## No introspection at all

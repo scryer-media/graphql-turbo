@@ -1067,3 +1067,196 @@ mod kept {
         }
     }
 }
+
+/// What is visible only leads to what is visible: a type that is hidden is not found
+/// through a field, an argument or an input field that has it.
+mod closed {
+    use super::*;
+
+    struct IsAdmin(bool);
+
+    fn is_admin(ctx: &Context<'_>) -> bool {
+        ctx.data_unchecked::<IsAdmin>().0
+    }
+
+    fn never(_: &Context<'_>) -> bool {
+        false
+    }
+
+    macro_rules! schema {
+        ($visible:literal) => {{
+            #[derive(SimpleObject)]
+            #[graphql(visible = $visible)]
+            struct Secret {
+                code: i32,
+            }
+
+            #[derive(InputObject)]
+            #[graphql(visible = $visible)]
+            struct SecretInput {
+                code: i32,
+            }
+
+            #[derive(Enum, Clone, Copy, PartialEq, Eq)]
+            #[graphql(visible = $visible)]
+            enum SecretKind {
+                A,
+            }
+
+            #[derive(InputObject)]
+            struct Open {
+                value: Option<i32>,
+                kind: Option<SecretKind>,
+                inner: Option<Vec<SecretInput>>,
+            }
+
+            #[derive(SimpleObject)]
+            #[graphql(getters)]
+            struct Plain {
+                value: i32,
+                secret: Option<Secret>,
+            }
+
+            #[derive(Interface)]
+            #[graphql(
+                field(name = "value", ty = "&i32"),
+                field(name = "secret", ty = "&Option<Secret>")
+            )]
+            enum Any {
+                Plain(Plain),
+            }
+
+            struct Marked;
+
+            impl CustomDirective for Marked {}
+
+            #[Directive(location = "Field")]
+            fn marked(_by: Option<i32>, _kind: Option<SecretKind>) -> impl CustomDirective {
+                Marked
+            }
+
+            struct Query;
+
+            #[Object]
+            impl Query {
+                async fn plain(&self, open: Option<Open>, kind: Option<SecretKind>) -> i32 {
+                    let _ = (open.map(|it| (it.value, it.kind, it.inner)), kind);
+                    1
+                }
+
+                async fn any(&self) -> Option<Any> {
+                    Some(
+                        Plain {
+                            value: 1,
+                            secret: Some(Secret { code: 5 }),
+                        }
+                        .into(),
+                    )
+                }
+
+                async fn secret(&self) -> Option<Secret> {
+                    Some(Secret { code: 5 })
+                }
+
+                async fn secrets(&self) -> Vec<Secret> {
+                    Vec::new()
+                }
+
+                async fn kinds(&self) -> Option<Vec<Vec<SecretKind>>> {
+                    None
+                }
+            }
+
+            Schema::build(Query, EmptyMutation, EmptySubscription)
+                .directive(marked)
+                .finish()
+                .unwrap()
+                .into_any()
+        }};
+    }
+
+    const EVERYTHING: &str = "{ __schema {
+        types { name
+            fields { name args { ...A } type { ...T } }
+            inputFields { ...A }
+            enumValues { name }
+            possibleTypes { name }
+            interfaces { name }
+        }
+        directives { name args { ...A } }
+    } }
+    fragment A on __InputValue { name type { ...T } }
+    fragment T on __Type { name fields { name } inputFields { name } enumValues { name }
+        ofType { name fields { name } inputFields { name } enumValues { name }
+            ofType { name fields { name } inputFields { name } enumValues { name }
+                ofType { name fields { name } ofType { name enumValues { name } } } } } }";
+
+    async fn data(schema: &AnyExecutor, query: &str, admin: bool) -> serde_json::Value {
+        let request = Request::new(query).data(IsAdmin(admin));
+        let response = schema.execute(request).await;
+        response.into_result().unwrap().data.into_json().unwrap()
+    }
+
+    fn names(list: &serde_json::Value) -> Vec<&str> {
+        let list = list.as_array().unwrap().iter();
+        list.map(|it| it["name"].as_str().unwrap()).collect()
+    }
+
+    async fn is_hidden(schema: &AnyExecutor) {
+        let text = data(schema, EVERYTHING, false).await.to_string();
+        assert!(!text.contains("Secret"), "{text}");
+        assert!(!text.contains("secret"), "{text}");
+        assert!(!text.contains("code"), "{text}");
+
+        let query = "{
+            query: __type(name: \"Query\") { fields { name args { name } } }
+            plain: __type(name: \"Plain\") { fields { name } }
+            any: __type(name: \"Any\") { fields { name } }
+            open: __type(name: \"Open\") { inputFields { name } }
+            __schema { directives { name args { name } } }
+        }";
+        let data = data(schema, query, false).await;
+        assert_eq!(names(&data["query"]["fields"]), ["plain", "any"]);
+        assert_eq!(names(&data["query"]["fields"][0]["args"]), ["open"]);
+        assert_eq!(names(&data["plain"]["fields"]), ["value"]);
+        assert_eq!(names(&data["any"]["fields"]), ["value"]);
+        assert_eq!(names(&data["open"]["inputFields"]), ["value"]);
+        let directives = data["__schema"]["directives"].as_array().unwrap();
+        let marked = directives.iter().find(|it| it["name"] == "marked").unwrap();
+        assert_eq!(names(&marked["args"]), ["by"]);
+    }
+
+    #[tokio::test]
+    async fn a_type_that_is_always_hidden() {
+        let schema = schema!(false);
+        for _ in 0..2 {
+            is_hidden(&schema).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_type_that_a_function_hides() {
+        is_hidden(&schema!("never")).await;
+        let schema = schema!("is_admin");
+        for _ in 0..2 {
+            is_hidden(&schema).await;
+            let query = "{ __type(name: \"Query\") {
+                fields { name args { name } type { name ofType { name } } } } }";
+            let data = data(&schema, query, true).await;
+            let fields = &data["__type"]["fields"];
+            assert_eq!(
+                names(fields),
+                ["plain", "any", "secret", "secrets", "kinds"]
+            );
+            assert_eq!(names(&fields[0]["args"]), ["open", "kind"]);
+            assert_eq!(fields[2]["type"]["name"], "Secret");
+        }
+    }
+
+    /// Being hidden is not a guard. Whoever knows the name can use it.
+    #[tokio::test]
+    async fn a_hidden_type_can_still_be_asked_for() {
+        let data = data(&schema!(false), "{ secret { code } }", false).await;
+        assert_eq!(data, serde_json::json!({ "secret": { "code": 5 } }));
+    }
+}

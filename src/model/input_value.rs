@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
-use crate::{Object, hash::HashSet, model::__Type, registry};
+use crate::{Object, Result, hash::HashSet, model::__Type, registry};
 
 pub struct __InputValue<'a> {
     pub registry: &'a registry::Registry,
@@ -26,8 +26,8 @@ impl<'a> __InputValue<'a> {
 
     #[graphql(name = "type")]
     #[inline]
-    async fn ty(&self) -> __Type<'a> {
-        __Type::new(self.registry, self.visible_types, &self.input_value.ty)
+    async fn ty(&self) -> Result<__Type<'a>> {
+        __Type::of(self.registry, self.visible_types, &self.input_value.ty)
     }
 
     #[inline]

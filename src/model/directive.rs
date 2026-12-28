@@ -3,7 +3,7 @@
 
 use crate::hash::HashSet;
 #[cfg(feature = "resolvers")]
-use crate::registry::is_visible;
+use crate::registry::{has_visible_type, is_visible};
 use crate::{Context, Enum, Object, model::__InputValue, registry};
 
 /// A Directive can be adjacent to many parts of the GraphQL language, a
@@ -165,6 +165,7 @@ impl<'a> __Directive<'a> {
             .values()
             .filter(|input_value| include_deprecated || !input_value.deprecation.is_deprecated())
             .filter(|input_value| is_visible(ctx, &input_value.visible))
+            .filter(|input_value| has_visible_type(self.visible_types, &input_value.ty))
             .map(|input_value| __InputValue {
                 registry: self.registry,
                 visible_types: self.visible_types,

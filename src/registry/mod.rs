@@ -2809,12 +2809,12 @@ impl Registry {
                 return;
             }
 
-            traverse_type(
-                ctx,
-                registry,
-                visible_types,
-                MetaTypeName::concrete_typename(&field.ty),
-            );
+            let type_name = MetaTypeName::concrete_typename(&field.ty);
+            traverse_type(ctx, registry, visible_types, type_name);
+            // Without its type the field is left out, and its arguments are with it.
+            if !visible_types.contains(type_name) {
+                return;
+            }
             for arg in field.args.values() {
                 traverse_input_value(ctx, registry, visible_types, arg);
             }
@@ -2944,6 +2944,12 @@ impl Registry {
             })
             .collect()
     }
+}
+
+/// Whether a request may see what has a type, which is one with modifiers. If the type
+/// is hidden, what has it is too, or it would be found there.
+pub(crate) fn has_visible_type(visible_types: &HashSet<&str>, ty: &str) -> bool {
+    visible_types.contains(MetaTypeName::concrete_typename(ty))
 }
 
 pub(crate) fn is_visible(ctx: &Context<'_>, visible: &Option<MetaVisibleFn>) -> bool {
