@@ -44,7 +44,7 @@ pub use crate::model::{__DirectiveLocation, location_traits};
 use crate::parser::types::plan::QueryField;
 use crate::{
     Any, Context, CustomDirectiveFactory, ID, InputType, InputValueError, InputValueResult,
-    OutputType, Positioned, ScalarType, ServerResult, SubscriptionType, Value,
+    OutputType, Pos, Positioned, ScalarType, ServerResult, SubscriptionType, Value,
     by_name::sort_map,
     hash::{HashMap, HashSet, IndexMap, IndexSet},
     int_width::InputRules,
@@ -211,12 +211,16 @@ impl MetaDirectiveInvocation {
                 self.args.insert(Text::Borrowed(name), value);
                 Ok(())
             }
-            Err(err) => Err(SchemaError::InvalidDirectiveArgument {
-                at: SchemaCoordinate::Directive(&self.name)
-                    .argument(name)
-                    .to_string(),
-                message: err.message,
-            }),
+            Err(err) => Err(self.refuse_argument(name, err.message)),
+        }
+    }
+
+    fn refuse_argument(&self, name: &str, message: String) -> SchemaError {
+        SchemaError::InvalidDirectiveArgument {
+            at: SchemaCoordinate::Directive(&self.name)
+                .argument(name)
+                .to_string(),
+            message,
         }
     }
 
@@ -249,6 +253,17 @@ pub fn add_directive_argument<T: InputType>(
     value: &T,
 ) -> std::result::Result<(), SchemaError> {
     directive.add_argument(name, value.to_value())
+}
+
+/// The error for an argument of a directive that a validator of it refuses.
+#[doc(hidden)]
+#[must_use]
+pub fn refuse_directive_argument<T: InputType>(
+    directive: &MetaDirectiveInvocation,
+    name: &str,
+    err: InputValueError<T>,
+) -> SchemaError {
+    directive.refuse_argument(name, err.into_server_error(Pos::default()).message)
 }
 
 /// What calculates the complexity of a field.

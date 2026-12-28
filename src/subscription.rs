@@ -11,6 +11,9 @@ use crate::{Context, registry, registry::Registry};
 mod run;
 #[cfg(feature = "resolvers")]
 mod start;
+mod table;
+
+pub use table::SubscriptionTable;
 
 #[cfg(feature = "resolvers")]
 pub(crate) use run::run_subscription;
@@ -55,9 +58,15 @@ pub trait SubscriptionType: Send + Sync {
         false
     }
 
-    /// Subscribes to a field.
+    /// The fields by their slots.
     #[doc(hidden)]
-    fn subscribe<'a>(&'a self, ctx: &'a Context<'a>) -> Subscribed<'a>;
+    const FIELDS: SubscriptionTable = SubscriptionTable::new(&[]);
+
+    /// Subscribes to the field with this slot of [`FIELDS`](Self::FIELDS).
+    #[doc(hidden)]
+    fn subscribe<'a>(&'a self, _slot: u16, _ctx: &'a Context<'a>) -> Subscribed<'a> {
+        Subscribed::none()
+    }
 }
 
 impl<T: SubscriptionType> SubscriptionType for &T {
@@ -77,7 +86,9 @@ impl<T: SubscriptionType> SubscriptionType for &T {
         T::is_empty()
     }
 
-    fn subscribe<'a>(&'a self, ctx: &'a Context<'a>) -> Subscribed<'a> {
-        T::subscribe(self, ctx)
+    const FIELDS: SubscriptionTable = T::FIELDS;
+
+    fn subscribe<'a>(&'a self, slot: u16, ctx: &'a Context<'a>) -> Subscribed<'a> {
+        T::subscribe(self, slot, ctx)
     }
 }
