@@ -45,6 +45,11 @@ impl Numbers {
     async fn numbers(&self) -> impl Stream<Item = i32> {
         stream::iter([7]).chain(stream::pending())
     }
+
+    /// A number and an error, and then it ends.
+    async fn few(&self) -> impl Stream<Item = graphql_turbo::Result<i32>> {
+        stream::iter([Ok(1), Err("no".into())])
+    }
 }
 
 const LIMIT: usize = 64 * 1024;
@@ -286,6 +291,39 @@ async fn options_are_a_layer_after_others() {
             let response = Service::call(&mut app, request).await.unwrap();
             assert_eq!(response.status(), expected);
         }
+    }
+}
+
+/// The parts are those of the protocol that the client asked for by its version.
+#[tokio::test]
+async fn each_part_has_its_response_as_the_payload() {
+    const EVENTS: &str = concat!(
+        "--graphql\r\nContent-Type: application/json\r\n\r\n",
+        r#"{"payload":{"data":{"few":1}}}"#,
+        "\r\n--graphql\r\nContent-Type: application/json\r\n\r\n",
+        r#"{"payload":{"errors":[{"message":"no","locations":[{"line":1,"column":16}],"path":["few"]}],"data":null}}"#,
+        "\r\n--graphql--\r\n",
+    );
+    const ANSWER: &str = concat!(
+        "--graphql\r\nContent-Type: application/json\r\n\r\n",
+        r#"{"payload":{"data":{"value":1}}}"#,
+        "\r\n--graphql--\r\n",
+    );
+    let post = Request::post("/")
+        .header("content-type", JSON)
+        .body(Body::from(r#"{"query":"subscription { few }"}"#));
+    let get = Request::get("/?query=%7B%20value%20%7D")
+        .header("x-graphql-turbo-preflight", "1")
+        .body(Body::empty());
+    for (request, expected) in [(post, EVENTS), (get, ANSWER)] {
+        let mut request = request.unwrap();
+        let accept = r#"multipart/mixed;boundary="graphql";subscriptionSpec="1.0""#;
+        request
+            .headers_mut()
+            .insert("accept", accept.parse().unwrap());
+        let mut service = GraphQL::new(Schema::new(Query, EmptyMutation, Numbers).unwrap());
+        let response = service.call(request).await.unwrap();
+        assert_eq!(read(response).await, (200, expected.to_string()));
     }
 }
 

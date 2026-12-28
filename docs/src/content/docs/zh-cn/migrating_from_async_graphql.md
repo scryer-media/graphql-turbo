@@ -2026,6 +2026,7 @@ impl CustomDirective for Upper {
 | [每个错误都有错误码](#错误码) | 匹配错误消息的客户端 | 匹配 `extensions.code` |
 | [持久化查询以错误码回应](#持久化查询) | 发送服务器不认识的哈希的客户端 | 使用 Apollo 协议的客户端无需处理 |
 | [WebSocket 以协议的关闭码关闭](#websocket) | 检查关闭码的客户端 | 在 3 秒内发送 `connection_init` |
+| [HTTP 订阅的每个部分都有 `payload`](integrations_to_axum.md#订阅) | 自己读取 `multipart/mixed` 的客户端 | 从 `payload` 读取结果 |
 | [更多守卫会被执行](#守卫) | 联邦和扁平化的对象 | 检查这些守卫 |
 | [限制只计算要执行的操作](#查询的限制) | 含有多个操作的文档 | 无需处理 |
 | [查询和响应有限制](#查询的限制) | 使用很深的内省查询的工具、超过 256 MiB 的响应 | 设置 `SchemaBuilder` 的限制 |
@@ -3382,7 +3383,7 @@ assert_eq!(resolve().unwrap_err().sent_code(), Some("OFFLINE"));
 ## 保持不变的内容
 
 - `OpaqueCursor` 的游标：客户端保存的游标仍然可以读取。无论使用哪个 JSON 库，新游标的文本都相同。
-- 请求格式、批次、multipart 请求协议、multipart 订阅协议，以及两种 WebSocket 协议。
+- 请求格式、批次、multipart 请求协议，以及两种 WebSocket 协议。
 
 ## 值得了解的新功能
 

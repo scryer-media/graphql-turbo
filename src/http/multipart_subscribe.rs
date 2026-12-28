@@ -21,6 +21,12 @@ static HEARTBEAT: Bytes = Bytes::from_static(b"{}");
 
 /// Create a stream for `multipart/mixed` responses.
 ///
+/// Each response is the `payload` of its part, also one with errors and one that is
+/// the only one: `{"payload":{"data":{"value":1}}}`. A response that says that the
+/// request was not taken, as one of a [`ParseRequestError`](crate::ParseRequestError)
+/// does, has the errors beside a `payload` of `null`, and is the last part. A part
+/// with `{}` says that the stream is still there.
+///
 /// Reference: <https://www.apollographql.com/docs/router/executing-operations/subscription-multipart-protocol/>
 pub fn create_multipart_mixed_stream<'a, T>(
     input: impl Stream<Item = Response> + Send + Unpin + 'a,
@@ -39,6 +45,8 @@ struct Mixed<'a> {
     timer: Box<dyn Timer>,
     /// Made when it is first waited for, as a timer can need its runtime for that.
     heartbeat: Option<BoxFuture<'static, ()>>,
+    /// Whether an error of the transport was sent, after which nothing comes.
+    is_over: bool,
 }
 
 fn mixed_stream<'a>(
@@ -50,15 +58,23 @@ fn mixed_stream<'a>(
         input,
         timer,
         heartbeat: None,
+        is_over: false,
     };
     let parts = stream::unfold(mixed, move |mut mixed| async move {
+        if mixed.is_over {
+            return None;
+        }
         let timer = &mixed.timer;
         let heartbeat = mixed
             .heartbeat
             .get_or_insert_with(|| timer.delay(heartbeat_interval));
         // A response comes first if both are ready.
         let body = match select(mixed.input.next(), heartbeat).await {
-            Either::Left((response, _)) => Bytes::from(response?.into_json_text()),
+            Either::Left((response, _)) => {
+                let response = response?;
+                mixed.is_over = response.is_transport_error();
+                Bytes::from(response.into_event_text())
+            }
             Either::Right(_) => {
                 mixed.heartbeat = None;
                 HEARTBEAT.clone()
@@ -240,7 +256,45 @@ mod tests {
         let rest = output.collect::<Vec<_>>().await.concat();
         assert_eq!(
             String::from_utf8(rest).unwrap(),
-            "--graphql\r\nContent-Type: application/json\r\n\r\n{\"data\":1}\r\n--graphql--\r\n"
+            "--graphql\r\nContent-Type: application/json\r\n\r\n{\"payload\":{\"data\":1}}\r\n--graphql--\r\n"
         );
+    }
+
+    /// An error of GraphQL is in the payload. One that says that the request was not
+    /// taken is of the transport, and there is no payload.
+    #[tokio::test]
+    async fn the_errors_are_told_apart() {
+        let error = || crate::ServerError::new("no", None);
+        for (response, expected) in [
+            (
+                Response::from_errors(vec![error()]),
+                r#"{"payload":{"errors":[{"message":"no"}],"data":null}}"#,
+            ),
+            (
+                Response::from_request_errors(vec![error()]),
+                r#"{"payload":{"errors":[{"message":"no"}]}}"#,
+            ),
+            (
+                Response::from_request_errors(vec![error()]).extension("a", Value::from(1)),
+                r#"{"payload":{"errors":[{"message":"no"}],"extensions":{"a":1}}}"#,
+            ),
+            (
+                Response::new(1).extension("a", Value::from(1)),
+                r#"{"payload":{"data":1,"extensions":{"a":1}}}"#,
+            ),
+            (
+                Response::refused_with(http::StatusCode::BAD_REQUEST, error()),
+                r#"{"payload":null,"errors":[{"message":"no"}]}"#,
+            ),
+        ] {
+            let is_last = response.is_transport_error();
+            let input = stream::iter([response, Response::new(1)]);
+            let timer = Once(AtomicBool::new(true));
+            let output = create_multipart_mixed_stream(input, timer, Duration::ZERO);
+            let output = output.collect::<Vec<_>>().await;
+            assert_eq!(String::from_utf8_lossy(&output[1]), expected);
+            // Three pieces for each part, and the end.
+            assert_eq!(output.len(), if is_last { 4 } else { 7 });
+        }
     }
 }

@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- axum, actix-web: each part of a `multipart/mixed` response has its result as the
+  `payload`, as the protocol `subscriptionSpec=1.0` says: `{"payload":{"data":…}}`, and
+  not `{"data":…}`. This is so for results with errors and for the one part of a query
+  as well. An error of the transport is `{"payload":null,"errors":[…]}`, and the
+  last part. A client that read the bare result has to read `payload`.
+
 ### Fixed
 
 - A list whose items have a `batch` field no longer panics when one of its items

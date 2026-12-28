@@ -45,6 +45,11 @@ impl Numbers {
     async fn numbers(&self) -> impl Stream<Item = i32> {
         stream::iter([7]).chain(stream::pending())
     }
+
+    /// A number and an error, and then it ends.
+    async fn few(&self) -> impl Stream<Item = graphql_turbo::Result<i32>> {
+        stream::iter([Ok(1), Err("no".into())])
+    }
 }
 
 const LIMIT: usize = 64 * 1024;
@@ -307,6 +312,34 @@ async fn a_content_type_that_is_no_text_is_not_json() {
         .insert(actix_web::http::header::CONTENT_TYPE, content_type);
     let (status, body) = read(test::call_service(&app, request).await).await;
     assert_eq!(status, 415, "{body}");
+}
+
+/// The parts are those of the protocol that the client asked for by its version.
+#[actix_rt::test]
+async fn each_part_has_its_response_as_the_payload() {
+    const EVENTS: &str = concat!(
+        "--graphql\r\nContent-Type: application/json\r\n\r\n",
+        r#"{"payload":{"data":{"few":1}}}"#,
+        "\r\n--graphql\r\nContent-Type: application/json\r\n\r\n",
+        r#"{"payload":{"errors":[{"message":"no","locations":[{"line":1,"column":16}],"path":["few"]}],"data":null}}"#,
+        "\r\n--graphql--\r\n",
+    );
+    const ANSWER: &str = concat!(
+        "--graphql\r\nContent-Type: application/json\r\n\r\n",
+        r#"{"payload":{"data":{"value":1}}}"#,
+        "\r\n--graphql--\r\n",
+    );
+    let service = test::init_service(App::new().service(web::resource("/").to(handler()))).await;
+    let post = post(JSON).set_payload(r#"{"query":"subscription { few }"}"#);
+    let get = test::TestRequest::with_uri("/?query=%7B%20value%20%7D")
+        .insert_header(("x-graphql-turbo-preflight", "1"));
+    for (request, expected) in [(post, EVENTS), (get, ANSWER)] {
+        let accept = r#"multipart/mixed;boundary="graphql";subscriptionSpec="1.0""#;
+        let request = request.insert_header(("accept", accept)).to_request();
+        let response = service.call(request).await.unwrap();
+        assert_eq!(response.status(), 200);
+        assert_eq!(test::read_body(response).await, expected);
+    }
 }
 
 #[actix_rt::test]

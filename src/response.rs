@@ -413,6 +413,24 @@ impl Response {
         self.into_json_between(Vec::new(), b"")
     }
 
+    /// The response as an event of the multipart protocol for subscriptions: it is the
+    /// `payload`. What says that the request was not taken at all is an error of the
+    /// transport, and there is no payload then.
+    pub(crate) fn into_event_text(self) -> Vec<u8> {
+        if self.is_transport_error() {
+            let mut out = b"{\"payload\":null,\"errors\":".to_vec();
+            json::write_list(&mut out, &self.errors, |out, error| error.write_json(out));
+            self.end_json(&mut out);
+            return out;
+        }
+        self.into_json_between(b"{\"payload\":".to_vec(), b"}")
+    }
+
+    /// Whether the request was refused by its transport, and not by GraphQL.
+    pub(crate) fn is_transport_error(&self) -> bool {
+        matches!(self.outcome, Outcome::NotTaken(_)) && self.is_request_error()
+    }
+
     /// The same between `before` and `end`.
     pub(crate) fn into_json_between(mut self, mut before: Vec<u8>, end: &[u8]) -> Vec<u8> {
         if self.is_request_error() {

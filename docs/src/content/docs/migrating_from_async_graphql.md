@@ -2026,6 +2026,7 @@ Nothing warns you about these. "Who" says where the difference shows.
 | [Codes are in every error](#codes) | Clients that match messages | Match `extensions.code` |
 | [Persisted queries answer with codes](#persisted-queries) | Clients that send a hash the server does not know | Nothing for clients of Apollo's protocol |
 | [WebSockets close with the codes of the protocol](#websockets) | Clients that look at close codes | Send `connection_init` within 3 seconds |
+| [Each part of a subscription over HTTP has a `payload`](integrations_to_axum.md#subscriptions) | Clients that read `multipart/mixed` themselves | Read the result from `payload` |
 | [More guards are asked](#guards) | Federation and flattened objects | Check these guards |
 | [Limits count the operation that runs](#limits-on-queries) | Documents with several operations | Nothing |
 | [Queries and responses have limits](#limits-on-queries) | Introspection by tools with deep queries, responses over 256 MiB | Set the limits of `SchemaBuilder` |
@@ -3382,7 +3383,7 @@ assert_eq!(resolve().unwrap_err().sent_code(), Some("OFFLINE"));
 ## What stays the same
 
 - The cursors of `OpaqueCursor`: those that a client kept can still be read. New ones have the same text, whichever JSON library is used.
-- The request format, batches, the multipart request protocol, the multipart subscription protocol, and both WebSocket protocols.
+- The request format, batches, the multipart request protocol, and both WebSocket protocols.
 
 ## Worth a look
 
