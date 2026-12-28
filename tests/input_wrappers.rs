@@ -307,7 +307,8 @@ async fn check(field: &str, ty: &str, value: Json, fault: Option<(impl AsRef<str
     assert_eq!(errors(&response), Vec::from_iter(expected), "{written}");
 
     let query = format!("query($v: {ty}) {{ {field}(v: $v) }}");
-    let variables = Variables::from_json(json!({ "v": &value }));
+    // `Variables::from_json` is only there with the feature `serde_json`.
+    let variables: Variables = serde_json::from_value(json!({ "v": &value })).unwrap();
     let response = schema
         .execute(Request::new(&query).variables(variables))
         .await;
