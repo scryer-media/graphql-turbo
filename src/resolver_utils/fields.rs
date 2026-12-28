@@ -177,6 +177,43 @@ enum Contexts<'a> {
 }
 
 impl<'a> Contexts<'a> {
+    /// One for each of the plain fields.
+    #[inline]
+    fn each(
+        ctx: &'a ContextSelectionSet<'a>,
+        plan: &'a Plan,
+        scope: &WriteScope<'a>,
+    ) -> impl Iterator<Item = Context<'a>> {
+        let parent = ctx.path_node.as_ref();
+        let plain = plan.fields.iter().filter(|planned| planned.is_plain());
+        plain.map(move |planned| scope.context(parent, planned))
+    }
+
+    /// For no `plain` fields, or the first of them.
+    #[inline]
+    fn few(
+        ctx: &'a ContextSelectionSet<'a>,
+        plan: &'a Plan,
+        scope: &WriteScope<'a>,
+        plain: usize,
+    ) -> Self {
+        let mut all = Self::each(ctx, plan, scope).take(plain);
+        all.next().map_or(Self::None, Self::One)
+    }
+
+    /// For more than that, in the memory of the object.
+    fn many(
+        ctx: &'a ContextSelectionSet<'a>,
+        plan: &'a Plan,
+        scope: &WriteScope<'a>,
+        plain: usize,
+        together: &mut Together,
+    ) -> Self {
+        let mut many = together.row(plain);
+        Self::each(ctx, plan, scope).for_each(|ctx| many.push(ctx));
+        Self::Many(many)
+    }
+
     #[inline]
     fn all(&self) -> &[Context<'a>] {
         match self {
@@ -223,14 +260,13 @@ pub(super) fn resolve_form<'a, F: Form, O: Owner + 'a>(
     }
 }
 
-/// Whether an object of which so many fields had to wait is begun without slots: its
-/// fields are written once, and those that have to wait get a place in the text. That is
-/// so if none is expected to, and for an object with a lot of fields if few are. A slot
-/// takes more memory than most values.
-#[inline]
+/// Whether an object of which so many fields had to wait is begun without slots, like one
+/// of which none had to: its fields are written once, and those that have to wait get a
+/// place in the text. That is so for an object with a lot of fields if few are expected
+/// to. A slot takes more memory than most values.
 const fn goes_straight(plan: &Plan, waits: usize) -> bool {
     const MANY: usize = 32;
-    waits == 0 || (plan.slots >= MANY && waits.saturating_mul(4) <= plan.slots)
+    plan.slots >= MANY && waits.saturating_mul(4) <= plan.slots
 }
 
 /// The contexts of an object, and room for those of its fields that wait if some are
@@ -243,9 +279,34 @@ fn begin<'a: 'o, 'o>(
     let plan = asked.plan;
     let scope = WriteScope::new(ctx);
     let waits = plan.waits.load(Ordering::Relaxed) as usize;
+    if waits != 0 || asked.each() {
+        return begin_waiting(ctx, asked, &scope, waits);
+    }
+    // Most objects are such, and few have more than one context: there is no more to do
+    // for these.
+    let contexts = match plan.plain {
+        plain @ 0..=1 => Contexts::few(ctx, plan, &scope, plain),
+        plain => {
+            let rows = Row::<Context<'a>>::bytes(plain);
+            let mut together = Together::beside(rows, Ahead::NONE);
+            Contexts::many(ctx, plan, &scope, plain, &mut together)
+        }
+    };
+    (contexts, None)
+}
+
+/// The same for an object of which something is expected to wait.
+#[inline(never)]
+fn begin_waiting<'a: 'o, 'o>(
+    ctx: &'a ContextSelectionSet<'a>,
+    asked: Asked<'a>,
+    scope: &WriteScope<'a>,
+    waits: usize,
+) -> (Contexts<'a>, Option<Open<'o>>) {
+    let plan = asked.plan;
     // Once the others have as much memory as they may, it has no more than its text and
-    // what waits. One of which nothing is expected to wait has no use for what is below.
-    let least = (waits != 0 || asked.each()) && scope.requested().holds_enough(scope.limits());
+    // what waits.
+    let least = scope.requested().holds_enough(scope.limits());
     let straight = least || (!asked.each() && goes_straight(plan, waits));
     let plain = if least || asked.each() { 0 } else { plan.plain };
     let rows = Row::<Context<'a>>::bytes(if plain == 1 { 0 } else { plain });
@@ -253,26 +314,15 @@ fn begin<'a: 'o, 'o>(
         (rows, Ahead::NONE)
     } else {
         let slots = Row::<Slot<'o>>::bytes(slots_of(plan, asked.each()));
-        (rows + slots, room_of(&plan.futures, &scope))
+        (rows + slots, room_of(&plan.futures, scope))
     };
     let mut together = Together::beside(bytes, room);
-    let parent = ctx.path_node.as_ref();
-    let mut all = plan
-        .fields
-        .iter()
-        .filter(|planned| planned.is_plain())
-        .map(|planned| scope.context(parent, planned));
     let contexts = match plain {
-        0 => Contexts::None,
-        1 => all.next().map_or(Contexts::None, Contexts::One),
-        _ => {
-            let mut many = together.row(plain);
-            all.for_each(|ctx| many.push(ctx));
-            Contexts::Many(many)
-        }
+        0..=1 => Contexts::few(ctx, plan, scope, plain),
+        _ => Contexts::many(ctx, plan, scope, plain, &mut together),
     };
     let open = (!straight).then(|| {
-        let mut open = Open::new(&scope, asked.order, bytes);
+        let mut open = Open::new(scope, asked.order, bytes);
         open.fields.together = together;
         open
     });
