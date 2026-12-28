@@ -13,13 +13,6 @@ use graphql_turbo_value::Mark;
 
 #[cfg(feature = "dynamic-schema")]
 use crate::resolver_utils::container::OfNames;
-#[cfg(feature = "incremental-delivery")]
-use crate::{
-    QueryEnv,
-    resolver_utils::later::{
-        Later, Run, StreamId, Streamed, early, response_of, stay_list, streamed,
-    },
-};
 use crate::{
     ContextSelectionSet, JsonWriter, Positioned, QueryPathNode, QueryPathSegment, ServerError,
     ServerResult, Value,
@@ -46,6 +39,13 @@ use crate::{
         },
     },
     validation::Limits,
+};
+#[cfg(feature = "incremental-delivery")]
+use crate::{
+    QueryEnv,
+    resolver_utils::later::{
+        Later, Run, StreamId, Streamed, early, response_of, stay_list, streamed,
+    },
 };
 
 /// The items of a list, however it keeps them.
@@ -738,8 +738,8 @@ async fn stay<'a>(
             texts.send(&env, &id, &mut of_items, cx);
             if let Poll::Ready(result) = polled {
                 match result {
-                    Ok(()) => id.complete(&[]),
-                    Err(err) => id.complete(&response_of(&env, Err(err)).errors),
+                    Ok(()) => id.complete(Vec::new()),
+                    Err(err) => id.complete(response_of(&env, Err(err)).errors),
                 }
                 work = None;
             }

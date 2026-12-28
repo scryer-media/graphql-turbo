@@ -23,10 +23,11 @@ use std::{
 use graphql_turbo_value::Value as Literal;
 
 use crate::{
-    ContextSelectionSet, ErrorCode, JsonWriter, Positioned, QueryPathNode, QueryPathSegment,
+    ContextSelectionSet, ErrorCode, PathSegment, Positioned, QueryPathNode, QueryPathSegment,
     Response, ServerError, ServerResult, Value,
     budget::side_by_side::{Begun, Children, Next, Order, Siblings, SideBySide, Turn},
     context::QueryEnv,
+    delivery::{CompletedPart, DeliveredPart, Delivery, PartContent, PartId, PendingPart},
     parser::types::{
         Directive, Field,
         plan::{Part, Plan},
@@ -50,51 +51,8 @@ struct State {
     next_id: u32,
     /// How many the client was told of that are not completed.
     open: u32,
-    pending: Notes,
-    incremental: Notes,
-    completed: Notes,
-}
-
-/// JSON objects with commas between them.
-#[derive(Default)]
-struct Notes(Option<JsonWriter>);
-
-impl Notes {
-    fn next(&mut self) -> &mut JsonWriter {
-        if let Some(out) = &mut self.0 {
-            out.raw(",");
-        }
-        self.0.get_or_insert_with(JsonWriter::default)
-    }
-
-    fn put(&mut self, name: &str, out: &mut JsonWriter) {
-        if let Some(notes) = self.0.take() {
-            out.raw(name);
-            out.raw("[");
-            out.put(notes.finish());
-            out.raw("],");
-        }
-    }
-}
-
-fn begin_note(out: &mut JsonWriter, id: u32) {
-    out.raw(r#"{"id":""#);
-    out.uint(u64::from(id));
-    out.raw("\"");
-}
-
-fn put_errors(out: &mut JsonWriter, errors: &[ServerError]) {
-    if errors.is_empty() {
-        return;
-    }
-    out.raw(r#","errors":["#);
-    for (at, err) in errors.iter().enumerate() {
-        if at > 0 {
-            out.raw(",");
-        }
-        err.write_json(out.text_mut());
-    }
-    out.raw("]");
+    /// What it is to be told next.
+    notes: Delivery,
 }
 
 impl Outbox {
@@ -102,86 +60,51 @@ impl Outbox {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn announce(&self, path: Option<&QueryPathNode<'_>>, label: Option<&str>) -> u32 {
-        let mut state = self.lock();
-        let id = state.next_id;
-        state.next_id += 1;
-        state.open += 1;
-        let out = state.pending.next();
-        begin_note(out, id);
-        out.raw(r#","path":["#);
+    fn announce(&self, path: Option<&QueryPathNode<'_>>, label: Option<&str>) -> PartId {
+        let mut segments = Vec::new();
         if let Some(path) = path {
-            let mut is_first = true;
             path.for_each(|segment| {
-                if !std::mem::take(&mut is_first) {
-                    out.raw(",");
-                }
-                match segment {
-                    QueryPathSegment::Name(name) => out.string(name),
-                    QueryPathSegment::Index(index) => out.uint(*index as u64),
-                }
+                segments.push(match segment {
+                    QueryPathSegment::Name(name) => PathSegment::Field((*name).to_owned()),
+                    QueryPathSegment::Index(index) => PathSegment::Index(*index),
+                });
             });
         }
-        out.raw("]");
-        if let Some(label) = label {
-            out.raw(r#","label":"#);
-            out.string(label);
-        }
-        out.raw("}");
+        let mut state = self.lock();
+        let id = PartId(state.next_id);
+        state.next_id += 1;
+        state.open += 1;
+        state.notes.pending.push(PendingPart {
+            id,
+            path: segments,
+            label: label.map(str::to_owned),
+        });
         id
     }
 
-    /// Adds a result: `kind` is `data` or `items`.
-    fn deliver(&self, id: u32, kind: &str, data: Value, errors: &[ServerError]) {
-        let mut state = self.lock();
-        let out = state.incremental.next();
-        begin_note(out, id);
-        out.raw(",\"");
-        out.raw(kind);
-        out.raw("\":");
-        out.put(data);
-        put_errors(out, errors);
-        out.raw("}");
+    fn deliver(&self, id: PartId, content: PartContent, errors: Vec<ServerError>) {
+        self.lock().notes.incremental.push(DeliveredPart {
+            id,
+            content,
+            errors,
+        });
     }
 
-    fn complete(&self, id: u32, errors: &[ServerError]) {
+    fn complete(&self, id: PartId, errors: Vec<ServerError>) {
         let mut state = self.lock();
         state.open -= 1;
-        let out = state.completed.next();
-        begin_note(out, id);
-        put_errors(out, errors);
-        out.raw("}");
+        state.notes.completed.push(CompletedPart { id, errors });
     }
 
-    /// The next payload, if there is something to send. The first one has the response.
-    pub(crate) fn payload(&self, first: Option<Response>) -> Option<(Value, bool)> {
+    /// What to say next, if there is anything.
+    pub(crate) fn take(&self) -> Option<Delivery> {
         let mut state = self.lock();
-        let State {
-            pending,
-            incremental,
-            completed,
-            open,
-            ..
-        } = &mut **state;
-        if first.is_none() && [&*pending, incremental, completed].iter().all(|it| it.0.is_none()) {
+        if state.notes.is_empty() {
             return None;
         }
-        let mut out = JsonWriter::default();
-        out.raw("{");
-        if let Some(response) = first {
-            out.raw(r#""data":"#);
-            out.put(response.data);
-            put_errors(&mut out, &response.errors);
-            out.raw(",");
-        }
-        pending.put(r#""pending":"#, &mut out);
-        incremental.put(r#""incremental":"#, &mut out);
-        completed.put(r#""completed":"#, &mut out);
-        let has_next = *open > 0;
-        out.raw(r#""hasNext":"#);
-        out.bool(has_next);
-        out.raw("}");
-        Some((out.finish(), has_next))
+        let mut delivery = std::mem::take(&mut state.notes);
+        delivery.has_next = state.open > 0;
+        Some(delivery)
     }
 }
 
@@ -228,13 +151,13 @@ impl Run<'_> {
 }
 
 /// Makes the future of a part of an object, by its number.
-type MakePart<'a> = Box<dyn Fn(usize, u32) -> Run<'a> + Send + Sync + 'a>;
+type MakePart<'a> = Box<dyn Fn(usize, PartId) -> Run<'a> + Send + Sync + 'a>;
 
 struct Runs<'a> {
     make: Option<MakePart<'a>>,
     parts: Range<usize>,
-    /// The parts have ids from this one on.
-    first_id: u32,
+    /// The ids of the parts.
+    ids: Vec<PartId>,
     kept: VecDeque<Run<'a>>,
     running: Vec<Option<Run<'a>>>,
     /// How many of these are not done.
@@ -253,7 +176,7 @@ impl Children for Runs<'_> {
         loop {
             let part = self.make.as_ref().and_then(|make| {
                 let at = self.parts.next()?;
-                Some(make(at, self.first_id + at as u32))
+                Some(make(at, *self.ids.get(at)?))
             });
             let Some(mut run) = part.or_else(|| self.kept.pop_front()) else {
                 return Ok(Begun::All);
@@ -294,7 +217,7 @@ impl<'a> Later<'a> {
             runs: Runs {
                 make: None,
                 parts: 0..0,
-                first_id: 0,
+                ids: Vec::new(),
                 kept: VecDeque::new(),
                 running: Vec::new(),
                 left: 0,
@@ -339,12 +262,10 @@ pub(super) fn stay_object<'a, F: Form>(
         let mut later = Later::new(env);
         later.runs.kept = kept.into();
         if let Some(outbox) = &env.later {
-            for (at, part) in parts.iter().enumerate() {
-                let id = outbox.announce(ctx.path_node.as_ref(), part.label.as_deref());
-                if at == 0 {
-                    later.runs.first_id = id;
-                }
-            }
+            let ids = parts
+                .iter()
+                .map(|part| outbox.announce(ctx.path_node.as_ref(), part.label.as_deref()));
+            later.runs.ids = ids.collect();
         }
         if !parts.is_empty() {
             later.runs.parts = 0..parts.len();
@@ -413,7 +334,7 @@ async fn resolve_part<'a, F: Form>(
     ctx: &'a ContextSelectionSet<'a>,
     object: F::Object<'a>,
     plan: &'a Plan,
-    id: u32,
+    id: PartId,
 ) {
     let env = ctx.query_env.part();
     let ctx = ContextSelectionSet {
@@ -423,15 +344,15 @@ async fn resolve_part<'a, F: Form>(
     let owner = PartOf { ctx: &ctx, plan };
     let mut future = std::pin::pin!(resolve_form::<F, _>(owner, F::near(object), None));
     let (result, stays) = first_value(&env, future.as_mut()).await;
-    let failed = result.is_err();
-    let response = response_of(&env, result);
+    let Response { data, errors, .. } = response_of(&env, result);
     if let Some(outbox) = &env.later {
-        if failed {
-            outbox.complete(id, &response.errors);
+        // It failed, or it was more than the limits of the schema allow.
+        if data == Value::Null {
+            outbox.complete(id, errors);
             return;
         }
-        outbox.deliver(id, "data", response.data, &response.errors);
-        outbox.complete(id, &[]);
+        outbox.deliver(id, PartContent::Data(data), errors);
+        outbox.complete(id, Vec::new());
     }
     if stays {
         let _ = future.await;
@@ -494,17 +415,13 @@ fn number_of(env: &QueryEnv, value: &Literal) -> Option<i64> {
     }
 }
 
-/// The directive with a name, unless it says `if: false`.
+/// The directive with a name. One whose condition is false is not there any more.
 pub(crate) fn applied<'a>(
     directives: &'a [Positioned<Directive>],
     name: &str,
 ) -> Option<&'a Directive> {
     let mut all = directives.iter().map(|directive| &directive.node);
-    let found = all.find(|directive| directive.name.node == name)?;
-    let is_off = found
-        .get_argument("if")
-        .is_some_and(|it| matches!(it.node, Literal::Boolean(false)));
-    (!is_off).then_some(found)
+    all.find(|directive| directive.name.node == name)
 }
 
 pub(crate) fn label_of(directive: &Directive) -> Option<&str> {
@@ -515,31 +432,27 @@ pub(crate) fn label_of(directive: &Directive) -> Option<&str> {
 }
 
 /// What a stream tells the client. The list has the rest.
+#[derive(Clone, Copy)]
 pub(super) struct StreamId<'a> {
-    outbox: Option<&'a Outbox>,
-    id: u32,
+    outbox: &'a Outbox,
+    id: PartId,
 }
 
 impl<'a> StreamId<'a> {
-    pub(super) fn announce(ctx: &ContextSelectionSet<'a>, streamed: &Streamed<'_>) -> Self {
-        let outbox = ctx.query_env.later.as_deref();
-        let id = outbox.map(|it| it.announce(ctx.path_node.as_ref(), streamed.label));
-        Self {
-            outbox,
-            id: id.unwrap_or_default(),
-        }
+    fn announce(ctx: &ContextSelectionSet<'a>, streamed: &Streamed<'_>) -> Option<Self> {
+        let outbox = ctx.query_env.later.as_deref()?;
+        let id = outbox.announce(ctx.path_node.as_ref(), streamed.label);
+        Some(Self { outbox, id })
     }
 
     pub(super) fn items(&self, response: Response) {
-        if let Some(outbox) = self.outbox {
-            outbox.deliver(self.id, "items", response.data, &response.errors);
-        }
+        let Response { data, errors, .. } = response;
+        self.outbox
+            .deliver(self.id, PartContent::Items(data), errors);
     }
 
-    pub(super) fn complete(&self, errors: &[ServerError]) {
-        if let Some(outbox) = self.outbox {
-            outbox.complete(self.id, errors);
-        }
+    pub(super) fn complete(&self, errors: Vec<ServerError>) {
+        self.outbox.complete(self.id, errors);
     }
 }
 
@@ -554,7 +467,7 @@ pub(super) async fn stay_list<'a>(
         give(outbox, value);
     }
     pause().await;
-    let id = streamed.map(|streamed| StreamId::announce(ctx, streamed));
+    let id = streamed.and_then(|streamed| StreamId::announce(ctx, streamed));
     poll_fn(|cx| {
         later.announce(cx);
         Poll::Ready(())

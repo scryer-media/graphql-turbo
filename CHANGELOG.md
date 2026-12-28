@@ -561,6 +561,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The feature `incremental-delivery`, off by default: `@defer` and `@stream` for queries and
+  mutations, after a draft of the specification. `Schema::execute_stream` gives a response
+  for what is there first, and more for the rest. `Response::delivery` says which parts
+  come later, what came of them and whether there is another response. `Schema::execute`,
+  `execute_batch`, the responses over HTTP and a request with `Request::single_response`
+  have all of the answer in one response, as if the directives were not there. A
+  subscription with one of them is refused.
 - The feature `grow-stack`, off by default, for requests that are nested deeper than the
   stack of a thread has room for. With it `limit_recursive_depth` can be up to 256 and
   `limit_nested_selections` up to 512, and a request that has little stack left gets more.

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
+#[cfg(feature = "incremental-delivery")]
+use std::sync::OnceLock;
 use std::{
     ops::Deref,
     sync::{
@@ -358,6 +360,21 @@ impl Prepared {
     }
 }
 
+#[cfg(feature = "incremental-delivery")]
+impl Prepared {
+    /// The same operation with all of it in one response.
+    pub(crate) fn in_one(self) -> Self {
+        let Some(in_one) = &self.operation.in_one else {
+            return self;
+        };
+        let operation = in_one.get_or_init(|| Arc::new(self.operation.without_later()));
+        Self {
+            operation: operation.clone(),
+            known: self.known.clone(),
+        }
+    }
+}
+
 impl Deref for Prepared {
     type Target = PreparedOperation;
 
@@ -385,9 +402,10 @@ pub struct PreparedOperation {
     variables: DefinitionIndex,
     /// About how many bytes it takes beside the document it came from.
     size: AtomicUsize,
-    /// Whether something in it is to come after the response.
+    /// The same operation with all of it in one response, if this one has something that
+    /// comes later. It is made when a request asks for it.
     #[cfg(feature = "incremental-delivery")]
-    pub(crate) has_later: bool,
+    in_one: Option<OnceLock<Arc<Self>>>,
 }
 
 impl PreparedOperation {
@@ -465,7 +483,7 @@ impl PreparedOperation {
                 .any(|fragment| has_later(&fragment.node.selection_set.node));
         Ok(Self {
             #[cfg(feature = "incremental-delivery")]
-            has_later,
+            in_one: has_later.then(OnceLock::new),
             name,
             operation,
             fragments,
@@ -491,7 +509,47 @@ impl PreparedOperation {
     }
 
     fn size(&self) -> usize {
-        self.size.load(Ordering::Relaxed)
+        let size = self.size.load(Ordering::Relaxed);
+        #[cfg(feature = "incremental-delivery")]
+        let size = match self.in_one.as_ref().and_then(OnceLock::get) {
+            Some(in_one) => size + in_one.size(),
+            None => size,
+        };
+        size
+    }
+
+    /// Whether something in it comes later than the first response.
+    #[cfg(feature = "incremental-delivery")]
+    pub(crate) const fn has_later(&self) -> bool {
+        self.in_one.is_some()
+    }
+
+    /// The same without the directives that leave something for later.
+    #[cfg(feature = "incremental-delivery")]
+    fn without_later(&self) -> Self {
+        let mut size = size_of::<Self>() + size::map(&self.fragments);
+        let mut operation = self.operation.clone();
+        let selection_set = &mut operation.node.selection_set.node;
+        if let Some(all) = without_later(selection_set, &mut size) {
+            *selection_set = all;
+        }
+        let mut fragments = self.fragments.clone();
+        for fragment in fragments.values_mut() {
+            let selection_set = &mut fragment.node.selection_set.node;
+            if let Some(all) = without_later(selection_set, &mut size) {
+                *selection_set = all;
+            }
+        }
+        let variables = DefinitionIndex::new(&operation.node.variable_definitions);
+        size += variables.size();
+        Self {
+            name: self.name.clone(),
+            operation,
+            fragments,
+            variables,
+            size: AtomicUsize::new(size),
+            in_one: None,
+        }
     }
 }
 
@@ -501,7 +559,63 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// The directives that decide whether a selection is there at all.
 fn is_condition(directive: &Directive) -> bool {
+    // Once it is decided they have no condition any more.
+    #[cfg(feature = "incremental-delivery")]
+    if is_later(directive) {
+        return directive.get_argument("if").is_some();
+    }
     matches!(&*directive.name.node, "skip" | "include")
+}
+
+/// The directives that leave what they are on for later.
+#[cfg(feature = "incremental-delivery")]
+fn is_later(directive: &Directive) -> bool {
+    matches!(&*directive.name.node, "defer" | "stream")
+}
+
+/// What there is of a selection set if nothing in it comes later, `None` if that is this
+/// one. What spreads a fragment is another one, as the fragment may have something. `size`
+/// grows by the size of the lists that are copied.
+#[cfg(feature = "incremental-delivery")]
+fn without_later(selection_set: &SelectionSet, size: &mut usize) -> Option<SelectionSet> {
+    let mut is_same = true;
+    let items = selection_set.items.iter().map(|selection| {
+        let mut selection = selection.clone();
+        let inside = match &mut selection.node {
+            Selection::Field(field) => Some(&mut field.node.selection_set.node),
+            Selection::InlineFragment(fragment) => Some(&mut fragment.node.selection_set.node),
+            Selection::FragmentSpread(_) => {
+                is_same = false;
+                None
+            }
+        };
+        if let Some(inside) = inside
+            && let Some(all) = without_later(inside, size)
+        {
+            *inside = all;
+            is_same = false;
+        }
+        if selection
+            .node
+            .directives()
+            .iter()
+            .any(|it| is_later(&it.node))
+        {
+            let directives = selection.node.directives_mut().to_mut();
+            directives.retain(|directive| !is_later(&directive.node));
+            is_same = false;
+        }
+        selection
+    });
+    let items: Vec<_> = items.collect();
+    if is_same {
+        return None;
+    }
+    *size += size_of_val(items.as_slice());
+    Some(SelectionSet {
+        items: items.into(),
+        plans: Default::default(),
+    })
 }
 
 /// Whether something in it is deferred or streamed.
@@ -509,7 +623,7 @@ fn is_condition(directive: &Directive) -> bool {
 fn has_later(selection_set: &SelectionSet) -> bool {
     selection_set.items.iter().any(|selection| {
         let mut directives = selection.node.directives().iter();
-        directives.any(|it| matches!(&*it.node.name.node, "defer" | "stream"))
+        directives.any(|it| is_later(&it.node))
             || match &selection.node {
                 Selection::Field(field) => has_later(&field.node.selection_set.node),
                 Selection::FragmentSpread(_) => false,
@@ -624,6 +738,45 @@ impl<'a> Conditions<'a> {
         Some(include != value)
     }
 
+    /// Takes out the directives that leave something for later but have a condition that is
+    /// false, and the condition of the others. Fails with one whose condition is null.
+    #[cfg(feature = "incremental-delivery")]
+    fn decide_later<'d>(
+        &self,
+        directives: &'d mut Vec<Positioned<Directive>>,
+    ) -> Result<(), &'d Positioned<Directive>> {
+        let mut at = 0;
+        while let Some(directive) = directives.get(at) {
+            let condition = directive.node.get_argument("if");
+            let Some(condition) = condition.filter(|_| is_later(&directive.node)) else {
+                at += 1;
+                continue;
+            };
+            let applies = match &condition.node {
+                Value::Boolean(value) => Given::Is(*value),
+                Value::Null => Given::Null,
+                Value::Variable(name) => self.variable(name),
+                // The validation has an error for any other.
+                _ => Given::Is(false),
+            };
+            match applies {
+                Given::Is(false) => {
+                    directives.remove(at);
+                }
+                // Without a value the argument has its default.
+                Given::Is(true) | Given::Absent => {
+                    if let Some(directive) = directives.get_mut(at) {
+                        let arguments = directive.node.arguments.to_mut();
+                        arguments.retain(|(name, _)| name.node != "if");
+                    }
+                    at += 1;
+                }
+                Given::Null => return directives.get(at).map_or(Ok(()), Err),
+            }
+        }
+        Ok(())
+    }
+
     /// The value of a variable. It is only looked at, as it is whatever the client sent.
     fn variable(&self, name: &Name) -> Given {
         match self.variables.get(name) {
@@ -681,6 +834,10 @@ impl<'a> Conditions<'a> {
             if !is_skipped {
                 let mut selection = selection.clone();
                 let directives = selection.node.directives_mut().to_mut();
+                #[cfg(feature = "incremental-delivery")]
+                if let Err(directive) = self.decide_later(directives) {
+                    is_null.get_or_insert_with(|| null_condition(directive));
+                }
                 directives.retain(|directive| !is_condition(&directive.node));
                 left.push(selection);
             }

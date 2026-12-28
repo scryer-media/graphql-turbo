@@ -239,6 +239,10 @@ impl SchemaInner {
     // that turns a future into a `dyn Future` is the one that compiles it.
 
     pub(crate) fn execute(&self, mut request: Request) -> BoxFuture<'_, Response> {
+        #[cfg(feature = "incremental-delivery")]
+        {
+            request.single_response = true;
+        }
         let format = request.response_format;
         let condition = std::mem::take(&mut request.condition);
         let complete = move |mut response| {
@@ -301,10 +305,6 @@ impl SchemaInner {
                 Err(refusal) => return refusal.into_response(),
             };
             let env = &env;
-            #[cfg(feature = "incremental-delivery")]
-            if env.later.is_some() {
-                return no_later("The operation has more than one response.");
-            }
             // In place, so that a request has one future in all.
             if env.extensions.is_empty() {
                 let response = self.execute_once(env, None).await;
@@ -363,13 +363,9 @@ impl SchemaInner {
             let prepared = prepare_request(extensions, &mut request, &self.env, &self.checks);
             let env = match prepared.await {
                 #[cfg(feature = "incremental-delivery")]
-                Ok((env, _)) if env.later.is_some() => {
-                    if env.prepared.operation.node.ty == OperationType::Subscription {
-                        return Begun::Answered(no_later(
-                            "A subscription cannot defer or stream some of its events.",
-                        ));
-                    }
-                    return Begun::Subscribed(ResponseStream::new(self.deliver(env)).boxed());
+                Ok((env, cache_control)) if env.later.is_some() => {
+                    let responses = ResponseStream::new(self.deliver(env, cache_control));
+                    return Begun::Subscribed(responses.boxed());
                 }
                 Ok((env, _)) if env.prepared.operation.node.ty == OperationType::Subscription => {
                     env
@@ -387,11 +383,11 @@ impl SchemaInner {
         Responses::Beginning(Box::pin(begin)).boxed()
     }
 
-    /// Runs a query or a mutation with `@defer` or `@stream`. Each payload is the data of a
-    /// response, unless there turned out to be only one.
+    /// Runs a query or a mutation with `@defer` or `@stream`. There may turn out to be
+    /// only one response.
     #[cfg(feature = "incremental-delivery")]
-    async fn deliver(self: Arc<Self>, env: QueryEnv) {
-        use std::{future::poll_fn, pin::pin};
+    async fn deliver(self: Arc<Self>, env: QueryEnv, cache_control: CacheControl) {
+        use std::{future::poll_fn, pin::pin, sync::OnceLock};
 
         use crate::{
             resolver_utils::later::{first_value, response_of},
@@ -402,24 +398,42 @@ impl SchemaInner {
         let Some(outbox) = &env.later else {
             return;
         };
-        let (root, view) = match self.root(env) {
-            Ok(root) => root,
-            Err(ty) => return send(no_root(ty)).await,
+        // Set before the future is polled that reads it, and there for as long.
+        let execute_data = OnceLock::<Data>::new();
+        let mut future = pin!(async {
+            let (root, view) = self.root(env).map_err(|_| no_object())?;
+            let object = view.as_object().ok_or_else(no_object)?;
+            let ctx = ContextBase {
+                path_node: None,
+                is_for_introspection: false,
+                item: &env.prepared.operation.node.selection_set,
+                schema_env: &self.env,
+                query_env: env,
+                execute_data: execute_data.get(),
+            };
+            resolve_object(&ctx, object, Some(root)).await
+        });
+        let mut stays = false;
+        let response = {
+            let (future, stays) = (future.as_mut(), &mut stays);
+            let execute = async |data: Option<Data>| {
+                if let Some(data) = data {
+                    // There was none.
+                    let _ = execute_data.set(data);
+                }
+                if let Err(ty) = self.root(env) {
+                    return no_root(ty);
+                }
+                let result;
+                (result, *stays) = first_value(env, future).await;
+                response_of(env, result)
+                    .http_headers(env.take_http_headers())
+                    .cache_control(cache_control)
+            };
+            env.extensions
+                .execute(env.prepared.name.as_deref(), execute)
+                .await
         };
-        let ctx = ContextBase {
-            path_node: None,
-            is_for_introspection: false,
-            item: &env.prepared.operation.node.selection_set,
-            schema_env: &self.env,
-            query_env: env,
-            execute_data: None,
-        };
-        let Some(object) = view.as_object() else {
-            return send(Response::from_errors(vec![no_object()])).await;
-        };
-        let mut future = pin!(resolve_object(&ctx, object, Some(root)));
-        let (result, stays) = first_value(env, future.as_mut()).await;
-        let response = response_of(env, result).http_headers(env.take_http_headers());
         if !stays || response.data == Value::Null {
             return send(response).await;
         }
@@ -429,17 +443,20 @@ impl SchemaInner {
             Poll::Ready(())
         })
         .await;
-        let mut next = outbox.payload(Some(response));
-        while let Some((payload, has_next)) = next {
-            send(Response::new(payload)).await;
+        let mut response = response;
+        response.delivery = outbox.take().map(Box::new);
+        let mut next = Some(response);
+        while let Some(response) = next {
+            let has_next = response.delivery.as_ref().is_some_and(|it| it.has_next);
+            send(response).await;
             if !has_next {
                 return;
             }
             next = poll_fn(|cx| {
                 let polled = future.as_mut().poll(cx);
-                match outbox.payload(None) {
+                match outbox.take() {
                     None if polled.is_pending() => Poll::Pending,
-                    next => Poll::Ready(next),
+                    delivery => Poll::Ready(delivery.map(Response::delivered)),
                 }
             })
             .await;
@@ -532,13 +549,6 @@ where
     }
 }
 
-#[cfg(feature = "incremental-delivery")]
-#[cold]
-fn no_later(message: &str) -> Response {
-    let code = ErrorCode::OperationNotSupported;
-    Response::from_request_errors(vec![ServerError::coded(code, message, None)])
-}
-
 /// The error of a root that the schema was not to be finished with.
 #[cold]
 pub(crate) fn no_object() -> ServerError {
@@ -574,6 +584,15 @@ fn complete(response: &mut Response, format: ResponseFormat, error_mapper: Optio
     if let Some(error_mapper) = error_mapper {
         let errors = std::mem::take(&mut response.errors);
         response.errors = errors.into_iter().map(error_mapper).collect();
+        #[cfg(feature = "incremental-delivery")]
+        if let Some(delivery) = &mut response.delivery {
+            for errors in delivery.error_lists() {
+                *errors = std::mem::take(errors)
+                    .into_iter()
+                    .map(error_mapper)
+                    .collect();
+            }
+        }
     }
     response.format = format;
 }
@@ -993,6 +1012,23 @@ async fn prepare_request(
         return Err(Refusal::NeedsPost);
     }
 
+    // An event is one response.
+    #[cfg(feature = "incremental-delivery")]
+    if prepared.has_later() && prepared.operation.node.ty == OperationType::Subscription {
+        let err = ServerError::coded(
+            ErrorCode::OperationNotSupported,
+            "A subscription cannot have `@defer` or `@stream`.",
+            Some(prepared.operation.pos),
+        );
+        return Err(err.into());
+    }
+    #[cfg(feature = "incremental-delivery")]
+    let prepared = if request.single_response {
+        prepared.in_one()
+    } else {
+        prepared
+    };
+
     let (answer, requested) = (Answer::default(), Requested::default());
     let batch = request.batch.as_deref();
     let meter = batch.map_or(Meter::new(&answer.counters, &requested), Batch::meter);
@@ -1013,7 +1049,7 @@ async fn prepare_request(
         })
     });
     #[cfg(feature = "incremental-delivery")]
-    let later = prepared.has_later.then(Default::default);
+    let later = prepared.has_later().then(Default::default);
     let env = QueryEnvInner {
         #[cfg(feature = "incremental-delivery")]
         later,

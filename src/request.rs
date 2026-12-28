@@ -78,6 +78,14 @@ pub struct Request {
     /// [`parse_query_string`](crate::http::parse_query_string) sets this.
     pub queries_only: bool,
 
+    /// Whether the client takes no more than one response to a query or a mutation. Then
+    /// what `@defer` and `@stream` leave for later is in it. Off by default, and
+    /// [`Schema::execute`](crate::Schema::execute) and its like take each request as if it
+    /// were on.
+    #[cfg(feature = "incremental-delivery")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "incremental-delivery")))]
+    pub single_response: bool,
+
     /// The content type that the client accepts for the response, which the
     /// [`Response`](crate::Response) takes over.
     /// [`response_format`](crate::http::response_format) tells it.
@@ -156,6 +164,8 @@ impl Request {
             parsed_query: None,
             introspection_mode: IntrospectionMode::Enabled,
             queries_only: false,
+            #[cfg(feature = "incremental-delivery")]
+            single_response: false,
             response_format: ResponseFormat::default(),
             #[allow(
                 clippy::default_constructed_unit_structs,
@@ -172,6 +182,16 @@ impl Request {
     #[must_use]
     pub fn queries_only(mut self) -> Self {
         self.queries_only = true;
+        self
+    }
+
+    /// Have all of the answer in one response. See
+    /// [`single_response`](Request#structfield.single_response).
+    #[cfg(feature = "incremental-delivery")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "incremental-delivery")))]
+    #[must_use]
+    pub fn single_response(mut self) -> Self {
+        self.single_response = true;
         self
     }
 

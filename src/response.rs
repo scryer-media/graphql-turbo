@@ -13,6 +13,8 @@ use http::{
 };
 use serde_core::{Deserialize, Deserializer, Serialize, Serializer, ser::SerializeStruct};
 
+#[cfg(feature = "incremental-delivery")]
+use crate::delivery::Delivery;
 use crate::{
     CacheControl, ErrorCode, Result, ServerError, Value,
     budget::length_of,
@@ -39,6 +41,14 @@ pub struct Response {
 
     /// HTTP headers
     pub http_headers: http::HeaderMap,
+
+    /// What there is to say of the parts of the operation that come later. `None` if this
+    /// is the only response to it.
+    ///
+    /// It is written, and left out when a response is deserialized.
+    #[cfg(feature = "incremental-delivery")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "incremental-delivery")))]
+    pub delivery: Option<Box<Delivery>>,
 
     outcome: Outcome,
     pub(crate) format: ResponseFormat,
@@ -154,19 +164,28 @@ enum Outcome {
     Refused(Option<ErrorCode>),
     /// It was not one that HTTP lets the server take.
     NotTaken(http::StatusCode),
+    /// It was executed, and an earlier response has its data.
+    #[cfg(feature = "incremental-delivery")]
+    Delivered,
 }
 
 impl Serialize for Response {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let (errors, data) = (!self.errors.is_empty(), !self.is_request_error());
+        let (errors, data) = (!self.errors.is_empty(), self.has_data());
         let extensions = !self.extensions.is_empty();
         let fields = usize::from(errors) + usize::from(data) + usize::from(extensions);
+        #[cfg(feature = "incremental-delivery")]
+        let fields = fields + self.delivery.as_ref().map_or(0, |it| it.members());
         let mut response = serializer.serialize_struct("Response", fields)?;
         if errors {
             response.serialize_field("errors", &self.errors)?;
         }
         if data {
             response.serialize_field("data", &self.data)?;
+        }
+        #[cfg(feature = "incremental-delivery")]
+        if let Some(delivery) = &self.delivery {
+            delivery.serialize_members(&mut response)?;
         }
         if extensions {
             response.serialize_field("extensions", &self.extensions)?;
@@ -231,6 +250,16 @@ impl Response {
         }
     }
 
+    /// What there is to say of the parts of an operation after its first response.
+    #[cfg(feature = "incremental-delivery")]
+    pub(crate) fn delivered(delivery: Delivery) -> Self {
+        Self {
+            delivery: Some(Box::new(delivery)),
+            outcome: Outcome::Delivered,
+            ..Default::default()
+        }
+    }
+
     /// Refuses a request that was executed, for the first of the errors.
     pub(crate) fn refuse_executed(&mut self) {
         self.data = Value::Null;
@@ -266,10 +295,22 @@ impl Response {
     pub fn is_request_error(&self) -> bool {
         match self.outcome {
             Outcome::Executed => false,
+            #[cfg(feature = "incremental-delivery")]
+            Outcome::Delivered => false,
             Outcome::Refused(_) | Outcome::NotTaken(_) => {
                 !self.errors.is_empty() && self.data == Value::Null
             }
         }
+    }
+
+    /// Whether it has `data`, which may be `null`.
+    #[inline]
+    fn has_data(&self) -> bool {
+        #[cfg(feature = "incremental-delivery")]
+        if self.outcome == Outcome::Delivered {
+            return false;
+        }
+        !self.is_request_error()
     }
 
     /// The status of the HTTP response to send this with.
@@ -292,6 +333,8 @@ impl Response {
             Outcome::NotTaken(status) => status,
             Outcome::Refused(code) if self.is_request_error() => status_for(code, self.format),
             Outcome::Refused(_) | Outcome::Executed => http::StatusCode::OK,
+            #[cfg(feature = "incremental-delivery")]
+            Outcome::Delivered => http::StatusCode::OK,
         }
     }
 
@@ -401,7 +444,7 @@ impl Response {
     /// Writes the response after what `out` has already.
     pub(crate) fn append_json(&self, out: &mut Vec<u8>) {
         self.start_json(out, self.data.json_size_hint());
-        if !self.is_request_error() {
+        if self.has_data() {
             self.data.write_json(out);
         }
         self.end_json(out);
@@ -434,19 +477,20 @@ impl Response {
 
     /// The same between `before` and `end`.
     pub(crate) fn into_json_between(mut self, mut before: Vec<u8>, end: &[u8]) -> Vec<u8> {
-        if self.is_request_error() {
+        if !self.has_data() {
             self.append_json(&mut before);
             before.extend_from_slice(end);
             return before;
         }
         let data = std::mem::take(&mut self.data);
         // Most have nothing else in them, and then there is one text.
-        if before.is_empty() && end.is_empty() && self.is_ok() && self.extensions.is_empty() {
+        let ends_with_data = self.ends_with_data();
+        if before.is_empty() && end.is_empty() && self.is_ok() && ends_with_data {
             return data.into_json_between(Cow::Borrowed(b"{\"data\":"), b"}");
         }
         self.start_json(&mut before, 0);
         let mut after = Vec::new();
-        let after = match (self.extensions.is_empty(), end) {
+        let after = match (ends_with_data, end) {
             (true, b"") => &b"}"[..],
             (true, b"}") => b"}}",
             _ => {
@@ -475,7 +519,7 @@ impl Response {
         let mut around = Vec::new();
         self.start_json(&mut around, 0);
         pieces.raw(&around);
-        if !self.is_request_error() {
+        if self.has_data() {
             pieces.value(&self.data);
         }
         around.clear();
@@ -487,7 +531,20 @@ impl Response {
     /// it is.
     #[must_use]
     pub fn json_size_hint(&self) -> usize {
-        self.data.json_size_hint()
+        let size = self.data.json_size_hint();
+        #[cfg(feature = "incremental-delivery")]
+        let size = size + self.delivery.as_ref().map_or(0, |it| it.json_size_hint());
+        size
+    }
+
+    /// Whether nothing comes after the data as JSON.
+    #[inline]
+    fn ends_with_data(&self) -> bool {
+        #[cfg(feature = "incremental-delivery")]
+        if self.delivery.is_some() {
+            return false;
+        }
+        self.extensions.is_empty()
     }
 
     /// Writes what comes before the data, if there is any. With errors, it makes room for
@@ -504,11 +561,22 @@ impl Response {
             }
             out.push(b',');
         }
+        #[cfg(feature = "incremental-delivery")]
+        if !self.has_data() {
+            return;
+        }
         out.extend_from_slice(b"\"data\":");
     }
 
     /// Writes what comes after the data.
     fn end_json(&self, out: &mut Vec<u8>) {
+        #[cfg(feature = "incremental-delivery")]
+        if let Some(delivery) = &self.delivery {
+            if self.outcome != Outcome::Delivered {
+                out.push(b',');
+            }
+            delivery.write_members(out);
+        }
         if !self.extensions.is_empty() {
             out.extend_from_slice(b",\"extensions\":");
             json::write_object(out, &self.extensions);

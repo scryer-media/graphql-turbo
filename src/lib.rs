@@ -335,6 +335,9 @@ pub mod context;
 #[cfg(feature = "dataloader")]
 #[cfg_attr(docsrs, doc(cfg(feature = "dataloader")))]
 pub mod dataloader;
+#[cfg(feature = "incremental-delivery")]
+#[cfg_attr(docsrs, doc(cfg(feature = "incremental-delivery")))]
+pub mod delivery;
 #[cfg(feature = "dynamic-schema")]
 #[cfg_attr(docsrs, doc(cfg(feature = "dynamic-schema")))]
 pub mod dynamic;

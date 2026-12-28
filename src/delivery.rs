@@ -1,0 +1,291 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
+//! What a response says of the parts of an operation that come later.
+
+use std::fmt::{self, Display, Formatter};
+
+use graphql_turbo_value::json;
+use serde_core::{Serialize, Serializer, ser::SerializeStruct};
+
+use crate::{PathSegment, ServerError, Value};
+
+/// What a [`Response`](crate::Response) says of `@defer` and `@stream`.
+///
+/// The first response to an operation has the data without the parts that come later, and
+/// `pending` names those. Each further one has no data of its own. It has what came of the
+/// parts since the one before it. The last one is the first that has `has_next` off.
+///
+/// ```
+/// use futures_util::StreamExt;
+/// use graphql_turbo::{delivery::PartContent, *};
+///
+/// struct Query;
+///
+/// #[Object]
+/// impl Query {
+///     async fn name(&self) -> &str {
+///         "Ada"
+///     }
+///
+///     async fn works(&self) -> i32 {
+///         3
+///     }
+/// }
+///
+/// # tokio::runtime::Runtime::new().unwrap().block_on(async {
+/// let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+/// let responses = schema.execute_stream("{ name ... @defer { works } }");
+/// let responses = responses.collect::<Vec<_>>().await;
+///
+/// assert_eq!(responses[0].data, value!({ "name": "Ada" }));
+/// let first = responses[0].delivery.as_ref().unwrap();
+/// assert!(first.has_next);
+///
+/// let last = responses[1].delivery.as_ref().unwrap();
+/// assert_eq!(last.incremental[0].id, first.pending[0].id);
+/// assert_eq!(
+///     last.incremental[0].content,
+///     PartContent::Data(value!({ "works": 3 }))
+/// );
+/// assert!(!last.has_next);
+/// # });
+/// ```
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Delivery {
+    /// The parts that a client is told of here for the first time.
+    pub pending: Vec<PendingPart>,
+    /// What parts have come to, in the order in which it is to be put into the data.
+    pub incremental: Vec<DeliveredPart>,
+    /// The parts of which nothing more comes.
+    pub completed: Vec<CompletedPart>,
+    /// Whether there is another response after this one.
+    pub has_next: bool,
+}
+
+/// Names a part within the responses to one operation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct PartId(pub(crate) u32);
+
+/// A part that comes later: the fields of a fragment with `@defer`, or what is left of a
+/// list with `@stream`.
+#[non_exhaustive]
+#[derive(Clone, Debug, PartialEq)]
+pub struct PendingPart {
+    /// What the later responses name it by.
+    pub id: PartId,
+    /// Where the object or the list is.
+    pub path: Vec<PathSegment>,
+    /// The `label` of the directive.
+    pub label: Option<String>,
+}
+
+/// Something that a part has come to.
+#[non_exhaustive]
+#[derive(Clone, Debug, PartialEq)]
+pub struct DeliveredPart {
+    /// The part.
+    pub id: PartId,
+    /// What there is to add.
+    pub content: PartContent,
+    /// The errors of the fields in it.
+    pub errors: Vec<ServerError>,
+}
+
+/// What to add to the data that a client has.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PartContent {
+    /// Fields for the object at the path of the part.
+    Data(Value),
+    /// A list of items to put at the end of the list at the path of the part.
+    Items(Value),
+}
+
+/// A part of which nothing more comes.
+#[non_exhaustive]
+#[derive(Clone, Debug, PartialEq)]
+pub struct CompletedPart {
+    /// The part.
+    pub id: PartId,
+    /// Why the part cannot be completed, if it cannot. What it is part of stays as it is.
+    pub errors: Vec<ServerError>,
+}
+
+impl Delivery {
+    /// Whether it names no part.
+    pub(crate) const fn is_empty(&self) -> bool {
+        self.pending.is_empty() && self.incremental.is_empty() && self.completed.is_empty()
+    }
+
+    /// All errors in it, which are those of fields.
+    pub(crate) fn error_lists(&mut self) -> impl Iterator<Item = &mut Vec<ServerError>> {
+        let delivered = self.incremental.iter_mut().map(|part| &mut part.errors);
+        delivered.chain(self.completed.iter_mut().map(|part| &mut part.errors))
+    }
+
+    /// Writes the members of a response that this is, with commas between them.
+    pub(crate) fn write_members(&self, out: &mut Vec<u8>) {
+        if !self.pending.is_empty() {
+            out.extend_from_slice(b"\"pending\":");
+            json::write_list(out, &self.pending, |out, part| part.write_json(out));
+            out.push(b',');
+        }
+        if !self.incremental.is_empty() {
+            out.extend_from_slice(b"\"incremental\":");
+            json::write_list(out, &self.incremental, |out, part| part.write_json(out));
+            out.push(b',');
+        }
+        if !self.completed.is_empty() {
+            out.extend_from_slice(b"\"completed\":");
+            json::write_list(out, &self.completed, |out, part| part.write_json(out));
+            out.push(b',');
+        }
+        out.extend_from_slice(match self.has_next {
+            true => b"\"hasNext\":true",
+            false => b"\"hasNext\":false",
+        });
+    }
+
+    /// How many members it has in a response.
+    pub(crate) fn members(&self) -> usize {
+        1 + usize::from(!self.pending.is_empty())
+            + usize::from(!self.incremental.is_empty())
+            + usize::from(!self.completed.is_empty())
+    }
+
+    /// The same members for a serializer.
+    pub(crate) fn serialize_members<S: SerializeStruct>(
+        &self,
+        out: &mut S,
+    ) -> Result<(), S::Error> {
+        if !self.pending.is_empty() {
+            out.serialize_field("pending", &self.pending)?;
+        }
+        if !self.incremental.is_empty() {
+            out.serialize_field("incremental", &self.incremental)?;
+        }
+        if !self.completed.is_empty() {
+            out.serialize_field("completed", &self.completed)?;
+        }
+        out.serialize_field("hasNext", &self.has_next)
+    }
+
+    /// About how long the content is as JSON.
+    pub(crate) fn json_size_hint(&self) -> usize {
+        let content = self.incremental.iter().map(|part| part.content.member().1);
+        content.map(Value::json_size_hint).sum()
+    }
+}
+
+impl Display for PartId {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        Display::fmt(&self.0, f)
+    }
+}
+
+impl Serialize for PartId {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+/// Begins an object with the id of a part.
+fn begin(out: &mut Vec<u8>, id: PartId) {
+    out.extend_from_slice(b"{\"id\":\"");
+    json::write_uint(out, u64::from(id.0));
+    out.push(b'"');
+}
+
+fn write_errors(out: &mut Vec<u8>, errors: &[ServerError]) {
+    if !errors.is_empty() {
+        out.extend_from_slice(b",\"errors\":");
+        json::write_list(out, errors, |out, error| error.write_json(out));
+    }
+}
+
+impl PendingPart {
+    fn write_json(&self, out: &mut Vec<u8>) {
+        begin(out, self.id);
+        out.extend_from_slice(b",\"path\":");
+        json::write_list(out, &self.path, |out, segment| match segment {
+            PathSegment::Field(name) => json::write_str(out, name),
+            PathSegment::Index(index) => json::write_uint(out, *index as u64),
+        });
+        if let Some(label) = &self.label {
+            out.extend_from_slice(b",\"label\":");
+            json::write_str(out, label);
+        }
+        out.push(b'}');
+    }
+}
+
+impl Serialize for PendingPart {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let members = 2 + usize::from(self.label.is_some());
+        let mut out = serializer.serialize_struct("PendingPart", members)?;
+        out.serialize_field("id", &self.id)?;
+        out.serialize_field("path", &self.path)?;
+        if let Some(label) = &self.label {
+            out.serialize_field("label", label)?;
+        }
+        out.end()
+    }
+}
+
+impl PartContent {
+    /// The name that it has in a response, and its value.
+    const fn member(&self) -> (&'static str, &Value) {
+        match self {
+            Self::Data(value) => ("data", value),
+            Self::Items(value) => ("items", value),
+        }
+    }
+}
+
+impl DeliveredPart {
+    fn write_json(&self, out: &mut Vec<u8>) {
+        begin(out, self.id);
+        let (name, value) = self.content.member();
+        out.extend_from_slice(b",\"");
+        out.extend_from_slice(name.as_bytes());
+        out.extend_from_slice(b"\":");
+        value.write_json(out);
+        write_errors(out, &self.errors);
+        out.push(b'}');
+    }
+}
+
+impl Serialize for DeliveredPart {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let members = 2 + usize::from(!self.errors.is_empty());
+        let mut out = serializer.serialize_struct("DeliveredPart", members)?;
+        out.serialize_field("id", &self.id)?;
+        let (name, value) = self.content.member();
+        out.serialize_field(name, value)?;
+        if !self.errors.is_empty() {
+            out.serialize_field("errors", &self.errors)?;
+        }
+        out.end()
+    }
+}
+
+impl CompletedPart {
+    fn write_json(&self, out: &mut Vec<u8>) {
+        begin(out, self.id);
+        write_errors(out, &self.errors);
+        out.push(b'}');
+    }
+}
+
+impl Serialize for CompletedPart {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let members = 1 + usize::from(!self.errors.is_empty());
+        let mut out = serializer.serialize_struct("CompletedPart", members)?;
+        out.serialize_field("id", &self.id)?;
+        if !self.errors.is_empty() {
+            out.serialize_field("errors", &self.errors)?;
+        }
+        out.end()
+    }
+}

@@ -301,6 +301,13 @@ async fn execute(
             )
         }
         Kind::Mixed(request) => {
+            // The protocol is that of subscriptions, whose events have a form of their own.
+            #[cfg(feature = "incremental-delivery")]
+            let mut request = request;
+            #[cfg(feature = "incremental-delivery")]
+            {
+                request.single_response = true;
+            }
             // The headers are sent before the first response is there. So those that the
             // resolvers set are not among them, nor what the fields say of
             // `Cache-Control`.

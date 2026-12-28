@@ -1649,11 +1649,7 @@ impl<'a> Open<'a> {
     /// Gives the text, and goes on with what is left if there is any.
     #[cfg(feature = "incremental-delivery")]
     #[inline(never)]
-    fn stay<F: Form>(
-        &mut self,
-        value: Value,
-        set: &Set<'a, F>,
-    ) -> Poll<ServerResult<Value>> {
+    fn stay<F: Form>(&mut self, value: Value, set: &Set<'a, F>) -> Poll<ServerResult<Value>> {
         let late = std::mem::take(&mut self.fields.late);
         let kept = late.into_iter().flatten().filter_map(|field| match field {
             LateField {

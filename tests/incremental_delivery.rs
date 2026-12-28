@@ -16,7 +16,7 @@ use std::{
     task::{Context as Task, Poll, Wake, Waker},
 };
 
-use futures_util::Stream;
+use futures_util::{FutureExt, Stream, StreamExt};
 use graphql_turbo::*;
 
 #[derive(Default)]
@@ -32,7 +32,13 @@ struct Gates(Arc<Mutex<State>>);
 
 impl Gates {
     async fn pass(self, name: String) -> String {
-        *self.0.lock().unwrap().calls.entry(name.clone()).or_default() += 1;
+        *self
+            .0
+            .lock()
+            .unwrap()
+            .calls
+            .entry(name.clone())
+            .or_default() += 1;
         poll_fn(|cx| {
             let mut state = self.0.lock().unwrap();
             if state.open.contains(&name) {
@@ -142,7 +148,11 @@ impl Run {
     fn next(&mut self) -> Option<String> {
         while !self.is_over && self.woken.0.swap(false, Ordering::SeqCst) {
             let waker = self.woken.clone().into();
-            match self.stream.as_mut().poll_next(&mut Task::from_waker(&waker)) {
+            match self
+                .stream
+                .as_mut()
+                .poll_next(&mut Task::from_waker(&waker))
+            {
                 Poll::Pending => {}
                 Poll::Ready(None) => self.is_over = true,
                 Poll::Ready(Some(response)) => {
@@ -156,7 +166,7 @@ impl Run {
 
     #[track_caller]
     fn sends(&mut self, payload: &str) {
-        assert_eq!(self.next().unwrap(), format!(r#"{{"data":{payload}}}"#));
+        assert_eq!(self.next().unwrap(), payload);
     }
 
     #[track_caller]
@@ -197,7 +207,8 @@ fn of_names(query: &str) -> Run {
             })
         })
     }
-    let count = |field: Field, name| field.argument(InputValue::new(name, TypeRef::named_nn("Int")));
+    let count =
+        |field: Field, name| field.argument(InputValue::new(name, TypeRef::named_nn("Int")));
 
     let gates = Gates::default();
     let object = Object::new("Node")
@@ -270,19 +281,22 @@ fn an_object_with_one_part() {
 
 #[test]
 fn the_text_waits_for_what_is_not_deferred() {
-    each("{ node(id: 1) { other ... @defer { slow } } }", |mut run| {
-        run.waits();
-        assert_eq!(run.gates.calls(), ["other1"]);
-        run.gates.open("other1");
-        run.sends(
+    each(
+        "{ node(id: 1) { other ... @defer { slow } } }",
+        |mut run| {
+            run.waits();
+            assert_eq!(run.gates.calls(), ["other1"]);
+            run.gates.open("other1");
+            run.sends(
             r#"{"data":{"node":{"other":"other1"}},"pending":[{"id":"0","path":["node"]}],"hasNext":true}"#,
         );
-        run.gates.open("slow1");
-        run.sends(
+            run.gates.open("slow1");
+            run.sends(
             r#"{"incremental":[{"id":"0","data":{"slow":"slow1"}}],"completed":[{"id":"0"}],"hasNext":false}"#,
         );
-        run.ends();
-    });
+            run.ends();
+        },
+    );
 }
 
 #[test]
@@ -331,23 +345,26 @@ fn a_part_in_a_part() {
 
 #[test]
 fn a_list_of_objects_each_with_a_part() {
-    each("{ nodes(count: 3) { id ... @defer { slow } } }", |mut run| {
-        run.sends(
+    each(
+        "{ nodes(count: 3) { id ... @defer { slow } } }",
+        |mut run| {
+            run.sends(
             r#"{"data":{"nodes":[{"id":1},{"id":2},{"id":3}]},"pending":[{"id":"0","path":["nodes",0]},{"id":"1","path":["nodes",1]},{"id":"2","path":["nodes",2]}],"hasNext":true}"#,
         );
-        run.waits();
-        run.gates.open("slow3");
-        run.sends(
+            run.waits();
+            run.gates.open("slow3");
+            run.sends(
             r#"{"incremental":[{"id":"2","data":{"slow":"slow3"}}],"completed":[{"id":"2"}],"hasNext":true}"#,
         );
-        run.waits();
-        run.gates.open("slow2");
-        run.gates.open("slow1");
-        run.sends(
+            run.waits();
+            run.gates.open("slow2");
+            run.gates.open("slow1");
+            run.sends(
             r#"{"incremental":[{"id":"0","data":{"slow":"slow1"}},{"id":"1","data":{"slow":"slow2"}}],"completed":[{"id":"0"},{"id":"1"}],"hasNext":false}"#,
         );
-        run.ends();
-    });
+            run.ends();
+        },
+    );
 }
 
 /// More than share a waker, with rows that wait before they give their text.
@@ -470,7 +487,9 @@ fn a_part_with_a_stream() {
 #[test]
 fn an_error_in_a_part() {
     let mut run = of_rust("{ node(id: 1) { id ... @defer { fail slow } } }");
-    run.sends(r#"{"data":{"node":{"id":1}},"pending":[{"id":"0","path":["node"]}],"hasNext":true}"#);
+    run.sends(
+        r#"{"data":{"node":{"id":1}},"pending":[{"id":"0","path":["node"]}],"hasNext":true}"#,
+    );
     run.gates.open("slow1");
     run.sends(
         r#"{"incremental":[{"id":"0","data":{"fail":null,"slow":"slow1"},"errors":[{"message":"fail","locations":[{"line":1,"column":33}],"path":["node","fail"]}]}],"completed":[{"id":"0"}],"hasNext":false}"#,
@@ -480,7 +499,8 @@ fn an_error_in_a_part() {
 
 #[test]
 fn an_error_that_a_part_cannot_hold() {
-    let mut run = of_rust("{ node(id: 1) { id ... @defer { slow hard } child { ... @defer { slow } } } }");
+    let mut run =
+        of_rust("{ node(id: 1) { id ... @defer { slow hard } child { ... @defer { slow } } } }");
     run.sends(
         r#"{"data":{"node":{"id":1,"child":{}}},"pending":[{"id":"0","path":["node"]},{"id":"1","path":["node","child"]}],"hasNext":true}"#,
     );
@@ -500,7 +520,8 @@ fn an_error_that_a_part_cannot_hold() {
 /// The part is there when an object around it becomes null, and nobody is told of it.
 #[test]
 fn a_part_of_something_that_is_null() {
-    let mut run = of_rust("{ node(id: 1) { child { id ... @defer { slow } } hard } nums(count: 1) }");
+    let mut run =
+        of_rust("{ node(id: 1) { child { id ... @defer { slow } } hard } nums(count: 1) }");
     run.waits();
     run.gates.open("hard1");
     assert_eq!(
@@ -562,12 +583,182 @@ fn all_is_dropped_with_the_stream() {
     }
 }
 
+fn schema() -> Schema<Query, EmptyMutation, EmptySubscription> {
+    Schema::new(Query(Gates::default()), EmptyMutation, EmptySubscription).unwrap()
+}
+
+#[track_caller]
+fn now<T>(future: impl Future<Output = T>) -> T {
+    future.now_or_never().unwrap()
+}
+
+fn text(response: &Response) -> String {
+    String::from_utf8(response.to_json()).unwrap()
+}
+
+const EVERYTHING: &str = "{ nums(count: 3) @stream(initialCount: 1) \
+     ... @defer { node(id: 1) { ...F @defer } } nodes(count: 1) @stream { id } } \
+     fragment F on Node { id child { ... @defer(label: \"c\") { id } } }";
+
+/// Where a client can have one response only, it has all of the answer.
 #[test]
-fn a_request_with_one_response_is_refused() {
-    let gates = Gates::default();
-    let schema = Schema::new(Query(gates), EmptyMutation, EmptySubscription).unwrap();
-    let response = futures_util::FutureExt::now_or_never(schema.execute("{ ... @defer { nums(count: 1) } }"));
-    assert!(response.unwrap().is_err());
-    let response = futures_util::FutureExt::now_or_never(schema.execute("{ nums(count: 1) }"));
-    assert_eq!(response.unwrap().to_json(), br#"{"data":{"nums":[0]}}"#);
+fn one_response_with_all_of_it() {
+    let whole = r#"{"data":{"nums":[0,1,2],"node":{"id":1,"child":{"id":10}},"nodes":[{"id":1}]}}"#;
+    let schema = schema();
+    // The second time it is known already, and the way to run it in parts is another one.
+    for _ in 0..2 {
+        assert_eq!(text(&now(schema.execute(EVERYTHING))), whole);
+        let request = Request::new(EVERYTHING).single_response();
+        let all: Vec<_> = now(schema.execute_stream(request).collect());
+        assert_eq!(all.iter().map(text).collect::<Vec<_>>(), [whole]);
+
+        let batch = BatchRequest::Batch(vec![EVERYTHING.into(), "{ nums(count: 1) }".into()]);
+        let BatchResponse::Batch(all) = now(schema.execute_batch(batch)) else {
+            panic!("a batch has the responses of a batch");
+        };
+        assert_eq!(
+            all.iter().map(text).collect::<Vec<_>>(),
+            [whole, r#"{"data":{"nums":[0]}}"#]
+        );
+
+        let all: Vec<_> = now(schema.execute_stream(EVERYTHING).collect());
+        assert!(all.len() > 1);
+        assert!(text(&all[0]).starts_with(r#"{"data":{"nums":[0],"nodes":[]},"pending":[{"#));
+        assert!(!all.last().unwrap().delivery.as_ref().unwrap().has_next);
+    }
+}
+
+/// The condition of a directive decides, whichever request made the document known.
+#[test]
+fn conditions() {
+    let in_parts = r#"{"data":{"nums":[]},"pending":"#;
+    let whole = r#"{"data":{"nums":[0]"#;
+    let literal = |value| format!("{{ nums(count: 1) @stream(if: {value}) }}");
+    let schema = schema();
+    let first = |request: Request| {
+        let all: Vec<_> = now(schema.execute_stream(request).collect());
+        text(&all[0])
+    };
+    assert!(first(literal("true").into()).starts_with(in_parts));
+    assert!(first(literal("false").into()).starts_with(whole));
+
+    let with = |variables| Request::new(QUERY).variables(Variables::from_value(variables));
+    const QUERY: &str = "query($a: Boolean, $b: Boolean! = false) { \
+         nums(count: 1) @stream(if: $a) ... @defer(if: $b) { node(id: 1) { id } } }";
+    for _ in 0..2 {
+        // Without a value it is the default of the argument.
+        let streamed = r#"{"data":{"nums":[],"node":{"id":1}},"pending":[{"id":"0","path":["nums"]}],"hasNext":true}"#;
+        assert_eq!(first(with(value!({}))), streamed);
+        assert_eq!(first(with(value!({ "a": true }))), streamed);
+        assert_eq!(
+            first(with(value!({ "a": false }))),
+            r#"{"data":{"nums":[0],"node":{"id":1}}}"#
+        );
+        assert_eq!(
+            first(with(value!({ "a": false, "b": true }))),
+            r#"{"data":{"nums":[0]},"pending":[{"id":"0","path":[]}],"hasNext":true}"#
+        );
+        let null = first(with(value!({ "a": null })));
+        assert!(
+            null.contains(r#"The argument \"if\" of \"@stream\" must not be null."#),
+            "{null}"
+        );
+    }
+}
+
+struct Events;
+
+#[Subscription]
+impl Events {
+    async fn count(&self) -> impl Stream<Item = i32> {
+        futures_util::stream::iter(0..2)
+    }
+}
+
+#[test]
+fn a_subscription_has_no_parts() {
+    let schema = Schema::new(Query(Gates::default()), EmptyMutation, Events).unwrap();
+    let query = "subscription($on: Boolean!) { ... @defer(if: $on) { count } }";
+    let run = |on: bool, single: bool| {
+        let mut request =
+            Request::new(query).variables(Variables::from_value(value!({ "on": on })));
+        request.single_response = single;
+        let all: Vec<_> = now(schema.execute_stream(request).collect());
+        all.iter().map(text).collect::<Vec<_>>()
+    };
+    for single in [false, true] {
+        let refused = run(true, single);
+        assert_eq!(refused.len(), 1);
+        assert!(refused[0].contains("A subscription cannot have `@defer` or `@stream`."));
+        assert_eq!(
+            run(false, single),
+            [r#"{"data":{"count":0}}"#, r#"{"data":{"count":1}}"#]
+        );
+    }
+}
+
+/// A response in parts goes through what the schema has for each response.
+#[test]
+fn mappers_and_extensions() {
+    struct Notes(Arc<Mutex<Vec<String>>>);
+
+    impl extensions::ExtensionFactory for Notes {
+        fn create(&self) -> Arc<dyn extensions::Extension> {
+            Arc::new(Self(self.0.clone()))
+        }
+    }
+
+    impl extensions::Extension for Notes {
+        fn execute<'a>(
+            &'a self,
+            ctx: &'a extensions::ExtensionContext<'_>,
+            name: Option<&'a str>,
+            next: extensions::NextExecute<'a>,
+        ) -> BoxFuture<'a, Response> {
+            Box::pin(async move {
+                let response = next.run(ctx, name).await;
+                self.0.lock().unwrap().push(response.data.to_string());
+                response.extension("noted", Value::from(true))
+            })
+        }
+    }
+
+    let notes = Arc::<Mutex<Vec<String>>>::default();
+    let schema = Schema::build(Query(Gates::default()), EmptyMutation, EmptySubscription)
+        .extension(Notes(notes.clone()))
+        .map_errors(|mut err| {
+            err.message = "hidden".to_owned();
+            err
+        })
+        .finish()
+        .unwrap();
+    let query = "{ node(id: 1) { id ... @defer { fail } } }";
+    let all: Vec<_> = now(schema.execute_stream(query).collect());
+    assert_eq!(
+        all.iter().map(text).collect::<Vec<_>>(),
+        [
+            r#"{"data":{"node":{"id":1}},"pending":[{"id":"0","path":["node"]}],"hasNext":true,"extensions":{"noted":true}}"#,
+            r#"{"incremental":[{"id":"0","data":{"fail":null},"errors":[{"message":"hidden","locations":[{"line":1,"column":33}],"path":["node","fail"]}]}],"completed":[{"id":"0"}],"hasNext":false}"#,
+        ]
+    );
+    assert_eq!(*notes.lock().unwrap(), ["{node: {id: 1}}"]);
+}
+
+/// Each way to write a response has the same text.
+#[cfg(feature = "serde_json")]
+#[test]
+fn a_response_as_json() {
+    let all: Vec<_> = now(schema().execute_stream(EVERYTHING).collect());
+    assert!(all.len() > 1);
+    for response in all {
+        let expected = text(&response);
+        assert_eq!(serde_json::to_string(&response).unwrap(), expected);
+        let mut written = Vec::new();
+        response.write_json(&mut written).unwrap();
+        assert_eq!(String::from_utf8(written).unwrap(), expected);
+        assert_eq!(
+            String::from_utf8(response.into_json_text()).unwrap(),
+            expected
+        );
+    }
 }
