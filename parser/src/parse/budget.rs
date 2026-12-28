@@ -25,7 +25,7 @@ pub struct ItemBudget {
 
 impl ItemBudget {
     /// How many items a document has at most that [`parse_query`](crate::parse_query) reads.
-    pub const DEFAULT: usize = 250_000;
+    pub const DEFAULT: usize = 50_000;
 
     /// Allows so many items, for all documents together that it is used for.
     #[must_use]

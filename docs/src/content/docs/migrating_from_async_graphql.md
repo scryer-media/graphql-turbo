@@ -2031,7 +2031,7 @@ Nothing warns you about these. "Who" says where the difference shows.
 | [Each part of a subscription over HTTP has a `payload`](integrations_to_axum.md#subscriptions) | Clients that read `multipart/mixed` themselves | Read the result from `payload` |
 | [More guards are asked](#guards) | Federation and flattened objects | Check these guards |
 | [Limits count the operation that runs](#limits-on-queries) | Documents with several operations | Nothing |
-| [Queries and responses have limits](#limits-on-queries) | Introspection by tools with deep queries, responses over 256 MiB | Set the limits of `SchemaBuilder` |
+| [Queries and responses have limits](#limits-on-queries) | Introspection by tools with deep queries, responses over 64 MiB, long lists of input | Set the limits of `SchemaBuilder` |
 | [Loaders wait for no time](#dataloader-delay) | Resolvers that wait before they load, and `block_on` in a resolver | Set a delay |
 | [`HashMapCache` has a limit](#dataloader-cache) | Loaders that keep over 10,000 entries | Set `max_entries` |
 | [Spans have no personal data](#the-extension-tracing) | Dashboards that read the document or messages in `Tracing` or `OpenTelemetry` | Turn them on, or use the codes |
@@ -3025,7 +3025,7 @@ These had no limit unless you set one:
 | Limit | Default | Setter |
 | --- | --- | --- |
 | JSON of a request, and the `operations` and the `map` of an upload | 16 MiB | `RequestOptions::max_json_size` |
-| Values in that JSON | 1,000,000 | `RequestOptions::max_json_values` |
+| Values in that JSON | 250,000 | `RequestOptions::max_json_values` |
 | Requests in a batch | 1,000 | `RequestOptions::max_batch_size`, `RequestOptions::allow_batch` |
 | One uploaded file | 256 MiB | `MultipartOptions::max_file_size` |
 | Files of a request | 64 | `MultipartOptions::max_num_files` |

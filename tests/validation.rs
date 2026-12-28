@@ -44,7 +44,7 @@ fn chain(length: usize, last: &str) -> String {
 }
 
 /// More fragments than there can be calls on the stack.
-const LONG: usize = 20_000;
+const LONG: usize = 15_000;
 
 #[tokio::test]
 async fn a_long_chain_of_unused_fragments() {

@@ -2031,7 +2031,7 @@ impl CustomDirective for Upper {
 | [HTTP 订阅的每个部分都有 `payload`](integrations_to_axum.md#订阅) | 自己读取 `multipart/mixed` 的客户端 | 从 `payload` 读取结果 |
 | [更多守卫会被执行](#守卫) | 联邦和扁平化的对象 | 检查这些守卫 |
 | [限制只计算要执行的操作](#查询的限制) | 含有多个操作的文档 | 无需处理 |
-| [查询和响应有限制](#查询的限制) | 使用很深的内省查询的工具、超过 256 MiB 的响应 | 设置 `SchemaBuilder` 的限制 |
+| [查询和响应有限制](#查询的限制) | 使用很深的内省查询的工具、超过 64 MiB 的响应、很长的输入列表 | 设置 `SchemaBuilder` 的限制 |
 | [加载器不再等待一段时间](#dataloader-的延迟) | 在加载之前等待的解析函数，以及解析函数中的 `block_on` | 设置延迟 |
 | [`HashMapCache` 有上限](#dataloader-的缓存) | 保存超过 10,000 个条目的加载器 | 设置 `max_entries` |
 | [span 不含个人数据](#tracing-扩展) | 从 `Tracing` 或 `OpenTelemetry` 读取文档或消息的监控 | 重新开启，或使用错误码 |
@@ -3025,7 +3025,7 @@ curl https://example.com/graphql \
 | 限制 | 默认值 | 设置方法 |
 | --- | --- | --- |
 | 请求的 JSON，以及上传的 `operations` 和 `map` | 16 MiB | `RequestOptions::max_json_size` |
-| 该 JSON 中的值的数量 | 1,000,000 | `RequestOptions::max_json_values` |
+| 该 JSON 中的值的数量 | 250,000 | `RequestOptions::max_json_values` |
 | 一个批次中的请求数 | 1,000 | `RequestOptions::max_batch_size`、`RequestOptions::allow_batch` |
 | 一个上传的文件 | 256 MiB | `MultipartOptions::max_file_size` |
 | 一个请求的文件数 | 64 | `MultipartOptions::max_num_files` |

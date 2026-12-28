@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
-//! What a client may need at its largest is well within the default limits.
+//! What a client may need at its largest is there for a schema whose setters allow it.
 
 #![cfg(feature = "resolvers")]
 
@@ -55,8 +55,12 @@ impl Subscription {
 
 type Large = Schema<Query, EmptyMutation, Subscription>;
 
+fn build() -> SchemaBuilder<Query, EmptyMutation, Subscription> {
+    Schema::build(Query, EmptyMutation, Subscription)
+}
+
 fn schema() -> Large {
-    Schema::new(Query, EmptyMutation, Subscription).unwrap()
+    build().finish().unwrap()
 }
 
 /// The operation of a generated client with 50,000 fields, and a batch of 1,000
@@ -65,11 +69,16 @@ fn schema() -> Large {
 async fn an_operation_of_many_fields() {
     let fields = |count: i32| -> String { (0..count).map(|n| format!("f{n}: id ")).collect() };
     let query = |count| Request::new(format!("{{ rows(count: 1) {{ {} }} }}", fields(count)));
-    let data = schema().execute(query(50_000)).await;
+    let schema = build()
+        .limit_document_items(250_000)
+        .limit_selections(250_000)
+        .finish()
+        .unwrap();
+    let data = schema.execute(query(50_000)).await;
     assert_eq!(data.errors, []);
 
     let batch = (0..1_000).map(|_| query(200)).collect();
-    let response = schema().execute_batch(BatchRequest::Batch(batch)).await;
+    let response = schema.execute_batch(BatchRequest::Batch(batch)).await;
     assert!(response.is_ok());
 }
 
@@ -78,25 +87,27 @@ async fn an_operation_of_many_fields() {
 async fn a_lot_of_input() {
     let numbers = |count| Variables::from_value(value!({ "n": (vec![1; count]) }));
     let request = Request::new("query($n: [Int!]!) { total(numbers: $n) }");
-    let response = schema()
-        .execute(request.variables(numbers(1_000_000)))
-        .await;
+    let schema = build().limit_input_values(10_000_000).finish().unwrap();
+    let response = schema.execute(request.variables(numbers(1_000_000))).await;
     assert_eq!(response.errors, []);
     assert_eq!(response.data, value!({ "total": 1_000_000 }));
 
     let request = Request::new("query($n: [Int!]!) { rows(count: 5000) { children(ids: $n) } }");
-    let response = schema().execute(request.variables(numbers(1_000))).await;
+    let response = schema.execute(request.variables(numbers(1_000))).await;
     assert_eq!(response.errors, []);
 }
 
 /// An export of 80 MB, and 20,000 rows of which each has an error.
 #[tokio::test]
 async fn a_lot_of_output() {
-    let response = schema().execute("{ rows(count: 20000) { id text } }").await;
+    let schema = build()
+        .limit_response_bytes(100_000_000)
+        .limit_execution_errors(20_000)
+        .finish()
+        .unwrap();
+    let response = schema.execute("{ rows(count: 20000) { id text } }").await;
     assert_eq!(response.errors, []);
-    let response = schema()
-        .execute("{ rows(count: 20000) { id broken } }")
-        .await;
+    let response = schema.execute("{ rows(count: 20000) { id broken } }").await;
     assert_eq!(response.errors.len(), 20_000);
     assert!(response.errors.iter().all(|error| error.code.is_none()));
     assert!(!response.is_request_error());

@@ -9,7 +9,7 @@ use super::*;
 ///
 /// # Errors
 ///
-/// Fails if the query is not a valid GraphQL document, or if it has more than 250,000 items:
+/// Fails if the query is not a valid GraphQL document, or if it has more than 50,000 items:
 /// definitions, selections, variables, arguments, directives, items of lists, fields of
 /// input objects, and lists of a type.
 pub fn parse_query<T: AsRef<str>>(input: T) -> Result<ExecutableDocument> {

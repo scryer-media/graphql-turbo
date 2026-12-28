@@ -43,7 +43,7 @@ pub struct RequestOptions {
     /// server decoded the body, so a small body that is large when it is
     /// decompressed is refused as well. No more than this is read.
     pub max_json_size: usize,
-    /// The maximum number of values in the JSON of a request, 1,000,000 by default.
+    /// The maximum number of values in the JSON of a request, 250,000 by default.
     ///
     /// It holds for what [`max_json_size`](RequestOptions::max_json_size) holds for, and
     /// counts each value, list and object. One takes up to about 180 bytes of memory,

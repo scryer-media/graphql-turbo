@@ -149,7 +149,8 @@ fn a_long_list_takes_little_more_than_its_items_at_any_time() {
         let query = many(count, item);
         let live = LIVE.get();
         PEAK.set(live);
-        let document = parse_query(&query).unwrap();
+        let mut items = ItemBudget::new(250_000);
+        let document = parse_query_within(&query, &mut items).unwrap();
         let (peak, kept) = (PEAK.get() - live, LIVE.get() - live);
         println!("{count}: {} at most, {} kept", peak / count, kept / count);
         assert!(peak <= most * count, "{count}: {}", peak / count);

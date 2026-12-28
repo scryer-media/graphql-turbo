@@ -76,7 +76,7 @@ pub(crate) const MAX_COMPARISONS: usize = 1_000_000;
 /// How many selections an operation has at most with its fragments written out,
 /// unless the schema says otherwise. How a field is resolved is worked out for each
 /// place it is asked for in, so this bounds the time and the memory of that.
-const MAX_SELECTIONS: usize = 250_000;
+const MAX_SELECTIONS: usize = 50_000;
 
 /// How many items a document has at most, or those of a batch together, unless the schema
 /// says otherwise.
@@ -101,22 +101,22 @@ const MAX_NESTED_DIRECTIVES: usize = 64;
 
 /// How many errors of fields a response has at most, unless the schema says
 /// otherwise. There can be one for each field in each item of a list.
-const MAX_EXECUTION_ERRORS: usize = 100_000;
+const MAX_EXECUTION_ERRORS: usize = 10_000;
 
 /// How long a response is at most, unless the schema says otherwise.
-const MAX_RESPONSE_BYTES: usize = 256 * 1024 * 1024;
+const MAX_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
 
 /// How many input values a request reads at most without its own, unless the schema
 /// says otherwise. One takes up to 64 bytes while a field runs, and 4 in a list of
 /// `i32`. What is read into a Rust type that takes more counts for each 64 bytes of it.
-/// A list of 1,000 ids to filter by for each of 10,000 objects is as many.
-const MAX_INPUT_VALUES: usize = 10_000_000;
+/// A list of 1,000 ids to filter by for each of 250 objects is as many.
+const MAX_INPUT_VALUES: usize = 250_000;
 
 /// How many fields and items of a request wait at once, or of a batch of them, unless the
 /// schema says otherwise. Items of lists and fields of objects that come after them are
 /// not begun before some of these are there. Each list and each object has one that waits
 /// even so, or it would not go on.
-const MAX_WAITING: usize = 16 * 1024;
+const MAX_WAITING: usize = 2 * 1024;
 
 /// The most memory that a request takes for no other reason than that others like it took
 /// as much, beyond what it has in its response so far. There is no more than a little
@@ -161,7 +161,8 @@ pub(crate) struct Limits {
 }
 
 impl Limits {
-    /// Those of a schema without any of the setters.
+    /// Those of a schema without any of the setters. They are chosen to keep what the
+    /// library holds for one request near 256 MiB, without what the resolvers hold.
     pub(crate) const DEFAULT: Self = Self {
         errors: MAX_ERRORS,
         comparisons: MAX_COMPARISONS,
@@ -186,34 +187,34 @@ impl Limits {
     };
 
     /// The largest with which no single request ends the process, or the default of those
-    /// that would be less than it. Each keeps a request within about 2 GiB if it alone is
-    /// used up, by what the worst document that was tried for it takes with optimizations
-    /// on a 64-bit target.
+    /// that would be less than it. How much memory a request takes that uses one of them up is
+    /// being measured again. What is said of one item is with optimizations on a 64-bit
+    /// target.
     pub(crate) const SAFE_MAX: Self = Self {
-        // An error takes up to 3 KiB with what it is about: 0.3 GiB.
+        // An error takes up to 3 KiB with what it is about.
         errors: 100_000,
-        // What is remembered of 10,000,000 steps takes less than 0.1 GiB, and they take
-        // some tenths of a second.
+        // What is remembered of 10,000,000 steps takes little, and they take some
+        // tenths of a second.
         comparisons: 10_000_000,
         // The default. Each level takes up to 28 KiB of the stack without optimizations, and
         // 32 of them with all directives half of the 2 MiB of a thread.
         recursive_depth: 32,
         // How a selection is resolved takes up to 450 bytes. It counts for each type of the
-        // objects that it is on: 0.2 GiB.
+        // objects that it is on.
         selections: 500_000,
-        // An item takes up to 500 bytes in the document and to check it: 0.5 GiB.
+        // An item takes up to 500 bytes in the document and to check it.
         document_items: 1_000_000,
         // Only the response gets longer, and `response_bytes` ends that. The levels are
         // some of `recursive_depth`.
         introspection_depth: usize::MAX,
-        // One with a path of 32 levels takes up to 2.9 KiB: 1.4 GiB.
+        // One with a path of 32 levels takes up to 2.9 KiB.
         execution_errors: 500_000,
-        // The default. A value takes up to 180 bytes in a list of short JSON lists: 1.7 GiB.
-        // It is 290 in lists that have nothing but another list, for 2.7 GiB.
-        input_values: MAX_INPUT_VALUES,
-        // The default. A list of objects that have nothing but a field that waits takes ten
-        // times its text: 2.6 GiB. Others take up to three times theirs.
-        response_bytes: MAX_RESPONSE_BYTES,
+        // A value takes up to 180 bytes in a list of short JSON lists, and 290 in lists that
+        // have nothing but another list.
+        input_values: 10_000_000,
+        // The text takes up to twice its length while it grows. What waits to be a part of
+        // it comes on top.
+        response_bytes: 256 * 1024 * 1024,
         // They are some of `document_items`, and checked in one pass. `nested_directives`
         // is for those that run inside of each other.
         directives: usize::MAX,

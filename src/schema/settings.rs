@@ -392,7 +392,7 @@ macro_rules! shared_setters {
             self
         }
 
-        /// Set how many errors of fields a response has at most. (default: 100,000)
+        /// Set how many errors of fields a response has at most. (default: 10,000)
         ///
         /// A field that fails in each item of a list has an error for each. The
         /// operation ends with the next one, and is answered with the code
@@ -424,7 +424,7 @@ macro_rules! shared_setters {
             self
         }
 
-        /// Set how many bytes a response may have. (default: 256 MiB)
+        /// Set how many bytes a response may have. (default: 64 MiB)
         ///
         /// A short query can ask for one long text again and again, or for a list in
         /// each item of a list. The operation ends when the response gets longer than
@@ -465,7 +465,7 @@ macro_rules! shared_setters {
             self
         }
 
-        /// Set how many fields and items of a request may wait at once. (default: 16,384)
+        /// Set how many fields and items of a request may wait at once. (default: 2,048)
         ///
         /// Each that waits has a future in memory, and nothing in the response yet. While so
         /// many of them wait, no further item of a list or field of an object is begun, unless
@@ -499,7 +499,7 @@ macro_rules! shared_setters {
             self
         }
 
-        /// Set how many input values a request may read. (default: 10,000,000)
+        /// Set how many input values a request may read. (default: 250,000)
         ///
         /// The value of a variable is read wherever the variable is used, and each
         /// argument for each object whose field has it, so a request can read a lot more
@@ -544,7 +544,7 @@ macro_rules! shared_setters {
         }
 
         /// Set how many selections an operation may have with its fragments written
-        /// out. (default: 250,000)
+        /// out. (default: 50,000)
         ///
         /// A fragment counts each time it is spread, so a short query can have a lot
         /// of them. One with more is refused with the code
@@ -578,7 +578,7 @@ macro_rules! shared_setters {
             self
         }
 
-        /// Set how many items a document may have. (default: 250,000)
+        /// Set how many items a document may have. (default: 50,000)
         ///
         /// These are its operations and fragments, and what is in them, without the fragments
         /// written out: the selections, variables, arguments and directives, the items of lists,

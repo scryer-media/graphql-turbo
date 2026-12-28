@@ -52,7 +52,7 @@ fn a_document_has_so_many_items() {
     drop(document);
     assert_eq!(
         parse_query(fields(ItemBudget::DEFAULT)).unwrap_err(),
-        too_many(500_000)
+        too_many(100_000)
     );
 }
 

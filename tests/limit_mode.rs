@@ -491,7 +491,7 @@ async fn the_larger_of_a_setter_and_the_safe_maximum_is_in_force() {
     }
     query += " fragment F20 on Query { value }";
     for (schemas, strict, safe_max) in [
-        (both!(), 250_000, 500_000),
+        (both!(), 50_000, 500_000),
         (both!(.limit_selections(10)), 10, 500_000),
         (both!(.limit_selections(600_000)), 600_000, 600_000),
     ] {
@@ -838,7 +838,7 @@ async fn a_known_document_with_too_many_items_has_the_same_error() {
 /// A request that is parsed ahead of a schema has as much room as one of its mark.
 #[test]
 fn parsing_ahead_follows_the_mark() {
-    let query = format!("{{ {} }}", "a ".repeat(250_001));
+    let query = format!("{{ {} }}", "a ".repeat(50_001));
     let err = Request::new(&query).parsed_query().map(drop).unwrap_err();
     assert_eq!(err.code, Some(ErrorCode::TooManyDocumentItems));
     let mut marked = Request::new(&query).limit_mode(SafeMax);

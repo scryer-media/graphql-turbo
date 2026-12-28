@@ -247,9 +247,9 @@ async fn assert_quick(query: String) -> Vec<String> {
 
 #[tokio::test]
 async fn many_equal_fields() {
-    let query = format!("{{ dog {{ {} }} }}", "name ".repeat(50_000));
+    let query = format!("{{ dog {{ {} }} }}", "name ".repeat(49_000));
     assert_eq!(assert_quick(query).await, [""; 0]);
-    let query = format!("{{ {} }}", "dog { house { rooms } } ".repeat(20_000));
+    let query = format!("{{ {} }}", "dog { house { rooms } } ".repeat(16_000));
     assert_eq!(assert_quick(query).await, [""; 0]);
 }
 

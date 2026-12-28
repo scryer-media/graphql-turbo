@@ -159,8 +159,8 @@ fn peak_of(
     (text.len(), usize::try_from(peak).unwrap())
 }
 
-/// A response may have 256 MiB of text unless a schema says otherwise, and is to take less
-/// than 2 GiB: eight times that. These rows are as small as rows get, and take at most six
+/// A response may have 64 MiB of text unless a schema says otherwise, or 256 MiB with
+/// `LimitMode::SafeMax`, and is to take less than eight times that. These rows are as small as rows get, and take at most six
 /// and a half times their text.
 #[test]
 fn rows_that_wait_take_a_few_times_their_text() {

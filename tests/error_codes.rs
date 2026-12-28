@@ -553,7 +553,7 @@ async fn dynamic_schemas_do_the_same() {
 #[tokio::test]
 async fn too_many_directives_are_refused_by_the_limit() {
     let schema = build().limit_directives(2).finish().unwrap();
-    for count in [3, 100_000] {
+    for count in [3, 20_000] {
         let many = "@skip(if: false) ".repeat(count);
         for (query, place) in [
             (format!("{{ value {many} }}"), "the field `value`"),
@@ -675,9 +675,9 @@ async fn directives_have_a_limit_by_default() {
         assert!(response.is_ok(), "{:?}", response.errors);
     }
 
-    let query = format!("{{ value {} }}", "@around ".repeat(100_000));
+    let query = format!("{{ value {} }}", "@around ".repeat(40_000));
     assert_eq!(
         extensions(&schema, &query).await,
-        json!({"code": "DIRECTIVE_LIMIT_EXCEEDED", "limit": 32, "actual": 100_000})
+        json!({"code": "DIRECTIVE_LIMIT_EXCEEDED", "limit": 32, "actual": 40_000})
     );
 }
