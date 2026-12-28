@@ -478,9 +478,6 @@ pub(super) struct Way<'a> {
     /// Whether extensions are told of some fields of the object, or of what is in
     /// them.
     pub hooks: bool,
-    /// Whether the object is the query root, which has more fields than those
-    /// in its table.
-    pub query_root: bool,
     /// Whether the request may only ask for the schema. Then every other field is null,
     /// and nothing that could give it a value runs: no resolver, no directive and no
     /// extension.
@@ -488,11 +485,6 @@ pub(super) struct Way<'a> {
 }
 
 impl Way<'_> {
-    fn asks_for_schema(self, planned: &PlannedField) -> bool {
-        let name = planned.field.node.name.node.as_str();
-        self.query_root && matches!(name, "__schema" | "__type")
-    }
-
     #[inline(never)]
     fn unwanted(self, ctx: &Context<'_>, planned: &PlannedField) -> u32 {
         ctx.query_env.extensions.unwanted(
@@ -551,7 +543,7 @@ pub(super) fn resolve_field<'a>(
     way: Way<'a>,
     ctx: Context<'a>,
 ) -> FieldFuture<'a> {
-    if way.closed && !way.asks_for_schema(planned) {
+    if way.closed && !matches!(planned.source, Source::OfQuery(field) if field.is_introspection()) {
         return pin(async { Ok(None) });
     }
     let tells = way.tells(&ctx, planned);
@@ -629,18 +621,12 @@ async fn call_field<'a>(
     ctx: &'a Context<'a>,
     told: Option<&'a Told<'a>>,
 ) -> ServerResult<Called<'a>> {
-    if way.query_root
-        && planned.field.node.name.node.starts_with('_')
-        && let Some(field) = ctx
-            .schema_env
-            .registry
-            .query_field(&planned.field.node.name.node)
-    {
-        let value = Box::pin(resolve_query_field(object, ctx, field)).await?;
-        return Ok(Called::Done(Some(value)));
-    }
     let (found, slot) = match planned.source {
         Source::Unknown => return Ok(Called::Done(None)),
+        Source::OfQuery(field) => {
+            let value = Box::pin(resolve_query_field(object, ctx, field)).await?;
+            return Ok(Called::Done(Some(value)));
+        }
         Source::Typename => return Ok(Called::Done(Some(Value::from(way.type_name)))),
         Source::Flattened => return run_named(object, ctx, told).await.map(Called::Done),
         Source::Now(slot) | Source::Nested(slot) | Source::Held(slot) => (Found::Held, slot),

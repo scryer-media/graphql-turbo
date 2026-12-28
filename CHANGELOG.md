@@ -108,6 +108,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   out, so a directive that refuses a field did not refuse `_entities`.
 - Dynamic schemas: an error in `__type`, which may be null, makes that field null and
   has its path. The whole `data` was null, and the error had no path.
+- `__schema`, `__type`, `_entities` and `_service` are answered in every object of the
+  query type, also in one that a field returns. There they were null without an error,
+  other than in a dynamic schema.
 
 ### Added
 

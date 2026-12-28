@@ -55,7 +55,6 @@ pub(crate) async fn resolve_object<'a>(
     object: ObjectRef<'a>,
     root: Option<Root>,
 ) -> ServerResult<Value> {
-    let query_root = root == Some(Root::Query);
     let parallel = match root {
         Some(root) => root == Root::Query,
         None => !object.table().serial,
@@ -68,7 +67,6 @@ pub(crate) async fn resolve_object<'a>(
         way: Way {
             type_name: &plan.type_name,
             hooks,
-            query_root,
             closed,
         },
         each: every || hooks,
@@ -101,7 +99,7 @@ pub(crate) async fn resolve_object<'a>(
         let mut contexts = plan
             .fields
             .iter()
-            .filter(|planned| planned.is_plain() && !set.is_meta(planned))
+            .filter(|planned| planned.is_plain())
             .map(|planned| set.context(planned));
         if plan.plain == 1 {
             one = contexts.next();
@@ -1129,7 +1127,7 @@ impl<'a> Fields<'a> {
                 self.held += 1;
                 Slot::Held
             }
-            Source::Quick(slot) if !set.apart(planned) && !set.is_meta(planned) => {
+            Source::Quick(slot) if !set.apart(planned) => {
                 let ctx = set.context(planned);
                 let out = beside(&mut self.beside, set.plan, set.scope.spent());
                 let from = out.mark();
@@ -1290,11 +1288,6 @@ impl<'a> Set<'a> {
         }
     }
 
-    /// Whether the field may be one that every schema has.
-    fn is_meta(&self, planned: &PlannedField) -> bool {
-        self.way.query_root && planned.field.node.name.node.starts_with('_')
-    }
-
     /// The resolver of a field that has one. `contexts` are those of the plain
     /// fields, in order. When there are none, these are resolved like others.
     // As with `write_leaf`, a call for each field takes longer than this does.
@@ -1306,7 +1299,6 @@ impl<'a> Set<'a> {
     ) -> Resolver<'a> {
         if let Source::Call(slot) | Source::Ready(slot) = planned.source
             && planned.is_plain()
-            && !self.is_meta(planned)
             && let Some(ctx) = contexts.next()
             && let Some(ObjectRef::Dyn(part)) = part_of(self.object, planned)
         {
@@ -1348,7 +1340,7 @@ impl<'a> Set<'a> {
                 }
                 Ok(Some(Resolver::Whole(self.resolve(planned))))
             }
-            Source::Quick(slot) if !self.is_meta(planned) => {
+            Source::Quick(slot) => {
                 let ctx = scope.context(self.ctx.path_node.as_ref(), planned);
                 write_quick(&self.object, planned, slot, scope, &ctx, out).map_err(|err| *err)?;
                 Ok(None)

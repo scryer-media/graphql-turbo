@@ -197,9 +197,16 @@ impl<'a> WriteScope<'a> {
     ) -> ServerResult<Plan> {
         let ty = self.schema_env.registry.types.get_key_value(type_name);
         let (known_name, ty) = ty.unzip();
+        let registry = &self.schema_env.registry;
+        let is_query = type_name == registry.query_type;
         let add = |fields: &mut Vec<PlannedField>, field: Positioned<Field>| {
             let key = Key::new(&field.node.response_key().node, fields.is_empty());
             let mut planned = plan_field(object, key, field);
+            // These come before what the object has by the name.
+            if is_query && let Some(field) = registry.query_field(&planned.field.node.name.node) {
+                planned.source = Source::OfQuery(field);
+                planned.guard = false;
+            }
             let field = ty.and_then(|ty| ty.field_by_name(&planned.field.node.name.node));
             planned.nullable = field.is_some_and(|field| !field.ty.ends_with('!'));
             planned.types = field.map_or(0, |field| self.types_in(field));

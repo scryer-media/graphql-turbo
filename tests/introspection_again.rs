@@ -126,3 +126,125 @@ async fn an_error_in_a_type_leaves_the_other_fields_of_a_dynamic_schema() {
         )
     );
 }
+
+struct Root;
+
+#[Object(name = "Query")]
+impl Root {
+    async fn ok(&self) -> bool {
+        true
+    }
+
+    async fn again(&self) -> Option<Root> {
+        Some(Root)
+    }
+
+    async fn all(&self) -> Vec<Root> {
+        vec![Root, Root]
+    }
+
+    #[graphql(entity)]
+    async fn thing(&self, id: ID) -> Thing {
+        Thing { id }
+    }
+}
+
+#[derive(SimpleObject)]
+struct Thing {
+    id: ID,
+}
+
+#[tokio::test]
+async fn the_query_in_a_field_answers_for_the_schema_too() {
+    let schema = Schema::new(Root, EmptyMutation, EmptySubscription).unwrap();
+    let query = r#"{
+        again { __schema { queryType { name } } t: __type(name: "Thing") { name } ok }
+        __schema { queryType { kind } }
+        all { __type(name: "Query") { name } again { __typename __schema { __typename } } }
+    }"#;
+    let one = value!({
+        "__type": { "name": "Query" },
+        "again": { "__typename": "Query", "__schema": { "__typename": "__Schema" } },
+    });
+    let expected = value!({
+        "again": {
+            "__schema": { "queryType": { "name": "Query" } },
+            "t": { "name": "Thing" },
+            "ok": true,
+        },
+        "__schema": { "queryType": { "kind": "OBJECT" } },
+        "all": [one.clone(), one],
+    });
+    for _ in 0..3 {
+        let response = schema.execute(query).await;
+        assert_eq!(response.into_result().unwrap().data, expected);
+    }
+}
+
+#[tokio::test]
+async fn the_query_in_a_field_has_entities_and_the_service() {
+    let schema = Schema::new(Root, EmptyMutation, EmptySubscription).unwrap();
+    let query = r#"{ again {
+        _entities(representations: [{ __typename: "Thing", id: "7" }]) { ... on Thing { id } }
+        _service { __typename }
+    } }"#;
+    assert_eq!(
+        schema.execute(query).await.into_result().unwrap().data,
+        value!({ "again": {
+            "_entities": [{ "id": "7" }],
+            "_service": { "__typename": "_Service" },
+        } })
+    );
+}
+
+#[tokio::test]
+async fn the_query_in_a_field_keeps_to_the_mode() {
+    let schema = Schema::new(Root, EmptyMutation, EmptySubscription).unwrap();
+    let query = r#"{ ok again { ok __type(name: "Query") { name } } }"#;
+    let response = schema
+        .execute(Request::new(query).disable_introspection())
+        .await;
+    assert_eq!(
+        response.data,
+        value!({ "ok": true, "again": { "ok": true, "__type": null } })
+    );
+    assert_eq!(response.errors.len(), 1);
+    assert_eq!(
+        response.errors[0].code,
+        Some(ErrorCode::IntrospectionDisabled)
+    );
+    assert_eq!(response.errors[0].path(), path(&["again", "__type"]));
+
+    let query = "{ ok again { ok __schema { __typename } } }";
+    let response = schema
+        .execute(Request::new(query).disable_introspection())
+        .await;
+    assert_eq!(response.data, value!({ "ok": true, "again": null }));
+    assert_eq!(response.errors.len(), 1);
+
+    let response = schema
+        .execute(Request::new(query).introspection_only())
+        .await;
+    assert_eq!(
+        response.into_result().unwrap().data,
+        value!({ "ok": null, "again": null })
+    );
+}
+
+#[tokio::test]
+async fn an_error_in_a_type_leaves_the_other_fields() {
+    let schema = Schema::new(Root, EmptyMutation, EmptySubscription).unwrap();
+    let query = r#"query($n: String = "Query") { ok t: __type(name: $n) { name } }"#;
+    assert_eq!(
+        with_null(&schema, query).await,
+        (value!({ "ok": true, "t": null }), path(&["t"]))
+    );
+    let query = r#"query($n: String = "Query") { again { ok __type(name: $n) { name } } }"#;
+    assert_eq!(
+        with_null(&schema, query).await,
+        (
+            value!({ "again": { "ok": true, "__type": null } }),
+            path(&["again", "__type"])
+        )
+    );
+}

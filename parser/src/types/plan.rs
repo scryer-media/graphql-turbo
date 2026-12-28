@@ -281,6 +281,8 @@ pub enum Source {
     BatchOfOne(u16),
     /// If the object has it, then in something that another resolver returns.
     Flattened,
+    /// It is one that every query object has, wherever that object is.
+    OfQuery(QueryField),
     /// The object does not have it.
     Unknown,
 }
