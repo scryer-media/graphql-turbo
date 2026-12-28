@@ -2541,11 +2541,8 @@ impl Registry {
     fn create_entity_type_and_root_field(&mut self) {
         let possible_types = self.entities();
 
-        if let MetaType::Object { fields, .. } = self
-            .types
-            .get_mut(&self.query_type)
-            .expect("missing query type")
-        {
+        // Without it the check of the roots has the error.
+        if let Some(MetaType::Object { fields, .. }) = self.types.get_mut(&self.query_type) {
             fields.insert(
                 Text::Borrowed("_service"),
                 MetaField {
@@ -2589,7 +2586,7 @@ impl Registry {
                 },
             );
 
-            if let MetaType::Object { fields, .. } = self.types.get_mut(&self.query_type).unwrap() {
+            if let Some(MetaType::Object { fields, .. }) = self.types.get_mut(&self.query_type) {
                 fields.insert(
                     Text::Borrowed("_entities"),
                     MetaField {

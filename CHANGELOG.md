@@ -120,6 +120,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `finish` of a dynamic schema with `enable_federation`, and without the query object that
+  it names, returns `SchemaError::UnknownType`. It was a panic.
 - A list whose items have a `batch` field keeps no path for each field of each item, and
   the keys of the fields count for `limit_response_bytes` before their resolvers are
   called: a response that is too long with the keys alone is refused with

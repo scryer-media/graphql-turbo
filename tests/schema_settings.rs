@@ -8,7 +8,8 @@
 
 use graphql_turbo::{
     Bytes, CustomDirective, Directive, EmptyMutation, EmptySubscription, Enum, ErrorCode, Executor,
-    ID, IntWidth, PathSegment, Request, Response, SDLExportOptions, SimpleObject, Value, Variables,
+    ID, IntWidth, PathSegment, Request, Response, SDLExportOptions, SchemaError, SimpleObject,
+    Value, Variables,
     dynamic::{self, FieldFuture, FieldValue, InputValue, TypeRef},
     value,
 };
@@ -470,4 +471,17 @@ fn all_fields_and_enum_values_are_sorted() {
             "{sdl}"
         );
     }
+}
+
+/// It was a panic, where the check of the schema has an error for it.
+#[test]
+fn federation_without_the_query_object() {
+    let schema = dynamic::Schema::build("Query", None, None).enable_federation();
+    assert_eq!(
+        schema.finish().map(drop),
+        Err(SchemaError::UnknownType {
+            at: "schema".into(),
+            name: "Query".into()
+        })
+    );
 }
