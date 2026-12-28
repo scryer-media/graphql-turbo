@@ -11,7 +11,7 @@ use graphql_turbo::http::{MultipartOptions, receive_body};
 use graphql_turbo::{
     futures_util::{FutureExt, Stream, StreamExt, stream},
     http::{
-        ClientMessage, RequestOptions, WebSocket, WebSocketProtocols, WsMessage,
+        ClientMessage, RequestOptions, WebSocket, WebSocketProtocols, WsCloseCode, WsMessage,
         parse_query_string, receive_batch_body, receive_json,
     },
     *,
@@ -524,16 +524,16 @@ pub async fn test_values_limit() {
         let list = vec!["[]"; n].join(",");
         format!(r#"{{"query":"{{a}}","variables":{{"v":[{list}]}}}}"#)
     };
-    assert!(receive(&body(400_000), options()).await.is_ok());
-    let past = receive(&body(1_000_000), options()).await.unwrap_err();
-    assert!(matches!(past, ParseRequestError::TooManyValues(1_000_000)));
+    assert!(receive(&body(240_000), options()).await.is_ok());
+    let past = receive(&body(250_000), options()).await.unwrap_err();
+    assert!(matches!(past, ParseRequestError::TooManyValues(250_000)));
     let refusal = http::RequestRefusal::from(past);
     let response = refusal.to_response().format(http::ResponseFormat::Json);
     assert_eq!(response.http_status(), 413);
     let json: serde_json::Value = serde_json::from_slice(&response.to_json()).unwrap();
     assert_eq!(
         json["errors"][0]["extensions"],
-        serde_json::json!({ "code": "TOO_MANY_INPUT_VALUES", "limit": 1_000_000 })
+        serde_json::json!({ "code": "TOO_MANY_INPUT_VALUES", "limit": 250_000 })
     );
     for (max, fits) in [(100, false), (10_000_000, true)] {
         let received = receive(&body(1_000_000), options().max_json_values(max)).await;
@@ -719,7 +719,7 @@ fn test_bad_websocket_messages() {
         r#"{"type":"ping"} hunter2"#,
     ] {
         let answers = talk(WebSocketProtocols::GraphQLWS, vec![message.to_string()]);
-        let [WsMessage::Close(4400, reason)] = &answers[..] else {
+        let [WsMessage::Close(WsCloseCode::InvalidMessage, reason)] = &answers[..] else {
             panic!("{answers:?}");
         };
         assert!(!reason.contains("hunter2"), "{reason}");

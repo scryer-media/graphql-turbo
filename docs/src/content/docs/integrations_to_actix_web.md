@@ -41,7 +41,7 @@ async fn index(
 
 ## Options
 
-[HTTP requests](http_requests.md) says which requests are accepted, what limits they have, and which status and content type a response gets. `RequestOptions` changes these. Register it with `app_data`, without a `web::Data` around it. Where there is none, a `MultipartOptions` in the `app_data` is used for the limits of uploads.
+[HTTP requests](http_requests.md) says which requests are accepted, what limits they have, and which status and content type a response gets. `RequestOptions` changes these. Register it with `app_data`, without a `web::Data` around it. `GraphQL::options` sets them for one handler, and comes before those of the application.
 
 ```rust
 # extern crate graphql_turbo;
@@ -169,6 +169,6 @@ async fn index_ws(
 }
 ```
 
-[WebSockets](websockets.md) has the protocols, the limits and the methods that change them. By default, only a web page of the same host can open a connection: see [pages of other sites](websockets.md#pages-of-other-sites).
+[WebSockets](websockets.md) has the protocols, the limits and the `WebSocketOptions` that change them. By default, only a web page of the same host can open a connection: see [pages of other sites](websockets.md#pages-of-other-sites).
 
 `GraphQL` also runs subscriptions, over HTTP. A client that prefers `multipart/mixed;boundary=graphql;subscriptionSpec=1.0` in its `Accept` header to the types of JSON gets each event as a part of the response, with the result as the `payload`: `{"payload":{"data":{"value":1}}}`. The answer to a query has one such part.

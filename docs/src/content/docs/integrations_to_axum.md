@@ -21,7 +21,7 @@ let app: Router = Router::new()
 
 ## Data of the HTTP request
 
-`GraphQL::request_data` and `GraphQLSubscription::request_data` take a function that sees what is before the body, such as the headers, the URI and the extensions that a layer has set, and puts data into the request or the connection. A resolver finds it with `Context::data`. What `on_connection_init` returns is added to that of the connection, and takes the place of what has the same type. This needs the `ws` feature for the second one:
+`GraphQL::request_data` and `GraphQLSubscription::request_data` take a function that sees what is before the body, such as the headers, the URI and the extensions that a layer has set, and puts data into the request or the connection. A resolver finds it with `Context::data`. What `WebSocketOptions::on_connection_init` returns is added to that of the connection, and takes the place of what has the same type. This needs the `ws` feature for the second one:
 
 ```rust
 # extern crate graphql_turbo_axum;
@@ -36,7 +36,7 @@ let app: Router = Router::new()
 #     }
 # }
 # let schema = Schema::build(Query, EmptyMutation, EmptySubscription).finish().unwrap();
-use graphql_turbo::{Data, Value};
+use graphql_turbo::{Data, Value, http::WebSocketOptions};
 use graphql_turbo_axum::{GraphQL, GraphQLSubscription};
 use axum::{Router, http::{header::AUTHORIZATION, request::Parts}};
 
@@ -61,7 +61,7 @@ async fn on_connection_init(payload: Value) -> Result<Data> {
 
 let subscriptions = GraphQLSubscription::new(schema.clone())
     .request_data(token)
-    .on_connection_init(on_connection_init);
+    .options(WebSocketOptions::default().on_connection_init(on_connection_init));
 let app: Router = Router::new()
     .route_service("/", GraphQL::new(schema).request_data(token))
     .route_service("/ws", subscriptions);
@@ -160,6 +160,6 @@ let app: Router = Router::new()
     .route_service("/ws", GraphQLSubscription::new(schema));
 ```
 
-[WebSockets](websockets.md) has the protocols, the limits and the methods that change them. By default, only a web page of the same host can open a connection: see [pages of other sites](websockets.md#pages-of-other-sites).
+[WebSockets](websockets.md) has the protocols, the limits and the `WebSocketOptions` that change them. By default, only a web page of the same host can open a connection: see [pages of other sites](websockets.md#pages-of-other-sites).
 
 `GraphQL` also runs subscriptions, over HTTP. A client that prefers `multipart/mixed;boundary=graphql;subscriptionSpec=1.0` in its `Accept` header to the types of JSON gets each event as a part of the response, with the result as the `payload`: `{"payload":{"data":{"value":1}}}`. The answer to a query has one such part.

@@ -24,7 +24,7 @@ use actix_web::{
 use futures_util::{Stream, StreamExt, stream};
 use graphql_turbo::{
     Context, Data, EmptyMutation, EmptySubscription, Object, Schema, Subscription, Value,
-    http::{OriginPolicy, RequestOptions},
+    http::{OriginPolicy, RequestOptions, WebSocketOptions},
 };
 use graphql_turbo_actix_web::GraphQLSubscription;
 
@@ -69,18 +69,6 @@ fn frame(kind: u8, payload: &[u8]) -> Vec<u8> {
 
 fn schema() -> Schema<Query, EmptyMutation, EmptySubscription> {
     Schema::new(Query, EmptyMutation, EmptySubscription).unwrap()
-}
-
-/// The first frame of the answer to what a client sends, which is a short one.
-async fn answer(sent: Vec<u8>) -> (u8, String) {
-    let mut answers = answers(
-        &GraphQLSubscription::new(schema()),
-        Data::default(),
-        sent,
-        1,
-    )
-    .await;
-    answers.remove(0)
 }
 
 /// The first frames of the answer to a client that is the user `a`.
@@ -175,42 +163,6 @@ async fn connect(
     }
 }
 
-fn in_parts(count: usize) -> Vec<u8> {
-    let part = [b' '; 1024];
-    let mut sent = frame(TEXT, &part);
-    for _ in 1..count {
-        sent.extend(frame(CONTINUATION, &part));
-    }
-    sent.extend(frame(LAST | CONTINUATION, br#"{"type":"connection_init"}"#));
-    sent
-}
-
-#[actix_rt::test]
-async fn a_message_in_parts_has_a_limit() {
-    let ack = r#"{"type":"connection_ack"}"#.to_string();
-    assert_eq!(answer(in_parts(60)).await, (TEXT, ack));
-    let (kind, reason) = answer(in_parts(64)).await;
-    assert_eq!(kind, CLOSE, "{reason:?}");
-    assert!(reason.ends_with("The message is too large"), "{reason:?}");
-}
-
-#[actix_rt::test]
-async fn a_message_in_one_frame_has_the_same_limit() {
-    let handler = GraphQLSubscription::new(schema());
-    let init = format!("{:<100}", r#"{"type":"connection_init"}"#);
-    for kind in [TEXT, BINARY] {
-        let ask = |max| {
-            let sent = frame(LAST | kind, init.as_bytes());
-            answers_within(max, &handler, Data::default(), sent, 1)
-        };
-        let ack = r#"{"type":"connection_ack"}"#.to_string();
-        assert_eq!(ask(100).await, [(TEXT, ack)]);
-        let (kind, reason) = ask(99).await.remove(0);
-        assert_eq!(kind, CLOSE, "{reason:?}");
-        assert!(reason.ends_with("The message is too large"), "{reason:?}");
-    }
-}
-
 /// Counts its subscriptions, which say nothing.
 struct Silent(Arc<AtomicUsize>);
 
@@ -264,11 +216,10 @@ async fn many_messages_at_once_are_read_without_a_pause() {
     }
 }
 
-/// The limit is that of the options, and not one that each frame has of its own.
+/// One frame has a limit of its own, which can be as high as that of a message.
 #[actix_rt::test]
-async fn a_long_message_can_be_one_frame() {
+async fn a_frame_and_a_message_have_a_limit() {
     const MIB: usize = 1024 * 1024;
-    let handler = GraphQLSubscription::new(schema());
     let max = RequestOptions::default().max_json_size;
     let half = max / 2;
     let init = |length: usize| {
@@ -282,15 +233,30 @@ async fn a_long_message_can_be_one_frame() {
         [frame(TEXT, first), frame(LAST | CONTINUATION, last)].concat()
     };
     let in_one = |length: usize| frame(LAST | TEXT, &init(length));
-    for (sent, is_taken) in [
-        (in_one(MIB - 1), true),
-        (in_one(MIB + 1), true),
-        (in_one(max), true),
-        (in_one(max + 1), false),
-        (in_two(max), true),
-        (in_two(max + 1), false),
+    let first_said = |length: usize| {
+        let header = [
+            &[LAST | TEXT, 0x80 | 127],
+            &length.to_be_bytes()[..],
+            &[0; 4],
+        ];
+        header.concat()
+    };
+    for (frame_limit, sent, is_taken) in [
+        (MIB, in_one(MIB), true),
+        (MIB, frame(LAST | BINARY, &init(100)), true),
+        (MIB, in_one(MIB + 1), false),
+        // Nothing of the frame has to come for this.
+        (MIB, first_said(MIB + 1), false),
+        (max, in_one(max), true),
+        (max, in_one(max + 1), false),
+        (max, in_two(max), true),
+        (max, in_two(max + 1), false),
     ] {
         let length = sent.len();
+        let mut handler = GraphQLSubscription::new(schema());
+        if frame_limit != MIB {
+            handler = handler.options(WebSocketOptions::default().max_frame_size(frame_limit));
+        }
         let options = RequestOptions::default();
         let mut server = connect(options, &handler, Data::default(), sent).await;
         let first = server.next().await;
@@ -346,7 +312,8 @@ async fn a_handler_says_which_pages_it_accepts() {
         (OriginPolicy::any(), "https://other.example", 101),
         (OriginPolicy::any(), "null", 101),
     ] {
-        let handler = GraphQLSubscription::new(schema()).origin_policy(policy);
+        let handler = GraphQLSubscription::new(schema())
+            .options(WebSocketOptions::default().origin_policy(policy));
         let app = test::init_service(App::new().route("/", web::get().to(handler))).await;
         let request = upgrade()
             .insert_header(("host", "api.example"))
@@ -359,11 +326,7 @@ async fn a_handler_says_which_pages_it_accepts() {
 /// One handler has the callbacks for all of its connections.
 #[actix_rt::test]
 async fn each_connection_has_data_of_the_http_request() {
-    let handler = GraphQLSubscription::new(schema())
-        .request_data(|request, data| {
-            let user = request.headers().get("x-user");
-            data.insert(User(user.unwrap().to_str().unwrap().to_owned()));
-        })
+    let options = WebSocketOptions::default()
         .on_connection_init(|payload| async move {
             let mut data = Data::default();
             if let Value::String(session) = payload {
@@ -372,6 +335,12 @@ async fn each_connection_has_data_of_the_http_request() {
             Ok(data)
         })
         .on_ping(|_, payload| async move { Ok(payload) });
+    let handler = GraphQLSubscription::new(schema())
+        .request_data(|request, data| {
+            let user = request.headers().get("x-user");
+            data.insert(User(user.unwrap().to_str().unwrap().to_owned()));
+        })
+        .options(options);
     let ask = br#"{"type":"subscribe","id":"1","payload":{"query":"{ users }"}}"#;
     for (session, init, users) in [
         (

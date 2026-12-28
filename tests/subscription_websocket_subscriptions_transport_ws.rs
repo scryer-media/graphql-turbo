@@ -44,8 +44,10 @@ pub async fn test_subscription_ws_transport() {
     .unwrap();
 
     assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&stream.next().await.unwrap().unwrap_text())
-            .unwrap(),
+        serde_json::from_str::<serde_json::Value>(
+            &stream.next().await.unwrap().into_text().unwrap()
+        )
+        .unwrap(),
         serde_json::json!({
             "type": "connection_ack",
         }),
@@ -66,8 +68,10 @@ pub async fn test_subscription_ws_transport() {
 
     for i in 0..10 {
         assert_eq!(
-            serde_json::from_str::<serde_json::Value>(&stream.next().await.unwrap().unwrap_text())
-                .unwrap(),
+            serde_json::from_str::<serde_json::Value>(
+                &stream.next().await.unwrap().into_text().unwrap()
+            )
+            .unwrap(),
             serde_json::json!({
                 "type": "data",
                 "id": "1",
@@ -77,8 +81,10 @@ pub async fn test_subscription_ws_transport() {
     }
 
     assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&stream.next().await.unwrap().unwrap_text())
-            .unwrap(),
+        serde_json::from_str::<serde_json::Value>(
+            &stream.next().await.unwrap().into_text().unwrap()
+        )
+        .unwrap(),
         serde_json::json!({
             "type": "complete",
             "id": "1",
@@ -140,7 +146,7 @@ pub async fn test_subscription_ws_transport_with_token() {
         Some(value!({
             "type": "connection_ack",
         })),
-        serde_json::from_str(&stream.next().await.unwrap().unwrap_text()).unwrap()
+        serde_json::from_str(&stream.next().await.unwrap().into_text().unwrap()).unwrap()
     );
 
     tx.send(
@@ -163,7 +169,7 @@ pub async fn test_subscription_ws_transport_with_token() {
                 "id": "1",
                 "payload": { "data": { "values": i } },
             })),
-            serde_json::from_str(&stream.next().await.unwrap().unwrap_text()).unwrap()
+            serde_json::from_str(&stream.next().await.unwrap().into_text().unwrap()).unwrap()
         );
     }
 
@@ -172,7 +178,7 @@ pub async fn test_subscription_ws_transport_with_token() {
             "type": "complete",
             "id": "1",
         })),
-        serde_json::from_str(&stream.next().await.unwrap().unwrap_text()).unwrap()
+        serde_json::from_str(&stream.next().await.unwrap().into_text().unwrap()).unwrap()
     );
 }
 
@@ -228,7 +234,7 @@ pub async fn test_subscription_ws_transport_error() {
         Some(value!({
             "type": "connection_ack",
         })),
-        serde_json::from_str(&stream.next().await.unwrap().unwrap_text()).unwrap()
+        serde_json::from_str(&stream.next().await.unwrap().into_text().unwrap()).unwrap()
     );
 
     tx.send(
@@ -251,7 +257,7 @@ pub async fn test_subscription_ws_transport_error() {
                 "id": "1",
                 "payload": { "data": { "events": { "value": i } } },
             })),
-            serde_json::from_str(&stream.next().await.unwrap().unwrap_text()).unwrap()
+            serde_json::from_str(&stream.next().await.unwrap().into_text().unwrap()).unwrap()
         );
     }
 
@@ -268,7 +274,7 @@ pub async fn test_subscription_ws_transport_error() {
                 }],
             },
         })),
-        serde_json::from_str(&stream.next().await.unwrap().unwrap_text()).unwrap()
+        serde_json::from_str(&stream.next().await.unwrap().into_text().unwrap()).unwrap()
     );
 }
 
@@ -309,7 +315,7 @@ pub async fn test_subscription_too_many_initialisation_requests_error() {
         Some(value!({
             "type": "connection_ack",
         })),
-        serde_json::from_str(&stream.next().await.unwrap().unwrap_text()).unwrap()
+        serde_json::from_str(&stream.next().await.unwrap().into_text().unwrap()).unwrap()
     );
 
     tx.send(
@@ -328,7 +334,7 @@ pub async fn test_subscription_too_many_initialisation_requests_error() {
                 "message": "Too many initialisation requests"
             },
         })),
-        serde_json::from_str(&stream.next().await.unwrap().unwrap_text()).unwrap()
+        serde_json::from_str(&stream.next().await.unwrap().into_text().unwrap()).unwrap()
     );
 }
 
@@ -360,7 +366,7 @@ pub async fn test_query_over_websocket() {
         Some(value!({
         "type": "connection_ack",
         })),
-        serde_json::from_str(&stream.next().await.unwrap().unwrap_text()).unwrap()
+        serde_json::from_str(&stream.next().await.unwrap().into_text().unwrap()).unwrap()
     );
 
     tx.send(
@@ -382,7 +388,7 @@ pub async fn test_query_over_websocket() {
             "id": "1",
             "payload": { "data": { "value": 999 } },
         })),
-        serde_json::from_str(&stream.next().await.unwrap().unwrap_text()).unwrap()
+        serde_json::from_str(&stream.next().await.unwrap().into_text().unwrap()).unwrap()
     );
 
     assert_eq!(
@@ -390,7 +396,7 @@ pub async fn test_query_over_websocket() {
             "type": "complete",
             "id": "1",
         })),
-        serde_json::from_str(&stream.next().await.unwrap().unwrap_text()).unwrap()
+        serde_json::from_str(&stream.next().await.unwrap().into_text().unwrap()).unwrap()
     );
 }
 
@@ -423,8 +429,11 @@ pub async fn test_start_before_connection_init() {
     .unwrap();
 
     assert_eq!(
-        stream.next().await.unwrap().unwrap_close(),
-        (1011, "The handshake is not completed.".to_string())
+        stream.next().await.unwrap().into_close().unwrap(),
+        (
+            http::WsCloseCode::InternalError,
+            "The handshake is not completed.".to_string()
+        )
     );
 }
 
@@ -468,7 +477,7 @@ async fn nothing_comes_after_the_error_of_a_replaced_operation() {
         tx.unbounded_send(message.to_string()).unwrap();
     };
     let mut next = async || {
-        let text = stream.next().await.unwrap().unwrap_text();
+        let text = stream.next().await.unwrap().into_text().unwrap();
         serde_json::from_str::<serde_json::Value>(&text).unwrap()
     };
 

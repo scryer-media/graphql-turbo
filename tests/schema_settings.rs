@@ -291,6 +291,12 @@ async fn each_limit_is_the_same() {
             Some(2),
         ),
         (
+            both!(.limit_nested_selections(2)),
+            "{ me { ... { ... { value } } } }",
+            TooManyNestedSelections,
+            Some(2),
+        ),
+        (
             both!(.limit_directives(1)),
             "{ value @skip(if: false) @include(if: true) }",
             DirectiveLimitExceeded,

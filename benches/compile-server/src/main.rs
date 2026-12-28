@@ -17,6 +17,7 @@ use graphql_turbo::{
     dataloader::DataLoader,
     extensions::{Extension, ExtensionContext, ExtensionFactory, NextRequest},
     futures_util::future::BoxFuture,
+    http::WebSocketOptions,
     runtime::{TokioSpawner, TokioTimer},
 };
 use graphql_turbo_axum::{GraphQL, GraphQLSubscription};
@@ -98,7 +99,8 @@ async fn serve() -> std::result::Result<(), Box<dyn std::error::Error>> {
         )
         .route_service(
             "/ws",
-            GraphQLSubscription::new(schema).on_connection_init(login),
+            GraphQLSubscription::new(schema)
+                .options(WebSocketOptions::default().on_connection_init(login)),
         );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:8000").await?;
     axum::serve(listener, app).await?;
