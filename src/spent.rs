@@ -192,6 +192,7 @@ impl<'a> Values<'a> {
         values <= self.limit || !self.is_beyond_own(spent, values)
     }
 
+    #[inline]
     pub(crate) fn is_used_up(self) -> bool {
         self.spent.is_some_and(|spent| {
             let values = spent.values.load(Ordering::Relaxed);
@@ -220,7 +221,17 @@ impl<'a> Values<'a> {
     // library is compiled as one unit.
     #[inline(always)]
     pub(crate) fn spend(self, value: &Value) -> bool {
-        self.add(weight(value))
+        match value {
+            Value::List(_) | Value::Object(_) => self.spend_items(value),
+            _ => self.add(weight(value)),
+        }
+    }
+
+    /// Does not look into a value once all is used up. So all that is looked at is
+    /// counted, but for the one value that uses up the rest.
+    #[inline]
+    fn spend_items(self, value: &Value) -> bool {
+        !self.is_used_up() && self.add(weight_of_items(value))
     }
 
     /// Counts a literal without the values of its variables.
@@ -228,7 +239,15 @@ impl<'a> Values<'a> {
     // library is compiled as one unit.
     #[inline(always)]
     pub(crate) fn spend_literal(self, value: &InputValue) -> bool {
-        self.add(literal_weight(value))
+        match value {
+            InputValue::List(_) | InputValue::Object(_) => self.spend_literal_items(value),
+            _ => self.add(literal_weight(value)),
+        }
+    }
+
+    #[inline]
+    fn spend_literal_items(self, value: &InputValue) -> bool {
+        !self.is_used_up() && self.add(literal_weight_of_items(value))
     }
 
     #[cold]
@@ -258,7 +277,17 @@ pub(crate) fn weight(value: &Value) -> usize {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many values of lists were weighed.
+    static WEIGHED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn weight_of_items(value: &Value) -> usize {
+    #[cfg(test)]
+    if let Value::List(items) = value {
+        WEIGHED.with(|weighed| weighed.set(weighed.get() + items.len()));
+    }
     match value {
         Value::List(items) => 1 + items.iter().map(weight).sum::<usize>(),
         // The name of a field takes about as much as a value.
@@ -368,4 +397,81 @@ fn length_of(error: &ServerError) -> usize {
     let extensions = error.extensions().iter();
     let extensions = extensions.map(|(name, value)| name.len() + 4 + value.json_len());
     AROUND + error.message.len() + path.sum::<usize>() + extensions.sum::<usize>()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use futures_util::FutureExt;
+
+    use super::*;
+    use crate::{EmptyMutation, EmptySubscription, Object, Request, Schema, value};
+
+    /// Reads a list of so many numbers in so many fields, and says how many were
+    /// weighed for it.
+    fn weighed_for(field: &str, uses: usize, numbers: usize, last: &str) -> (Response, usize) {
+        /// How often the complexity of `last` was calculated.
+        static LAST: AtomicUsize = AtomicUsize::new(0);
+
+        struct Query;
+
+        #[Object(crate = "crate")]
+        impl Query {
+            async fn sum(&self, numbers: Vec<i32>) -> Option<i32> {
+                Some(numbers.into_iter().sum())
+            }
+
+            #[graphql(complexity = "numbers.len() * 0 + child_complexity")]
+            async fn weighed(&self, numbers: Vec<i32>) -> Option<usize> {
+                Some(numbers.len())
+            }
+
+            #[graphql(complexity = "LAST.fetch_add(1, Ordering::Relaxed) * 0")]
+            async fn last(&self) -> usize {
+                LAST.load(Ordering::Relaxed)
+            }
+        }
+
+        let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+            .limit_input_values(0)
+            .finish()
+            .unwrap();
+        let fields = (0..uses).map(|n| format!("a{n}: {field}(numbers: $n) "));
+        let query = format!(
+            "query($n: [Int!]!) {{ {} {last} }}",
+            fields.collect::<String>()
+        );
+        let variables = Variables::from_value(value!({ "n": (vec![1; numbers]) }));
+        let request = Request::new(query).variables(variables);
+        WEIGHED.with(|weighed| weighed.set(0));
+        let response = schema.execute(request).now_or_never().unwrap();
+        if last == "last" {
+            assert_eq!(LAST.load(Ordering::Relaxed), 0);
+        }
+        (response, WEIGHED.with(std::cell::Cell::get))
+    }
+
+    /// Once for what the request has, once for the field that may read it and once for
+    /// the first that may not.
+    #[test]
+    fn nothing_is_weighed_once_all_is_used_up() {
+        let (response, weighed) = weighed_for("sum", 50, 10_000, "");
+        assert_eq!(response.errors.len(), 49);
+        let code = Some(ErrorCode::TooManyInputValues);
+        assert!(response.errors.iter().all(|err| err.code == code));
+        let data = response.data.into_json().unwrap();
+        assert_eq!(data["a0"], 10_000);
+        assert_eq!(data["a49"], serde_json::Value::Null);
+        assert_eq!(weighed, 30_000);
+    }
+
+    #[test]
+    fn the_complexity_ends_once_all_is_used_up() {
+        let (response, weighed) = weighed_for("weighed", 50, 10_000, "last");
+        assert_eq!(response.errors.len(), 1);
+        assert_eq!(response.errors[0].code, Some(ErrorCode::TooManyInputValues));
+        assert_eq!(response.data, Value::Null);
+        assert_eq!(weighed, 30_000);
+    }
 }

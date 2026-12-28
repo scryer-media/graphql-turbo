@@ -165,6 +165,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   16 values was not counted at all, so a list of 14 numbers, or a text of 900 bytes, could
   be read for any number of objects. A schema that sets a low limit may refuse requests that
   it did not: a number in an argument now counts 1 for each object whose field has it.
+- Once a request read as many input values as `limit_input_values` allows, no further list
+  or object is looked at for its size. Each field that had such a variable as an argument
+  went through all of it, only to be refused. The complexity is not calculated any further
+  either: the request is refused with the one error `TOO_MANY_INPUT_VALUES`, which now has
+  the location of the argument.
 
 ### Added
 

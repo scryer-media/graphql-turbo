@@ -450,6 +450,8 @@ impl<'a> Walk<'a, '_> {
             _ => None,
         };
         measure.complexity = match computed {
+            // None of the others may read its arguments either.
+            Some(Err(err)) if self.ctx.values.is_used_up() => return Err(err),
             Some(computed) => {
                 self.computed = true;
                 computed.unwrap_or_else(|err| {
