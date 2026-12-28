@@ -342,6 +342,7 @@ impl<'a> WriteScope<'a> {
             }
             let field = ty.and_then(|ty| ty.field_by_name(&planned.field.node.name.node));
             planned.nullable = field.is_some_and(|field| !field.ty().ends_with('!'));
+            planned.takes = field.is_none_or(MetaField::has_args);
             planned.types = field.map_or(0, |field| self.types_in(field));
             planned.moves = fields.last().map_or(&[][..], |last| &last.parts) != &*planned.parts;
             fields.push(planned);
@@ -656,6 +657,7 @@ fn plan_field(
         guard: false,
         guard_once: false,
         nullable: false,
+        takes: true,
         types: 0,
         settled: Settled::default(),
         unwanted: AtomicU64::new(0),

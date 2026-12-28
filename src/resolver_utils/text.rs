@@ -14,7 +14,7 @@ use graphql_turbo_value::Value as InputValue;
 
 use crate::{
     Context, ErrorCode, ServerError, Value, context::is_same_name, parser::types::Field,
-    resolver_utils::args,
+    resolver_utils::some_args,
 };
 
 /// What a query gives for an argument.
@@ -69,15 +69,18 @@ fn given<'a>(ctx: &Context<'a>, name: &str) -> Given<'a> {
 #[cold]
 #[inline(never)]
 fn refused(ctx: &Context<'_>, name: &str) -> Box<ServerError> {
-    args::<(String,)>(ctx, &[name]).err().unwrap_or_else(|| {
-        let message = "The argument is not what it was";
-        let pos = Some(ctx.item.pos);
-        Box::new(ServerError::coded(
-            ErrorCode::InternalServerError,
-            message,
-            pos,
-        ))
-    })
+    // It is counted once more, so what was refused for that is refused again.
+    some_args::<(String,)>(ctx, &[name])
+        .err()
+        .unwrap_or_else(|| {
+            let message = "The argument is not what it was";
+            let pos = Some(ctx.item.pos);
+            Box::new(ServerError::coded(
+                ErrorCode::InternalServerError,
+                message,
+                pos,
+            ))
+        })
 }
 
 /// A `&str` argument.

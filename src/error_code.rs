@@ -175,7 +175,7 @@ wire_names! {
     /// [`SelectionField`](crate::SelectionField), than there is room for in what
     /// `limit_response_bytes` allows. The extensions have the `limit`.
     TooManyLookaheadSelections = "TOO_MANY_LOOKAHEAD_SELECTIONS",
-    /// The arguments of a request take more values than `limit_input_values`
+    /// The arguments of a request take more values at once than `limit_input_values`
     /// allows, or its JSON has more than `max_json_values` does. The extensions have
     /// the `limit`.
     TooManyInputValues = "TOO_MANY_INPUT_VALUES",
@@ -299,7 +299,7 @@ wire_names! {
     FieldComparisons = "FIELD_COMPARISONS",
     /// The errors of the validation, of `limit_validation_errors`.
     ValidationErrors = "VALIDATION_ERRORS",
-    /// The values that the arguments of a request take, of `limit_input_values`.
+    /// The values that the arguments of a request take at once, of `limit_input_values`.
     InputValues = "INPUT_VALUES",
     /// The errors of fields, of `limit_execution_errors`.
     ExecutionErrors = "EXECUTION_ERRORS",

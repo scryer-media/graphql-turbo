@@ -6,7 +6,6 @@
 
 #![cfg(feature = "dynamic-schema")]
 
-use futures_util::FutureExt;
 use graphql_turbo::{
     EmptyMutation, EmptySubscription, Enum, ErrorCode, ID, InputObject, InputType, InputValueError,
     InputValueResult, Name, Object, OneofObject, Request, Response, Scalar, ScalarType,
@@ -128,6 +127,7 @@ impl Query {
     }
 
     async fn name(&self, of: Option<String>) -> String {
+        tokio::task::yield_now().await;
         text(of)
     }
 
@@ -140,6 +140,7 @@ impl Query {
     }
 
     async fn ints(&self, of: Option<Vec<i32>>) -> String {
+        tokio::task::yield_now().await;
         text(of)
     }
 
@@ -180,7 +181,11 @@ fn made_at_run_time() -> dynamic::SchemaBuilder {
     fn show(ctx: ResolverContext<'_>) -> FieldFuture<'_> {
         let value = ctx.args.get("of");
         let value = value.map_or(Value::Null, |value| shown(value.as_value()));
-        FieldFuture::from_value(Some(value.to_string().into()))
+        // It holds its argument while the others are asked.
+        FieldFuture::new(async move {
+            tokio::task::yield_now().await;
+            Ok(Some(Value::from(value.to_string())))
+        })
     }
     let named = TypeRef::named;
     let int = || named(TypeRef::INT);
@@ -257,10 +262,13 @@ fn both(mode: ValidationMode, limit: usize, query: &str, variables: &Value) -> [
         .limit_input_values(limit)
         .finish()
         .unwrap();
-    [
-        built.execute(request()).now_or_never().unwrap(),
-        made.execute(request()).now_or_never().unwrap(),
-    ]
+    let runtime = tokio::runtime::Builder::new_current_thread().build();
+    runtime.unwrap().block_on(async {
+        [
+            built.execute(request()).await,
+            made.execute(request()).await,
+        ]
+    })
 }
 /// What the field returns, or the code of each error with where it is, the path of the field,
 /// what it says, and the path to what is wrong in the value.

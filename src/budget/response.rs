@@ -18,7 +18,7 @@ impl Meter<'_> {
     #[inline]
     pub(crate) fn add_bytes(self, count: usize) {
         let bytes = &self.counters.bytes;
-        if self.is_shared {
+        if self.batch.is_some() {
             bytes.fetch_add(count, Ordering::Relaxed);
         } else {
             // One task writes the response.

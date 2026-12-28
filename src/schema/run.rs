@@ -643,9 +643,9 @@ impl Request {
     ) -> T {
         let own = (Counters::default(), Requested::default());
         let batch = self.batch();
-        let meter = batch.map_or(Meter::new(&own.0, &own.1), Batch::meter);
+        let meter = batch.map_or(Meter::new(&own.0, &own.1), |batch| batch.meter(&own.0));
         meter.add_own_values(query_bytes, &self.variables);
-        step(meter.values(limits.input_values, &self.variables))
+        step(meter.step_values(limits.input_values, &self.variables))
     }
 }
 
@@ -913,7 +913,9 @@ async fn prepare_request(
 
     let (answer, requested) = (Answer::default(), Requested::default());
     let batch = request.batch();
-    let meter = batch.map_or(Meter::new(&answer.counters, &requested), Batch::meter);
+    let meter = batch.map_or(Meter::new(&answer.counters, &requested), |batch| {
+        batch.meter(&answer.counters)
+    });
     meter.add_own_values(query_bytes, &request.variables);
     // Looked at first, so that a request without any of it does not make one.
     let has_seldom = known_schema.is_some()

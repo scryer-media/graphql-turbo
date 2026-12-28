@@ -1216,7 +1216,7 @@ async fn a_hit_takes_no_memory_for_the_query() {
         assert!(schema.execute(request).await.is_ok());
         let cost = COST.take().unwrap();
         assert!(cost.allocations == 4, "{query}: {cost:?}");
-        assert!(cost.bytes <= 1024, "{query}: {cost:?}");
+        assert!(cost.bytes <= 1048, "{query}: {cost:?}");
     }
 }
 

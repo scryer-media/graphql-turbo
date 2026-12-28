@@ -65,8 +65,9 @@ pub(crate) use container::finish;
 pub use layout::{
     ArgPlace, Args, Dropped, Fields, Given, HeldColumns, HeldField, HeldFields, HeldMore,
     HeldObject, HeldTable, NotDropped, Options, ReadColumns, ReadField, ReadFields, ReadTable,
-    Readable, Reads, Refusal, Shown, Shows, args, from_read, held, held_fields, held_table, plain,
-    plain_coded, read_fields, read_object, read_table, readable, refusal, rejected, write_object,
+    Readable, Reads, Refusal, Shown, Shows, args, begin_args, from_read, held, held_fields,
+    held_table, plain, plain_coded, read_fields, read_object, read_table, readable, refusal,
+    rejected, some_args, write_object,
 };
 #[cfg(feature = "resolvers")]
 pub(crate) use list::Told;

@@ -24,7 +24,7 @@ title: 限制
 | `limit_introspection_depth` | 2 | 无 | `INTROSPECTION_TOO_DEEP` | 内省查询中 `fields`、`interfaces`、`possibleTypes` 和 `inputFields` 列表的嵌套层数。 |
 | `limit_field_comparisons` | 1,000,000 | 10,000,000 | `TOO_MANY_FIELD_COMPARISONS` | 校验时因响应名称相同而需要比较的字段、其参数的值，以及通向这些字段的片段。在接口上选择的字段，每多一个计算其复杂度的对象就计一次；因这类对象过多而超限时，错误码为 `TOO_MANY_COMPLEXITY_CALCULATIONS`。 |
 | `limit_validation_errors` | 100 | 100,000 | `TOO_MANY_VALIDATION_ERRORS` | 响应中的校验错误。 |
-| `limit_input_values` | 250,000 | 10,000,000 | `TOO_MANY_INPUT_VALUES` | 操作或批量请求读取的、不是写在它自身之中的输入值：变量每使用一次就读取一次，参数则为每个带有该参数的字段所在的对象读取一次。为单个值补上的列表也计算在内，输入对象省略的字段所用的默认值同样计算在内。输入对象在列表、`Box` 或参数中按其 Rust 类型所占的内存计算，每 64 字节计一个。带指数的 `BigDecimal` 按展开后的位数计算。 |
+| `limit_input_values` | 250,000 | 10,000,000 | `TOO_MANY_INPUT_VALUES` | 操作或批量请求的解析函数同时持有的输入值；请求自身所含的数量不占用该限制。变量每使用一次就读取一次，参数则为每个带有该参数的字段所在的对象读取一次。解析函数结束后，其参数所占的数量即归还，可供其他字段使用。变量检查和校验各自单独计数，上限相同。为单个值补上的列表也计算在内，输入对象省略的字段所用的默认值同样计算在内。输入对象在列表、`Box` 或参数中按其 Rust 类型所占的内存计算，每 64 字节计一个。带指数的 `BigDecimal` 按展开后的位数计算。 |
 | `limit_execution_errors` | 10,000 | 500,000 | `TOO_MANY_EXECUTION_ERRORS` | 一个响应中字段的错误，或者一个批量请求的所有响应中的总数。 |
 | `limit_response_bytes` | 64 MiB | 256 MiB | `RESPONSE_TOO_LARGE` | 响应连同其错误的长度，或者一个批量请求的所有响应的总长度。Resolver [查看](context.md#选择集和-lookahead)的选择也计入其中：一个请求的前 1,048,576 个不计，之后每个计一个字节。响应本身未超限、加上这些选择才超限时，错误码为 `TOO_MANY_LOOKAHEAD_SELECTIONS`。一个 WebSocket 连接的所有未完成响应[共用该限制](websockets.md#限制)，但不会因此被拒绝。 |
 | `limit_waiting` | 2,048 | 2,048 | 无 | 一个请求（或一个批量请求）中同时等待的字段和列表项。它不会拒绝任何请求：达到该数量时，只是推迟开始对象的下一个字段或列表的下一项，响应不变。它也会限制 [`DataLoader` 的批次](dataloader.md#何时加载)大小。一个 WebSocket 连接的所有操作[共用该限制](websockets.md#限制)。 |
@@ -157,7 +157,7 @@ assert_eq!(
 # }
 ```
 
-`used` 列出所有可能导致请求被拒绝的限制；没有该项限制或数值未知时为 `null`。`wouldRefuse` 列出请求超出的模式限制，只有使用 `SafeMax` 的请求才可能出现。在批量请求中 `shared` 为 `true`：其中的选择、文档组成部分、输入值、错误和字节是各个请求到目前为止的总数。
+`used` 列出所有可能导致请求被拒绝的限制；没有该项限制或数值未知时为 `null`。`wouldRefuse` 列出请求超出的模式限制，只有使用 `SafeMax` 的请求才可能出现。在批量请求中 `shared` 为 `true`：其中的选择、文档组成部分、输入值、错误和字节是各个请求到目前为止的总数。输入值是同时持有的最大数量。
 
 在执行前就被拒绝的请求没有报告，其错误中有相应的限制。报告会告诉响应的读者一个请求最多能用多少，因此请只在开发环境中使用，或只提供给可以了解这些信息的人。如果要自行统计，请实现 `Extension::limits_used`。
 

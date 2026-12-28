@@ -8,7 +8,7 @@ use std::sync::atomic::Ordering;
 use graphql_turbo_value::{Value as InputValue, Variables};
 
 use super::{
-    Counters, Meter, Requested,
+    BatchValues, Counters, Meter, Requested,
     weight::{literal_weight, literal_weight_of_items, text_weight, weight, weight_of_items},
 };
 use crate::{ErrorCode, Pos, ServerError, Value, error::InputErrorParts};
@@ -27,7 +27,7 @@ impl<'a> Meter<'a> {
         let own = query_bytes as usize;
         let own_values = &self.requested.own_values;
         let fit = |own| u32::try_from(own).unwrap_or(u32::MAX);
-        if self.is_shared {
+        if self.batch.is_some() {
             let own = fit(own.saturating_add(weight_of_all(variables)));
             let add = |others: u32| Some(others.saturating_add(own));
             // It never fails.
@@ -37,22 +37,42 @@ impl<'a> Meter<'a> {
         }
     }
 
-    /// Counts the input values that a request with these `variables` reads.
+    /// Counts the input values that the fields of a request with these `variables` hold.
     #[inline]
     pub(crate) fn values(self, limit: usize, variables: &'a Variables) -> Values<'a> {
         Values {
-            counts: Some((self.counters, self.requested)),
+            counts: Some((self.own, self.requested)),
             limit,
-            // Those of a batch are counted when it starts.
-            variables: (!self.is_shared).then_some(variables),
+            of: match self.batch {
+                None => Of::Fields(variables),
+                Some(batch) => Of::BatchFields(&batch.values),
+            },
+        }
+    }
+
+    /// Counts the input values that a step before the fields reads, which has counters of its
+    /// own. They are not kept, so this is for the time that it takes: all of them count, also
+    /// those that are gone.
+    #[inline]
+    pub(crate) fn step_values(self, limit: usize, variables: &'a Variables) -> Values<'a> {
+        let of = match self.batch {
+            None => {
+                self.own.sure_values.store(limit, Ordering::Relaxed);
+                Of::Step(variables)
+            }
+            Some(batch) => Of::BatchStep(&batch.values),
+        };
+        Values {
+            of,
+            ..self.values(limit, variables)
         }
     }
 }
 
-/// Counts the input values that are read. A value of a variable is copied wherever
-/// the variable is, a literal for each object whose field has it, and an input object
-/// has room for all fields of its type, so there can be a lot more of them than the
-/// request has.
+/// Counts the input values that are read, for as long as they are held: see
+/// [`held`](super::held). A value of a variable is copied wherever the variable is, a literal
+/// for each object whose field has it, and an input object has room for all fields of its type,
+/// so there can be a lot more of them than the request has.
 // It is read where it is, also by what counts: a copy for each argument takes longer than to
 // count one.
 #[derive(Copy, Clone)]
@@ -60,9 +80,29 @@ pub(crate) struct Values<'a> {
     /// `None` if nothing is counted.
     counts: Option<(&'a Counters, &'a Requested)>,
     limit: usize,
-    /// The variables of the request if it is not in a batch, for which
-    /// [`Meter::add_own_values`] did not count them.
-    variables: Option<&'a Variables>,
+    of: Of<'a>,
+}
+
+/// What reads the values that [`Values`] count, and with what else they count. For a request
+/// that is not in a batch that is with its variables, which [`Meter::add_own_values`] did not
+/// count for it.
+#[derive(Copy, Clone)]
+enum Of<'a> {
+    Nobody,
+    Fields(&'a Variables),
+    /// See [`Meter::step_values`].
+    Step(&'a Variables),
+    BatchFields(&'a BatchValues),
+    BatchStep(&'a BatchValues),
+}
+
+impl<'a> Of<'a> {
+    fn variables(self) -> Option<&'a Variables> {
+        match self {
+            Self::Fields(variables) | Self::Step(variables) => Some(variables),
+            Self::Nobody | Self::BatchFields(_) | Self::BatchStep(_) => None,
+        }
+    }
 }
 
 /// Says that the [`Values`] have counted what is read. What copies a value takes it, so a
@@ -92,8 +132,17 @@ impl Values<'_> {
     pub(crate) const UNCOUNTED: Self = Self {
         counts: None,
         limit: usize::MAX,
-        variables: None,
+        of: Of::Nobody,
     };
+
+    /// Whoever reads some next holds none yet.
+    #[cfg(feature = "resolvers")]
+    #[inline]
+    pub(crate) fn begin(&self) {
+        if let Some((counters, _)) = self.counts {
+            counters.begin_values();
+        }
+    }
 
     /// Counts some that are read, if there may be as many. However few they are, they may
     /// be read for each of a lot of objects.
@@ -103,34 +152,74 @@ impl Values<'_> {
         let Some((counters, requested)) = self.counts else {
             return Some(Charged(()));
         };
-        let values = if self.variables.is_some() {
-            // One task reads all values of a request that is not in a batch.
-            let values = counters
-                .values
-                .load(Ordering::Relaxed)
-                .saturating_add(count);
-            counters.values.store(values, Ordering::Relaxed);
-            values
-        } else {
-            counters
-                .values
-                .fetch_add(count, Ordering::Relaxed)
-                .saturating_add(count)
-        };
-        (values <= self.limit || !self.is_beyond_own(requested, values)).then_some(Charged(()))
+        // One task reads all values of a request.
+        let values = counters
+            .values
+            .load(Ordering::Relaxed)
+            .saturating_add(count);
+        counters.values.store(values, Ordering::Relaxed);
+        let sure = counters.sure_values.load(Ordering::Relaxed);
+        (values <= sure || self.may_have(counters, requested, values, count)).then_some(Charged(()))
+    }
+
+    /// Whether there may be as many `values`, of which the last `count` were just added. Most
+    /// requests ask this once or twice.
+    #[cold]
+    #[inline(never)]
+    fn may_have(
+        &self,
+        counters: &Counters,
+        requested: &Requested,
+        values: usize,
+        count: usize,
+    ) -> bool {
+        if let Of::BatchStep(batch) = self.of {
+            batch.checked.fetch_add(count, Ordering::Relaxed);
+        }
+        let values = self.in_all(counters, values);
+        let may_have = !self.is_beyond(requested, values);
+        match self.of {
+            Of::BatchFields(batch) => {
+                batch.most.fetch_max(values, Ordering::Relaxed);
+            }
+            Of::Fields(_) if may_have => counters.sure_values.store(values, Ordering::Relaxed),
+            Of::Fields(_) => {
+                counters.refused_values.fetch_max(values, Ordering::Relaxed);
+            }
+            Of::Nobody | Of::Step(_) | Of::BatchStep(_) => {}
+        }
+        may_have
+    }
+
+    /// How many there are of all requests that count together, if one has `values` of them.
+    fn in_all(&self, counters: &Counters, values: usize) -> usize {
+        match self.of {
+            Of::Nobody | Of::Fields(_) | Of::Step(_) => values,
+            Of::BatchFields(batch) => {
+                let held = counters.held_values.load(Ordering::Relaxed);
+                let of_all = batch.held.load(Ordering::Relaxed);
+                of_all.saturating_sub(held).saturating_add(values)
+            }
+            Of::BatchStep(batch) => batch.checked.load(Ordering::Relaxed),
+        }
     }
 
     #[inline]
     pub(crate) fn is_used_up(&self) -> bool {
         self.counts.is_some_and(|(counters, requested)| {
             let values = counters.values.load(Ordering::Relaxed);
-            values > self.limit && self.is_beyond_own(requested, values)
+            values > counters.sure_values.load(Ordering::Relaxed)
+                && self.is_beyond(requested, self.in_all(counters, values))
         })
+    }
+
+    fn is_beyond(&self, requested: &Requested, values: usize) -> bool {
+        values > self.limit && self.is_beyond_own(requested, values)
     }
 
     #[cold]
     fn is_beyond_own(&self, requested: &Requested, values: usize) -> bool {
-        let variables = self.variables.map_or(0, |variables| {
+        let variables = self.of.variables().map_or(0, |variables| {
             let known = requested.variables.load(Ordering::Relaxed);
             if known != 0 {
                 return known;
@@ -144,13 +233,22 @@ impl Values<'_> {
         values > self.limit.saturating_add(own).saturating_add(variables)
     }
 
-    /// How many were read beyond those that the request has itself, which is what the limit
-    /// is for.
+    /// How many a step has read, or the most that the fields had at once, beyond those that
+    /// the request has itself. That is what the limit is for.
     pub(crate) fn used(&self) -> usize {
         self.counts.map_or(0, |(counters, requested)| {
             let own = requested.own_values.load(Ordering::Relaxed) as usize;
-            let variables = self.variables.map_or(0, weight_of_all);
-            let values = counters.values.load(Ordering::Relaxed);
+            let variables = self.of.variables().map_or(0, weight_of_all);
+            let values = match self.of {
+                Of::Nobody => 0,
+                Of::Step(_) => counters.values.load(Ordering::Relaxed),
+                Of::BatchStep(batch) => batch.checked.load(Ordering::Relaxed),
+                Of::BatchFields(batch) => batch.most.load(Ordering::Relaxed),
+                Of::Fields(_) => {
+                    let most = counters.sure_values.load(Ordering::Relaxed);
+                    most.max(counters.refused_values.load(Ordering::Relaxed))
+                }
+            };
             values.saturating_sub(own).saturating_sub(variables)
         })
     }
@@ -245,7 +343,7 @@ mod tests {
 
     use super::*;
     use crate::budget::weight::WEIGHED;
-    use crate::{EmptyMutation, EmptySubscription, Name, Object, Request, Response, Schema, value};
+    use crate::{EmptyMutation, EmptySubscription, Object, Request, Response, Schema, value};
 
     /// Reads a list of so many numbers in so many fields, and says how many were
     /// weighed for it.
@@ -291,23 +389,13 @@ mod tests {
         (response, WEIGHED.with(std::cell::Cell::get))
     }
 
-    /// Once for what the request has, once for the field that may read it and once for
-    /// the first that may not.
+    /// Each resolver returns before the next one reads the same list: at no time is there more
+    /// than the request has itself. What it has is weighed once.
     #[test]
-    fn nothing_is_weighed_once_all_is_used_up() {
+    fn what_a_resolver_gave_back_is_there_for_the_next() {
         let (response, weighed) = weighed_for("sum", 50, 10_000, "");
-        assert_eq!(response.errors.len(), 49);
-        let code = Some(ErrorCode::TooManyInputValues);
-        assert!(response.errors.iter().all(|err| err.code == code));
-        let Value::Rendered(data) = &response.data else {
-            panic!("the data is not rendered");
-        };
-        let Value::Object(data) = data.to_value().unwrap() else {
-            panic!("the data is no object");
-        };
-        assert_eq!(data[&Name::new("a0")], Value::from(10_000));
-        assert_eq!(data[&Name::new("a49")], Value::Null);
-        assert_eq!(weighed, 30_000);
+        assert_eq!(response.errors, []);
+        assert!(weighed <= 51 * 10_000, "{weighed}");
     }
 
     #[test]

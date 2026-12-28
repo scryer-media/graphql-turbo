@@ -28,8 +28,8 @@ use crate::{
     Error, ErrorCode, InputType, InputValueError, Lookahead, Name, OneofObjectType, OutputType,
     PathSegment, Pos, Positioned, Response, Result, ServerError, ServerResult, UploadValue, Value,
     budget::{
-        Answer, Batch, Charged, Counters, Meter, Peers, Requested, Values, connection::Answering,
-        text_weight,
+        Answer, Batch, Charged, Counters, HeldValues, Meter, Peers, Requested, Values,
+        connection::Answering, text_weight,
     },
     document_cache::Prepared,
     error::{InputErrorParts, input_server_error},
@@ -196,7 +196,7 @@ impl QueryEnv {
             return Meter::new(&event.counters, &self.0.requested);
         }
         match self.0.peers.as_deref().and_then(Peers::batch) {
-            Some(batch) => batch.meter(),
+            Some(batch) => batch.meter(&self.0.answer.counters),
             None => Meter::new(&self.0.answer.counters, &self.0.requested),
         }
     }
@@ -205,6 +205,27 @@ impl QueryEnv {
     #[inline]
     pub(crate) fn counters(&self) -> &Counters {
         self.meter().counters
+    }
+
+    /// Whoever reads arguments next holds none yet.
+    #[inline]
+    pub(crate) fn begin_values(&self) {
+        self.answer().counters.begin_values();
+    }
+
+    /// What resolvers hold of the request, and of its batch if it is in one.
+    #[cfg(test)]
+    pub(crate) fn held_values(&self) -> Vec<usize> {
+        let batch = self.0.peers.as_deref().and_then(Peers::batch);
+        let batch = batch.map(Batch::held_values);
+        let own = self.answer().counters.held_values();
+        std::iter::once(own).chain(batch).collect()
+    }
+
+    /// What was read since then, which counts for as long as there is what this gives.
+    pub(crate) fn hold_values(&self) -> HeldValues<'_> {
+        let batch = self.0.peers.as_deref().and_then(Peers::batch);
+        HeldValues::new(&self.answer().counters, batch)
     }
 
     /// What the request counts for as long as it goes on.

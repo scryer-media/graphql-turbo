@@ -198,6 +198,8 @@ pub struct PlannedField {
     /// Whether the field may be `null`: then it is when there is an error in
     /// it, and otherwise the object it is in fails with it.
     pub nullable: bool,
+    /// Whether it has arguments that its resolver may read, or there is no telling.
+    pub takes: bool,
     /// How many types of objects there may be in it: those that the type it has
     /// in the schema stands for. Zero if there is no telling, as for a Rust type
     /// that is not from the macros and may give any object.

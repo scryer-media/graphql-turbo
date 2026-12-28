@@ -46,6 +46,8 @@ impl Query {
     }
 
     async fn sum(&self, numbers: Vec<i32>) -> Option<i32> {
+        // It holds its argument while the others are asked.
+        tokio::task::yield_now().await;
         Some(numbers.into_iter().sum())
     }
 
@@ -112,6 +114,7 @@ fn query() -> dynamic::Object {
         .field(
             dynamic::Field::new("sum", TypeRef::named(TypeRef::INT), |ctx| {
                 FieldFuture::new(async move {
+                    tokio::task::yield_now().await;
                     let mut sum = 0;
                     for number in ctx.args.try_get("numbers")?.list()?.iter() {
                         sum += number.i64()?;

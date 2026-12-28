@@ -15,6 +15,7 @@ use crate::{
     Context, Error, ErrorCode, Guard, InputType, JsonWriter, Name, Number, OutputType, ScalarType,
     ServerError, ServerResult, Value,
     base::ResolverError,
+    budget::HeldValues,
     context::Argument,
     resolver_utils::{
         ContainerType, HeldObject, ObjectRef,
@@ -22,7 +23,7 @@ use crate::{
         layout::{Shows, Slice},
         list::Items,
         not_finite,
-        pinned::{Pinned, keep, pin},
+        pinned::{Pinned, keep, pin, pin_waiter},
     },
     types::ShortScalar,
 };
@@ -634,6 +635,46 @@ enum Waits<'a> {
     Guard(Pinned<dyn Future<Output = crate::Result<()>> + Send + 'a>),
 }
 
+/// The future of a resolver with what it holds of its arguments. It is asked as one that may
+/// fail: few wait and have some, so there is nothing to look at for the others.
+struct HoldsValues<'a> {
+    /// Dropped before what it holds is given back.
+    future: Waiting<'a>,
+    held: HeldValues<'a>,
+}
+
+impl<'a> Waiting<'a> {
+    /// Counts what was read for it, until it is dropped. It is of a resolver that was just
+    /// called, or that has just been polled for the first time.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn holds(self, ctx: &'a Context<'a>) -> Self {
+        let held = ctx.query_env.hold_values();
+        if held.is_empty() {
+            return self;
+        }
+        self.may_hold(held)
+    }
+
+    /// The same for one that may read more while it is polled.
+    fn may_hold(self, held: HeldValues<'a>) -> Self {
+        Self(Waits::Fallible(pin_waiter(HoldsValues {
+            future: self,
+            held,
+        })))
+    }
+}
+
+impl<'a> Wait<'a, Fallible> for HoldsValues<'a> {
+    fn poll_returned(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> Poll<Outcome<'a>> {
+        let Self { future, held } = &mut *self;
+        held.during(|| Pin::new(future).poll(cx))
+    }
+}
+
 impl<'a> Future for Waiting<'a> {
     type Output = Outcome<'a>;
 
@@ -679,6 +720,27 @@ impl<'a> Call<'a> {
     #[inline]
     pub(crate) fn waits_fallible(future: Pinned<Waiter<'a, Fallible>>) -> Self {
         Self(Called::Later(Waiting(Waits::Fallible(future))))
+    }
+
+    /// Calls a resolver that takes arguments. What it has read is given back when it is done.
+    pub(super) fn holding(ctx: &'a Context<'a>, call: impl FnOnce() -> Self) -> Self {
+        ctx.query_env.begin_values();
+        match call().0 {
+            Called::Later(future) => Self(Called::Later(future.holds(ctx))),
+            called => Self(called),
+        }
+    }
+
+    /// The same for its guard, which may read some of them, and does so when it is polled.
+    pub(super) fn guard_holding(ctx: &'a Context<'a>, call: impl FnOnce() -> Self) -> Self {
+        ctx.query_env.begin_values();
+        match call().0 {
+            Called::Later(future) => {
+                let held = ctx.query_env.hold_values();
+                Self(Called::Later(future.may_hold(held)))
+            }
+            called => Self(called),
+        }
     }
 
     /// What is to be in the response is there.

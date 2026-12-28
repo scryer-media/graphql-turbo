@@ -97,7 +97,7 @@ impl Arg<'_> {
             (None, None) => {
                 let ty = self.ty;
                 return code! {[crate_name, ty, name, fail]
-                    match #crate_name::resolver_utils::args::<(#ty,)>(__ctx, &[#name]) {
+                    match #crate_name::resolver_utils::some_args::<(#ty,)>(__ctx, &[#name]) {
                         ::std::result::Result::Ok((value,)) => value,
                         #fail
                     }
@@ -292,8 +292,10 @@ impl Method<'_> {
             // into at once.
             let value = arg.value(crate_name, &outcome);
             let call = quote_spanned!(self.at=> self.#ident(__ctx, #value));
-            return code!([crate_name, constructor, sent, call]
-                #crate_name::resolver_utils::#constructor(#sent #call));
+            return code! {[crate_name, constructor, sent, call] {
+                #crate_name::resolver_utils::begin_args(__ctx);
+                #crate_name::resolver_utils::#constructor(#sent #call)
+            }};
         }
         let args = self.idents();
         let call = quote_spanned!(self.at=> self.#ident(__ctx, #(#args),*));
@@ -310,7 +312,7 @@ impl Method<'_> {
         {
             // Variables after a `let` would be code to drop them, for a call that they
             // are moved into at once.
-            let read = args_at_once(crate_name, &self.args);
+            let read = args_at_once(crate_name, "args", &self.args);
             let args = self.idents();
             return code! {[read, call, crate_name; args]
                 match #read {
@@ -320,7 +322,11 @@ impl Method<'_> {
             };
         }
         let read = read_args(crate_name, &outcome, &self.args);
-        code!([read, call] { #read #call })
+        code! {[crate_name, read, call] {
+            #crate_name::resolver_utils::begin_args(__ctx);
+            #read
+            #call
+        }}
     }
 
     /// The proof that its future is `Send`, for one that is not proven with others.
@@ -1136,11 +1142,13 @@ fn name_of(name: &str, cfg: &[Attribute]) -> TokenStream {
     }
 }
 
-/// The call of the library that reads these arguments, all of them plain ones.
-fn args_at_once(crate_name: &syn::Path, args: &[Arg<'_>]) -> TokenStream {
+/// The call of the function of the library that reads these arguments, all of them plain ones:
+/// `args` for all that a field has, or `some_args`.
+fn args_at_once(crate_name: &syn::Path, function: &str, args: &[Arg<'_>]) -> TokenStream {
     let types = args.iter().map(|arg| arg.ty).collect::<Vec<_>>();
     let names = args.iter().map(|arg| &arg.name).collect::<Vec<_>>();
-    code!([crate_name; types, names] #crate_name::resolver_utils::args::<(#(#types,)*)>(__ctx, &[#(#names),*]))
+    let function = Ident::new(function, Span::call_site());
+    code!([crate_name, function; types, names] #crate_name::resolver_utils::#function::<(#(#types,)*)>(__ctx, &[#(#names),*]))
 }
 
 /// Reads arguments into variables of their names, or returns an `outcome` from the
@@ -1167,7 +1175,7 @@ pub fn read_args(crate_name: &syn::Path, outcome: &Ident, args: &[Arg<'_>]) -> T
             continue;
         }
         let (now, later) = rest.split_at(count);
-        let values = args_at_once(crate_name, now);
+        let values = args_at_once(crate_name, "some_args", now);
         let names = now.iter().map(Arg::variable).collect::<Vec<_>>();
         let odd = names.iter().find_map(|name| odd_name(name));
         read.extend(code! {[odd, values, crate_name, outcome; names]
