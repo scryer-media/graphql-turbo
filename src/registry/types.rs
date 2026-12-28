@@ -552,7 +552,8 @@ mod tests {
     #[cfg(target_pointer_width = "64")]
     fn types_are_small() {
         assert_eq!(size_of::<MetaTypeAbout>(), 72);
-        assert_eq!(size_of::<MetaType>(), 160);
+        // 152 where nothing in it is aligned to 16 bytes, as on x86-64.
+        assert!(matches!(size_of::<MetaType>(), 152 | 160));
     }
 
     /// Only a part that is set takes a box, and it can be taken back.
