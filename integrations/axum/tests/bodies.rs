@@ -22,7 +22,7 @@ use axum::{
 use flate2::{Compression, read::GzDecoder, write::GzEncoder};
 use futures_util::{Stream, StreamExt, stream};
 use graphql_turbo::{
-    EmptyMutation, LimitMode, Object, Schema, Subscription,
+    EmptyMutation, Object, Schema, Subscription,
     http::{MultipartOptions, RequestOptions},
 };
 use graphql_turbo_axum::{GraphQL, GraphQLOptions, GraphQLRequest, GraphQLResponse};
@@ -44,11 +44,6 @@ impl Numbers {
     /// One number, and then nothing for ever.
     async fn numbers(&self) -> impl Stream<Item = i32> {
         stream::iter([7]).chain(stream::pending())
-    }
-
-    /// A number and an error, and then it ends.
-    async fn few(&self) -> impl Stream<Item = graphql_turbo::Result<i32>> {
-        stream::iter([Ok(1), Err("no".into())])
     }
 }
 
@@ -88,35 +83,6 @@ fn gzip(body: &[u8]) -> Vec<u8> {
     let mut encoder = GzEncoder::new(Vec::new(), Compression::best());
     encoder.write_all(body).unwrap();
     encoder.finish().unwrap()
-}
-
-/// These are held to before there is a request that could have a mode.
-#[tokio::test]
-async fn the_limits_of_a_body_are_the_same_in_each_mode() {
-    let values = "1,".repeat(99) + "1";
-    let batch = r#"{"query":"{ value }"},"#.repeat(2) + r#"{"query":"{ value }"}"#;
-    for mode in [LimitMode::Strict, LimitMode::SafeMax] {
-        for (body, status, code) in [
-            (" ".repeat(LIMIT + 1), 413, "PAYLOAD_TOO_LARGE"),
-            (
-                format!(r#"{{"query":"{{ value }}","variables":{{"n":[{values}]}}}}"#),
-                413,
-                "TOO_MANY_INPUT_VALUES",
-            ),
-            (format!("[{batch}]"), 422, "BATCH_TOO_LARGE"),
-        ] {
-            let schema = Schema::build(Query, EmptyMutation, Numbers).limit_mode(mode);
-            let options = options().max_json_values(50).max_batch_size(2);
-            let mut service = GraphQL::new(schema.finish().unwrap()).options(options);
-            let request = Request::post("/")
-                .header("accept", ACCEPT_NEW)
-                .header("content-type", JSON);
-            let response = service.call(request.body(Body::from(body)).unwrap()).await;
-            let (sent, body) = read(response.unwrap()).await;
-            assert_eq!(sent, status, "{mode:?}: {body}");
-            assert!(body.contains(code), "{mode:?}: {body}");
-        }
-    }
 }
 
 /// What a layer that decompresses puts in place of the body: it decodes a piece
@@ -210,27 +176,6 @@ async fn the_limit_of_another_layer_is_told_apart() {
     assert!(!body.contains("limit\""), "{body}");
 }
 
-#[tokio::test]
-async fn a_compressed_body_that_nothing_decodes_is_refused() {
-    for content_type in [JSON, MULTIPART] {
-        for encoding in ["gzip", "br", "zstd", "deflate", "identity, gzip"] {
-            let body = gzip(br#"{"query":"{ value }"}"#);
-            let response = send(content_type, Some(encoding), body.into()).await;
-            assert_eq!(response.headers()["accept-encoding"], "identity");
-            assert_eq!(response.headers()["cache-control"], "no-store");
-            let (status, body) = read(response).await;
-            assert_eq!(status, 415, "{body}");
-            assert!(
-                body.contains(r#""code":"UNSUPPORTED_CONTENT_ENCODING""#),
-                "{body}"
-            );
-        }
-    }
-    let body = Body::from(r#"{"query":"{ value }"}"#);
-    let response = send(JSON, Some("identity"), body).await;
-    assert_eq!(response.status(), 200);
-}
-
 /// A layer that compresses goes by the type, and must not find a length.
 #[tokio::test]
 async fn a_streamed_part_is_sent_when_it_is_there() {
@@ -266,29 +211,6 @@ async fn a_streamed_part_is_sent_when_it_is_there() {
         .unwrap();
 }
 
-#[tokio::test]
-async fn refusals_say_whether_they_can_be_kept() {
-    for (body, status, cache_control) in [
-        (r#"{"query":"{ value }"}"#, 200, None),
-        (r#"{"query":"{ missing }"}"#, 422, Some("no-store")),
-        (r#"{"query""#, 400, Some("no-store")),
-        (
-            r#"{"extensions":{"persistedQuery":{"version":1,"sha256Hash":"00"}}}"#,
-            200,
-            Some("private, no-cache, must-revalidate"),
-        ),
-    ] {
-        let response = send(JSON, None, Body::from(body)).await;
-        assert_eq!(response.status(), status, "{body}");
-        let value = response.headers().get("cache-control");
-        assert_eq!(
-            value.map(|value| value.to_str().unwrap()),
-            cache_control,
-            "{body}"
-        );
-    }
-}
-
 type AppSchema = Schema<Query, EmptyMutation, Numbers>;
 
 async fn handler(State(schema): State<AppSchema>, request: GraphQLRequest) -> GraphQLResponse {
@@ -320,54 +242,5 @@ async fn options_are_a_layer_after_others() {
             let response = Service::call(&mut app, request).await.unwrap();
             assert_eq!(response.status(), expected);
         }
-    }
-}
-
-/// The parts are those of the protocol that the client asked for by its version.
-#[tokio::test]
-async fn each_part_has_its_response_as_the_payload() {
-    const EVENTS: &str = concat!(
-        "--graphql\r\nContent-Type: application/json\r\n\r\n",
-        r#"{"payload":{"data":{"few":1}}}"#,
-        "\r\n--graphql\r\nContent-Type: application/json\r\n\r\n",
-        r#"{"payload":{"errors":[{"message":"no","locations":[{"line":1,"column":16}],"path":["few"]}],"data":null}}"#,
-        "\r\n--graphql--\r\n",
-    );
-    const ANSWER: &str = concat!(
-        "--graphql\r\nContent-Type: application/json\r\n\r\n",
-        r#"{"payload":{"data":{"value":1}}}"#,
-        "\r\n--graphql--\r\n",
-    );
-    let post = Request::post("/")
-        .header("content-type", JSON)
-        .body(Body::from(r#"{"query":"subscription { few }"}"#));
-    let get = Request::get("/?query=%7B%20value%20%7D")
-        .header("x-graphql-turbo-preflight", "1")
-        .body(Body::empty());
-    for (request, expected) in [(post, EVENTS), (get, ANSWER)] {
-        let mut request = request.unwrap();
-        let accept = r#"multipart/mixed;boundary="graphql";subscriptionSpec="1.0""#;
-        request
-            .headers_mut()
-            .insert("accept", accept.parse().unwrap());
-        let mut service = GraphQL::new(Schema::new(Query, EmptyMutation, Numbers).unwrap());
-        let response = service.call(request).await.unwrap();
-        assert_eq!(read(response).await, (200, expected.to_string()));
-    }
-}
-
-#[tokio::test]
-async fn an_empty_parameter_is_as_good_as_none() {
-    for (parameters, status) in [
-        ("&variables=&extensions=&operationName=", 200),
-        ("&operationName=null", 422),
-    ] {
-        let request = Request::get(format!("/?query=%7Bvalue%7D{parameters}"))
-            .header("x-graphql-turbo-preflight", "1")
-            .body(Body::empty())
-            .unwrap();
-        let mut service = GraphQL::new(Schema::new(Query, EmptyMutation, Numbers).unwrap());
-        let response = service.call(request).await.unwrap();
-        assert_eq!(response.status(), status, "{parameters}");
     }
 }

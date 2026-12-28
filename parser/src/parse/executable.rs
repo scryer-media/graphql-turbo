@@ -10,7 +10,7 @@ use crate::with_stack;
 ///
 /// # Errors
 ///
-/// Fails if the query is not a valid GraphQL document, or if it has more than 250,000 items:
+/// Fails if the query is not a valid GraphQL document, or if it has more than 50,000 items:
 /// definitions, selections, variables, arguments, directives, items of lists, fields of
 /// input objects, and lists of a type. It also fails if selection sets or the lists of a type
 /// are nested deeper than 128, or lists and objects of a value deeper than 127.

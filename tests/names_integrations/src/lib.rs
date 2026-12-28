@@ -11,7 +11,7 @@
 pub mod axum {
     use graphql_turbo::{
         BoxFuture, Data, Executor, Value,
-        http::{RequestOptions, StatusCode},
+        http::{RequestOptions, StatusCode, WebSocketOptions},
     };
     use graphql_turbo_axum::{
         GraphQL, GraphQLProtocol, GraphQLRequest, GraphQLSubscription, GraphQLWebSocket,
@@ -44,7 +44,7 @@ pub mod axum {
             .request_data(data);
         let subscription = GraphQLSubscription::new(executor)
             .request_data(data)
-            .on_connection_init(accepted);
+            .options(WebSocketOptions::default().on_connection_init(accepted));
         Router::new()
             .route_service("/", query)
             .route_service("/ws", subscription)

@@ -16,7 +16,7 @@ use futures_util::{
     stream::{BoxStream, Stream, StreamExt},
 };
 use graphql_turbo::{
-    http::{WebSocketProtocols, WsMessage},
+    http::{WebSocketProtocols, WsCloseCode, WsMessage},
     runtime::TokioTimer,
     *,
 };
@@ -55,8 +55,10 @@ pub async fn test_subscription_ws_transport() {
     .unwrap();
 
     assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&stream.next().await.unwrap().unwrap_text())
-            .unwrap(),
+        serde_json::from_str::<serde_json::Value>(
+            &stream.next().await.unwrap().into_text().unwrap()
+        )
+        .unwrap(),
         serde_json::json!({
             "type": "connection_ack",
         }),
@@ -77,8 +79,10 @@ pub async fn test_subscription_ws_transport() {
 
     for i in 0..10 {
         assert_eq!(
-            serde_json::from_str::<serde_json::Value>(&stream.next().await.unwrap().unwrap_text())
-                .unwrap(),
+            serde_json::from_str::<serde_json::Value>(
+                &stream.next().await.unwrap().into_text().unwrap()
+            )
+            .unwrap(),
             serde_json::json!({
                 "type": "next",
                 "id": "1",
@@ -88,8 +92,10 @@ pub async fn test_subscription_ws_transport() {
     }
 
     assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&stream.next().await.unwrap().unwrap_text())
-            .unwrap(),
+        serde_json::from_str::<serde_json::Value>(
+            &stream.next().await.unwrap().into_text().unwrap()
+        )
+        .unwrap(),
         serde_json::json!({
             "type": "complete",
             "id": "1",
@@ -151,7 +157,7 @@ pub async fn test_subscription_ws_transport_with_token() {
         Some(value!({
             "type": "connection_ack",
         })),
-        serde_json::from_str(&stream.next().await.unwrap().unwrap_text()).unwrap()
+        serde_json::from_str(&stream.next().await.unwrap().into_text().unwrap()).unwrap()
     );
 
     tx.send(
@@ -174,7 +180,7 @@ pub async fn test_subscription_ws_transport_with_token() {
                 "id": "1",
                 "payload": { "data": { "values": i } },
             })),
-            serde_json::from_str(&stream.next().await.unwrap().unwrap_text()).unwrap()
+            serde_json::from_str(&stream.next().await.unwrap().into_text().unwrap()).unwrap()
         );
     }
 
@@ -183,7 +189,7 @@ pub async fn test_subscription_ws_transport_with_token() {
             "type": "complete",
             "id": "1",
         })),
-        serde_json::from_str(&stream.next().await.unwrap().unwrap_text()).unwrap()
+        serde_json::from_str(&stream.next().await.unwrap().into_text().unwrap()).unwrap()
     );
 
     let (mut tx, rx) = mpsc::unbounded();
@@ -205,7 +211,7 @@ pub async fn test_subscription_ws_transport_with_token() {
         Some(value!({
             "type": "connection_ack",
         })),
-        serde_json::from_str(&stream.next().await.unwrap().unwrap_text()).unwrap()
+        serde_json::from_str(&stream.next().await.unwrap().into_text().unwrap()).unwrap()
     );
 
     tx.send(
@@ -228,7 +234,7 @@ pub async fn test_subscription_ws_transport_with_token() {
                 "id": "1",
                 "payload": { "data": { "values": i } },
             })),
-            serde_json::from_str(&stream.next().await.unwrap().unwrap_text()).unwrap()
+            serde_json::from_str(&stream.next().await.unwrap().into_text().unwrap()).unwrap()
         );
     }
 
@@ -237,7 +243,7 @@ pub async fn test_subscription_ws_transport_with_token() {
             "type": "complete",
             "id": "1",
         })),
-        serde_json::from_str(&stream.next().await.unwrap().unwrap_text()).unwrap()
+        serde_json::from_str(&stream.next().await.unwrap().into_text().unwrap()).unwrap()
     );
 }
 
@@ -275,7 +281,7 @@ async fn what_the_client_says_is_who_it_is() {
         tx.unbounded_send(message.to_string()).unwrap();
     }
     assert!(socket.next().await.is_some());
-    let answer = socket.next().await.unwrap().unwrap_text();
+    let answer = socket.next().await.unwrap().into_text().unwrap();
     assert!(answer.contains("[2,1]"), "{answer}");
 }
 
@@ -331,7 +337,7 @@ pub async fn test_subscription_ws_transport_error() {
         Some(value!({
             "type": "connection_ack",
         })),
-        serde_json::from_str(&stream.next().await.unwrap().unwrap_text()).unwrap()
+        serde_json::from_str(&stream.next().await.unwrap().into_text().unwrap()).unwrap()
     );
 
     tx.send(
@@ -354,7 +360,7 @@ pub async fn test_subscription_ws_transport_error() {
                 "id": "1",
                 "payload": { "data": { "events": { "value": i } } },
             })),
-            serde_json::from_str(&stream.next().await.unwrap().unwrap_text()).unwrap()
+            serde_json::from_str(&stream.next().await.unwrap().into_text().unwrap()).unwrap()
         );
     }
 
@@ -371,7 +377,7 @@ pub async fn test_subscription_ws_transport_error() {
                 }],
             },
         })),
-        serde_json::from_str(&stream.next().await.unwrap().unwrap_text()).unwrap()
+        serde_json::from_str(&stream.next().await.unwrap().into_text().unwrap()).unwrap()
     );
 }
 
@@ -410,8 +416,8 @@ pub async fn test_subscription_init_error() {
     .unwrap();
 
     assert_eq!(
-        (4403, "Error!".to_string()),
-        dbg!(stream.next().await.unwrap()).unwrap_close()
+        (WsCloseCode::Forbidden, "Error!".to_string()),
+        dbg!(stream.next().await.unwrap()).into_close().unwrap()
     );
 }
 
@@ -452,7 +458,7 @@ pub async fn test_subscription_too_many_initialisation_requests_error() {
         Some(value!({
             "type": "connection_ack",
         })),
-        serde_json::from_str(&stream.next().await.unwrap().unwrap_text()).unwrap()
+        serde_json::from_str(&stream.next().await.unwrap().into_text().unwrap()).unwrap()
     );
 
     tx.send(
@@ -465,8 +471,11 @@ pub async fn test_subscription_too_many_initialisation_requests_error() {
     .unwrap();
 
     assert_eq!(
-        (4429, "Too many initialisation requests".to_string()),
-        stream.next().await.unwrap().unwrap_close()
+        (
+            WsCloseCode::TooManyInits,
+            "Too many initialisation requests".to_string()
+        ),
+        stream.next().await.unwrap().into_close().unwrap()
     );
 }
 
@@ -498,7 +507,7 @@ pub async fn test_query_over_websocket() {
         Some(value!({
         "type": "connection_ack",
         })),
-        serde_json::from_str(&stream.next().await.unwrap().unwrap_text()).unwrap()
+        serde_json::from_str(&stream.next().await.unwrap().into_text().unwrap()).unwrap()
     );
 
     tx.send(
@@ -520,7 +529,7 @@ pub async fn test_query_over_websocket() {
             "id": "1",
             "payload": { "data": { "value": 999 } },
         })),
-        serde_json::from_str(&stream.next().await.unwrap().unwrap_text()).unwrap()
+        serde_json::from_str(&stream.next().await.unwrap().into_text().unwrap()).unwrap()
     );
 
     assert_eq!(
@@ -528,7 +537,7 @@ pub async fn test_query_over_websocket() {
             "type": "complete",
             "id": "1",
         })),
-        serde_json::from_str(&stream.next().await.unwrap().unwrap_text()).unwrap()
+        serde_json::from_str(&stream.next().await.unwrap().into_text().unwrap()).unwrap()
     );
 }
 
@@ -561,8 +570,8 @@ pub async fn test_start_before_connection_init() {
     .unwrap();
 
     assert_eq!(
-        stream.next().await.unwrap().unwrap_close(),
-        (4401, "Unauthorized".to_string())
+        stream.next().await.unwrap().into_close().unwrap(),
+        (WsCloseCode::Unauthorized, "Unauthorized".to_string())
     );
 }
 
@@ -633,8 +642,10 @@ pub async fn test_stream_drop() {
     .unwrap();
 
     assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&stream.next().await.unwrap().unwrap_text())
-            .unwrap(),
+        serde_json::from_str::<serde_json::Value>(
+            &stream.next().await.unwrap().into_text().unwrap()
+        )
+        .unwrap(),
         serde_json::json!({
             "type": "connection_ack",
         }),
@@ -660,7 +671,7 @@ pub async fn test_stream_drop() {
                 "id": "1",
                 "payload": { "data": { "values": 10 } },
             })),
-            serde_json::from_str(&stream.next().await.unwrap().unwrap_text()).unwrap()
+            serde_json::from_str(&stream.next().await.unwrap().into_text().unwrap()).unwrap()
         );
     }
 
@@ -677,7 +688,8 @@ pub async fn test_stream_drop() {
 
     // The client knows that it completed the operation, so nothing says so.
     loop {
-        let value = serde_json::from_str(&stream.next().await.unwrap().unwrap_text()).unwrap();
+        let value =
+            serde_json::from_str(&stream.next().await.unwrap().into_text().unwrap()).unwrap();
         if value
             == Some(value!({
                 "type": "next",
@@ -729,8 +741,10 @@ pub async fn test_ping_pong() {
     .unwrap();
 
     assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&stream.next().await.unwrap().unwrap_text())
-            .unwrap(),
+        serde_json::from_str::<serde_json::Value>(
+            &stream.next().await.unwrap().into_text().unwrap()
+        )
+        .unwrap(),
         serde_json::json!({
             "type": "connection_ack",
         }),
@@ -747,8 +761,10 @@ pub async fn test_ping_pong() {
         .unwrap();
 
         assert_eq!(
-            serde_json::from_str::<serde_json::Value>(&stream.next().await.unwrap().unwrap_text())
-                .unwrap(),
+            serde_json::from_str::<serde_json::Value>(
+                &stream.next().await.unwrap().into_text().unwrap()
+            )
+            .unwrap(),
             serde_json::json!({
                 "type": "pong",
             }),
@@ -805,8 +821,10 @@ pub async fn test_connection_terminate() {
     .unwrap();
 
     assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&stream.next().await.unwrap().unwrap_text())
-            .unwrap(),
+        serde_json::from_str::<serde_json::Value>(
+            &stream.next().await.unwrap().into_text().unwrap()
+        )
+        .unwrap(),
         serde_json::json!({
             "type": "connection_ack",
         }),
@@ -822,13 +840,16 @@ pub async fn test_connection_terminate() {
     .unwrap();
 
     // Only the older protocol has this message.
-    assert_eq!(stream.next().await.unwrap().unwrap_close().0, 4400);
+    assert_eq!(
+        stream.next().await.unwrap().into_close().unwrap().0.code(),
+        4400
+    );
     assert!(stream.next().await.is_none());
     assert!(stream.next().await.is_none());
 }
 
 #[tokio::test(start_paused = true)]
-pub async fn test_keepalive_timeout_1() {
+pub async fn a_client_that_does_not_answer_a_ping_is_closed() {
     struct Query;
 
     #[Object]
@@ -850,7 +871,7 @@ pub async fn test_keepalive_timeout_1() {
     let schema = Schema::new(Query, EmptyMutation, Subscription).unwrap();
     let (mut tx, rx) = mpsc::unbounded();
     let mut stream = http::WebSocket::new(schema, rx, WebSocketProtocols::GraphQLWS)
-        .keepalive_timeout(TokioTimer::default(), Duration::from_secs(3));
+        .keepalive_interval(TokioTimer::default(), Duration::from_secs(3));
 
     tx.send(
         serde_json::to_string(&value!({
@@ -862,8 +883,10 @@ pub async fn test_keepalive_timeout_1() {
     .unwrap();
 
     assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&stream.next().await.unwrap().unwrap_text())
-            .unwrap(),
+        serde_json::from_str::<serde_json::Value>(
+            &stream.next().await.unwrap().into_text().unwrap()
+        )
+        .unwrap(),
         serde_json::json!({
             "type": "connection_ack",
         }),
@@ -877,14 +900,21 @@ pub async fn test_keepalive_timeout_1() {
 
     assert_eq!(
         tokio::time::timeout(Duration::from_secs(2), stream.next()).await,
-        Ok(Some(WsMessage::Close(3008, "timeout".to_string())))
+        Ok(text(r#"{"type":"ping"}"#))
+    );
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(4), stream.next()).await,
+        Ok(Some(WsMessage::Close(
+            WsCloseCode::Timeout,
+            "timeout".to_string()
+        )))
     );
 
     assert!(stream.next().await.is_none());
 }
 
 #[tokio::test(start_paused = true)]
-pub async fn test_keepalive_timeout_2() {
+pub async fn each_message_of_the_client_counts_as_an_answer() {
     struct Query;
 
     #[Object]
@@ -906,7 +936,7 @@ pub async fn test_keepalive_timeout_2() {
     let schema = Schema::new(Query, EmptyMutation, Subscription).unwrap();
     let (mut tx, rx) = mpsc::unbounded();
     let mut stream = http::WebSocket::new(schema, rx, WebSocketProtocols::GraphQLWS)
-        .keepalive_timeout(TokioTimer::default(), Duration::from_secs(3));
+        .keepalive_interval(TokioTimer::default(), Duration::from_secs(3));
 
     tx.send(
         serde_json::to_string(&value!({
@@ -918,8 +948,10 @@ pub async fn test_keepalive_timeout_2() {
     .unwrap();
 
     assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&stream.next().await.unwrap().unwrap_text())
-            .unwrap(),
+        serde_json::from_str::<serde_json::Value>(
+            &stream.next().await.unwrap().into_text().unwrap()
+        )
+        .unwrap(),
         serde_json::json!({
             "type": "connection_ack",
         }),
@@ -937,8 +969,10 @@ pub async fn test_keepalive_timeout_2() {
     .unwrap();
 
     assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&stream.next().await.unwrap().unwrap_text())
-            .unwrap(),
+        serde_json::from_str::<serde_json::Value>(
+            &stream.next().await.unwrap().into_text().unwrap()
+        )
+        .unwrap(),
         serde_json::json!({
             "type": "pong",
         }),
@@ -952,7 +986,14 @@ pub async fn test_keepalive_timeout_2() {
 
     assert_eq!(
         tokio::time::timeout(Duration::from_secs(2), stream.next()).await,
-        Ok(Some(WsMessage::Close(3008, "timeout".to_string())))
+        Ok(text(r#"{"type":"ping"}"#))
+    );
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(4), stream.next()).await,
+        Ok(Some(WsMessage::Close(
+            WsCloseCode::Timeout,
+            "timeout".to_string()
+        )))
     );
 
     assert!(stream.next().await.is_none());
@@ -997,8 +1038,10 @@ pub async fn test_on_ping() {
     .unwrap();
 
     assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&stream.next().await.unwrap().unwrap_text())
-            .unwrap(),
+        serde_json::from_str::<serde_json::Value>(
+            &stream.next().await.unwrap().into_text().unwrap()
+        )
+        .unwrap(),
         serde_json::json!({
             "type": "connection_ack",
         }),
@@ -1018,8 +1061,10 @@ pub async fn test_on_ping() {
     .unwrap();
 
     assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&stream.next().await.unwrap().unwrap_text())
-            .unwrap(),
+        serde_json::from_str::<serde_json::Value>(
+            &stream.next().await.unwrap().into_text().unwrap()
+        )
+        .unwrap(),
         serde_json::json!({
             "type": "pong",
             "payload": {
@@ -1108,8 +1153,8 @@ async fn test_close_codes() {
             assert_eq!(closed, text(ACK));
             closed = socket.next().await;
         }
-        let (closed, reason) = closed.unwrap().unwrap_close();
-        assert_eq!(closed, code, "{messages:?}");
+        let (closed, reason) = closed.unwrap().into_close().unwrap();
+        assert_eq!(closed.code(), code, "{messages:?}");
         assert!(!reason.contains("hunter2"), "{reason}");
         assert_eq!(socket.next().await, None);
     }
@@ -1125,7 +1170,10 @@ async fn test_messages_while_the_connection_is_not_accepted_yet() {
         let mut socket = socket.on_connection_init(|_| futures_util::future::pending());
         tx.unbounded_send(INIT.to_string()).unwrap();
         tx.unbounded_send(message).unwrap();
-        assert_eq!(socket.next().await.unwrap().unwrap_close().0, code);
+        assert_eq!(
+            socket.next().await.unwrap().into_close().unwrap().0.code(),
+            code
+        );
     }
 
     // The older protocol lets them wait.
@@ -1153,7 +1201,7 @@ async fn test_connection_init_timeout() {
     for (protocol, refused) in [
         (
             WebSocketProtocols::GraphQLWS,
-            WsMessage::Close(4408, "Connection initialisation timeout".to_string()),
+            WsMessage::Close(WsCloseCode::InitTimeout, "Connection initialisation timeout".to_string()),
         ),
         (
             WebSocketProtocols::SubscriptionsTransportWS,
@@ -1235,7 +1283,7 @@ async fn test_an_operation_that_is_not_executed_ends_with_one_error() {
             }
         })
         .unwrap();
-        let answer = socket.next().await.unwrap().unwrap_text();
+        let answer = socket.next().await.unwrap().into_text().unwrap();
         assert!(
             answer.starts_with(&format!(r#"{{"type":"{next}","id":"2""#)),
             "{answer}"
@@ -1250,7 +1298,7 @@ async fn test_keep_alive_messages_of_the_older_protocol() {
     let interval = Duration::from_secs(10);
     let start = tokio::time::Instant::now();
     let (tx, socket) = connect(WebSocketProtocols::SubscriptionsTransportWS);
-    let mut socket = socket.keepalive_timeout(TokioTimer::default(), interval);
+    let mut socket = socket.keepalive_interval(TokioTimer::default(), interval);
     assert!(
         tokio::time::timeout(interval * 2, socket.next())
             .await
@@ -1260,7 +1308,8 @@ async fn test_keep_alive_messages_of_the_older_protocol() {
     assert_eq!(socket.next().await, text(ACK));
     for n in 0..3 {
         assert_eq!(socket.next().await, text(r#"{"type":"ka"}"#));
-        assert!(start.elapsed() >= interval * (n + 2));
+        // Twice in each interval, and the first one at once.
+        assert_eq!(start.elapsed(), interval * 2 + interval / 2 * n);
     }
 }
 
@@ -1319,7 +1368,7 @@ async fn a_connection_has_so_many_operations_at_once() {
 
             let mut messages = Vec::new();
             loop {
-                let message = stream.next().await.unwrap().unwrap_text();
+                let message = stream.next().await.unwrap().into_text().unwrap();
                 let message: serde_json::Value = serde_json::from_str(&message).unwrap();
                 messages.push(message);
                 let last = messages.last().unwrap();
@@ -1389,7 +1438,7 @@ async fn the_operations_of_a_connection_have_a_size_together() {
     send(value!({ "type": "ping" }));
     let mut refused = Vec::new();
     loop {
-        let message = stream.next().await.unwrap().unwrap_text();
+        let message = stream.next().await.unwrap().into_text().unwrap();
         let message: serde_json::Value = serde_json::from_str(&message).unwrap();
         if message["type"] == "pong" {
             break;
@@ -1409,7 +1458,7 @@ async fn the_operations_of_a_connection_have_a_size_together() {
     stream.next().await.unwrap();
     send(subscribe(0, 1_000));
     send(subscribe(1, 1_000));
-    let message = stream.next().await.unwrap().unwrap_text();
+    let message = stream.next().await.unwrap().into_text().unwrap();
     assert!(message.contains(r#""id":"1""#), "{message}");
 
     // Nor is there any end to what one message has.
@@ -1418,7 +1467,7 @@ async fn the_operations_of_a_connection_have_a_size_together() {
     send(subscribe(0, 1_000_000));
     let message = stream.next().await.unwrap();
     assert!(
-        matches!(&message, http::WsMessage::Close(1009, _)),
+        matches!(&message, http::WsMessage::Close(WsCloseCode::TooLarge, _)),
         "{message:?}"
     );
     assert!(stream.next().await.is_none());
@@ -1441,7 +1490,7 @@ async fn a_connection_can_have_any_number_of_operations_one_after_the_other() {
         let payload = value!({ "query": "{ value }" });
         send(value!({ "type": "subscribe", "id": id.to_string(), "payload": payload }));
         for ty in ["next", "complete"] {
-            let message = stream.next().await.unwrap().unwrap_text();
+            let message = stream.next().await.unwrap().into_text().unwrap();
             let message: serde_json::Value = serde_json::from_str(&message).unwrap();
             assert_eq!(message["type"], ty);
         }
@@ -1484,7 +1533,7 @@ async fn operations_take_turns() {
     }
     let mut counts = [0; 20];
     for _ in 0..100 {
-        let message = stream.next().await.unwrap().unwrap_text();
+        let message = stream.next().await.unwrap().into_text().unwrap();
         let message: serde_json::Value = serde_json::from_str(&message).unwrap();
         counts[message["id"].as_str().unwrap().parse::<usize>().unwrap()] += 1;
     }
@@ -1524,7 +1573,14 @@ async fn never_pauses(message: &'static str) {
     let mut stream = http::WebSocket::new(schema, messages, WebSocketProtocols::GraphQLWS);
 
     for (kind, most) in [("connection_ack", 1), ("next", 200), ("complete", 400)] {
-        while !stream.next().await.unwrap().unwrap_text().contains(kind) {}
+        while !stream
+            .next()
+            .await
+            .unwrap()
+            .into_text()
+            .unwrap()
+            .contains(kind)
+        {}
         let sent = *sent.lock().unwrap();
         assert!(sent <= most, "{kind} after {sent} messages");
     }
@@ -1544,7 +1600,7 @@ async fn an_id_has_a_length_limit() {
         let mut stream = http::WebSocket::new(schema.clone(), messages, protocol);
         stream.next().await.unwrap();
         match (stream.next().await, code) {
-            (Some(WsMessage::Close(closed, _)), Some(code)) => assert_eq!(closed, code),
+            (Some(WsMessage::Close(closed, _)), Some(code)) => assert_eq!(closed.code(), code),
             (_, None) => {}
             (message, _) => panic!("{message:?}"),
         }
@@ -1590,16 +1646,18 @@ async fn a_client_that_went_silent_is_closed() {
         let schema = Schema::new(Query, EmptyMutation, Subscription).unwrap();
         let (tx, rx) = mpsc::unbounded();
         let mut socket = http::WebSocket::new(schema, rx, WebSocketProtocols::GraphQLWS)
-            .keepalive_timeout(TokioTimer::default(), Duration::from_secs(3));
+            .keepalive_interval(TokioTimer::default(), Duration::from_secs(3));
         tx.unbounded_send(r#"{"type":"connection_init"}"#.to_string())
             .unwrap();
         assert!(matches!(socket.next().await, Some(WsMessage::Text(_))));
         let start = tokio::time::Instant::now();
         tx.unbounded_send(last.to_string()).unwrap();
+        assert_eq!(socket.next().await, text(r#"{"type":"ping"}"#));
         let end = tokio::time::timeout(Duration::from_secs(60), socket.next()).await;
-        assert_eq!(end, Ok(Some(WsMessage::Close(3008, "timeout".into()))));
+        let timeout = WsMessage::Close(WsCloseCode::Timeout, "timeout".into());
+        assert_eq!(end, Ok(Some(timeout)));
         assert!(
-            start.elapsed() < Duration::from_secs(4),
+            start.elapsed() < Duration::from_secs(7),
             "{last}: {:?}",
             start.elapsed()
         );

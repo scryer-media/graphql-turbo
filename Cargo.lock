@@ -1136,6 +1136,7 @@ dependencies = [
  "tower-layer",
  "tower-service",
  "tracing",
+ "tungstenite",
 ]
 
 [[package]]

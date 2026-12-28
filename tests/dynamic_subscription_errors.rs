@@ -384,7 +384,7 @@ async fn interleaved_operations_of_a_connection_keep_their_errors() {
     }
     let mut next = async || {
         let message = tokio::time::timeout(Duration::from_secs(60), messages.next()).await;
-        let text = message.unwrap().unwrap().unwrap_text();
+        let text = message.unwrap().unwrap().into_text().unwrap();
         serde_json::from_str::<serde_json::Value>(&text).unwrap()
     };
     assert_eq!(next().await["type"], "connection_ack");

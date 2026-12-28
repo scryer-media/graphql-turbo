@@ -118,7 +118,7 @@ mod websocket {
     use axum::Router;
     use graphql_turbo::{
         Value,
-        http::{OriginPolicy, RequestOptions},
+        http::{OriginPolicy, RequestOptions, WebSocketOptions},
     };
     use graphql_turbo_axum::{GraphQLOptions, GraphQLSubscription};
     use tokio::{
@@ -161,18 +161,23 @@ mod websocket {
                 let frame = [&[TEXT, length, 0, 0, 0, 0], message.as_bytes()].concat();
                 client.write_all(&frame).await.unwrap();
             }
-            let kind = client.read_u8().await.unwrap();
-            let length = match client.read_u8().await.unwrap() {
-                126 => usize::from(client.read_u16().await.unwrap()),
-                length => usize::from(length),
-            };
-            assert!(length < 1_000, "{length}");
-            let mut payload = vec![0; length];
-            client.read_exact(&mut payload).await.unwrap();
-            received.push((kind, payload));
+            received.push(receive(&mut client).await);
         }
         server.abort();
         received
+    }
+
+    /// The next frame of the server.
+    async fn receive(client: &mut TcpStream) -> (u8, Vec<u8>) {
+        let kind = client.read_u8().await.unwrap();
+        let length = match client.read_u8().await.unwrap() {
+            126 => usize::from(client.read_u16().await.unwrap()),
+            length => usize::from(length),
+        };
+        assert!(length < 1_000, "{length}");
+        let mut payload = vec![0; length];
+        client.read_exact(&mut payload).await.unwrap();
+        (kind, payload)
     }
 
     /// Asks a server for a connection. It gives the head of the answer as well.
@@ -207,8 +212,7 @@ mod websocket {
 
     #[tokio::test]
     async fn a_connection_has_data_of_the_http_request_and_of_the_callback() {
-        let service = service()
-            .request_data(user)
+        let options = WebSocketOptions::default()
             .on_connection_init(|payload| async move {
                 let mut data = Data::default();
                 data.insert(Role(payload.to_string()));
@@ -222,6 +226,7 @@ mod websocket {
                     Ok(Some(Value::from(is_known)))
                 }
             });
+        let service = service().request_data(user).options(options);
         let received = exchange(
             service,
             &[
@@ -254,13 +259,14 @@ mod websocket {
                 .limit_aliases(1)
                 .finish()
                 .unwrap();
-            GraphQLSubscription::new(schema).on_connection_init(|payload| async move {
+            let options = WebSocketOptions::default().on_connection_init(|payload| async move {
                 let mut data = Data::default();
                 if payload == Value::from(true) {
                     data.insert(LimitMode::SafeMax);
                 }
                 Ok(data)
-            })
+            });
+            GraphQLSubscription::new(schema).options(options)
         };
         let answer = r#"{"type":"next","id":"1","payload":{"data":{"a":null,"b":null}}}"#;
         let held = r#""extensions":{"code":"ALIAS_LIMIT_EXCEEDED","limit":1}"#;
@@ -286,8 +292,8 @@ mod websocket {
                 let (mut client, server, _) = open(app, &[]).await;
                 let frame = [&[kind, 0x80 | 100, 0, 0, 0, 0], init.as_bytes()].concat();
                 client.write_all(&frame).await.unwrap();
-                let first = client.read_u8().await.ok();
-                assert_eq!(first == Some(TEXT), is_taken, "{first:?}");
+                let first = client.read_u8().await.unwrap();
+                assert_eq!(first, if is_taken { TEXT } else { CLOSE });
                 server.abort();
             }
         }
@@ -329,7 +335,10 @@ mod websocket {
             (OriginPolicy::any(), "origin: https://other.example", 101),
             (OriginPolicy::any(), "origin: null", 101),
         ] {
-            let app = Router::new().route_service("/ws", service().origin_policy(policy));
+            let app = Router::new().route_service(
+                "/ws",
+                service().options(WebSocketOptions::default().origin_policy(policy)),
+            );
             let (_client, server, answer) = open(app, &[origin]).await;
             let expected = format!("HTTP/1.1 {status} ");
             assert!(answer.starts_with(&expected), "{origin} {answer}");
@@ -340,15 +349,21 @@ mod websocket {
     #[tokio::test]
     async fn a_connection_ends_with_the_timeouts_of_the_service() {
         let soon = Duration::from_millis(1);
-        let silent = exchange(service().connection_init_timeout(soon), &[]).await;
+        let options = WebSocketOptions::default();
+        let silent = service().options(options.clone().connection_init_timeout(soon));
+        let silent = exchange(silent, &[]).await;
         assert_eq!(silent[0].0, CLOSE);
         assert_eq!(silent[0].1[..2], 4408_u16.to_be_bytes());
 
-        let quiet = service()
-            .connection_init_timeout(None)
-            .keepalive_timeout(soon);
-        let quiet = exchange(quiet, &[]).await;
-        assert_eq!(quiet[0].0, CLOSE);
-        assert_eq!(quiet[0].1[..2], 3008_u16.to_be_bytes());
+        let options = options.connection_init_timeout(None);
+        let quiet = service().options(options.keepalive_interval(soon));
+        let app = Router::new().route_service("/ws", quiet);
+        let (mut client, server, _) = open(app, &[]).await;
+        let ping = (TEXT, br#"{"type":"ping"}"#.to_vec());
+        assert_eq!(receive(&mut client).await, ping);
+        let (kind, reason) = receive(&mut client).await;
+        assert_eq!(kind, CLOSE);
+        assert_eq!(reason[..2], 3008_u16.to_be_bytes());
+        server.abort();
     }
 }

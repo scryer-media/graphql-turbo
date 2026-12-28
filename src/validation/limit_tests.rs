@@ -278,6 +278,30 @@ fn the_errors_of_a_batch_have_the_limit_of_their_kind() {
     }
 }
 
+/// Those of a schema that says nothing. A new one does not compile without a number here.
+#[test]
+fn the_default_of_each_limit() {
+    for kind in LimitKind::ALL {
+        let expected = match kind {
+            LimitKind::Complexity | LimitKind::Depth | LimitKind::Aliases => None,
+            LimitKind::RecursiveDepth => Some(32),
+            LimitKind::NestedSelections => Some(128),
+            LimitKind::Selections => Some(50_000),
+            LimitKind::DocumentItems => Some(50_000),
+            LimitKind::Directives => Some(32),
+            LimitKind::NestedDirectives => Some(64),
+            LimitKind::IntrospectionDepth => Some(2),
+            LimitKind::FieldComparisons => Some(1_000_000),
+            LimitKind::ValidationErrors => Some(100),
+            LimitKind::InputValues => Some(250_000),
+            LimitKind::ExecutionErrors => Some(10_000),
+            LimitKind::ResponseBytes => Some(64 * 1024 * 1024),
+        };
+        assert_eq!(Limits::default().of(*kind), expected, "{kind:?}");
+    }
+    assert_eq!(Limits::default().waiting, 2_048);
+}
+
 /// Each limit by its kind: a new one does not compile without a number here.
 #[test]
 fn the_safe_max_of_each_limit() {

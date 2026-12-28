@@ -471,6 +471,7 @@ async fn a_field_is_told_once_for_all_spreads_that_lead_to_it() {
     let told = Told::default();
     let schema = Schema::build(Rows, EmptyMutation, EmptySubscription)
         .data(told.clone())
+        .limit_selections(250_000)
         .finish()
         .unwrap();
     let mut query =

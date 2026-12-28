@@ -12,20 +12,17 @@ use std::{
 };
 
 use axum::{
-    body::{Body, HttpBody},
+    body::Body,
     extract::{FromRequest, Request},
-    http::{self, request::Parts},
+    http::{self, HeaderMap, request::Parts},
     response::IntoResponse,
 };
+use futures_util::StreamExt;
 use graphql_turbo::{
     BatchRequest, Data, ParseRequestError,
-    futures_util::{TryStreamExt, future::BoxFuture},
-    http::{
-        JsonBody, RequestOptions, RequestRefusal, RequestSource, ResponseFormat, check_request,
-        parse_query_string, receive_batch_body, response_format,
-    },
+    futures_util::future::BoxFuture,
+    http::{IncomingRequest, RequestBody, RequestHead, RequestOptions, RequestRefusal},
 };
-use http_body_util::BodyExt;
 
 /// Extractor for GraphQL request.
 ///
@@ -95,7 +92,7 @@ where
         _state: &S,
     ) -> impl Future<Output = Result<Self, Self::Rejection>> + Send {
         Extract {
-            request: read_single(req),
+            request: single(req),
             finish: |request| Ok(Self(request?, PhantomData)),
         }
     }
@@ -126,9 +123,8 @@ where
         req: Request,
         _state: &S,
     ) -> impl Future<Output = Result<Self, Self::Rejection>> + Send {
-        let options = options(req.extensions());
         Extract {
-            request: read_batch(req, options),
+            request: batch(req),
             finish: |request| Ok(Self(request?, PhantomData)),
         }
     }
@@ -162,134 +158,60 @@ pub(crate) fn options(extensions: &http::Extensions) -> RequestOptions {
         .unwrap_or_default()
 }
 
-/// The options refuse a list, so there is none here.
-pub(crate) fn single(request: BatchRequest) -> Result<graphql_turbo::Request, RequestRefusal> {
-    let format = match &request {
-        BatchRequest::Single(request) => request.response_format,
-        BatchRequest::Batch(_) => Default::default(),
-    };
-    request
-        .into_single()
-        .map_err(|error| RequestRefusal { error, format })
+/// The head of a request in the types of the core.
+pub(crate) fn head(parts: &Parts) -> RequestHead<'_, &HeaderMap> {
+    RequestHead {
+        method: parts.method.as_str(),
+        query: parts.uri.query().unwrap_or_default(),
+        authority: parts.uri.authority().map(|authority| authority.as_str()),
+        headers: &parts.headers,
+    }
 }
 
-fn read_single(req: Request) -> BoxFuture<'static, Received<graphql_turbo::Request>> {
-    let options = options(req.extensions()).allow_batch(false);
-    let (parts, body) = req.into_parts();
-    let incoming = Incoming::new(&parts, body, options);
-    Box::pin(async move { single(incoming?.read().await?) })
+pub(crate) fn body(body: Body) -> RequestBody {
+    let pieces = body.into_data_stream();
+    pieces.map(|piece| piece.map_err(body_error)).boxed()
 }
 
-fn read_batch(req: Request, options: RequestOptions) -> BoxFuture<'static, Received<BatchRequest>> {
-    let (parts, body) = req.into_parts();
-    let incoming = Incoming::new(&parts, body, options);
-    Box::pin(async move { incoming?.read().await })
+fn incoming(req: Request) -> Received<IncomingRequest> {
+    let (parts, content) = req.into_parts();
+    IncomingRequest::new(&head(&parts), options(&parts.extensions), || body(content))
+}
+
+fn single(req: Request) -> BoxFuture<'static, Received<graphql_turbo::Request>> {
+    let incoming = incoming(req);
+    Box::pin(async move { incoming?.single().await })
+}
+
+fn batch(req: Request) -> BoxFuture<'static, Received<BatchRequest>> {
+    let incoming = incoming(req);
+    Box::pin(async move { incoming?.batch().await })
 }
 
 /// Puts data that comes from what is before the body into a request.
 pub(crate) type RequestData = Arc<dyn Fn(&Parts, &mut Data) + Send + Sync>;
 
-/// A request that may be read. What is before the body has been looked at and is
-/// not kept, so the future that waits for the body is small.
-pub(crate) struct Incoming {
-    format: ResponseFormat,
-    source: Source,
-}
-
-enum Source {
-    QueryString(BatchRequest),
-    Json(Body, RequestOptions),
-    Multipart(BoxFuture<'static, Result<BatchRequest, ParseRequestError>>),
-}
-
-impl Incoming {
-    pub(crate) fn new(parts: &Parts, body: Body, options: RequestOptions) -> Received<Self> {
-        let accept = parts.headers.get_all(http::header::ACCEPT).into_iter();
-        let format = response_format(accept.filter_map(|value| value.to_str().ok()), &options)?;
-        match Source::new(parts, body, options) {
-            Ok(source) => Ok(Self { format, source }),
-            Err(error) => Err(RequestRefusal { error, format }),
-        }
-    }
-
-    pub(crate) async fn read(self) -> Received<BatchRequest> {
-        let format = self.format;
-        let request = match self.source {
-            Source::QueryString(request) => Ok(request),
-            Source::Json(body, options) => read_json(body, options).await,
-            Source::Multipart(request) => request.await,
-        };
-        match request {
-            Ok(request) => Ok(request.response_format(format)),
-            Err(error) => Err(RequestRefusal { error, format }),
-        }
-    }
-}
-
-impl Source {
-    fn new(parts: &Parts, body: Body, options: RequestOptions) -> Result<Self, ParseRequestError> {
-        let headers = &parts.headers;
-        let all = || {
-            headers
-                .iter()
-                .map(|(name, value)| (name.as_str(), value.as_bytes()))
-        };
-        Ok(
-            match check_request(parts.method.as_str(), all(), &options)? {
-                RequestSource::QueryString => {
-                    let request = parse_query_string(parts.uri.query().unwrap_or_default())?;
-                    Self::QueryString(request.conditional(all(), &options).into())
-                }
-                RequestSource::Json => Self::Json(body, options),
-                RequestSource::Multipart => {
-                    let content_type = headers
-                        .get(http::header::CONTENT_TYPE)
-                        .and_then(|value| value.to_str().ok())
-                        .map(ToString::to_string);
-                    let body = TryStreamExt::map_err(body.into_data_stream(), body_error);
-                    Self::Multipart(receive_batch_body(
-                        content_type,
-                        body.into_async_read(),
-                        options,
-                    ))
-                }
-            },
-        )
-    }
-}
-
-async fn read_json(
-    mut body: Body,
-    options: RequestOptions,
-) -> Result<BatchRequest, ParseRequestError> {
-    let mut json = JsonBody::default();
-    while !body.is_end_stream()
-        && let Some(frame) = body.frame().await
-    {
-        if let Ok(piece) = frame.map_err(body_error)?.into_data() {
-            json.push(piece, &options)?;
-        }
-    }
-    json.parse(&options)
-}
-
 /// What went wrong with a body that comes through other layers.
-fn body_error(err: axum::Error) -> io::Error {
+fn body_error(err: axum::Error) -> ParseRequestError {
     let mut cause: Option<&(dyn Error + 'static)> = Some(&err);
     // The only errors without anything around them that are of this type are
     // those of a layer that decompresses. The ones of a connection are of hyper.
     let mut outer = true;
+    let mut kind = io::ErrorKind::Other;
     while let Some(err) = cause {
         if err.is::<http_body_util::LengthLimitError>() {
-            return io::Error::other(ParseRequestError::BodyTooLarge);
+            return ParseRequestError::BodyTooLarge;
         }
-        if outer && err.is::<io::Error>() {
-            return io::Error::other(ParseRequestError::InvalidBodyEncoding);
+        if let Some(err) = err.downcast_ref::<io::Error>() {
+            if outer {
+                return ParseRequestError::InvalidBodyEncoding;
+            }
+            kind = err.kind();
         }
         outer &= err.is::<axum::Error>();
         cause = err.source();
     }
-    io::Error::other(err.to_string())
+    ParseRequestError::Io(io::Error::new(kind, err))
 }
 
 #[cfg(test)]
@@ -386,5 +308,33 @@ mod tests {
             let response = rejection::GraphQLRejection(err.into()).into_response();
             assert_eq!(response.status(), status);
         }
+    }
+
+    /// What a connection says has something around the error, as hyper has. That of a
+    /// layer that decompresses has nothing.
+    #[test]
+    fn an_ended_connection_is_no_body_that_cannot_be_decoded() {
+        #[derive(Debug)]
+        struct Around(io::Error);
+
+        impl std::fmt::Display for Around {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("connection error")
+            }
+        }
+
+        impl Error for Around {
+            fn source(&self) -> Option<&(dyn Error + 'static)> {
+                Some(&self.0)
+            }
+        }
+
+        let ended = || io::Error::from(io::ErrorKind::UnexpectedEof);
+        let ParseRequestError::Io(err) = body_error(axum::Error::new(Around(ended()))) else {
+            panic!("this is an error of the connection")
+        };
+        assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
+        let decoder = body_error(axum::Error::new(ended()));
+        assert!(matches!(decoder, ParseRequestError::InvalidBodyEncoding));
     }
 }

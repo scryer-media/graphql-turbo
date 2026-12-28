@@ -293,7 +293,7 @@ async fn each_limit_has_a_default() {
             LimitKind::Depth => (both!(), usize::MAX),
             LimitKind::RecursiveDepth => (both!(), 32),
             LimitKind::NestedSelections => (both!(), 128),
-            LimitKind::Selections | LimitKind::DocumentItems => (both!(), 250_000),
+            LimitKind::Selections | LimitKind::DocumentItems => (both!(), 50_000),
             LimitKind::Directives => (both!(), 32),
             LimitKind::NestedDirectives => (both!(), 64),
             LimitKind::IntrospectionDepth => (both!(), 2),
@@ -303,9 +303,9 @@ async fn each_limit_has_a_default() {
                 (schemas, 1_000_000)
             }
             LimitKind::ValidationErrors => (both!(), 100),
-            LimitKind::InputValues => (both!(), 10_000_000),
-            LimitKind::ExecutionErrors => (both!(), 100_000),
-            LimitKind::ResponseBytes => (both!(), 256 * 1024 * 1024),
+            LimitKind::InputValues => (both!(), 250_000),
+            LimitKind::ExecutionErrors => (both!(), 10_000),
+            LimitKind::ResponseBytes => (both!(), 64 * 1024 * 1024),
             kind => panic!("the default of {kind:?} is missing"),
         };
         let counts = match kind {

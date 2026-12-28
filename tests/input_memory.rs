@@ -2,7 +2,7 @@
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
 //! What the input values that a request reads take of memory. As many of them as
-//! `limit_input_values` lets it read have to fit in 2 GiB, whatever they are.
+//! `LimitMode::SafeMax` lets it read have to fit in 2 GiB, whatever they are.
 
 #![cfg(feature = "resolvers")]
 
@@ -14,7 +14,7 @@ use graphql_turbo::{
 #[path = "support/counting.rs"]
 mod counting;
 
-/// How many values are read here, and how often that is in the default limit.
+/// How many values are read here, and how often that is in the safe maximum.
 const VALUES: usize = 200_000;
 const TIMES: usize = 10_000_000 / VALUES;
 const GIB: usize = 1 << 30;

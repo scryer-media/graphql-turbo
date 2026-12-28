@@ -1008,7 +1008,7 @@ async fn refused_for_size(
         WebSocketProtocols::SubscriptionsTransportWS => ("start", "stop"),
     };
     let mut next = async || {
-        let text = socket.next().await.unwrap().unwrap_text();
+        let text = socket.next().await.unwrap().into_text().unwrap();
         serde_json::from_str::<serde_json::Value>(&text).unwrap()
     };
     send(json!({ "type": "connection_init" }));
