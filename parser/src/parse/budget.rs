@@ -98,21 +98,21 @@ impl<T> Unfinished<T> {
         self.0.len()
     }
 
-    /// Adds one. `read` is how much of the text was read, and `left` the rest of it.
+    /// Whether the next one needs more memory, see [`Unfinished::grow`].
     #[inline]
-    pub(super) fn push(&mut self, item: T, Counted(()): Counted, (read, left): (usize, usize)) {
-        if self.0.len() == self.0.capacity() {
-            self.grow(read, left);
-        }
+    pub(super) const fn is_full(&self) -> bool {
+        self.0.len() == self.0.capacity()
+    }
+
+    #[inline]
+    pub(super) fn push(&mut self, item: T, Counted(()): Counted) {
         self.0.push(item);
     }
 
     /// Makes room for as many as the rest of the text has if it goes on like this, and
     /// for no more than there are. Twice as many each time would leave half of the memory
-    /// of a long list empty.
-    #[cold]
-    #[inline(never)]
-    fn grow(&mut self, read: usize, left: usize) {
+    /// of a long list empty. `read` is how much of the text was read, and `left` the rest.
+    pub(super) fn grow(&mut self, (read, left): (usize, usize)) {
         let len = self.0.len();
         if len < LONG_LIST {
             self.0.reserve(1);

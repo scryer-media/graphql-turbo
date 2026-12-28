@@ -164,17 +164,49 @@ impl Cursor<'_> {
             let counted = self.count_item()?;
             let item = item(self)?;
             let is_last = self.eat(close);
-            let progress = self.progress();
             let items = list(&mut self.lists);
             if is_last && items.len() == start {
                 // The only one is not put into the list of the others.
                 return Ok(only(item, counted));
             }
-            items.push(item, counted, progress);
+            if items.is_full() {
+                self.push_to_full(&list, item, counted);
+            } else {
+                items.push(item, counted);
+            }
             if is_last {
-                return Ok(items.taken(start));
+                return Ok(list(&mut self.lists).taken(start));
             }
         }
+    }
+
+    #[inline]
+    fn push<T>(
+        &mut self,
+        list: impl Fn(&mut Lists) -> &mut Unfinished<T>,
+        item: T,
+        counted: Counted,
+    ) {
+        let items = list(&mut self.lists);
+        if items.is_full() {
+            self.push_to_full(list, item, counted);
+        } else {
+            items.push(item, counted);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn push_to_full<T>(
+        &mut self,
+        list: impl Fn(&mut Lists) -> &mut Unfinished<T>,
+        item: T,
+        counted: Counted,
+    ) {
+        let progress = self.progress();
+        let items = list(&mut self.lists);
+        items.grow(progress);
+        items.push(item, counted);
     }
 
     /// Like [`Cursor::many`], and the list may be empty.
@@ -190,8 +222,7 @@ impl Cursor<'_> {
         while !self.eat(close) {
             let counted = self.count_item()?;
             let item = item(self)?;
-            let progress = self.progress();
-            list(&mut self.lists).push(item, counted, progress);
+            self.push(&list, item, counted);
         }
         Ok(list(&mut self.lists).taken(start))
     }
@@ -273,8 +304,7 @@ impl Cursor<'_> {
             self.eat(b'@');
             let name = self.name()?;
             let arguments = self.arguments::<V, A>()?;
-            let progress = self.progress();
-            list(&mut self.lists).push(directive(pos, name, arguments), counted, progress);
+            self.push(&list, directive(pos, name, arguments), counted);
         }
         Ok(list(&mut self.lists).taken(start))
     }
@@ -325,9 +355,7 @@ impl Cursor<'_> {
             let name = self.name()?;
             self.expect(b':')?;
             let value = value(self)?;
-            let progress = self.progress();
-            let fields = &mut V::lists(&mut self.lists).fields;
-            fields.push((name, value), counted, progress);
+            self.push(|lists| &mut V::lists(lists).fields, (name, value), counted);
         }
         let read = V::lists(&mut self.lists).fields.drain(start);
         let mut fields = IndexMap::with_capacity_and_hasher(read.len(), Default::default());
