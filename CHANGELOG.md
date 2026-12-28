@@ -170,6 +170,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   went through all of it, only to be refused. The complexity is not calculated any further
   either: the request is refused with the one error `TOO_MANY_INPUT_VALUES`, which now has
   the location of the argument.
+- A text argument that a resolver borrows, as `&str` or `Cow<str>`, counts towards
+  `limit_input_values` each time it is read, as a `String` does, and before its validators
+  look at it. It was not counted.
 
 ### Added
 

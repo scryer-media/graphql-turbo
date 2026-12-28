@@ -5,7 +5,10 @@
 //! Text arguments that a resolver borrows, which are to a client what those of
 //! a resolver that takes a `String` are.
 
-use std::borrow::Cow;
+use std::{
+    borrow::Cow,
+    sync::atomic::{AtomicUsize, Ordering},
+};
 
 use futures_util::{Stream, StreamExt, stream};
 use graphql_turbo::*;
@@ -662,4 +665,130 @@ async fn all_validators_see_the_same_text() {
             assert_eq!(owned.contains("errors"), text != "abc");
         }
     }
+}
+
+/// All errors say that there are too many values, and there are so many of them.
+#[track_caller]
+fn assert_refused(response: &Response, times: usize) {
+    assert_eq!(
+        response.errors.len(),
+        times,
+        "{:?}",
+        response.errors.first()
+    );
+    let code = Some(ErrorCode::TooManyInputValues);
+    assert!(response.errors.iter().all(|err| err.code == code));
+}
+
+/// The request may read its own query and variables once, in addition to the limit.
+#[tokio::test]
+async fn text_that_is_lent_counts_as_a_copy_does() {
+    struct Item;
+
+    #[Object]
+    impl Item {
+        async fn owned(&self, text: String) -> Option<usize> {
+            Some(text.len())
+        }
+
+        async fn lent(&self, text: &str) -> Option<usize> {
+            Some(text.len())
+        }
+
+        async fn lent_or(&self, #[graphql(default = "a")] text: &str) -> Option<usize> {
+            Some(text.len())
+        }
+
+        async fn maybe(&self, text: Option<&str>) -> Option<usize> {
+            text.map(str::len)
+        }
+
+        async fn cow(&self, text: Cow<'_, str>) -> Option<usize> {
+            Some(text.len())
+        }
+    }
+
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn items(&self) -> Vec<Item> {
+            (0..100).map(|_| Item).collect()
+        }
+    }
+
+    let run = async |limit: usize, query: &str, variables: Value| {
+        let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+            .limit_input_values(limit)
+            .finish()
+            .unwrap();
+        let request = Request::new(query).variables(Variables::from_value(variables));
+        schema.execute(request).await
+    };
+
+    // Each time 1 and one for each 64 bytes.
+    for (text, weight) in [("a".repeat(959), 15), ("a".repeat(6400), 101)] {
+        for field in ["owned", "lent", "lentOr", "maybe", "cow"] {
+            let query = format!("query($t: String!) {{ items {{ {field}(text: $t) }} }}");
+            let variables = value!({ "t": (text.clone()) });
+            let spare = 99 * weight - query.len();
+            let response = run(spare, &query, variables.clone()).await;
+            assert_eq!(response.errors, [], "{field}");
+            let response = run(spare - 1, &query, variables).await;
+            assert_refused(&response, 1);
+            assert_eq!(response.errors[0].locations()[0].line, 1);
+        }
+    }
+    // One that is written in the query is no different.
+    for query in [
+        "{ items { lent(text: \"\") } }",
+        "{ items { maybe(text: null) } }",
+    ] {
+        let spare = 100 - query.len();
+        assert_eq!(run(spare, query, value!({})).await.errors, []);
+        assert_refused(&run(spare - 1, query, value!({})).await, 1);
+    }
+}
+
+/// No validator looks at a text that may not be read.
+#[tokio::test]
+async fn text_is_counted_before_it_is_checked() {
+    static LOOKED: AtomicUsize = AtomicUsize::new(0);
+
+    struct Look;
+
+    impl CustomValidator<String> for Look {
+        fn check(&self, _: &String) -> Result<(), InputValueError<String>> {
+            LOOKED.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        }
+    }
+
+    struct Checked;
+
+    #[Object]
+    impl Checked {
+        async fn lent(&self, #[graphql(validator(custom = "Look"))] text: &str) -> Option<usize> {
+            Some(text.len())
+        }
+    }
+
+    struct Root;
+
+    #[Object]
+    impl Root {
+        async fn items(&self) -> Vec<Checked> {
+            (0..100).map(|_| Checked).collect()
+        }
+    }
+
+    let schema = Schema::build(Root, EmptyMutation, EmptySubscription)
+        .limit_input_values(0)
+        .finish()
+        .unwrap();
+    let request = Request::new("query($t: String!) { items { lent(text: $t) } }")
+        .variables(Variables::from_value(value!({ "t": ("a".repeat(6400)) })));
+    // The request may read its own text once.
+    assert_refused(&schema.execute(request).await, 99);
+    assert_eq!(LOOKED.load(Ordering::Relaxed), 1);
 }

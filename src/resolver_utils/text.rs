@@ -23,25 +23,34 @@ enum Given<'a> {
     Null,
     /// The query, or the variable that it names, leaves it out.
     Nothing,
-    /// Something else, or a variable that there is not.
+    /// Something else, a variable that there is not, or more than the request may read.
     Other,
 }
 
+/// Text counts each time that it is read, as the copy of a `String` does: a validator
+/// may look at all of it.
 fn given<'a>(ctx: &Context<'a>, name: &str) -> Given<'a> {
     let field: &'a Field = &ctx.item.node;
     let argument = field
         .arguments
         .iter()
         .find(|(it, _)| is_same_name(it.node.as_str(), name));
+    let counted = |text: Option<&'a str>| {
+        let values = ctx.query_env.values(&ctx.schema_env.limits);
+        if !values.spend_text(text) {
+            return Given::Other;
+        }
+        text.map_or(Given::Null, Given::Text)
+    };
     let of_value = |value: &'a Value| match value {
-        Value::String(text) => Given::Text(text),
-        Value::Null => Given::Null,
+        Value::String(text) => counted(Some(text)),
+        Value::Null => counted(None),
         _ => Given::Other,
     };
     match argument.map(|(_, value)| &value.node) {
         None => Given::Nothing,
-        Some(InputValue::String(text)) => Given::Text(text),
-        Some(InputValue::Null) => Given::Null,
+        Some(InputValue::String(text)) => counted(Some(text)),
+        Some(InputValue::Null) => counted(None),
         Some(InputValue::Variable(name)) => {
             let env = ctx.query_env;
             let Some(definition) = env.prepared.variable(name) else {

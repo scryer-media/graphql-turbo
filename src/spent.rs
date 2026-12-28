@@ -227,6 +227,12 @@ impl<'a> Values<'a> {
         }
     }
 
+    /// Counts a text that is lent to a resolver, or null in its place.
+    #[inline]
+    pub(crate) fn spend_text(self, text: Option<&str>) -> bool {
+        self.add(text.map_or(1, text_weight))
+    }
+
     /// Does not look into a value once all is used up. So all that is looked at is
     /// counted, but for the one value that uses up the rest.
     #[inline]
@@ -264,6 +270,11 @@ impl<'a> Values<'a> {
 /// Longer text counts more.
 const TEXT_PER_VALUE: usize = 64;
 
+#[inline]
+const fn text_weight(text: &str) -> usize {
+    1 + text.len() / TEXT_PER_VALUE
+}
+
 fn weight_of_all(variables: &Variables) -> usize {
     variables.values().map(weight).sum()
 }
@@ -271,7 +282,7 @@ fn weight_of_all(variables: &Variables) -> usize {
 #[inline]
 pub(crate) fn weight(value: &Value) -> usize {
     match value {
-        Value::String(text) => 1 + text.len() / TEXT_PER_VALUE,
+        Value::String(text) => text_weight(text),
         Value::List(_) | Value::Object(_) => weight_of_items(value),
         _ => 1,
     }
@@ -299,7 +310,7 @@ fn weight_of_items(value: &Value) -> usize {
 #[inline]
 pub(crate) fn literal_weight(value: &InputValue) -> usize {
     match value {
-        InputValue::String(text) => 1 + text.len() / TEXT_PER_VALUE,
+        InputValue::String(text) => text_weight(text),
         InputValue::List(_) | InputValue::Object(_) => literal_weight_of_items(value),
         _ => 1,
     }

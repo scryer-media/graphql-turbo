@@ -715,7 +715,7 @@ impl QueryEnv {
     }
 
     #[inline]
-    fn values(&self, limits: &Limits) -> Values<'_> {
+    pub(crate) fn values(&self, limits: &Limits) -> Values<'_> {
         // Those of a batch are counted when it starts.
         let variables = (self.1.is_some() || self.0.batch.is_none()).then_some(&self.variables);
         Values::new(self.spent(), limits.input_values, variables)
