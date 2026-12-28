@@ -91,11 +91,36 @@ impl IntoIterator for ErrorExtensionValues {
 #[derive(Clone, Default)]
 struct Detail {
     source: Option<Arc<dyn Any + Send + Sync>>,
-    locations: Vec<Pos>,
+    locations: Locations,
     path: Vec<PathSegment>,
     extensions: ErrorExtensionValues,
     shown: Shown,
 }
+
+/// Where an error is. Nearly every one is at one place, which takes no memory of its own.
+#[derive(Clone)]
+enum Locations {
+    One(Pos),
+    Any(Vec<Pos>),
+}
+
+impl Default for Locations {
+    fn default() -> Self {
+        Self::Any(Vec::new())
+    }
+}
+
+impl Locations {
+    fn as_slice(&self) -> &[Pos] {
+        match self {
+            Self::One(pos) => std::slice::from_ref(pos),
+            Self::Any(all) => all,
+        }
+    }
+}
+
+// The place is where the list would be.
+const _: () = assert!(size_of::<Locations>() == size_of::<Vec<Pos>>());
 
 /// The bytes of a message that show a value of the request, if it does. For a
 /// value that turns out to be secret.
@@ -133,7 +158,7 @@ impl Details {
     fn get(&self) -> &Detail {
         static NONE: Detail = Detail {
             source: None,
-            locations: Vec::new(),
+            locations: Locations::Any(Vec::new()),
             path: Vec::new(),
             extensions: ErrorExtensionValues(BTreeMap::new()),
             shown: None,
@@ -322,12 +347,15 @@ impl ServerError {
 
     /// Create a new server error with the message, and without a code.
     pub fn new(message: impl Into<String>, pos: Option<Pos>) -> Self {
+        let mut details = Details::default();
+        if let Some(pos) = pos {
+            details.get_mut().locations = Locations::One(pos);
+        }
         Self {
             message: message.into(),
             code: None,
-            details: Details::default(),
+            details,
         }
-        .with_locations(pos.map_or_else(Vec::new, |pos| vec![pos]))
     }
 
     /// Create a new server error with a code and the message.
@@ -360,7 +388,7 @@ impl ServerError {
     /// Where the error occurred in the document.
     #[must_use]
     pub fn locations(&self) -> &[Pos] {
-        &self.details.get().locations
+        self.details.get().locations.as_slice()
     }
 
     /// The path to the field that the error is about, if a resolver caused it or
@@ -406,17 +434,25 @@ impl ServerError {
 
     /// Sets where the error occurred.
     #[must_use]
-    pub fn with_locations(mut self, locations: Vec<Pos>) -> Self {
+    pub fn with_locations(mut self, mut locations: Vec<Pos>) -> Self {
         if !locations.is_empty() || !self.locations().is_empty() {
-            self.details.get_mut().locations = locations;
+            self.details.get_mut().locations = match *locations {
+                [pos] => Locations::One(pos),
+                _ => {
+                    locations.shrink_to_fit();
+                    Locations::Any(locations)
+                }
+            };
         }
         self
     }
 
     /// Sets the path to the field that the error is about.
     #[must_use]
-    pub fn with_path(mut self, path: Vec<PathSegment>) -> Self {
+    pub fn with_path(mut self, mut path: Vec<PathSegment>) -> Self {
         if !path.is_empty() || !self.path().is_empty() {
+            // A response may have lots of errors, and nothing is added to a path.
+            path.shrink_to_fit();
             self.details.get_mut().path = path;
         }
         self
@@ -1179,5 +1215,37 @@ where
             Err(err) => Err(err.extend()),
             Ok(value) => Ok(value),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_error_has_no_more_memory_than_its_places() {
+        let pos = |line| Pos { line, column: 1 };
+        for (locations, is_one) in [(0, false), (1, true), (2, false), (5, false)] {
+            let mut places = Vec::with_capacity(8);
+            places.extend((0..locations).map(pos));
+            let mut path = Vec::with_capacity(8);
+            path.extend((0..3).map(PathSegment::Index));
+            let error = ServerError::new("message", Some(pos(9)))
+                .with_locations(places.clone())
+                .with_path(path.clone());
+            assert_eq!(error.locations(), places);
+            assert_eq!(error.path(), path);
+            let detail = error.details.get();
+            assert_eq!(detail.path.capacity(), 3);
+            match &detail.locations {
+                Locations::One(_) => assert!(is_one),
+                Locations::Any(all) => {
+                    assert!(!is_one);
+                    assert_eq!(all.capacity(), locations as usize);
+                }
+            }
+        }
+        assert_eq!(ServerError::new("", Some(pos(9))).locations(), [pos(9)]);
+        assert!(ServerError::new("", None).details.0.is_none());
     }
 }
