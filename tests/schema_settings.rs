@@ -727,6 +727,50 @@ extend schema @link(
     assert_eq!(made(shareable()).finish().map(drop), Err(unknown()));
 }
 
+#[derive(SimpleObject)]
+#[graphql(name = "__Type")]
+struct Taken {
+    a: i32,
+}
+
+struct GivesTaken;
+
+#[graphql_turbo::Object(name = "Mutation")]
+impl GivesTaken {
+    async fn taken(&self) -> Taken {
+        Taken { a: 1 }
+    }
+}
+
+/// Also for a type that the query does not have.
+#[test]
+fn the_types_of_introspection_have_their_names() {
+    let made = |mutation| {
+        let int = || TypeRef::named_nn(TypeRef::INT);
+        dynamic::Schema::build("Query", mutation, None)
+            .register(dynamic::Object::new("Query").field(field("one", int(), value!(1))))
+            .register(dynamic::Object::new("__Type").field(field("a", int(), value!(1))))
+    };
+    let taken = field("taken", TypeRef::named_nn("__Type"), Value::Null);
+    let mutation = dynamic::Object::new("Mutation").field(taken);
+
+    let errors = [
+        graphql_turbo::Schema::build(One, GivesTaken, EmptySubscription)
+            .finish()
+            .map(drop),
+        graphql_turbo::Schema::build(One, EmptyMutation, EmptySubscription)
+            .register_output_type::<Taken>()
+            .finish()
+            .map(drop),
+        made(Some("Mutation")).register(mutation).finish().map(drop),
+        made(None).finish().map(drop),
+    ];
+    for error in errors {
+        let at = "__Type".into();
+        assert_eq!(error, Err(SchemaError::ReservedName { at }));
+    }
+}
+
 /// It was a panic, where the check of the schema has an error for it.
 #[test]
 fn federation_without_the_query_object() {
