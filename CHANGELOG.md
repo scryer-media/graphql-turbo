@@ -61,6 +61,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   request are answered. The whole request was refused, with "Unknown field". The code is
   `INTROSPECTION_DISABLED` as before. The types of introspection are in
   `Schema::registry` and `Schema::names` then as well.
+- Dynamic schemas: the root value of a request, `DynamicRequestExt::root_value`, is the one
+  that the resolvers get, also if an extension answers `Extension::prepare_request` with
+  another request or with other `data`.
 - A mutation or a subscription that an extension lets pass, and that the schema has no root
   for, has the error "Schema is not configured for mutation." or "... for subscription.",
   with the code `OPERATION_NOT_SUPPORTED`. A schema of Rust types answered the mutation
