@@ -11,7 +11,7 @@ use axum::{Router, serve::Listener};
 use futures_util::{Stream, StreamExt, stream};
 use graphql_turbo::{
     EmptyMutation, EmptySubscription, Object, Schema, Subscription,
-    http::{DEFAULT_WRITE_TIMEOUT, RequestOptions, WebSocketOptions},
+    http::{DEFAULT_WRITE_TIMEOUT, RequestOptions, WebSocketOptions, WebSocketShutdown},
 };
 use graphql_turbo_axum::{GraphQLOptions, GraphQLSubscription};
 use tokio::{
@@ -330,4 +330,44 @@ async fn a_long_message_leaves_as_much_as_the_documentation_says() {
         kept < LENGTH + FRAME + REST,
         "{kept} bytes after long responses"
     );
+}
+
+/// The server itself does not wait for its WebSockets when it stops.
+#[tokio::test(start_paused = true)]
+async fn a_server_that_stops_closes_its_connections() {
+    const TIMEOUT: Duration = Duration::from_secs(10);
+    let (ended, mut has_ended) = mpsc::unbounded_channel();
+    let schema = Schema::new(Query, EmptyMutation, Ending(ended)).unwrap();
+    let shutdown = WebSocketShutdown::default();
+    let service =
+        GraphQLSubscription::new(schema).options(WebSocketOptions::default().shutdown(&shutdown));
+    let app = Router::new().route_service("/ws", service);
+    let (streams, received) = mpsc::unbounded_channel();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(async move {
+        axum::serve(InMemory(received), app)
+            .with_graceful_shutdown(async move {
+                stopped.await.unwrap();
+                shutdown.close(TIMEOUT).await;
+            })
+            .await
+            .unwrap();
+    });
+
+    let mut idle = connect(&streams).await;
+    let mut runs = connect(&streams).await;
+    let ask = r#"{"type":"subscribe","id":"1","payload":{"query":"subscription { silent }"}}"#;
+    send(&mut runs, ask).await;
+    let start = Instant::now();
+    stop.send(()).unwrap();
+    let reason = b"The server is shutting down";
+    let close = [&[0x88, 2 + 27, 0x03, 0xe9], &reason[..]].concat();
+    for (client, after) in [(&mut idle, Duration::ZERO), (&mut runs, TIMEOUT)] {
+        let mut sent = Vec::new();
+        client.read_to_end(&mut sent).await.unwrap();
+        assert_eq!(sent, close);
+        assert!((after..after + Duration::from_secs(1)).contains(&start.elapsed()));
+    }
+    has_ended.recv().await.unwrap();
+    server.await.unwrap();
 }

@@ -93,6 +93,7 @@ All but `TOO_MANY_FRAGMENT_VISITS` have the `limit` in their extensions. [Limits
 | `NOT_ACCEPTABLE` | 406 | The client accepts no content type that the server answers with. |
 | `PREFLIGHT_REQUIRED` | 400 | Any web page could have made a browser send the request. |
 | `PAYLOAD_TOO_LARGE` | 413 | The JSON or a file is too large. |
+| `SERVER_SHUTTING_DOWN` | — | The operation came over a WebSocket of a server that [stops](websockets.md#when-the-server-stops). |
 
 ## Uploads
 

@@ -58,6 +58,58 @@ A proxy or a load balancer in front of the server closes a connection on which n
 
 A client can also stay connected and take nothing of what it is sent. The connection ends when a message has waited for 30 seconds without the client taking any of it, and all of its operations end with it. A slow client that takes some of the message now and then stays, however long the whole message needs. When such a client stops, it is noticed after 60 seconds at most. `write_timeout` sets another time, and `None` turns this off.
 
+## When the server stops
+
+A server that stops gracefully waits for its requests over HTTP. axum does not wait for WebSockets, and actix-web waits for them until its `shutdown_timeout`. `WebSocketShutdown` closes them first:
+
+```rust,no_run
+# extern crate axum;
+# extern crate graphql_turbo_axum;
+# extern crate graphql_turbo;
+# extern crate tokio;
+# use graphql_turbo::*;
+# #[derive(Default, SimpleObject)]
+# struct Query { a: i32 }
+use std::time::Duration;
+
+use axum::Router;
+use graphql_turbo::http::{WebSocketOptions, WebSocketShutdown};
+use graphql_turbo_axum::GraphQLSubscription;
+
+# #[tokio::main]
+# async fn main() -> std::io::Result<()> {
+# let schema = Schema::build(Query::default(), EmptyMutation, EmptySubscription).finish().unwrap();
+# let stop = std::future::pending::<()>();
+let shutdown = WebSocketShutdown::default();
+let options = WebSocketOptions::default().shutdown(&shutdown);
+let subscriptions = GraphQLSubscription::new(schema).options(options);
+let app = Router::new().route_service("/ws", subscriptions);
+
+let listener = tokio::net::TcpListener::bind("127.0.0.1:8000").await?;
+axum::serve(listener, app)
+    .with_graceful_shutdown(async move {
+        stop.await;
+        shutdown.close(Duration::from_secs(10)).await;
+    })
+    .await
+# }
+```
+
+From the call of `close` on, no new connection is accepted, which has the status 503, and no new operation, which has the code `SERVER_SHUTTING_DOWN`. The operations that run go on. A connection is closed with the code 1001 when it has none, and after the 10 seconds in any case. `close` is ready when all connections have ended.
+
+With actix-web, stop the server after it:
+
+```rust,ignore
+let server = HttpServer::new(app).disable_signals().bind("127.0.0.1:8000")?.run();
+let handle = server.handle();
+actix_web::rt::spawn(async move {
+    stop.await;
+    shutdown.close(Duration::from_secs(10)).await;
+    handle.stop(true).await;
+});
+server.await
+```
+
 ## Limits
 
 `http::WebSocketOptions` has the settings of connections, the same for both integrations. `GraphQLSubscription::options` takes them:
@@ -103,6 +155,7 @@ A client sends a message as one frame or as several. **A message that is sent as
 
 | `graphql-transport-ws` | `graphql-ws` | Cause |
 | --- | --- | --- |
+| 1001 | 1001 | [The server stops](#when-the-server-stops). |
 | 1009 | 1009 | A message has more bytes or more values than allowed, or a frame has more bytes. |
 | 1002 | — | `on_ping` returned an error. |
 | 3008 | 3008 | Nothing came from the client for the `keepalive_interval`. |

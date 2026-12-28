@@ -36,12 +36,14 @@ use crate::{
 mod close;
 mod options;
 mod serve;
+mod shutdown;
 
 pub use close::WsCloseCode;
 pub use options::{
     DEFAULT_MAX_FRAME_SIZE, DEFAULT_WRITE_TIMEOUT, WebSocketOptions, WebSocketRefusal,
 };
 pub use serve::{ServeWebSocket, WebSocketConnection, WsClosed, WsFrame, WsTransport};
+pub use shutdown::{WebSocketShutdown, WebSocketsClosed};
 
 /// How many operations a connection has at once if nothing else is set, with
 /// [`LimitMode::Strict`].
@@ -216,6 +218,8 @@ struct Connection {
     /// Whether the next message is the first one that keeps the connection
     /// alive.
     keepalive_due: bool,
+    /// Whether the server stops. The connection is closed then once it has no operations.
+    is_closing: bool,
     close: bool,
 }
 
@@ -432,6 +436,7 @@ impl Connection {
             has_frames: false,
             init_timer: None,
             keepalive_due: false,
+            is_closing: false,
             close: false,
         }
     }
@@ -544,6 +549,9 @@ impl Connection {
         }
 
         self.taken = 0;
+        if self.is_closing && self.operations.len() == 0 {
+            return Poll::Ready(Some(self.go_away()));
+        }
         self.operations.poll(cx).map(|(id, response)| {
             let message = match response {
                 Some(response) if response.is_request_error() => {
@@ -617,6 +625,12 @@ impl Connection {
                         WsCloseCode::SubscriberExists,
                         "Subscriber for this id already exists",
                     ));
+                }
+                if self.is_closing {
+                    self.operations.remove(&id);
+                    let message = "The server is shutting down";
+                    let err = ServerError::coded(ErrorCode::ServerShuttingDown, message, None);
+                    return Some(ServerMessage::Error(protocol, &id, &[err]).into());
                 }
                 if self.operations.len() >= self.most_operations() && !self.operations.contains(&id)
                 {
@@ -748,6 +762,11 @@ impl Connection {
             }
             Protocols::GraphQLWS => self.close(code, reason),
         }
+    }
+
+    /// Ends the connection as the server stops.
+    fn go_away(&mut self) -> WsMessage {
+        self.close(WsCloseCode::GoingAway, "The server is shutting down")
     }
 
     fn close(&mut self, code: WsCloseCode, reason: &str) -> WsMessage {

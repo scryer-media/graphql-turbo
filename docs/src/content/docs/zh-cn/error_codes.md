@@ -93,6 +93,7 @@ assert_eq!(ErrorCode::from_wire("QUERY_TOO_DEEP"), Some(ErrorCode::QueryTooDeep)
 | `NOT_ACCEPTABLE` | 406 | 客户端不接受服务端用来回答的任何内容类型。 |
 | `PREFLIGHT_REQUIRED` | 400 | 任何网页都可能让浏览器发送了这个请求。 |
 | `PAYLOAD_TOO_LARGE` | 413 | JSON 或某个文件太大。 |
+| `SERVER_SHUTTING_DOWN` | — | 操作来自正在[停止](websockets.md#服务器停止时)的服务器的 WebSocket。 |
 
 ## 上传
 

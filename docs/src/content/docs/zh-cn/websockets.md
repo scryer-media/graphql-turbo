@@ -58,6 +58,58 @@ WebSocket 可以传输[订阅](subscription.md)、查询和变更。请在 [axum
 
 客户端也可能保持连接，却不接收发送给它的内容。如果一条消息等待了 30 秒，而客户端没有接收其中任何内容，连接就会结束，其所有操作也随之结束。不时接收一部分的慢客户端会保留，无论整条消息需要多长时间。这样的客户端停止接收后，最多 60 秒就会被发现。`write_timeout` 设置其他时间，`None` 关闭这项检查。
 
+## 服务器停止时
+
+正常停止的服务器会等待通过 HTTP 的请求。axum 不会等待 WebSocket，而 actix-web 会一直等待它们，直到其 `shutdown_timeout`。`WebSocketShutdown` 先关闭这些连接：
+
+```rust,no_run
+# extern crate axum;
+# extern crate graphql_turbo_axum;
+# extern crate graphql_turbo;
+# extern crate tokio;
+# use graphql_turbo::*;
+# #[derive(Default, SimpleObject)]
+# struct Query { a: i32 }
+use std::time::Duration;
+
+use axum::Router;
+use graphql_turbo::http::{WebSocketOptions, WebSocketShutdown};
+use graphql_turbo_axum::GraphQLSubscription;
+
+# #[tokio::main]
+# async fn main() -> std::io::Result<()> {
+# let schema = Schema::build(Query::default(), EmptyMutation, EmptySubscription).finish().unwrap();
+# let stop = std::future::pending::<()>();
+let shutdown = WebSocketShutdown::default();
+let options = WebSocketOptions::default().shutdown(&shutdown);
+let subscriptions = GraphQLSubscription::new(schema).options(options);
+let app = Router::new().route_service("/ws", subscriptions);
+
+let listener = tokio::net::TcpListener::bind("127.0.0.1:8000").await?;
+axum::serve(listener, app)
+    .with_graceful_shutdown(async move {
+        stop.await;
+        shutdown.close(Duration::from_secs(10)).await;
+    })
+    .await
+# }
+```
+
+调用 `close` 之后，不再接受新的连接（状态 503），也不再接受新的操作（错误码 `SERVER_SHUTTING_DOWN`）。正在运行的操作继续运行。连接没有操作时以代码 1001 关闭，10 秒后则无论如何都会关闭。所有连接都结束后，`close` 完成。
+
+使用 actix-web 时，请在这之后停止服务器：
+
+```rust,ignore
+let server = HttpServer::new(app).disable_signals().bind("127.0.0.1:8000")?.run();
+let handle = server.handle();
+actix_web::rt::spawn(async move {
+    stop.await;
+    shutdown.close(Duration::from_secs(10)).await;
+    handle.stop(true).await;
+});
+server.await
+```
+
 ## 限制
 
 `http::WebSocketOptions` 包含连接的设置，两个集成都相同。`GraphQLSubscription::options` 接受它：
@@ -103,6 +155,7 @@ let subscriptions = GraphQLSubscription::new(schema).options(options);
 
 | `graphql-transport-ws` | `graphql-ws` | 原因 |
 | --- | --- | --- |
+| 1001 | 1001 | [服务器停止](#服务器停止时)。 |
 | 1009 | 1009 | 消息的字节或值超过了允许的数量，或者帧的字节超过了限制。 |
 | 1002 | — | `on_ping` 返回了错误。 |
 | 3008 | 3008 | 在 `keepalive_interval` 内没有从客户端收到任何内容。 |
