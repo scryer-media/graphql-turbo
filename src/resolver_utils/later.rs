@@ -259,7 +259,8 @@ pub(super) struct Later<'a> {
 }
 
 impl<'a> Later<'a> {
-    pub(super) fn new(env: &'a QueryEnv) -> Self {
+    /// These count as others of their kind that wait.
+    pub(super) fn new(env: &'a QueryEnv, siblings: Siblings) -> Self {
         let lefts = Lefts {
             parts: None,
             told: VecDeque::new(),
@@ -267,7 +268,7 @@ impl<'a> Later<'a> {
         Self {
             kept: Vec::new(),
             lefts: Begins::new(lefts, 0),
-            level: SideBySide::new(env.requested(), Siblings::Fields, Order::Together),
+            level: SideBySide::new(env.requested(), siblings, Order::Together),
             env,
         }
     }
@@ -326,7 +327,7 @@ pub(super) fn stay_object<'a, F: Form>(
 ) -> Pinned<dyn Future<Output = ()> + Send + 'a> {
     pin(async move {
         let env = ctx.query_env;
-        let mut later = Later::new(env);
+        let mut later = Later::new(env, Siblings::Fields);
         kept.into_all().for_each(|((), rest)| later.add(rest));
         if let Some(outbox) = env.later.as_ref().filter(|_| !parts.is_empty()) {
             let dues = parts
@@ -362,10 +363,10 @@ impl Owner for PartOf<'_> {
     }
 }
 
-/// Gives a value with others in it that are not done, and goes on with these.
+/// Gives a list with items in it that are not done, and goes on with these.
 pub(crate) async fn stay_values(env: &QueryEnv, value: Value, kept: Rests<'_>) -> Value {
     give(env, value).await;
-    let mut later = Later::new(env);
+    let mut later = Later::new(env, Siblings::Items);
     kept.into_all().for_each(|((), rest)| later.add(rest));
     later.run().await;
     Value::Null

@@ -729,12 +729,12 @@ fn what_the_client_is_told_counts_for_the_limit() {
     }
 }
 
-/// No more parts are begun at once than may wait, and all of them come in the end. As for the
-/// fields of an object, one of the parts is not counted.
+/// No more parts are begun at once than may wait, and all of them come in the end. Those of
+/// the items of a list count as the items do.
 #[test]
 fn parts_wait_for_their_turn() {
     for (query, at_once) in [
-        ("{ nodes(count: 6) { id ... @defer { slow } } }", 3),
+        ("{ nodes(count: 6) { id ... @defer { slow } } }", 2),
         ("{ nodes(count: 6) @stream { slow } }", 2),
     ] {
         let gates = Gates::default();

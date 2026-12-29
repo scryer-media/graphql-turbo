@@ -897,7 +897,7 @@ async fn go_on<'a>(
         kept,
         ..
     } = texts;
-    let mut later = Later::new(ctx.query_env);
+    let mut later = Later::new(ctx.query_env, Siblings::Items);
     kept.into_all().for_each(|(_, item)| later.add(item));
     let due = stay_list(ctx, value, streamed.as_deref(), &mut later).await;
     let (Some(streamed), Some(due)) = (streamed, due) else {
@@ -932,7 +932,7 @@ async fn go_on<'a>(
         kept: Rests::new(),
     };
     let level = SideBySide::new(scope.requested(), Siblings::Items, Order::Together);
-    let mut of_items = Later::new(ctx.query_env);
+    let mut of_items = Later::new(ctx.query_env, Siblings::Items);
     // Dropped in this order.
     let mut work = Some((texts, level));
     let mut due = Some(due);

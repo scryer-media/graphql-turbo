@@ -844,7 +844,7 @@ fn stay_cells<'a>(
 ) -> BoxFuture<'a, Column> {
     Box::pin(async move {
         give(env, column).await;
-        let mut later = Later::new(env);
+        let mut later = Later::new(env, Siblings::Items);
         for (row, rest) in kept.into_all() {
             if !paths.is_gone(row) {
                 later.add(rest);
@@ -873,7 +873,7 @@ fn stay_rows<'a>(
     let list = std::mem::take(list.as_mut().ok()?);
     let rest = stays.map(|stays| rows.rest(stays));
     Some(Box::pin(async move {
-        let mut later = Later::new(ctx.query_env);
+        let mut later = Later::new(ctx.query_env, Siblings::Items);
         if let Some(rest) = rest {
             later.add(rest.any());
         }
@@ -1850,7 +1850,7 @@ impl<'a, 'r: 'a> OfObjects<'a, 'r> {
             });
         }
         give(env, column).await;
-        let mut later = Later::new(env);
+        let mut later = Later::new(env, Siblings::Items);
         add_parts(
             objects,
             left,
