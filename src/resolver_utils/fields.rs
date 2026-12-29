@@ -376,7 +376,8 @@ struct LateField<'a> {
     resolver: Resolver<'a>,
 }
 
-/// The fields of an object that do not go into its text in their turn.
+/// The fields of an object that do not go into its text in their turn. Most objects have
+/// none, so there is nothing of this before the first one, and nothing to drop then.
 #[derive(Default)]
 struct LateFields<'a> {
     /// Those with a place in the text. `None` for one that is there now.
@@ -386,6 +387,12 @@ struct LateFields<'a> {
 }
 
 impl<'a> LateFields<'a> {
+    /// How many fields have a place in the text, or had one.
+    #[inline]
+    fn places(late: Option<&Self>) -> usize {
+        late.map_or(0, |late| late.waits.len())
+    }
+
     /// Leaves a place for what is left of a field. `false` if there is nothing.
     #[inline]
     fn wait(&mut self, left: Option<Resolver<'a>>, out: &mut JsonWriter) -> bool {
@@ -504,7 +511,7 @@ fn poll_left<'a>(
     cx: &mut std::task::Context<'_>,
     env: &'a QueryEnv,
     out: &mut JsonWriter,
-    kept: &mut Rests<'a>,
+    late: &mut Option<LateFields<'a>>,
 ) -> ServerResult<Option<Resolver<'a>>> {
     if let Some(Resolver::Whole(future)) = &mut left {
         let (future, waited) = future.to_poll();
@@ -513,7 +520,7 @@ fn poll_left<'a>(
             return write_value(value, out);
         }
         if let Some(waited) = waited.may_have_text(env) {
-            return write_early(left, waited, env, out, kept);
+            return write_early(left, waited, env, out, late);
         }
     }
     Ok(left)
@@ -535,14 +542,14 @@ fn write_early<'a>(
     waited: Waited<FieldValue>,
     env: &'a QueryEnv,
     out: &mut JsonWriter,
-    kept: &mut Rests<'a>,
+    late: &mut Option<LateFields<'a>>,
 ) -> ServerResult<Option<Resolver<'a>>> {
     let Some((text, stays)) = waited.text(env) else {
         return Ok(left);
     };
     out.put(text?.unwrap_or_default());
     if let Some(left) = left {
-        left.keep(env, stays, kept);
+        left.keep(env, stays, &mut late.get_or_insert_default().kept);
     }
     Ok(None)
 }
@@ -868,7 +875,7 @@ struct Fields<'a> {
     beside: Option<JsonWriter>,
     /// The futures of the slots.
     together: Together,
-    late: LateFields<'a>,
+    late: Option<LateFields<'a>>,
 }
 
 impl<'a> Fields<'a> {
@@ -884,10 +891,7 @@ impl<'a> Fields<'a> {
             next: 0,
             stopped: false,
             out: None,
-            late: LateFields {
-                waits: Vec::new(),
-                kept: Rests::new(),
-            },
+            late: None,
             beside: None,
             together: Together::beside(0, Ahead::NONE),
         }
@@ -1019,7 +1023,7 @@ impl<'a> Fields<'a> {
             contexts: after(contexts, self.passed),
         };
         let mut out = self.out.take().unwrap_or_default();
-        let waker = next.waker(self.late.waits.len());
+        let waker = next.waker(LateFields::places(self.late.as_ref()));
         let begun = left
             .write(waker, set, &mut out, &mut self.late)
             .map_err(|err| *err)?;
@@ -1049,7 +1053,9 @@ impl<'a> Fields<'a> {
         cx: &mut std::task::Context<'_>,
         scope: &WriteScope<'a>,
     ) -> ServerResult<Turn> {
-        let LateFields { waits, kept } = &mut self.late;
+        let Some(LateFields { waits, kept }) = &mut self.late else {
+            return Ok(Turn::Not);
+        };
         let Some(field) = &mut waits[at] else {
             return Ok(Turn::Not);
         };
@@ -1080,7 +1086,8 @@ impl<'a> Fields<'a> {
         let Poll::Ready(value) = polled else {
             return Ok(Turn::Waits);
         };
-        let Some(field) = self.late.waits[at].take() else {
+        let field = self.late.as_mut().and_then(|late| late.waits[at].take());
+        let Some(field) = field else {
             return Ok(Turn::Not);
         };
         if let Some(out) = &mut self.out {
@@ -1102,12 +1109,13 @@ impl<'a> Fields<'a> {
         let Some((text, stays)) = waited.text(scope.query_env) else {
             return Ok(Turn::Waits);
         };
-        let Some(field) = self.late.waits[at].take() else {
+        let Some(LateFields { waits, kept }) = &mut self.late else {
             return Ok(Turn::Not);
         };
-        field
-            .resolver
-            .keep(scope.query_env, stays, &mut self.late.kept);
+        let Some(field) = waits[at].take() else {
+            return Ok(Turn::Not);
+        };
+        field.resolver.keep(scope.query_env, stays, kept);
         let text = text?.unwrap_or_default();
         if let Some(out) = &mut self.out {
             out.fill(field.hole, text);
@@ -1198,7 +1206,8 @@ impl<'a> Fields<'a> {
             return Ok(false);
         };
         if let Slot::Open(left) = std::mem::replace(&mut self.slots[at], Slot::Written) {
-            left.keep(set.scope.query_env, stays, &mut self.late.kept);
+            let late = self.late.get_or_insert_default();
+            left.keep(set.scope.query_env, stays, &mut late.kept);
         }
         self.take_in(at, Came::Value(text?.unwrap_or_default()), cx, set)
     }
@@ -1245,7 +1254,7 @@ impl<'a> Fields<'a> {
             let out = beside(&mut self.beside, set.plan, &set.scope);
             let from = out.mark();
             let left = came.write(&set.scope, out)?;
-            let left = poll_left(left, cx, set.scope.query_env, out, &mut self.late.kept)?;
+            let left = poll_left(left, cx, set.scope.query_env, out, &mut self.late)?;
             if left.is_none() {
                 set.scope.check(out).map_err(|err| *err)?;
                 self.slots[at] = Slot::Beside(from, out.mark());
@@ -1254,7 +1263,8 @@ impl<'a> Fields<'a> {
             out.rollback(from);
             left
         } else {
-            match came.keep(cx, &set.scope, &mut self.late.kept)? {
+            let late = self.late.get_or_insert_default();
+            match came.keep(cx, &set.scope, &mut late.kept)? {
                 Ok(value) => {
                     let kept = set.scope.keep(value).map_err(|err| *err)?;
                     self.slots[at] = Slot::Done(kept);
@@ -1369,8 +1379,7 @@ impl<'a> Fields<'a> {
         let mark = out.mark();
         begin_field(planned, &mut out);
         let left = came.write(&set.scope, &mut out)?;
-        let kept = &mut self.late.kept;
-        let left = poll_left(left, cx, set.scope.query_env, &mut out, kept)?;
+        let left = poll_left(left, cx, set.scope.query_env, &mut out, &mut self.late)?;
         if left.is_none() {
             set.scope.check(&mut out).map_err(|err| *err)?;
             self.out = Some(out);
@@ -1597,7 +1606,7 @@ impl<'a> Fields<'a> {
                 plan.nested_waits.store(true, Ordering::Relaxed);
             }
             let resolver = Begin::Whole(set.resolve(planned));
-            let waker = next.waker(self.late.waits.len());
+            let waker = next.waker(LateFields::places(self.late.as_ref()));
             let waits = start_late(waker, set, resolver, &mut out, &mut self.late)?;
             self.next += u32::from(Self::has_slot(set, planned));
             self.written += 1;
@@ -1676,7 +1685,7 @@ impl<'a, F: Form> Children for Places<'_, 'a, F> {
     type Round = ();
 
     fn there(&self) -> Range<usize> {
-        0..self.fields.late.waits.len()
+        0..LateFields::places(self.fields.late.as_ref())
     }
 
     #[inline]
@@ -1710,7 +1719,7 @@ impl<'a> Left<'a> {
         waker: &Waker,
         set: &Set<'a, F>,
         out: &mut JsonWriter,
-        late: &mut LateFields<'a>,
+        late: &mut Option<LateFields<'a>>,
     ) -> Result<Begun, Box<ServerError>> {
         if set.each {
             self.write_apart(waker, set, out, late)
@@ -1728,7 +1737,7 @@ impl<'a> Left<'a> {
         waker: &Waker,
         set: &Set<'a, F>,
         out: &mut JsonWriter,
-        late: &mut LateFields<'a>,
+        late: &mut Option<LateFields<'a>>,
     ) -> Result<Begun, Box<ServerError>> {
         self.write_fields::<F, true>(waker, set, out, late)
     }
@@ -1740,7 +1749,7 @@ impl<'a> Left<'a> {
         waker: &Waker,
         set: &Set<'a, F>,
         out: &mut JsonWriter,
-        late: &mut LateFields<'a>,
+        late: &mut Option<LateFields<'a>>,
     ) -> Result<Begun, Box<ServerError>> {
         let (plan, scope) = (set.plan, &set.scope);
         for planned in self.fields.by_ref() {
@@ -1757,7 +1766,7 @@ impl<'a> Left<'a> {
             };
             if start_late(waker, set, resolver, out, late).map_err(Box::new)? {
                 // Another object may do this too, and then it is one of the two.
-                let waits = u32::try_from(late.waits.len()).unwrap_or(u32::MAX);
+                let waits = u32::try_from(LateFields::places(late.as_ref())).unwrap_or(u32::MAX);
                 if waits > plan.waits.load(Ordering::Relaxed) {
                     plan.waits.store(waits, Ordering::Relaxed);
                 }
@@ -1782,7 +1791,7 @@ fn start_late<'a, F: Form>(
     set: &Set<'a, F>,
     resolver: Begin<'a, F>,
     out: &mut JsonWriter,
-    late: &mut LateFields<'a>,
+    late: &mut Option<LateFields<'a>>,
 ) -> ServerResult<bool> {
     let mut cx = std::task::Context::from_waker(waker);
     let left = match resolver {
@@ -1794,8 +1803,11 @@ fn start_late<'a, F: Form>(
     if left.is_none() {
         return Ok(false);
     }
-    let left = poll_left(left, &mut cx, set.scope.query_env, out, &mut late.kept)?;
-    Ok(late.wait(left, out))
+    let left = poll_left(left, &mut cx, set.scope.query_env, out, late)?;
+    if left.is_none() {
+        return Ok(false);
+    }
+    Ok(late.get_or_insert_default().wait(left, out))
 }
 
 /// An object with fields that wait, or may have to.
@@ -1847,7 +1859,7 @@ impl<'a> Open<'a> {
         set: &Set<'a, F>,
         contexts: &'a [Context<'a>],
     ) -> Poll<ServerResult<Value>> {
-        if let Some(left) = self.fields.late.kept.whole() {
+        if let Some(left) = self.fields.late.as_mut().and_then(|late| late.kept.whole()) {
             return left.as_mut().poll(cx).map(|()| Ok(Value::Null));
         }
         let mut polled = self.fields.poll(cx, &mut self.level, set, contexts);
@@ -1863,7 +1875,8 @@ impl<'a> Open<'a> {
         let Poll::Ready(Ok(value)) = polled else {
             return;
         };
-        let kept = std::mem::take(&mut self.fields.late.kept);
+        let late = self.fields.late.get_or_insert_default();
+        let kept = std::mem::take(&mut late.kept);
         let groups = set.plan.groups();
         if groups.is_empty() && kept.is_empty() {
             return;
@@ -1875,7 +1888,7 @@ impl<'a> Open<'a> {
             _ => note_told(env, &mut at_end, path, set.plan.labels(), groups),
         };
         let left = stay_object::<F>(set.ctx, set.object, groups, kept, (more, at_end));
-        self.fields.late.kept.set_whole(left);
+        late.kept.set_whole(left);
         leave(set.scope.query_env, std::mem::take(value));
         *polled = Poll::Pending;
     }
@@ -1896,7 +1909,7 @@ fn write_at_once<'a, F: Form>(
         contexts: contexts.iter(),
     };
     let mut out = text_of(set.plan, &set.scope);
-    let mut late = LateFields::default();
+    let mut late = None;
     match left
         .write(cx.waker(), set, &mut out, &mut late)
         .map_err(|err| *err)?
@@ -1920,16 +1933,16 @@ fn stay_at_once<'a, F: Form>(
     set: &Set<'a, F>,
     contexts: &'a [Context<'a>],
     (open, order): (&mut Option<Open<'a>>, Order),
-    (out, late): (&mut JsonWriter, &mut LateFields<'a>),
+    (out, late): (&mut JsonWriter, &mut Option<LateFields<'a>>),
 ) -> Poll<ServerResult<Value>> {
     let value = set
         .scope
         .finish(std::mem::replace(out, JsonWriter::with_capacity(0)))?;
-    if late.kept.is_empty() && set.plan.groups().is_empty() {
+    if late.as_ref().is_none_or(|late| late.kept.is_empty()) && set.plan.groups().is_empty() {
         return Poll::Ready(Ok(value));
     }
     let open = open.insert(Open::new(&set.scope, order, size_of_val(contexts)));
-    open.fields.late = std::mem::take(late);
+    open.fields.late = late.take();
     let mut polled = Poll::Ready(Ok(value));
     open.stay(&mut polled, set);
     polled
@@ -1942,7 +1955,7 @@ fn open_at<'a, F: Form>(
     set: &Set<'a, F>,
     contexts: &'a [Context<'a>],
     (open, order): (&mut Option<Open<'a>>, Order),
-    (out, late): (JsonWriter, LateFields<'a>),
+    (out, late): (JsonWriter, Option<LateFields<'a>>),
     left: &Left<'a>,
 ) -> Poll<ServerResult<Value>> {
     // Here, so that an object of which nothing waits has nothing to do with it.
