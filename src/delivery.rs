@@ -106,6 +106,8 @@ pub struct PendingPart {
 pub struct DeliveredPart {
     /// The part.
     pub id: PartId,
+    /// Where to add it, from the path of the part on. Empty if it is right there.
+    pub sub_path: Vec<PathSegment>,
     /// What there is to add.
     pub content: PartContent,
     /// The errors of the fields in it.
@@ -116,7 +118,8 @@ pub struct DeliveredPart {
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq)]
 pub enum PartContent {
-    /// Fields for the object at the path of the part.
+    /// Fields for the object at the path of the part and the
+    /// [`sub_path`](DeliveredPart::sub_path) after it.
     #[non_exhaustive]
     Data {
         /// An object with the fields.
@@ -238,6 +241,13 @@ fn write_errors(out: &mut Vec<u8>, errors: &[ServerError]) {
     }
 }
 
+fn write_path(out: &mut Vec<u8>, path: &[PathSegment]) {
+    json::write_list(out, path, |out, segment| match segment {
+        PathSegment::Field(name) => json::write_str(out, name),
+        PathSegment::Index(index) => json::write_uint(out, *index as u64),
+    });
+}
+
 impl PendingPart {
     /// One without a label.
     #[must_use]
@@ -252,10 +262,7 @@ impl PendingPart {
     fn write_json(&self, out: &mut Vec<u8>) {
         begin(out, self.id);
         out.extend_from_slice(b",\"path\":");
-        json::write_list(out, &self.path, |out, segment| match segment {
-            PathSegment::Field(name) => json::write_str(out, name),
-            PathSegment::Index(index) => json::write_uint(out, *index as u64),
-        });
+        write_path(out, &self.path);
         if let Some(label) = &self.label {
             out.extend_from_slice(b",\"label\":");
             json::write_str(out, label);
@@ -300,11 +307,12 @@ impl PartContent {
 }
 
 impl DeliveredPart {
-    /// One without errors.
+    /// One without errors, for right where the part is.
     #[must_use]
     pub const fn new(id: PartId, content: PartContent) -> Self {
         Self {
             id,
+            sub_path: Vec::new(),
             content,
             errors: Vec::new(),
         }
@@ -312,6 +320,10 @@ impl DeliveredPart {
 
     fn write_json(&self, out: &mut Vec<u8>) {
         begin(out, self.id);
+        if !self.sub_path.is_empty() {
+            out.extend_from_slice(b",\"subPath\":");
+            write_path(out, &self.sub_path);
+        }
         let (name, value) = self.content.member();
         out.extend_from_slice(b",\"");
         out.extend_from_slice(name.as_bytes());
@@ -324,9 +336,13 @@ impl DeliveredPart {
 
 impl Serialize for DeliveredPart {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let members = 2 + usize::from(!self.errors.is_empty());
+        let members =
+            2 + usize::from(!self.sub_path.is_empty()) + usize::from(!self.errors.is_empty());
         let mut out = serializer.serialize_struct("DeliveredPart", members)?;
         out.serialize_field("id", &self.id)?;
+        if !self.sub_path.is_empty() {
+            out.serialize_field("subPath", &self.sub_path)?;
+        }
         let (name, value) = self.content.member();
         out.serialize_field(name, value)?;
         if !self.errors.is_empty() {

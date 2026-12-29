@@ -415,7 +415,7 @@ impl SchemaInner {
         let announced = poll_fn(|cx| Poll::Ready(rest.take().and_then(|it| it.announce(cx))));
         let mut announced = announced.await;
         let mut response = response;
-        if let Some(delivery) = outbox.take(announced.is_some()) {
+        if let Some(delivery) = outbox.take(env, announced.is_some()) {
             response.is_first_with(delivery);
         }
         let mut next = Some(response);
@@ -439,7 +439,7 @@ impl SchemaInner {
                 if left.poll_rest(cx).is_ready() {
                     announced = None;
                 }
-                match outbox.take(announced.is_some()) {
+                match outbox.take(env, announced.is_some()) {
                     None if announced.is_some() => Poll::Pending,
                     delivery => Poll::Ready(delivery.map(Response::delivered)),
                 }

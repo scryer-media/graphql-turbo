@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
-#[cfg(feature = "incremental-delivery")]
-use std::borrow::Cow;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize},
@@ -36,11 +34,15 @@ use crate::{
 #[cfg(feature = "incremental-delivery")]
 use crate::{
     parser::{
-        __private::plan::{LaterDirective, Part},
-        types::InlineFragment,
+        __private::plan::{Group, Later, LaterDirective, Origins},
+        types::Directive,
     },
-    resolver_utils::later::{applied, label_of},
+    resolver_utils::deferred::{Asked, From, Known, applied, split},
 };
+
+/// All selections are from the object itself.
+#[cfg(not(feature = "incremental-delivery"))]
+type From = ();
 
 /// An object with fewer fields gains nothing from writing them together.
 const FEW_FIELDS: usize = 4;
@@ -318,7 +320,7 @@ impl<'a> WriteScope<'a> {
             return None;
         };
         #[cfg(feature = "incremental-delivery")]
-        if !spread.node.directives.is_empty() {
+        if !spread.node.directives.is_empty() || selection_set.plans.origins().is_some() {
             return None;
         }
         // An unknown one is an error of the place.
@@ -337,14 +339,159 @@ impl<'a> WriteScope<'a> {
         type_name: &str,
         object: ObjectRef<'_>,
     ) -> ServerResult<Plan> {
+        #[cfg(feature = "incremental-delivery")]
+        let origins = selection_set.plans.origins();
+        #[cfg(feature = "incremental-delivery")]
+        let is_simple = origins.is_none() && only_fields(selection_set);
+        #[cfg(not(feature = "incremental-delivery"))]
+        let is_simple = only_fields(selection_set);
+        if is_simple {
+            let count = selection_set.items.len();
+            self.count_planned(Selected::Fields, count.max(1))?;
+            let mut fields = fields_of(selection_set).map(|field| (field.clone(), None));
+            return Ok(self.plan_fields(
+                (count, &mut fields),
+                None,
+                type_name,
+                object,
+                #[cfg(feature = "incremental-delivery")]
+                None,
+            ));
+        }
+        let mut selected = Fields {
+            fields: Vec::with_capacity(room_for(selection_set).max(Fields::FEW)),
+            index: None,
+            #[cfg(feature = "incremental-delivery")]
+            known: Known::default(),
+        };
+        let spread = &mut UniqueNames::default();
+        #[cfg(not(feature = "incremental-delivery"))]
+        self.select(&selection_set.items, type_name, &mut selected, spread, ())?;
+        #[cfg(feature = "incremental-delivery")]
+        self.select_pieces(selection_set, origins, type_name, &mut selected, spread)?;
+        #[cfg(feature = "incremental-delivery")]
+        if !selected.known.is_empty() {
+            return self.build_groups(origins, selected, type_name, object);
+        }
+        let count = selected.fields.len();
+        self.count_planned(Selected::Fields, count.max(1))?;
+        let places = Places::for_many(object, selected.fields.iter().map(Picked::name));
+        let mut fields = selected.fields.into_iter().map(Picked::into_field);
+        Ok(self.plan_fields(
+            (count, &mut fields),
+            places.as_ref(),
+            type_name,
+            object,
+            #[cfg(feature = "incremental-delivery")]
+            None,
+        ))
+    }
+
+    /// Adds the fields of a selection set, each with the fragments that ask for it.
+    #[cfg(feature = "incremental-delivery")]
+    fn select_pieces<'s>(
+        self,
+        selection_set: &'s SelectionSet,
+        origins: Option<&Origins>,
+        type_name: &str,
+        selected: &mut Fields<'s>,
+        spread: &mut UniqueNames<'a>,
+    ) -> ServerResult<()>
+    where
+        'a: 's,
+    {
+        let Some(origins) = origins else {
+            return self.select(&selection_set.items, type_name, selected, spread, None);
+        };
+        let mut begin = 0;
+        for (end, origin) in &origins.pieces {
+            let piece = selection_set.items.get(begin..*end).unwrap_or_default();
+            let from = origin.as_ref().map(|it| selected.known.number_of(it));
+            self.select(piece, type_name, selected, spread, from)?;
+            begin = *end;
+        }
+        Ok(())
+    }
+
+    /// The plan of an object with fields that only fragments with `@defer` ask for: one for
+    /// what there is at once, and one for each group.
+    #[cfg(feature = "incremental-delivery")]
+    fn build_groups(
+        self,
+        origins: Option<&Origins>,
+        selected: Fields<'_>,
+        type_name: &str,
+        object: ObjectRef<'_>,
+    ) -> ServerResult<Plan> {
+        let Fields {
+            fields, mut known, ..
+        } = selected;
+        // Those that a fragment asks for were counted when they were found.
+        let at_once = fields.iter().filter(|field| field.asked.is_at_once());
+        self.count_planned(Selected::Fields, at_once.count().max(1))?;
+        let pieces = fields.iter().map(|field| field.asked.size());
+        let prepared = &self.query_env.prepared;
+        prepared.grew(pieces.sum::<usize>() + known.size());
+        let here = origins.map_or(&[][..], |origins| &origins.here);
+        let here: Vec<_> = here.iter().map(|it| known.number_of(it)).collect();
+        let (at_once, sets) = split(fields, here, &known, |field| &field.asked);
+
+        let plan = |set: &[u32], fields: Vec<Picked<'_>>, later: Later| {
+            let places = Places::for_many(object, fields.iter().map(Picked::name));
+            let count = fields.len();
+            let mut fields = fields.into_iter().map(|field| field.into_part(set, &known));
+            let size = size_of_val(&*later.groups) + size_of_val(&*later.labels);
+            self.query_env.prepared.grew(size);
+            let is_empty = later.groups.is_empty() && later.labels.is_empty();
+            let later = (!is_empty).then(|| Box::new(later));
+            let places = places.as_ref();
+            self.plan_fields((count, &mut fields), places, type_name, object, later)
+        };
+        let mut left: Vec<_> = sets.groups.into_iter().map(Some).collect();
+        let mut inside: Vec<Vec<(usize, Group)>> = left.iter().map(|_| Vec::new()).collect();
+        let mut top = Vec::new();
+        // One that is in another one comes before that, which has it then.
+        for (at, around) in sets.order {
+            let Some((set, fields)) = left.get_mut(at).and_then(Option::take) else {
+                continue;
+            };
+            let later = Later {
+                labels: Vec::new(),
+                groups: in_order(std::mem::take(&mut inside[at])),
+            };
+            let plan = plan(&set, fields, later);
+            let fragments = set.iter().map(|number| known.origin(*number).clone());
+            let group = Group::new(fragments.collect(), plan);
+            around
+                .map_or(&mut top, |around| &mut inside[around])
+                .push((at, group));
+        }
+        let later = Later {
+            labels: known.labels(),
+            groups: in_order(top),
+        };
+        Ok(plan(&sets.here, at_once, later))
+    }
+
+    /// The plan with these fields, which are counted.
+    fn plan_fields(
+        self,
+        (count, all): (
+            usize,
+            &mut dyn Iterator<Item = (Positioned<Field>, Option<Difference>)>,
+        ),
+        places: Option<&Places<'_>>,
+        type_name: &str,
+        object: ObjectRef<'_>,
+        #[cfg(feature = "incremental-delivery")] later: Option<Box<Later>>,
+    ) -> Plan {
         let ty = self.schema_env.registry.types.get_key_value(type_name);
         let (known_name, ty) = ty.unzip();
         let registry = &self.schema_env.registry;
         let is_query = type_name == registry.query_type;
-        let add = |fields: &mut Vec<PlannedField>,
-                   places: Option<&Places<'_>>,
-                   field: Positioned<Field>,
-                   conflict: Option<Difference>| {
+        // It is kept for as long as the document is, so there is no room to spare.
+        let mut fields: Vec<PlannedField> = Vec::with_capacity(count);
+        for (field, conflict) in all {
             let key = Key::new(&field.node.response_key().node, fields.is_empty());
             let mut planned = plan_field(object, places, key, field);
             // These come before what the object has by the name.
@@ -370,40 +517,6 @@ impl<'a> WriteScope<'a> {
             }
             planned.moves = fields.last().map_or(&[][..], |last| &last.parts) != &*planned.parts;
             fields.push(planned);
-        };
-        let mut fields;
-        #[cfg(feature = "incremental-delivery")]
-        let mut later = Vec::new();
-        if only_fields(selection_set) {
-            self.count_planned(Selected::Fields, selection_set.items.len().max(1))?;
-            fields = Vec::with_capacity(selection_set.items.len());
-            fields_of(selection_set).for_each(|field| add(&mut fields, None, field.clone(), None));
-        } else {
-            let mut selected = Fields {
-                fields: Vec::with_capacity(room_for(selection_set).max(Fields::FEW)),
-                index: None,
-                #[cfg(feature = "incremental-delivery")]
-                later: Vec::new(),
-            };
-            self.select(
-                selection_set,
-                type_name,
-                &mut selected,
-                &mut UniqueNames::default(),
-            )?;
-            #[cfg(feature = "incremental-delivery")]
-            {
-                later = self.parts(&mut selected, type_name, object)?;
-            }
-            self.count_planned(Selected::Fields, selected.fields.len().max(1))?;
-            // It is kept for as long as the document is, so there is no room to spare.
-            fields = Vec::with_capacity(selected.fields.len());
-            let names = selected.fields.iter().map(Picked::name);
-            let places = Places::for_many(object, names);
-            for field in selected.fields {
-                let conflict = field.conflict;
-                add(&mut fields, places.as_ref(), field.into_field(), conflict);
-            }
         }
         self.query_env
             .prepared
@@ -425,14 +538,17 @@ impl<'a> WriteScope<'a> {
             (true, None, true) => IMMEDIATE_CHECKED,
         };
         #[cfg(feature = "incremental-delivery")]
-        let has_parts = !later.is_empty();
+        let has_parts = later.is_some();
         #[cfg(feature = "incremental-delivery")]
         let immediate = if has_parts { NOT_IMMEDIATE } else { immediate };
         let keys = fields.iter().map(|field| field.key.json_len()).sum();
         let batches = any(&|source| matches!(source, Source::Batch(_)));
         #[cfg(feature = "incremental-delivery")]
-        let batches = batches || later.iter().any(|part| part.plan.batches);
-        Ok(Plan {
+        let batches = batches
+            || later
+                .iter()
+                .any(|later| later.groups.iter().any(|group| group.plan.batches));
+        Plan {
             type_name: known_name
                 .cloned()
                 .unwrap_or_else(|| type_name.to_owned().into()),
@@ -464,56 +580,7 @@ impl<'a> WriteScope<'a> {
             #[cfg(feature = "incremental-delivery")]
             later,
             fields,
-        })
-    }
-
-    /// The parts of an object that are deferred, without the fields that it has anyway.
-    #[cfg(feature = "incremental-delivery")]
-    fn parts(
-        self,
-        selected: &mut Fields<'_>,
-        type_name: &str,
-        object: ObjectRef<'_>,
-    ) -> ServerResult<Vec<Part>> {
-        let mut parts = Vec::new();
-        for deferred in std::mem::take(&mut selected.later) {
-            let mut own = Fields {
-                fields: Vec::new(),
-                index: None,
-                later: Vec::new(),
-            };
-            let set = &deferred.fragment.node.selection_set.node;
-            self.select(set, type_name, &mut own, &mut UniqueNames::default())?;
-            let mut left = Vec::new();
-            for field in own.fields {
-                let field = field.into_field();
-                let Some(first) = selected.first(&field.node.response_key().node) else {
-                    let pos = field.pos;
-                    left.push(Positioned::new(Selection::Field(field), pos));
-                    continue;
-                };
-                if first.conflict.is_none() {
-                    first.conflict = difference(&first.field.node, &field.node);
-                }
-                let more = &field.node.selection_set.node.items;
-                if !more.is_empty() && first.conflict.is_none() {
-                    let items = &mut first.merged().node.selection_set.node.items;
-                    items.to_mut().extend(more.iter().cloned());
-                }
-            }
-            for nested in own.later {
-                let fragment = nested.fragment.into_owned();
-                let pos = fragment.pos;
-                left.push(Positioned::new(Selection::InlineFragment(fragment), pos));
-            }
-            if !left.is_empty() {
-                parts.push(Part {
-                    label: deferred.label,
-                    plan: self.build(&SelectionSet::new(left), type_name, object)?,
-                });
-            }
         }
-        Ok(parts)
     }
 
     /// Adds the fields a selection set asks of an object, those in fragments
@@ -523,23 +590,33 @@ impl<'a> WriteScope<'a> {
     /// `spread` has the fragments that are in already. What such a one asks for
     /// is there, so going over it again would only take time: twice as much for
     /// every level of fragments that each spread the next one twice.
+    ///
+    /// With `from`, they are what that fragment with `@defer` asks for.
     fn select<'s>(
         self,
-        selection_set: &'s SelectionSet,
+        selections: &'s [Positioned<Selection>],
         type_name: &str,
         selected: &mut Fields<'s>,
         spread: &mut UniqueNames<'a>,
+        from: From,
     ) -> ServerResult<()>
     where
         'a: 's,
     {
-        for selection in &selection_set.items {
+        for selection in selections {
             match &selection.node {
                 Selection::Field(field) => {
+                    // Many fragments may ask for the same fields, so each time counts.
+                    #[cfg(feature = "incremental-delivery")]
+                    if from.is_some() {
+                        self.count_planned(Selected::Fields, 1)?;
+                    }
                     let Some(first) = selected.first(&field.node.response_key().node) else {
-                        selected.add(field);
+                        selected.add(field, from);
                         continue;
                     };
+                    #[cfg(feature = "incremental-delivery")]
+                    first.ask(from);
                     // Even if there is nothing to add, an argument is not left out.
                     if first.conflict.is_none() {
                         first.conflict = difference(&first.field.node, &field.node);
@@ -554,8 +631,10 @@ impl<'a> WriteScope<'a> {
                         None => first.field.node.selection_set.node.items.len(),
                     };
                     self.count_planned(Selected::Merged, copied + more.len())?;
-                    let first = &mut first.merged().node.selection_set.node.items;
-                    first.to_mut().extend(more.iter().cloned());
+                    let items = &mut first.merged().node.selection_set.node.items;
+                    items.to_mut().extend(more.iter().cloned());
+                    #[cfg(feature = "incremental-delivery")]
+                    first.asked.grow(more.len());
                     // The list is no longer the one in the query.
                     self.query_env.prepared.grew(2 * size_of_val(&**more));
                 }
@@ -569,58 +648,55 @@ impl<'a> WriteScope<'a> {
                             Some(found.pos),
                         )
                     })?;
-                    #[cfg(feature = "incremental-delivery")]
-                    if let Some(directive) = applied(&found.node.directives, LaterDirective::Defer)
-                    {
-                        if self.applies(Some(&fragment.node.type_condition), type_name) {
-                            let fragment = InlineFragment {
-                                type_condition: None,
-                                directives: found.node.directives.clone(),
-                                selection_set: fragment.node.selection_set.clone(),
-                            };
-                            selected.later.push(Deferred {
-                                label: label_of(directive).map(Arc::from),
-                                fragment: Cow::Owned(Positioned::new(fragment, found.pos)),
-                            });
-                        }
+                    if !self.applies(Some(&fragment.node.type_condition), type_name) {
                         continue;
                     }
-                    if self.applies(Some(&fragment.node.type_condition), type_name)
-                        && spread.insert(name)
-                    {
-                        with_stack!(self.select(
-                            &fragment.node.selection_set.node,
-                            type_name,
-                            selected,
-                            spread,
-                        ))?;
+                    let selections = &*fragment.node.selection_set.node.items;
+                    #[cfg(feature = "incremental-delivery")]
+                    let (from, is_new) = {
+                        match applied(&found.node.directives, LaterDirective::Defer) {
+                            None => (from, selected.known.spread(name, from, spread)),
+                            // All of it is there at once.
+                            Some(_) if spread.contains(name) => (from, false),
+                            Some(directive) => (self.defer(directive, selected, from)?, true),
+                        }
+                    };
+                    #[cfg(not(feature = "incremental-delivery"))]
+                    let is_new = spread.insert(name);
+                    if is_new {
+                        with_stack!(self.select(selections, type_name, selected, spread, from))?;
                     }
                 }
                 Selection::InlineFragment(fragment) => {
-                    #[cfg(feature = "incremental-delivery")]
-                    if let Some(directive) =
-                        applied(&fragment.node.directives, LaterDirective::Defer)
-                    {
-                        if self.applies(fragment.node.type_condition.as_ref(), type_name) {
-                            selected.later.push(Deferred {
-                                label: label_of(directive).map(Arc::from),
-                                fragment: Cow::Borrowed(fragment),
-                            });
-                        }
+                    if !self.applies(fragment.node.type_condition.as_ref(), type_name) {
                         continue;
                     }
-                    if self.applies(fragment.node.type_condition.as_ref(), type_name) {
-                        with_stack!(self.select(
-                            &fragment.node.selection_set.node,
-                            type_name,
-                            selected,
-                            spread,
-                        ))?;
-                    }
+                    #[cfg(feature = "incremental-delivery")]
+                    let from = {
+                        match applied(&fragment.node.directives, LaterDirective::Defer) {
+                            None => from,
+                            Some(directive) => self.defer(directive, selected, from)?,
+                        }
+                    };
+                    let selections = &*fragment.node.selection_set.node.items;
+                    with_stack!(self.select(selections, type_name, selected, spread, from))?;
                 }
             }
         }
         Ok(())
+    }
+
+    /// Notes a fragment with `@defer`, and gives what is from it. It counts, as each is
+    /// something to tell of.
+    #[cfg(feature = "incremental-delivery")]
+    fn defer(
+        self,
+        directive: &Directive,
+        selected: &mut Fields<'_>,
+        from: From,
+    ) -> ServerResult<From> {
+        self.count_planned(Selected::Fields, 1)?;
+        Ok(Some(selected.known.defer(directive, from)))
     }
 
     /// How many types of objects there may be in a field. Zero if there is no
@@ -661,16 +737,16 @@ struct Fields<'s> {
     /// Where they are, by the name that they have in the response. Only once there
     /// are many, a few are found sooner without.
     index: Option<HashMap<Name, usize>>,
-    /// The fragments that are deferred.
+    /// The fragments with `@defer`.
     #[cfg(feature = "incremental-delivery")]
-    later: Vec<Deferred<'s>>,
+    known: Known<'s>,
 }
 
-/// A fragment that is deferred, as if it was in the place that spreads it.
+/// Groups in the order of the document.
 #[cfg(feature = "incremental-delivery")]
-struct Deferred<'s> {
-    label: Option<Arc<str>>,
-    fragment: Cow<'s, Positioned<InlineFragment>>,
+fn in_order(mut groups: Vec<(usize, Group)>) -> Vec<Group> {
+    groups.sort_unstable_by_key(|(at, _)| *at);
+    groups.into_iter().map(|(_, group)| group).collect()
 }
 
 /// A field that was selected.
@@ -681,6 +757,9 @@ struct Picked<'s> {
     merged: Option<Box<Positioned<Field>>>,
     /// What is not the same for one of the others.
     conflict: Option<Difference>,
+    /// What asks for it.
+    #[cfg(feature = "incremental-delivery")]
+    asked: Asked,
 }
 
 impl<'s> Picked<'s> {
@@ -697,11 +776,39 @@ impl<'s> Picked<'s> {
         self.merged.get_or_insert_with(|| Box::new(field.clone()))
     }
 
-    fn into_field(self) -> Positioned<Field> {
-        match self.merged {
+    fn into_field(self) -> (Positioned<Field>, Option<Difference>) {
+        let field = match self.merged {
             Some(field) => *field,
             None => self.field.clone(),
+        };
+        (field, self.conflict)
+    }
+
+    /// Notes that it is asked for once more.
+    #[cfg(feature = "incremental-delivery")]
+    fn ask(&mut self, from: From) {
+        let field = self.merged.as_deref().unwrap_or(self.field);
+        let selections = field.node.selection_set.node.items.len();
+        self.asked.once_more(from, selections);
+    }
+
+    /// The same as [`Self::into_field`] for a group of the fragments in `set`, or for the
+    /// object itself.
+    #[cfg(feature = "incremental-delivery")]
+    fn into_part(
+        mut self,
+        set: &[u32],
+        known: &Known<'_>,
+    ) -> (Positioned<Field>, Option<Difference>) {
+        let asked = std::mem::take(&mut self.asked);
+        let (mut field, conflict) = self.into_field();
+        // The items of a stream come after all that was asked for around it.
+        if applied(&field.node.directives, LaterDirective::Stream).is_none()
+            && let Some(origins) = asked.origins(set, known)
+        {
+            field.node.selection_set.node.plans = Plans::with_origins(origins);
         }
+        (field, conflict)
     }
 }
 
@@ -721,11 +828,15 @@ impl<'s> Fields<'s> {
     }
 
     /// Adds a field whose name is not there.
-    fn add(&mut self, field: &'s Positioned<Field>) {
+    fn add(&mut self, field: &'s Positioned<Field>, from: From) {
+        #[cfg(not(feature = "incremental-delivery"))]
+        let () = from;
         let field = Picked {
             field,
             merged: None,
             conflict: None,
+            #[cfg(feature = "incremental-delivery")]
+            asked: Asked::new(from, field.node.selection_set.node.items.len()),
         };
         let key = |field: &Picked<'s>| field.response_key().clone();
         if let Some(index) = &mut self.index {

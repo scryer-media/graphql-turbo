@@ -20,7 +20,8 @@ use crate::parser::__private::plan::{
 use crate::resolver_utils::container::OfNames;
 #[cfg(feature = "incremental-delivery")]
 use crate::resolver_utils::{
-    later::{note_told, stay_object},
+    later::stay_object,
+    outbox::note_told,
     pinned::Pinned,
     stage::{leave, may_have_text},
 };
@@ -1856,13 +1857,13 @@ impl<'a> Open<'a> {
             return;
         };
         let kept = std::mem::take(&mut self.fields.late.kept);
-        let parts = &set.plan.later;
-        if parts.is_empty() && kept.is_empty() {
+        let groups = set.plan.groups();
+        if groups.is_empty() && kept.is_empty() {
             return;
         }
-        let labels = parts.iter().map(|part| part.label.as_deref());
-        note_told(set.scope.query_env, set.ctx.path_node.as_ref(), labels);
-        let left = stay_object::<F>(set.ctx, set.object, parts, kept);
+        let (env, path) = (set.scope.query_env, set.ctx.path_node.as_ref());
+        note_told(env, path, set.plan.labels(), groups);
+        let left = stay_object::<F>(set.ctx, set.object, groups, kept);
         self.left = Some(Box::new(left));
         leave(set.scope.query_env, std::mem::take(value));
         *polled = Poll::Pending;
@@ -1910,7 +1911,7 @@ fn stay_at_once<'a, F: Form>(
     let value = set
         .scope
         .finish(std::mem::replace(out, JsonWriter::with_capacity(0)))?;
-    if late.kept.is_empty() && set.plan.later.is_empty() {
+    if late.kept.is_empty() && set.plan.groups().is_empty() {
         return Poll::Ready(Ok(value));
     }
     let open = open.insert(Open::new(&set.scope, order, size_of_val(contexts)));

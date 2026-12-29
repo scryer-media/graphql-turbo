@@ -705,6 +705,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   streamed field not merged with another one. A request whose `initialCount` is no number
   that is zero or more is refused, however it is executed. Introspection and the exported SDL have the
   two directives with the feature only.
+  A field that several fragments with `@defer` ask for is resolved once. It comes with the
+  first of them that has all of its fields, and `DeliveredPart::sub_path` (`subPath` in the
+  JSON) says where it goes if that is deeper than the object of the fragment. Nobody is told
+  of a fragment that has nothing to add. Each fragment that asks for a field counts for
+  `limit_selections`.
   A field with `#[graphql(batch)]` in a deferred part is resolved for all objects of a list
   at once, and their parts come together. `@stream` does nothing for `_entities`.
   The path and the `label` of each part and stream count for `limit_response_bytes`, and a

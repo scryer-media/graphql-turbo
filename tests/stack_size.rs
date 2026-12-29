@@ -221,3 +221,113 @@ fn deep_arguments_of_deep_queries() {
         "{text}"
     );
 }
+
+/// What comes later, with fragments and lists in each other.
+#[cfg(feature = "incremental-delivery")]
+mod in_parts {
+    use futures_util::StreamExt;
+
+    use super::*;
+
+    /// How deep fields and selection sets may be in each other.
+    const MOST: (usize, usize) = if cfg!(feature = "grow-stack") {
+        (256, 512)
+    } else {
+        (DEPTH, 128)
+    };
+
+    /// What a thread of a server has.
+    const KIB: usize = 2048;
+
+    /// `outer` with all of it again in its place for that, so often. The selection sets of the
+    /// last one are as deep as they can be.
+    fn nested(outer: &str, times: usize, last: &str) -> String {
+        let (begin, end) = outer.split_once("INNER").unwrap();
+        format!(
+            "{{ {}end: {last}{} }}",
+            begin.repeat(times),
+            end.repeat(times)
+        )
+    }
+
+    /// Sends all of it, and gives how many payloads there were and how many parts.
+    fn send(kib: usize, query: String) -> (usize, usize) {
+        let (fields, sets) = MOST;
+        let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+            .limit_recursive_depth(fields)
+            .limit_nested_selections(sets)
+            .limit_nested_directives(DIRECTIVES.max(fields))
+            .finish()
+            .unwrap();
+        let run = move || {
+            let runtime = tokio::runtime::Builder::new_current_thread().build();
+            runtime.unwrap().block_on(async {
+                let request = Request::new(query).accept_parts();
+                let all: Vec<_> = schema.execute_stream(request).collect().await;
+                let mut parts = 0;
+                for response in &all {
+                    assert_eq!(response.errors, []);
+                    let ended = response.delivery().map_or(&[][..], |it| &it.completed);
+                    assert!(ended.iter().all(|part| part.errors.is_empty()));
+                    parts += ended.len();
+                }
+                (all.len(), parts)
+            })
+        };
+        let thread = thread::Builder::new().stack_size(kib << 10);
+        thread.spawn(run).unwrap().join().unwrap()
+    }
+
+    /// Each with a field of its own, so that it is a part of the one around it.
+    #[test]
+    fn fragments_in_each_other() {
+        let times = MOST.1 - 1;
+        for last in ["now", "later"] {
+            let mut query = format!("a{times}: {last}");
+            for at in (0..times).rev() {
+                query = format!("a{at}: {last} ... @defer {{ {query} }}");
+            }
+            let (sent, parts) = send(KIB, format!("{{ {query} }}"));
+            assert_eq!((sent, parts), (times + 1, times));
+        }
+    }
+
+    /// Objects in the parts of each other.
+    #[test]
+    fn fragments_in_nested_objects() {
+        for field in ["plain", "list", "lists", "result"] {
+            for last in ["now", "later"] {
+                for (outer, parts) in [
+                    ("now ... @defer { FIELD { INNER } }", 1),
+                    ("now FIELD { now ... @defer { INNER } }", 1),
+                    // None of these selection sets is one too many.
+                    (
+                        "now ... @defer { a: now ... @defer { b: now ... @defer { FIELD { INNER } } } }",
+                        3,
+                    ),
+                ] {
+                    let times = MOST.0.min((MOST.1 - 1) / (parts + 1));
+                    let query = nested(&outer.replace("FIELD", field), times, last);
+                    let (_, sent) = send(KIB, query);
+                    assert_eq!(sent, times * parts, "{outer} {field}");
+                }
+            }
+        }
+    }
+
+    /// Lists in the items of each other.
+    #[test]
+    fn streams_in_each_other() {
+        for (outer, parts) in [
+            ("now list @stream { INNER }", 1),
+            ("now lists @stream { INNER }", 1),
+            ("now ... @defer { list @stream { INNER } }", 2),
+        ] {
+            for last in ["now", "later"] {
+                let times = MOST.0.min((MOST.1 - 1) / parts);
+                let (_, sent) = send(KIB, nested(outer, times, last));
+                assert_eq!(sent, times * parts, "{outer}");
+            }
+        }
+    }
+}

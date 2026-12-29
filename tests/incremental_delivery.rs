@@ -110,6 +110,13 @@ impl Node {
             id => Ok(id),
         }
     }
+    async fn nothing(&self) -> Option<Node> {
+        None
+    }
+    async fn children(&self) -> Vec<Node> {
+        let ids = 1..=2;
+        ids.map(|id| node(&self.gates, self.id * 10 + id)).collect()
+    }
 }
 
 fn node(gates: &Gates, id: i32) -> Node {
@@ -380,6 +387,319 @@ fn a_part_in_a_part() {
     });
 }
 
+/// Each field is resolved once, and sent with the first fragment that has all of its own.
+#[test]
+fn fragments_with_the_same_field() {
+    let query = r#"{ node(id: 1) { id ... @defer(label: "a") { slow other }
+        ... @defer(label: "b") { other } } }"#;
+    let first = r#"{"data":{"node":{"id":1}},"pending":[{"id":"0","path":["node"],"label":"a"},{"id":"1","path":["node"],"label":"b"}],"hasNext":true}"#;
+    each(query, |mut run| {
+        run.sends(first);
+        run.waits();
+        run.gates.open("other1");
+        run.sends(
+            r#"{"incremental":[{"id":"1","data":{"other":"other1"}}],"completed":[{"id":"1"}],"hasNext":true}"#,
+        );
+        run.gates.open("slow1");
+        run.sends(
+            r#"{"incremental":[{"id":"0","data":{"slow":"slow1"}}],"completed":[{"id":"0"}],"hasNext":false}"#,
+        );
+        run.ends();
+    });
+    each(query, |mut run| {
+        run.sends(first);
+        // It is held, as the fragment does not have all of its fields.
+        run.gates.open("slow1");
+        run.waits();
+        run.gates.open("other1");
+        run.sends(
+            r#"{"incremental":[{"id":"0","data":{"slow":"slow1"}},{"id":"0","data":{"other":"other1"}}],"completed":[{"id":"0"},{"id":"1"}],"hasNext":false}"#,
+        );
+        run.ends();
+    });
+}
+
+/// What a fragment adds to an object that is there without it comes with a path to that.
+#[test]
+fn a_part_of_an_object_that_is_there() {
+    let query = "{ node(id: 1) { child { id } ... @defer { child { slow } other } } }";
+    each(query, |mut run| {
+        run.sends(
+            r#"{"data":{"node":{"child":{"id":10}}},"pending":[{"id":"0","path":["node"]}],"hasNext":true}"#,
+        );
+        run.waits();
+        run.gates.open("slow10");
+        run.waits();
+        run.gates.open("other1");
+        run.sends(
+            r#"{"incremental":[{"id":"0","subPath":["child"],"data":{"slow":"slow10"}},{"id":"0","data":{"other":"other1"}}],"completed":[{"id":"0"}],"hasNext":false}"#,
+        );
+        run.ends();
+    });
+}
+
+/// The same for the objects of a list, which are at different paths.
+#[test]
+fn a_part_of_objects_in_a_list() {
+    let query = "{ nodes(count: 2) { id } ... @defer { nodes(count: 2) { slow } } }";
+    each(query, |mut run| {
+        run.sends(
+            r#"{"data":{"nodes":[{"id":1},{"id":2}]},"pending":[{"id":"0","path":[]}],"hasNext":true}"#,
+        );
+        run.gates.open("slow2");
+        run.waits();
+        run.gates.open("slow1");
+        run.sends(
+            r#"{"incremental":[{"id":"0","subPath":["nodes",1],"data":{"slow":"slow2"}},{"id":"0","subPath":["nodes",0],"data":{"slow":"slow1"}}],"completed":[{"id":"0"}],"hasNext":false}"#,
+        );
+        run.ends();
+    });
+}
+
+/// Nobody is told of a fragment that has nothing to add.
+#[test]
+fn a_part_of_nothing() {
+    each(
+        "{ nodes(count: 0) { id } ... @defer { nodes(count: 0) { slow } } }",
+        |mut run| {
+            run.sends(r#"{"data":{"nodes":[]}}"#);
+            run.ends();
+        },
+    );
+    each(
+        "{ node(id: 1) { id ... @defer { id } ... @defer { ... @defer { slow } } } }",
+        |mut run| {
+            run.sends(
+                r#"{"data":{"node":{"id":1}},"pending":[{"id":"0","path":["node"]}],"hasNext":true}"#,
+            );
+            run.gates.open("slow1");
+            run.sends(
+                r#"{"incremental":[{"id":"0","data":{"slow":"slow1"}}],"completed":[{"id":"0"}],"hasNext":false}"#,
+            );
+            run.ends();
+        },
+    );
+    let mut run = of_rust("{ node(id: 1) { nothing { id } ... @defer { nothing { slow } } } }");
+    run.sends(r#"{"data":{"node":{"nothing":null}}}"#);
+    run.ends();
+}
+
+/// The inner one has only what the outer one does not have.
+#[test]
+fn a_fragment_in_one_with_the_same_field() {
+    let query = r#"{ node(id: 1) { id ...F @defer(label: "f") } }
+        fragment F on Node { slow child { id } ... @defer(label: "g") { slow other child { other } } }"#;
+    each(query, |mut run| {
+        run.sends(
+            r#"{"data":{"node":{"id":1}},"pending":[{"id":"0","path":["node"],"label":"f"}],"hasNext":true}"#,
+        );
+        run.gates.open("slow1");
+        run.sends(
+            r#"{"pending":[{"id":"1","path":["node"],"label":"g"}],"incremental":[{"id":"0","data":{"slow":"slow1","child":{"id":10}}}],"completed":[{"id":"0"}],"hasNext":true}"#,
+        );
+        run.gates.open("other1");
+        run.waits();
+        run.gates.open("other10");
+        run.sends(
+            r#"{"incremental":[{"id":"1","data":{"other":"other1"}},{"id":"1","subPath":["child"],"data":{"other":"other10"}}],"completed":[{"id":"1"}],"hasNext":false}"#,
+        );
+        run.ends();
+    });
+}
+
+/// An object that two fragments ask for, with a field that only one of them wants.
+#[test]
+fn an_object_in_two_fragments() {
+    let query =
+        "{ node(id: 1) { id ... @defer { child { id slow } } ... @defer { child { id other } } } }";
+    each(query, |mut run| {
+        run.sends(
+            r#"{"data":{"node":{"id":1}},"pending":[{"id":"0","path":["node"]},{"id":"1","path":["node"]}],"hasNext":true}"#,
+        );
+        run.waits();
+        run.gates.open("other10");
+        run.sends(
+            r#"{"incremental":[{"id":"1","data":{"child":{"id":10}}},{"id":"1","subPath":["child"],"data":{"other":"other10"}}],"completed":[{"id":"1"}],"hasNext":true}"#,
+        );
+        run.gates.open("slow10");
+        run.sends(
+            r#"{"incremental":[{"id":"0","subPath":["child"],"data":{"slow":"slow10"}}],"completed":[{"id":"0"}],"hasNext":false}"#,
+        );
+        run.ends();
+    });
+}
+
+/// All fragments that ask for a field fail with it, and what is in them is not sent.
+#[test]
+fn a_field_of_two_fragments_that_fails() {
+    let error =
+        r#"[{"message":"hard","locations":[{"line":1,"column":34}],"path":["node","hard"]}]"#;
+    let first = r#"{"data":{"node":{"id":1}},"pending":[{"id":"0","path":["node"]},{"id":"1","path":["node"]}],"hasNext":true}"#;
+    let mut run = of_rust(
+        "{ node(id: 1) { id ... @defer {  hard slow ... @defer { other } } ... @defer { hard } } }",
+    );
+    run.sends(first);
+    run.gates.open("slow1");
+    run.waits();
+    assert_eq!(run.gates.calls(), ["hard1", "other1", "slow1"]);
+    run.gates.open("other1");
+    run.waits();
+    run.gates.open("hard1");
+    run.sends(&format!(
+        r#"{{"completed":[{{"id":"0","errors":{error}}},{{"id":"1","errors":{error}}}],"hasNext":false}}"#
+    ));
+    run.ends();
+
+    // One of them has another field, which is sent.
+    let mut run = of_rust("{ node(id: 1) { id ... @defer {  hard slow } ... @defer { slow } } }");
+    run.sends(first);
+    run.gates.open("hard1");
+    run.sends(&format!(
+        r#"{{"completed":[{{"id":"0","errors":{error}}}],"hasNext":true}}"#
+    ));
+    run.gates.open("slow1");
+    run.sends(
+        r#"{"incremental":[{"id":"1","data":{"slow":"slow1"}}],"completed":[{"id":"1"}],"hasNext":false}"#,
+    );
+    run.ends();
+}
+
+/// The client is told of a fragment that failed before its turn once it is its turn.
+#[test]
+fn a_part_that_fails_early() {
+    let mut run = of_rust(
+        "{ node(id: 1) { child { id } ... @defer { slow ... @defer { child { hard } } } } }",
+    );
+    run.sends(
+        r#"{"data":{"node":{"child":{"id":10}}},"pending":[{"id":"0","path":["node"]}],"hasNext":true}"#,
+    );
+    run.gates.open("hard10");
+    run.waits();
+    run.gates.open("slow1");
+    run.sends(
+        r#"{"pending":[{"id":"1","path":["node"]}],"incremental":[{"id":"0","data":{"slow":"slow1"}}],"completed":[{"id":"0"},{"id":"1","errors":[{"message":"hard","locations":[{"line":1,"column":69}],"path":["node","child","hard"]}]}],"hasNext":false}"#,
+    );
+    run.ends();
+}
+
+/// A stream is not told of before the list it is about, although its items are there.
+#[test]
+fn a_stream_in_a_part_that_is_held() {
+    let mut run = of_rust(
+        "{ node(id: 1) { id ... @defer { children @stream(initialCount: 1) { id ... @defer { other } } slow }
+        ... @defer { slow } } }",
+    );
+    run.sends(
+        r#"{"data":{"node":{"id":1}},"pending":[{"id":"0","path":["node"]},{"id":"1","path":["node"]}],"hasNext":true}"#,
+    );
+    run.waits();
+    run.gates.open("other12");
+    run.waits();
+    run.gates.open("slow1");
+    run.sends(
+        r#"{"pending":[{"id":"2","path":["node","children"]},{"id":"3","path":["node","children",0]},{"id":"4","path":["node","children",1]}],"incremental":[{"id":"0","data":{"children":[{"id":11}]}},{"id":"0","data":{"slow":"slow1"}},{"id":"2","items":[{"id":12}]},{"id":"4","data":{"other":"other12"}}],"completed":[{"id":"0"},{"id":"1"},{"id":"2"},{"id":"4"}],"hasNext":true}"#,
+    );
+    run.gates.open("other11");
+    run.sends(
+        r#"{"incremental":[{"id":"3","data":{"other":"other11"}}],"completed":[{"id":"3"}],"hasNext":false}"#,
+    );
+    run.ends();
+}
+
+/// What is there anyway is not sent again, however many fragments are around it.
+#[test]
+fn a_field_of_an_object_in_a_part_in_a_part() {
+    let query = "{ node(id: 1) { id ... @defer { slow ... @defer { id slow other } } } }";
+    each(query, |mut run| {
+        run.sends(
+            r#"{"data":{"node":{"id":1}},"pending":[{"id":"0","path":["node"]}],"hasNext":true}"#,
+        );
+        run.gates.open("slow1");
+        run.sends(
+            r#"{"pending":[{"id":"1","path":["node"]}],"incremental":[{"id":"0","data":{"slow":"slow1"}}],"completed":[{"id":"0"}],"hasNext":true}"#,
+        );
+        run.gates.open("other1");
+        run.sends(
+            r#"{"incremental":[{"id":"1","data":{"other":"other1"}}],"completed":[{"id":"1"}],"hasNext":false}"#,
+        );
+        assert_eq!(run.gates.calls(), ["other1", "slow1"]);
+        run.ends();
+    });
+}
+
+/// One that is there without `@defer` is not there once more with it.
+#[test]
+fn a_fragment_that_is_deferred_as_well() {
+    let query = r#"{ node(id: 1) { ...F ...F @defer(label: "y") } }
+        fragment F on Node { child { id ... @defer(label: "x") { slow } } }"#;
+    each(query, |mut run| {
+        run.sends(
+            r#"{"data":{"node":{"child":{"id":10}}},"pending":[{"id":"0","path":["node","child"],"label":"x"}],"hasNext":true}"#,
+        );
+        run.gates.open("slow10");
+        run.sends(
+            r#"{"incremental":[{"id":"0","data":{"slow":"slow10"}}],"completed":[{"id":"0"}],"hasNext":false}"#,
+        );
+        assert_eq!(run.gates.calls(), ["slow10"]);
+        run.ends();
+    });
+}
+
+/// What is added to an object that is there counts, whether that comes later or not.
+#[test]
+fn merged_selections_of_fragments() {
+    let fields: String = (0..100).map(|at| format!(" f{at}: id")).collect();
+    let gates = Gates::default();
+    let build = || Schema::build(Query(gates.clone()), EmptyMutation, EmptySubscription);
+    let schema = build().limit_selections(5_000).finish().unwrap();
+    for directive in ["", " @defer"] {
+        let spreads: String = (0..100).map(|at| format!(" ...F{at}{directive}")).collect();
+        let fragments = (0..100)
+            .map(|at| format!(" fragment F{at} on Node {{ child {{ {fields} }} }}"))
+            .collect::<String>();
+        let query = format!("{{ node(id: 1) {{ child {{ id }} {spreads} }} }}{fragments}");
+        let request = Request::new(query).accept_parts();
+        let mut run = Run::new(&gates, schema.execute_stream(request));
+        let refused = run.next().unwrap();
+        assert!(refused.contains("TOO_MANY_SELECTIONS"), "{refused}");
+        run.ends();
+    }
+}
+
+/// Many fragments with many fields that all of them ask for: what is planned has a limit,
+/// and there is no more work than that.
+#[test]
+fn many_fragments_with_the_same_fields() {
+    let fields: String = (0..300).map(|at| format!(" f{at}: id")).collect();
+    let spreads = " ... @defer { ...F }".repeat(300);
+    let query = format!("{{ node(id: 1) {{ slow {spreads} }} }} fragment F on Node {{ {fields} }}");
+    let gates = Gates::default();
+    let build = || Schema::build(Query(gates.clone()), EmptyMutation, EmptySubscription);
+    let schema = build().limit_selections(20_000).finish().unwrap();
+    let mut run = Run::new(
+        &gates,
+        schema.execute_stream(Request::new(query.as_str()).accept_parts()),
+    );
+    let refused = run.next().unwrap();
+    assert!(refused.contains("TOO_MANY_SELECTIONS"), "{refused}");
+    run.ends();
+    assert!(run.gates.calls().is_empty());
+
+    // With room for it, all of them have one group.
+    let schema = build().limit_selections(200_000).finish().unwrap();
+    let mut run = Run::new(
+        &gates,
+        schema.execute_stream(Request::new(query.as_str()).accept_parts()),
+    );
+    run.gates.open("slow1");
+    let first = run.next().unwrap();
+    assert_eq!(first.matches(r#""path":["node"]"#).count(), 300, "{first}");
+    let second = run.next().unwrap();
+    assert_eq!(second.matches(r#""f299":1"#).count(), 1);
+    assert_eq!(second.matches(r#"{"id":"#).count(), 301);
+    run.ends();
+}
+
 #[test]
 fn a_list_of_objects_each_with_a_part() {
     each(
@@ -463,6 +783,27 @@ fn many_parts_in_parts_one_by_one() {
                 run.waits();
             }
         }
+        run.ends();
+    });
+}
+
+/// Each goes on once its first part is sent, also when none of the others is woken.
+#[test]
+fn many_objects_that_go_on_one_by_one() {
+    let query = "{ nodes(count: 200) { id ... @defer { slow ... @defer { other } } } }";
+    each(query, |mut run| {
+        run.next().unwrap();
+        for node in 1..=200 {
+            run.waits();
+            run.gates.open(&format!("slow{node}"));
+            assert!(run.next().unwrap().contains(r#""pending":[{"id":"#));
+            run.waits();
+            assert_eq!(run.gates.calls().len(), 200 + node);
+        }
+        for node in 1..=200 {
+            run.gates.open(&format!("other{node}"));
+        }
+        assert!(run.next().unwrap().ends_with(r#""hasNext":false}"#));
         run.ends();
     });
 }

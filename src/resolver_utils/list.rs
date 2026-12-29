@@ -46,9 +46,9 @@ use crate::{
 #[cfg(feature = "incremental-delivery")]
 use crate::{
     QueryEnv,
-    delivery::PartContent,
     resolver_utils::{
-        later::{Due, Later, Settled, Streamed, response_of, stay_list},
+        later::{Later, Streamed, response_of, stay_list},
+        outbox::{DueStream, Settled},
         stage::{Left, Rest, Until, may_have_text},
     },
 };
@@ -1056,10 +1056,10 @@ impl<'a> Streaming<'a> {
     fn poll<'d>(
         &mut self,
         env: &QueryEnv,
-        due: Due<'d>,
+        due: DueStream<'d>,
         later: &mut Later<'a>,
         cx: &mut Context<'_>,
-    ) -> Option<Due<'d>> {
+    ) -> Option<DueStream<'d>> {
         let polled = self.level.poll(cx, &env.limits, &mut self.items);
         let ended = self.items.end(polled);
         let Settled::Sent(due) = self.send(env, due, later, cx) else {
@@ -1079,7 +1079,7 @@ impl<'a> Streaming<'a> {
     fn send<'d>(
         &mut self,
         env: &QueryEnv,
-        due: Due<'d>,
+        due: DueStream<'d>,
         later: &mut Later<'a>,
         cx: &mut Context<'_>,
     ) -> Settled<'d> {
@@ -1093,22 +1093,24 @@ impl<'a> Streaming<'a> {
         texts.in_text = 0;
         env.meter().add_bytes(AROUND);
         let response = response_of(env, Ok(out.finish()));
-        let Settled::Sent(due) = due.settle(PartContent::items, response) else {
+        let Settled::Sent(due) = due.settle(response) else {
             return Settled::Refused;
         };
         let passed = texts.passed;
         for (number, item) in std::mem::take(&mut texts.kept).into_all() {
             self.kept.entry(number).or_default().push(item);
         }
-        while let Some(first) = self.kept.first_entry()
-            && first.key().is_none_or(|number| number < passed)
-        {
-            for item in first.remove() {
-                if let Some(told) = item.announce(cx) {
-                    later.add_told(told);
+        due.within(|| {
+            while let Some(first) = self.kept.first_entry()
+                && first.key().is_none_or(|number| number < passed)
+            {
+                for item in first.remove() {
+                    if let Some(told) = item.announce(cx) {
+                        later.add_told(told);
+                    }
                 }
             }
-        }
+        });
         Settled::Sent(due)
     }
 }

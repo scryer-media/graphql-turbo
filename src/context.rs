@@ -26,7 +26,7 @@ pub(crate) use names::{find_field, is_same_name, position_of_field};
 pub use path::{Parents, QueryPathNode, QueryPathSegment};
 
 #[cfg(feature = "incremental-delivery")]
-use crate::resolver_utils::later::Outbox;
+use crate::resolver_utils::outbox::Outbox;
 use crate::{
     Error, ErrorCode, InputType, InputValueError, Lookahead, Name, OutputType, PathSegment, Pos,
     Positioned, Response, Result, ServerError, ServerResult, UploadValue, Value,

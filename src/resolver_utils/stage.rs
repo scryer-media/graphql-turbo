@@ -340,9 +340,8 @@ impl<P: Future + Unpin> Rest<P> {
             let rest = rest.take();
             Poll::Ready(rest.and_then(|rest| rest.announce(cx)))
         });
-        if let Some(mut announced) = announced.await {
-            step_aside().await;
-            poll_fn(|cx| announced.poll_rest(cx)).await;
+        if let Some(announced) = announced.await {
+            announced.run().await;
         }
     }
 
@@ -377,6 +376,12 @@ impl<P: Future + Unpin> Announced<P> {
     /// It is not to be polled again once it is done.
     pub(crate) fn poll_rest(&mut self, cx: &mut Context<'_>) -> Poll<()> {
         Pin::new(&mut self.0).poll(cx).map(drop)
+    }
+
+    /// Goes on with it once the client has what it was told of.
+    pub(super) async fn run(mut self) {
+        step_aside().await;
+        poll_fn(|cx| self.poll_rest(cx)).await;
     }
 }
 

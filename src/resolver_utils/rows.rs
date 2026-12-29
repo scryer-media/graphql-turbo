@@ -46,13 +46,10 @@ pub(super) type BoxColumn<'a> = Staged<Pin<Box<dyn Future<Output = Column> + Sen
 use {
     crate::{
         PathSegment, Response,
-        delivery::PartContent,
-        parser::__private::plan::Part,
+        parser::__private::plan::Group,
         resolver_utils::{
-            later::{
-                Due, Later, Settled, Streamed, Told, announce, note_told, resolve_part,
-                response_of, stay_list,
-            },
+            later::{Later, Streamed, Told, resolve_group, response_of, stay_list, tell},
+            outbox::{self, DueGroup, DueStream, Settled, note_told, within_groups},
             stage::{give, may_have_text},
         },
     },
@@ -751,7 +748,7 @@ fn send_rows<'a>(
     field: &'a Positioned<Field>,
     items: Items<'a>,
     first: usize,
-    mut due: Due<'a>,
+    mut due: DueStream<'a>,
 ) -> Told<'a> {
     Told::part(pin(async move {
         // The errors of these are not those of the response.
@@ -807,17 +804,18 @@ fn send_rows<'a>(
                     _ => true,
                 });
             }
-            let Settled::Sent(sent) = due.settle(PartContent::items, response) else {
+            let Settled::Sent(sent) = due.settle(response) else {
                 return;
             };
             due = sent;
         }
+        let told = tell(rest, |run| due.within(run)).await;
         due.complete(match failed {
             Some(err) => response_of(&env, Err(err)).errors,
             None => Vec::new(),
         });
-        if let Some(rest) = rest {
-            rest.run().await;
+        if let Some(told) = told {
+            told.run().await;
         }
     }))
 }
@@ -1439,7 +1437,7 @@ async fn resolve_objects<'a>(
     rows: Rows,
     picks: Option<Vec<u32>>,
     place: &'a Place<'a>,
-    // A part of the objects has a plan of its own. This is a type for each, so that all of
+    // A group of fields of the objects has a plan of its own. This is a type for each, so that all of
     // it is in the one future that waits for it.
     plan: impl FnOnce(&WriteScope<'_>, &'a SelectionSet, &ObjectRef<'a>) -> ServerResult<&'a Plan>,
 ) -> Column {
@@ -1529,39 +1527,38 @@ async fn resolve_objects<'a>(
     }
 }
 
-/// Tells the client of the parts of some of the objects, and adds what resolves them. A
-/// part with a field that is resolved for many objects at once is, too. Any other is sent
-/// for each object as soon as it is there.
+/// Adds the groups of fields that some of the objects have, and what resolves them. One with
+/// a field that is resolved for many objects at once is, too. Any other is done for each
+/// object as soon as it is there.
 #[cfg(feature = "incremental-delivery")]
-fn add_parts<'a>(
+fn add_groups<'a>(
     objects: &'a [ObjectRef<'a>],
     left: Vec<usize>,
     rows: &'a Rows,
     place: &'a Place<'a>,
-    parts: &'a [Part],
+    groups: &'a [Group],
     later: &mut Later<'a>,
 ) {
     let env = place.base.query_env;
-    let mut dues: Vec<Vec<Due<'a>>> = parts.iter().map(|_| Vec::new()).collect();
+    let mut dues: Vec<Vec<DueGroup<'a>>> = groups.iter().map(|_| Vec::new()).collect();
     for object in &left {
         place.paths.with(rows.row(*object), &mut |path| {
-            for (part, dues) in parts.iter().zip(&mut dues) {
-                dues.extend(announce(env, Some(&path), part.label.clone()));
+            let of_object = outbox::add_groups(env, Some(&path), groups);
+            for (due, dues) in of_object.into_iter().zip(&mut dues) {
+                dues.push(due);
             }
         });
     }
-    let count = parts.iter().map(|part| match part.plan.batches {
+    let count = groups.iter().map(|group| match group.plan.batches {
         true => 1,
         false => left.len(),
     });
     let count = count.sum();
-    let parts = parts.iter().zip(dues).flat_map(move |(part, dues)| {
-        let left = left.clone();
-        let (together, each) = if part.plan.batches {
-            (
-                Some(send_part(objects, left, dues, rows, place, &part.plan)),
-                None,
-            )
+    let parts = groups.iter().zip(dues).flat_map(move |(group, dues)| {
+        let (left, plan) = (left.clone(), &group.plan);
+        let (together, each) = if plan.batches {
+            let together = resolve_together(objects, left, dues, rows, place, plan);
+            (Some(together), None)
         } else {
             let each = left.into_iter().zip(dues).map(move |(object, due)| {
                 let row = rows.row(object);
@@ -1569,11 +1566,11 @@ fn add_parts<'a>(
                     let ctx = place.context(row);
                     match objects[object] {
                         ObjectRef::Rust(object) => {
-                            resolve_part::<OfRust>(&ctx, object, &part.plan, due).await;
+                            resolve_group::<OfRust>(&ctx, object, plan, due).await;
                         }
                         #[cfg(feature = "dynamic-schema")]
                         ObjectRef::Named(object) => {
-                            resolve_part::<OfNames>(&ctx, object, &part.plan, due).await;
+                            resolve_group::<OfNames>(&ctx, object, plan, due).await;
                         }
                     }
                 }))
@@ -1585,12 +1582,12 @@ fn add_parts<'a>(
     later.add_parts(count, parts);
 }
 
-/// Resolves a part of many objects together. Each has a payload of its own.
+/// Resolves a group of fields of many objects together. Each is done on its own.
 #[cfg(feature = "incremental-delivery")]
-fn send_part<'a>(
+fn resolve_together<'a>(
     objects: &'a [ObjectRef<'a>],
     left: Vec<usize>,
-    dues: Vec<Due<'a>>,
+    dues: Vec<DueGroup<'a>>,
     rows: &'a Rows,
     place: &'a Place<'a>,
     plan: &'a Plan,
@@ -1634,27 +1631,21 @@ fn send_part<'a>(
         env.finish(&mut whole, uncounted);
         if whole.data == Value::Null {
             for due in dues {
-                due.complete(whole.errors.clone());
+                due.finish(Response::from_errors(whole.errors.clone()));
             }
             return;
         }
+        let told = tell(rest, |run| within_groups(&dues, run)).await;
         let mut errors = errors_of(&place.paths, whole.errors);
         for ((value, due), errors) in values.into_iter().zip(dues).zip(&mut errors) {
             let mut errors = std::mem::take(errors);
-            match value {
-                Ok(value) => {
-                    let mut response = Response::new(value);
-                    response.errors = errors;
-                    due.settle_all(response);
-                }
-                Err(err) => {
-                    errors.push(err);
-                    due.complete(errors);
-                }
-            }
+            let value = value.map_err(|err| errors.push(err));
+            let mut response = Response::new(value.unwrap_or_default());
+            response.errors = errors;
+            due.finish(response);
         }
-        if let Some(rest) = rest {
-            rest.run().await;
+        if let Some(told) = told {
+            told.run().await;
         }
     }))
 }
@@ -1753,7 +1744,7 @@ impl<'a, 'r: 'a> OfObjects<'a, 'r> {
         let mut column = Column { out, cells, picks };
         let is_done = late.is_empty() && kept_columns.is_empty();
         #[cfg(feature = "incremental-delivery")]
-        let is_done = is_done && (self.plan.later.is_empty() || !may_have_text(base.query_env));
+        let is_done = is_done && (self.plan.groups().is_empty() || !may_have_text(base.query_env));
         if is_done {
             objects_at.end(&mut column, self.place);
             return Ok(column);
@@ -1776,7 +1767,7 @@ impl<'a, 'r: 'a> OfObjects<'a, 'r> {
             self.objects_at.end(&mut column, self.place);
             #[cfg(feature = "incremental-delivery")]
             if may_have_text(self.place.base.query_env)
-                && !(kept_columns.is_empty() && kept.is_empty() && self.plan.later.is_empty())
+                && !(kept_columns.is_empty() && kept.is_empty() && self.plan.groups().is_empty())
             {
                 return self.stay(column, kept_columns, kept).await;
             }
@@ -1844,20 +1835,13 @@ impl<'a, 'r: 'a> OfObjects<'a, 'r> {
         let left: Vec<_> = left.collect();
         for object in &left {
             place.paths.with(objects_at.rows.row(*object), &mut |path| {
-                let labels = plan.later.iter().map(|part| part.label.as_deref());
-                note_told(env, Some(&path), labels);
+                note_told(env, Some(&path), plan.labels(), plan.groups());
             });
         }
         give(env, column).await;
         let mut later = Later::new(env, Siblings::Items);
-        add_parts(
-            objects,
-            left,
-            objects_at.rows,
-            place,
-            &plan.later,
-            &mut later,
-        );
+        let (rows, groups) = (objects_at.rows, plan.groups());
+        add_groups(objects, left, rows, place, groups, &mut later);
         kept_columns
             .into_all()
             .for_each(|((), rest)| later.add(rest));
