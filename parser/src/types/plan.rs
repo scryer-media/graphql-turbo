@@ -335,52 +335,82 @@ pub enum Asked {
     Each,
 }
 
-/// The guards that are asked before a field, one after the other in this order. All of
-/// them have to agree, and the first that does not is the last one that is asked.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Guards {
-    /// That of the object, which is for all of its fields.
-    pub object: Asked,
-    /// That of the `ComplexObject` impl that has the field, for all fields in it.
-    pub complex: Asked,
-    /// That of the field itself.
-    pub field: Asked,
+impl Asked {
+    const fn from_bits(bits: u8) -> Self {
+        match bits & 0b11 {
+            0 => Self::No,
+            1 => Self::Once,
+            _ => Self::Each,
+        }
+    }
 }
+
+/// The guards that are asked before a field, one after the other: that of the object, which
+/// is for all of its fields, that of the `ComplexObject` impl that has the field, which is
+/// for all fields in it, and that of the field itself. All of them have to agree, and the
+/// first that does not is the last one that is asked.
+///
+/// It is one number, with two bits for each, so that a field without a guard costs one
+/// look at whether it is zero.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub struct Guards(u8);
 
 impl Guards {
     /// Of a field that nothing guards.
-    pub const NONE: Self = Self {
-        object: Asked::No,
-        complex: Asked::No,
-        field: Asked::No,
-    };
+    pub const NONE: Self = Self(0);
 
-    #[inline]
+    /// These three, in the order in which they are asked.
     #[must_use]
+    pub const fn new(object: Asked, complex: Asked, field: Asked) -> Self {
+        Self(object as u8 | (complex as u8) << 2 | (field as u8) << 4)
+    }
+
     /// Whether nothing guards the field.
+    #[must_use]
     pub const fn is_none(self) -> bool {
-        matches!(self, Self::NONE)
+        self.0 == 0
+    }
+
+    /// That of the object, of the impl and of the field.
+    #[must_use]
+    pub const fn all(self) -> [Asked; 3] {
+        [
+            Asked::from_bits(self.0),
+            Asked::from_bits(self.0 >> 2),
+            Asked::from_bits(self.0 >> 4),
+        ]
+    }
+
+    /// The same with this one for the field itself.
+    #[must_use]
+    pub const fn with_field(self, field: Asked) -> Self {
+        let [object, complex, _] = self.all();
+        Self::new(object, complex, field)
     }
 
     /// Those that can be asked once for many objects, and those that are asked for each of
     /// them after that. The order stays as it is: what comes after one that is asked for
     /// each is as well, whether or not it looks at the object.
     #[must_use]
-    pub fn split(self) -> (Self, Self) {
-        let (mut once, mut each) = (self, Self::NONE);
-        if self.object == Asked::Each {
-            return (Self::NONE, self);
+    pub const fn split(self) -> (Self, Self) {
+        const NO: Asked = Asked::No;
+        match self.all() {
+            [Asked::Each, ..] => (Self::NONE, self),
+            [object, Asked::Each, field] => {
+                (Self::new(object, NO, NO), Self::new(NO, Asked::Each, field))
+            }
+            [object, complex, Asked::Each] => (
+                Self::new(object, complex, NO),
+                Self::new(NO, NO, Asked::Each),
+            ),
+            _ => (self, Self::NONE),
         }
-        if self.complex == Asked::Each {
-            each.complex = self.complex;
-            each.field = self.field;
-            once.complex = Asked::No;
-            once.field = Asked::No;
-        } else if self.field == Asked::Each {
-            each.field = self.field;
-            once.field = Asked::No;
-        }
-        (once, each)
+    }
+}
+
+impl fmt::Debug for Guards {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("Guards").field(&self.all()).finish()
     }
 }
 
@@ -599,11 +629,7 @@ mod tests {
     #[test]
     fn a_guard_stays_behind_one_that_is_asked_for_each_object() {
         use Asked::{Each, No, Once};
-        let of = |object, complex, field| Guards {
-            object,
-            complex,
-            field,
-        };
+        let of = Guards::new;
         for (guards, once, each) in [
             (Guards::NONE, Guards::NONE, Guards::NONE),
             (of(Once, Once, Once), of(Once, Once, Once), Guards::NONE),
@@ -613,6 +639,22 @@ mod tests {
             (of(No, No, Once), of(No, No, Once), Guards::NONE),
         ] {
             assert_eq!(guards.split(), (once, each), "{guards:?}");
+        }
+    }
+
+    #[test]
+    fn three_guards_in_one_number() {
+        let all = [Asked::No, Asked::Once, Asked::Each];
+        for object in all {
+            for complex in all {
+                for field in all {
+                    let guards = Guards::new(object, complex, field);
+                    assert_eq!(guards.all(), [object, complex, field]);
+                    assert_eq!(guards.is_none(), guards.all() == [Asked::No; 3]);
+                    let other = guards.with_field(Asked::Once);
+                    assert_eq!(other.all(), [object, complex, Asked::Once]);
+                }
+            }
         }
     }
 

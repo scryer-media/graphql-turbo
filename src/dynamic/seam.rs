@@ -104,14 +104,11 @@ impl<'a> NamedObject<'a> {
     pub(crate) fn find(self, name: &str) -> Option<(u16, Guards)> {
         let (slot, _, field) = self.object.fields.get_full(name)?;
         // A schema with more fields does not finish.
-        let guards = Guards {
-            object: match field.skip_object_guard {
-                true => Asked::No,
-                false => self.object.guards.asked(),
-            },
-            field: field.guards.asked(),
-            ..Guards::NONE
+        let object = match field.skip_object_guard {
+            true => Asked::No,
+            false => self.object.guards.asked(),
         };
+        let guards = Guards::new(object, Asked::No, field.guards.asked());
         Some((u16::try_from(slot).ok()?, guards))
     }
 
