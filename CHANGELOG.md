@@ -234,6 +234,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `#[non_exhaustive]`: a `match` needs an arm for the rest, and a `RequestRefusal` is made
   with `RequestRefusal::from(error)`. `http::{ResponseBody, WsFrame, WsMessage}` are not, as
   an integration has to handle each kind.
+- `http::RequestSource::Multipart` has the `boundary` of the body, so `RequestSource` is no
+  longer `Copy`. `http::check_request` refuses a multipart request without a boundary, before
+  anything of its body is read. The status and the message are the same.
 - `http::create_multipart_mixed_stream` and `http::is_accept_multipart_mixed` are gone.
   `http::IncomingRequest` and `http::Exchange` answer with parts, and
   `http::accepts_multipart_mixed` takes the values of the header `Accept`:
@@ -782,6 +785,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `http::IncomingRequest::respond(executor, set_data)` reads a request, puts data of the
+  server into it and executes it. A handler of an integration of your own needs nothing else.
 - Dynamic schemas: `requires_scopes` of `Object`, `Interface`, `Enum`, `Scalar`, `Field` and
   `InterfaceField`, and `DirectiveDefinition::composable`, which write `@requiresScopes` and
   `@composeDirective` for Apollo Federation as the attributes of the macros do.

@@ -115,19 +115,16 @@ impl GraphQL {
         let executor = self.executor.clone();
         let request_data = self.request_data.clone().map(|set| (set, Box::new(parts)));
         Box::pin(async move {
-            let exchange = match request {
-                Ok(request) => request.exchange().await,
+            let set_data = |data: &mut Data| {
+                if let Some((set, parts)) = &request_data {
+                    set(parts, data);
+                }
+            };
+            let answer = match request {
+                Ok(request) => request.respond(executor, set_data).await,
                 Err(refusal) => Err(refusal),
             };
-            let answer = match exchange {
-                Ok(mut exchange) => {
-                    if let Some((set, parts)) = request_data {
-                        exchange.data_mut().for_each(|data| set(&parts, data));
-                    }
-                    exchange.execute(executor).await
-                }
-                Err(refusal) => refusal.to_http(),
-            };
+            let answer = answer.unwrap_or_else(|refusal| refusal.to_http());
             Ok(answer.map(response::body))
         })
     }

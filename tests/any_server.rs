@@ -1024,19 +1024,16 @@ async fn ask<const N: usize>(
     let (first, last) = body.split_at(body.len() / 2);
     let pieces = [first, last].map(|piece| Ok(piece.to_owned().into()));
     let body = || stream::iter(pieces).boxed();
-    let request =
-        match IncomingRequest::new(head, RequestOptions::default(), &Runtime::tokio(), body) {
-            Ok(request) => request.exchange().await,
-            Err(refusal) => return refusal.to_http(),
-        };
-    match request {
-        Ok(mut exchange) => {
-            exchange.data_mut().for_each(|data| data.insert(User("a")));
-            let schema = Schema::new(Query, EmptyMutation, Silent(Arc::default())).unwrap();
-            exchange.execute(schema).await
+    let schema = Schema::new(Query, EmptyMutation, Silent(Arc::default())).unwrap();
+    let request = IncomingRequest::new(head, RequestOptions::default(), &Runtime::tokio(), body);
+    let response = match request {
+        Ok(request) => {
+            let set_data = |data: &mut Data| data.insert(User("a"));
+            request.respond(schema, set_data).await
         }
-        Err(refusal) => refusal.to_http(),
-    }
+        Err(refusal) => Err(refusal),
+    };
+    response.unwrap_or_else(|refusal| refusal.to_http())
 }
 
 async fn text(response: HttpResponse<ResponseBody>) -> String {

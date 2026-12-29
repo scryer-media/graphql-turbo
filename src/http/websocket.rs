@@ -191,12 +191,11 @@ fn read(message: &[u8], max_values: usize) -> Received {
 struct Connection {
     executor: AnyExecutor,
     options: WebSocketOptions,
-    /// Whether the message that initialises the connection was there.
-    is_initialised: bool,
-    init_fut: Option<BoxFuture<'static, Result<Data>>>,
+    phase: Phase,
     ping_fut: Option<BoxFuture<'static, Result<Option<Value>>>>,
-    connection_data: Option<Data>,
-    data: Option<Arc<Data>>,
+    /// What the operations have beside what `on_connection_init` returns. Nothing is left of
+    /// it once the connection is open.
+    connection_data: Data,
     operations: Operations,
     /// How many messages there were since the operations were asked. An answer to one of
     /// them ends a turn of the connection, but not this count.
@@ -210,14 +209,24 @@ struct Connection {
     /// Whether the messages are frames. Then the client can be asked with one, and each of
     /// its frames says that it is there.
     has_frames: bool,
-    /// Until the message that initialises the connection is there.
-    init_timer: Option<BoxFuture<'static, ()>>,
     /// Whether the next message is the first one that keeps the connection
     /// alive.
     keepalive_due: bool,
     /// Whether the server stops. The connection is closed then once it has no operations.
     is_closing: bool,
-    close: bool,
+}
+
+/// How far a connection is.
+enum Phase {
+    /// The message that initialises it is not there yet. It ends when the timer does, if
+    /// there is one.
+    Waiting(Option<BoxFuture<'static, ()>>),
+    /// `on_connection_init` runs.
+    Initialising(BoxFuture<'static, Result<Data>>),
+    /// The client may start operations, which have this data.
+    Open(Arc<Data>),
+    /// Nothing comes after what was sent last.
+    Closed,
 }
 
 /// What gives a connection the messages of the client.
@@ -260,7 +269,7 @@ impl<S: Stream> WebSocket<S> {
     /// added to it, and takes the place of what has the same type.
     #[must_use]
     pub fn connection_data(mut self, data: Data) -> Self {
-        self.connection.connection_data = Some(data);
+        self.connection.connection_data = data;
         self
     }
 
@@ -333,11 +342,9 @@ impl Connection {
         Self {
             executor,
             options,
-            is_initialised: false,
-            init_fut: None,
+            phase: Phase::Waiting(None),
             ping_fut: None,
-            connection_data: None,
-            data: None,
+            connection_data: Data::default(),
             operations: Operations::new(),
             taken: 0,
             max_json_values: MAX_JSON_VALUES,
@@ -345,15 +352,25 @@ impl Connection {
             keepalive_timer: None,
             silent: 0,
             has_frames: false,
-            init_timer: None,
             keepalive_due: false,
             is_closing: false,
-            close: false,
+        }
+    }
+
+    fn is_closed(&self) -> bool {
+        matches!(self.phase, Phase::Closed)
+    }
+
+    /// The data of the operations, once there can be some.
+    fn data(&self) -> Option<&Arc<Data>> {
+        match &self.phase {
+            Phase::Open(data) => Some(data),
+            Phase::Waiting(_) | Phase::Initialising(_) | Phase::Closed => None,
         }
     }
 
     fn poll(&mut self, messages: Messages<'_>, cx: &mut Context<'_>) -> Poll<Option<WsMessage>> {
-        if self.close {
+        if self.is_closed() {
             return Poll::Ready(None);
         }
 
@@ -365,10 +382,9 @@ impl Connection {
         // Whether all that came from the client was looked at.
         let mut is_read = false;
         loop {
-            if let Some(init_fut) = &mut self.init_fut
-                && let Poll::Ready(res) = init_fut.poll_unpin(cx)
+            if let Phase::Initialising(init) = &mut self.phase
+                && let Poll::Ready(res) = init.poll_unpin(cx)
             {
-                self.init_fut = None;
                 return Poll::Ready(Some(self.initialised(res)));
             }
 
@@ -385,7 +401,8 @@ impl Connection {
             // What a client sends before the connection is accepted is an error
             // in the newer protocol, and waits for it in the older one.
             if self.ping_fut.is_some()
-                || (self.init_fut.is_some() && self.protocol == Protocols::GraphqlWs)
+                || (matches!(self.phase, Phase::Initialising(_))
+                    && self.protocol == Protocols::GraphqlWs)
             {
                 break;
             }
@@ -402,7 +419,7 @@ impl Connection {
                     break;
                 }
                 Poll::Ready(None) => {
-                    self.close = true;
+                    self.phase = Phase::Closed;
                     return Poll::Ready(None);
                 }
                 Poll::Ready(Some(received)) => received,
@@ -413,7 +430,7 @@ impl Connection {
                     if let Some(answer) = self.receive(message) {
                         return Poll::Ready(Some(answer));
                     }
-                    if self.close {
+                    if self.is_closed() {
                         return Poll::Ready(None);
                     }
                 }
@@ -438,10 +455,9 @@ impl Connection {
         }
 
         // After the messages, so that one which came in time counts.
-        if let Some(init_timer) = &mut self.init_timer
-            && init_timer.poll_unpin(cx).is_ready()
+        if let Phase::Waiting(Some(timer)) = &mut self.phase
+            && timer.poll_unpin(cx).is_ready()
         {
-            self.init_timer = None;
             return Poll::Ready(Some(self.refuse(
                 WsCloseCode::InitTimeout,
                 "Connection initialisation timeout",
@@ -486,8 +502,7 @@ impl Connection {
     fn receive(&mut self, message: ClientMessage) -> Option<WsMessage> {
         match (self.protocol, message) {
             (_, ClientMessage::ConnectionInit { payload }) => {
-                self.init_timer = None;
-                if std::mem::replace(&mut self.is_initialised, true) {
+                if !matches!(self.phase, Phase::Waiting(_)) {
                     return Some(self.refuse(
                         WsCloseCode::TooManyInits,
                         "Too many initialisation requests",
@@ -495,7 +510,7 @@ impl Connection {
                 }
                 match &self.options.settings().on_connection_init {
                     Some(callback) => {
-                        self.init_fut = Some(callback(payload.unwrap_or_default()));
+                        self.phase = Phase::Initialising(callback(payload.unwrap_or_default()));
                     }
                     None => return Some(self.initialised(Ok(Data::default()))),
                 }
@@ -516,7 +531,7 @@ impl Connection {
                 ClientMessage::Start { id, mut payload }
                 | ClientMessage::Subscribe { id, mut payload },
             ) => {
-                let Some(data) = self.data.clone() else {
+                let Some(data) = self.data().cloned() else {
                     return Some(match protocol {
                         Protocols::GraphqlWs => self.close(
                             WsCloseCode::InternalError,
@@ -569,12 +584,12 @@ impl Connection {
                 }
             }
             (Protocols::GraphqlWs, ClientMessage::ConnectionTerminate) => {
-                self.close = true;
+                self.phase = Phase::Closed;
             }
             // Pong must be sent in response from the receiving party as soon as possible.
             (_, ClientMessage::Ping { payload }) => match &self.options.settings().on_ping {
                 Some(callback) => {
-                    self.ping_fut = Some(callback(self.data.as_deref(), payload));
+                    self.ping_fut = Some(callback(self.data().map(|data| &**data), payload));
                 }
                 None => return Some(ServerMessage::Pong(None).into()),
             },
@@ -586,7 +601,9 @@ impl Connection {
     /// Starts the timers of the options.
     fn start(&mut self, timer: Arc<dyn RtTimer>) {
         let settings = self.options.settings();
-        self.init_timer = (settings.connection_init_timeout).map(|timeout| timer.delay(timeout));
+        if let Phase::Waiting(init_timer) = &mut self.phase {
+            *init_timer = (settings.connection_init_timeout).map(|timeout| timer.delay(timeout));
+        }
         let interval = settings.keepalive_interval;
         let ticks: u32 = ticks(self.protocol).into();
         self.keepalive_timer = interval.map(|interval| Interval::new(timer, interval / ticks));
@@ -607,7 +624,7 @@ impl Connection {
             Protocols::GraphqlTransportWs => Some(ServerMessage::Ping.into()),
             Protocols::GraphqlWs => {
                 // There is nothing to keep alive before the connection is accepted.
-                self.keepalive_due = self.data.is_some();
+                self.keepalive_due = self.data().is_some();
                 if self.has_frames {
                     return Some(WsMessage::Ping);
                 }
@@ -619,7 +636,7 @@ impl Connection {
     /// What the connection is held to. The mode is that of its data, or else that of the
     /// schema.
     fn limit(&self, limit: ConnectionLimit) -> usize {
-        let marked = self.data.as_ref().and_then(|data| {
+        let marked = self.data().and_then(|data| {
             let mode = data.get(&TypeId::of::<LimitMode>())?;
             mode.downcast_ref().copied()
         });
@@ -637,9 +654,9 @@ impl Connection {
     fn initialised(&mut self, res: Result<Data>) -> WsMessage {
         match res {
             Ok(data) => {
-                let mut ctx_data = self.connection_data.take().unwrap_or_default();
-                ctx_data.merge(data);
-                self.data = Some(Arc::new(ctx_data));
+                let mut all = std::mem::take(&mut self.connection_data);
+                all.merge(data);
+                self.phase = Phase::Open(Arc::new(all));
                 if self.protocol == Protocols::GraphqlWs
                     && let Some(keepalive_timer) = &mut self.keepalive_timer
                 {
@@ -657,7 +674,7 @@ impl Connection {
     fn refuse(&mut self, code: WsCloseCode, reason: &str) -> WsMessage {
         match self.protocol {
             Protocols::GraphqlWs => {
-                self.close = true;
+                self.phase = Phase::Closed;
                 ServerMessage::ConnectionError(reason).into()
             }
             Protocols::GraphqlTransportWs => self.close(code, reason),
@@ -670,7 +687,7 @@ impl Connection {
     }
 
     fn close(&mut self, code: WsCloseCode, reason: &str) -> WsMessage {
-        self.close = true;
+        self.phase = Phase::Closed;
         close(code, reason)
     }
 }

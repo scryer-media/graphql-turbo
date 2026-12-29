@@ -17,10 +17,12 @@ use http::{
 
 use super::{
     HttpResponse, JsonBody, MultipartResponseOptions, RequestOptions, RequestRefusal,
-    RequestSource, ResponseFormat, accepts_multipart_mixed, check_request,
+    RequestSource, ResponseFormat, accepts_multipart_mixed,
+    body::receive_multipart,
+    check_request,
     multipart_response::watched,
     multipart_subscribe::{MIXED_CONTENT_TYPE, Parts, shutting_down},
-    parse_query_string, receive_batch_body,
+    parse_query_string,
     request_options::{BodyType, text},
     response_format,
     rest_of_body::{RefusedBody, limit},
@@ -132,8 +134,7 @@ pub enum ResponseBody {
 /// 1. Make a [`RequestHead`], and call [`new`](Self::new) with it, the [`RequestOptions`] and
 ///    the [`Runtime`] of the server.
 /// 2. For an extractor, answer with what [`single`](Self::single) or [`batch`](Self::batch)
-///    returns. For a handler, call [`exchange`](Self::exchange), put data of the server into
-///    each of [`Exchange::data_mut`], and send what [`Exchange::execute`] returns.
+///    returns. For a handler, send what [`respond`](Self::respond) returns.
 /// 3. A [`RequestRefusal`] is an answer as well: see [`RequestRefusal::to_http`].
 ///
 /// A client with HTTP/1 that still sends its body when the request is refused gets the
@@ -159,8 +160,7 @@ pub enum ResponseBody {
 /// let body = || stream::iter([Ok(r#"{"query":"{ value }"}"#.into())]).boxed();
 /// let (options, runtime) = (RequestOptions::default(), Runtime::tokio());
 /// let request = IncomingRequest::new(&head, options, &runtime, body).unwrap();
-/// let exchange = request.exchange().await.unwrap();
-/// let response = exchange.execute(schema).await;
+/// let response = request.respond(schema, |_data| {}).await.unwrap();
 /// assert_eq!(response.status(), 200);
 /// let ResponseBody::Full(body) = response.into_body() else {
 ///     panic!("the client asked for no stream");
@@ -182,7 +182,7 @@ enum Source {
     QueryString(BatchRequest),
     Json(Fuse<RequestBody>),
     Multipart {
-        content_type: Option<String>,
+        boundary: String,
         body: Fuse<RequestBody>,
         /// Whether the client waits to be asked for it.
         waits: bool,
@@ -209,8 +209,8 @@ fn source(
             Source::QueryString(request.conditional(headers(), options).into())
         }
         RequestSource::Json => Source::Json(body()),
-        RequestSource::Multipart => Source::Multipart {
-            content_type: values(headers(), "content-type").next().map(str::to_owned),
+        RequestSource::Multipart { boundary } => Source::Multipart {
+            boundary,
             body: body(),
             waits: waits(&head.headers),
         },
@@ -311,7 +311,7 @@ impl IncomingRequest {
             Source::QueryString(request) => (Ok(request), None),
             Source::Json(mut body) => (read_json(&mut body, &options).await, Some(body)),
             Source::Multipart {
-                content_type,
+                boundary,
                 mut body,
                 waits,
             } => {
@@ -322,7 +322,7 @@ impl IncomingRequest {
                     body.poll_next_unpin(cx)
                 });
                 let pieces = pieces.map_err(into_io).into_async_read();
-                let request = receive_batch_body(content_type, pieces, options).await;
+                let request = receive_multipart(&boundary, pieces, &options).await;
                 (request, is_asked.then_some(body))
             }
         };
@@ -335,6 +335,22 @@ impl IncomingRequest {
                 Err(RequestRefusal { error, format })
             }
         }
+    }
+
+    /// Reads the request and executes it, which is all that a handler does. `set_data` puts
+    /// data of the server into each GraphQL request.
+    ///
+    /// # Errors
+    ///
+    /// As with [`exchange`](Self::exchange).
+    pub async fn respond(
+        self,
+        executor: impl Executor,
+        set_data: impl FnMut(&mut Data),
+    ) -> Result<HttpResponse<ResponseBody>, RequestRefusal> {
+        let mut exchange = self.exchange().await?;
+        exchange.data_mut().for_each(set_data);
+        Ok(exchange.execute(executor).await)
     }
 
     /// Reads what there is to execute.

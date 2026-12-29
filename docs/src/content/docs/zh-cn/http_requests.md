@@ -85,7 +85,7 @@ Resolver 用 [`Context::insert_http_header`](context.md#响应头) 设置头。`
 
 集成只转换各自服务器的类型。本章和 [WebSocket](websockets.md) 一章所说的一切都在 `graphql-turbo` 中，因此支持另一个服务器只需要一个转换类型的文件。
 
-对于 HTTP，`http::IncomingRequest` 以 `RequestHead` 接收方法、查询字符串和请求头，接收运行任务和计时的 `Runtime`，并以流接收正文。只有请求头被接受时才读取正文。`Exchange::execute` 返回状态、响应头和正文。如果客户端请求 `multipart/mixed`，正文就是一个流。只有客户端能够接收时才向这个流请求下一段，因为 `write_timeout` 以此计时。请在 `RequestHead` 中设置 HTTP 版本和 URI 的 authority：使用 HTTP/1 时，被拒绝的请求的剩余正文会被读取并丢弃，否则仍在发送的客户端会收不到回答：
+对于 HTTP，`http::IncomingRequest` 以 `RequestHead` 接收方法、查询字符串和请求头，接收运行任务和计时的 `Runtime`，并以流接收正文。只有请求头被接受时才读取正文。`respond` 读取并执行请求，然后返回状态、响应头和正文。如果客户端请求 `multipart/mixed`，正文就是一个流。只有客户端能够接收时才向这个流请求下一段，因为 `write_timeout` 以此计时。请在 `RequestHead` 中设置 HTTP 版本和 URI 的 authority：使用 HTTP/1 时，被拒绝的请求的剩余正文会被读取并丢弃，否则仍在发送的客户端会收不到回答：
 
 ```rust
 # extern crate graphql_turbo;
@@ -114,12 +114,11 @@ let body = || stream::iter([Ok(r#"{"query":"{ add(a: 1, b: 2) }"}"#.into())]).bo
 
 let (options, runtime) = (RequestOptions::default(), Runtime::tokio());
 let response = match IncomingRequest::new(&head, options, &runtime, body) {
-    Ok(request) => match request.exchange().await {
-        Ok(exchange) => exchange.execute(schema).await,
-        Err(refusal) => refusal.to_http(),
-    },
-    Err(refusal) => refusal.to_http(),
+    // 这个函数放入服务器的数据，正文中的每个 GraphQL 请求调用一次。
+    Ok(request) => request.respond(schema, |_data| {}).await,
+    Err(refusal) => Err(refusal),
 };
+let response = response.unwrap_or_else(|refusal| refusal.to_http());
 assert_eq!(response.status(), 200);
 let ResponseBody::Full(body) = response.into_body() else {
     panic!("the client asked for no stream");

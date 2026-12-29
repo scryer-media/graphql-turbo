@@ -96,11 +96,13 @@ impl Handler<(HttpRequest, web::Payload)> for GraphQL {
         let executor = self.executor.clone();
         let request_data = self.request_data.clone();
         async move {
-            let mut exchange = request?.exchange().await.map_err(request::reject)?;
-            if let Some(set) = request_data {
-                exchange.data_mut().for_each(|data| set(&http_req, data));
-            }
-            Ok(request::respond(exchange.execute(executor).await))
+            let set_data = |data: &mut Data| {
+                if let Some(set) = &request_data {
+                    set(&http_req, data);
+                }
+            };
+            let answer = request?.respond(executor, set_data).await;
+            answer.map(request::respond).map_err(request::reject)
         }
         .boxed_local()
     }

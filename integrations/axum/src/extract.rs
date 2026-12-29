@@ -51,8 +51,6 @@ pub mod rejection {
     #[cfg(feature = "ws")]
     use graphql_turbo::http::WebSocketRefusal;
 
-    use crate::GraphQLResponse;
-
     /// Rejection used for [`GraphQLRequest`](crate::GraphQLRequest). It answers with a
     /// GraphQL response that has the error.
     #[derive(Debug)]
@@ -72,7 +70,7 @@ pub mod rejection {
 
     impl IntoResponse for GraphQLRejection {
         fn into_response(self) -> Response {
-            GraphQLResponse::from(self.0.to_response()).into_response()
+            self.0.to_http().map(crate::response::body)
         }
     }
 

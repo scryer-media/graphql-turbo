@@ -369,7 +369,7 @@ fn add_headers<H: Into<Cow<'static, str>>>(
 }
 
 /// Where the GraphQL request of an HTTP request is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum RequestSource {
     /// In the query of the URL, for
@@ -380,7 +380,10 @@ pub enum RequestSource {
     Json,
     /// In the body, which has parts, for
     /// [`receive_batch_body`](super::receive_batch_body).
-    Multipart,
+    Multipart {
+        /// What is between the parts, from the header `Content-Type`.
+        boundary: String,
+    },
 }
 
 /// Decides from what comes before the body whether an HTTP request is one that a
@@ -424,22 +427,24 @@ fn check(
     }
     let content_type = content_type.and_then(text);
 
-    let (source, preflighted) = match method {
-        "GET" => (
-            RequestSource::QueryString,
-            matches!(BodyType::parse(content_type), Ok(BodyType::Json)),
-        ),
-        "POST" => match BodyType::parse(content_type)? {
-            _ if encoded => return Err(ParseRequestError::UnsupportedContentEncoding),
-            BodyType::Json => (RequestSource::Json, true),
-            BodyType::Multipart(_) => (RequestSource::Multipart, false),
+    let is_preflighted = preflight_header || !opts.preflight_check;
+    match method {
+        "GET" => match BodyType::parse(content_type) {
+            Ok(BodyType::Json) => Ok(RequestSource::QueryString),
+            _ if is_preflighted => Ok(RequestSource::QueryString),
+            _ => Err(ParseRequestError::MissingPreflightHeader),
         },
-        _ => return Err(ParseRequestError::UnsupportedMethod),
-    };
-    if preflighted || preflight_header || !opts.preflight_check {
-        Ok(source)
-    } else {
-        Err(ParseRequestError::MissingPreflightHeader)
+        "POST" => match BodyType::parse(content_type)? {
+            _ if encoded => Err(ParseRequestError::UnsupportedContentEncoding),
+            BodyType::Json => Ok(RequestSource::Json),
+            BodyType::Multipart(_) if !is_preflighted => {
+                Err(ParseRequestError::MissingPreflightHeader)
+            }
+            BodyType::Multipart(boundary) => Ok(RequestSource::Multipart {
+                boundary: needed(boundary)?,
+            }),
+        },
+        _ => Err(ParseRequestError::UnsupportedMethod),
     }
 }
 
@@ -461,9 +466,17 @@ fn is_identity(value: &[u8]) -> bool {
 /// The types of the bodies that can have a GraphQL request.
 pub(super) enum BodyType {
     Json,
-    /// With its parameters.
-    #[cfg_attr(not(feature = "multipart"), allow(dead_code))]
-    Multipart(Mime),
+    /// With its boundary, if it has one.
+    Multipart(Option<String>),
+}
+
+/// The boundary of a body with parts, which cannot be read without one.
+pub(super) fn needed(boundary: Option<String>) -> Result<String, ParseRequestError> {
+    #[cfg(feature = "multipart")]
+    let missing = crate::MultipartError::MissingBoundary.into();
+    #[cfg(not(feature = "multipart"))]
+    let missing = ParseRequestError::UnsupportedMultipart;
+    boundary.ok_or(missing)
 }
 
 impl BodyType {
@@ -477,7 +490,12 @@ impl BodyType {
             .ok_or(ParseRequestError::UnsupportedContentType)?;
         match mime.essence_str() {
             "application/json" | "application/graphql-response+json" => Ok(Self::Json),
-            "multipart/form-data" if cfg!(feature = "multipart") => Ok(Self::Multipart(mime)),
+            "multipart/form-data" if cfg!(feature = "multipart") => {
+                let boundary = mime.get_param("boundary");
+                Ok(Self::Multipart(
+                    boundary.map(|name| name.as_str().to_owned()),
+                ))
+            }
             "multipart/form-data" => Err(ParseRequestError::UnsupportedMultipart),
             _ => Err(ParseRequestError::UnsupportedContentType),
         }
@@ -640,13 +658,18 @@ mod tests {
         let opts = RequestOptions::default();
         let off = RequestOptions::default().preflight_check(false);
         let expected = if cfg!(feature = "multipart") {
+            let boundary = || "b".to_owned();
             [
                 Err(400),
-                Ok(RequestSource::Multipart),
-                Ok(RequestSource::Multipart),
+                Ok(RequestSource::Multipart {
+                    boundary: boundary(),
+                }),
+                Ok(RequestSource::Multipart {
+                    boundary: boundary(),
+                }),
             ]
         } else {
-            [Err(415); 3]
+            [Err(415), Err(415), Err(415)]
         };
         assert_eq!(
             [
@@ -656,6 +679,28 @@ mod tests {
             ],
             expected
         );
+    }
+
+    #[cfg(feature = "multipart")]
+    #[test]
+    fn a_multipart_body_needs_a_boundary() {
+        let opts = RequestOptions::default();
+        let source = |content_type: &str| {
+            let headers = [
+                ("content-type", content_type.as_bytes()),
+                ("x-graphql-turbo-preflight", b"1"),
+            ];
+            check_request("POST", headers, &opts)
+        };
+        assert!(matches!(
+            source("multipart/form-data"),
+            Err(ParseRequestError::InvalidMultipart(
+                crate::MultipartError::MissingBoundary
+            ))
+        ));
+        let quoted = source("multipart/form-data; boundary=\"a b\"").unwrap();
+        let boundary = "a b".to_owned();
+        assert_eq!(quoted, RequestSource::Multipart { boundary });
     }
 
     #[test]

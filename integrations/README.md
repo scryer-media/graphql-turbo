@@ -19,8 +19,8 @@ server forces a difference, the documentation says so.
 	1. An error of the body that is not one of the connection is `ParseRequestError::BodyTooLarge`, if
 	   a layer in front has a limit, or `ParseRequestError::InvalidBodyEncoding`, if it cannot be
 	   decompressed.
-	1. In an extractor, call `IncomingRequest::single` or `batch`. In a handler, call `exchange` and
-	   send what `Exchange::execute` returns. Ask a body that is a stream for its next piece only when
+	1. In an extractor, call `IncomingRequest::single` or `batch`. In a handler, call `respond`
+	   with the function that puts data of the server into a request, and send what it returns. Ask a body that is a stream for its next piece only when
 	   there is room for it, as the time that a client has to take a piece goes by that.
 	1. Send a `RequestRefusal` with `RequestRefusal::to_http`.
 	1. Send a `graphql_turbo::BatchResponse` of a handler with `BatchResponse::into_http`.

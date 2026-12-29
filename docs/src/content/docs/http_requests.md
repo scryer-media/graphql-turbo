@@ -85,7 +85,7 @@ This library neither compresses nor decompresses. A request with a `Content-Enco
 
 The integrations only convert the types of their server. All that this chapter and the one on [WebSockets](websockets.md) say is in `graphql-turbo` itself, so another server needs one file of conversions.
 
-For HTTP, `http::IncomingRequest` takes the method, the query string and the headers as a `RequestHead`, the `Runtime` that its tasks and times run on, and the body as a stream. It reads the body only if the head is accepted. `Exchange::execute` returns the status, the headers and the body, which is a stream if the client asked for `multipart/mixed`. Ask that stream for its next piece only when the client has room for it, as the `write_timeout` goes by that. Tell the `RequestHead` the version of HTTP and the authority of the URI: with HTTP/1 the rest of the body of a refused request is read and dropped, or a client that still sends would lose the answer:
+For HTTP, `http::IncomingRequest` takes the method, the query string and the headers as a `RequestHead`, the `Runtime` that its tasks and times run on, and the body as a stream. It reads the body only if the head is accepted. `respond` reads and executes the request, and returns the status, the headers and the body, which is a stream if the client asked for `multipart/mixed`. Ask that stream for its next piece only when the client has room for it, as the `write_timeout` goes by that. Tell the `RequestHead` the version of HTTP and the authority of the URI: with HTTP/1 the rest of the body of a refused request is read and dropped, or a client that still sends would lose the answer:
 
 ```rust
 # extern crate graphql_turbo;
@@ -114,12 +114,11 @@ let body = || stream::iter([Ok(r#"{"query":"{ add(a: 1, b: 2) }"}"#.into())]).bo
 
 let (options, runtime) = (RequestOptions::default(), Runtime::tokio());
 let response = match IncomingRequest::new(&head, options, &runtime, body) {
-    Ok(request) => match request.exchange().await {
-        Ok(exchange) => exchange.execute(schema).await,
-        Err(refusal) => refusal.to_http(),
-    },
-    Err(refusal) => refusal.to_http(),
+    // The function is for data of the server, once for each GraphQL request of the body.
+    Ok(request) => request.respond(schema, |_data| {}).await,
+    Err(refusal) => Err(refusal),
 };
+let response = response.unwrap_or_else(|refusal| refusal.to_http());
 assert_eq!(response.status(), 200);
 let ResponseBody::Full(body) = response.into_body() else {
     panic!("the client asked for no stream");

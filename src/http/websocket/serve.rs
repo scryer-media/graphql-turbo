@@ -309,7 +309,7 @@ impl WebSocketConnection {
     /// the HTTP request. What `on_connection_init` returns is added to it.
     #[must_use]
     pub fn connection_data(mut self, data: Data) -> Self {
-        self.connection.connection_data = Some(data);
+        self.connection.connection_data = data;
         self
     }
 
@@ -395,7 +395,7 @@ impl WebSocketConnection {
     /// Closes the connection with what the socket takes now, and waits for nothing.
     fn end(&mut self, transport: &mut dyn WsTransport, cx: &mut Context<'_>) {
         let sent = self.outgoing.poll(transport, cx);
-        if matches!(sent, Poll::Ready(Ok(_))) && !self.connection.close {
+        if matches!(sent, Poll::Ready(Ok(_))) && !self.connection.is_closed() {
             self.outgoing.message = Some(self.connection.go_away());
             self.outgoing.is_sending = true;
             // Nobody is there to tell that this could not be sent.
