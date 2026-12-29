@@ -175,7 +175,7 @@ export function clientBehaviour(server) {
     await next.whole({ node: { id: "3", name: "node 3" } });
   }
 
-  test("a client that leaves before the first part", async () => {
+  test("a client that leaves before the first part", { skip: server.unseen }, async () => {
     const { client } = server.client();
     const results = server.watch(
       client,
@@ -187,7 +187,7 @@ export function clientBehaviour(server) {
     await works(client);
   });
 
-  test("a client that leaves between two parts", async () => {
+  test("a client that leaves between two parts", { skip: server.unseen }, async () => {
     const { client, requests } = server.client();
     const results = server.watch(
       client,

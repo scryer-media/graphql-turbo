@@ -106,7 +106,7 @@ export function subscriptions(server) {
     assert.equal(events[0].error.errors[0].extensions.code, "GRAPHQL_VALIDATION_FAILED");
   });
 
-  test("a client that leaves a subscription", async () => {
+  test("a client that leaves a subscription", { skip: server.unseen }, async () => {
     const { client } = server.client();
     const results = ticks(client, "sub-leave", 5);
     await server.open("sub-leave-1");
@@ -118,7 +118,7 @@ export function subscriptions(server) {
     assert.deepEqual(await ticks(client, "sub-leave", 1).events(), [event(1)]);
   });
 
-  test("a client that leaves a subscription before its first event", async () => {
+  test("a client that leaves a subscription before its first event", { skip: server.unseen }, async () => {
     const { client } = server.client();
     const results = ticks(client, "sub-early", 1);
     await server.untilRunning("sub-early", 1);

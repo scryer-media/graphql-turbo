@@ -13,7 +13,7 @@
 // `apollo-actix-web` of the actix-web integration. Both serve the schemas in `schema`, one
 // of Rust types and one built at run time, and all in `cases` holds for each of the four.
 // Each server is built with the feature `incremental-delivery` and without it. What needs
-// no `@defer` holds for both.
+// no `@defer` holds for both. The cases hold again over HTTP/2, on one connection.
 //
 // No test waits for time to pass. A resolver waits at a gate, `{name}-{id of the object}`,
 // until the test opens it, so a test decides what the server has and what it has not.
@@ -28,6 +28,7 @@ import { clientBehaviour } from "./cases/client.js";
 import { errors } from "./cases/errors.js";
 import { forms } from "./cases/forms.js";
 import { incrementalKeepalive, withHalfClosed, withoutParts } from "./cases/keepalive.js";
+import { http2, http2Parts } from "./cases/http2.js";
 import { order } from "./cases/order.js";
 import { subscriptions } from "./cases/subscriptions.js";
 import { text } from "./cases/text.js";
@@ -46,7 +47,7 @@ const ALWAYS = [subscriptions];
 const INCREMENTAL = [forms, order, errors, text, clientBehaviour, incrementalKeepalive];
 
 /** Has the cases hold for both schemas of a program. */
-function serve(name, [integration, example], options, args, cases) {
+function serve(name, [integration, example], options, args, cases, transport) {
   describe(name, () => {
     let program;
     before(async () => {
@@ -56,8 +57,9 @@ function serve(name, [integration, example], options, args, cases) {
 
     for (const schema of ["static", "dynamic"]) {
       describe(`${schema} schema`, () => {
-        const server = new Server(() => `${program.url}/${schema}`);
+        const server = new Server(() => `${program.url}/${schema}`, transport);
         afterEach(() => server.leave());
+        after(() => server.connection?.close());
         for (const hold of cases) hold(server);
       });
     }
@@ -69,6 +71,10 @@ for (const [integration, example] of SERVERS) {
   const program = [integration, example];
   serve(integration, program, {}, [], [...ALWAYS, ...INCREMENTAL]);
   serve(`${integration} without parts`, program, without, [], [...ALWAYS, withoutParts]);
+  // actix-web looks at a stream of HTTP/2 only when it sends something.
+  const unseen = integration === "graphql-turbo-actix-web" && "actix-web does not see it yet";
+  const both = [...ALWAYS, http2, ...INCREMENTAL, http2Parts, ...(unseen ? [withHalfClosed] : [])];
+  serve(`${integration} over HTTP/2`, program, {}, [], both, { http2: true, unseen });
 }
 
 serve("actix-web with half-closed connections", SERVERS[1], {}, ["--half-closed"], [withHalfClosed]);

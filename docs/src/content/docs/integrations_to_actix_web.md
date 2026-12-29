@@ -203,3 +203,5 @@ HttpServer::new(move || {
 By default, actix-web takes a client that closes its connection for one that has only sent its last request and still reads. The operation then runs on until the server writes to that connection and fails. With `false`, the operation ends as soon as the client leaves.
 
 Without this setting, the part that is sent when there was nothing else for 30 seconds bounds how long that takes. `MultipartResponseOptions::keepalive_interval` sets a shorter interval. The setting is one of `HttpServer`, so the integration cannot make it for you. It is for HTTP/1 only.
+
+Over HTTP/2, actix-web notices that a client left only when it sends something to it. So a subscription, or a response in parts, ends with the next part that is sent, at the latest with the one that is sent when there was nothing else for 30 seconds. A query with one response runs to its end.

@@ -12,6 +12,7 @@ import { ApolloClient, HttpLink, InMemoryCache } from "@apollo/client";
 import { GraphQL17Alpha9Handler } from "@apollo/client/incremental";
 
 import { bounded } from "./clock.js";
+import { Connection } from "./http2.js";
 
 const REPOSITORY = new URL("../..", import.meta.url);
 
@@ -86,12 +87,18 @@ export class Program {
   }
 }
 
-/** One of the schemas of a server. `url` is a function, as the server starts later. */
+/**
+ * One of the schemas of a server. `url` is a function, as the server starts later. With
+ * `http2` all clients share one connection. `unseen` says why the server does not see at
+ * once that a client left, if it does not.
+ */
 export class Server {
   observed = [];
 
-  constructor(url) {
+  constructor(url, { http2 = false, unseen = false } = {}) {
     this.url = url;
+    this.unseen = unseen;
+    if (http2) this.connection = new Connection(url);
   }
 
   async #ask(path, options) {
@@ -168,11 +175,11 @@ export class Server {
         const request = {
           method: options.method,
           accept: new Headers(options.headers).get("accept"),
-          body: options.body && JSON.parse(options.body),
+          body: typeof options.body === "string" ? JSON.parse(options.body) : options.body,
           parameters: new URL(url).searchParams,
         };
         requests.push(request);
-        const response = await fetch(url, options);
+        const response = await (this.connection ?? globalThis).fetch(url, options);
         request.status = response.status;
         request.type = response.headers.get("content-type");
         if (!response.body) return response;
