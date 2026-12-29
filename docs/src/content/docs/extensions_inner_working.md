@@ -183,6 +183,40 @@ fn execute<'a>(
 # }
 ```
 
+### delivered
+
+With the feature `incremental-delivery`, an operation can have [several responses](query_and_mutation.md#parts-that-come-later). `execute` ends with the first of them, for which `Response::has_next` is true. An extension that keeps, counts or signs whole answers has to look at that:
+
+```rust
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+# use graphql_turbo::extensions::*;
+# struct Kept;
+# impl Kept { fn insert(&self, _: &Response) {} }
+# struct MyExtension { kept: Kept }
+# impl Extension for MyExtension {
+fn execute<'a>(
+    &'a self,
+    ctx: &'a ExtensionContext<'_>,
+    operation_name: Option<&'a str>,
+    next: NextExecute<'a>,
+) -> BoxFuture<'a, Response> {
+    Box::pin(async move {
+        let response = next.run(ctx, operation_name).await;
+        // Only an answer that has all of its data.
+        if !response.has_next() {
+            self.kept.insert(&response);
+        }
+        response
+    })
+}
+# }
+```
+
+The parts belong to the response that `next` gives. An extension can change that one, as long as what a part is in stays in the data. If it returns another response, or one without data, that is the only one, and the parts are not resolved.
+
+`delivered` is told of each response after the first one, before it is sent, and changes nothing. `Response::delivery` has what came of the parts, and `Response::all_errors` also the errors in them. `limits_used` is called once, when the last part is done, and `limits_used_so_far` for the first response of several.
+
 ### resolve
 
 It is called for each field, and for each item of a list.
@@ -237,7 +271,7 @@ fn wants(&self, field: &FieldInfo<'_>) -> bool {
 
 ### subscribe
 
-It is what `request` is, for a subscription, and gets the stream of responses.
+It is what `request` is, for a subscription, and gets the stream of responses. So it is for each operation that comes through `Schema::execute_stream`: a query over a WebSocket, and one that can have parts that come later, have all of their responses in this stream. An extension that changes the later ones does so here.
 
 ```rust
 # extern crate graphql_turbo;

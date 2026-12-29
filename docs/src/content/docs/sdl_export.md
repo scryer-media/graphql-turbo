@@ -22,7 +22,7 @@ let expected = "type Query {\n\tadd(u: Int!, v: Int!): Int!\n}\n\n";
 assert!(schema.sdl().starts_with(expected));
 ```
 
-With the feature `incremental-delivery`, the definitions of `@defer` and `@stream` follow the types.
+With the feature `incremental-delivery`, the definitions of `@defer` and `@stream` follow the types, and introspection lists the two as well. That is so for each schema of the program, whether or not its clients use them. Cargo builds a crate once with all features that any crate of the build asks for, so a dependency that activates the feature adds them to your SDL too. The SDL for federation does not have them.
 
 The definition `schema { … }` is only there if it says something: a description, or an operation type with another name than `Query`, `Mutation` or `Subscription`.
 

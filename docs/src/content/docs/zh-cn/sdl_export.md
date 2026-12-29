@@ -22,7 +22,7 @@ let expected = "type Query {\n\tadd(u: Int!, v: Int!): Int!\n}\n\n";
 assert!(schema.sdl().starts_with(expected));
 ```
 
-启用特性 `incremental-delivery` 后，`@defer` 和 `@stream` 的定义写在类型之后。
+启用特性 `incremental-delivery` 后，`@defer` 和 `@stream` 的定义写在类型之后，内省也会列出它们。程序中的每个模式都是如此，无论其客户端是否使用它们。Cargo 只构建每个 crate 一次，并启用构建中任何 crate 所要求的全部特性，因此启用该特性的依赖也会把它们加入你的 SDL。联邦的 SDL 中没有它们。
 
 只有在 `schema { … }` 定义能说明某些内容时才会写出它：有描述，或者操作类型的名称不是 `Query`、`Mutation` 或 `Subscription`。
 

@@ -183,6 +183,40 @@ fn execute<'a>(
 # }
 ```
 
+### delivered
+
+启用特性 `incremental-delivery` 后，一个操作可以有[多个响应](query_and_mutation.md#稍后发送的部分)。`execute` 在第一个响应产生时结束，这时它的 `Response::has_next` 为真。保存、统计完整结果或为其签名的扩展必须检查这一点：
+
+```rust
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+# use graphql_turbo::extensions::*;
+# struct Kept;
+# impl Kept { fn insert(&self, _: &Response) {} }
+# struct MyExtension { kept: Kept }
+# impl Extension for MyExtension {
+fn execute<'a>(
+    &'a self,
+    ctx: &'a ExtensionContext<'_>,
+    operation_name: Option<&'a str>,
+    next: NextExecute<'a>,
+) -> BoxFuture<'a, Response> {
+    Box::pin(async move {
+        let response = next.run(ctx, operation_name).await;
+        // 只保存包含全部数据的响应。
+        if !response.has_next() {
+            self.kept.insert(&response);
+        }
+        response
+    })
+}
+# }
+```
+
+这些部分属于 `next` 返回的那个响应。扩展可以修改它，只要各部分所在的位置仍在数据中。如果扩展返回另一个响应，或者没有数据的响应，那么它就是唯一的响应，各部分不会被解析。
+
+在发送第一个之后的每个响应之前，都会调用 `delivered`，它不改变任何内容。`Response::delivery` 包含各部分的结果，`Response::all_errors` 还包含其中的错误。`limits_used` 只在最后一个部分完成时调用一次，`limits_used_so_far` 则用于多个响应中的第一个。
+
 ### resolve
 
 对每个字段和列表的每一项都会调用它。
@@ -237,7 +271,7 @@ fn wants(&self, field: &FieldInfo<'_>) -> bool {
 
 ### subscribe
 
-对订阅来说，它相当于 `request`，得到的是响应的流。
+对订阅来说，它相当于 `request`，得到的是响应的流。所有通过 `Schema::execute_stream` 执行的操作都会调用它：WebSocket 上的查询，以及可以有稍后发送的部分的查询，它们的所有响应都在这个流中。要修改后面的响应，请在这里进行。
 
 ```rust
 # extern crate graphql_turbo;
