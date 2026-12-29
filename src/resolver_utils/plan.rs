@@ -373,38 +373,46 @@ impl<'a> WriteScope<'a> {
         let is_simple = origins.is_none() && only_fields(selection_set);
         #[cfg(not(feature = "incremental-delivery"))]
         let is_simple = only_fields(selection_set);
-        if is_simple {
-            let count = selection_set.items.len();
-            self.count_planned(Selected::Fields, count.max(1))?;
-            let mut planner = Planner::new(self, type_name, object, count);
-            for field in fields_of(selection_set) {
-                planner.add(None, field.clone(), None);
-            }
-            return Ok(planner.finish());
-        }
-        let mut selected = Fields {
-            fields: Vec::with_capacity(room_for(selection_set).max(Fields::FEW)),
-            index: None,
+        let selected = if is_simple {
+            None
+        } else {
+            let mut selected = Fields {
+                fields: Vec::with_capacity(room_for(selection_set).max(Fields::FEW)),
+                index: None,
+                #[cfg(feature = "incremental-delivery")]
+                known: Known::default(),
+            };
+            let spread = &mut UniqueNames::default();
+            #[cfg(not(feature = "incremental-delivery"))]
+            self.select(&selection_set.items, type_name, &mut selected, spread, ())?;
             #[cfg(feature = "incremental-delivery")]
-            known: Known::default(),
+            self.select_pieces(selection_set, origins, type_name, &mut selected, spread)?;
+            #[cfg(feature = "incremental-delivery")]
+            if !selected.known.is_empty() {
+                let here = origins.map_or(&[][..], |(here, _)| here);
+                return self.build_groups((here, room), selected, type_name, object);
+            }
+            Some(selected.fields)
         };
-        let spread = &mut UniqueNames::default();
-        #[cfg(not(feature = "incremental-delivery"))]
-        self.select(&selection_set.items, type_name, &mut selected, spread, ())?;
-        #[cfg(feature = "incremental-delivery")]
-        self.select_pieces(selection_set, origins, type_name, &mut selected, spread)?;
-        #[cfg(feature = "incremental-delivery")]
-        if !selected.known.is_empty() {
-            let here = origins.map_or(&[][..], |(here, _)| here);
-            return self.build_groups((here, room), selected, type_name, object);
-        }
-        let count = selected.fields.len();
+        let count = match &selected {
+            Some(fields) => fields.len(),
+            None => selection_set.items.len(),
+        };
         self.count_planned(Selected::Fields, count.max(1))?;
-        let places = Places::for_many(object, selected.fields.iter().map(Picked::name));
         let mut planner = Planner::new(self, type_name, object, count);
-        for field in selected.fields {
-            let conflict = field.conflict;
-            planner.add(places.as_ref(), field.into_field(), conflict);
+        match selected {
+            None => {
+                for field in fields_of(selection_set) {
+                    planner.add(None, field.clone(), None);
+                }
+            }
+            Some(fields) => {
+                let places = Places::for_many(object, fields.iter().map(Picked::name));
+                for field in fields {
+                    let conflict = field.conflict;
+                    planner.add(places.as_ref(), field.into_field(), conflict);
+                }
+            }
         }
         Ok(planner.finish())
     }
