@@ -13,6 +13,8 @@ use graphql_turbo::{
 #[allow(dead_code)]
 #[path = "support/counting.rs"]
 mod counting;
+#[path = "support/items.rs"]
+mod items;
 
 /// How many values are read here, and how often that is in the safe maximum.
 const VALUES: usize = 200_000;
@@ -153,7 +155,7 @@ mod large {
 
     use graphql_turbo::*;
 
-    use super::counting;
+    use super::{counting, items::items};
 
     /// What a value stands for in memory.
     const BYTES: usize = 64;
@@ -453,12 +455,12 @@ mod large {
     async fn an_object_counts_for_its_type() {
         assert_eq!(size_of::<Filter>(), 2400);
         assert_eq!(BEYOND, 37);
-        // The query may be read once, and so may the variables.
+        // The items of the query are beyond the limit, and so are the variables once.
         let query = "query($v: [Filter!]!) { list(of: $v) }";
         let list = |count: usize| Some(Value::List(vec![value!({}); count]));
-        assert_takes(query, list(100), 100 * BEYOND - query.len()).await;
+        assert_takes(query, list(100), 100 * BEYOND - items(query)).await;
         let twice = "query($v: Filter!) { one(of: $v) b: one(of: $v) }";
-        let spare = 2 * (1 + BEYOND) - twice.len() - 1;
+        let spare = 2 * (1 + BEYOND) - items(twice) - 1;
         let (response, called, _) = run(Some(spare), twice, Some(value!({}))).await;
         assert_eq!((response.errors.len(), called), (0, 2));
         let (response, called, _) = run(Some(spare - 1), twice, Some(value!({}))).await;
@@ -474,16 +476,16 @@ mod large {
 
     #[tokio::test]
     async fn an_object_in_the_query_counts_for_its_type() {
-        let items = "{},".repeat(100);
+        let objects = "{},".repeat(100);
         for query in [
-            format!("{{ list(of: [{items}]) }}"),
-            format!("query($v: [Filter!]! = [{items}]) {{ list(of: $v) }}"),
+            format!("{{ list(of: [{objects}]) }}"),
+            format!("query($v: [Filter!]! = [{objects}]) {{ list(of: $v) }}"),
         ] {
-            let spare = 1 + 100 * (1 + BEYOND) - query.len();
+            let spare = 1 + 100 * (1 + BEYOND) - items(&query);
             assert_takes(&query, None, spare).await;
         }
         let query = "{ one(of: {}) b: one(of: {}) }";
-        let spare = 2 * (1 + BEYOND) - query.len();
+        let spare = 2 * (1 + BEYOND) - items(query);
         assert_eq!(run(Some(spare), query, None).await.1, 2);
         let (response, called, _) = run(Some(spare - 1), query, None).await;
         assert_eq!((response.errors.len(), called), (1, 1));
@@ -495,7 +497,7 @@ mod large {
         let hidden = size_of::<Hidden>().div_ceil(BYTES);
         let query = "query($v: [Defaults!]!) { defaults(of: $v) }";
         let of = Some(Value::List(vec![value!({}); 10]));
-        let spare = 10 * (1 + 10 * hidden) - query.len();
+        let spare = 10 * (1 + 10 * hidden) - items(query);
         assert_takes(query, of, spare).await;
     }
 
@@ -506,7 +508,7 @@ mod large {
         let query = "query($v: [Small!]!) { a: small(of: $v) small(of: $v) }";
         let of = Value::List(vec![value!({ "a": 1, "b": 2, "c": "c" }); 1000]);
         // The second time that it is read. A list, and 7 for each object.
-        let spare = 1 + 7 * 1000 - query.len();
+        let spare = 1 + 7 * 1000 - items(query);
         let (response, ..) = run(Some(spare), query, Some(of.clone())).await;
         assert_eq!(response.errors, []);
         let (response, ..) = run(Some(spare - 1), query, Some(of)).await;
@@ -522,9 +524,10 @@ mod large {
                 .map(|name| (Name::new(name.to_string()), value!("")))
                 .collect(),
         );
-        assert_eq!(run(Some(0), &query, None).await.0.errors, []);
+        let spare = 41 + 7 - items(&query);
+        assert_takes(&query, None, spare).await;
         let query = "query($v: Usual!) { a: usual(of: $v) usual(of: $v) }";
-        let spare = 2 * (41 + 7) - 41 - query.len();
+        let spare = 2 * (41 + 7) - 41 - items(query);
         assert_eq!(run(Some(spare), query, Some(of.clone())).await.0.errors, []);
         let (response, ..) = run(Some(spare - 1), query, Some(of)).await;
         assert_eq!(response.errors.len(), 1);

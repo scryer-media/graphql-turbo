@@ -100,6 +100,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   request. The check of the variables and the validation count for themselves, each up to
   the same number. `LimitUsage::used` and the report of `LimitReport` have the most that
   were held at once.
+- What a request may hold beyond `limit_input_values` is one value for each item of its
+  document, as `limit_document_items` counts them, and those of its variables once. It was
+  one for each byte of the query, so spaces and comments allowed more values, and a request
+  with only the hash of its query was allowed fewer. A document that was given to
+  `Request::set_parsed_query`, or that an extension gives, is counted for this. The requests
+  of a batch may hold what all of them bring, once: it was three times that, and the check
+  of their variables and their validation counted together. A text in the query brings one value,
+  and counts for one more for each 64 bytes: one of more than about 16 MB is refused with
+  the default limit, but not in a variable. With a very low limit, an input object that is
+  written in the query may be refused as well: raise the limit, or send it in a variable.
 - `limit_recursive_depth` counts fields only: one in a fragment is as deep as with the
   fragment written out. The default is still 32. Fragments counted as a level each, so a
   client with a fragment for each of its components was refused with far fewer fields.
@@ -489,7 +499,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A row of a list that waits takes a third less memory: 10,000 rows, each with one field
   that waits, took 882 bytes for each row, and take 607.
 - With an extension that is told of the fields and of the items of lists, a row that waits
-  takes less memory.
+  takes less memory: the same rows take 2,133 bytes each in a release build.
 - The memory that objects take while they wait is counted for the request. While they have
   128 MiB, no further item of a list or field of an object is begun next to one that
   waits, and those that go on take as little as they can. The response is the same.
