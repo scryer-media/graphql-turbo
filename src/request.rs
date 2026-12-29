@@ -210,6 +210,16 @@ impl Request {
         self
     }
 
+    /// For whoever has room for one response only: `@defer` and `@stream` leave nothing for
+    /// later then.
+    #[inline]
+    pub(crate) const fn take_one_response(&mut self) {
+        #[cfg(feature = "incremental-delivery")]
+        {
+            self.accept_parts = false;
+        }
+    }
+
     /// Set the content type of the response. See
     /// [`response_format`](Request#structfield.response_format).
     #[must_use]

@@ -1043,14 +1043,19 @@ async fn run_field<'a>(
     ctx: &'a Context<'a>,
     about: About<'a>,
 ) -> ServerResult<Option<Value>> {
-    let mut call = pin_here!(call_field(object, planned, way, ctx, about));
-    match poll_fn(|cx| polled(call.as_mut(), cx)).await {
-        Ok(Called::Done(value)) => return Ok(value),
-        Ok(Called::Returned(returned, batch)) => resolve_called!(returned, batch, ctx, about),
-        Err(err) => Err(err),
-    }
-    .map(Some)
-    .map_err(|err| ctx.complete_error_path(err))
+    // The call is gone before what it returned is resolved. Both are large, and a field that
+    // waits has room for only one of them that way.
+    let (returned, batch) = {
+        let mut call = pin_here!(call_field(object, planned, way, ctx, about));
+        match poll_fn(|cx| polled(call.as_mut(), cx)).await {
+            Ok(Called::Done(value)) => return Ok(value),
+            Ok(Called::Returned(returned, batch)) => (returned, batch),
+            Err(err) => return Err(ctx.complete_error_path(err)),
+        }
+    };
+    resolve_called!(returned, batch, ctx, about)
+        .map(Some)
+        .map_err(|err| ctx.complete_error_path(err))
 }
 
 /// What became of a field once its resolver returned.

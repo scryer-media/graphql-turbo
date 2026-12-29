@@ -23,6 +23,9 @@ macro_rules! shared_methods {
         }
 
         /// Returns SDL(Schema Definition Language) of this schema.
+        ///
+        /// If any crate of the build activates the feature `incremental-delivery`, it has the
+        /// definitions of `@defer` and `@stream`, whether or not this schema is used with them.
         pub fn sdl(&self) -> String {
             self.sdl_with_options(Default::default())
         }

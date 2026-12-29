@@ -23,9 +23,9 @@ use crate::persisted_queries::{LoadError, PersistedQueryManifest};
 #[cfg(feature = "dynamic-schema")]
 use crate::validation::ValidationMode;
 use crate::{
-    BatchRequest, BatchResponse, CacheControl, ContextBase, ErrorCode, ErrorExtensionValues,
-    Executor, ObjectType, QueryEnv, QueryPathSegment, Request, Response, ServerError, ServerResult,
-    SubscriptionType, Value, Variables,
+    BatchRequest, BatchResponse, CacheControl, ContextBase, ContextSelectionSet, ErrorCode,
+    ErrorExtensionValues, Executor, ObjectType, QueryEnv, QueryPathSegment, Request, Response,
+    ServerError, ServerResult, SubscriptionType, Value, Variables,
     budget::{Answer, Batch, Counters, Peers, Requested, Step, ValueMeter, Values},
     context::{Data, QueryEnvInner, QueryPathNode, Seldom, SharedData},
     document_cache::{
@@ -165,44 +165,41 @@ impl SchemaInner {
         Ok((root, view))
     }
 
-    async fn execute_once(&self, env: &QueryEnv, execute_data: Option<&Data>) -> Response {
-        let (root, view) = match self.root(env) {
-            Ok(root) => root,
-            Err(OperationType::Subscription) => return no_stream(),
-            Err(ty) => return no_root(ty),
-        };
-        let ctx = ContextBase {
+    /// What the fields of that object are resolved in.
+    #[inline]
+    fn root_context<'a>(
+        &'a self,
+        env: &'a QueryEnv,
+        execute_data: Option<&'a Data>,
+    ) -> ContextSelectionSet<'a> {
+        ContextBase {
             path_node: None,
             is_for_introspection: false,
             item: &env.prepared.operation.node.selection_set,
             schema_env: &self.env,
             query_env: env,
             execute_data,
+        }
+    }
+
+    async fn execute_once(&self, env: &QueryEnv, execute_data: Option<&Data>) -> Response {
+        let (root, view) = match self.root(env) {
+            Ok(root) => root,
+            Err(ty) => return no_root(ty),
         };
+        let ctx = self.root_context(env, execute_data);
         let res = match view.as_object() {
             Some(object) => resolve_object(&ctx, object, Some(root)).await,
             None => Err(no_object()),
         };
-
-        let mut resp = match res {
-            Ok(value) => Response::new(value),
-            Err(err) => Response::from_errors(vec![err]),
-        }
-        .http_headers(env.take_http_headers());
-
-        let uncounted = resp.data.take_uncharged();
-        env.finish(&mut resp, uncounted);
-        resp
+        env.response_of(res).http_headers(env.take_http_headers())
     }
 
     // The futures below are boxed here, not where they are awaited: the crate
     // that turns a future into a `dyn Future` is the one that compiles it.
 
     pub(crate) fn execute(&self, mut request: Request) -> BoxFuture<'_, Response> {
-        #[cfg(feature = "incremental-delivery")]
-        {
-            request.accept_parts = false;
-        }
+        request.take_one_response();
         let format = request.response_format;
         let condition = std::mem::take(&mut request.condition);
         let complete = move |mut response| {
@@ -347,7 +344,7 @@ impl SchemaInner {
             // As with a mutation.
             let has_root = self.env.registry.subscription_type.is_some();
             if introspection_only(&self.env, &env) || !has_root {
-                return Begun::Answered(no_root(OperationType::Subscription));
+                return Begun::Answered(not_configured(OperationType::Subscription));
             }
             Begun::Subscribed(ResponseStream::new(self.subscribe(env)).boxed())
         };
@@ -360,10 +357,7 @@ impl SchemaInner {
     async fn deliver(self: Arc<Self>, env: QueryEnv, cache_control: CacheControl) {
         use std::{future::poll_fn, pin::pin, sync::OnceLock};
 
-        use crate::{
-            resolver_utils::{later::response_of, stage::Staged},
-            response_stream::send,
-        };
+        use crate::{resolver_utils::stage::Staged, response_stream::send};
 
         let env = &env;
         let Some(outbox) = &env.later else {
@@ -374,14 +368,7 @@ impl SchemaInner {
         let future = pin!(async {
             let (root, view) = self.root(env).map_err(|_| no_object())?;
             let object = view.as_object().ok_or_else(no_object)?;
-            let ctx = ContextBase {
-                path_node: None,
-                is_for_introspection: false,
-                item: &env.prepared.operation.node.selection_set,
-                schema_env: &self.env,
-                query_env: env,
-                execute_data: execute_data.get(),
-            };
+            let ctx = self.root_context(env, execute_data.get());
             resolve_object(&ctx, object, Some(root)).await
         });
         let mut left = None;
@@ -396,7 +383,8 @@ impl SchemaInner {
                     return no_root(ty);
                 }
                 let (result, rest) = future.first(env).await;
-                let mut response = response_of(env, result)
+                let mut response = env
+                    .response_of(result)
                     .http_headers(env.take_http_headers())
                     .cache_control(cache_control);
                 // Without data there is nothing for the rest to be in.
@@ -405,11 +393,11 @@ impl SchemaInner {
                     // Here, so that an extension sees whether it is the only response.
                     *left =
                         poll_fn(|cx| Poll::Ready(rest.take().and_then(|it| it.announce(cx)))).await;
-                    if let Some(delivery) = outbox.take(env, left.is_some()) {
-                        response.is_first_with(delivery);
+                    if let Some((delivery, has_next)) = outbox.take(env, left.is_some()) {
+                        response = response.with_delivery(delivery, has_next);
                     }
                 }
-                if !response.goes_on() {
+                if !response.has_next() {
                     *left = None;
                 }
                 env.tell_used(left.is_some());
@@ -436,13 +424,13 @@ impl SchemaInner {
                 }
                 match outbox.take(env, left.is_some()) {
                     None if left.is_some() => Poll::Pending,
-                    delivery => Poll::Ready(delivery.map(Response::delivered)),
+                    next => Poll::Ready(next.map(|(it, more)| Response::from_delivery(it, more))),
                 }
             });
             let Some(response) = next.await else {
                 return;
             };
-            goes_on = response.goes_on();
+            goes_on = response.has_next();
             if !goes_on {
                 env.tell_used(false);
             }
@@ -547,11 +535,21 @@ pub(crate) fn no_object() -> ServerError {
     )
 }
 
-/// The response to an operation that the schema, or the request, has no root for.
+/// The response to a query or a mutation that has no root, and to a subscription where there
+/// can only be one response.
+#[cold]
+fn no_root(operation: OperationType) -> Response {
+    match operation {
+        OperationType::Subscription => no_stream(),
+        OperationType::Query | OperationType::Mutation => not_configured(operation),
+    }
+}
+
+/// The response to an operation that the schema has no root for.
 // Out of the futures that every request polls, as is the one below.
 #[cold]
 #[inline(never)]
-fn no_root(operation: OperationType) -> Response {
+fn not_configured(operation: OperationType) -> Response {
     Response::from_request_errors(vec![ServerError::coded(
         ErrorCode::OperationNotSupported,
         format!("Schema is not configured for {operation}."),
@@ -953,8 +951,8 @@ async fn prepare_request(
             // An extension may put another document in its place.
             may_have_later = read.has_later || !extensions.is_empty();
         }
+        own_items = fit(read.items);
         let (document, items) = (Arc::new(read.document), read.items);
-        own_items = fit(items);
         if documents.is_some() || matches!(text, Text::OfStream) || used.is_some() {
             parsed = Some(Box::new(Parsed {
                 document: document.clone(),

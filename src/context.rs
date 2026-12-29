@@ -341,6 +341,21 @@ impl QueryEnv {
         }
     }
 
+    /// The response for what an operation came to, or a part of one, which has its own errors.
+    pub(crate) fn response_of(&self, result: ServerResult<Value>) -> Response {
+        let mut response = match result {
+            Ok(value) => Response::new(value),
+            Err(err) => {
+                #[cfg(feature = "incremental-delivery")]
+                self.note_failure(&err);
+                Response::from_errors(vec![err])
+            }
+        };
+        let uncounted = response.data.take_uncharged();
+        self.finish(&mut response, uncounted);
+        response
+    }
+
     /// Moves the errors of the fields to the response, or refuses it if there is
     /// more than the schema allows. `uncounted` is how much of the data was not noted.
     pub(crate) fn finish(&self, response: &mut Response, uncounted: usize) {
@@ -370,7 +385,7 @@ impl QueryEnv {
         match self.limits_used() {
             Some(used) if more_comes => {
                 let extensions = &self.extensions;
-                self.with_limits_used(used, |used| extensions.first_limits_used(used));
+                self.with_limits_used(used, |used| extensions.limits_used_so_far(used));
             }
             Some(used) => self.tell_limits_used(used),
             None => {}

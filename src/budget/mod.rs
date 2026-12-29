@@ -26,6 +26,8 @@ pub(crate) use self::held::{Held, HeldValues};
 pub(crate) use self::input::{Charged, Step, Values};
 use self::planned::Planned;
 pub(crate) use self::planned::Selected;
+#[cfg(feature = "incremental-delivery")]
+pub(crate) use self::response::Reserved;
 pub(crate) use self::response::{
     Answer, CHARGED_ALONE, CHARGED_AT_ONCE, Kept, KeptText, length_of,
 };

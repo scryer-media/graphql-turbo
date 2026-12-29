@@ -64,15 +64,6 @@ impl Counters {
         }
     }
 
-    /// Notes less of the response, of which some was noted ahead. What is over a limit stays
-    /// so: whatever was to be told of that is told.
-    #[cfg(feature = "incremental-delivery")]
-    pub(crate) fn give_back(&self, count: usize, limits: &Limits) {
-        if !self.is_over(limits) {
-            self.bytes.fetch_sub(count, Ordering::Relaxed);
-        }
-    }
-
     /// Notes an error, and gives how many there were before it.
     pub(crate) fn note_error(&self, error: &ServerError) -> u32 {
         self.add_bytes(length_of(error));
@@ -130,6 +121,47 @@ impl Counters {
             )
         };
         Err(limits.refuse(code, message, None, None))
+    }
+}
+
+/// Some of the response that is noted ahead, for what may have to be said later. It is given
+/// back when this is dropped, and there is no other way to note less than there was.
+#[cfg(feature = "incremental-delivery")]
+#[must_use]
+pub(crate) struct Reserved<'a> {
+    meter: Meter<'a>,
+    limits: &'a Limits,
+    bytes: usize,
+}
+
+#[cfg(feature = "incremental-delivery")]
+impl<'a> Reserved<'a> {
+    pub(crate) const fn new(meter: Meter<'a>, limits: &'a Limits) -> Self {
+        Self {
+            meter,
+            limits,
+            bytes: 0,
+        }
+    }
+
+    pub(crate) fn add(&mut self, count: usize) {
+        self.meter.add_bytes(count);
+        self.bytes = self.bytes.saturating_add(count);
+    }
+}
+
+#[cfg(feature = "incremental-delivery")]
+impl Drop for Reserved<'_> {
+    fn drop(&mut self) {
+        let counters = self.meter.counters;
+        // What is over a limit stays so: whatever was to be told of that is told.
+        if self.bytes == 0 || counters.is_over(self.limits) {
+            return;
+        }
+        let less = |bytes: usize| bytes.checked_sub(self.bytes);
+        let bytes = &counters.bytes;
+        let given = bytes.fetch_update(Ordering::Relaxed, Ordering::Relaxed, less);
+        debug_assert!(given.is_ok(), "less was noted than is given back");
     }
 }
 
@@ -306,4 +338,39 @@ pub(crate) fn length_of(error: &ServerError) -> usize {
     let extensions = error.extensions().iter();
     let extensions = extensions.map(|(name, value)| name.len() + 4 + value.json_len());
     AROUND + error.message.len() + path.sum::<usize>() + extensions.sum::<usize>()
+}
+
+#[cfg(all(test, feature = "incremental-delivery"))]
+mod tests {
+    use super::*;
+    use crate::budget::Requested;
+
+    #[test]
+    fn what_is_reserved_is_given_back_once() {
+        let (counters, requested) = (Counters::default(), Requested::default());
+        let limits = Limits {
+            response_bytes: 1000,
+            ..Limits::default()
+        };
+        let meter = Meter::new(&counters, &requested);
+        meter.add_bytes(10);
+        let reserve = |counts: &[usize]| {
+            let mut reserved = Reserved::new(meter, &limits);
+            counts.iter().for_each(|count| reserved.add(*count));
+            reserved
+        };
+        let (one, other) = (reserve(&[256, 256]), reserve(&[256]));
+        assert_eq!(counters.bytes(), 10 + 3 * 256);
+        drop(one);
+        assert_eq!(counters.bytes(), 10 + 256);
+        drop(other);
+        drop(reserve(&[]));
+        assert_eq!(counters.bytes(), 10);
+        // A response that is refused stays so.
+        let one = reserve(&[256]);
+        meter.add_bytes(1000);
+        drop(one);
+        assert!(counters.is_over(&limits));
+        assert_eq!(counters.bytes(), 10 + 256 + 1000);
+    }
 }

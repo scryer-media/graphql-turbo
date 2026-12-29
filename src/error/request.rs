@@ -181,7 +181,9 @@ impl MultipartError {
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum ParseRequestError {
-    /// An IO error occurred.
+    /// The body of the request could not be read to its end. The response does not say
+    /// what happened, which is for the operator of the server: it is the source of this
+    /// error.
     Io(std::io::Error),
 
     /// The request is not JSON.
@@ -420,7 +422,7 @@ impl ParseRequestError {
 impl Display for ParseRequestError {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::Io(err) => return Display::fmt(err, f),
+            Self::Io(_) => "The body of the request did not come whole",
             Self::InvalidRequest(err) | Self::NotARequest(err) => {
                 return write!(f, "Invalid request: {err}");
             }

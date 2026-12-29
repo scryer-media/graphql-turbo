@@ -625,7 +625,8 @@ pub trait Extension: Sync + Send + 'static {
     ///
     /// With the feature `incremental-delivery`, an operation with parts that come later has
     /// one call too: when the last part is done, and so after `execute`. There is none if the
-    /// client leaves before that.
+    /// client leaves before that. For what the first response used there is
+    /// `limits_used_so_far`.
     ///
     /// Only an extension that [wants](Extension::wants_limits_used) to be told is.
     ///
@@ -649,10 +650,16 @@ pub trait Extension: Sync + Send + 'static {
         let _ = (ctx, usage);
     }
 
-    /// The same for the first response of an operation that has others, inside of `execute`.
+    /// Called with what the first response to an operation used of each limit, if there are
+    /// others, inside of [`execute`](Extension::execute). This is for an extension that says
+    /// something of it in that response. One that counts goes by
+    /// [`limits_used`](Extension::limits_used) alone, which has all that the operation used,
+    /// this included.
+    ///
+    /// Only an extension that [wants](Extension::wants_limits_used) to be told is.
     #[cfg(feature = "incremental-delivery")]
-    #[doc(hidden)]
-    fn first_limits_used(&self, ctx: &ExtensionContext<'_>, usage: &LimitUsage<'_>) {
+    #[cfg_attr(docsrs, doc(cfg(feature = "incremental-delivery")))]
+    fn limits_used_so_far(&self, ctx: &ExtensionContext<'_>, usage: &LimitUsage<'_>) {
         let _ = (ctx, usage);
     }
 
@@ -937,12 +944,12 @@ impl Extensions {
     }
 
     #[cfg(feature = "incremental-delivery")]
-    pub(crate) fn first_limits_used(&self, used: &LimitsUsed) {
+    pub(crate) fn limits_used_so_far(&self, used: &LimitsUsed) {
         let ctx = self.create_context();
         let usage = LimitUsage::new(used, &self.schema_env);
         for extension in &self.extensions {
             if extension.wants_limits_used(&ctx) {
-                extension.first_limits_used(&ctx, &usage);
+                extension.limits_used_so_far(&ctx, &usage);
             }
         }
     }

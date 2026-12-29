@@ -10,6 +10,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - `http::parse_query_string` takes the `RequestOptions` as its second argument.
+- The text of `ParseRequestError::Io`, which is also the message for the client, is "The body of
+  the request did not come whole". The `io::Error` is the `source` of the error.
+- The error of `http::WebSocketProtocols::from_str` is `http::UnknownWebSocketProtocol`, which
+  names the protocols there are and does not repeat the text. It was an `Error` with the code
+  `BAD_REQUEST`.
 - `Request::limit_mode` and `BatchRequest::limit_mode` put the `LimitMode` into the data of
   the request, and are no setting beside it. If a request has both, the last one counts;
   the method used to go before the data.
@@ -411,6 +416,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- axum: what waits to be written on one WebSocket connection has a fixed limit, of one frame
+  of 16 KiB and the answer to one ping. While the answer to a ping frame waits, nothing more
+  is read from the client, and `WebSocketOptions::write_timeout` is for these answers as it
+  is for messages, with and without a `keepalive_interval`. This is also so for a
+  `GraphQLWebSocket` that is served on the socket of axum. A handler that reads the socket
+  itself or leaves the ping frames out sets `WebSocketUpgrade::max_write_buffer_size`.
+- `http::WebSocketConnection` calls `WsTransport::poll_flush` after each `WsFrame::Alive`,
+  before it reads the next frame. An integration of a server that answers ping frames itself
+  returns `Alive` for each of them.
+- With `write_timeout(None)` a WebSocket client that took a message slowly counts as one that
+  is there, as it does with a timeout. It could be closed with the code 3008 before it had
+  any time to answer.
+- An operation that a WebSocket client ends while it waits for the answers of another one, by
+  `limit_response_bytes`, leaves nothing behind in the connection.
+- `http::IncomingRequest` does not poll a body again after its end, which it could do when it
+  refused a request.
 - axum: a client that still sends the body of a request when it is refused gets the answer,
   for example status 413 for a body that is too long, or 415 for a wrong content type. With
   HTTP/1 the connection was closed at once, so the client could see a broken connection
@@ -458,7 +479,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A row of a list that waits takes a third less memory: 10,000 rows, each with one field
   that waits, took 882 bytes for each row, and take 607.
 - With an extension that is told of the fields and of the items of lists, a row that waits
-  takes less memory.
+  takes less memory: the same rows take 2,133 bytes each in a release build.
 - The memory that objects take while they wait is counted for the request. While they have
   128 MiB, no further item of a list or field of an object is begun next to one that
   waits, and those that go on take as little as they can. The response is the same.
@@ -713,8 +734,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The feature `incremental-delivery`, off by default: `@defer` and `@stream` for queries and
   mutations, after a draft of the specification. For a request with
   `Request::accept_parts`, `Schema::execute_stream` gives a response for what is there
-  first, and more for the rest. `Response::delivery` says which parts come later, what came
-  of them and whether there is another response. A subscription with `accept_parts` is refused with
+  first, and more for the rest. `Response::delivery` says which parts come later and what came
+  of them, and `Response::has_next` whether there is another response. An `Executor` that is
+  not a schema makes such responses with `Response::with_delivery` and
+  `Response::from_delivery`. A subscription with `accept_parts` is refused with
   `OPERATION_NOT_SUPPORTED`. Every other request has all of the answer in
   one response, as if the directives were not there: that is so for `Schema::execute`,
   `execute_batch` and the responses over WebSockets. `Response::is_ok` is false if a
@@ -724,22 +747,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `delivery` says there that more come. If it returns another response, or
   one without data, that is the only one. The new
   `Extension::delivered` is called with each of the others, and `Extension::limits_used` is
-  called once, when the last part is done. `LimitReport` and `ApolloTracing` cover the first
+  called once, when the last part is done. `Extension::limits_used_so_far` has what the first
+  response used. `LimitReport` and `ApolloTracing` cover the first
   response, and `Logger` and `Tracing` tell the errors of all. Introspection and
   `Schema::sdl` list the two directives, and the SDL for federation leaves them out. The
   limits of a response are for all parts of an answer together, and the part that goes
-  beyond one is completed with the error alone. While a part is open, 256 bytes of
-  `limit_response_bytes` are kept for that. A
-  subscription can only have them with an `if` that is false when it runs. The rules of the
+  beyond one is completed with the error alone. Until all parts of an object or a list are
+  resolved, 256 bytes of `limit_response_bytes` for each are kept for that. A subscription
+  can only have them with an `if` that is false when it runs. The rules of the
   draft are checked: neither directive at the root of a mutation or a subscription, a
   `label` that is a string and there once in the document, `@stream` only on lists, and a
-  streamed field not merged with another one. A request whose `initialCount` is no number
+  streamed field not merged with another one. `ValidationMode::Fast` checks them as well,
+  but for two fields with the same `@stream`. A request whose `initialCount` is no number
   that is zero or more is refused, however it is executed. Introspection and the exported SDL have the
   two directives with the feature only.
   A field that several fragments with `@defer` ask for is resolved once. It comes with the
   first of them that has all of its fields, and `DeliveredPart::sub_path` (`subPath` in the
   JSON) says where it goes if that is deeper than the object of the fragment. Nobody is told
-  of a fragment that has nothing to add. Each fragment that asks for a field counts for
+  of a fragment that has nothing to add. Once a fragment failed, what only it asked for is
+  not resolved any further. An error of an item of a stream comes with that item. Each fragment that asks for a field counts for
   `limit_selections`.
   A field with `#[graphql(batch)]` in a deferred part is resolved for all objects of a list
   at once, and their parts come together. `@stream` does nothing for `_entities`.

@@ -363,6 +363,58 @@ async fn nothing_is_read_while_a_message_waits() {
     }
 }
 
+/// The server answers ping frames itself here. A client that does not take the answers is let
+/// go like one that takes no message, and one that takes them slowly stays.
+#[tokio::test(start_paused = true)]
+async fn nothing_is_read_while_an_answer_of_the_server_waits() {
+    const PINGS: usize = 1_000;
+    let timeout = Duration::from_secs(5);
+    for keepalive in [None, Some(DEFAULT_KEEPALIVE_INTERVAL)] {
+        let options = WebSocketOptions::default()
+            .keepalive_interval(keepalive)
+            .write_timeout(timeout);
+        for (protocol, is_slow) in PROTOCOLS
+            .into_iter()
+            .flat_map(|it| [(it, false), (it, true)])
+        {
+            let connection = WebSocketConnection::new(schema(), protocol).options(&options);
+            let mut client = Client::connect(connection);
+            client.send(INIT);
+            assert_eq!(client.text().await, ACK);
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let read = client.read.load(Ordering::SeqCst);
+
+            client.gate.shut();
+            let start = Instant::now();
+            for _ in 0..PINGS {
+                client.frame(WsFrame::Alive);
+            }
+            tokio::time::sleep(timeout / 2).await;
+            assert_eq!(client.read.load(Ordering::SeqCst), read + 1);
+            if is_slow {
+                client.gate.take_some();
+                for _ in 0..20 {
+                    tokio::time::sleep(timeout * 9 / 10).await;
+                    client.gate.take_some();
+                }
+                tokio::task::yield_now().await;
+                assert_eq!(client.read.load(Ordering::SeqCst), read + 1);
+                client.gate.open();
+                client.send(&subscribe(protocol, 1, "{ value }"));
+                // The server may ask first whether the client is there.
+                while !(client.next().await.into_text())
+                    .is_some_and(|text| text.contains(r#""data":{"value":1}"#))
+                {}
+                assert_eq!(client.read.load(Ordering::SeqCst), read + PINGS + 1);
+            } else {
+                client.server.await.unwrap();
+                assert_eq!(start.elapsed(), timeout);
+                assert_eq!(client.read.load(Ordering::SeqCst), read + 1);
+            }
+        }
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_connection_ends_when_the_client_takes_no_message() {
     let running = Arc::new(AtomicUsize::new(0));
@@ -449,6 +501,49 @@ async fn a_client_that_takes_a_message_slowly_stays() {
         let start = Instant::now();
         client.server.await.unwrap();
         assert!((timeout..timeout * 2).contains(&start.elapsed()));
+    }
+}
+
+/// A client that took a message after a long time gets the time to say something, whether or
+/// not there is a limit for how long it can take nothing.
+#[tokio::test(start_paused = true)]
+async fn a_client_that_took_a_message_late_is_not_silent() {
+    let interval = DEFAULT_KEEPALIVE_INTERVAL;
+    for timeout in [None, Some(interval * 20)] {
+        for protocol in PROTOCOLS {
+            let options = WebSocketOptions::default().write_timeout(timeout);
+            let connection = WebSocketConnection::new(schema(), protocol).options(&options);
+            let mut client = Client::connect(connection);
+            client.send(INIT);
+            assert_eq!(client.text().await, ACK);
+            // The last question before the server gives up is what waits.
+            tokio::time::sleep(interval - Duration::from_secs(1)).await;
+            client.gate.shut();
+            tokio::time::sleep(interval * 10).await;
+            client.gate.open();
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            client.send(&subscribe(protocol, 1, "{ value }"));
+            loop {
+                match client.next().await {
+                    WsMessage::Text(text) if text.contains(r#""data":{"value":1}"#) => break,
+                    message => assert!(!matches!(message, WsMessage::Close(..)), "{message:?}"),
+                }
+            }
+        }
+    }
+}
+
+/// What a client says is not in the error for it.
+#[test]
+fn a_protocol_that_is_not_known_is_not_in_the_error() {
+    let name = format!("graphql-ws\n{}", "hunter2".repeat(10_000));
+    let error = name.parse::<WebSocketProtocols>().unwrap_err();
+    let text = format!("{error:?}");
+    assert!(text.len() < 200 && !text.contains("hunter2"), "{text:.200}");
+    for protocol in PROTOCOLS {
+        let name = protocol.sec_websocket_protocol();
+        assert_eq!(name.parse(), Ok(protocol));
+        assert!(error.to_string().contains(name), "{error}");
     }
 }
 

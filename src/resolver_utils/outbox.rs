@@ -15,21 +15,22 @@
 
 use std::{
     collections::VecDeque,
+    future::{Future, poll_fn},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
+    task::Poll,
 };
 
 use crate::{
     PathSegment, QueryPathNode, QueryPathSegment, Response, ServerError, Value,
-    budget::{Held, Meter, length_of},
+    budget::{Held, Requested, Reserved, length_of},
     context::QueryEnv,
     delivery::{CompletedPart, DeliveredPart, Delivery, PartContent, PartId, PendingPart},
     hash::HashMap,
-    parser::__private::plan::{Group as PlannedGroup, Origin},
+    parser::__private::plan::{Group as PlannedGroup, Later as PlannedLater, Origin},
     resolver_utils::{
         deferred::key_of,
         stage::{Early, Text},
     },
-    validation::Limits,
 };
 
 /// What a request has to send after its first response.
@@ -61,15 +62,20 @@ const fn segments_of(depth: usize) -> usize {
 }
 
 /// About what the entries for so many groups and fragments of an object take, with paths of
-/// so many bytes.
-const fn memory_of(groups: usize, fragments: usize, path: usize) -> usize {
+/// so many bytes. Each group knows its fragments, and each fragment its groups, so there are
+/// `links` twice.
+const fn memory_of(groups: usize, fragments: usize, links: usize, path: usize) -> usize {
+    // One of the two lists grows.
+    let links = links * 3 * size_of::<u32>();
     groups * (entry::<u32, Group>() + path + size_of::<DueGroup<'_>>())
         + fragments * (entry::<u32, Fragment>() + entry::<Place, u32>() + 2 * path)
+        + links
 }
 
 /// The same before the path is known.
-pub(super) const fn memory_at_least(groups: usize, fragments: usize) -> usize {
-    memory_of(groups, fragments, segments_of(1))
+pub(super) const fn memory_at_least(later: &PlannedLater) -> usize {
+    let (groups, fragments) = (later.groups.len(), later.labels.len());
+    memory_of(groups, fragments, later.links, segments_of(1))
 }
 
 /// A list that is sent bit by bit, which is to be [completed](Self::complete).
@@ -134,9 +140,6 @@ struct State {
     fresh: VecDeque<Child>,
     /// What was held and is not any more, to be given back.
     released: Vec<Held>,
-    /// How many fragments and streams ended for which there is still
-    /// [room](MOST_AT_END) in the response.
-    ended: usize,
 }
 
 /// What is told of now is in one of these, and is not to be told of before that is sent.
@@ -236,23 +239,22 @@ impl Outbox {
     }
 
     /// What to say next, if there is anything. `goes_on` is whether more may come.
-    pub(crate) fn take(&self, env: &QueryEnv, goes_on: bool) -> Option<Delivery> {
-        self.next(env.meter(), &env.limits, goes_on)
+    pub(crate) fn take(&self, env: &QueryEnv, goes_on: bool) -> Option<(Delivery, bool)> {
+        self.next(env.requested(), goes_on)
     }
 
-    fn next(&self, meter: Meter<'_>, limits: &Limits, goes_on: bool) -> Option<Delivery> {
+    fn next(&self, requested: &Requested, goes_on: bool) -> Option<(Delivery, bool)> {
         let mut state = self.lock();
         state.settle();
-        state.give_back(meter, limits);
+        state.let_go(requested);
         if state.notes.is_empty() {
             return None;
         }
-        let mut delivery = std::mem::take(&mut state.notes);
-        delivery.has_next = goes_on && state.open > 0;
-        Some(delivery)
+        let has_next = goes_on && state.open > 0;
+        Some((std::mem::take(&mut state.notes), has_next))
     }
 
-    fn finish(&self, number: u32, meter: Meter<'_>, limits: &Limits, response: Response) {
+    fn finish(&self, number: u32, requested: &Requested, response: Response) {
         let Response { data, errors, .. } = response;
         let result = if data == Value::Null {
             Err(())
@@ -266,10 +268,9 @@ impl Outbox {
             return;
         };
         // What the object counts for its groups ends with it, and this may wait for others.
-        let entries = memory_of(1, group.fragments.len(), size_of_path(&group.path));
-        let held = meter
-            .requested
-            .hold(text + size_of_errors(&errors) + entries);
+        let fragments = group.fragments.len();
+        let entries = memory_of(1, fragments, fragments, size_of_path(&group.path));
+        let held = requested.hold(text + size_of_errors(&errors) + entries);
         group.result = Some(Finished {
             result,
             errors,
@@ -277,7 +278,7 @@ impl Outbox {
             at,
         });
         state.look_at(number);
-        state.give_back(meter, limits);
+        state.let_go(requested);
     }
 
     /// Runs what adds more that is in something else.
@@ -362,12 +363,37 @@ pub(super) fn within_groups<T>(groups: &[DueGroup<'_>], run: impl FnOnce() -> T)
 }
 
 impl DueGroup<'_> {
+    /// If any fragment that asks for it can still come to the client.
+    pub(super) fn is_wanted(&self) -> bool {
+        let state = self.outbox.lock();
+        let group = state.groups.get(&self.number);
+        group.is_some_and(|group| group.wanted > 0)
+    }
+
     /// Notes what the group came to: its fields, or that there are none for its `errors`.
     /// What is in it [was added](within_groups) before.
     pub(super) fn finish(self, response: Response) {
-        self.outbox
-            .finish(self.number, self.env.meter(), &self.env.limits, response);
+        let requested = self.env.requested();
+        self.outbox.finish(self.number, requested, response);
     }
+}
+
+/// Does the work for some groups for as long as the client may have one of them. `None` if
+/// all of the fragments that ask for them failed: the work is over then, wherever it is.
+pub(super) async fn while_wanted<F: Future>(groups: &[DueGroup<'_>], work: F) -> Option<F::Output> {
+    let mut work = std::pin::pin!(work);
+    // One that is not wanted never is again, so each is passed once.
+    let mut left = groups;
+    poll_fn(|cx| {
+        while let [first, others @ ..] = left {
+            if first.is_wanted() {
+                return work.as_mut().poll(cx).map(Some);
+            }
+            left = others;
+        }
+        Poll::Ready(None)
+    })
+    .await
 }
 
 impl<'a> DueStream<'a> {
@@ -424,7 +450,7 @@ impl<'a> DueStream<'a> {
             Standing::Gone => {}
         }
         state.remove_stream(self.number);
-        state.give_back(self.env.meter(), &self.env.limits);
+        state.let_go(self.env.requested());
     }
 }
 
@@ -437,17 +463,18 @@ pub(super) const MOST_AT_END: usize = 256;
 /// as a response with too much in it is refused before the client is told of anything.
 ///
 /// All that are open when a limit is reached end with the error, so there is room for that
-/// from now on. It is given back at the end if there is no such error.
+/// from now on: `at_end` is to be there until all the work for them is over. What they end
+/// with is known then, whether or not the client was told.
 ///
 /// Gives how much memory the entries for all of it take.
 pub(super) fn note_told<'l>(
     env: &QueryEnv,
+    at_end: &mut Reserved<'_>,
     path: Option<&QueryPathNode<'_>>,
     labels: impl Iterator<Item = Option<&'l str>>,
     groups: &[PlannedGroup],
 ) -> usize {
-    const AROUND: usize =
-        r#"{"id":"1000000","path":[]},"#.len() + r#"{"id":"1000000"},"#.len() + MOST_AT_END;
+    const AROUND: usize = r#"{"id":"1000000","path":[]},"#.len() + r#"{"id":"1000000"},"#.len();
     const DATA: usize = r#"{"id":"1000000","data":},"#.len();
     const BELOW: usize = r#""subPath":[],"#.len();
     const LABEL: usize = r#","label":"""#.len();
@@ -474,11 +501,13 @@ pub(super) fn note_told<'l>(
         DATA + if is_below { BELOW + each } else { 0 }
     });
     env.meter().add_bytes(told + pieces.sum::<usize>());
+    at_end.add(count * MOST_AT_END);
     let path = segments_of(depth) + names;
     if groups.is_empty() {
         return entry::<u32, Stream>() + path;
     }
-    memory_of(groups.len(), count, path)
+    let links = groups.iter().map(|group| group.fragments.len());
+    memory_of(groups.len(), count, links.sum(), path)
 }
 
 impl Delivery {
@@ -650,13 +679,9 @@ impl State {
     }
 
     /// Lets go of what counted for something that is over.
-    fn give_back(&mut self, meter: Meter<'_>, limits: &Limits) {
+    fn let_go(&mut self, requested: &Requested) {
         for mut held in self.released.drain(..) {
-            meter.requested.let_go(&mut held);
-        }
-        let ended = std::mem::take(&mut self.ended);
-        if ended > 0 {
-            meter.counters.give_back(ended * MOST_AT_END, limits);
+            requested.let_go(&mut held);
         }
     }
 
@@ -772,14 +797,11 @@ impl State {
     fn remove(&mut self, number: u32) -> Option<Fragment> {
         let fragment = self.fragments.remove(&number)?;
         self.places.remove(&fragment.place);
-        self.ended += 1;
         Some(fragment)
     }
 
     fn remove_stream(&mut self, number: u32) {
-        if self.streams.remove(&number).is_some() {
-            self.ended += 1;
-        }
+        self.streams.remove(&number);
     }
 
     /// Sends what is left of a fragment that has all of its groups.
@@ -927,7 +949,7 @@ mod tests {
     use super::*;
     use crate::{
         ErrorCode,
-        budget::{Counters, Meter, Requested, Selected},
+        budget::{Counters, Meter, Selected},
         parser::__private::plan::Deferred as PlannedFragment,
         validation::Limits,
     };
@@ -949,17 +971,15 @@ mod tests {
         };
         let text = || Response::new(Value::String("x".repeat(2000)));
         for fails in [false, true] {
-            let (counters, requested) = (Counters::default(), Requested::default());
+            let requested = Requested::default();
             let outbox = Outbox::default();
-            let take = || outbox.next(Meter::new(&counters, &requested), &limits, true);
+            let take = || outbox.next(&requested, true);
             let (one, other) = (fragment(), fragment());
             let groups = [vec![one.clone()], vec![one, other]];
             let add = |group: Vec<_>| outbox.lock().add_group(&[], &group, Around::Nothing);
             let numbers = groups.map(add);
-            assert_eq!(take().unwrap().pending.len(), 2);
-            let finish = |number, response| {
-                outbox.finish(number, Meter::new(&counters, &requested), &limits, response);
-            };
+            assert_eq!(take().unwrap().0.pending.len(), 2);
+            let finish = |number, response| outbox.finish(number, &requested, response);
             finish(numbers[0], text());
             assert!(take().is_none());
             assert!(requested.holds_enough(&limits));
@@ -969,10 +989,10 @@ mod tests {
                 text()
             };
             finish(numbers[1], last);
-            let last = take().unwrap();
+            let (last, has_next) = take().unwrap();
             assert_eq!(last.incremental.len(), if fails { 0 } else { 2 });
             assert_eq!(last.completed.len(), 2);
-            assert!(!last.has_next && !requested.holds_enough(&limits));
+            assert!(!has_next && !requested.holds_enough(&limits));
             let state = outbox.lock();
             assert!(state.groups.is_empty() && state.fragments.is_empty());
             assert!(state.places.is_empty());
@@ -1013,7 +1033,7 @@ mod tests {
                 id: PartId::new(u32::MAX),
                 errors: vec![err],
             });
-            let text = serde_json::to_string(&Response::delivered(delivery)).unwrap();
+            let text = serde_json::to_string(&Response::from_delivery(delivery, false)).unwrap();
             assert!(text.len() <= MOST_AT_END, "{text}");
         }
         let expected = [

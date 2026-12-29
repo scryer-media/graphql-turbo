@@ -9,7 +9,7 @@
 //! of the request.
 
 use std::{
-    collections::VecDeque,
+    collections::{BTreeMap, VecDeque},
     convert::Infallible,
     future::poll_fn,
     pin::Pin,
@@ -20,12 +20,14 @@ use std::{
 use graphql_turbo_value::{Number, Value as Literal};
 
 use crate::{
-    ContextSelectionSet, Name, QueryPathNode, Response, ServerResult, Value,
+    ContextSelectionSet, Name, PathSegment, QueryPathNode, Response, ServerError, ServerResult,
+    Value,
     budget::{
-        HeldMemory,
+        HeldMemory, Reserved,
         side_by_side::{Begins, Futures, Order, Siblings, SideBySide},
     },
     context::QueryEnv,
+    error_order,
     parser::{
         __private::plan::{Group, LaterDirective, Plan},
         types::{Directive, Field},
@@ -35,7 +37,9 @@ use crate::{
         deferred::{applied, label_of},
         fields::{Owner, resolve_form},
         list::Items,
-        outbox::{DueGroup, DueStream, add_groups, add_stream, note_told, within_groups},
+        outbox::{
+            DueGroup, DueStream, add_groups, add_stream, note_told, while_wanted, within_groups,
+        },
         pinned::{Pinned, pin},
         stage::{Announced, Left, Rest, Rests, Staged, Waited, give, may_have_text, step_aside},
     },
@@ -193,16 +197,18 @@ impl<'a> Later<'a> {
     }
 }
 
-/// What is left of an object that gave its text. It has `more` memory elsewhere.
+/// What is left of an object that gave its text. It has `more` memory elsewhere, and room
+/// for what its fragments end with.
 pub(super) fn stay_object<'a, F: Form>(
     ctx: &'a ContextSelectionSet<'a>,
     object: F::Object<'a>,
     groups: &'a [Group],
     kept: Rests<'a>,
-    more: usize,
+    (more, at_end): (usize, Reserved<'a>),
 ) -> Pinned<dyn Future<Output = ()> + Send + 'a> {
     // What is in it may be as deep as the query, so what begins it is not on the stack then.
     let rest = async move {
+        let _at_end = at_end;
         let mut later = begin_object::<F>(ctx, object, groups, kept);
         later.run().await;
     };
@@ -259,20 +265,6 @@ pub(crate) async fn stay_values(env: &QueryEnv, value: Value, kept: Rests<'_>) -
     Value::Null
 }
 
-/// The response of a part of the request, which has its own errors.
-pub(crate) fn response_of(env: &QueryEnv, result: ServerResult<Value>) -> Response {
-    let mut response = match result {
-        Ok(value) => Response::new(value),
-        Err(err) => {
-            env.note_failure(&err);
-            Response::from_errors(vec![err])
-        }
-    };
-    let uncounted = response.data.take_uncharged();
-    env.finish(&mut response, uncounted);
-    response
-}
-
 /// Resolves a group of fields of an object.
 pub(super) async fn resolve_group<'a, F: Form>(
     ctx: &'a ContextSelectionSet<'a>,
@@ -311,11 +303,15 @@ async fn finish_group<P>(
 where
     P: Future<Output = ServerResult<Value>> + Unpin,
 {
-    let (result, rest) = group.first(env).await;
-    let response = response_of(env, result);
+    let dues = [due];
+    let Some((result, rest)) = while_wanted(&dues, group.first(env)).await else {
+        let [due] = dues;
+        due.finish(Response::default());
+        return None;
+    };
+    let response = env.response_of(result);
     // Without data there is nothing for the rest to be in.
     let rest = rest.filter(|_| response.data != Value::Null);
-    let dues = [due];
     let told = tell(rest, |run| within_groups(&dues, run)).await;
     let [due] = dues;
     due.finish(response);
@@ -342,8 +338,9 @@ pub(super) struct Streamed<'a> {
     pub(super) all: Items<'a>,
     pub(super) initial: usize,
     pub(super) label: Option<&'a str>,
-    /// Until all of it is sent.
+    /// Until all of it is sent, as is the room for what it ends with.
     _memory: HeldMemory<'a>,
+    _at_end: Reserved<'a>,
 }
 
 impl<'a> Streamed<'a> {
@@ -394,14 +391,92 @@ impl<'a> Streamed<'a> {
         }
         *items = all.first(initial);
         let label = label_of(directive);
-        let more = note_told(env, path, [label].into_iter(), &[]);
+        let mut at_end = Reserved::new(env.meter(), &env.limits);
+        let more = note_told(env, &mut at_end, path, [label].into_iter(), &[]);
         let more = more + size_of::<Self>();
         Some(Box::new(Self {
             all,
             initial,
             label,
             _memory: env.requested().hold_all(more),
+            _at_end: at_end,
         }))
+    }
+}
+
+/// The errors of the items of a stream, which are resolved in any order. Each goes with its
+/// item, or with what ends the stream if that is its item. The client has none for an item
+/// that it does not get.
+pub(super) struct ItemErrors<'a> {
+    env: &'a QueryEnv,
+    /// Where the number of an item is in a path.
+    at: usize,
+    /// Those of items that were not sent yet.
+    waiting: BTreeMap<usize, Vec<ServerError>>,
+}
+
+impl<'a> ItemErrors<'a> {
+    /// `env` is what the items are resolved in.
+    pub(super) fn new(env: &'a QueryEnv, list: Option<&QueryPathNode<'_>>) -> Self {
+        let mut at = 0;
+        if let Some(list) = list {
+            list.for_each(|_| at += 1);
+        }
+        Self {
+            env,
+            at,
+            waiting: BTreeMap::new(),
+        }
+    }
+
+    /// The response for the items up to the one with the number `end`.
+    pub(super) fn response_of(&mut self, items: ServerResult<Value>, end: usize) -> Response {
+        let mut response = self.env.response_of(items);
+        if response.data != Value::Null {
+            self.keep_up_to(end, &mut response.errors);
+        }
+        response
+    }
+
+    /// What a stream ends with that has no more items because of an error.
+    pub(super) fn at_end(&mut self, error: ServerError) -> Vec<ServerError> {
+        let end = self.item_of(&error).map_or(0, |item| item + 1);
+        let mut errors = self.env.response_of(Err(error)).errors;
+        // There is only one for a limit, which has room for no more.
+        if !self.env.counters().is_over(&self.env.limits) {
+            self.keep_up_to(end, &mut errors);
+        }
+        errors
+    }
+
+    fn item_of(&self, error: &ServerError) -> Option<usize> {
+        match error.path().get(self.at) {
+            Some(PathSegment::Index(item)) => Some(*item),
+            _ => None,
+        }
+    }
+
+    /// Leaves the errors of the items before `end`, with those of them that waited.
+    fn keep_up_to(&mut self, end: usize, errors: &mut Vec<ServerError>) {
+        if errors.is_empty() && self.waiting.is_empty() {
+            return;
+        }
+        for error in std::mem::take(errors) {
+            match self.item_of(&error).filter(|item| *item >= end) {
+                Some(item) => self.waiting.entry(item).or_default().push(error),
+                None => errors.push(error),
+            }
+        }
+        let mut waited = false;
+        while let Some(first) = self.waiting.first_entry()
+            && *first.key() < end
+        {
+            errors.append(&mut first.remove());
+            waited = true;
+        }
+        if waited {
+            error_order::sort_errors(errors, &self.env.prepared);
+        }
     }
 }
 

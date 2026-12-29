@@ -708,6 +708,38 @@ fn a_field_of_two_fragments_that_fails() {
     }
 }
 
+/// What else a fragment has is of no use once it failed. Its other groups end without the
+/// parts in them, and another fragment has all that it asks for.
+#[test]
+fn a_fragment_that_fails_with_parts_in_it() {
+    let query = "{ node(id: 1) { id }
+        ... @defer { node(id: 1) { hard }
+            nodes(count: 50) { other ... @defer { slow id } ... @defer { nums id } } }
+        ... @defer { last: node(id: 99) { slow } } }";
+    each(query, |mut run| {
+        run.sends(
+            r#"{"data":{"node":{"id":1}},"pending":[{"id":"0","path":[]},{"id":"1","path":[]}],"hasNext":true}"#,
+        );
+        run.gates.open("hard1");
+        let failed = run.next().unwrap();
+        assert!(
+            failed.starts_with(r#"{"completed":[{"id":"0","errors":[{"message":"hard""#),
+            "{failed}"
+        );
+        for id in 1..=50 {
+            run.gates.open(&format!("other{id}"));
+        }
+        run.waits();
+        // `hard`, each `other`, and the `slow` that is still asked for.
+        assert_eq!(run.gates.calls().len(), 1 + 50 + 1);
+        run.gates.open("slow99");
+        run.sends(
+            r#"{"incremental":[{"id":"1","data":{"last":{"slow":"slow99"}}}],"completed":[{"id":"1"}],"hasNext":false}"#,
+        );
+        run.ends();
+    });
+}
+
 /// The client is told of a fragment that failed before its turn once it is its turn.
 #[test]
 fn a_part_that_fails_early() {
@@ -1175,6 +1207,49 @@ fn errors_of_items() {
     }
 }
 
+/// An error of an item goes with it, also if that one waits for others when it has the error.
+/// The client has none for an item that it does not get.
+#[test]
+fn an_error_of_an_item_waits_for_it() {
+    let failed = |name: &str, column: usize, index: usize| {
+        format!(
+            r#"{{"message":"{name}","locations":[{{"line":1,"column":{column}}}],"path":["nodes",{index},"{name}"]}}"#
+        )
+    };
+    let first = r#"{"data":{"nodes":[]},"pending":[{"id":"0","path":["nodes"]}],"hasNext":true}"#;
+    each("{ nodes(count: 3) @stream { slow fail } }", |mut run| {
+        run.sends(first);
+        // Each has failed by now.
+        run.waits();
+        run.gates.open("slow1");
+        for (index, slow) in [(0, "slow2"), (1, "slow3"), (2, "")] {
+            let end = if index == 2 {
+                r#""completed":[{"id":"0"}],"hasNext":false"#
+            } else {
+                r#""hasNext":true"#
+            };
+            run.sends(&format!(
+                r#"{{"incremental":[{{"id":"0","items":[{{"slow":"slow{}","fail":null}}],"errors":[{}]}}],{end}}}"#,
+                index + 1,
+                failed("fail", 34, index),
+            ));
+            run.gates.open(slow);
+        }
+        run.ends();
+    });
+    each("{ nodes(count: 3) @stream { hard fail } }", |mut run| {
+        run.sends(first);
+        run.waits();
+        run.gates.open("hard1");
+        run.sends(&format!(
+            r#"{{"completed":[{{"id":"0","errors":[{},{}]}}],"hasNext":false}}"#,
+            failed("hard", 29, 0),
+            failed("fail", 34, 0),
+        ));
+        run.ends();
+    });
+}
+
 /// Sends what is there, and then says why there is no more.
 #[track_caller]
 fn is_refused(mut run: Run, ids: usize) {
@@ -1464,7 +1539,7 @@ fn one_response_with_all_of_it() {
             .collect());
         assert!(all.len() > 1);
         assert!(text(&all[0]).starts_with(r#"{"data":{"nums":[0],"nodes":[]},"pending":[{"#));
-        assert!(!all.last().unwrap().delivery().unwrap().has_next);
+        assert!(!all.last().unwrap().has_next());
     }
 }
 
@@ -1631,14 +1706,19 @@ fn operations_that_cannot_have_parts() {
 
 #[test]
 fn the_rules_for_labels_and_lists() {
-    let schema = schema();
-    let error = |query: &str| {
+    let of_mode = |mode| {
+        let schema = Schema::build(Query(Gates::default()), EmptyMutation, EmptySubscription);
+        schema.validation_mode(mode).finish().unwrap()
+    };
+    let error = |schema: &Schema<_, _, _>, query: &str| {
         let all: Vec<_> = now(schema
             .execute_stream(Request::new(query).accept_parts())
             .collect());
         assert_eq!(all.len(), 1, "{query}");
         text(&all[0])
     };
+    let schema = of_mode(ValidationMode::Strict);
+    let fast = of_mode(ValidationMode::Fast);
     for (query, message) in [
         (
             r#"{ node(id: 1) { ... @defer(label: "a") { id } } nums(count: 1) @stream(label: "a") }"#,
@@ -1652,6 +1732,13 @@ fn the_rules_for_labels_and_lists() {
             "{ node(id: 1) @stream { id } }",
             r#"\"@stream\" is only allowed on a field that is a list."#,
         ),
+    ] {
+        for schema in [&schema, &fast] {
+            let error = error(schema, query);
+            assert!(error.contains(message), "{error}");
+        }
+    }
+    for (query, message) in [
         // A list is streamed once, even if both say the same.
         (
             "{ nums(count: 1) @stream nums(count: 1) @stream }",
@@ -1662,7 +1749,7 @@ fn the_rules_for_labels_and_lists() {
             "one of them is streamed",
         ),
     ] {
-        let error = error(query);
+        let error = error(&schema, query);
         assert!(error.contains(message), "{error}");
     }
     // One field in a fragment that is spread twice is no other field.
@@ -1985,7 +2072,7 @@ fn errors_of_a_response_with_parts() {
         PartContent::items(value!([1])),
     ));
     delivery.completed.push(CompletedPart::new(PartId::new(0)));
-    let later = |delivery: &Delivery| Response::delivered(delivery.clone());
+    let later = |delivery: &Delivery| Response::from_delivery(delivery.clone(), false);
     assert!(later(&delivery).is_ok());
     assert!(later(&delivery).into_result().is_ok());
     assert_eq!(
@@ -2086,6 +2173,14 @@ mod rows {
                 .pass(format!("total{}", rows[0].id))
                 .await;
             rows.iter().map(|row| row.id * 100).collect()
+        }
+        /// Has an error that is of no row.
+        #[graphql(batch)]
+        async fn noted(rows: &[&Self], ctx: &Context<'_>) -> Vec<i32> {
+            let gates = rows[0].gates.clone();
+            gates.pass("noted".to_string()).await;
+            ctx.add_error(ServerError::new("note", None));
+            rows.iter().map(|row| row.id).collect()
         }
         #[graphql(batch)]
         async fn inner(rows: &[&Self]) -> Vec<Option<Row>> {
@@ -2338,6 +2433,27 @@ mod rows {
         run.ends();
         assert_eq!(run.gates.calls(), ["slow10", "slow30"]);
         were(&calls, &["inner 1 2 3", "odd 1 3"]);
+    }
+
+    /// The client has it, though it has nothing of the first row.
+    #[test]
+    fn an_error_of_no_row() {
+        let (mut run, _) = of(
+            "{ rows(count: 1) { kids { id ... @defer { a: strict noted } ... @defer { b: strict noted } } } }",
+        );
+        run.next().unwrap();
+        let refused = run.next().unwrap();
+        assert_eq!(
+            refused.matches(r#""message":"even""#).count(),
+            2,
+            "{refused}"
+        );
+        run.waits();
+        run.gates.open("noted");
+        let rest = run.rest();
+        assert_eq!(rest.matches(r#""message":"note""#).count(), 1, "{rest}");
+        assert!(rest.contains(r#""noted":11"#), "{rest}");
+        assert!(!rest.contains(r#""noted":10"#), "{rest}");
     }
 
     /// With the whole list there is nothing to come.
@@ -2749,13 +2865,18 @@ async fn a_label_has_a_length() {
         let query = format!("{{ ... @defer(label: \"{label}\") {{ nodes(count: 1) {{ id }} }} }}");
         Request::new(query).limit_mode(mode)
     };
-    for (max_bytes, longest) in [(None, 1_024), (Some(4), 4)] {
+    let modes = [ValidationMode::Strict, ValidationMode::Fast];
+    let limits = [(None, 1_024), (Some(4), 4)];
+    for (validation, (max_bytes, longest)) in modes
+        .into_iter()
+        .flat_map(|mode| limits.map(|limit| (mode, limit)))
+    {
         let gates = Gates::default();
         let mut schema = Schema::build(Query(gates), EmptyMutation, EmptySubscription);
         if let Some(max_bytes) = max_bytes {
             schema = schema.limit_label_bytes(max_bytes);
         }
-        let schema = schema.finish().unwrap();
+        let schema = schema.validation_mode(validation).finish().unwrap();
         let strict = schema.execute(of(longest, LimitMode::Strict)).await;
         assert!(strict.is_ok(), "{:?}", strict.errors);
         for (mode, is_ok) in [(LimitMode::Strict, false), (LimitMode::SafeMax, true)] {

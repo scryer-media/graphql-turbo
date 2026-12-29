@@ -44,7 +44,7 @@ Wait for `connection_ack` before subscribing. The server sends a `next` message 
 
 `on_connection_init` receives the client's initialization payload. Resolvers can read the returned connection data through `Context::data`. An initialization error ends the connection. The server does not recheck the token on each event. If access depends on that token, end the resolver's stream when the token expires.
 
-`on_ping` is called when a client of `graphql-transport-ws` sends a `ping`, and what it returns is the payload of the `pong`.
+`on_ping` is called when a client sends a `ping` message, with either protocol, and what it returns is the payload of the `pong`. If it returns an error, the connection ends.
 
 ## Clients that are gone
 
@@ -63,6 +63,8 @@ new GraphQLWsLink(createClient({ url, shouldRetry: () => true }));
 ## Clients that take nothing
 
 A client can also stay connected and take nothing of what it is sent. The connection ends when a message has waited for 30 seconds without the client taking any of it, and all of its operations end with it. A slow client that takes some of the message now and then stays, however long the whole message needs. When such a client stops, it is noticed after 60 seconds at most. `write_timeout` sets another time, and `None` turns this off.
+
+This is also for the answers to ping frames. While the answer to one waits, nothing more of the client is read, so a client that only sends takes no more memory than one that does nothing.
 
 ## When the server stops
 
@@ -174,7 +176,7 @@ A client sends a message as one frame or as several. **A message that is sent as
 | --- | --- | --- |
 | 1001 | 1001 | [The server stops](#when-the-server-stops). |
 | 1009 | 1009 | A message has more bytes or more values than allowed, or a frame has more bytes. |
-| 1002 | — | `on_ping` returned an error. |
+| 1002 | `connection_error` | `on_ping` returned an error. |
 | 3008 | 3008 | Nothing came from the client for the `keepalive_interval`. |
 | 4400 | 1002 | The message is not one of the protocol, or the `id` in it is too long. |
 | 4401 | 1011 | An operation came before the connection was accepted. |
@@ -193,7 +195,7 @@ A connection behaves the same with axum and actix-web. Only `WebSocketOptions::r
 
 With axum, a WebSocket can also be a stream of an HTTP/2 connection, beside other requests on it. Turn on the feature `http2` of `axum`, and `axum::serve` tells the clients that they can do this. The request has the method `CONNECT` then, so a route needs `route_service`, or `any` for a handler of your own, and not `get`. actix-web takes a WebSocket over HTTP/1.1 only.
 
-In a handler of your own with `GraphQLWebSocket` for axum, `WebSocketUpgrade` has these settings: `max_frame_size`, which is 16 MiB there, `max_message_size` and `read_buffer_size`, which is 128 KiB.
+In a handler of your own with `GraphQLWebSocket` for axum, `WebSocketUpgrade` has these settings: `max_frame_size`, which is 16 MiB there, `max_message_size` and `read_buffer_size`, which is 128 KiB. If the handler reads the socket itself, or leaves the ping frames out of the stream that it passes on, set `max_write_buffer_size` too. It has no limit there, and the answers to ping frames wait in that buffer when the client does not take them. It has to be more than `write_buffer_size`, which is 128 KiB, and the longest message that is sent together.
 
 When a client takes nothing for the `write_timeout`, axum closes its TCP connection. actix-web only looks at a connection again when the client takes something, so there the operations end and the TCP connection stays until the client or the system ends it, with at most about 512 KiB that wait.
 

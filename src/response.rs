@@ -166,6 +166,9 @@ enum Outcome {
 #[derive(Debug, PartialEq)]
 struct Placed {
     place: Place,
+    /// Whether there is another one after it. An extension that changes the delivery does
+    /// not change this, as the parts come all the same.
+    has_next: bool,
     delivery: Delivery,
 }
 
@@ -195,7 +198,7 @@ impl Serialize for Response {
         }
         #[cfg(feature = "incremental-delivery")]
         if let Some(delivery) = self.delivery() {
-            delivery.serialize_members(&mut response)?;
+            delivery.serialize_members(self.has_next(), &mut response)?;
         }
         if extensions {
             response.serialize_field("extensions", &self.extensions)?;
@@ -261,40 +264,74 @@ impl Response {
     }
 
     /// Create a response after the first one to an operation. It has no `data`, but what
-    /// came of the parts of the operation since the response before it.
+    /// came of the parts of the operation since the response before it. `has_next` is
+    /// whether there is another one after it.
     #[cfg(feature = "incremental-delivery")]
     #[cfg_attr(docsrs, doc(cfg(feature = "incremental-delivery")))]
     #[must_use]
-    pub fn delivered(delivery: Delivery) -> Self {
+    pub fn from_delivery(delivery: Delivery, has_next: bool) -> Self {
         Self {
             delivery: Some(Box::new(Placed {
                 place: Place::Later,
+                has_next,
                 delivery,
             })),
             ..Default::default()
         }
     }
 
-    /// Makes it the first of more than one response.
+    /// Makes it the first response to an operation with parts that come later, which are
+    /// the `pending` ones of the delivery. `has_next` is whether there is another response
+    /// after it. This is for an [`Executor`](crate::Executor) of your own: a schema does so
+    /// itself.
+    ///
+    /// ```
+    /// use graphql_turbo::{delivery::*, *};
+    ///
+    /// let part = PartId::new(0);
+    /// let mut delivery = Delivery::default();
+    /// delivery.pending.push(PendingPart::new(part, Vec::new()));
+    /// let first = Response::new(value!({ "name": "Ada" })).with_delivery(delivery, true);
+    ///
+    /// let mut delivery = Delivery::default();
+    /// let works = PartContent::data(value!({ "works": 3 }));
+    /// delivery.incremental.push(DeliveredPart::new(part, works));
+    /// delivery.completed.push(CompletedPart::new(part));
+    /// let last = Response::from_delivery(delivery, false);
+    ///
+    /// assert_eq!(
+    ///     first.to_json(),
+    ///     br#"{"data":{"name":"Ada"},"pending":[{"id":"0","path":[]}],"hasNext":true}"#
+    /// );
+    /// assert!(first.has_next() && !last.has_next());
+    /// ```
     #[cfg(feature = "incremental-delivery")]
-    pub(crate) fn is_first_with(&mut self, delivery: Delivery) {
+    #[cfg_attr(docsrs, doc(cfg(feature = "incremental-delivery")))]
+    #[must_use]
+    pub fn with_delivery(mut self, delivery: Delivery, has_next: bool) -> Self {
         self.delivery = Some(Box::new(Placed {
             place: Place::First,
+            has_next,
             delivery,
         }));
+        self
     }
 
-    /// Whether there is another response to the operation after it, by what it says.
+    /// Whether the operation has another response after this one, with what `@defer` and
+    /// `@stream` left for later. The events of a subscription do not say whether there is
+    /// another one.
     #[cfg(feature = "incremental-delivery")]
-    pub(crate) fn goes_on(&self) -> bool {
-        self.delivery().is_some_and(|it| it.has_next)
+    #[cfg_attr(docsrs, doc(cfg(feature = "incremental-delivery")))]
+    #[must_use]
+    pub fn has_next(&self) -> bool {
+        self.delivery.as_deref().is_some_and(|it| it.has_next)
     }
 
     /// The same for the first response, once the extensions are done with it. If there is
     /// nothing for parts to be in, or if none `are_left`, it is the only one.
     #[cfg(feature = "incremental-delivery")]
     pub(crate) fn keeps_parts(&mut self, are_left: bool) -> bool {
-        let goes_on = self.goes_on();
+        let goes_on = self.has_next();
         if self.data == Value::Null || goes_on && !are_left {
             self.delivery = None;
             return false;
@@ -648,7 +685,7 @@ impl Response {
             if self.has_data() || self.is_request_error() {
                 out.push(b',');
             }
-            delivery.write_members(out);
+            delivery.write_members(self.has_next(), out);
         }
         if !self.extensions.is_empty() {
             out.extend_from_slice(b",\"extensions\":");
@@ -924,8 +961,8 @@ mod tests {
     fn a_refusal_that_says_something_of_parts() {
         let error = || vec![ServerError::new("no", None)];
         let mut first = Response::from_request_errors(error());
-        first.is_first_with(Delivery::default());
-        let mut later = Response::delivered(Delivery::default());
+        first = first.with_delivery(Delivery::default(), false);
+        let mut later = Response::from_delivery(Delivery::default(), false);
         later.errors = error();
         for response in [first, later] {
             let text = String::from_utf8(response.to_json()).unwrap();

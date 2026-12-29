@@ -149,6 +149,8 @@ pub struct Later {
     pub labels: Vec<Option<Arc<str>>>,
     /// Those of the object, in the order of the query.
     pub groups: Vec<Group>,
+    /// How many fragments the groups have, all of them together.
+    pub links: usize,
     /// How many of the groups are in each other at most.
     pub depth: usize,
     /// See [`Later::with_room`]: for no room, and for each that is less than all.
@@ -177,6 +179,7 @@ impl Later {
         });
         Self {
             depth: inside.max().unwrap_or(0),
+            links: groups.iter().map(|group| group.fragments.len()).sum(),
             labels,
             groups,
             with_less: OnceLock::new(),

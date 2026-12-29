@@ -44,7 +44,7 @@ static PARTS: Frame = Frame {
 /// Whether there is another response after this one. `None` if it says nothing of parts, and
 /// then it is the only one.
 fn has_next(response: &Response) -> Option<bool> {
-    response.delivery().map(|delivery| delivery.has_next)
+    response.delivery().map(|_| response.has_next())
 }
 
 /// Hears that a request is a subscription, which is known only once its document is there. The

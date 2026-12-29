@@ -44,6 +44,13 @@ impl Item {
         Some(Err("no".into()))
     }
 
+    async fn text_after(&self, turns: usize) -> String {
+        for _ in 0..turns {
+            tokio::task::yield_now().await;
+        }
+        "x".repeat(TEXT)
+    }
+
     async fn sum(&self, of: Vec<i32>) -> Option<i32> {
         // It holds its argument while the others are asked.
         tokio::task::yield_now().await;
@@ -224,6 +231,23 @@ async fn an_answer_in_parts_is_not_longer_than_the_limit() {
     let query = "{ items(count: 10000) @stream { __typename ... @defer { id } } }";
     let (_, _, codes) = run(build().limit_response_bytes(LIMIT), query).await;
     assert_eq!(codes, []);
+}
+
+/// A fragment that fails does not make room for more than there was before it.
+#[tokio::test]
+async fn a_part_that_fails_leaves_no_more_room() {
+    const LIMIT: usize = 1000 * TEXT;
+    let schema = build().limit_response_bytes(LIMIT).finish().unwrap();
+    let query = "{ one: items(count: 1) { id } now: items(count: 300) { text }
+        ... @defer {
+            one: items(count: 1) { fails }
+            items(count: 700) {
+                sum(of: []) ... @defer { a: id c: id } ... @defer { b: id c: id }
+            }
+        }
+        ... @defer { last: items(count: 750) { textAfter(turns: 50) } } }";
+    let [ends, _] = codes(&schema, query.into()).await;
+    assert_eq!(ends, [None, Some(ErrorCode::ResponseTooLarge)]);
 }
 
 /// An error that ends a part is one of the errors of the answer.

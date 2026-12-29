@@ -31,8 +31,8 @@ cargo xtask ci parts
           documentation examples; and those of the root crate with few
           features: with its default ones, for which its benchmarks are checked
           too, its unit tests with sonic-rs alone, and without `resolvers`; and
-          with all but `incremental-delivery`, which the others have, and of
-          which the benchmarks are checked. The
+          with all but `incremental-delivery`, which the others have; and with
+          that one alone, of which the benchmarks are checked too. The
           part `neon` has the tests of the code for vectors alone, and needs a
           processor of ARM with 64 bits: elsewhere it fails, and is left out of
           a run of all parts.
@@ -522,6 +522,12 @@ fn few_features() -> bool {
             &["check"],
             ROOT,
             &["--benches", "--features", PARTS_FEATURE],
+        ])
+        // Elsewhere it is there with all others, and it has code for `dynamic-schema`.
+        & cargo(&[
+            &["nextest", "run"],
+            ROOT,
+            &["--features", PARTS_FEATURE, "--no-fail-fast"],
         ])
         & cargo(&[
             &["nextest", "run", "--lib"],
