@@ -297,7 +297,7 @@ pub(super) fn add_groups<'a>(
     path: Option<&QueryPathNode<'_>>,
     groups: &[PlannedGroup],
 ) -> Vec<DueGroup<'a>> {
-    let Some(outbox) = env.later.as_deref() else {
+    let Some(outbox) = env.later() else {
         return Vec::new();
     };
     let path = segments(path);
@@ -320,7 +320,7 @@ pub(super) fn add_stream<'a>(
     path: Option<&QueryPathNode<'_>>,
     label: Option<Arc<str>>,
 ) -> Option<DueStream<'a>> {
-    let outbox = env.later.as_deref()?;
+    let outbox = env.later()?;
     let path = segments(path);
     let mut state = outbox.lock();
     let around = state.around(&path);
@@ -849,12 +849,11 @@ impl State {
         let mut unwanted = self.let_go_of(number);
         self.drop_all(children, &mut unwanted);
         self.drop_groups(unwanted);
-        match self.fragments.get_mut(&number) {
-            Some(fragment) => match fragment.standing {
+        if let Some(fragment) = self.fragments.get_mut(&number) {
+            match fragment.standing {
                 Standing::Told(id) => self.end(number, id, errors),
                 Standing::Waits | Standing::Gone => fragment.failed = Some(errors),
-            },
-            None => {}
+            }
         }
     }
 

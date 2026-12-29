@@ -25,7 +25,7 @@ use crate::{
     parser::types::Field,
     registry::Text,
     registry::{ObjectBuilder, Registry},
-    resolver_utils::{About, Told, resolve_output},
+    resolver_utils::{Told, resolve_output},
     schema::no_object,
     subscription::{EventKind, Message, Messages, NotStarted, RootSubscription, Start},
 };
@@ -260,7 +260,7 @@ impl NamedEvent<'_> {
             _ => value,
         };
         let value = Typed::lent(ctx.schema_env, self.ty, value);
-        resolve_output(&value, ctx, field, About::told(told)).await
+        resolve_output(&value, ctx, field, Some(told)).await
     }
 }
 

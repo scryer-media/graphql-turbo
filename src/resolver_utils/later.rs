@@ -20,8 +20,8 @@ use std::{
 use graphql_turbo_value::{Number, Value as Literal};
 
 use crate::{
-    ContextSelectionSet, Name, PathSegment, QueryPathNode, Response, ServerError, ServerResult,
-    Value,
+    ContextSelectionSet, Name, PathSegment, Positioned, QueryPathNode, Response, ServerError,
+    ServerResult, Value,
     budget::{
         HeldMemory, Reserved,
         side_by_side::{Begins, Futures, Order, Siblings, SideBySide},
@@ -36,7 +36,7 @@ use crate::{
         container::Form,
         deferred::{applied, label_of},
         fields::{Owner, resolve_form},
-        list::Items,
+        list::{Items, Told as ToldOf},
         outbox::{
             DueGroup, DueStream, add_groups, add_stream, note_told, while_wanted, within_groups,
         },
@@ -109,7 +109,7 @@ impl<'a> Futures for Lefts<'a> {
     }
 
     fn may_have_text(&self, waited: Waited<()>) -> Option<Waited<()>> {
-        waited.is_over();
+        waited.done();
         None
     }
 
@@ -119,7 +119,7 @@ impl<'a> Futures for Lefts<'a> {
         future: Told<'a>,
         waited: Waited<()>,
     ) -> Result<Option<Told<'a>>, Infallible> {
-        waited.is_over();
+        waited.done();
         Ok(Some(future))
     }
 
@@ -349,29 +349,33 @@ impl<'a> Streamed<'a> {
         this.map_or(items, |this| this.all)
     }
 
-    /// Leaves only those of `items` that are in the text of the list, and gives what there
-    /// is to know of the others, if there are any. That is on the heap, as the frame of a
-    /// list is on the stack below all that is in it.
+    /// Those of the items that are in the text of the list.
+    pub(super) fn first_of(this: Option<&Self>, items: Items<'a>) -> Items<'a> {
+        this.map_or(items, |this| this.all.first(this.initial))
+    }
+
+    /// What there is to know of a list of which not all `items` are in its text. That is on
+    /// the heap, as the frame of a list is on the stack below all that is in it.
     #[inline]
     pub(super) fn begin(
-        env: &'a QueryEnv,
-        path: Option<&QueryPathNode<'_>>,
-        field: Option<&'a Field>,
-        items: &mut Items<'a>,
+        ctx: &ContextSelectionSet<'a>,
+        field: &'a Positioned<Field>,
+        told: Option<&ToldOf<'_>>,
+        items: Items<'a>,
     ) -> Option<Box<Self>> {
-        if env.later.is_none() {
+        if !(may_have_text(ctx.query_env) && told?.is_streamed()) {
             return None;
         }
-        Self::first_of(env, path, field?, items)
+        Self::new(ctx.query_env, ctx.path_node.as_ref(), &field.node, items)
     }
 
     #[cold]
     #[inline(never)]
-    fn first_of(
+    fn new(
         env: &'a QueryEnv,
         path: Option<&QueryPathNode<'_>>,
         field: &'a Field,
-        items: &mut Items<'a>,
+        all: Items<'a>,
     ) -> Option<Box<Self>> {
         let directive = applied(&field.directives, LaterDirective::Stream)?;
         let initial = match initial_count(directive) {
@@ -381,7 +385,6 @@ impl<'a> Streamed<'a> {
         };
         // The request was refused already if it is no number.
         let initial = initial.unwrap_or(0);
-        let all = *items;
         if initial >= all.len() {
             return None;
         }
@@ -389,7 +392,6 @@ impl<'a> Streamed<'a> {
         if !(env.room_for_parts() > 0 && env.requested().has_room_for(0, &env.limits)) {
             return None;
         }
-        *items = all.first(initial);
         let label = label_of(directive);
         let mut at_end = Reserved::new(env.meter(), &env.limits);
         let more = note_told(env, &mut at_end, path, [label].into_iter(), &[]);

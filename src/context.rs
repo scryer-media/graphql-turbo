@@ -94,6 +94,9 @@ pub(crate) struct Seldom {
     pub(crate) is_unchecked: bool,
     /// What it used of the limits before it ran, if an extension wants to know that.
     pub(crate) limits_used: Option<Box<LimitsUsed>>,
+    /// See [`QueryEnvInner::later`].
+    #[cfg(feature = "incremental-delivery")]
+    pub(crate) later: Option<Box<Outbox>>,
 }
 
 pub(crate) struct QueryEnvInner {
@@ -110,9 +113,6 @@ pub(crate) struct QueryEnvInner {
     pub(crate) requested: Requested,
     /// The others that it uses up the limits with.
     pub(crate) peers: Option<Arc<Peers>>,
-    /// What is sent after the response, for an operation with `@defer` or `@stream`.
-    #[cfg(feature = "incremental-delivery")]
-    pub(crate) later: Option<Box<Outbox>>,
 }
 
 #[derive(Clone)]
@@ -121,6 +121,13 @@ pub(crate) struct QueryEnv(Arc<QueryEnvInner>, Option<Arc<Answer>>);
 impl QueryEnvInner {
     pub(crate) fn known_schema(&self) -> Option<&KnownSchema> {
         self.seldom.as_deref()?.known_schema.as_deref()
+    }
+
+    /// What is sent after the response, for an operation with `@defer` or `@stream`.
+    #[cfg(feature = "incremental-delivery")]
+    #[inline]
+    pub(crate) fn later(&self) -> Option<&Outbox> {
+        self.seldom.as_deref()?.later.as_deref()
     }
 
     pub(crate) fn uploads(&self) -> &[Arc<UploadValue>] {
@@ -365,7 +372,7 @@ impl QueryEnv {
             .finish(response, uncounted, counters, limits, operation, is_event);
         // More comes after it, so whoever runs the operation knows when to tell.
         #[cfg(feature = "incremental-delivery")]
-        if self.later.is_some() {
+        if self.later().is_some() {
             return;
         }
         if let Some(used) = self.limits_used() {

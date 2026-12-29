@@ -43,7 +43,7 @@ pub(crate) use fields::{Root, resolve_object};
 pub(crate) use later::{InitialCount, count_of, initial_count};
 pub(crate) use layout::{HeldObject, Shown};
 #[cfg(feature = "resolvers")]
-pub(crate) use list::{About, Told};
+pub(crate) use list::Told;
 pub(crate) use macros::*;
 pub(crate) use object::find_entity_params;
 pub(crate) use output::Leaf;

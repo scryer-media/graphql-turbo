@@ -399,7 +399,7 @@ impl<F: Futures> Begins<F> {
     fn keep(&mut self, number: usize, waited: Waited<F::Value>) -> Result<Turn, F::Error> {
         let entry = &mut self.futures[number - self.passed];
         let Some((at, future)) = entry.take() else {
-            waited.is_over();
+            waited.done();
             return Ok(Turn::Not);
         };
         if let Some(waits) = self.all.keep(at, future, waited)? {
@@ -458,7 +458,7 @@ impl<F: Futures> Children for Begins<F> {
             let (to_poll, waited) = future.to_poll();
             match Pin::new(to_poll).poll(&mut Context::from_waker(waker)) {
                 Poll::Ready(value) => {
-                    waited.is_over();
+                    waited.done();
                     self.all.take(at, value)?;
                 }
                 Poll::Pending => {
@@ -492,7 +492,7 @@ impl<F: Futures> Children for Begins<F> {
                 None => Ok(Turn::Waits),
             };
         };
-        waited.is_over();
+        waited.done();
         let at = *at;
         *entry = None;
         self.pass();
@@ -681,7 +681,7 @@ mod tests {
         }
 
         fn may_have_text(&self, waited: Waited<()>) -> Option<Waited<()>> {
-            waited.is_over();
+            waited.done();
             None
         }
 
@@ -691,7 +691,7 @@ mod tests {
             future: Waits,
             waited: Waited<()>,
         ) -> Result<Option<Waits>, usize> {
-            waited.is_over();
+            waited.done();
             Ok(Some(future))
         }
     }

@@ -31,7 +31,7 @@ use crate::{
         },
     },
     custom_directive::BoxFuture,
-    extensions::{ExtensionContext, NextFuture, ResolveFut, ResolveInfo},
+    extensions::{ExtensionContext, Extensions, NextFuture, ResolveFut, ResolveInfo},
     parser::{__private::plan::PlannedField, types::Field},
     resolver_utils::{
         ObjectRef, WriteScope,
@@ -97,43 +97,79 @@ pub(crate) struct Told<'a> {
     pub ty: &'a str,
     /// Which of the extensions are not told.
     pub unwanted: u32,
-}
-
-/// What there is to know of the value of a field that the value does not say.
-#[derive(Clone, Copy)]
-pub(crate) struct About<'a> {
-    /// What extensions are told of the items in it, if one wants to be.
-    pub(super) told: Option<&'a Told<'a>>,
-    /// The field if its list has a `@stream`. The lists in it are sent with their items.
+    /// Whether the value is a list that is sent bit by bit. The lists in it are sent with
+    /// their items.
     #[cfg(feature = "incremental-delivery")]
-    pub(super) streamed: Option<&'a Field>,
+    sent: Sent,
 }
 
-impl<'a> About<'a> {
-    /// There is nothing to know.
-    pub(crate) const NOTHING: Self = Self {
-        told: None,
-        #[cfg(feature = "incremental-delivery")]
-        streamed: None,
-    };
+/// How a value is sent.
+#[cfg(feature = "incremental-delivery")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sent {
+    AsOne,
+    Streamed,
+    /// The same, and no extension is told of anything.
+    OnlyStreamed,
+}
 
-    /// Of a field, the value of which is sent as the query says.
-    pub(super) fn of(planned: &'a PlannedField, told: Option<&'a Told<'a>>) -> Self {
+impl<'a> Told<'a> {
+    /// Of the value of a field.
+    pub(super) fn new(ty: &'a str, unwanted: u32, planned: &PlannedField) -> Self {
         #[cfg(not(feature = "incremental-delivery"))]
         let _ = planned;
         Self {
-            told,
             #[cfg(feature = "incremental-delivery")]
-            streamed: planned.is_streamed.then_some(&planned.field.node),
+            sent: match planned.is_streamed {
+                true => Sent::Streamed,
+                false => Sent::AsOne,
+            },
+            ..Self::as_one(ty, unwanted)
         }
     }
 
     /// Of a value that is sent as one.
-    pub(crate) fn told(told: &'a Told<'a>) -> Self {
+    pub(crate) const fn as_one(ty: &'a str, unwanted: u32) -> Self {
         Self {
-            told: Some(told),
-            ..Self::NOTHING
+            ty,
+            unwanted,
+            #[cfg(feature = "incremental-delivery")]
+            sent: Sent::AsOne,
         }
+    }
+
+    /// Whether there is an extension that is told.
+    fn is_for(&self, extensions: &Extensions) -> bool {
+        #[cfg(feature = "incremental-delivery")]
+        if self.sent == Sent::OnlyStreamed {
+            return false;
+        }
+        extensions.tells(self.unwanted)
+    }
+
+    #[cfg(feature = "incremental-delivery")]
+    pub(super) fn is_streamed(&self) -> bool {
+        self.sent != Sent::AsOne
+    }
+
+    /// A list with a `@stream` that no extension is told of.
+    #[cfg(feature = "incremental-delivery")]
+    pub(super) const STREAMED: Self = Self {
+        ty: "",
+        unwanted: u32::MAX,
+        sent: Sent::OnlyStreamed,
+    };
+
+    /// What is to be told of the value of a field. Nothing, if no extension wants it and it
+    /// is sent as one.
+    #[inline]
+    pub(super) fn of(planned: &PlannedField, told: Option<&'a Self>) -> Option<&'a Self> {
+        #[cfg(feature = "incremental-delivery")]
+        if planned.is_streamed && told.is_none() {
+            return Some(&Self::STREAMED);
+        }
+        let _ = planned;
+        told
     }
 }
 
@@ -148,10 +184,7 @@ impl<'a> ToldItems<'a> {
     fn of(told: Told<'a>) -> Self {
         Self {
             list: told.ty,
-            of_item: Told {
-                ty: item_of(told.ty),
-                ..told
-            },
+            of_item: Told::as_one(item_of(told.ty), told.unwanted),
         }
     }
 
@@ -549,7 +582,7 @@ impl Children for ItemTexts<'_> {
             let polled = Lender::with(|lender| batch.poll(lender, to_poll, &mut cx));
             match polled {
                 Poll::Ready(value) => {
-                    waited.is_over();
+                    waited.done();
                     self.add_done(value)?;
                 }
                 Poll::Pending => {
@@ -577,7 +610,7 @@ impl Children for ItemTexts<'_> {
                 None => Ok(Turn::Waits),
             };
         };
-        waited.is_over();
+        waited.done();
         self.take_done(at, value)
     }
 }
@@ -757,24 +790,21 @@ pub(super) fn begin_items(
 /// Objects with a `#[graphql(batch)]` resolver that the query selects are
 /// resolved together instead.
 pub(super) async fn resolve_items<'a>(
-    #[cfg_attr(not(feature = "incremental-delivery"), allow(unused_mut))] mut items: Items<'a>,
+    items: Items<'a>,
     begun: Option<FirstItems>,
     ctx: &'a ContextSelectionSet<'a>,
     field: &'a Positioned<Field>,
-    about: About<'a>,
+    told: Option<&'a Told<'a>>,
 ) -> ServerResult<Value> {
     let mut items_told = None;
     #[cfg(feature = "incremental-delivery")]
-    let mut streamed = Streamed::begin(
-        ctx.query_env,
-        ctx.path_node.as_ref(),
-        about.streamed,
-        &mut items,
-    );
+    let mut streamed = Streamed::begin(ctx, field, told, items);
+    #[cfg(feature = "incremental-delivery")]
+    let items = Streamed::first_of(streamed.as_deref(), items);
     let extensions = &ctx.query_env.extensions;
     // Whether extensions are told of the items, or of what is in them.
     let hooks = extensions.has_resolve_hooks() && {
-        let told = about.told.filter(|told| extensions.tells(told.unwanted));
+        let told = told.filter(|told| told.is_for(extensions));
         items_told = told.map(|told| Box::new(ToldItems::of(*told)));
         items_told.is_some() || !field.node.selection_set.node.items.is_empty()
     };
@@ -1209,8 +1239,7 @@ fn resolve_item<'a>(
     field: &'a Positioned<Field>,
 ) -> impl Future<Output = ServerResult<Value>> + Send + 'a {
     async move {
-        resolve_inside!(here: &item, &ctx, field, About::NOTHING)
-            .map_err(|err| ctx.complete_error_path(err))
+        resolve_inside!(here: &item, &ctx, field, None).map_err(|err| ctx.complete_error_path(err))
     }
 }
 
@@ -1243,8 +1272,7 @@ fn resolve_told_item<'a>(
     told: &'a ToldItems<'a>,
 ) -> impl Future<Output = ServerResult<Value>> + Send + 'a {
     async move {
-        let work =
-            pin!(async { resolve_inside!(here: &item, &ctx, field, About::told(&told.of_item)) });
+        let work = pin!(async { resolve_inside!(here: &item, &ctx, field, Some(&told.of_item)) });
         told.around(&ctx, field, work).await
     }
 }

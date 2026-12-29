@@ -321,7 +321,7 @@ impl SchemaInner {
             let prepared = prepare_request(extensions, &mut request, env, checks, true);
             let env = match prepared.await {
                 #[cfg(feature = "incremental-delivery")]
-                Ok((env, cache_control)) if env.later.is_some() => {
+                Ok((env, cache_control)) if env.later().is_some() => {
                     let responses = ResponseStream::new(self.deliver(env, cache_control));
                     return Begun::Subscribed(responses.boxed());
                 }
@@ -360,7 +360,7 @@ impl SchemaInner {
         use crate::{resolver_utils::stage::Staged, response_stream::send};
 
         let env = &env;
-        let Some(outbox) = &env.later else {
+        let Some(outbox) = env.later() else {
             return;
         };
         // Set before the future is polled that reads it, and there for as long.
@@ -1160,6 +1160,8 @@ async fn prepare_request(
         || has_many_fields
         || is_unchecked
         || used.is_some();
+    #[cfg(feature = "incremental-delivery")]
+    let has_seldom = has_seldom || later.is_some();
     let seldom = has_seldom.then(|| {
         Box::new(Seldom {
             known_schema,
@@ -1169,11 +1171,11 @@ async fn prepare_request(
             #[cfg(feature = "dynamic-schema")]
             is_unchecked,
             limits_used: used,
+            #[cfg(feature = "incremental-delivery")]
+            later,
         })
     });
     let env = QueryEnvInner {
-        #[cfg(feature = "incremental-delivery")]
-        later,
         extensions,
         variables: std::mem::take(&mut request.variables),
         prepared,

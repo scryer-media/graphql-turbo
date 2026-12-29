@@ -161,7 +161,7 @@ impl Gives for Column {
 #[inline(always)]
 pub(crate) fn may_have_text(env: &QueryEnv) -> bool {
     #[cfg(feature = "incremental-delivery")]
-    return env.later.is_some();
+    return env.later().is_some();
     #[cfg(not(feature = "incremental-delivery"))]
     {
         let _ = env;
@@ -180,7 +180,7 @@ pub(crate) trait ToPoll {
 
 /// Something is polled, and was not asked yet whether its text is there. If it waits, that is
 /// to be done before anything else is polled, or the text is lost. If it is done,
-/// [there is nothing to ask for](Waited::is_over).
+/// [there is nothing to ask for](Waited::done).
 ///
 /// So this is not to be dropped: with debug assertions that is a panic, whether or not there
 /// is a text. Without them it is nothing.
@@ -208,7 +208,9 @@ impl<T> Waited<T> {
 
     /// Says that there is nothing to ask for.
     #[inline(always)]
-    pub(crate) const fn is_over(self) {
+    pub(crate) const fn done(self) {
+        // Nothing else has a `Drop`.
+        #[cfg(all(feature = "incremental-delivery", debug_assertions))]
         std::mem::forget(self);
     }
 
@@ -218,7 +220,7 @@ impl<T> Waited<T> {
         if may_have_text(env) {
             return Some(self);
         }
-        self.is_over();
+        self.done();
         None
     }
 
@@ -229,12 +231,11 @@ impl<T> Waited<T> {
     where
         T: Gives,
     {
-        self.is_over();
+        self.done();
         #[cfg(feature = "incremental-delivery")]
         return env
-            .later
-            .as_ref()
-            .and_then(|outbox| outbox.take_early())
+            .later()
+            .and_then(super::outbox::Outbox::take_early)
             .map(|text| (T::of(text), Stays(())));
         #[cfg(not(feature = "incremental-delivery"))]
         {
@@ -282,7 +283,7 @@ where
         let (value, stays) = poll_fn(|cx| {
             let (future, waited) = self.to_poll();
             if let Poll::Ready(value) = Pin::new(future).poll(cx) {
-                waited.is_over();
+                waited.done();
                 return Poll::Ready((value, None));
             }
             let text = waited.may_have_text(env).and_then(|it| it.text(env));
@@ -407,7 +408,7 @@ pub(super) async fn give<T: Text>(env: &QueryEnv, text: T) {
 #[inline]
 pub(super) fn leave<T: Text>(env: &QueryEnv, text: T) {
     #[cfg(feature = "incremental-delivery")]
-    if let Some(outbox) = &env.later {
+    if let Some(outbox) = env.later() {
         outbox.leave_early(text);
     }
     #[cfg(not(feature = "incremental-delivery"))]
@@ -513,7 +514,7 @@ where
         if polled.is_pending() {
             return self.text(waited);
         }
-        waited.is_over();
+        waited.done();
         polled
     }
 }
@@ -675,6 +676,12 @@ impl<'a, K> Rests<'a, K> {
         true
     }
 
+    /// Lets go of what it borrows, once there is nothing in it.
+    #[inline]
+    pub(super) fn end(self) {
+        debug_assert!(self.is_empty());
+    }
+
     #[cfg(feature = "incremental-delivery")]
     pub(super) fn into_all(self) -> impl Iterator<Item = (K, Rest<Left<'a>>)> {
         self.all.into_iter().flat_map(|all| all.0)
@@ -692,7 +699,7 @@ mod tests {
         let Poll::Ready(_) = Pin::new(future).poll(&mut cx) else {
             return Poll::Pending;
         };
-        waited.is_over();
+        waited.done();
         Poll::Ready(())
     }
 
