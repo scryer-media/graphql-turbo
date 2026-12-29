@@ -413,6 +413,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - With `write_timeout(None)` a WebSocket client that took a message slowly counts as one that
   is there, as it does with a timeout. It could be closed with the code 3008 before it had
   any time to answer.
+- An operation that a WebSocket client ends while it waits for the answers of another one, by
+  `limit_response_bytes`, leaves nothing behind in the connection.
 - axum: a client that still sends the body of a request when it is refused gets the answer,
   for example status 413 for a body that is too long, or 415 for a wrong content type. With
   HTTP/1 the connection was closed at once, so the client could see a broken connection
