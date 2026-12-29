@@ -13,6 +13,10 @@ use std::{
 use futures_util::{Stream, StreamExt, stream};
 use graphql_turbo::*;
 
+#[path = "support/items.rs"]
+mod items;
+use items::items;
+
 const FALLBACK: &str = "from a \"constant\"";
 
 fn no_digits(text: &String) -> Result<(), String> {
@@ -737,7 +741,7 @@ async fn text_that_is_lent_counts_as_a_copy_does() {
         for field in ["owned", "lent", "lentOr", "maybe", "cow"] {
             let query = format!("query($t: String!) {{ items {{ {field}(text: $t) }} }}");
             let variables = value!({ "t": (text.clone()) });
-            let spare = 99 * weight - query.len();
+            let spare = 99 * weight - items(&query);
             let response = run(spare, &query, variables.clone()).await;
             assert_eq!(response.errors, [], "{field}");
             let response = run(spare - 1, &query, variables).await;
@@ -750,7 +754,7 @@ async fn text_that_is_lent_counts_as_a_copy_does() {
         "{ items { lent(text: \"\") } }",
         "{ items { maybe(text: null) } }",
     ] {
-        let spare = 100 - query.len();
+        let spare = 100 - items(query);
         assert_eq!(run(spare, query, value!({})).await.errors, []);
         assert_refused(&run(spare - 1, query, value!({})).await, 1);
     }

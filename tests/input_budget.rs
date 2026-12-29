@@ -8,6 +8,10 @@
 
 use graphql_turbo::*;
 
+#[path = "support/items.rs"]
+mod items;
+use items::items;
+
 #[derive(InputObject)]
 struct Filter {
     by: i32,
@@ -106,7 +110,7 @@ fn assert_refused(response: &Response, times: usize) {
     assert!(response.errors.iter().all(|err| err.code == code));
 }
 
-/// The query itself may be read once: one value for each byte.
+/// The request may read one more for each item of its document.
 #[tokio::test]
 async fn single_values_count() {
     for query in [
@@ -114,14 +118,14 @@ async fn single_values_count() {
         "{ items { is(it: true) } }",
         "{ items { ...F } } fragment F on Item { plus(by: 1) }",
     ] {
-        let spare = 100 - query.len();
+        let spare = 100 - items(query);
         assert_eq!(run(spare, query, value!({})).await.errors, [], "{query}");
         assert_refused(&run(spare - 1, query, value!({})).await, 1);
         assert_refused(&run(0, query, value!({})).await, spare);
     }
     // The variable counts once more, as the request has it.
     let query = "query($n: Int!) { items { plus(by: $n) } }";
-    let spare = 100 - query.len() - 1;
+    let spare = 100 - items(query) - 1;
     let one = value!({ "n": 1 });
     assert_eq!(run(spare, query, one.clone()).await.errors, []);
     assert_refused(&run(spare - 1, query, one).await, 1);
@@ -133,13 +137,13 @@ async fn a_few_values_count_as_much_as_many() {
         let list = vec!["1"; numbers].join(",");
         let query = format!("{{ items {{ sum(numbers: [{list}]) }} }}");
         let all = 100 * (numbers + 1);
-        let spare = all - query.len();
+        let spare = all - items(&query);
         assert_eq!(run(spare, &query, value!({})).await.errors, []);
         assert_refused(&run(spare - 1, &query, value!({})).await, 1);
 
         let query = "query($n: [Int!]!) { items { sum(numbers: $n) } }";
         let variables = value!({ "n": (vec![1; numbers]) });
-        let spare = all - query.len() - (numbers + 1);
+        let spare = all - items(query) - (numbers + 1);
         assert_eq!(run(spare, query, variables.clone()).await.errors, []);
         assert_refused(&run(spare - 1, query, variables).await, 1);
     }
@@ -182,14 +186,14 @@ async fn what_is_in_a_list_counts() {
     ] {
         let all = 100 * weight;
         let query = format!("{{ items {{ {field}(list: {literal}) }} }}");
-        let spare = all - query.len();
+        let spare = all - items(&query);
         assert_eq!(run(spare, &query, value!({})).await.errors, [], "{query}");
         assert_refused(&run(spare - 1, &query, value!({})).await, 1);
 
         // The variable counts once more, as the request has it.
         let query = format!("query($n: [{ty}]!) {{ items {{ {field}(list: $n) }} }}");
         let variables = value!({ "n": list });
-        let spare = all - query.len() - weight;
+        let spare = all - items(&query) - weight;
         let response = run(spare, &query, variables.clone()).await;
         assert_eq!(response.errors, [], "{query}");
         assert_refused(&run(spare - 1, &query, variables).await, 1);
@@ -200,7 +204,7 @@ async fn what_is_in_a_list_counts() {
 async fn values_of_aliases_and_objects_add_up() {
     let query = "{ items { a: plus(by: 1) b: plus(by: 2) filtered(filter: {by: 1}) } }";
     // The object, its field and the value.
-    let spare = 100 * (1 + 1 + 3) - query.len();
+    let spare = 100 * (1 + 1 + 3) - items(query);
     assert_eq!(run(spare, query, value!({})).await.errors, []);
     assert_refused(&run(spare - 1, query, value!({})).await, 1);
 }

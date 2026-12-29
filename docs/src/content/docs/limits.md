@@ -35,17 +35,23 @@ The defaults are chosen to keep what the library holds for one request near 256 
 
 ### Input values
 
-A request may hold more input values than `limit_input_values` says, by what it brings itself: one for each byte of the text of its query, and the values of its variables, once. A value that is written in the query takes a byte at least, so there are never more of them than that. The length of the text is known, while the values would have to be counted for each request. What is not written there is of the limit, such as the defaults of an input object and the memory that a large one takes.
+A request may hold more input values than `limit_input_values` says, by what it brings itself: one for each item of its document, as `limit_document_items` counts them, and the values of its variables, once. These items are there already: they were counted when the document was parsed.
 
-Take a limit of 10 and this query, which has 66 bytes, with a list of 100 numbers for `$n`:
+Take a limit of 10 and this query, with a list of 100 numbers for `$n`:
 
 ```graphql
 query($n: [Int!]!) { a: count(numbers: $n) b: count(numbers: $n) }
 ```
 
-The list counts for 101, one for itself and one for each number. So the resolvers may hold 10 + 66 + 101 = 177 values at once. If `count` waits, the first one holds 101 values, and the second is refused, as both would have 202. If it returns at once, both have their turn.
+The document has 7 items: the operation, its variable, the list in the type of that, two fields and two arguments. The list counts for 101, one for itself and one for each number. So the resolvers may hold 10 + 7 + 101 = 118 values at once. If `count` waits, the first one holds 101 values, and the second is refused, as both would have 202. If it returns at once, both have their turn.
 
-The text is that of the request. One that has only the [hash of its query](persisted_queries.md) brings nothing but its variables, also if the server knows the text. In a batch, what the requests bring is added up.
+Some of what is read is of the limit in any case:
+
+- Spaces and comments are no items, so a longer text of the query brings nothing.
+- A text in the query is one item, however long it is, and counts for one value more for each 64 bytes. In a variable, all of it is what the request brings.
+- An input object counts for the names of its fields, for the defaults that are filled in, and for the memory that a large one takes.
+
+A request that has only the [hash of its query](persisted_queries.md) brings the items of that document. In a batch, what the requests bring is added up.
 
 ### Depth
 
