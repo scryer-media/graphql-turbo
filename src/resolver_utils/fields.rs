@@ -703,6 +703,16 @@ enum Step {
     WaitLate,
 }
 
+/// How far [`Fields::start_some`] got.
+enum Progress {
+    /// All fields have been started.
+    All,
+    /// The last one has to wait.
+    Waits,
+    /// The resolver in this slot is to be polled for the first time.
+    Poll(usize),
+}
+
 /// How far the fields of an object are.
 struct Fields<'a> {
     step: Step,
@@ -1176,13 +1186,37 @@ impl<'a> Fields<'a> {
     /// Makes the slots, and polls their resolvers for the first time, up to the next one
     /// that has to wait. `contexts` are those of the plain fields, in order, or none of
     /// them are there: then these fields are resolved like the others.
+    #[inline]
     fn start<F: Form>(
+        &mut self,
+        next: &mut Next<'_>,
+        set: &Set<'a, F>,
+        contexts: &'a [Context<'a>],
+    ) -> ServerResult<Begun> {
+        loop {
+            match Lender::with(|lender| self.start_some(lender, next, set, contexts))? {
+                Progress::Waits => return Ok(Begun::Waits),
+                Progress::All => return Ok(Begun::All),
+                Progress::Poll(at) => {
+                    let mut cx = std::task::Context::from_waker(next.waker(at));
+                    if !self.poll_slot(at, &mut cx, set)? {
+                        return Ok(Begun::Waits);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The same up to a field that may have others in it. That is polled by who calls this:
+    /// what all other fields need is not to be on the stack below it.
+    #[inline(never)]
+    fn start_some<F: Form>(
         &mut self,
         lender: Lender<'_>,
         next: &mut Next<'_>,
         set: &Set<'a, F>,
         contexts: &'a [Context<'a>],
-    ) -> ServerResult<Begun> {
+    ) -> ServerResult<Progress> {
         let mut fields = after(&set.plan.fields, self.begun);
         let mut contexts_left = after(contexts, self.passed);
         if self.begun == 0 {
@@ -1190,28 +1224,26 @@ impl<'a> Fields<'a> {
         }
         while let Some(planned) = fields.next() {
             let at = self.slots.len();
-            let waits = match self.start_slot(lender, next, set, planned, &mut contexts_left)? {
-                Start::Not => false,
-                Start::Waits => true,
+            let started = match self.start_slot(lender, next, set, planned, &mut contexts_left)? {
+                Start::Not => continue,
+                Start::Waits => Progress::Waits,
                 Start::Came(came) => {
                     let mut cx = std::task::Context::from_waker(next.waker(at));
-                    !self.take_in(at, came, &mut cx, set)?
+                    if self.take_in(at, came, &mut cx, set)? {
+                        continue;
+                    }
+                    Progress::Waits
                 }
-                Start::Poll => {
-                    let mut cx = std::task::Context::from_waker(next.waker(at));
-                    !self.poll_slot(at, &mut cx, set)?
-                }
+                Start::Poll => Progress::Poll(at),
             };
-            if waits {
-                self.begun = before(&set.plan.fields, &fields);
-                self.passed = before(contexts, &contexts_left);
-                return Ok(Begun::Waits);
-            }
+            self.begun = before(&set.plan.fields, &fields);
+            self.passed = before(contexts, &contexts_left);
+            return Ok(started);
         }
         self.step = Step::StartHeld;
         self.begun = 0;
         self.passed = 0;
-        Ok(Begun::All)
+        Ok(Progress::All)
     }
 
     /// Makes the slot of a field, if it is to have one, and calls its resolver.
@@ -1403,8 +1435,7 @@ impl<'a, F: Form> Children for Slots<'_, 'a, F> {
     fn begin(&mut self, next: &mut Next<'_>, (): &mut ()) -> ServerResult<Begun> {
         let (fields, set) = (&mut *self.fields, self.set);
         if fields.step == Step::Start
-            && let Begun::Waits =
-                Lender::with(|lender| fields.start(lender, next, set, self.contexts))?
+            && let Begun::Waits = fields.start(next, set, self.contexts)?
         {
             return Ok(Begun::Waits);
         }
