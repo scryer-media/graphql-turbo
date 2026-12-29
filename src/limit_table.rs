@@ -13,7 +13,8 @@
 ///   one of the report. A `number` can be up to `most`, or `finish` refuses the schema, and
 ///   is no more than `cut`. An `optional` one is a number or none.
 /// - `of_a_value` is for a single value. A scalar refuses it, so there is no report.
-/// - `not_reported` only says how a request is worked on.
+/// - `setting` only says how a request is worked on. No request is refused for it.
+/// - `fixed` has no setter. Such a row says itself what goes beyond it, if anything does.
 macro_rules! limit_table {
     ($then:path) => {
         $then! {
@@ -660,7 +661,7 @@ macro_rules! limit_table {
                 /// ```
                 fn limit_decoded_bytes(max_bytes);
             }
-            not_reported
+            setting
             {
                 /// How many fields and items of a request wait at once, or of a batch of them, unless the
                 /// schema says otherwise. Items of lists and fields of objects that come after them are
@@ -701,6 +702,7 @@ macro_rules! limit_table {
                 /// ```
                 fn limit_waiting(max_waiting);
             }
+            fixed
             {
                 /// How much memory the objects that wait have before no others are begun next to them, and
                 /// those that go on do with less. An object with twenty fields takes about 2 KiB until all
@@ -721,11 +723,12 @@ macro_rules! limit_table {
             }
             {
                 /// How much of a document of any size the validation may go through for all of its
-                /// operations.
+                /// operations. A request that needs more than this and `walk_per_entry` is refused
+                /// with [`ErrorCode::TooManyFragmentVisits`](crate::ErrorCode::TooManyFragmentVisits).
                 walk_least: usize = 1_000_000;
             }
             {
-                /// How often it may go through each thing in a larger one beyond that.
+                /// How often it may go through each thing in a larger one beyond `walk_least`.
                 walk_per_entry: usize = 8;
             }
         }
@@ -770,11 +773,13 @@ macro_rules! limit_setters {
             $(#[$value_setter_doc:meta])*
             fn $value_setter:ident($value_arg:ident);
         })*
-        not_reported $({
+        setting $({
             $(#[$own_doc:meta])*
             $own:ident: $own_type:ty = $own_default:expr;
-            $($(#[$own_setter_doc:meta])* fn $own_setter:ident($own_arg:ident);)?
+            $(#[$own_setter_doc:meta])*
+            fn $own_setter:ident($own_arg:ident);
         })*
+        fixed $($fixed:tt)*
     ) => {
         $(
             $(#[$doc])*
@@ -794,14 +799,14 @@ macro_rules! limit_setters {
                 self
             }
         )*
-        $($(
+        $(
             $(#[$own_setter_doc])*
             #[must_use]
             pub fn $own_setter(mut self, $own_arg: $own_type) -> Self {
                 self.limits_mut().$own = $own_arg;
                 self
             }
-        )?)*
+        )*
     };
 }
 

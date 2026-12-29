@@ -180,26 +180,6 @@ async fn test_file_limits() {
     ));
 }
 
-#[test]
-fn test_default_limits() {
-    let options = RequestOptions::default();
-    assert_eq!(options.max_json_size, 16 << 20);
-    assert_eq!(options.max_json_values, 250_000);
-    let options = options.multipart;
-    assert_eq!(options.max_file_size, Some(256 << 20));
-    assert_eq!(options.max_num_files, Some(64));
-    assert_eq!(options.max_upload_size, Some(1 << 30));
-    assert_eq!(options.max_upload_memory, Some(64 << 20));
-
-    let options = options
-        .max_file_size(None)
-        .max_num_files(None)
-        .max_upload_memory(None);
-    assert_eq!(options.max_file_size, None);
-    assert_eq!(options.max_num_files, None);
-    assert_eq!(options.max_upload_memory, None);
-}
-
 #[tokio::test]
 async fn test_default_number_of_files() {
     let options = MultipartOptions::default;

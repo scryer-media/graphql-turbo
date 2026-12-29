@@ -78,7 +78,8 @@ All but `TOO_MANY_FRAGMENT_VISITS` have the `limit` in their extensions. [Limits
 | `RESPONSE_TOO_LARGE` | 422 | `limit_response_bytes` |
 | `TOO_MANY_LOOKAHEAD_SELECTIONS` | 422 | `limit_response_bytes`, for the selections that resolvers look at |
 | `BATCH_TOO_LARGE` | 422 | `max_batch_size` |
-| `TOO_MANY_OPERATIONS` | — | `max_operations` and `max_operations_size` of the `WebSocketOptions` |
+| `TOO_MANY_OPERATIONS` | — | `max_operations` of the `WebSocketOptions` |
+| `OPERATIONS_TOO_LARGE` | — | `max_operations_size` of the `WebSocketOptions` |
 
 ## HTTP
 
@@ -96,7 +97,7 @@ All but `TOO_MANY_FRAGMENT_VISITS` have the `limit` in their extensions. [Limits
 | `PREFLIGHT_REQUIRED` | 400 | Any web page could have made a browser send the request. |
 | `PAYLOAD_TOO_LARGE` | 413 | The JSON or a file is too large. |
 | `TOO_MANY_JSON_VALUES` | 413 | The JSON has more values than `max_json_values` allows. |
-| `SERVER_SHUTTING_DOWN` | — | The operation came over a WebSocket of a server that [stops](websockets.md#when-the-server-stops). |
+| `SERVER_SHUTTING_DOWN` | 503 | The server [stops](websockets.md#when-the-server-stops), and the operation came over a WebSocket or from a client that takes the responses in parts. The last part of a subscription has it as well, with the status 200. |
 
 ## Uploads
 

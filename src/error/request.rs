@@ -272,9 +272,9 @@ pub enum ParseRequestError {
     /// The HTTP method is neither `GET` nor `POST`.
     UnsupportedMethod,
 
-    /// Any web page could have made a browser send this request, and none of
-    /// the [`RequestOptions::preflight_headers`](crate::http::RequestOptions#structfield.preflight_headers)
-    /// shows that it was not so.
+    /// Any web page could have made a browser send this request, and no header
+    /// shows that it was not so. See
+    /// [`RequestOptions::preflight_check`](crate::http::RequestOptions::preflight_check).
     MissingPreflightHeader,
 
     /// The header `Accept` allows none of the content types that a GraphQL

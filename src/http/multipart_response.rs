@@ -4,27 +4,26 @@
 //! What a response in parts does when its client takes nothing, for all integrations.
 
 use std::{
-    pin::Pin,
-    sync::{Arc, Mutex, PoisonError, TryLockError},
-    task::{Context, Poll},
+    future::{pending, poll_fn},
+    pin::{Pin, pin},
+    sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError},
+    task::{Context, Poll, Waker},
     time::Duration,
 };
 
 use bytes::Bytes;
 use futures_util::{
     Stream, StreamExt,
-    future::{AbortHandle, abortable},
+    future::{AbortHandle, Either, abortable, select},
     stream::BoxStream,
     task::{FutureObj, Spawn},
 };
 
-use super::{DEFAULT_KEEPALIVE_INTERVAL, DEFAULT_WRITE_TIMEOUT};
+use super::{
+    DEFAULT_KEEPALIVE_INTERVAL, DEFAULT_WRITE_TIMEOUT, MAX_PIECE_SIZE, multipart_subscribe::Parts,
+    shutdown::Member,
+};
 use crate::runtime::Timer;
-
-/// How many bytes the server is given at once. It asks for more when it has sent some, so
-/// this is also what a slow client has to take in the time of the
-/// [`write_timeout`](MultipartResponseOptions::write_timeout).
-const MAX_PIECE: usize = 16 * 1024;
 
 /// The settings of the responses that a client takes in parts, as `multipart/mixed`. They
 /// are the same for each integration, which has them from the
@@ -91,129 +90,152 @@ impl MultipartResponseOptions {
     }
 }
 
-/// Ends the body if the server does not ask for its next piece in this time.
+/// Looks after a body: ends it if the server does not ask for its next piece in this time,
+/// and its operation if the server stops.
 ///
 /// A server asks when it has place for more, and does not poll the body before. So the body
 /// cannot notice this itself: a task looks after it, which ends with it.
-pub(super) fn with_write_timeout(
-    pieces: BoxStream<'static, Bytes>,
-    timeout: Duration,
-    spawner: Box<dyn Spawn + Send>,
+pub(super) fn watched(
+    parts: Parts<'static>,
+    timeout: Option<Duration>,
+    member: Option<Member>,
+    spawner: &dyn Spawn,
     timer: Arc<dyn Timer>,
 ) -> BoxStream<'static, Bytes> {
-    Watched {
-        shared: Arc::new(Mutex::new(Shared {
-            pieces: Some(pieces),
-            rest: Bytes::new(),
-            is_sending: false,
-            was_asked: false,
-        })),
-        watch: Watch::New {
-            timeout,
-            spawner,
-            timer,
-        },
+    if timeout.is_none() && member.is_none() {
+        return parts.boxed();
     }
-    .boxed()
+    let shared = Arc::new(Mutex::new(Shared {
+        parts: Some(parts),
+        rest: Bytes::new(),
+        is_sending: false,
+        was_asked: false,
+        can_stop: member.is_some(),
+        waker: None,
+    }));
+    let (watch, handle) = abortable(watch(shared.clone(), timeout, member, timer));
+    let task = async move {
+        // It is aborted when the body is dropped.
+        let _ = watch.await;
+    };
+    // A runtime that starts no more tasks is ending, and the body with it.
+    let _ = spawner.spawn_obj(FutureObj::new(Box::new(task)));
+    Watched { shared, handle }.boxed()
 }
 
 struct Shared {
     /// Nothing once the body is over.
-    pieces: Option<BoxStream<'static, Bytes>>,
+    parts: Option<Parts<'static>>,
     /// What is left of a long piece.
     rest: Bytes,
     /// Whether the server has a piece that it may not have sent yet.
     is_sending: bool,
     /// Whether the server asked for a piece since this was looked at.
     was_asked: bool,
+    /// Whether the operation can be ended while the server waits for a piece.
+    can_stop: bool,
+    /// The server that waits for one, if so.
+    waker: Option<Waker>,
 }
 
 impl Shared {
     fn poll_next(&mut self, cx: &mut Context<'_>) -> Poll<Option<Bytes>> {
         self.was_asked = true;
         self.is_sending = false;
-        let Some(pieces) = &mut self.pieces else {
+        let Some(parts) = &mut self.parts else {
             return Poll::Ready(None);
         };
         if self.rest.is_empty() {
-            match pieces.poll_next_unpin(cx) {
-                Poll::Pending => return Poll::Pending,
+            match parts.poll_next(cx) {
+                Poll::Pending => {
+                    if self.can_stop {
+                        self.waker = Some(cx.waker().clone());
+                    }
+                    return Poll::Pending;
+                }
                 Poll::Ready(Some(piece)) => self.rest = piece,
                 Poll::Ready(None) => {
-                    self.pieces = None;
+                    self.parts = None;
                     return Poll::Ready(None);
                 }
             }
         }
         self.is_sending = true;
-        let length = self.rest.len().min(MAX_PIECE);
+        let length = self.rest.len().min(MAX_PIECE_SIZE);
         Poll::Ready(Some(self.rest.split_to(length)))
     }
 }
 
 struct Watched {
     shared: Arc<Mutex<Shared>>,
-    watch: Watch,
-}
-
-enum Watch {
-    /// Until the first piece is sent.
-    New {
-        timeout: Duration,
-        spawner: Box<dyn Spawn + Send>,
-        timer: Arc<dyn Timer>,
-    },
-    Running(AbortHandle),
+    handle: AbortHandle,
 }
 
 impl Stream for Watched {
     type Item = Bytes;
 
-    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Bytes>> {
-        let shared = &self.shared;
-        let piece = shared
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .poll_next(cx);
-        if let (
-            Poll::Ready(Some(_)),
-            Watch::New {
-                timeout,
-                spawner,
-                timer,
-            },
-        ) = (&piece, &self.watch)
-        {
-            let (watch, handle) = abortable(watch(shared.clone(), *timeout, timer.clone()));
-            let task = async move {
-                // It is aborted when the body is dropped.
-                let _ = watch.await;
-            };
-            // A runtime that starts no more tasks is ending, and the body with it.
-            let _ = spawner.spawn_obj(FutureObj::new(Box::new(task)));
-            self.watch = Watch::Running(handle);
-        }
-        piece
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Bytes>> {
+        lock(&self.shared).poll_next(cx)
     }
 }
 
 impl Drop for Watched {
     fn drop(&mut self) {
-        if let Watch::Running(handle) = &self.watch {
-            handle.abort();
-        }
+        self.handle.abort();
         // The task can have the rest for a while longer.
-        let mut shared = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
-        let pieces = shared.pieces.take();
+        let mut shared = lock(&self.shared);
+        let parts = shared.parts.take();
         drop(shared);
-        drop(pieces);
+        drop(parts);
     }
 }
 
-async fn watch(shared: Arc<Mutex<Shared>>, timeout: Duration, timer: Arc<dyn Timer>) {
+fn lock(shared: &Mutex<Shared>) -> MutexGuard<'_, Shared> {
+    shared.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+async fn watch(
+    shared: Arc<Mutex<Shared>>,
+    timeout: Option<Duration>,
+    member: Option<Member>,
+    timer: Arc<dyn Timer>,
+) {
+    let mut is_untaken = pin!(async {
+        match timeout {
+            Some(timeout) => end_untaken(&shared, timeout, &*timer).await,
+            None => pending().await,
+        }
+    });
+    if let Some(member) = member {
+        let mut watch = member.watch(timer.clone());
+        let is_over = poll_fn(|cx| watch.poll_over(cx));
+        if let Either::Left(_) = select(&mut is_untaken, is_over).await {
+            return;
+        }
+        stop(&shared);
+    }
+    // The client may take what is left.
+    is_untaken.await;
+}
+
+/// Ends the operation. The body goes on to its end, for a client that takes it.
+fn stop(shared: &Mutex<Shared>) {
+    let mut shared = lock(shared);
+    let operation = shared.parts.as_mut().and_then(Parts::stop);
+    let waker = shared.waker.take();
+    drop(shared);
+    // Not while it is locked: this drops what the operation has.
+    drop(operation);
+    if let Some(waker) = waker {
+        waker.wake();
+    }
+}
+
+/// Is ready when the body is over, which it is once nothing was taken of it for this time.
+async fn end_untaken(shared: &Mutex<Shared>, timeout: Duration, timer: &dyn Timer) {
     loop {
         timer.delay(timeout).await;
-        let pieces = {
+        let parts = {
             let mut shared = match shared.try_lock() {
                 Ok(shared) => shared,
                 Err(TryLockError::Poisoned(shared)) => shared.into_inner(),
@@ -222,17 +244,17 @@ async fn watch(shared: Arc<Mutex<Shared>>, timeout: Duration, timer: Arc<dyn Tim
             };
             if shared.is_sending && !shared.was_asked {
                 shared.rest = Bytes::new();
-                shared.pieces.take()
+                shared.parts.take()
             } else {
                 shared.was_asked = false;
-                if shared.pieces.is_some() {
+                if shared.parts.is_some() {
                     continue;
                 }
                 None
             }
         };
         // Not while it is locked: this drops what the operation has.
-        drop(pieces);
+        drop(parts);
         return;
     }
 }

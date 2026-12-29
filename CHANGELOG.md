@@ -161,8 +161,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   pages have another origin than the server, or a proxy changes `Host`, set the origins
   with `WebSocketOptions::origin_policy(OriginPolicy::listed(["https://example.com"])?)`,
   or `OriginPolicy::any()` for a server that does not go by cookies. Clients that send no
-  `Origin` are accepted as before. A handler that makes a `GraphQLWebSocket` itself
-  calls `OriginPolicy::check`.
+  `Origin` are accepted as before.
+- axum: `GraphQLProtocol` and `GraphQLWebSocket` are removed, and `GraphQLSubscription` is
+  the one way to serve a WebSocket. A handler that made a `GraphQLWebSocket` to give it data
+  has a `GraphQLSubscription` in the state of the router and the extractor
+  `http::request::Parts`, and returns the new
+  `subscriptions.start_with_data(parts, data).await`, or `start(parts)` without data. What
+  was set on the `GraphQLWebSocket` is set with `GraphQLSubscription::options`, where the
+  callbacks are `Fn` and not `FnOnce`. For a sink and a stream, as `new_with_pair` took them,
+  use `http::MessageTransport`. The feature `ws` no longer turns on `sink` of `futures-util`:
+  a crate that uses that has to turn it on.
+- `http::WebSocket`, a stream of what to send for a stream of messages, is removed, and
+  `http::ClientMessage` with it. Use `http::WebSocketConnection` with a `http::WsTransport`,
+  which has the limits, the timers and the timeout for a client that takes nothing.
+  `http::MessageTransport` is a `WsTransport` of a stream of messages and a function that
+  sends one.
+- `http::WebSocketOptions::accept` returns an `AcceptedWebSocket`, and
+  `WebSocketConnection::new(executor, accepted)` takes it. It has the `protocol()`, the
+  `max_frame_size()` and the `read_buffer_size()` to tell the server, which were
+  `WebSocketOptions::frame_limit` and `read_buffer`. `WebSocketConnection` has no `options`,
+  `on_connection_init` and `on_ping`, as it has the options that it was accepted with.
+- `http::WsMessage` has the variant `Part`: a `WsTransport` gets a text message of more than
+  `http::MAX_PIECE_SIZE`, 16 KiB, as several frames, and sends each as it is. One whose
+  library only sends whole messages says so with `WsTransport::takes_parts`.
 - axum, actix-web: a WebSocket message that a client sends as one frame has at most 1 MiB,
   and the connection ends for a larger one. With axum it could have 16 MiB. A message of
   several frames can have `max_json_size`, which is 16 MiB. If your clients send longer
@@ -171,9 +192,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A WebSocket connection has at most 200 operations at once, and one more is refused with
   `TOO_MANY_OPERATIONS`. It had 10,000, which `WebSocketOptions::max_operations(10_000)`
   gives back. With `LimitMode::SafeMax`, in the data of the connection or else of the
-  schema, it has 10,000 or what was set if that is more. `Executor` has the method
+  schema, it has 10,000 or what was set if that is more, and 256 MiB for
+  `max_operations_size` in the same way. `Executor` has the method
   `limit_mode` for this: an executor around a schema has to pass it on, and has the
   limits of `Strict` if it does not.
+- An operation of a WebSocket connection that `max_operations_size` has no room for is
+  refused with `ErrorCode::OperationsTooLarge`, `OPERATIONS_TOO_LARGE`. It had the code
+  `TOO_MANY_OPERATIONS` with the extension `unit`, which is gone.
 - axum, actix-web: a WebSocket connection ends, with all of its operations, when the client
   takes nothing of a message for 30 seconds. A slow client that takes some of it stays. The
   server used to wait without an end. `WebSocketOptions::write_timeout` sets the time, and
@@ -186,21 +211,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `write_timeout` sets the time, and `None` turns it off.
 - axum, actix-web: the part with `{}` in a `multipart/mixed` response comes when nothing was
   sent for 30 seconds, and not every 30 seconds. `MultipartResponseOptions` has the
-  `keepalive_interval`, and `None` turns it off. `http::create_multipart_mixed_stream` counts
-  its interval in the same way.
-- `http::Exchange::execute` takes a spawner before the timer:
-  `exchange.execute(schema, TokioSpawner::default(), TokioTimer::default())`.
+  `keepalive_interval`, and `None` turns it off.
+- What an integration runs its tasks and its times on is one value, `runtime::Runtime`, which
+  is `Runtime::tokio()` or `Runtime::new(spawner, timer)`. `http::IncomingRequest::new` takes
+  it after the options, and `http::Exchange::execute` takes only the executor.
+  `http::WebSocketConnection::serve` takes it in place of a timer.
+- `http::RequestHead` is made with `RequestHead::new(method, query, headers)`, and has
+  `authority` and `version` to set the rest. Its fields are private.
+- The variants of `http::WebSocketProtocols` have the names of the protocols in the header
+  `Sec-WebSocket-Protocol`. `GraphQLWS` is `GraphqlTransportWs`, and
+  `SubscriptionsTransportWS` is `GraphqlWs`. So `GraphqlWs` is the older protocol: do not
+  take it for `GraphQLWS`.
+- The fields of `http::RequestOptions` and `http::MultipartOptions` are private, as those of
+  the other options are. Each has a function of the same name that sets it.
+  `credential_headers` and `preflight_headers` are set with `only_credential_headers` and
+  `only_preflight_headers`. An integration has the size of a message from the new
+  `http::AcceptedWebSocket::max_message_size`.
+- `http::WebSocketRefusal::to_response` is `to_http`, as with `http::RequestRefusal`. A
+  `to_response` gives a GraphQL `Response`.
+- `http::{RequestRefusal, RequestSource, ResponseFormat, WebSocketRefusal}` are
+  `#[non_exhaustive]`: a `match` needs an arm for the rest, and a `RequestRefusal` is made
+  with `RequestRefusal::from(error)`. `http::{ResponseBody, WsFrame, WsMessage}` are not, as
+  an integration has to handle each kind.
+- `http::RequestSource::Multipart` has the `boundary` of the body, so `RequestSource` is no
+  longer `Copy`. `http::check_request` refuses a multipart request without a boundary, before
+  anything of its body is read. The status and the message are the same.
+- `http::create_multipart_mixed_stream` and `http::is_accept_multipart_mixed` are gone.
+  `http::IncomingRequest` and `http::Exchange` answer with parts, and
+  `http::accepts_multipart_mixed` takes the values of the header `Accept`:
+  `accepts_multipart_mixed([accept])` for one.
 - axum, actix-web: a WebSocket message of more than 16 KiB is sent in several frames. A
   client that reads frames itself has to put them together, as the protocol says.
 - axum: a connection of `GraphQLSubscription` gives back what a long message took. It kept
   as much as the longest frame of the client and the longest response until it ended. One
   that got a response of 15 MiB keeps 24 KiB of it in place of 15 MiB. The crate accepts
-  the WebSocket itself for this. A `GraphQLWebSocket` is served on a socket of axum, which
-  keeps its buffers as before.
-- `http::WebSocketShutdown` closes the WebSocket connections of a server that stops, with
-  the code 1001. The operations that run have some time to end, and no new connection or
-  operation is accepted. Pass it to `WebSocketOptions::shutdown`, and await its `close`
-  before the server is stopped. New are `ErrorCode::ServerShuttingDown`,
+  the WebSocket itself for this.
+- `http::Shutdown` ends the WebSocket connections and the subscriptions over HTTP of a
+  server that stops. The operations that run have some time to end, and no new connection or
+  operation is accepted. Then a WebSocket is closed with the code 1001, and a `multipart/mixed`
+  body ends with a last part that has the error `SERVER_SHUTTING_DOWN`. Pass it to
+  `WebSocketOptions::shutdown` and to `RequestOptions::shutdown`, and await its `close`
+  before the server is stopped. It waits for a WebSocket from when its request was accepted,
+  also if the client has no response yet. New are `ErrorCode::ServerShuttingDown`,
   `WsCloseCode::GoingAway` and `WebSocketRefusal::ShuttingDown`: a `match` over one of these
   needs an arm for it.
 - axum: `graphql-turbo-axum` needs axum 0.8.9 or later of 0.8. With the feature `ws` it
@@ -216,8 +268,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `GraphQLSubscription::options` takes: `on_connection_init`, `on_ping`,
   `connection_init_timeout`, `max_operations`, `max_operations_size`, `origin_policy` and
   `read_buffer_size` were methods of `GraphQLSubscription`. `keepalive_timeout` is
-  `keepalive_interval`. `GraphQLWebSocket` of axum has `options` too, and keeps `with_data`,
-  `on_connection_init` and `on_ping`.
+  `keepalive_interval`.
 - actix-web: a `MultipartOptions` in `app_data` is not read. Put it into the
   `RequestOptions` there with `RequestOptions::multipart`.
 - axum: a client that names both WebSocket protocols gets `graphql-transport-ws`, as with
@@ -419,9 +470,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - axum: what waits to be written on one WebSocket connection has a fixed limit, of one frame
   of 16 KiB and the answer to one ping. While the answer to a ping frame waits, nothing more
   is read from the client, and `WebSocketOptions::write_timeout` is for these answers as it
-  is for messages, with and without a `keepalive_interval`. This is also so for a
-  `GraphQLWebSocket` that is served on the socket of axum. A handler that reads the socket
-  itself or leaves the ping frames out sets `WebSocketUpgrade::max_write_buffer_size`.
+  is for messages, with and without a `keepalive_interval`.
 - `http::WebSocketConnection` calls `WsTransport::poll_flush` after each `WsFrame::Alive`,
   before it reads the next frame. An integration of a server that answers ping frames itself
   returns `Alive` for each of them.
@@ -438,8 +487,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instead. Now the rest of the body is read and dropped while the answer is sent, and the
   connection can be used again. That ends after 10 seconds, or after as many more bytes as a
   body may have by `max_json_size`, or by `max_upload_size` for a form. The connection is
-  closed then. `http::IncomingRequest::with_rest` and `http::RestOfBody` do the same for an
-  integration of another server.
+  closed then. `http::IncomingRequest` does this for every integration, by the version of
+  its `RequestHead`. One whose server does it itself, like actix-web for its
+  `client_disconnect_timeout`, says so with `RequestHead::refused_body`.
 - A `OneofObject` with a type parameter and no `concrete` compiles.
 - With `ValidationMode::Fast`, a string that a query has for an argument is no value of an
   enum, as the specification has it: `side(of: "LEFT")` is an error, and `side(of: LEFT)` is
@@ -578,8 +628,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - axum: an open WebSocket on which nothing happens takes 6 KB. It took 133 KB, nearly all
   of it for what is read of the client at once, which is 4 KiB now and was 128 KiB. An
   event for one subscription on each of 1,000 connections takes 11,200 instructions, from
-  27,000. `WebSocketOptions::read_buffer_size` sets another size. A handler of your own
-  with `GraphQLWebSocket` sets `WebSocketUpgrade::read_buffer_size`.
+  27,000. `WebSocketOptions::read_buffer_size` sets another size.
 - actix-web: a client that sends many messages over a WebSocket at once does not wait up
   to 5 seconds for the server to read on.
 - actix-web: a message over a WebSocket that comes in one frame has the limit
@@ -734,6 +783,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `http::IncomingRequest::respond(executor, set_data)` reads a request, puts data of the
+  server into it and executes it. A handler of an integration of your own needs nothing else.
 - Dynamic schemas: `requires_scopes` of `Object`, `Interface`, `Enum`, `Scalar`, `Field` and
   `InterfaceField`, and `DirectiveDefinition::composable`, which write `@requiresScopes` and
   `@composeDirective` for Apollo Federation as the attributes of the macros do.
@@ -755,6 +806,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `http::accepts_multipart_mixed`, which takes every value of `Accept`.
 - `http::WsTransport`, `WebSocketConnection` and `IncomingRequest`, for an integration of
   another server: it converts frames, requests and responses, and all else is in this crate.
+- `http::MessageTransport`, a `WsTransport` for a server whose socket is a stream of messages
+  and a function that sends one.
 - `GraphQL::options` of the actix-web integration, as for axum.
 - `runtime::TokioSpawner` has a default, which spawns on the runtime that it is called in.
 - `http::OriginPolicy` and `WebSocketOptions::origin_policy`, for which web pages may
@@ -2493,7 +2546,7 @@ follows the specification now:
   `304 Not Modified` without a body if the client sends that tag in
   `If-None-Match`. A response with errors, or one that is not to be stored, has
   none. `Cache-Control` is `private` if the request has `Authorization` or
-  `Cookie`, or one of the headers in `RequestOptions::credential_headers`, and
+  `Cookie`, or one of the headers that the `RequestOptions` name for this, and
   `Vary` names them. `RequestOptions::also_credential_headers` adds to these two,
   and `only_credential_headers` replaces them. It is `no-cache` if the schema says
   nothing. A resolver can set the `ETag` itself, and then the response is not
@@ -2618,8 +2671,6 @@ Documents that are read differently:
   a handler itself, whose output is a `Result<HttpResponse, Error>`, and `start`
   borrows it. Its callbacks are `Fn` and `Sync`, as in
   axum; they were `FnOnce`. `start_with_data` takes the place of `with_data`.
-  The callbacks of `http::WebSocket` and `GraphQLWebSocket`, which are for one
-  connection, are `FnOnce` as before.
 - `Request::conditional` takes the headers of a `GET` request for
   `RequestOptions::conditional_get`.
 - `GraphQLRejection` of the axum integration holds an `http::RequestRefusal`, and

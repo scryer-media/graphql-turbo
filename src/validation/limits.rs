@@ -94,10 +94,15 @@ macro_rules! limits {
             fn $setter:ident($arg:ident);
         })*
         of_a_value $({ $($value:tt)* })*
-        not_reported $({
+        setting $({
             $(#[$doc:meta])*
             $own:ident: $own_type:ty = $own_default:expr;
-            $($(#[$own_setter_doc:meta])* fn $own_setter:ident($own_arg:ident);)?
+            $(#[$own_setter_doc:meta])*
+            fn $own_setter:ident($own_arg:ident);
+        })*
+        fixed $({
+            $(#[$fixed_doc:meta])*
+            $fixed:ident: $fixed_type:ty = $fixed_default:expr;
         })*
     ) => {
         /// The limits of a schema.
@@ -105,6 +110,7 @@ macro_rules! limits {
         pub(crate) struct Limits {
             $(pub(crate) $field: limit_shape!(type $shape),)*
             $($(#[$doc])* pub(crate) $own: $own_type,)*
+            $($(#[$fixed_doc])* pub(crate) $fixed: $fixed_type,)*
             /// What a scalar goes by while it is parsed.
             pub(crate) input: InputRules,
         }
@@ -115,6 +121,7 @@ macro_rules! limits {
             pub(crate) const DEFAULT: Self = Self {
                 $($field: $default,)*
                 $($own: $own_default,)*
+                $($fixed: $fixed_default,)*
                 input: InputRules::DEFAULT,
             };
 
@@ -124,6 +131,7 @@ macro_rules! limits {
             pub(crate) const SAFE_MAX: Self = Self {
                 $($field: $safe,)*
                 $($own: $own_default,)*
+                $($fixed: $fixed_default,)*
                 input: InputRules::SAFE_MAX,
             };
 
@@ -134,6 +142,7 @@ macro_rules! limits {
                 Self {
                     $($field: limit_shape!(larger $shape self.$field, safe.$field),)*
                     $($own: self.$own,)*
+                    $($fixed: self.$fixed,)*
                     input: self.input.or_safe_max(),
                 }
             }

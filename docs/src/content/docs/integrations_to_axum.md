@@ -71,7 +71,28 @@ The function is called for each request of a batch. It cannot wait. To look up a
 
 ## Services and handlers
 
-`GraphQL` and `GraphQLSubscription` are services. A handler of your own does the same with the extractors `GraphQLRequest`, `GraphQLBatchRequest` and `GraphQLProtocol`, and can do more. [Quickstart](quickstart.md) has one. Prefer the services where they are enough: axum compiles a handler anew for its types, in the crate of your server.
+`GraphQL` and `GraphQLSubscription` are services. A handler of your own does the same with the extractors `GraphQLRequest` and `GraphQLBatchRequest`, and can do more. [Quickstart](quickstart.md) has one. Prefer the services where they are enough: axum compiles a handler anew for its types, in the crate of your server.
+
+A handler that only has data of its own for a WebSocket, like a session that it waited for, starts the connection of a `GraphQLSubscription`. It has the checks and the options of the service:
+
+```rust
+# extern crate graphql_turbo;
+# extern crate graphql_turbo_axum;
+# extern crate axum;
+# use axum::{extract::State, http::request::Parts, response::Response};
+# use graphql_turbo::Data;
+# use graphql_turbo_axum::GraphQLSubscription;
+# struct Session;
+# async fn session(_: &Parts) -> Result<Session, Response> { Ok(Session) }
+async fn subscribe(
+    State(subscriptions): State<GraphQLSubscription>,
+    parts: Parts,
+) -> Result<Response, Response> {
+    let mut data = Data::default();
+    data.insert(session(&parts).await?);
+    Ok(subscriptions.start_with_data(parts, data).await)
+}
+```
 
 ## Options
 

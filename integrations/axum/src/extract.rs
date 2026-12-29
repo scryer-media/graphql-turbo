@@ -14,15 +14,15 @@ use std::{
 use axum::{
     body::Body,
     extract::{FromRequest, Request},
-    http::{self, HeaderMap, Version, request::Parts},
+    http::{self, HeaderMap, request::Parts},
     response::IntoResponse,
 };
 use futures_util::StreamExt;
 use graphql_turbo::{
     BatchRequest, Data, ParseRequestError,
     futures_util::future::BoxFuture,
-    http::{IncomingRequest, RequestBody, RequestHead, RequestOptions, RequestRefusal, RestOfBody},
-    runtime::{TokioSpawner, TokioTimer},
+    http::{IncomingRequest, RequestBody, RequestHead, RequestOptions, RequestRefusal},
+    runtime::Runtime,
 };
 
 /// Extractor for GraphQL request.
@@ -49,8 +49,6 @@ pub mod rejection {
     use axum::response::{IntoResponse, Response};
     use graphql_turbo::http::RequestRefusal;
 
-    use crate::GraphQLResponse;
-
     /// Rejection used for [`GraphQLRequest`](crate::GraphQLRequest). It answers with a
     /// GraphQL response that has the error.
     #[derive(Debug)]
@@ -70,7 +68,7 @@ pub mod rejection {
 
     impl IntoResponse for GraphQLRejection {
         fn into_response(self) -> Response {
-            GraphQLResponse::from(self.0.to_response()).into_response()
+            self.0.to_http().map(crate::response::body)
         }
     }
 
@@ -161,12 +159,10 @@ pub(crate) fn options(extensions: &http::Extensions) -> RequestOptions {
 
 /// The head of a request in the types of the core.
 pub(crate) fn head(parts: &Parts) -> RequestHead<'_, &HeaderMap> {
-    RequestHead {
-        method: parts.method.as_str(),
-        query: parts.uri.query().unwrap_or_default(),
-        authority: parts.uri.authority().map(|authority| authority.as_str()),
-        headers: &parts.headers,
-    }
+    let query = parts.uri.query().unwrap_or_default();
+    RequestHead::new(parts.method.as_str(), query, &parts.headers)
+        .authority(parts.uri.authority().map(|authority| authority.as_str()))
+        .version(parts.version)
 }
 
 fn body(body: Body) -> RequestBody {
@@ -186,13 +182,7 @@ pub(crate) fn read(
     options: RequestOptions,
     content: Body,
 ) -> Received<IncomingRequest> {
-    // Only one stream of a connection with HTTP/2 ends when a body is dropped, and the
-    // client still gets the answer. With HTTP/1 the server closes the connection.
-    let rest: fn(RestOfBody) = match parts.version {
-        Version::HTTP_2 => drop,
-        _ => |rest| rest.discard(TokioSpawner::default(), TokioTimer::default()),
-    };
-    IncomingRequest::with_rest(&head(parts), options, || body(content), rest)
+    IncomingRequest::new(&head(parts), options, &Runtime::tokio(), || body(content))
 }
 
 fn single(req: Request) -> BoxFuture<'static, Received<graphql_turbo::Request>> {

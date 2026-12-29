@@ -9,6 +9,12 @@ use futures_channel::mpsc;
 use futures_util::{Stream, StreamExt, stream};
 use graphql_turbo::*;
 
+#[path = "support/socket.rs"]
+#[allow(dead_code)]
+mod socket;
+
+use socket::Socket;
+
 struct Row(i32);
 
 #[Object]
@@ -118,8 +124,9 @@ async fn a_lot_of_output() {
 #[tokio::test]
 async fn a_lot_of_subscriptions() {
     let (tx, rx) = mpsc::unbounded();
-    let protocol = http::WebSocketProtocols::GraphQLWS;
-    let mut socket = http::WebSocket::new(schema(), rx, protocol).max_operations(5_000);
+    let protocol = http::WebSocketProtocols::GraphqlTransportWs;
+    let mut socket = Socket::new(schema(), rx, protocol)
+        .options(&http::WebSocketOptions::default().max_operations(5_000));
     let send = |message: Value| {
         let message = serde_json::to_string(&message).unwrap();
         tx.unbounded_send(message).unwrap();

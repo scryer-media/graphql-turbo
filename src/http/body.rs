@@ -18,7 +18,7 @@ use super::multipart;
 use super::{
     RequestOptions,
     query_string::{self, ParameterError, decode},
-    request_options::BodyType,
+    request_options::{BodyType, needed},
 };
 use crate::{
     BatchRequest, ParseRequestError, Request, persisted_queries::Received, request::BatchVisitor,
@@ -35,7 +35,7 @@ use crate::{
 ///
 /// [`ParseRequestError::InvalidRequest`] if `variables` or `extensions` is not JSON,
 /// [`ParseRequestError::TooManyValues`] if one of them has more values than
-/// [`max_json_values`](RequestOptions#structfield.max_json_values), and
+/// [`max_json_values`](RequestOptions::max_json_values), and
 /// [`ParseRequestError::NotARequest`] for everything else that is wrong.
 pub fn parse_query_string(
     input: &str,
@@ -141,18 +141,26 @@ fn receive(
     Box::pin(async move {
         match ty? {
             BodyType::Json => receive_batch_json(body.as_mut(), &opts).await,
-            #[cfg(feature = "multipart")]
-            BodyType::Multipart(content_type) => match content_type.get_param("boundary") {
-                Some(boundary) => {
-                    let boundary = boundary.as_str();
-                    multipart::receive_batch_multipart(body.as_mut(), boundary, &opts).await
-                }
-                None => Err(crate::MultipartError::MissingBoundary.into()),
-            },
-            #[cfg(not(feature = "multipart"))]
-            BodyType::Multipart(_) => Err(ParseRequestError::UnsupportedMultipart),
+            BodyType::Multipart(boundary) => {
+                receive_multipart(&needed(boundary)?, body, &opts).await
+            }
         }
     })
+}
+
+/// Reads a body whose parts have this boundary between them.
+pub(super) async fn receive_multipart(
+    boundary: &str,
+    body: impl AsyncRead + Send,
+    opts: &RequestOptions,
+) -> Result<BatchRequest, ParseRequestError> {
+    #[cfg(feature = "multipart")]
+    return multipart::receive_batch_multipart(pin!(body), boundary, opts).await;
+    #[cfg(not(feature = "multipart"))]
+    {
+        let _ = (boundary, body, opts);
+        Err(ParseRequestError::UnsupportedMultipart)
+    }
 }
 
 /// Receive a GraphQL request from a body as JSON. A list of requests, or a body

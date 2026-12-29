@@ -10,6 +10,12 @@
 #[path = "support/counting.rs"]
 mod counting;
 
+#[path = "support/socket.rs"]
+#[allow(dead_code)]
+mod socket;
+
+use socket::Socket;
+
 use std::{
     future::{Future, poll_fn},
     panic::{AssertUnwindSafe, catch_unwind},
@@ -31,7 +37,7 @@ use graphql_turbo::{
         ResolveInfo,
     },
     futures_util::future::BoxFuture,
-    http::{WebSocket, WebSocketProtocols},
+    http::WebSocketProtocols,
     *,
 };
 
@@ -454,9 +460,13 @@ fn a_connection_that_is_dropped() {
     let polls = sweep("a connection", |polls| {
         let messages = stream::iter(START).chain(stream::pending());
         // An ack, 3 + 3 + 1 responses, and the end of each.
-        let messages = WebSocket::new(schema.clone(), messages, WebSocketProtocols::GraphQLWS)
-            .take(1 + 7 + 3)
-            .count();
+        let messages = Socket::new(
+            schema.clone(),
+            messages,
+            WebSocketProtocols::GraphqlTransportWs,
+        )
+        .take(1 + 7 + 3)
+        .count();
         let done = poll_for(messages, polls);
         live.assert_none("a connection");
         done.is_some_and(|count| {
@@ -547,8 +557,11 @@ fn a_panic_is_that_of_one_request() {
                 .chain(stream::iter([message]))
                 .chain(stream::pending());
             panics(|| {
-                let connection =
-                    WebSocket::new(schema.clone(), messages, WebSocketProtocols::GraphQLWS);
+                let connection = Socket::new(
+                    schema.clone(),
+                    messages,
+                    WebSocketProtocols::GraphqlTransportWs,
+                );
                 poll_for(connection.count(), 200)
             });
             live.assert_none("a connection");

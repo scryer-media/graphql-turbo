@@ -3,7 +3,7 @@
 
 //! Runtime abstraction traits
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 #[cfg(feature = "tokio")]
 mod tokio {
@@ -87,4 +87,41 @@ pub trait Timer: Send + Sync + 'static {
     fn delay(&self, duration: Duration) -> BoxFuture<'static, ()>;
 }
 
-const _: Option<&dyn Timer> = None;
+/// What the tasks and the times of a web server run on: a [`Spawn`] and a [`Timer`]. An
+/// integration has one, and gives it to each request and to each WebSocket.
+///
+/// A copy shares both.
+#[derive(Clone)]
+pub struct Runtime {
+    pub(crate) spawner: Arc<dyn Spawn + Send + Sync>,
+    pub(crate) timer: Arc<dyn Timer>,
+}
+
+impl Runtime {
+    /// Has this spawner and this timer.
+    pub fn new(spawner: impl Spawn + Send + Sync + 'static, timer: impl Timer) -> Self {
+        Self {
+            spawner: Arc::new(spawner),
+            timer: Arc::new(timer),
+        }
+    }
+
+    /// The one of Tokio. It spawns on the runtime that it is used in.
+    #[cfg(feature = "tokio")]
+    #[must_use]
+    pub fn tokio() -> Self {
+        static TOKIO: std::sync::LazyLock<Runtime> = std::sync::LazyLock::new(|| {
+            Runtime::new(TokioSpawner::default(), TokioTimer::default())
+        });
+        TOKIO.clone()
+    }
+
+    /// Runs this in a task of its own.
+    ///
+    /// # Errors
+    ///
+    /// If the runtime takes no more tasks, or is not there.
+    pub fn spawn(&self, task: BoxFuture<'static, ()>) -> Result<(), SpawnError> {
+        self.spawner.spawn_obj(task.into())
+    }
+}

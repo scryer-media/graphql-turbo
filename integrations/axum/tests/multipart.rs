@@ -15,12 +15,13 @@ use axum::{Router, serve::Listener};
 use futures_util::{Stream, StreamExt, stream};
 use graphql_turbo::{
     EmptyMutation, Object, Schema, Subscription,
-    http::{DEFAULT_KEEPALIVE_INTERVAL, DEFAULT_WRITE_TIMEOUT},
+    http::{DEFAULT_KEEPALIVE_INTERVAL, DEFAULT_WRITE_TIMEOUT, RequestOptions, Shutdown},
 };
 use graphql_turbo_axum::GraphQL;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt, DuplexStream, duplex},
-    sync::mpsc,
+    sync::{mpsc, oneshot},
+    time::Instant,
 };
 
 struct Query;
@@ -166,4 +167,40 @@ async fn a_subscription_without_events_goes_on() {
         tokio::time::sleep(DEFAULT_KEEPALIVE_INTERVAL - A_MOMENT).await;
         assert_eq!(running.load(Ordering::SeqCst), 1);
     }
+}
+
+/// The server waits for its requests when it stops, and a subscription is one.
+#[tokio::test(start_paused = true)]
+async fn a_server_that_stops_ends_its_subscriptions() {
+    const TIMEOUT: Duration = Duration::from_secs(10);
+    let shutdown = Shutdown::default();
+    let (service, running) = service();
+    let service = service.options(RequestOptions::default().shutdown(&shutdown));
+    let app = Router::new().route_service("/graphql", service);
+    let (streams, received) = mpsc::unbounded_channel();
+    let (stop, stopped) = oneshot::channel::<()>();
+    let server = tokio::spawn(async move {
+        axum::serve(InMemory(received), app)
+            .with_graceful_shutdown(async move {
+                stopped.await.unwrap();
+                shutdown.close(TIMEOUT).await;
+            })
+            .await
+            .unwrap();
+    });
+    let (mut client, stream) = duplex(64 * 1024);
+    streams.send(stream).unwrap();
+    subscribe(&mut client, "one").await;
+    tokio::time::sleep(A_MOMENT).await;
+
+    let start = Instant::now();
+    stop.send(()).unwrap();
+    let mut rest = String::new();
+    client.read_to_string(&mut rest).await.unwrap();
+    assert!((TIMEOUT..TIMEOUT + A_MOMENT).contains(&start.elapsed()));
+    let last = r#"{"payload":null,"errors":[{"message":"The server is shutting down","extensions":{"code":"SERVER_SHUTTING_DOWN"}}]}"#;
+    assert!(rest.contains(last), "{rest}");
+    assert!(rest.ends_with("--\r\n\r\n0\r\n\r\n"), "{rest}");
+    assert_eq!(running.load(Ordering::SeqCst), 0);
+    server.await.unwrap();
 }

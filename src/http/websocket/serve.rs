@@ -11,24 +11,24 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     task::{Context, Poll, Wake, Waker, ready},
-    time::Duration,
 };
 
 use bytes::Bytes;
 use futures_util::task::AtomicWaker;
 
 use super::{
-    Connection, DEFAULT_WRITE_TIMEOUT, Protocols, Received, WebSocketOptions, WebSocketShutdown,
-    WsMessage, read,
-    shutdown::{Member, Phase},
+    AcceptedWebSocket, WsMessage, WsPart,
+    connection::Connection,
+    message::{Received, read},
 };
 use crate::{
-    Data, Executor, Result, Value,
+    Data, Executor,
     http::{
-        DEFAULT_CONNECTION_INIT_TIMEOUT, DEFAULT_KEEPALIVE_INTERVAL, RequestOptions,
+        MAX_PIECE_SIZE, RequestOptions,
         interval::Interval,
+        shutdown::{Member, Phase, Watch},
     },
-    runtime::Timer,
+    runtime::{Runtime, Timer},
 };
 
 /// What a [`WsTransport`] has from the client.
@@ -72,12 +72,17 @@ pub struct WsClosed;
 /// the upgrade. It only converts frames:
 ///
 /// 1. Call [`WebSocketOptions::accept`] with the head of the HTTP request, and answer with
-///    [`WebSocketRefusal::to_response`](crate::http::WebSocketRefusal::to_response) if it
+///    [`WebSocketRefusal::to_http`](crate::http::WebSocketRefusal::to_http) if it
 ///    refuses.
-/// 2. Let the server accept the socket, with the protocol that `accept` returned, and tell
-///    it the [`frame_limit`](WebSocketOptions::frame_limit).
-/// 3. Make a [`WebSocketConnection`], and run what its
+/// 2. Let the server accept the socket, with the protocol of the [`AcceptedWebSocket`], and
+///    tell it the [`max_frame_size`](AcceptedWebSocket::max_frame_size), and the
+///    [`max_message_size`](AcceptedWebSocket::max_message_size) if it puts the frames of a
+///    message together.
+/// 3. Make a [`WebSocketConnection`] of it, and run what its
 ///    [`serve`](WebSocketConnection::serve) returns in a task of the server.
+///
+/// If the server hands the socket over later, serve the connection at once, with a transport
+/// that waits for the socket. So nothing holds up a server that stops.
 ///
 /// The connection does the rest: the messages of both protocols, their limits, all timers
 /// and the codes that it is closed with. It reads the next frame when it has use for it,
@@ -89,9 +94,12 @@ pub struct WsClosed;
 /// ping that the server does not tell of, the connection can bound nothing.
 ///
 /// A method that has to wait wakes the task once it can go on. For the ones that send, that
-/// is what [`write_timeout`](WebSocketOptions::write_timeout) goes by: a client that takes
+/// is what [`write_timeout`] goes by: a client that takes
 /// some of a message wakes the task now and then, and one that takes nothing never does. So
-/// a server that only says when a whole message is out gets a long one in several frames.
+/// a long message comes as several [`WsMessage::Part`]s, each of which is a frame.
+///
+/// If the server has a stream of messages and something that sends one, a
+/// [`MessageTransport`](crate::http::MessageTransport) is made of the two.
 ///
 /// For requests over HTTP see [`IncomingRequest`](crate::http::IncomingRequest).
 ///
@@ -103,9 +111,10 @@ pub struct WsClosed;
 /// use graphql_turbo::{
 ///     EmptyMutation, EmptySubscription, Object, Schema,
 ///     http::{
-///         WebSocketConnection, WebSocketProtocols, WsClosed, WsFrame, WsMessage, WsTransport,
+///         RequestHead, WebSocketConnection, WebSocketOptions, WsClosed, WsFrame, WsMessage,
+///         WsTransport,
 ///     },
-///     runtime::TokioTimer,
+///     runtime::Runtime,
 /// };
 ///
 /// struct Socket {
@@ -139,19 +148,25 @@ pub struct WsClosed;
 /// # }
 /// # tokio::runtime::Runtime::new().unwrap().block_on(async {
 /// let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+/// let protocol = ("sec-websocket-protocol", "graphql-transport-ws");
+/// let head = RequestHead::new("GET", "", [protocol]);
+/// let accepted = WebSocketOptions::default().accept(&head).unwrap();
 /// let sent = Arc::default();
 /// let init = r#"{"type":"connection_init"}"#;
 /// let socket = Socket {
 ///     received: [WsFrame::Message(init.into())].into(),
 ///     sent: Arc::clone(&sent),
 /// };
-/// WebSocketConnection::new(schema, WebSocketProtocols::GraphQLWS)
-///     .serve(socket, TokioTimer::default())
+/// WebSocketConnection::new(schema, accepted)
+///     .serve(socket, &Runtime::tokio())
 ///     .await;
 /// let ack = r#"{"type":"connection_ack"}"#;
 /// assert_eq!(*sent.lock().unwrap(), [WsMessage::Text(ack.into())]);
 /// # });
 /// ```
+///
+/// [`WebSocketOptions::accept`]: crate::http::WebSocketOptions::accept
+/// [`write_timeout`]: crate::http::WebSocketOptions::write_timeout
 pub trait WsTransport {
     /// The next frame of the client, or `None` once it is gone, however that came about.
     fn poll_next(&mut self, cx: &mut Context<'_>) -> Poll<Option<WsFrame>>;
@@ -164,6 +179,13 @@ pub trait WsTransport {
 
     /// Sends what was taken, and what the server answers itself.
     fn poll_flush(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), WsClosed>>;
+
+    /// Whether it can send a message in several frames. It gets no [`WsMessage::Part`] if
+    /// not, and [`write_timeout`](crate::http::WebSocketOptions::write_timeout) is only for
+    /// what its own `poll_flush` notices of a long message then.
+    fn takes_parts(&self) -> bool {
+        true
+    }
 }
 
 impl<T: WsTransport + ?Sized> WsTransport for Box<T> {
@@ -182,24 +204,28 @@ impl<T: WsTransport + ?Sized> WsTransport for Box<T> {
     fn poll_flush(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), WsClosed>> {
         (**self).poll_flush(cx)
     }
+
+    fn takes_parts(&self) -> bool {
+        (**self).takes_parts()
+    }
 }
 
 /// A GraphQL connection that is served on the socket of a web server, a [`WsTransport`].
 ///
-/// It has the defaults of the [`WebSocketOptions`] and of the [`RequestOptions`] unless
-/// others are given.
+/// It is made of what [`WebSocketOptions::accept`] returned, so it has the options that the
+/// request was accepted with.
+///
+/// [`WebSocketOptions::accept`]: crate::http::WebSocketOptions::accept
 pub struct WebSocketConnection {
     connection: Connection,
-    keepalive_interval: Option<Duration>,
-    connection_init_timeout: Option<Duration>,
-    write_timeout: Option<Duration>,
     /// The parts of a message whose last one is not there.
     parts: Vec<u8>,
     max_message_size: usize,
     outgoing: Outgoing,
-    shutdown: Option<WebSocketShutdown>,
-    /// There once it is served, if it has a shutdown.
+    /// There until it is served, if it has a shutdown.
     member: Option<Member>,
+    /// There from then on.
+    watch: Option<Watch>,
 }
 
 /// The message that is being sent.
@@ -207,6 +233,8 @@ pub struct WebSocketConnection {
 struct Outgoing {
     /// The message that waits for the transport.
     message: Option<WsMessage>,
+    /// What is left of a message that goes out in parts, once the first one is out.
+    rest: Bytes,
     /// Whether the last message is not out yet, or an answer of the server itself.
     is_sending: bool,
     /// Whether it had to wait, which says that the client took something once it is out.
@@ -252,41 +280,23 @@ impl Blocked {
 }
 
 impl WebSocketConnection {
-    /// Creates a connection with the protocol that [`WebSocketOptions::accept`] returned.
-    pub fn new(executor: impl Executor, protocol: Protocols) -> Self {
-        let mut connection = Connection::new(executor.into_any(), protocol);
-        connection.has_frames = true;
+    /// Creates a connection that [`WebSocketOptions::accept`] let in, with these options.
+    ///
+    /// [`WebSocketOptions::accept`]: crate::http::WebSocketOptions::accept
+    pub fn new(executor: impl Executor, accepted: AcceptedWebSocket) -> Self {
+        let AcceptedWebSocket {
+            protocol,
+            options,
+            member,
+        } = accepted;
         Self {
-            connection,
-            keepalive_interval: Some(DEFAULT_KEEPALIVE_INTERVAL),
-            connection_init_timeout: Some(DEFAULT_CONNECTION_INIT_TIMEOUT),
-            write_timeout: Some(DEFAULT_WRITE_TIMEOUT),
+            connection: Connection::new(executor.into_any(), protocol, options),
             parts: Vec::new(),
             max_message_size: RequestOptions::default().max_json_size,
             outgoing: Outgoing::default(),
-            shutdown: None,
-            member: None,
+            member,
+            watch: None,
         }
-    }
-
-    /// Sets the options. A callback among them takes the place of one that was set
-    /// before.
-    #[must_use]
-    pub fn options(mut self, options: &WebSocketOptions) -> Self {
-        let settings = options.settings();
-        self.keepalive_interval = settings.keepalive_interval;
-        self.connection_init_timeout = settings.connection_init_timeout;
-        self.write_timeout = settings.write_timeout;
-        self.shutdown.clone_from(&settings.shutdown);
-        self.connection.max_operations = settings.max_operations;
-        self.connection.max_operations_size = settings.max_operations_size;
-        if let Some(callback) = settings.on_connection_init.clone() {
-            self.connection.on_connection_init = Some(Box::new(move |payload| callback(payload)));
-        }
-        if let Some(callback) = settings.on_ping.clone() {
-            self.connection.on_ping = Some(Box::new(move |data, payload| callback(data, payload)));
-        }
-        self
     }
 
     /// Sets how many bytes and how many values a message of the client has, which are
@@ -304,33 +314,7 @@ impl WebSocketConnection {
     /// the HTTP request. What `on_connection_init` returns is added to it.
     #[must_use]
     pub fn connection_data(mut self, data: Data) -> Self {
-        self.connection.connection_data = Some(data);
-        self
-    }
-
-    /// Like [`WebSocketOptions::on_connection_init`], with a callback for this connection
-    /// alone.
-    #[must_use]
-    pub fn on_connection_init<F, R>(mut self, callback: F) -> Self
-    where
-        F: FnOnce(Value) -> R + Send + 'static,
-        R: Future<Output = Result<Data>> + Send + 'static,
-    {
-        self.connection.on_connection_init =
-            Some(Box::new(move |payload| Box::pin(callback(payload))));
-        self
-    }
-
-    /// Like [`WebSocketOptions::on_ping`], with a callback for this connection alone.
-    #[must_use]
-    pub fn on_ping<F, R>(mut self, callback: F) -> Self
-    where
-        F: FnOnce(Option<&Data>, Option<Value>) -> R + Send + Clone + 'static,
-        R: Future<Output = Result<Option<Value>>> + Send + 'static,
-    {
-        self.connection.on_ping = Some(Box::new(move |data, payload| {
-            Box::pin(callback.clone()(data, payload))
-        }));
+        self.connection.connection_data = data;
         self
     }
 
@@ -342,9 +326,9 @@ impl WebSocketConnection {
     pub fn serve<T: WsTransport + Unpin>(
         mut self,
         transport: T,
-        timer: impl Timer,
+        runtime: &Runtime,
     ) -> ServeWebSocket<T> {
-        self.start(Arc::new(timer));
+        self.start(runtime.timer.clone());
         ServeWebSocket {
             connection: self,
             transport,
@@ -352,21 +336,16 @@ impl WebSocketConnection {
     }
 
     fn start(&mut self, timer: Arc<dyn Timer>) {
-        self.connection.init_timer = self
-            .connection_init_timeout
-            .map(|timeout| timer.delay(timeout));
-        self.outgoing.timeout = self
-            .write_timeout
-            .map(|timeout| Interval::new(timer.clone(), timeout));
-        self.member = (self.shutdown.as_ref()).map(|shutdown| shutdown.join(timer.clone()));
-        self.connection
-            .keep_alive_each(timer, self.keepalive_interval);
+        let write_timeout = self.connection.options.settings().write_timeout;
+        self.outgoing.timeout = write_timeout.map(|timeout| Interval::new(timer.clone(), timeout));
+        self.watch = (self.member.take()).map(|member| member.watch(timer.clone()));
+        self.connection.start(timer);
     }
 
     /// The only loop there is for a transport. It is compiled once, in this crate.
     fn poll(&mut self, transport: &mut dyn WsTransport, cx: &mut Context<'_>) -> Poll<()> {
-        if let Some(member) = &mut self.member {
-            match member.poll(cx) {
+        if let Some(watch) = &mut self.watch {
+            match watch.poll(cx) {
                 Phase::Open => {}
                 Phase::Closing => self.connection.is_closing = true,
                 Phase::Over => {
@@ -421,7 +400,7 @@ impl WebSocketConnection {
     /// Closes the connection with what the socket takes now, and waits for nothing.
     fn end(&mut self, transport: &mut dyn WsTransport, cx: &mut Context<'_>) {
         let sent = self.outgoing.poll(transport, cx);
-        if matches!(sent, Poll::Ready(Ok(_))) && !self.connection.close {
+        if matches!(sent, Poll::Ready(Ok(_))) && !self.connection.is_closed() {
             self.outgoing.message = Some(self.connection.go_away());
             self.outgoing.is_sending = true;
             // Nobody is there to tell that this could not be sent.
@@ -482,6 +461,12 @@ impl Outgoing {
         Poll::Pending
     }
 
+    /// The next part of the message.
+    fn part(&mut self, place: WsPart) -> WsMessage {
+        let bytes = self.rest.split_to(self.rest.len().min(MAX_PIECE_SIZE));
+        WsMessage::Part { bytes, place }
+    }
+
     /// Hands the message over if that was not done yet, and sends it.
     fn send(
         &mut self,
@@ -490,9 +475,28 @@ impl Outgoing {
     ) -> Poll<Result<(), WsClosed>> {
         if self.message.is_some() {
             ready!(transport.poll_ready(cx))?;
-            if let Some(message) = self.message.take() {
+            let message = match self.message.take() {
+                Some(WsMessage::Text(text))
+                    if text.len() > MAX_PIECE_SIZE && transport.takes_parts() =>
+                {
+                    self.rest = text.into();
+                    Some(self.part(WsPart::First))
+                }
+                message => message,
+            };
+            if let Some(message) = message {
                 transport.start_send(message)?;
             }
+        }
+        while !self.rest.is_empty() {
+            ready!(transport.poll_ready(cx))?;
+            let is_last = self.rest.len() <= MAX_PIECE_SIZE;
+            let part = self.part(if is_last {
+                WsPart::Last
+            } else {
+                WsPart::Middle
+            });
+            transport.start_send(part)?;
         }
         ready!(transport.poll_flush(cx))?;
         self.is_sending = false;

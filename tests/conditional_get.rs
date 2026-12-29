@@ -189,12 +189,12 @@ async fn who_may_keep_it() {
     assert_eq!(header(&response, "cache-control"), "");
 }
 
-/// Options can be made without the function that sets them.
+/// The two that are there by default are gone, and the one that is there again is named once.
 #[tokio::test]
-async fn headers_that_are_static_are_named() {
-    static HEADERS: [std::borrow::Cow<'static, str>; 1] = [std::borrow::Cow::Borrowed("x-tenant")];
-    let mut options = on();
-    options.credential_headers = std::borrow::Cow::Borrowed(&HEADERS);
+async fn headers_that_replace_the_others_are_named() {
+    let options = on()
+        .only_credential_headers(["x-tenant"])
+        .also_credential_headers(["X-Tenant"]);
     let response = send(Query, "{ kept }", &[], &options).await;
     assert_eq!(header(&response, "vary"), "accept, x-tenant");
 }

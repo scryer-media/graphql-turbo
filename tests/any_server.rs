@@ -7,38 +7,40 @@
 //! What all integrations have in common, with a server that is only in memory.
 
 use std::{
+    pin::{Pin, pin},
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
-    task::{Context, Poll},
+    task::{Context, Poll, Waker, ready},
     time::Duration,
 };
 
 use bytes::Bytes;
 use futures_channel::mpsc;
 use futures_util::{
-    Stream, StreamExt,
+    FutureExt, Sink, SinkExt, Stream, StreamExt,
     stream::{self, BoxStream},
     task::AtomicWaker,
 };
 use graphql_turbo::{
-    Data, EmptyMutation, EmptySubscription, LimitMode, Object, ParseRequestError, Schema,
+    Data, EmptyMutation, EmptySubscription, Executor, LimitMode, Object, ParseRequestError, Schema,
     Subscription, Value,
     http::{
-        DEFAULT_CONNECTION_INIT_TIMEOUT, DEFAULT_KEEPALIVE_INTERVAL, DEFAULT_WRITE_TIMEOUT,
-        HttpResponse, IncomingRequest, MultipartResponseOptions, OriginPolicy, RequestBody,
-        RequestHead, RequestOptions, ResponseBody, RestOfBody, WebSocketConnection,
-        WebSocketOptions, WebSocketProtocols, WebSocketRefusal, WebSocketShutdown, WsCloseCode,
-        WsClosed, WsFrame, WsMessage, WsTransport,
+        AcceptedWebSocket, DEFAULT_CONNECTION_INIT_TIMEOUT, DEFAULT_KEEPALIVE_INTERVAL,
+        DEFAULT_WRITE_TIMEOUT, HttpResponse, IncomingRequest, MAX_PIECE_SIZE, MessageTransport,
+        MultipartResponseOptions, OriginPolicy, RefusedBody, RequestBody, RequestHead,
+        RequestOptions, ResponseBody, Shutdown, Version, WebSocketConnection, WebSocketOptions,
+        WebSocketProtocols, WebSocketRefusal, WsCloseCode, WsClosed, WsFrame, WsMessage, WsPart,
+        WsTransport,
     },
-    runtime::{TokioSpawner, TokioTimer},
+    runtime::{FutureObj, Runtime, Spawn, SpawnError, TokioTimer},
 };
 use tokio::{sync::oneshot, task::JoinHandle, time::Instant};
 
 const PROTOCOLS: [WebSocketProtocols; 2] = [
-    WebSocketProtocols::GraphQLWS,
-    WebSocketProtocols::SubscriptionsTransportWS,
+    WebSocketProtocols::GraphqlTransportWs,
+    WebSocketProtocols::GraphqlWs,
 ];
 const INIT: &str = r#"{"type":"connection_init"}"#;
 const ACK: &str = r#"{"type":"connection_ack"}"#;
@@ -143,6 +145,7 @@ struct Socket {
     read: Arc<AtomicUsize>,
     sent: mpsc::UnboundedSender<WsMessage>,
     gate: Arc<Gate>,
+    takes_parts: bool,
 }
 
 impl WsTransport for Socket {
@@ -169,6 +172,10 @@ impl WsTransport for Socket {
     fn poll_flush(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), WsClosed>> {
         self.poll_ready(cx)
     }
+
+    fn takes_parts(&self) -> bool {
+        self.takes_parts
+    }
 }
 
 /// The other end of a connection.
@@ -182,6 +189,10 @@ struct Client {
 
 impl Client {
     fn connect(connection: WebSocketConnection) -> Self {
+        Self::connect_to(connection, true)
+    }
+
+    fn connect_to(connection: WebSocketConnection, takes_parts: bool) -> Self {
         let (frames, sent_frames) = mpsc::unbounded();
         let (sent, received) = mpsc::unbounded();
         let read = Arc::new(AtomicUsize::new(0));
@@ -191,8 +202,9 @@ impl Client {
             read: read.clone(),
             sent,
             gate: gate.clone(),
+            takes_parts,
         };
-        let server = tokio::spawn(connection.serve(socket, TokioTimer::default()));
+        let server = tokio::spawn(connection.serve(socket, &Runtime::tokio()));
         Self {
             frames,
             read,
@@ -227,10 +239,29 @@ impl Client {
     }
 }
 
+/// A connection that was accepted with the default options.
+fn connection(executor: impl Executor, protocol: WebSocketProtocols) -> WebSocketConnection {
+    connection_with(executor, protocol, &WebSocketOptions::default())
+}
+
+fn connection_with(
+    executor: impl Executor,
+    protocol: WebSocketProtocols,
+    options: &WebSocketOptions,
+) -> WebSocketConnection {
+    WebSocketConnection::new(executor, accepted(protocol, options))
+}
+
+fn accepted(protocol: WebSocketProtocols, options: &WebSocketOptions) -> AcceptedWebSocket {
+    let name = protocol.sec_websocket_protocol();
+    let head = head("GET", "", [("sec-websocket-protocol", name)]);
+    options.accept(&head).unwrap()
+}
+
 fn subscribe(protocol: WebSocketProtocols, id: usize, query: &str) -> String {
     let kind = match protocol {
-        WebSocketProtocols::GraphQLWS => "subscribe",
-        WebSocketProtocols::SubscriptionsTransportWS => "start",
+        WebSocketProtocols::GraphqlTransportWs => "subscribe",
+        WebSocketProtocols::GraphqlWs => "start",
     };
     format!(r#"{{"type":"{kind}","id":"{id}","payload":{{"query":"{query}"}}}}"#)
 }
@@ -251,9 +282,7 @@ fn parts(message: &str, at: usize) -> [WsFrame; 2] {
 async fn a_message_has_a_limit_in_one_frame_and_in_several() {
     let options = RequestOptions::default().max_json_size(100);
     for protocol in PROTOCOLS {
-        let connect = || {
-            Client::connect(WebSocketConnection::new(schema(), protocol).request_options(&options))
-        };
+        let connect = || Client::connect(connection(schema(), protocol).request_options(&options));
         for (length, is_taken) in [(100, true), (101, false)] {
             let message = padded(length);
             let whole = vec![WsFrame::Message(message.clone().into())];
@@ -282,10 +311,7 @@ async fn a_message_has_a_limit_in_one_frame_and_in_several() {
 
 #[tokio::test(start_paused = true)]
 async fn the_parts_of_one_message_are_not_in_the_next() {
-    let mut client = Client::connect(WebSocketConnection::new(
-        schema(),
-        WebSocketProtocols::GraphQLWS,
-    ));
+    let mut client = Client::connect(connection(schema(), WebSocketProtocols::GraphqlTransportWs));
     for message in [INIT, r#"{"type":"ping"}"#] {
         parts(message, 5)
             .into_iter()
@@ -298,7 +324,7 @@ async fn the_parts_of_one_message_are_not_in_the_next() {
 #[tokio::test(start_paused = true)]
 async fn control_frames_are_answered() {
     for protocol in PROTOCOLS {
-        let mut client = Client::connect(WebSocketConnection::new(schema(), protocol));
+        let mut client = Client::connect(connection(schema(), protocol));
         client.frame(WsFrame::Ping("a".into()));
         assert_eq!(client.next().await, WsMessage::Pong("a".into()));
         client.frame(WsFrame::Close);
@@ -315,7 +341,7 @@ async fn many_messages_at_once_are_read_without_a_pause() {
     let schema = Schema::new(Query, EmptyMutation, Silent(running.clone())).unwrap();
     let options = WebSocketOptions::default().max_operations(OPERATIONS);
     for protocol in PROTOCOLS {
-        let connection = WebSocketConnection::new(schema.clone(), protocol).options(&options);
+        let connection = connection_with(schema.clone(), protocol, &options);
         let mut client = Client::connect(connection);
         let start = Instant::now();
         client.send(INIT);
@@ -335,6 +361,58 @@ async fn many_messages_at_once_are_read_without_a_pause() {
     }
 }
 
+/// A message of more than a piece goes out as frames, and only once the one before is out.
+#[tokio::test(start_paused = true)]
+async fn a_long_message_goes_out_in_parts() {
+    const PING: &str = r#"{"type":"ping","payload":"#;
+    // What the answer has beside the text.
+    let around = r#"{"type":"pong","payload":""}"#.len();
+    let options = WebSocketOptions::default().on_ping(|_, payload| async { Ok(payload) });
+    for (length, lengths) in [
+        (MAX_PIECE_SIZE, vec![]),
+        (MAX_PIECE_SIZE + 1, vec![MAX_PIECE_SIZE, 1]),
+        (MAX_PIECE_SIZE * 2, vec![MAX_PIECE_SIZE; 2]),
+        (
+            MAX_PIECE_SIZE * 2 + 5,
+            vec![MAX_PIECE_SIZE, MAX_PIECE_SIZE, 5],
+        ),
+    ] {
+        // The characters have two bytes, so that a part can end within one.
+        let text = "é".repeat((length - around) / 2) + &"x".repeat((length - around) % 2);
+        let answer = format!(r#"{{"type":"pong","payload":"{text}"}}"#);
+        assert_eq!(answer.len(), length);
+        for takes_parts in [true, false] {
+            let connection =
+                connection_with(schema(), WebSocketProtocols::GraphqlTransportWs, &options);
+            let mut client = Client::connect_to(connection, takes_parts);
+            client.send(INIT);
+            assert_eq!(client.text().await, ACK);
+            client.send(&format!(r#"{PING}"{text}"}}"#));
+            client.frame(WsFrame::Ping("after".into()));
+            if lengths.is_empty() || !takes_parts {
+                assert_eq!(client.text().await, answer);
+            } else {
+                let mut sent = Vec::new();
+                for (index, length) in lengths.iter().enumerate() {
+                    let WsMessage::Part { bytes, place } = client.next().await else {
+                        panic!("a whole message");
+                    };
+                    assert_eq!(bytes.len(), *length);
+                    let expected = match index {
+                        0 => WsPart::First,
+                        index if index + 1 == lengths.len() => WsPart::Last,
+                        _ => WsPart::Middle,
+                    };
+                    assert_eq!(place, expected);
+                    sent.extend_from_slice(&bytes);
+                }
+                assert_eq!(sent, answer.as_bytes());
+            }
+            assert_eq!(client.next().await, WsMessage::Pong("after".into()));
+        }
+    }
+}
+
 /// A client that takes no answers cannot send more either.
 #[tokio::test(start_paused = true)]
 async fn nothing_is_read_while_a_message_waits() {
@@ -342,7 +420,7 @@ async fn nothing_is_read_while_a_message_waits() {
         .keepalive_interval(None)
         .write_timeout(None);
     for protocol in PROTOCOLS {
-        let connection = WebSocketConnection::new(schema(), protocol).options(&options);
+        let connection = connection_with(schema(), protocol, &options);
         let mut client = Client::connect(connection);
         client.gate.shut();
         client.send(INIT);
@@ -377,7 +455,7 @@ async fn nothing_is_read_while_an_answer_of_the_server_waits() {
             .into_iter()
             .flat_map(|it| [(it, false), (it, true)])
         {
-            let connection = WebSocketConnection::new(schema(), protocol).options(&options);
+            let connection = connection_with(schema(), protocol, &options);
             let mut client = Client::connect(connection);
             client.send(INIT);
             assert_eq!(client.text().await, ACK);
@@ -420,7 +498,7 @@ async fn a_connection_ends_when_the_client_takes_no_message() {
     let running = Arc::new(AtomicUsize::new(0));
     let schema = Schema::new(Query, EmptyMutation, Silent(running.clone())).unwrap();
     for protocol in PROTOCOLS {
-        let mut client = Client::connect(WebSocketConnection::new(schema.clone(), protocol));
+        let mut client = Client::connect(connection(schema.clone(), protocol));
         client.send(INIT);
         assert_eq!(client.text().await, ACK);
         client.send(&subscribe(protocol, 1, "subscription { silent }"));
@@ -444,7 +522,7 @@ async fn a_connection_ends_when_a_message_waits_for_too_long() {
             None => options,
         };
         for protocol in PROTOCOLS {
-            let connection = WebSocketConnection::new(schema.clone(), protocol).options(&options);
+            let connection = connection_with(schema.clone(), protocol, &options);
             let mut client = Client::connect(connection);
             client.send(INIT);
             assert_eq!(client.text().await, ACK);
@@ -476,7 +554,7 @@ async fn a_connection_ends_when_a_message_waits_for_too_long() {
 async fn a_client_that_takes_a_message_slowly_stays() {
     let timeout = DEFAULT_WRITE_TIMEOUT;
     for protocol in PROTOCOLS {
-        let mut client = Client::connect(WebSocketConnection::new(schema(), protocol));
+        let mut client = Client::connect(connection(schema(), protocol));
         client.gate.shut();
         client.send(INIT);
         for _ in 0..100 {
@@ -512,7 +590,7 @@ async fn a_client_that_took_a_message_late_is_not_silent() {
     for timeout in [None, Some(interval * 20)] {
         for protocol in PROTOCOLS {
             let options = WebSocketOptions::default().write_timeout(timeout);
-            let connection = WebSocketConnection::new(schema(), protocol).options(&options);
+            let connection = connection_with(schema(), protocol, &options);
             let mut client = Client::connect(connection);
             client.send(INIT);
             assert_eq!(client.text().await, ACK);
@@ -576,9 +654,8 @@ async fn the_limit_of_operations_goes_by_the_mode() {
             if let Some(mode) = connection_mode {
                 data.insert(mode);
             }
-            let connection = WebSocketConnection::new(schema.clone(), protocol)
-                .options(&options)
-                .connection_data(data);
+            let connection =
+                connection_with(schema.clone(), protocol, &options).connection_data(data);
             let mut client = Client::connect(connection);
             client.send(INIT);
             assert_eq!(client.text().await, ACK);
@@ -620,15 +697,13 @@ async fn a_server_that_stops_closes_its_connections() {
     let running = Arc::new(AtomicUsize::new(0));
     let schema = Schema::new(Query, EmptyMutation, Silent(running.clone())).unwrap();
     for protocol in PROTOCOLS {
-        let shutdown = WebSocketShutdown::default();
+        let shutdown = Shutdown::default();
         let options = WebSocketOptions::default()
             .keepalive_interval(None)
             .write_timeout(None)
             .connection_init_timeout(None)
             .shutdown(&shutdown);
-        let connect = || {
-            Client::connect(WebSocketConnection::new(schema.clone(), protocol).options(&options))
-        };
+        let connect = || Client::connect(connection_with(schema.clone(), protocol, &options));
         let mut idle = connect();
         idle.send(INIT);
         assert_eq!(idle.text().await, ACK);
@@ -650,6 +725,7 @@ async fn a_server_that_stops_closes_its_connections() {
         tokio::time::sleep(Duration::from_secs(3_600)).await;
         assert_eq!(running.load(Ordering::SeqCst), 3);
 
+        let late = accepted(protocol, &options);
         let start = Instant::now();
         // Without waiting for it, this starts as well.
         drop(shutdown.close(TIMEOUT));
@@ -657,8 +733,9 @@ async fn a_server_that_stops_closes_its_connections() {
         not_initialised
             .is_closed(WsCloseCode::GoingAway, GOES_AWAY)
             .await;
-        // One that came just before is closed as well.
-        connect().is_closed(WsCloseCode::GoingAway, GOES_AWAY).await;
+        // One that was accepted just before is closed as well.
+        let late = Client::connect(WebSocketConnection::new(schema.clone(), late));
+        late.is_closed(WsCloseCode::GoingAway, GOES_AWAY).await;
 
         runs.send(&subscribe(protocol, 2, "{ value }"));
         let refused = runs.text().await;
@@ -671,11 +748,11 @@ async fn a_server_that_stops_closes_its_connections() {
 
         // It ends with its last operation.
         let stop = match protocol {
-            WebSocketProtocols::GraphQLWS => "complete",
-            WebSocketProtocols::SubscriptionsTransportWS => "stop",
+            WebSocketProtocols::GraphqlTransportWs => "complete",
+            WebSocketProtocols::GraphqlWs => "stop",
         };
         stops.send(&format!(r#"{{"type":"{stop}","id":"1"}}"#));
-        if protocol == WebSocketProtocols::SubscriptionsTransportWS {
+        if protocol == WebSocketProtocols::GraphqlWs {
             assert_eq!(stops.text().await, r#"{"type":"complete","id":"1"}"#);
         }
         stops.is_closed(WsCloseCode::GoingAway, GOES_AWAY).await;
@@ -700,10 +777,9 @@ async fn a_server_that_stops_closes_its_connections() {
 #[tokio::test(start_paused = true)]
 async fn an_operation_ends_before_a_server_that_stops() {
     for protocol in PROTOCOLS {
-        let shutdown = WebSocketShutdown::default();
+        let shutdown = Shutdown::default();
         let options = WebSocketOptions::default().shutdown(&shutdown);
-        let mut client =
-            Client::connect(WebSocketConnection::new(schema(), protocol).options(&options));
+        let mut client = Client::connect(connection_with(schema(), protocol, &options));
         client.send(INIT);
         assert_eq!(client.text().await, ACK);
         client.gate.shut();
@@ -730,22 +806,43 @@ async fn an_operation_ends_before_a_server_that_stops() {
 
 #[test]
 fn a_server_that_stops_accepts_no_connection() {
-    let shutdown = WebSocketShutdown::default();
+    let shutdown = Shutdown::default();
     let options = WebSocketOptions::default().shutdown(&shutdown);
     let headers = [("sec-websocket-protocol", "graphql-transport-ws")];
     let head = head("GET", "", headers);
-    assert_eq!(options.accept(&head), Ok(WebSocketProtocols::GraphQLWS));
+    let accepted = options.accept(&head).unwrap();
+    assert_eq!(accepted.protocol(), WebSocketProtocols::GraphqlTransportWs);
     drop(shutdown.close(Duration::ZERO));
     let refusal = options.accept(&head).unwrap_err();
     assert_eq!(refusal, WebSocketRefusal::ShuttingDown);
     assert_eq!(refusal.status().as_u16(), 503);
 }
 
+/// A connection counts from when it is accepted, also if its server has the socket later.
+#[tokio::test(start_paused = true)]
+async fn a_server_that_stops_waits_for_a_connection_that_was_accepted() {
+    let timeout = Duration::from_secs(10);
+    for protocol in PROTOCOLS {
+        let shutdown = Shutdown::default();
+        let options = WebSocketOptions::default().shutdown(&shutdown);
+        let [served, dropped] = [(); 2].map(|()| accepted(protocol, &options));
+        let mut closed = shutdown.close(timeout);
+        assert!(futures_util::poll!(&mut closed).is_pending());
+        drop(dropped);
+        assert!(futures_util::poll!(&mut closed).is_pending());
+        // It has nothing to do, so it ends as soon as it is served.
+        let client = Client::connect(WebSocketConnection::new(schema(), served));
+        closed.await;
+        let reason = "The server is shutting down";
+        client.is_closed(WsCloseCode::GoingAway, reason).await;
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_client_that_is_gone_without_a_word_is_noticed() {
     let interval = DEFAULT_KEEPALIVE_INTERVAL;
     for protocol in PROTOCOLS {
-        let mut client = Client::connect(WebSocketConnection::new(schema(), protocol));
+        let mut client = Client::connect(connection(schema(), protocol));
         let start = Instant::now();
         client.send(INIT);
         assert_eq!(client.text().await, ACK);
@@ -773,7 +870,7 @@ async fn a_client_that_is_gone_without_a_word_is_noticed() {
 #[tokio::test(start_paused = true)]
 async fn a_client_that_answers_stays() {
     for protocol in PROTOCOLS {
-        let mut client = Client::connect(WebSocketConnection::new(schema(), protocol));
+        let mut client = Client::connect(connection(schema(), protocol));
         client.send(INIT);
         assert_eq!(client.text().await, ACK);
         let mut asked = 0;
@@ -787,7 +884,7 @@ async fn a_client_that_answers_stays() {
         }
 
         let options = WebSocketOptions::default().keepalive_interval(None);
-        let connection = WebSocketConnection::new(schema(), protocol).options(&options);
+        let connection = connection_with(schema(), protocol, &options);
         let mut client = Client::connect(connection);
         client.send(INIT);
         assert_eq!(client.text().await, ACK);
@@ -800,8 +897,8 @@ async fn a_client_that_answers_stays() {
 #[tokio::test(start_paused = true)]
 async fn a_client_has_to_initialise_the_connection() {
     let start = Instant::now();
-    let protocol = WebSocketProtocols::GraphQLWS;
-    let client = Client::connect(WebSocketConnection::new(schema(), protocol));
+    let protocol = WebSocketProtocols::GraphqlTransportWs;
+    let client = Client::connect(connection(schema(), protocol));
     let reason = "Connection initialisation timeout";
     client.is_closed(WsCloseCode::InitTimeout, reason).await;
     assert_eq!(start.elapsed(), DEFAULT_CONNECTION_INIT_TIMEOUT);
@@ -809,14 +906,14 @@ async fn a_client_has_to_initialise_the_connection() {
     let options = WebSocketOptions::default()
         .connection_init_timeout(None)
         .keepalive_interval(None);
-    let connection = WebSocketConnection::new(schema(), protocol).options(&options);
+    let connection = connection_with(schema(), protocol, &options);
     let mut client = Client::connect(connection);
     tokio::time::sleep(DEFAULT_CONNECTION_INIT_TIMEOUT * 100).await;
     client.send(INIT);
     assert_eq!(client.text().await, ACK);
 }
 
-/// The options have the callbacks for all connections, and a connection can have its own.
+/// The options have the callbacks for all connections, and each connection its own data.
 #[tokio::test(start_paused = true)]
 async fn a_connection_has_data_and_callbacks() {
     async fn session(payload: Value) -> graphql_turbo::Result<Data> {
@@ -836,25 +933,23 @@ async fn a_connection_has_data_and_callbacks() {
         let mut data = Data::default();
         data.insert(User(user));
         data.insert(Session("before".to_owned()));
-        WebSocketConnection::new(schema(), WebSocketProtocols::GraphQLWS)
-            .options(&options)
+        connection_with(schema(), WebSocketProtocols::GraphqlTransportWs, &options)
             .connection_data(data)
     };
-    let own = connect("c")
-        .on_connection_init(|_| session(Value::from("own")))
-        .on_ping(|_, _| async { Ok(Some(Value::from(2))) });
-    for (connection, payload, who, pong) in [
-        (connect("a"), r#","payload":"b""#, "a b", 1),
-        (connect("b"), "", "b before", 1),
-        (own, "", "c own", 2),
+    for (connection, payload, who) in [
+        (connect("a"), r#","payload":"b""#, "a b"),
+        (connect("b"), "", "b before"),
     ] {
         let mut client = Client::connect(connection);
         client.send(&format!(r#"{{"type":"connection_init"{payload}}}"#));
         assert_eq!(client.text().await, ACK);
         client.send(r#"{"type":"ping","payload":1}"#);
-        let expected = format!(r#"{{"type":"pong","payload":{pong}}}"#);
-        assert_eq!(client.text().await, expected);
-        client.send(&subscribe(WebSocketProtocols::GraphQLWS, 1, "{ who }"));
+        assert_eq!(client.text().await, r#"{"type":"pong","payload":1}"#);
+        client.send(&subscribe(
+            WebSocketProtocols::GraphqlTransportWs,
+            1,
+            "{ who }",
+        ));
         let expected =
             format!(r#"{{"type":"next","id":"1","payload":{{"data":{{"who":"{who}"}}}}}}"#);
         assert_eq!(client.text().await, expected);
@@ -866,12 +961,7 @@ fn head<'a, const N: usize>(
     query: &'a str,
     headers: [(&'a str, &'a str); N],
 ) -> RequestHead<'a, [(&'a str, &'a str); N]> {
-    RequestHead {
-        method,
-        query,
-        authority: None,
-        headers,
-    }
+    RequestHead::new(method, query, headers)
 }
 
 /// A client that knows both protocols gets the newer one, in whatever order it names them.
@@ -879,8 +969,8 @@ fn head<'a, const N: usize>(
 fn the_newer_protocol_is_preferred() {
     let name = "Sec-WebSocket-Protocol";
     let options = WebSocketOptions::default();
-    let new = Some(WebSocketProtocols::GraphQLWS);
-    let old = Some(WebSocketProtocols::SubscriptionsTransportWS);
+    let new = Some(WebSocketProtocols::GraphqlTransportWs);
+    let old = Some(WebSocketProtocols::GraphqlWs);
     for (first, second, protocol) in [
         ("graphql-transport-ws", "", new),
         ("graphql-ws", "", old),
@@ -893,6 +983,7 @@ fn the_newer_protocol_is_preferred() {
     ] {
         let head = head("GET", "", [(name, first), (name, second)]);
         let accepted = options.accept(&head);
+        let accepted = accepted.map(|accepted| accepted.protocol());
         assert_eq!(accepted.ok(), protocol, "{first:?} {second:?}");
         if let Err(refusal) = accepted {
             assert_eq!(refusal.status(), 400);
@@ -921,7 +1012,7 @@ fn a_page_has_to_be_one_of_the_policy() {
             ("sec-websocket-protocol", "graphql-ws"),
         ];
         let refusal = options.accept(&head("GET", "", headers)).err();
-        let refused = refusal.map(|refusal| refusal.to_response().status().as_u16());
+        let refused = refusal.map(|refusal| refusal.to_http().status().as_u16());
         assert_eq!(refused, status, "{origin}");
     }
 }
@@ -934,19 +1025,16 @@ async fn ask<const N: usize>(
     let (first, last) = body.split_at(body.len() / 2);
     let pieces = [first, last].map(|piece| Ok(piece.to_owned().into()));
     let body = || stream::iter(pieces).boxed();
-    let request = match IncomingRequest::new(head, RequestOptions::default(), body) {
-        Ok(request) => request.exchange().await,
-        Err(refusal) => return refusal.to_http(),
-    };
-    match request {
-        Ok(mut exchange) => {
-            exchange.data_mut().for_each(|data| data.insert(User("a")));
-            let schema = Schema::new(Query, EmptyMutation, Silent(Arc::default())).unwrap();
-            let (spawner, timer) = (TokioSpawner::default(), TokioTimer::default());
-            exchange.execute(schema, spawner, timer).await
+    let schema = Schema::new(Query, EmptyMutation, Silent(Arc::default())).unwrap();
+    let request = IncomingRequest::new(head, RequestOptions::default(), &Runtime::tokio(), body);
+    let response = match request {
+        Ok(request) => {
+            let set_data = |data: &mut Data| data.insert(User("a"));
+            request.respond(schema, set_data).await
         }
-        Err(refusal) => refusal.to_http(),
-    }
+        Err(refusal) => Err(refusal),
+    };
+    response.unwrap_or_else(|refusal| refusal.to_http())
 }
 
 async fn text(response: HttpResponse<ResponseBody>) -> String {
@@ -1029,31 +1117,44 @@ struct InParts {
     running: Arc<AtomicUsize>,
 }
 
+/// The response to a subscription that the client takes in parts.
+async fn subscribe_in_parts(
+    field: &str,
+    options: RequestOptions,
+    running: Arc<AtomicUsize>,
+) -> HttpResponse<ResponseBody> {
+    let head = head(
+        "POST",
+        "",
+        [
+            ("content-type", "application/json"),
+            (
+                "accept",
+                "multipart/mixed;boundary=graphql;subscriptionSpec=1.0",
+            ),
+        ],
+    );
+    let body = format!(r#"{{"query":"subscription {{ {field} }}"}}"#);
+    let body = || stream::iter([Ok(body.into())]).boxed();
+    let request = IncomingRequest::new(&head, options, &Runtime::tokio(), body)
+        .ok()
+        .unwrap();
+    let exchange = request
+        .exchange()
+        .await
+        .unwrap_or_else(|refusal| panic!("{:?}", refusal.error));
+    let schema = Schema::new(Query, EmptyMutation, Silent(running)).unwrap();
+    exchange.execute(schema).await
+}
+
 impl InParts {
     async fn new(field: &str, options: MultipartResponseOptions) -> Self {
-        let head = head(
-            "POST",
-            "",
-            [
-                ("content-type", "application/json"),
-                (
-                    "accept",
-                    "multipart/mixed;boundary=graphql;subscriptionSpec=1.0",
-                ),
-            ],
-        );
-        let body = format!(r#"{{"query":"subscription {{ {field} }}"}}"#);
-        let body = || stream::iter([Ok(body.into())]).boxed();
-        let options = RequestOptions::default().multipart_response(options);
-        let request = IncomingRequest::new(&head, options, body).ok().unwrap();
-        let exchange = request
-            .exchange()
-            .await
-            .unwrap_or_else(|refusal| panic!("{:?}", refusal.error));
+        Self::with(field, RequestOptions::default().multipart_response(options)).await
+    }
+
+    async fn with(field: &str, options: RequestOptions) -> Self {
         let running = Arc::new(AtomicUsize::new(0));
-        let schema = Schema::new(Query, EmptyMutation, Silent(running.clone())).unwrap();
-        let (spawner, timer) = (TokioSpawner::default(), TokioTimer::default());
-        let response = exchange.execute(schema, spawner, timer).await;
+        let response = subscribe_in_parts(field, options, running.clone()).await;
         let ResponseBody::Stream(pieces) = response.into_body() else {
             panic!("the body is no stream");
         };
@@ -1168,6 +1269,81 @@ async fn a_body_in_parts_can_wait_for_its_events() {
     assert_eq!(running.load(Ordering::SeqCst), 0);
 }
 
+/// What a client gets for a subscription that ends with the server, after its events.
+fn last_part() -> String {
+    let error =
+        format!(r#"{{"message":"{GOES_AWAY}","extensions":{{"code":"SERVER_SHUTTING_DOWN"}}}}"#);
+    format!("{PART}{{\"payload\":null,\"errors\":[{error}]}}\r\n--graphql--\r\n")
+}
+
+/// The server would wait for the end of these, as they are requests over HTTP.
+#[tokio::test(start_paused = true)]
+async fn a_server_that_stops_ends_its_bodies_in_parts() {
+    const TIMEOUT: Duration = Duration::from_secs(10);
+    let without_timers = MultipartResponseOptions::default()
+        .keepalive_interval(None)
+        .write_timeout(None);
+    for options in [MultipartResponseOptions::default(), without_timers] {
+        let shutdown = Shutdown::default();
+        let options = RequestOptions::default()
+            .multipart_response(options)
+            .shutdown(&shutdown);
+        // The server waits for more of these two, and one of them has sent nothing yet.
+        let mut waits = InParts::with("silent", options.clone()).await;
+        let mut runs = InParts::with("long", options.clone()).await;
+        assert_eq!(waits.pieces.next().now_or_never(), None);
+        runs.read_to("\r\n--graphql").await;
+        assert_eq!(runs.pieces.next().now_or_never(), None);
+        // The client of this one takes nothing. The server has not looked at the last yet.
+        let mut blocked = InParts::with("long", options.clone()).await;
+        blocked.read_to(LONG).await;
+        let untouched = InParts::with("silent", options.clone()).await;
+        let mut ends = InParts::with("numbers", options.clone()).await;
+
+        let start = Instant::now();
+        let closed = shutdown.close(TIMEOUT);
+        let running = Arc::new(AtomicUsize::new(0));
+        let refused = subscribe_in_parts("silent", options, running.clone()).await;
+        assert_eq!(refused.status(), 503);
+        let refused = text(refused).await;
+        assert!(
+            refused.contains(r#""code":"SERVER_SHUTTING_DOWN""#),
+            "{refused}"
+        );
+        assert_eq!(running.load(Ordering::SeqCst), 0);
+        // This one gets to its end.
+        let end = ends.read_to("--graphql--\r\n").await;
+        assert!(end.contains(r#"{"numbers":1}"#), "{end}");
+        drop(ends);
+
+        let all = [&waits, &runs, &blocked, &untouched].map(|body| body.running.clone());
+        let read = async {
+            for body in [&mut waits, &mut runs] {
+                let mut read = body.pieces.next().await.expect("the body ended").to_vec();
+                assert_eq!(start.elapsed(), TIMEOUT);
+                read.extend(body.read_to("--\r\n").await.bytes());
+                let read = String::from_utf8(read).unwrap();
+                assert!(read.ends_with(&last_part()), "{read}");
+                assert_eq!(body.pieces.next().await, None);
+            }
+        };
+        tokio::join!(read, closed);
+        assert_eq!(start.elapsed(), TIMEOUT);
+        assert!(
+            all.iter()
+                .all(|running| running.load(Ordering::SeqCst) == 0)
+        );
+
+        // The event that was begun comes whole if the client goes on.
+        let read = blocked.read_to("--\r\n").await;
+        let end = format!("\"}}}}}}\r\n--graphql{}", last_part());
+        assert!(read.ends_with(&end));
+        // The client had one piece of it.
+        let begin = r#"{"payload":{"data":{"long":""#.len();
+        assert_eq!(read.len(), begin + 40 * 1024 - 16 * 1024 + end.len());
+    }
+}
+
 /// The head of a request says enough to refuse it, and one with `GET` has no body.
 #[tokio::test]
 async fn a_body_is_only_read_if_it_is_needed() {
@@ -1175,12 +1351,15 @@ async fn a_body_is_only_read_if_it_is_needed() {
     let body = || panic!("the body is read");
     let options = RequestOptions::default();
     let get = head("GET", "query=%7Bvalue%7D", json);
-    let request = IncomingRequest::new(&get, options.clone(), body).ok();
+    let request = IncomingRequest::new(&get, options.clone(), &Runtime::tokio(), body).ok();
     assert_eq!(request.unwrap().single().await.unwrap().query, "{value}");
-    assert!(IncomingRequest::new(&head("PUT", "", json), options.clone(), body).is_err());
+    let put = head("PUT", "", json).refused_body(RefusedBody::Drop);
+    let request = IncomingRequest::new(&put, options.clone(), &Runtime::tokio(), body);
+    assert!(request.is_err());
 
     let broken = || stream::iter([Err(ParseRequestError::InvalidBodyEncoding)]).boxed();
-    let request = IncomingRequest::new(&head("POST", "", json), options, broken).ok();
+    let request =
+        IncomingRequest::new(&head("POST", "", json), options, &Runtime::tokio(), broken).ok();
     let refusal = request.unwrap().batch().await.unwrap_err();
     assert!(matches!(
         refusal.error,
@@ -1203,10 +1382,6 @@ fn watched(
     (body.boxed(), taken, is_dropped)
 }
 
-fn discard(rest: RestOfBody) {
-    rest.discard(TokioSpawner::default(), TokioTimer::default());
-}
-
 /// Refused for its type, and for its length.
 const REFUSED: [(&str, &[u8], u16); 2] = [
     ("text/plain", b"x", 415),
@@ -1217,7 +1392,12 @@ const REFUSED: [(&str, &[u8], u16); 2] = [
 async fn refuse(content_type: &str, body: RequestBody) -> u16 {
     let headers = [("content-type", content_type)];
     let options = RequestOptions::default().max_json_size(1_000);
-    let request = IncomingRequest::with_rest(&head("POST", "", headers), options, || body, discard);
+    let request = IncomingRequest::new(
+        &head("POST", "", headers),
+        options,
+        &Runtime::tokio(),
+        || body,
+    );
     let refusal = match request {
         Ok(request) => request.batch().await.err(),
         Err(refusal) => Some(refusal),
@@ -1266,12 +1446,40 @@ async fn the_rest_of_a_refused_body_has_a_limit() {
     }
 }
 
+/// Without tasks.
+struct NoTasks;
+
+impl Spawn for NoTasks {
+    fn spawn_obj(&self, _: FutureObj<'static, ()>) -> Result<(), SpawnError> {
+        panic!("there is nothing left")
+    }
+}
+
+/// With HTTP/2 the answer comes whole also if the body is dropped.
+#[tokio::test]
+async fn only_http_1_needs_the_rest_of_a_refused_body() {
+    for (content_type, first, status) in REFUSED {
+        for version in [Version::HTTP_2, Version::HTTP_3] {
+            let (body, taken, dropped) = watched(stream::iter([first]).chain(stream::pending()));
+            let headers = [("content-type", content_type)];
+            let head = head("POST", "", headers).version(version);
+            let options = RequestOptions::default().max_json_size(1_000);
+            let runtime = Runtime::new(NoTasks, TokioTimer::default());
+            let request = IncomingRequest::new(&head, options, &runtime, || body);
+            let refusal = async { request?.batch().await }.await.unwrap_err();
+            assert_eq!(refusal.to_http().status(), status);
+            assert!(dropped.await.is_err());
+            assert!(taken.load(Ordering::SeqCst) <= 1, "{status}");
+        }
+    }
+}
+
 /// There is nothing to do for a request that is not refused, nor for one that is refused
 /// when all of its body is there.
 #[tokio::test]
 async fn only_the_rest_of_a_refused_body_is_read() {
     let json = [("content-type", "application/json")];
-    let never: fn(RestOfBody) = |_| panic!("there is nothing left");
+    let never = Runtime::new(NoTasks, TokioTimer::default());
     for (method, body, is_refused) in [
         ("POST", r#"{"query":"{ value }"}"#, false),
         ("POST", r#"{"query":"{ value }""#, true),
@@ -1279,12 +1487,141 @@ async fn only_the_rest_of_a_refused_body_is_read() {
     ] {
         let pieces = || stream::iter([Ok(body.into())]).boxed();
         let options = RequestOptions::default();
-        let request = IncomingRequest::with_rest(&head(method, "", json), options, pieces, never);
+        let request = IncomingRequest::new(&head(method, "", json), options, &never, pieces);
         let request = async { request?.batch().await }.await;
         assert_eq!(request.is_err(), is_refused, "{method} {body}");
     }
     let get = head("GET", "query=%7Bvalue%7D", json);
     let body = || panic!("the body is read");
-    let request = IncomingRequest::with_rest(&get, RequestOptions::default(), body, never);
+    let request = IncomingRequest::new(&get, RequestOptions::default(), &never, body);
     assert!(request.is_ok());
+}
+
+/// Is busy every other time it is asked, and fails after `limit` messages.
+struct SlowSink {
+    sent: Arc<Mutex<Vec<String>>>,
+    limit: usize,
+    is_busy: bool,
+    is_flushed: bool,
+}
+
+impl SlowSink {
+    fn poll(&mut self) -> Poll<Result<(), ()>> {
+        self.is_busy = !self.is_busy;
+        if self.is_busy {
+            Poll::Pending
+        } else {
+            Poll::Ready(Ok(()))
+        }
+    }
+}
+
+impl Sink<WsMessage> for SlowSink {
+    type Error = ();
+
+    fn poll_ready(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), ()>> {
+        assert!(self.is_flushed);
+        if self.sent.lock().unwrap().len() == self.limit {
+            return Poll::Ready(Err(()));
+        }
+        self.poll()
+    }
+
+    fn start_send(mut self: Pin<&mut Self>, message: WsMessage) -> Result<(), ()> {
+        self.is_flushed = false;
+        let text = message.into_text().unwrap();
+        self.sent.lock().unwrap().push(text);
+        Ok(())
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), ()>> {
+        ready!(self.poll())?;
+        self.is_flushed = true;
+        Poll::Ready(Ok(()))
+    }
+
+    fn poll_close(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), ()>> {
+        Poll::Ready(Ok(()))
+    }
+}
+
+/// What a client gets for a query over a stream and a sink, and whether the connection
+/// ended then.
+fn answers(limit: usize) -> (Vec<String>, bool) {
+    let subscribe = r#"{"type":"subscribe","id":"1","payload":{"query":"{ value }"}}"#;
+    let frames = [
+        WsFrame::Alive,
+        WsFrame::Message(r#"{"type":"connection_init"}"#.into()),
+        WsFrame::Message(subscribe.into()),
+    ];
+    let sink = SlowSink {
+        sent: Arc::default(),
+        limit,
+        is_busy: false,
+        is_flushed: true,
+    };
+    let sent = sink.sent.clone();
+    let transport = MessageTransport::new(
+        stream::iter(frames).chain(stream::pending()),
+        sink,
+        |mut sink, message| async move {
+            sink.send(message).await.map_err(|()| WsClosed)?;
+            Ok(sink)
+        },
+    );
+    let connection = connection(schema(), WebSocketProtocols::GraphqlTransportWs);
+    let mut serve = pin!(connection.serve(transport, &Runtime::tokio()));
+    let mut cx = Context::from_waker(Waker::noop());
+    let ended = (0..100).any(|_| serve.as_mut().poll(&mut cx).is_ready());
+    let sent = sent.lock().unwrap().clone();
+    (sent, ended)
+}
+
+#[tokio::test]
+async fn test_waits_for_a_slow_client() {
+    let expected = [
+        r#"{"type":"connection_ack"}"#,
+        r#"{"type":"next","id":"1","payload":{"data":{"value":1}}}"#,
+        r#"{"type":"complete","id":"1"}"#,
+    ];
+    assert_eq!(
+        answers(usize::MAX),
+        (expected.map(String::from).to_vec(), false)
+    );
+}
+
+#[tokio::test]
+async fn test_ends_when_the_client_is_gone() {
+    let (sent, ended) = answers(1);
+    assert_eq!(sent, [r#"{"type":"connection_ack"}"#]);
+    assert!(ended);
+}
+
+/// The answer to a ping goes out as a message does, and a client that does not take it is
+/// let go.
+#[tokio::test(start_paused = true)]
+async fn a_stream_and_a_sink_have_the_write_timeout() {
+    let timeout = Duration::from_secs(5);
+    let options = WebSocketOptions::default()
+        .keepalive_interval(None)
+        .write_timeout(timeout);
+    let protocol = WebSocketProtocols::GraphqlTransportWs;
+    let frames = stream::iter([WsFrame::Ping("1".into()), WsFrame::Ping("2".into())]);
+    let (sent, mut received) = mpsc::unbounded();
+    let transport = MessageTransport::new(
+        frames.chain(stream::pending()),
+        sent,
+        |sent, message| async move {
+            sent.unbounded_send(message).map_err(|_| WsClosed)?;
+            std::future::pending::<()>().await;
+            Ok(sent)
+        },
+    );
+    let start = Instant::now();
+    connection_with(schema(), protocol, &options)
+        .serve(transport, &Runtime::tokio())
+        .await;
+    assert!((timeout..=timeout * 2).contains(&start.elapsed()));
+    assert_eq!(received.next().await, Some(WsMessage::Pong("1".into())));
+    assert_eq!(received.next().await, None);
 }

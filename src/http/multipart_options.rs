@@ -10,38 +10,21 @@
 /// and one that goes past another limit with the
 /// [`MultipartError`](crate::MultipartError) of that limit.
 #[derive(Debug, Clone, Copy)]
-#[non_exhaustive]
+#[cfg_attr(
+    not(feature = "multipart"),
+    allow(dead_code, reason = "without the feature no such request is read")
+)]
 pub struct MultipartOptions {
-    /// The maximum file size, in bytes. It holds for every other part as well, and
-    /// counts what is left after a layer in front of the server decompressed the
-    /// body. 256 MiB by default, and `None` is no limit.
-    pub max_file_size: Option<usize>,
-    /// The maximum number of files, 64 by default. `None` is no limit, but a file
-    /// is a part.
-    pub max_num_files: Option<usize>,
-    /// The maximum size of all files of a request together, in bytes. With the
-    /// `tempfile` feature this is what a request can take on the disk. 1 GiB by
-    /// default, and `None` is no limit.
-    pub max_upload_size: Option<usize>,
-    /// The maximum size of all files of a request together, in bytes, where they
-    /// are kept in memory: without the `tempfile` feature. With it this does
-    /// nothing. 64 MiB by default, and `None` is no limit.
-    pub max_upload_memory: Option<usize>,
-    /// The maximum number of parts, 10,000 by default.
-    pub max_num_parts: usize,
-    /// The maximum size of all headers of one part, in bytes, 64 KiB by default.
-    /// It also bounds what may stand before the first part, and the spaces after
-    /// a boundary.
-    pub max_header_size: usize,
-    /// The maximum number of headers of one part, 64 by default.
-    pub max_num_headers: usize,
-    /// The maximum length of the name of a part, in bytes, 4 KiB by default.
-    pub max_name_length: usize,
-    /// The maximum number of files that the `map` part names, 10,000 by default.
-    pub max_num_map_entries: usize,
-    /// The maximum number of paths that the `map` part has for one file, 10,000
-    /// by default.
-    pub max_num_map_paths: usize,
+    pub(crate) max_file_size: Option<usize>,
+    pub(crate) max_num_files: Option<usize>,
+    pub(crate) max_upload_size: Option<usize>,
+    pub(crate) max_upload_memory: Option<usize>,
+    pub(crate) max_num_parts: usize,
+    pub(crate) max_header_size: usize,
+    pub(crate) max_num_headers: usize,
+    pub(crate) max_name_length: usize,
+    pub(crate) max_num_map_entries: usize,
+    pub(crate) max_num_map_paths: usize,
 }
 
 impl Default for MultipartOptions {
@@ -62,7 +45,10 @@ impl Default for MultipartOptions {
 }
 
 impl MultipartOptions {
-    /// Set maximum file size, or `None` for no limit.
+    /// Set the maximum file size, in bytes. The default is 256 MiB, and `None` is no limit.
+    ///
+    /// It holds for every other part as well, and counts what is left after a layer in
+    /// front of the server decompressed the body.
     #[must_use]
     pub fn max_file_size(self, size: impl Into<Option<usize>>) -> Self {
         MultipartOptions {
@@ -71,7 +57,8 @@ impl MultipartOptions {
         }
     }
 
-    /// Set maximum number of files, or `None` for no limit.
+    /// Set the maximum number of files. The default is 64. `None` is no limit, but a file is
+    /// a part, so [`max_num_parts`](Self::max_num_parts) holds.
     #[must_use]
     pub fn max_num_files(self, n: impl Into<Option<usize>>) -> Self {
         MultipartOptions {
@@ -80,7 +67,9 @@ impl MultipartOptions {
         }
     }
 
-    /// Set maximum size of all files together, or `None` for no limit.
+    /// Set the maximum size of all files of a request together, in bytes. The default is
+    /// 1 GiB, and `None` is no limit. With the `tempfile` feature this is what a request can
+    /// take on the disk.
     #[must_use]
     pub fn max_upload_size(self, size: impl Into<Option<usize>>) -> Self {
         MultipartOptions {
@@ -89,8 +78,9 @@ impl MultipartOptions {
         }
     }
 
-    /// Set maximum size of all files together where they are kept in memory, or
-    /// `None` for no limit.
+    /// Set the maximum size of all files of a request together, in bytes, where they are
+    /// kept in memory: without the `tempfile` feature. With it this does nothing. The default
+    /// is 64 MiB, and `None` is no limit.
     #[must_use]
     pub fn max_upload_memory(self, size: impl Into<Option<usize>>) -> Self {
         MultipartOptions {
@@ -99,7 +89,7 @@ impl MultipartOptions {
         }
     }
 
-    /// Set maximum number of parts.
+    /// Set the maximum number of parts. The default is 10,000.
     #[must_use]
     pub fn max_num_parts(self, n: usize) -> Self {
         MultipartOptions {
@@ -108,7 +98,9 @@ impl MultipartOptions {
         }
     }
 
-    /// Set maximum size of all headers of one part.
+    /// Set the maximum size of all headers of one part, in bytes. The default is 64 KiB.
+    ///
+    /// It also bounds what may stand before the first part, and the spaces after a boundary.
     #[must_use]
     pub fn max_header_size(self, size: usize) -> Self {
         MultipartOptions {
@@ -117,7 +109,7 @@ impl MultipartOptions {
         }
     }
 
-    /// Set maximum number of headers of one part.
+    /// Set the maximum number of headers of one part. The default is 64.
     #[must_use]
     pub fn max_num_headers(self, n: usize) -> Self {
         MultipartOptions {
@@ -126,7 +118,7 @@ impl MultipartOptions {
         }
     }
 
-    /// Set maximum length of the name of a part.
+    /// Set the maximum length of the name of a part, in bytes. The default is 4 KiB.
     #[must_use]
     pub fn max_name_length(self, length: usize) -> Self {
         MultipartOptions {
@@ -135,7 +127,7 @@ impl MultipartOptions {
         }
     }
 
-    /// Set maximum number of files that the `map` part names.
+    /// Set the maximum number of files that the `map` part names. The default is 10,000.
     #[must_use]
     pub fn max_num_map_entries(self, n: usize) -> Self {
         MultipartOptions {
@@ -144,7 +136,8 @@ impl MultipartOptions {
         }
     }
 
-    /// Set maximum number of paths that the `map` part has for one file.
+    /// Set the maximum number of paths that the `map` part has for one file. The default is
+    /// 10,000.
     #[must_use]
     pub fn max_num_map_paths(self, n: usize) -> Self {
         MultipartOptions {

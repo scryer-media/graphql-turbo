@@ -27,17 +27,27 @@ mod shape;
 mod star_wars;
 
 use std::{
+    cell::Cell,
     future::ready,
     hint::black_box,
-    pin::{Pin, pin},
+    pin::pin,
     task::{Context as TaskContext, Poll, Waker},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
-use futures_util::{FutureExt, Stream, StreamExt, stream};
+use futures_util::{
+    FutureExt, Stream, StreamExt,
+    future::BoxFuture,
+    stream,
+    task::{FutureObj, Spawn, SpawnError},
+};
 use graphql_turbo::{
     connection::{Connection, Edge},
-    http::{WebSocket, WebSocketProtocols, WsMessage},
+    http::{
+        AcceptedWebSocket, RequestHead, WebSocketConnection, WebSocketOptions, WsClosed, WsFrame,
+        WsMessage, WsTransport,
+    },
+    runtime::{Runtime, Timer},
     *,
 };
 
@@ -1146,24 +1156,65 @@ fn measure(name: &str, times: u32, mut run: impl FnMut()) {
     println!("{name:>13} | {:>8} instructions | {:>7} ns", best.0, best.1);
 }
 
-/// How many responses a connection sends until its only operation is done.
-fn until_complete(mut socket: Pin<&mut impl Stream<Item = WsMessage>>) -> usize {
-    let mut cx = TaskContext::from_waker(Waker::noop());
-    let mut responses = 0;
-    // It may let others go first now and then.
-    for _ in 0..1_000 {
-        match socket.as_mut().poll_next(&mut cx) {
-            Poll::Ready(Some(WsMessage::Text(text))) => {
-                if text.starts_with(r#"{"type":"complete""#) {
-                    return responses;
-                }
-                responses += usize::from(text.starts_with(r#"{"type":"next""#));
-            }
-            Poll::Ready(other) => panic!("{other:?}"),
-            Poll::Pending => {}
+/// The socket of a server in memory. It has the messages of the client, and place for every
+/// message of the server, of which it counts the responses.
+struct InMemory<'a> {
+    sent: std::slice::Iter<'a, &'a str>,
+    responses: &'a Cell<usize>,
+    is_complete: &'a Cell<bool>,
+}
+
+impl WsTransport for InMemory<'_> {
+    fn poll_next(&mut self, _: &mut TaskContext<'_>) -> Poll<Option<WsFrame>> {
+        match self.sent.next() {
+            Some(text) => Poll::Ready(Some(WsFrame::Message(text.as_bytes().to_vec().into()))),
+            None => Poll::Pending,
         }
     }
-    panic!("not complete after {responses} responses");
+
+    fn poll_ready(&mut self, _: &mut TaskContext<'_>) -> Poll<Result<(), WsClosed>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn start_send(&mut self, message: WsMessage) -> Result<(), WsClosed> {
+        let WsMessage::Text(text) = message else {
+            panic!("{message:?}");
+        };
+        if text.starts_with(r#"{"type":"next""#) {
+            self.responses.set(self.responses.get() + 1);
+        } else if text.starts_with(r#"{"type":"complete""#) {
+            self.is_complete.set(true);
+        }
+        Ok(())
+    }
+
+    fn poll_flush(&mut self, _: &mut TaskContext<'_>) -> Poll<Result<(), WsClosed>> {
+        Poll::Ready(Ok(()))
+    }
+}
+
+/// Lets no time pass, and has nothing to spawn.
+struct Still;
+
+impl Spawn for Still {
+    fn spawn_obj(&self, _: FutureObj<'static, ()>) -> Result<(), SpawnError> {
+        Err(SpawnError::shutdown())
+    }
+}
+
+impl Timer for Still {
+    fn delay(&self, _: Duration) -> BoxFuture<'static, ()> {
+        Box::pin(std::future::pending())
+    }
+}
+
+fn accepted() -> AcceptedWebSocket {
+    let headers = [
+        ("host", "localhost"),
+        ("sec-websocket-protocol", "graphql-transport-ws"),
+    ];
+    let head = RequestHead::new("GET", "", headers);
+    WebSocketOptions::default().accept(&head).unwrap()
 }
 
 fn cache() -> DocumentCacheOptions {
@@ -1303,7 +1354,9 @@ fn main() {
     }
 
     // The same as messages of a WebSocket connection, which counts what its operations have
-    // together: with what begins it, and the text of each response.
+    // together: with what begins it, and the text of each response. It is served as an
+    // integration does it, on a socket in memory.
+    let runtime = Runtime::new(Still, Still);
     for (name, query) in [
         ("ws-messages", "{ numbers(count: 100) }"),
         ("ws-rows", "{ rows(count: 100) { text } }"),
@@ -1312,10 +1365,25 @@ fn main() {
             r#"{{"type":"subscribe","id":"1","payload":{{"query":"subscription {query}"}}}}"#
         );
         measure(name, 1000, || {
+            let (responses, is_complete) = (Cell::new(0), Cell::new(false));
             let sent = [r#"{"type":"connection_init"}"#, &*start];
-            let client = stream::iter(sent).chain(stream::pending());
-            let socket = WebSocket::new(messages.clone(), client, WebSocketProtocols::GraphQLWS);
-            assert_eq!(until_complete(pin!(socket)), 100);
+            let socket = InMemory {
+                sent: sent.iter(),
+                responses: &responses,
+                is_complete: &is_complete,
+            };
+            let connection = WebSocketConnection::new(messages.clone(), accepted());
+            let mut served = pin!(connection.serve(socket, &runtime));
+            let mut cx = TaskContext::from_waker(Waker::noop());
+            // It may let others go first now and then.
+            for _ in 0..1_000 {
+                assert!(served.as_mut().poll(&mut cx).is_pending());
+                if is_complete.get() {
+                    break;
+                }
+            }
+            assert!(is_complete.get());
+            assert_eq!(responses.get(), 100);
         });
     }
 

@@ -21,7 +21,7 @@ use actix_web::{
 use futures_util::{Stream, StreamExt, stream};
 use graphql_turbo::{
     EmptyMutation, Object, Schema, Subscription,
-    http::{DEFAULT_KEEPALIVE_INTERVAL, DEFAULT_WRITE_TIMEOUT},
+    http::{DEFAULT_KEEPALIVE_INTERVAL, DEFAULT_WRITE_TIMEOUT, RequestOptions, Shutdown},
 };
 use graphql_turbo_actix_web::GraphQL;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream, duplex};
@@ -159,4 +159,24 @@ async fn a_client_that_reads_no_more_ends_its_subscription() {
     tokio::time::sleep(DEFAULT_WRITE_TIMEOUT + A_MOMENT * 2).await;
     assert_eq!(running.load(Ordering::SeqCst), 0);
     drop(client);
+}
+
+#[actix_rt::test]
+async fn a_server_that_stops_ends_its_subscriptions() {
+    const TIMEOUT: Duration = Duration::from_secs(10);
+    tokio::time::pause();
+    let shutdown = Shutdown::default();
+    let (handler, running) = handler();
+    let handler = handler.options(RequestOptions::default().shutdown(&shutdown));
+    let mut client = connect(handler, true).await;
+    subscribe(&mut client, "one").await;
+    tokio::time::sleep(A_MOMENT).await;
+
+    let start = tokio::time::Instant::now();
+    shutdown.close(TIMEOUT).await;
+    assert_eq!(start.elapsed(), TIMEOUT);
+    assert_eq!(running.load(Ordering::SeqCst), 0);
+    let end = read_until(&mut client, "0\r\n\r\n").await;
+    let last = r#"{"payload":null,"errors":[{"message":"The server is shutting down","extensions":{"code":"SERVER_SHUTTING_DOWN"}}]}"#;
+    assert!(end.contains(last), "{end}");
 }

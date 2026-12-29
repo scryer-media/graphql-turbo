@@ -11,24 +11,28 @@ server forces a difference, the documentation says so.
 
 - Requests over HTTP:
 	1. Get the `graphql_turbo::http::RequestOptions` that the application has set, or their default.
-	1. Make a `graphql_turbo::http::RequestHead` of the method, the query string and all headers, and
-	   give it to `graphql_turbo::http::IncomingRequest::new`, with a function that returns the body.
-	   If the server closes a connection whose body is dropped before its end, use `with_rest`, and
-	   have it call `RestOfBody::discard`.
+	1. Make a `graphql_turbo::http::RequestHead` of the method, the query string and all headers, with
+	   the authority of the URI and the version of HTTP. Give it to
+	   `graphql_turbo::http::IncomingRequest::new`, with the options, the
+	   `graphql_turbo::runtime::Runtime` of the server and a function that returns the body. If the
+	   server reads the rest of a body that is dropped itself, set `RequestHead::refused_body`.
 	1. An error of the body that is not one of the connection is `ParseRequestError::BodyTooLarge`, if
 	   a layer in front has a limit, or `ParseRequestError::InvalidBodyEncoding`, if it cannot be
 	   decompressed.
-	1. In an extractor, call `IncomingRequest::single` or `batch`. In a handler, call `exchange` and
-	   send what `Exchange::execute` returns. Ask a body that is a stream for its next piece only when
+	1. In an extractor, call `IncomingRequest::single` or `batch`. In a handler, call `respond`
+	   with the function that puts data of the server into a request, and send what it returns. Ask a body that is a stream for its next piece only when
 	   there is room for it, as the time that a client has to take a piece goes by that.
 	1. Send a `RequestRefusal` with `RequestRefusal::to_http`.
 	1. Send a `graphql_turbo::BatchResponse` of a handler with `BatchResponse::into_http`.
 - GraphQL over WebSockets:
 	1. Call `graphql_turbo::http::WebSocketOptions::accept` with the head of the request. It checks the
-	   origin and chooses the protocol.
-	1. Tell the server the `frame_limit` of the options.
-	1. Implement `graphql_turbo::http::WsTransport` for the socket of the server.
-	1. Run what `graphql_turbo::http::WebSocketConnection::serve` returns until it ends.
+	   origin and chooses the protocol. Answer with `WebSocketRefusal::to_http` if it refuses.
+	1. Tell the server the protocol and the `max_frame_size` of the `AcceptedWebSocket`, and its `max_message_size` if the server puts the frames of a message together.
+	1. Implement `graphql_turbo::http::WsTransport` for the socket of the server. It sends what it is
+	   given: a long message comes in parts, each of which is a frame.
+	1. Make a `graphql_turbo::http::WebSocketConnection` of the `AcceptedWebSocket`, and run what its
+	   `serve` returns until it ends. If the server has the socket only later, the transport waits
+	   for it.
 
 `tests/any_server.rs` and `tests/any_server_http.rs` have such a server that is only in memory, and
 test there what is the same for all. The tests of an integration are for its conversions.
