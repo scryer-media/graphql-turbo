@@ -654,10 +654,7 @@ impl Connection {
                 let room = self.operations.room(size, max.0, max.1);
                 payload.peers = Some(Arc::new(Peers::Connection(room.clone())));
                 // A client gets one answer to a query, as it did not ask for more.
-                #[cfg(feature = "incremental-delivery")]
-                {
-                    payload.accept_parts = false;
-                }
+                payload.take_one_response();
                 let responses = self.executor.execute_stream(payload, Some(data));
                 self.operations.insert(id, room, responses);
             }

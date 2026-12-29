@@ -265,20 +265,6 @@ pub(crate) async fn stay_values(env: &QueryEnv, value: Value, kept: Rests<'_>) -
     Value::Null
 }
 
-/// The response of a part of the request, which has its own errors.
-pub(crate) fn response_of(env: &QueryEnv, result: ServerResult<Value>) -> Response {
-    let mut response = match result {
-        Ok(value) => Response::new(value),
-        Err(err) => {
-            env.note_failure(&err);
-            Response::from_errors(vec![err])
-        }
-    };
-    let uncounted = response.data.take_uncharged();
-    env.finish(&mut response, uncounted);
-    response
-}
-
 /// Resolves a group of fields of an object.
 pub(super) async fn resolve_group<'a, F: Form>(
     ctx: &'a ContextSelectionSet<'a>,
@@ -323,7 +309,7 @@ where
         due.finish(Response::default());
         return None;
     };
-    let response = response_of(env, result);
+    let response = env.response_of(result);
     // Without data there is nothing for the rest to be in.
     let rest = rest.filter(|_| response.data != Value::Null);
     let told = tell(rest, |run| within_groups(&dues, run)).await;
@@ -445,7 +431,7 @@ impl<'a> ItemErrors<'a> {
 
     /// The response for the items up to the one with the number `end`.
     pub(super) fn response_of(&mut self, items: ServerResult<Value>, end: usize) -> Response {
-        let mut response = response_of(self.env, items);
+        let mut response = self.env.response_of(items);
         if response.data != Value::Null {
             self.keep_up_to(end, &mut response.errors);
         }
@@ -455,7 +441,7 @@ impl<'a> ItemErrors<'a> {
     /// What a stream ends with that has no more items because of an error.
     pub(super) fn at_end(&mut self, error: ServerError) -> Vec<ServerError> {
         let end = self.item_of(&error).map_or(0, |item| item + 1);
-        let mut errors = response_of(self.env, Err(error)).errors;
+        let mut errors = self.env.response_of(Err(error)).errors;
         // There is only one for a limit, which has room for no more.
         if !self.env.counters().is_over(&self.env.limits) {
             self.keep_up_to(end, &mut errors);
