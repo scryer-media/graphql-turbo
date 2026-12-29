@@ -16,17 +16,17 @@ use std::{
     task::{Context, Poll},
 };
 
-use graphql_turbo_value::Value as Literal;
+use graphql_turbo_value::{Number, Value as Literal};
 
 use crate::{
-    ContextSelectionSet, ErrorCode, PathSegment, Positioned, QueryPathNode, QueryPathSegment,
-    Response, ServerError, ServerResult, Value,
+    ContextSelectionSet, PathSegment, Positioned, QueryPathNode, QueryPathSegment, Response,
+    ServerError, ServerResult, Value,
     budget::side_by_side::{Begins, Futures, Order, Siblings, SideBySide},
     context::QueryEnv,
     delivery::{CompletedPart, DeliveredPart, Delivery, PartContent, PartId, PendingPart},
     parser::types::{
         Directive, Field,
-        plan::{Part, Plan},
+        plan::{InitialCount, LaterDirective, Part, Plan, StreamPlan},
     },
     resolver_utils::{
         container::Form,
@@ -361,79 +361,56 @@ pub(super) struct Streamed<'a> {
     pub(super) label: Option<&'a str>,
 }
 
-/// What `@stream` says about a list. It is about the outermost one of the field.
-pub(super) fn streamed<'a>(
-    ctx: &ContextSelectionSet<'a>,
-    field: &'a Positioned<Field>,
-) -> ServerResult<Option<Streamed<'a>>> {
-    if !matches!(
-        ctx.path_node.as_ref().map(|node| node.segment),
-        Some(QueryPathSegment::Name(_))
-    ) {
-        return Ok(None);
-    }
-    // These come together, whatever resolves them. The specification leaves it to the
-    // server whether a list is streamed.
-    if field.node.name.node == "_entities"
-        && ctx
-            .path_node
-            .as_ref()
-            .is_some_and(|node| node.parent.is_none())
-    {
-        return Ok(None);
-    }
-    let Some(directive) = applied(&field.node.directives, "stream") else {
-        return Ok(None);
-    };
-    let count = match directive.get_argument("initialCount").map(|it| &it.node) {
-        None => 0,
-        Some(value) => number_of(ctx.query_env, value).unwrap_or(-1),
-    };
-    let initial = usize::try_from(count).map_err(|_| {
-        ServerError::coded(
-            ErrorCode::BadUserInput,
-            "`initialCount` of `@stream` must be a number that is not negative.",
-            Some(field.pos),
-        )
-    })?;
-    Ok(Some(Streamed {
-        initial,
-        label: label_of(directive),
-    }))
-}
-
-/// The number of an `initialCount`, `None` if it is something else.
-fn number_of(env: &QueryEnv, value: &Literal) -> Option<i64> {
-    match value {
-        Literal::Number(number) => number.as_i64(),
-        Literal::Variable(name) => {
-            let value = env.variables.get(name).or_else(|| {
-                let default = &env.prepared.variable(name)?.node.default_value;
-                default.as_ref().map(|it| &it.node)
-            });
-            // Without a value the argument has its default.
-            let Some(value) = value else {
-                return Some(0);
-            };
-            match value {
-                Value::Number(number) => number.as_i64(),
-                _ => None,
+impl<'a> Streamed<'a> {
+    pub(super) fn new(env: &QueryEnv, plan: &'a StreamPlan) -> Self {
+        let initial = match &plan.initial {
+            InitialCount::Literal(initial) => *initial,
+            // The request was refused already if it is no number.
+            InitialCount::Variable(name) => {
+                env.prepared.count_of(&env.variables, name).unwrap_or(0)
             }
+        };
+        Self {
+            initial,
+            label: plan.label.as_deref(),
         }
-        _ => None,
     }
 }
 
-/// The directive with a name. One whose condition is false is not there any more.
-pub(crate) fn applied<'a>(
-    directives: &'a [Positioned<Directive>],
-    name: &str,
-) -> Option<&'a Directive> {
-    let mut all = directives.iter().map(|directive| &directive.node);
-    all.find(|directive| directive.name.node == name)
+/// What `@stream` says about the list of a field.
+pub(super) fn stream_plan(field: &Field) -> Option<StreamPlan> {
+    let directive = applied(&field.directives, LaterDirective::Stream)?;
+    Some(StreamPlan {
+        label: label_of(directive).map(str::to_owned),
+        // The request was refused already if it is no number.
+        initial: initial_count(directive).unwrap_or(InitialCount::Literal(0)),
+    })
 }
 
-pub(crate) fn label_of(directive: &Directive) -> Option<&str> {
+/// How many items of a stream come first. `None` if what it says is no number of items.
+pub(crate) fn initial_count(directive: &Directive) -> Option<InitialCount> {
+    match directive.get_argument("initialCount").map(|it| &it.node) {
+        None => Some(InitialCount::Literal(0)),
+        Some(Literal::Number(number)) => count_of(number).map(InitialCount::Literal),
+        Some(Literal::Variable(name)) => Some(InitialCount::Variable(name.clone())),
+        Some(_) => None,
+    }
+}
+
+pub(crate) fn count_of(number: &Number) -> Option<usize> {
+    usize::try_from(number.as_i64()?).ok()
+}
+
+/// The directive of a kind. One whose condition is false is not there any more.
+pub(super) fn applied(
+    directives: &[Positioned<Directive>],
+    kind: LaterDirective,
+) -> Option<&Directive> {
+    let mut all = directives.iter().map(|directive| &directive.node);
+    all.find(|directive| LaterDirective::named(&directive.name.node) == Some(kind))
+}
+
+pub(super) fn label_of(directive: &Directive) -> Option<&str> {
     match &directive.get_argument("label")?.node {
         Literal::String(label) => Some(label),
         _ => None,

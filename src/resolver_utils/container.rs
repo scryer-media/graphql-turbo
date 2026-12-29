@@ -17,7 +17,7 @@ use crate::{
     },
     resolver_utils::{
         HeldColumns, HeldObject,
-        list::{FirstItems, Told, resolve_items},
+        list::{About, FirstItems, Told, resolve_items},
         output::{Call, Kind, Returned, View, Viewed},
         pinned::{Pinned, pin},
         rows::single_batch_value,
@@ -883,8 +883,8 @@ impl Way<'_> {
 /// was asked for many objects at once. This is no function for the same reason as
 /// `resolve_inside`.
 macro_rules! resolve_called {
-    ($returned:expr, $batch:expr, $ctx:expr, $told:expr) => {{
-        let (returned, batch, ctx, told) = ($returned, $batch, $ctx, $told);
+    ($returned:expr, $batch:expr, $ctx:expr, $about:expr) => {{
+        let (returned, batch, ctx, about) = ($returned, $batch, $ctx, $about);
         let returned = if batch {
             Err(returned)
         } else {
@@ -899,7 +899,7 @@ macro_rules! resolve_called {
                     Ok(one) => {
                         let view = one.as_ref().unwrap_or(&all);
                         let inside = ctx.with_selection_set(&ctx.item.node.selection_set);
-                        resolve_inside!(apart: view, &inside, ctx.item, told)
+                        resolve_inside!(apart: view, &inside, ctx.item, about)
                     }
                     Err(err) => Err(err),
                 }
@@ -931,25 +931,35 @@ pub(super) fn resolve_field<'a>(
     if tells || !planned.field.node.directives.is_empty() {
         return Staged::new(pin(async move {
             let told = tells.then(|| told_of(&ctx, planned, way)).flatten();
-            let future = Box::pin(run_field(object, planned, way, &ctx, told.as_ref()));
+            let future = Box::pin(run_field(
+                object,
+                planned,
+                way,
+                &ctx,
+                About::of(planned, told.as_ref()),
+            ));
             let mut future = Until::new(ctx.query_env, future);
             let hooks =
                 resolve_field_with_hooks(&ctx, way.type_name, &planned.unwanted, &mut future);
-            let result = std::pin::pin!(hooks)
+            let mut result = std::pin::pin!(hooks)
                 .await
                 .or_else(|err| failed(&ctx, planned.nullable, err).map(Some));
-            match (result, future.rest()) {
-                (Ok(Some(value)), Some(rest)) => {
-                    Ok(Some(Box::pin(rest.goes_on(ctx.query_env, value)).await))
-                }
-                (result, _) => result,
+            match future.goes_on(&mut result) {
+                Some(rest) => rest.await,
+                None => result,
             }
         }));
     }
     Staged::new(pin(async move {
-        std::pin::pin!(run_field(object, planned, way, &ctx, None))
-            .await
-            .or_else(|err| failed(&ctx, planned.nullable, err).map(Some))
+        std::pin::pin!(run_field(
+            object,
+            planned,
+            way,
+            &ctx,
+            About::of(planned, None)
+        ))
+        .await
+        .or_else(|err| failed(&ctx, planned.nullable, err).map(Some))
     }))
 }
 
@@ -982,11 +992,11 @@ async fn run_field<'a>(
     planned: &'a PlannedField,
     way: Way<'a>,
     ctx: &'a Context<'a>,
-    told: Option<&'a Told<'a>>,
+    about: About<'a>,
 ) -> ServerResult<Option<Value>> {
-    match std::pin::pin!(call_field(object, planned, way, ctx, told)).await {
+    match std::pin::pin!(call_field(object, planned, way, ctx, about)).await {
         Ok(Called::Done(value)) => return Ok(value),
-        Ok(Called::Returned(returned, batch)) => resolve_called!(returned, batch, ctx, told),
+        Ok(Called::Returned(returned, batch)) => resolve_called!(returned, batch, ctx, about),
         Err(err) => Err(err),
     }
     .map(Some)
@@ -1007,23 +1017,23 @@ async fn call_field<'a>(
     planned: &'a PlannedField,
     way: Way<'a>,
     ctx: &'a Context<'a>,
-    told: Option<&'a Told<'a>>,
+    about: About<'a>,
 ) -> ServerResult<Called<'a>> {
     let (found, slot) = match planned.source {
         Source::Unknown => return Ok(Called::Done(None)),
         Source::Conflict(difference) => return Err(differing(&planned.field, difference)),
         Source::OfQuery(field) => {
-            let value = Box::pin(resolve_query_field(object, ctx, field, told)).await?;
+            let value = Box::pin(resolve_query_field(object, ctx, field, about)).await?;
             return Ok(Called::Done(Some(value)));
         }
         Source::Typename => return Ok(Called::Done(Some(Value::from(way.type_name)))),
-        Source::Flattened => return run_named(object, ctx, told).await.map(Called::Done),
+        Source::Flattened => return run_named(object, ctx, about).await.map(Called::Done),
         Source::Now(slot) | Source::Nested(slot) | Source::Held(slot) => (Found::Held, slot),
         Source::Quick(slot) | Source::Ready(slot) | Source::Call(slot) => (Found::Call, slot),
         Source::Batch(slot) | Source::BatchOfOne(slot) => (Found::Batch, slot),
     };
     let Some(part) = any_part_of(object, planned) else {
-        return run_named(object, ctx, told).await.map(Called::Done);
+        return run_named(object, ctx, about).await.map(Called::Done);
     };
     let returned = call_slot(part, found, slot, planned.guard, ctx).await?;
     Ok(Called::Returned(returned, matches!(found, Found::Batch)))
@@ -1052,9 +1062,9 @@ async fn call_slot<'a>(
 pub(crate) async fn finish(
     returned: Returned<'_>,
     ctx: &Context<'_>,
-    told: Option<&Told<'_>>,
+    about: About<'_>,
 ) -> ServerResult<Value> {
-    resolve_called!(returned, false, ctx, told)
+    resolve_called!(returned, false, ctx, about)
 }
 
 /// Resolves what the resolver of a plain field returned.
@@ -1064,7 +1074,7 @@ pub(super) fn finish_field<'a>(
     nullable: bool,
 ) -> FieldFuture<'a> {
     Staged::new(pin(async move {
-        resolve_called!(returned, false, ctx, None)
+        resolve_called!(returned, false, ctx, About::default())
             .or_else(|err| failed(ctx, nullable, err))
             .map(Some)
     }))
@@ -1089,7 +1099,7 @@ pub(super) fn finish_list<'a>(
             Some(begun),
             &ctx_items,
             ctx.item,
-            None
+            About::default()
         ))
         .await
         .or_else(|err| failed(ctx, nullable, err))
@@ -1102,7 +1112,7 @@ pub(super) fn finish_list<'a>(
 fn run_named<'a>(
     object: ObjectRef<'a>,
     ctx: &'a Context<'a>,
-    told: Option<&'a Told<'a>>,
+    about: About<'a>,
 ) -> BoxFieldResult<'a> {
     Box::pin(async move {
         if let Located::Here(place) = locate(object, ctx.item.node.name.node.as_str()) {
@@ -1115,7 +1125,7 @@ fn run_named<'a>(
             }
             let returned = call_slot(part, place.found, place.slot, place.guard, ctx).await?;
             let batch = matches!(place.found, Found::Batch);
-            return resolve_called!(returned, batch, ctx, told).map(Some);
+            return resolve_called!(returned, batch, ctx, about).map(Some);
         }
         let table = object.table();
         for number in 0..table.parts {
@@ -1124,7 +1134,7 @@ fn run_named<'a>(
                 .into_object()
                 .map_err(|err| err.into_server_error(ctx.item.pos))?;
             if let Some(part) = part
-                && let Some(value) = run_named(part, ctx, told).await?
+                && let Some(value) = run_named(part, ctx, about).await?
             {
                 return Ok(Some(value));
             }
@@ -1133,7 +1143,7 @@ fn run_named<'a>(
             let returned = object.flattened(number, ctx).wait(ctx).await?;
             let view = returned.as_view();
             if let Some(part) = view.as_object()
-                && let Some(value) = run_named(part, ctx, told).await?
+                && let Some(value) = run_named(part, ctx, about).await?
             {
                 return Ok(Some(value));
             }
@@ -1152,7 +1162,7 @@ pub(crate) fn resolve_entity<'a>(
     Box::pin(async move {
         if let Some(call) = object.find_entity(ctx, typename, params) {
             let returned = call.wait(ctx).await?;
-            return finish(returned, ctx, None).await.map(Some);
+            return finish(returned, ctx, About::default()).await.map(Some);
         }
         for number in 0..object.table().parts {
             if let Ok(Some(part)) = object.part(number).into_object()
@@ -1165,15 +1175,14 @@ pub(crate) fn resolve_entity<'a>(
     })
 }
 
-/// Resolves a value with the selection set of its field. `told` is what
-/// extensions are told of its items.
+/// Resolves a value with the selection set of its field.
 pub(crate) fn resolve_output<'a>(
     value: &'a dyn Viewed,
     ctx: &'a ContextSelectionSet<'a>,
     field: &'a Positioned<Field>,
-    told: Option<&'a Told<'a>>,
+    about: About<'a>,
 ) -> Pin<Box<dyn Future<Output = ServerResult<Value>> + Send + 'a>> {
-    Box::pin(async move { resolve_view(&value.viewed(), ctx, field, told).await })
+    Box::pin(async move { resolve_view(&value.viewed(), ctx, field, about).await })
 }
 
 /// Runs a field's resolver through the request's extensions and the field's

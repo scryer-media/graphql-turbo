@@ -65,6 +65,8 @@ pub mod places {
 }
 #[cfg(feature = "dynamic-schema")]
 pub(crate) use container::finish;
+#[cfg(feature = "incremental-delivery")]
+pub(crate) use later::{count_of, initial_count};
 pub use layout::{
     ArgPlace, Args, Dropped, Fields, Given, HeldColumns, HeldField, HeldFields, HeldMore,
     HeldObject, HeldTable, NotDropped, Options, ReadColumns, ReadField, ReadFields, ReadTable,
@@ -72,7 +74,7 @@ pub use layout::{
     plain_coded, read_fields, read_object, read_table, readable, refusal, rejected, write_object,
 };
 #[cfg(feature = "resolvers")]
-pub(crate) use list::Told;
+pub(crate) use list::{About, Told};
 #[doc(hidden)]
 pub use method::{
     later_0, later_1, later_2, later_3, later_4, now_0, now_1, now_2, now_3, now_4, try_later_0,

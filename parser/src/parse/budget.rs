@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
+#[cfg(feature = "incremental-delivery")]
+use crate::types::plan::LaterDirective;
+
 /// How many items documents may still have.
 ///
 /// These are the definitions, selections, variables, arguments and directives, the items of
@@ -50,7 +53,7 @@ impl ItemBudget {
     #[cfg(feature = "incremental-delivery")]
     #[inline]
     pub(super) fn note_directive(&mut self, name: &str) {
-        self.has_later |= matches!(name, "defer" | "stream");
+        self.has_later |= LaterDirective::named(name).is_some();
     }
 
     /// For text that no client has a say in.

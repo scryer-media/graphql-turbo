@@ -11,13 +11,15 @@ use crate::hash::HashSet;
 use crate::{
     Positioned,
     model::__DirectiveLocation,
-    parser::types::{Directive, ExecutableDocument, OperationType, Selection, SelectionSet},
+    parser::types::{
+        Directive, ExecutableDocument, OperationType, Selection, SelectionSet, plan::LaterDirective,
+    },
     registry::MetaTypeName,
     validation::visitor::{Visitor, VisitorContext},
 };
 
 fn is_later(directive: &Directive) -> bool {
-    matches!(directive.name.node.as_str(), "defer" | "stream")
+    LaterDirective::named(&directive.name.node).is_some()
 }
 
 /// Checks that nothing at the root of a mutation or a subscription comes later, and that
@@ -160,10 +162,10 @@ impl<'a> Visitor<'a> for IncrementalDirectives<'a> {
         ctx: &mut VisitorContext<'a>,
         directive: &'a Positioned<Directive>,
     ) {
-        if !is_later(&directive.node) {
-            return;
-        }
         let name = &directive.node.name.node;
+        let Some(kind) = LaterDirective::named(name) else {
+            return;
+        };
         // A value of another type is an error of the argument.
         match directive.node.get_argument("label") {
             Some(label) => match &label.node {
@@ -178,7 +180,7 @@ impl<'a> Visitor<'a> for IncrementalDirectives<'a> {
             },
             None => {}
         }
-        if name == "stream"
+        if kind == LaterDirective::Stream
             && matches!(ctx.location, __DirectiveLocation::FIELD)
             && let Some(field) = ctx.field
             && !MetaTypeName::create(field.ty()).is_list()

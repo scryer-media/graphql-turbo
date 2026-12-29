@@ -37,8 +37,11 @@ use crate::{
 
 #[cfg(feature = "incremental-delivery")]
 use crate::{
-    parser::types::{InlineFragment, plan::Part},
-    resolver_utils::later::{applied, label_of},
+    parser::types::{
+        InlineFragment,
+        plan::{LaterDirective, Part},
+    },
+    resolver_utils::later::{applied, label_of, stream_plan},
 };
 
 /// An object with fewer fields gains nothing from writing them together.
@@ -358,6 +361,12 @@ impl<'a> WriteScope<'a> {
             let field = ty.and_then(|ty| ty.field_by_name(&planned.field.node.name.node));
             planned.nullable = field.is_some_and(|field| !field.ty().ends_with('!'));
             planned.types = field.map_or(0, |field| self.types_in(field));
+            // The fields that every query has come as one, whatever resolves them. The
+            // specification leaves it to the server whether a list is streamed.
+            #[cfg(feature = "incremental-delivery")]
+            if !matches!(planned.source, Source::OfQuery(_)) {
+                planned.streamed = stream_plan(&planned.field.node).map(Box::new);
+            }
             planned.moves = fields.last().map_or(&[][..], |last| &last.parts) != &*planned.parts;
             fields.push(planned);
         };
@@ -560,7 +569,8 @@ impl<'a> WriteScope<'a> {
                         )
                     })?;
                     #[cfg(feature = "incremental-delivery")]
-                    if let Some(directive) = applied(&found.node.directives, "defer") {
+                    if let Some(directive) = applied(&found.node.directives, LaterDirective::Defer)
+                    {
                         if self.applies(Some(&fragment.node.type_condition), type_name) {
                             let fragment = InlineFragment {
                                 type_condition: None,
@@ -587,7 +597,9 @@ impl<'a> WriteScope<'a> {
                 }
                 Selection::InlineFragment(fragment) => {
                     #[cfg(feature = "incremental-delivery")]
-                    if let Some(directive) = applied(&fragment.node.directives, "defer") {
+                    if let Some(directive) =
+                        applied(&fragment.node.directives, LaterDirective::Defer)
+                    {
                         if self.applies(fragment.node.type_condition.as_ref(), type_name) {
                             selected.later.push(Deferred {
                                 label: label_of(directive).map(str::to_owned),
@@ -768,6 +780,17 @@ pub(super) fn field_path<'a>(
     }
 }
 
+/// Whether nothing is to run around the resolver of a field: it has no directive, or none
+/// but those that leave something for later.
+fn only_later(field: &Field) -> bool {
+    #[cfg(feature = "incremental-delivery")]
+    let is_later = |name: &str| LaterDirective::named(name).is_some();
+    #[cfg(not(feature = "incremental-delivery"))]
+    let is_later = |_: &str| false;
+    let mut directives = field.directives.iter();
+    directives.all(|directive| is_later(&directive.node.name.node))
+}
+
 /// Works out how an object's field is had.
 fn plan_field(
     object: ObjectRef<'_>,
@@ -787,6 +810,8 @@ fn plan_field(
         types: 0,
         settled: Settled::default(),
         unwanted: AtomicU64::new(0),
+        #[cfg(feature = "incremental-delivery")]
+        streamed: None,
         field,
     };
     let field = &planned.field.node;
@@ -815,7 +840,7 @@ fn plan_field(
         }
         Found::Quick if plain && !place.guard => Source::Ready(place.slot),
         Found::Call | Found::Quick => Source::Call(place.slot),
-        Found::Batch if plain => Source::Batch(place.slot),
+        Found::Batch if only_later(field) => Source::Batch(place.slot),
         Found::Batch => Source::BatchOfOne(place.slot),
     };
     planned.parts = place.parts.into();

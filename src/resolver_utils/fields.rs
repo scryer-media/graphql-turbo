@@ -42,7 +42,7 @@ use crate::{
             finish_list, part_of, resolve_field,
         },
         layout::{HeldObject, Reader},
-        list::{FirstItems, begin_items},
+        list::{About, FirstItems, begin_items},
         output::{Call, Kind, Returned, Started, View, Waiting, resolver_error},
         pinned::{Lender, Row, TOGETHER_ALL, Together},
         plan::field_path,
@@ -1026,13 +1026,20 @@ impl<'a> Fields<'a> {
             Stage::Waits => return Ok(false),
             Stage::Done(value) => value,
             Stage::Text(value, stays) => {
-                if let Slot::Open(left) = std::mem::replace(&mut self.slots[at], Slot::Written) {
-                    left.keep(stays, &mut self.late.kept);
-                }
+                self.keep(at, stays);
                 value
             }
         };
         self.take_in(at, Came::Value(some(value)?), cx, set)
+    }
+
+    /// Keeps what is left of a field whose text is there.
+    #[cold]
+    #[inline(never)]
+    fn keep(&mut self, at: usize, stays: Stays) {
+        if let Slot::Open(left) = std::mem::replace(&mut self.slots[at], Slot::Written) {
+            left.keep(stays, &mut self.late.kept);
+        }
     }
 
     /// [`Fields::poll_slot`] for a field that has nothing but a resolver.
@@ -1657,10 +1664,8 @@ impl<'a> Open<'a> {
         }
         let polled = self.fields.poll(cx, &mut self.level, set, contexts);
         #[cfg(feature = "incremental-delivery")]
-        if set.scope.query_env.later.is_some()
-            && let Poll::Ready(Ok(value)) = polled
-        {
-            return self.stay(value, set);
+        if set.scope.query_env.later.is_some() {
+            return self.stay(polled, set);
         }
         polled
     }
@@ -1669,7 +1674,14 @@ impl<'a> Open<'a> {
     #[cfg(feature = "incremental-delivery")]
     #[cold]
     #[inline(never)]
-    fn stay<F: Form>(&mut self, value: Value, set: &Set<'a, F>) -> Poll<ServerResult<Value>> {
+    fn stay<F: Form>(
+        &mut self,
+        polled: Poll<ServerResult<Value>>,
+        set: &Set<'a, F>,
+    ) -> Poll<ServerResult<Value>> {
+        let Poll::Ready(Ok(value)) = polled else {
+            return polled;
+        };
         let kept = std::mem::take(&mut self.fields.late.kept);
         let parts = &set.plan.later;
         if parts.is_empty() && kept.is_empty() {
@@ -1727,7 +1739,7 @@ fn stay_at_once<'a, F: Form>(
     }
     let open = open.insert(Open::new(&set.scope, order, size_of_val(contexts)));
     open.fields.late = std::mem::take(late);
-    open.stay(value, set)
+    open.stay(Poll::Ready(Ok(value)), set)
 }
 
 /// Goes on with the first field that has to wait after all.
@@ -2021,7 +2033,7 @@ fn write_call(
 /// comes to this when there is an error in it.
 #[cold]
 fn settle(returned: Returned<'_>, ctx: &Context<'_>) -> Result<Value, Box<ServerError>> {
-    let mut future = Box::pin(finish(returned, ctx, None));
+    let mut future = Box::pin(finish(returned, ctx, About::default()));
     let polled = future
         .as_mut()
         .poll(&mut std::task::Context::from_waker(Waker::noop()));

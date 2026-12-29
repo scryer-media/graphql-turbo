@@ -15,7 +15,7 @@ use crate::{
         container::{Form, ObjectRef, OfRust, RustObject},
         fields::write_object_now,
         layout::{Shape, Slice},
-        list::{Items, Told},
+        list::{About, Items},
         output::{Kind, Leaf, Returned, View, Viewed, signed_fits, unsigned_fits},
         pinned::Pinned,
         stage::Staged,
@@ -67,8 +67,7 @@ pub(super) fn object_of<'a>(item: &View<'a>) -> Option<(ObjectRef<'a>, bool)> {
     Some((object, nullable))
 }
 
-/// Resolves a value with the selection set of its field. `$told` is what extensions
-/// are told of the items in it.
+/// Resolves a value with the selection set of its field, see [`About`] for `$about`.
 ///
 /// Values are in one another as deep as a query is, and all that is between two of
 /// them is on the stack once for each. So this is no function, and what is not for the
@@ -83,9 +82,9 @@ macro_rules! resolve_inside {
     (@future apart $future:expr) => {
         std::pin::pin!($crate::apart::apart(|| $future))
     };
-    ($how:ident: $view:expr, $ctx:expr, $field:expr, $told:expr) => {{
+    ($how:ident: $view:expr, $ctx:expr, $field:expr, $about:expr) => {{
         use $crate::resolver_utils::{container, fields, list, value};
-        let (view, ctx, field, told) = ($view, $ctx, $field, $told);
+        let (view, ctx, field, about) = ($view, $ctx, $field, $about);
         let (inside, nullable) = value::Inside::of(view);
         let result = match inside {
             value::Inside::Object(object) => {
@@ -96,12 +95,12 @@ macro_rules! resolve_inside {
             }
             value::Inside::Items(items) => {
                 let items = value::resolve_inside!(
-                    @future $how list::resolve_items(items, None, ctx, field, told)
+                    @future $how list::resolve_items(items, None, ctx, field, about)
                 );
                 items.await
             }
             value::Inside::Output(output) => {
-                container::resolve_output(output, ctx, field, told).await
+                container::resolve_output(output, ctx, field, about).await
             }
             value::Inside::Plain => value::plain_value(view, ctx, field),
         };
@@ -115,9 +114,9 @@ pub(super) async fn resolve_view<'a>(
     view: &'a View<'a>,
     ctx: &'a ContextSelectionSet<'a>,
     field: &'a Positioned<Field>,
-    told: Option<&'a Told<'a>>,
+    about: About<'a>,
 ) -> ServerResult<Value> {
-    resolve_inside!(apart: view, ctx, field, told)
+    resolve_inside!(apart: view, ctx, field, about)
 }
 
 /// `null` for an error in a value that may be that.
@@ -216,9 +215,9 @@ pub(crate) async fn resolve_returned(
     returned: &Returned<'_>,
     ctx: &ContextSelectionSet<'_>,
     field: &Positioned<Field>,
-    told: Option<&Told<'_>>,
+    about: About<'_>,
 ) -> ServerResult<Value> {
-    resolve_view(&returned.as_view(), ctx, field, told).await
+    resolve_view(&returned.as_view(), ctx, field, about).await
 }
 
 /// What became of writing a value.

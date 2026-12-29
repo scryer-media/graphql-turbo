@@ -24,7 +24,7 @@ use crate::{
     },
     custom_directive::BoxFuture,
     extensions::ResolveInfo,
-    parser::types::Field,
+    parser::types::{Field, plan::PlannedField},
     resolver_utils::{
         ObjectRef, WriteScope,
         container::OfRust,
@@ -33,7 +33,7 @@ use crate::{
         output::{Kind, List, View},
         pinned::{Batch, Lender},
         rows::{may_batch, resolve_list_rows},
-        stage::{Rests, Stage, Staged, Until},
+        stage::{Rests, Stage, Staged, Stays, Until},
         value::{
             BoxValue, FEW, Room, Wrote, object_of, or_null, resolve_inside, write_in, write_inner,
             write_leaf, write_view,
@@ -45,7 +45,8 @@ use crate::{
 use crate::{
     QueryEnv,
     delivery::PartContent,
-    resolver_utils::later::{Due, Later, Settled, Streamed, response_of, stay_list, streamed},
+    parser::types::plan::StreamPlan,
+    resolver_utils::later::{Due, Later, Settled, Streamed, response_of, stay_list},
 };
 
 /// The items of a list, however it keeps them.
@@ -95,6 +96,37 @@ pub(crate) struct Told<'a> {
     pub ty: &'a str,
     /// Which of the extensions are not told.
     pub unwanted: u32,
+}
+
+/// What there is to know of the value of a field that the value does not say.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct About<'a> {
+    /// What extensions are told of the items in it, if one wants to be.
+    pub(super) told: Option<&'a Told<'a>>,
+    /// How it is sent if it is a list. The lists in it are sent with their items.
+    #[cfg(feature = "incremental-delivery")]
+    pub(super) streamed: Option<&'a StreamPlan>,
+}
+
+impl<'a> About<'a> {
+    /// Of a field, the value of which is sent as the query says.
+    pub(super) fn of(planned: &'a PlannedField, told: Option<&'a Told<'a>>) -> Self {
+        #[cfg(not(feature = "incremental-delivery"))]
+        let _ = planned;
+        Self {
+            told,
+            #[cfg(feature = "incremental-delivery")]
+            streamed: planned.streamed.as_deref(),
+        }
+    }
+
+    /// Of a value that is sent as one.
+    pub(crate) fn told(told: &'a Told<'a>) -> Self {
+        Self {
+            told: Some(told),
+            ..Self::default()
+        }
+    }
 }
 
 /// What extensions are told of the items of a list.
@@ -150,10 +182,10 @@ impl<'a> ToldItems<'a> {
                 .map_err(|err| ctx.complete_error_path(err));
             // An error of the item itself is null by now if it may be that. This is one
             // of an extension.
-            let result = or_null(result, !told.ty.ends_with('!'), ctx);
-            match (result, work.rest()) {
-                (Ok(value), Some(rest)) => Ok(Box::pin(rest.goes_on(ctx.query_env, value)).await),
-                (result, _) => result,
+            let mut result = or_null(result, !told.ty.ends_with('!'), ctx);
+            match work.goes_on(&mut result) {
+                Some(rest) => rest.await,
+                None => result,
             }
         })
     }
@@ -450,18 +482,11 @@ impl Children for ItemTexts<'_> {
             };
             let waker = next.waker(self.passed + self.after.len());
             let mut cx = Context::from_waker(waker);
-            let stage = Lender::with(|lender| {
-                let poll = |future: &mut _| batch.poll(lender, future, &mut cx);
-                future.poll_with(self.scope.query_env, poll)
-            });
-            match stage {
+            match future.poll_with(self.scope.query_env, |future| {
+                Lender::with(|lender| batch.poll(lender, future, &mut cx))
+            }) {
                 Stage::Done(value) => self.add(value?).map_err(|err| *err)?,
-                Stage::Text(value, stays) => {
-                    let is_beside = !self.after.is_empty();
-                    self.add(value?).map_err(|err| *err)?;
-                    let number = is_beside.then(|| self.passed + self.after.len() - 1);
-                    self.kept.push(number, future.rest(stays));
-                }
+                Stage::Text(value, stays) => self.add_early(value, future, stays)?,
                 Stage::Waits => {
                     if self.after.is_empty() {
                         // Items of one type usually all wait, or none do.
@@ -488,14 +513,7 @@ impl Children for ItemTexts<'_> {
             Stage::Waits => return Ok(Turn::Waits),
             Stage::Done(value) => value?,
             Stage::Text(value, stays) => {
-                let empty = Item::Beside(Beside {
-                    at: 0,
-                    len: 0,
-                    items: 0,
-                });
-                if let Item::Waiting(future) = std::mem::replace(&mut self.after[at], empty) {
-                    self.kept.push(Some(number), future.rest(stays));
-                }
+                self.keep(at, stays);
                 value?
             }
         };
@@ -504,7 +522,38 @@ impl Children for ItemTexts<'_> {
     }
 }
 
-impl ItemTexts<'_> {
+impl<'a> ItemTexts<'a> {
+    /// Adds the next item, which is not done.
+    // Not where it is polled: what is in it may be as deep as the query.
+    #[cold]
+    #[inline(never)]
+    fn add_early(
+        &mut self,
+        value: ServerResult<Value>,
+        future: BoxValue<'a>,
+        stays: Stays,
+    ) -> ServerResult<()> {
+        let is_beside = !self.after.is_empty();
+        self.add(value?).map_err(|err| *err)?;
+        let number = is_beside.then(|| self.passed + self.after.len() - 1);
+        self.kept.push(number, future.rest(stays));
+        Ok(())
+    }
+
+    /// Keeps what is left of an item that waited, whose text is there.
+    #[cold]
+    #[inline(never)]
+    fn keep(&mut self, at: usize, stays: Stays) {
+        let empty = Item::Beside(Beside {
+            at: 0,
+            len: 0,
+            items: 0,
+        });
+        if let Item::Waiting(future) = std::mem::replace(&mut self.after[at], empty) {
+            self.kept.push(Some(self.passed + at), future.rest(stays));
+        }
+    }
+
     /// Takes the value of an item that waited. This is apart for the same reason.
     #[inline(never)]
     fn take(&mut self, at: usize, value: Value) -> Result<(), Box<ServerError>> {
@@ -599,13 +648,16 @@ pub(super) async fn resolve_items<'a>(
     begun: Option<FirstItems>,
     ctx: &'a ContextSelectionSet<'a>,
     field: &'a Positioned<Field>,
-    told: Option<&'a Told<'a>>,
+    about: About<'a>,
 ) -> ServerResult<Value> {
     #[cfg(feature = "incremental-delivery")]
     let all = items;
     #[cfg(feature = "incremental-delivery")]
     let streamed = match &ctx.query_env.later {
-        Some(_) => streamed(ctx, field)?.filter(|streamed| streamed.initial < all.len()),
+        Some(_) => {
+            let streamed = about.streamed.map(|it| Streamed::new(ctx.query_env, it));
+            streamed.filter(|streamed| streamed.initial < all.len())
+        }
         None => None,
     };
     #[cfg(feature = "incremental-delivery")]
@@ -617,7 +669,7 @@ pub(super) async fn resolve_items<'a>(
     let mut items_told = None;
     // Whether extensions are told of the items, or of what is in them.
     let hooks = extensions.has_resolve_hooks() && {
-        let told = told.filter(|told| extensions.tells(told.unwanted));
+        let told = about.told.filter(|told| extensions.tells(told.unwanted));
         items_told = told.map(|told| Box::new(ToldItems::of(*told)));
         items_told.is_some() || !field.node.selection_set.node.items.is_empty()
     };
@@ -683,10 +735,7 @@ pub(super) async fn resolve_items<'a>(
     texts.out.raw("]");
     #[cfg(feature = "incremental-delivery")]
     if streamed.is_some() || !texts.kept.is_empty() {
-        let out = std::mem::take(&mut texts.out);
-        let value = scope.finish(out)?;
-        texts.all = all;
-        return Box::pin(stay(value, texts, streamed)).await;
+        return stay(&mut texts, all, streamed).await;
     }
     scope.finish(texts.out)
 }
@@ -694,7 +743,31 @@ pub(super) async fn resolve_items<'a>(
 /// Gives the text of a list, and goes on with what is left: items that are not done, and
 /// those of a stream that were not begun.
 #[cfg(feature = "incremental-delivery")]
-async fn stay<'a>(
+#[cold]
+#[inline(never)]
+fn stay<'a>(
+    texts: &mut ItemTexts<'a>,
+    all: Items<'a>,
+    streamed: Option<Streamed<'a>>,
+) -> BoxFuture<'a, ServerResult<Value>> {
+    let value = texts.scope.finish(std::mem::take(&mut texts.out));
+    let next = ItemTexts {
+        all,
+        out: opened(),
+        in_text: 0,
+        after: VecDeque::new(),
+        passed: 0,
+        beside: None,
+        runs: 0,
+        kept: std::mem::take(&mut texts.kept),
+        room: Room::new(1, all.len()),
+        ..*texts
+    };
+    Box::pin(async move { go_on(value?, next, streamed).await })
+}
+
+#[cfg(feature = "incremental-delivery")]
+async fn go_on<'a>(
     value: Value,
     texts: ItemTexts<'a>,
     streamed: Option<Streamed<'a>>,
@@ -890,7 +963,8 @@ fn resolve_item<'a>(
     field: &'a Positioned<Field>,
 ) -> impl Future<Output = ServerResult<Value>> + Send + 'a {
     async move {
-        resolve_inside!(here: &item, &ctx, field, None).map_err(|err| ctx.complete_error_path(err))
+        resolve_inside!(here: &item, &ctx, field, About::default())
+            .map_err(|err| ctx.complete_error_path(err))
     }
 }
 
@@ -923,7 +997,8 @@ fn resolve_told_item<'a>(
     told: &'a ToldItems<'a>,
 ) -> impl Future<Output = ServerResult<Value>> + Send + 'a {
     async move {
-        let work = pin!(async { resolve_inside!(here: &item, &ctx, field, Some(&told.of_item)) });
+        let work =
+            pin!(async { resolve_inside!(here: &item, &ctx, field, About::told(&told.of_item)) });
         told.around(&ctx, field, work).await
     }
 }

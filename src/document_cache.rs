@@ -26,6 +26,12 @@ use crate::{
     },
 };
 
+#[cfg(feature = "incremental-delivery")]
+use crate::{
+    parser::types::plan::{InitialCount, LaterDirective},
+    resolver_utils::{count_of, initial_count},
+};
+
 mod conditions;
 mod kept;
 mod size;
@@ -366,10 +372,12 @@ impl Prepared {
 impl Prepared {
     /// The same operation with all of it in one response.
     pub(crate) fn in_one(self) -> Self {
-        let Some(in_one) = &self.operation.in_one else {
+        let Some(later) = &self.operation.later else {
             return self;
         };
-        let operation = in_one.get_or_init(|| Arc::new(self.operation.without_later()));
+        let operation = later
+            .in_one
+            .get_or_init(|| Arc::new(self.operation.without_later()));
         Self {
             operation: operation.clone(),
             known: self.known.clone(),
@@ -404,10 +412,22 @@ pub struct PreparedOperation {
     variables: DefinitionIndex,
     /// About how many bytes it takes beside the document it came from.
     size: AtomicUsize,
-    /// The same operation with all of it in one response, if this one has something that
-    /// comes later. It is made when a request asks for it.
+    /// Boxed, as few operations have something that comes later.
     #[cfg(feature = "incremental-delivery")]
-    in_one: Option<OnceLock<Arc<Self>>>,
+    later: Option<Box<HasLater>>,
+}
+
+/// What there is to know of an operation of which some comes later.
+#[cfg(feature = "incremental-delivery")]
+#[derive(Default)]
+struct HasLater {
+    /// The same operation with all of it in one response. It is made when a request asks for
+    /// it.
+    in_one: OnceLock<Arc<PreparedOperation>>,
+    /// The variables that say how many items of a list come first.
+    counts: Vec<Positioned<Name>>,
+    /// Where the query says something else than how many.
+    no_count: Option<Pos>,
 }
 
 impl PreparedOperation {
@@ -489,10 +509,17 @@ impl PreparedOperation {
         let variables = DefinitionIndex::new(&operation.node.variable_definitions);
         size += variables.size();
         #[cfg(feature = "incremental-delivery")]
-        let has_later = may_have_later && has_later(&operation.node.selection_set.node, &fragments);
+        let later = may_have_later
+            .then(|| HasLater::of(&operation.node.selection_set.node, &fragments))
+            .flatten()
+            .map(Box::new);
+        #[cfg(feature = "incremental-delivery")]
+        if let Some(later) = &later {
+            size += size_of::<HasLater>() + size_of_val(&*later.counts);
+        }
         Ok(Self {
             #[cfg(feature = "incremental-delivery")]
-            in_one: has_later.then(OnceLock::new),
+            later,
             name,
             operation,
             fragments,
@@ -520,7 +547,7 @@ impl PreparedOperation {
     fn size(&self) -> usize {
         let size = self.size.load(Ordering::Relaxed);
         #[cfg(feature = "incremental-delivery")]
-        let size = match self.in_one.as_ref().and_then(OnceLock::get) {
+        let size = match self.later.as_ref().and_then(|later| later.in_one.get()) {
             Some(in_one) => size + in_one.size(),
             None => size,
         };
@@ -530,7 +557,41 @@ impl PreparedOperation {
     /// Whether something in it comes later than the first response.
     #[cfg(feature = "incremental-delivery")]
     pub(crate) const fn has_later(&self) -> bool {
-        self.in_one.is_some()
+        self.later.is_some()
+    }
+
+    /// Checks how many items of its lists come first, once for each request: whether it then
+    /// gets them so or not, and whether there are such lists or not.
+    #[cfg(feature = "incremental-delivery")]
+    pub(crate) fn check_counts(&self, variables: &Variables) -> Result<(), ServerError> {
+        let Some(later) = &self.later else {
+            return Ok(());
+        };
+        let mut counts = later.counts.iter();
+        let wrong = counts.find(|name| self.count_of(variables, &name.node).is_none());
+        match later.no_count.or(wrong.map(|name| name.pos)) {
+            None => Ok(()),
+            Some(pos) => Err(ServerError::coded(
+                ErrorCode::BadUserInput,
+                "`initialCount` of `@stream` must be a number that is not negative.",
+                Some(pos),
+            )),
+        }
+    }
+
+    /// How many items a variable says. `None` if its value is something else.
+    #[cfg(feature = "incremental-delivery")]
+    pub(crate) fn count_of(&self, variables: &Variables, name: &Name) -> Option<usize> {
+        let value = variables.get(name).or_else(|| {
+            let default = &self.variable(name)?.node.default_value;
+            default.as_ref().map(|it| &it.node)
+        });
+        match value {
+            // Then the argument has its default.
+            None => Some(0),
+            Some(ConstValue::Number(number)) => count_of(number),
+            Some(_) => None,
+        }
     }
 
     /// The same without the directives that leave something for later.
@@ -557,7 +618,7 @@ impl PreparedOperation {
             fragments,
             variables,
             size: AtomicUsize::new(size),
-            in_one: None,
+            later: None,
         }
     }
 }
@@ -579,7 +640,7 @@ fn is_condition(directive: &Directive) -> bool {
 /// The directives that leave what they are on for later.
 #[cfg(feature = "incremental-delivery")]
 fn is_later(directive: &Directive) -> bool {
-    matches!(&*directive.name.node, "defer" | "stream")
+    LaterDirective::named(&directive.name.node).is_some()
 }
 
 /// What there is of a selection set if nothing in it comes later, `None` if that is this
@@ -627,33 +688,50 @@ fn without_later(selection_set: &SelectionSet, size: &mut usize) -> Option<Selec
     })
 }
 
-/// Whether something that an operation leads to is deferred or streamed. It does not lead to
-/// the fragments that only others spread.
 #[cfg(feature = "incremental-delivery")]
-fn has_later(
-    operation: &SelectionSet,
-    fragments: &IndexMap<Name, Positioned<FragmentDefinition>>,
-) -> bool {
-    let mut seen = HashSet::default();
-    let mut next = vec![operation];
-    while let Some(selection_set) = next.pop() {
-        for selection in &selection_set.items {
-            let mut directives = selection.node.directives().iter();
-            if directives.any(|directive| is_later(&directive.node)) {
-                return true;
-            }
-            next.extend(match &selection.node {
-                Selection::Field(field) => Some(&field.node.selection_set.node),
-                Selection::InlineFragment(fragment) => Some(&fragment.node.selection_set.node),
-                Selection::FragmentSpread(spread) => {
-                    let name = &spread.node.fragment_name.node;
-                    let fragment = fragments.get(name).filter(|_| seen.insert(name));
-                    fragment.map(|fragment| &fragment.node.selection_set.node)
+impl HasLater {
+    /// Goes through all that an operation leads to. That is not a fragment that only others
+    /// spread. `None` if nothing is deferred or streamed.
+    fn of(
+        operation: &SelectionSet,
+        fragments: &IndexMap<Name, Positioned<FragmentDefinition>>,
+    ) -> Option<Self> {
+        let mut later: Option<Self> = None;
+        let mut seen = HashSet::default();
+        let mut next = vec![operation];
+        while let Some(selection_set) = next.pop() {
+            for selection in &selection_set.items {
+                for directive in selection.node.directives() {
+                    if let Some(kind) = LaterDirective::named(&directive.node.name.node) {
+                        let later = later.get_or_insert_with(Self::default);
+                        if kind == LaterDirective::Stream {
+                            later.add(directive);
+                        }
+                    }
                 }
-            });
+                next.extend(match &selection.node {
+                    Selection::Field(field) => Some(&field.node.selection_set.node),
+                    Selection::InlineFragment(fragment) => Some(&fragment.node.selection_set.node),
+                    Selection::FragmentSpread(spread) => {
+                        let name = &spread.node.fragment_name.node;
+                        let fragment = fragments.get(name).filter(|_| seen.insert(name));
+                        fragment.map(|fragment| &fragment.node.selection_set.node)
+                    }
+                });
+            }
+        }
+        later
+    }
+
+    fn add(&mut self, stream: &Positioned<Directive>) {
+        match initial_count(&stream.node) {
+            Some(InitialCount::Literal(_)) => {}
+            Some(InitialCount::Variable(name)) => {
+                self.counts.push(Positioned::new(name, stream.pos));
+            }
+            None => self.no_count = self.no_count.or(Some(stream.pos)),
         }
     }
-    false
 }
 
 /// Whether something in it can be skipped.

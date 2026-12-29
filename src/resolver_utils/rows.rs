@@ -32,7 +32,7 @@ use crate::{
         WriteScope,
         container::{FieldFuture, ObjectRef, OfRust, Way, any_part_of, resolve_field},
         fields::{begin_field, end_object, note_size, write_held, write_quick},
-        list::Items,
+        list::{About, Items},
         output::{Kind, View},
         pinned::pin,
         stage::{Rests, Stage, Staged, Stays},
@@ -49,7 +49,7 @@ use {
         PathSegment, Response,
         context::QueryEnv,
         delivery::PartContent,
-        parser::types::plan::Part,
+        parser::types::plan::{Part, StreamPlan},
         resolver_utils::{
             later::{Due, Later, Settled, Streamed, Told, resolve_part, response_of, stay_list},
             stage::give,
@@ -190,9 +190,21 @@ struct Place<'a> {
     base: ContextBase<'a, &'a Positioned<Field>>,
     /// The path of the field in each row.
     paths: Paths<'a>,
+    /// How the value of each row is sent, if that is a list.
+    #[cfg(feature = "incremental-delivery")]
+    streamed: Option<&'a StreamPlan>,
 }
 
 impl<'a> Place<'a> {
+    /// Extensions are told of no field that is resolved for many rows.
+    fn about(&self) -> About<'a> {
+        About {
+            told: None,
+            #[cfg(feature = "incremental-delivery")]
+            streamed: self.streamed,
+        }
+    }
+
     fn scope(&self) -> WriteScope<'a> {
         WriteScope::new(&self.base)
     }
@@ -660,6 +672,8 @@ pub(super) fn resolve_list_rows<'a>(
                 #[cfg(feature = "incremental-delivery")]
                 end: None,
             },
+            #[cfg(feature = "incremental-delivery")]
+            streamed: None,
         };
         let scope = place.scope();
         let mut rows = resolve_rows(items, None, place);
@@ -731,6 +745,7 @@ fn send_rows<'a>(
                 of: &paths,
                 at: &at,
             },
+            streamed: None,
         };
         let scope = place.scope();
         let rows = resolve_rows(items, Some(&at), place);
@@ -971,6 +986,8 @@ async fn call_batch<'a>(batch: Batch<'a>, some: Option<&[u32]>, ctx: &'a Context
     let place = Place {
         base: ctx.clone(),
         paths,
+        #[cfg(feature = "incremental-delivery")]
+        streamed: planned.streamed.as_deref(),
     };
     resolve_rows(values, which, place).inside().await
 }
@@ -1077,6 +1094,11 @@ impl<'a> Each<'a> for EachValue<'a> {
             out.null();
             return Wrote::Done;
         }
+        // Its text is not all of it.
+        #[cfg(feature = "incremental-delivery")]
+        if self.place.streamed.is_some() {
+            return Wrote::Waits;
+        }
         let scope = self.place.scope();
         if write_leaf(&view, &scope, out) {
             return Wrote::Done;
@@ -1091,10 +1113,10 @@ impl<'a> Each<'a> for EachValue<'a> {
     fn start(&self, at: usize) -> BoxValue<'a> {
         let (items, field) = (self.items, self.place.base.item);
         let index = item_of(self.which, at);
-        let ctx = self.place.context(at);
+        let (ctx, about) = (self.place.context(at), self.place.about());
         Staged::new(pin(async move {
             let value = items.at(index);
-            resolve_view(&value, &ctx, field, None)
+            resolve_view(&value, &ctx, field, about)
                 .await
                 .map_err(|err| ctx.complete_error_path(err))
         }))
@@ -1575,6 +1597,7 @@ fn send_part<'a>(
                 of: &place.paths,
                 at: &at,
             },
+            streamed: None,
         };
         let all = Rows {
             some: None,

@@ -28,7 +28,7 @@ use futures_util::future::BoxFuture;
 use crate::{
     ServerResult, Value,
     context::QueryEnv,
-    resolver_utils::{pinned::Pinned, rows::Column},
+    resolver_utils::{pin, pinned::Pinned, rows::Column},
 };
 
 /// How far a future is after it was polled.
@@ -43,7 +43,7 @@ pub(crate) enum Stage<T> {
 
 impl<T> Stage<T> {
     /// The same with what `with` makes of the value.
-    #[inline(always)]
+    #[inline]
     pub(super) fn map<U>(self, with: impl FnOnce(T) -> U) -> Stage<U> {
         match self {
             Self::Waits => Stage::Waits,
@@ -95,6 +95,23 @@ impl Text for Value {
 
     fn is_null(&self) -> bool {
         matches!(self, Self::Null)
+    }
+}
+
+/// The text of a field, `None` if it has no value.
+impl Text for Option<Value> {
+    #[cfg(feature = "incremental-delivery")]
+    fn into_early(self) -> Early {
+        Early::Value(self.unwrap_or_default())
+    }
+
+    #[cfg(feature = "incremental-delivery")]
+    fn from_early(early: Early) -> Option<Self> {
+        Value::from_early(early).map(Some)
+    }
+
+    fn is_null(&self) -> bool {
+        self.as_ref().is_none_or(Text::is_null)
     }
 }
 
@@ -153,7 +170,10 @@ impl Gives for Column {
 }
 
 /// How far something is that was polled just now, and nothing else since.
-#[inline(always)]
+///
+/// This and [`Stage::map`] are after a poll, so without optimizations what they take of the
+/// stack is not there while the fields inside of this one are resolved.
+#[inline]
 fn stage_of<T: Gives>(polled: Poll<T>, env: &QueryEnv) -> Stage<T> {
     match polled {
         Poll::Ready(value) => Stage::Done(value),
@@ -208,7 +228,8 @@ where
 {
     #[inline(always)]
     pub(crate) fn poll_stage(&mut self, cx: &mut Context<'_>, env: &QueryEnv) -> Stage<P::Output> {
-        self.poll_with(env, |future| Pin::new(future).poll(cx))
+        let polled = Pin::new(&mut self.0).poll(cx);
+        stage_of(polled, env)
     }
 
     /// The same for one that is not polled with its waker alone.
@@ -218,7 +239,8 @@ where
         env: &QueryEnv,
         poll: impl FnOnce(&mut P) -> Poll<P::Output>,
     ) -> Stage<P::Output> {
-        stage_of(poll(&mut self.0), env)
+        let polled = poll(&mut self.0);
+        stage_of(polled, env)
     }
 
     /// Waits for its text, or its value.
@@ -338,6 +360,17 @@ pub(super) async fn step_aside() {
     .await;
 }
 
+/// What a field or an item goes on with after its hooks.
+type GoesOn<'e, T> = Pinned<dyn Future<Output = ServerResult<T>> + Send + 'e>;
+
+fn goes_on<'e, P, T>(env: &'e QueryEnv, text: T, rest: Rest<P>) -> GoesOn<'e, T>
+where
+    P: Future + Unpin + Send + 'e,
+    T: Text + Send + 'e,
+{
+    pin(async move { Ok(rest.goes_on(env, text).await) })
+}
+
 /// The future of a field or an item as its hooks see it: it is done once the text is there.
 /// This is the only way from a [`Staged`] to a [`Future`] that others may wait for.
 pub(super) struct Until<'e, P> {
@@ -358,11 +391,19 @@ where
         }
     }
 
-    /// What is left once the hooks are done. [`Rest::goes_on`] is to have what they made of
-    /// the text.
-    pub(super) fn rest(self) -> Option<Rest<P>> {
-        let Self { future, stays, .. } = self;
-        stays.map(|stays| future.rest(stays))
+    /// What is left once the hooks are done, which made this of the text. It ends with
+    /// what the field or the item does.
+    // Made here, as the frame that it is awaited in is there while the hooks run.
+    #[inline]
+    pub(super) fn goes_on<T>(self, made: &mut ServerResult<T>) -> Option<GoesOn<'e, T>>
+    where
+        P: Send + 'e,
+        T: Text + Send + 'e,
+    {
+        let Self { env, future, stays } = self;
+        let made = made.as_mut().ok().filter(|_| stays.is_some())?;
+        let text = std::mem::take(made);
+        stays.map(|stays| goes_on(env, text, future.rest(stays)))
     }
 }
 

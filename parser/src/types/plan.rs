@@ -17,6 +17,8 @@ use std::{
 use graphql_turbo_value::Key;
 
 use super::Field;
+#[cfg(feature = "incremental-delivery")]
+use crate::Name;
 use crate::Positioned;
 
 /// The plans of one selection set: one per type of object it was run on.
@@ -102,6 +104,49 @@ pub struct Plan {
 pub struct Part {
     pub label: Option<String>,
     pub plan: Plan,
+}
+
+/// The directives that leave what they are on for later.
+#[cfg(feature = "incremental-delivery")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LaterDirective {
+    Defer,
+    Stream,
+}
+
+#[cfg(feature = "incremental-delivery")]
+impl LaterDirective {
+    #[must_use]
+    pub fn named(name: &str) -> Option<Self> {
+        match name {
+            "defer" => Some(Self::Defer),
+            "stream" => Some(Self::Stream),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Defer => "defer",
+            Self::Stream => "stream",
+        }
+    }
+}
+
+/// How the list of a field is sent item by item.
+#[cfg(feature = "incremental-delivery")]
+pub struct StreamPlan {
+    pub label: Option<String>,
+    /// How many items come first.
+    pub initial: InitialCount,
+}
+
+#[cfg(feature = "incremental-delivery")]
+pub enum InitialCount {
+    Literal(usize),
+    /// What a variable says, which another request may have another value for.
+    Variable(Name),
 }
 
 pub const NOT_IMMEDIATE: u8 = 0;
@@ -230,6 +275,9 @@ pub struct PlannedField {
     /// Which extensions of the schema do not want to be told of the field. Half of
     /// the bits say which were asked.
     pub unwanted: AtomicU64,
+    /// Boxed, as few fields have one.
+    #[cfg(feature = "incremental-delivery")]
+    pub streamed: Option<Box<StreamPlan>>,
 }
 
 #[cfg(feature = "grow-stack")]

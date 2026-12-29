@@ -993,6 +993,35 @@ fn number_of_a_stream_from_a_variable() {
     );
 }
 
+/// Whoever asks, the first time or again, in parts or not.
+#[test]
+fn a_number_of_a_stream_that_is_wrong() {
+    let schema = schema();
+    let refused = r#"{"errors":[{"message":"`initialCount` of `@stream` must be a number that is not negative.""#;
+    for query in [
+        "{ nums(count: 2) @stream(initialCount: -1) }",
+        "query($n: Int! = 1) { ...F } \
+         fragment F on Query { nums(count: 2) @stream(initialCount: $n) }",
+        // It is so whether there is such a list or not.
+        "query($n: Int! = 1) { nodes(count: 0) { nums @stream(initialCount: $n) } }",
+    ] {
+        for _ in 0..2 {
+            let request =
+                || Request::new(query).variables(Variables::from_value(value!({ "n": -1 })));
+            let mut all: Vec<_> = now(schema.execute_stream(request()).collect());
+            all.push(now(schema.execute(request())));
+            match now(schema.execute_batch(BatchRequest::Batch(vec![request()]))) {
+                BatchResponse::Batch(batch) => all.extend(batch),
+                BatchResponse::Single(_) => panic!("a batch has the responses of a batch"),
+            }
+            assert_eq!(all.len(), 3);
+            for response in &all {
+                assert!(text(response).starts_with(refused), "{}", text(response));
+            }
+        }
+    }
+}
+
 #[test]
 fn the_schema_has_the_directives() {
     let query = "{ __schema { directives { name locations isRepeatable \
@@ -1137,6 +1166,15 @@ mod rows {
             let row = |of: &&Self| Some(row(&of.gates, &of.calls, of.id * 10));
             rows.iter().map(row).collect()
         }
+        #[graphql(batch)]
+        async fn kids(rows: &[&Self]) -> Vec<Vec<Option<Row>>> {
+            called(rows, "kids");
+            let kids = |of: &&Self| {
+                let kid = |at| Some(row(&of.gates, &of.calls, of.id * 10 + at));
+                (0..2).map(kid).collect()
+            };
+            rows.iter().map(kids).collect()
+        }
         #[graphql(batch, guard = "NotTheSecond(self.id)")]
         async fn guarded(rows: &[&Self]) -> Vec<Option<Row>> {
             called(rows, "guarded");
@@ -1170,6 +1208,10 @@ mod rows {
         async fn rows(&self, count: i32) -> Vec<Option<Row>> {
             let row = |id| Some(row(&self.0, &self.1, id));
             (1..=count).map(row).collect()
+        }
+        async fn grid(&self) -> Vec<Vec<Option<Row>>> {
+            let row = |id| Some(row(&self.0, &self.1, id));
+            vec![vec![row(1), row(2)], vec![row(3)]]
         }
         async fn all(&self, count: i32) -> Vec<Row> {
             (1..=count).map(|id| row(&self.0, &self.1, id)).collect()
@@ -1396,6 +1438,34 @@ mod rows {
         );
         run.ends();
         were(&calls, &["total 1 2", "total 3 4"]);
+    }
+
+    /// A resolver for many objects gives a list for each, and each is a stream of its own.
+    #[test]
+    fn a_stream_of_each_row() {
+        let (mut run, calls) =
+            of("{ rows(count: 2) { kids @stream(initialCount: 1, label: \"k\") { id } } }");
+        run.sends(
+            r#"{"data":{"rows":[{"kids":[{"id":10}]},{"kids":[{"id":20}]}]},"pending":[{"id":"0","path":["rows",0,"kids"],"label":"k"},{"id":"1","path":["rows",1,"kids"],"label":"k"}],"hasNext":true}"#,
+        );
+        run.sends(
+            r#"{"incremental":[{"id":"0","items":[{"id":11}]},{"id":"1","items":[{"id":21}]}],"completed":[{"id":"0"},{"id":"1"}],"hasNext":false}"#,
+        );
+        run.ends();
+        were(&calls, &["kids 1 2"]);
+    }
+
+    /// The lists in a list are sent as its items.
+    #[test]
+    fn a_stream_of_lists() {
+        let (mut run, _) = of("{ grid @stream(initialCount: 1) { id } }");
+        run.sends(
+            r#"{"data":{"grid":[[{"id":1},{"id":2}]]},"pending":[{"id":"0","path":["grid"]}],"hasNext":true}"#,
+        );
+        run.sends(
+            r#"{"incremental":[{"id":"0","items":[[{"id":3}]]}],"completed":[{"id":"0"}],"hasNext":false}"#,
+        );
+        run.ends();
     }
 
     #[test]

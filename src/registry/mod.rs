@@ -40,6 +40,8 @@ pub use types::{
 };
 
 pub use crate::model::{__DirectiveLocation, location_traits};
+#[cfg(feature = "incremental-delivery")]
+use crate::parser::types::plan::LaterDirective;
 #[cfg(feature = "resolvers")]
 use crate::parser::types::plan::QueryField;
 use crate::{
@@ -688,14 +690,18 @@ impl Registry {
             ("initialCount", "Int!", Some("0")),
         ];
         add(
-            "defer",
+            LaterDirective::Defer.name(),
             vec![
                 __DirectiveLocation::FRAGMENT_SPREAD,
                 __DirectiveLocation::INLINE_FRAGMENT,
             ],
             &arguments[..2],
         );
-        add("stream", vec![__DirectiveLocation::FIELD], &arguments);
+        add(
+            LaterDirective::Stream.name(),
+            vec![__DirectiveLocation::FIELD],
+            &arguments,
+        );
     }
 
     fn add_system_types(&mut self) {

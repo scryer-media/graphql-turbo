@@ -1002,6 +1002,7 @@ async fn prepare_request(
             );
             return Err(err.into());
         }
+        prepared.check_counts(&request.variables)?;
         if request.single_response {
             prepared = prepared.in_one();
         } else {

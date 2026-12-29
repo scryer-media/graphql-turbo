@@ -21,7 +21,7 @@ use crate::{
     ServerResult, Value,
     base::{EventStream, ResolverError},
     parser::types::Field,
-    resolver_utils::{Assured, AssuredThen, Output, Returned, Sent, Told, resolve_returned},
+    resolver_utils::{About, Assured, AssuredThen, Output, Returned, Sent, Told, resolve_returned},
 };
 
 /// The events of a field.
@@ -60,7 +60,7 @@ impl EventKind for Typed {
         field: &'a Positioned<Field>,
         told: &'a Told<'_>,
     ) -> impl Future<Output = ServerResult<Value>> + Send + 'a {
-        resolve_returned(event, ctx, field, Some(told))
+        resolve_returned(event, ctx, field, About::told(told))
     }
 }
 
