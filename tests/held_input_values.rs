@@ -41,10 +41,32 @@ struct Large {
     numbers: Vec<i32>,
 }
 
+/// To look at one counts for three values, although nothing is written of it.
+#[derive(InputObject)]
+#[allow(dead_code)]
+struct Wide {
+    a: Option<i32>,
+    b: Option<i32>,
+    c: Option<i32>,
+    d: Option<i32>,
+    e: Option<i32>,
+    f: Option<i32>,
+    g: Option<i32>,
+    h: Option<i32>,
+    i: Option<i32>,
+    j: Option<i32>,
+    k: Option<i32>,
+    l: Option<i32>,
+}
+
 struct Node;
 
 #[Object]
 impl Node {
+    async fn wide(&self, of: Vec<Wide>) -> usize {
+        of.len()
+    }
+
     async fn large(&self, of: Vec<Large>) -> usize {
         of.iter().map(|it| it.numbers.len()).sum()
     }
@@ -235,24 +257,132 @@ async fn a_longer_text_does_not_allow_more_values() {
     }
 }
 
-/// Nobody counted the items of such a document. There are no more than a document may have.
+/// Such a document is counted when it is set, whatever the text next to it says.
 #[tokio::test]
-async fn a_document_of_the_server_has_no_more_items_than_it_may_have() {
-    let query = "query($of: [Int!]!) { nodes(n: 100) { sumLater(of: $of) } }";
-    let schema = build()
-        .limit_input_values(LOW)
-        .limit_document_items(3_000)
-        .finish()
-        .unwrap();
-    let calls = Calls::default();
-    let variables = Variables::from_value(value!({ "of": (vec![1; 999]) }));
-    let mut request = Request::new(format!("{query}{}", " ".repeat(200_000)));
-    request.set_parsed_query(parser::parse_query(query).unwrap());
-    let request = request.variables(variables).data(calls.clone());
-    let response = schema.execute(request).await;
-    assert_eq!(code(&response), Some(ErrorCode::TooManyInputValues));
-    // 10, 3,000 and the 1,000 of the variable.
-    assert_eq!(calls.count(), 4);
+async fn a_document_of_the_server_has_its_items() {
+    let schema = build().limit_input_values(LOW).finish().unwrap();
+    let most = LOW + ITEMS;
+    let refused = Some(ErrorCode::TooManyInputValues);
+    for text in [String::new(), format!("{TWO_LISTS}{}", " ".repeat(200_000))] {
+        for (values, code) in [(most, None), (most + 1, refused)] {
+            let mut request = Request::new(&*text);
+            request.set_parsed_query(parser::parse_query(TWO_LISTS).unwrap());
+            let length = text.len();
+            assert_eq!(
+                hold_two(&schema, request, values).await,
+                code,
+                "{length} {values}"
+            );
+        }
+    }
+}
+
+/// What an extension does instead of parsing the text, or after that.
+#[derive(Clone, Copy, Debug)]
+enum Gives {
+    /// A document of its own.
+    Another,
+    /// A document of its own, and the text was parsed.
+    AnotherAfterParsing,
+    /// The one that was parsed.
+    Same,
+}
+
+impl extensions::ExtensionFactory for Gives {
+    fn create(&self) -> Arc<dyn extensions::Extension> {
+        Arc::new(*self)
+    }
+}
+
+impl extensions::Extension for Gives {
+    fn parse_query<'a>(
+        &'a self,
+        ctx: &'a extensions::ExtensionContext<'_>,
+        query: &'a str,
+        variables: &'a Variables,
+        next: extensions::NextParseQuery<'a>,
+    ) -> futures_util::future::BoxFuture<'a, ServerResult<Arc<parser::types::ExecutableDocument>>>
+    {
+        Box::pin(async move {
+            let another = || Arc::new(parser::parse_query(TWO_LISTS).unwrap());
+            match self {
+                Self::Another => Ok(another()),
+                Self::AnotherAfterParsing => {
+                    next.run(ctx, query, variables).await?;
+                    Ok(another())
+                }
+                Self::Same => next.run(ctx, query, variables).await,
+            }
+        })
+    }
+}
+
+/// The items are those of the document that runs, also if an extension gives it.
+#[tokio::test]
+async fn a_document_of_an_extension_has_its_items() {
+    let refused = Some(ErrorCode::TooManyInputValues);
+    let most = LOW + ITEMS;
+    let spaces = format!("{TWO_LISTS}{}", " ".repeat(200_000));
+    let items = format!("{{ {} }}", "__typename ".repeat(1_000));
+    for (gives, text) in [
+        (Gives::Another, &spaces),
+        (Gives::AnotherAfterParsing, &items),
+        (Gives::Same, &spaces),
+    ] {
+        let schema = build().extension(gives).limit_input_values(LOW);
+        let schema = schema.finish().unwrap();
+        for (values, code) in [(most, None), (most + 1, refused)] {
+            let request = Request::new(text);
+            assert_eq!(
+                hold_two(&schema, request, values).await,
+                code,
+                "{gives:?} {values}"
+            );
+        }
+    }
+}
+
+/// So many of the same request in a batch are refused with so many times the limit where one
+/// alone is, whatever refuses it: they may have what each of them may have, and no more.
+#[tokio::test]
+async fn a_batch_may_have_what_its_requests_may_have() {
+    let numbers = value!({ "of": (vec![1; 30]) });
+    let objects = value!({ "of": (vec![value!({}); 10]) });
+    let written = format!("{{ nodes(n: 0) {{ wide(of: [{}]) }} }}", "{} ".repeat(10));
+    for (query, variables) in [
+        // By a resolver.
+        (TWO_LISTS, numbers),
+        // By the check of the variables. No resolver reads them.
+        (
+            "query($of: [Wide!]!) { nodes(n: 0) { wide(of: $of) } }",
+            objects,
+        ),
+        // By the validation.
+        (&*written, value!({})),
+    ] {
+        let mut codes = Vec::new();
+        for limit in 0..50 {
+            let request = || {
+                let variables = Variables::from_value(variables.clone());
+                let request = Request::new(query).variables(variables);
+                request.data(Calls::default())
+            };
+            let schema = |limit| build().limit_input_values(limit).finish().unwrap();
+            let alone = code(&schema(limit).execute(request()).await);
+            codes.push(alone);
+            for count in [1, 3] {
+                let batch = BatchRequest::Batch((0..count).map(|_| request()).collect());
+                let response = schema(limit * count).execute_batch(batch).await;
+                let BatchResponse::Batch(responses) = response else {
+                    panic!("one response");
+                };
+                let code = responses.iter().find_map(code);
+                assert_eq!(code, alone, "{count} of {query} with {limit}");
+            }
+        }
+        let refused = Some(ErrorCode::TooManyInputValues);
+        assert_eq!((codes[0], codes[49]), (refused, None), "{query}");
+    }
 }
 
 /// A batch has what its requests bring, and no more if their texts are longer.

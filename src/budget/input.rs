@@ -3,38 +3,49 @@
 
 //! The input values that are read.
 
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use graphql_turbo_value::{Value as InputValue, Variables};
 
 use super::{
-    BatchValues, Counters, Meter, Requested, ValueMeter,
+    Batch, BatchValues, Counters, Requested, ValueMeter,
     weight::{literal_weight, literal_weight_of_items, weight, weight_of_items},
 };
 use crate::{ErrorCode, Pos, ServerError, Value, error::InputErrorParts};
 
-impl<'a> Meter<'a> {
-    /// Notes what a request has itself, for each of the steps that reads it: the
-    /// check of the variables, the validation, and the fields. Its document has `own_items`:
-    /// each value that is written there is one of them, and what is none of them, such as
-    /// spaces and comments, allows nothing.
+impl Requested {
+    /// Notes how many items the document of a request has that is not in a batch, for a step
+    /// that reads its input values. Each value that is written there is one of them, and what
+    /// is none of them, such as spaces and comments, allows nothing.
     ///
-    /// The variables are only counted for a batch. Otherwise the [`Values`] have them,
-    /// as hardly any request gets as far as the limit without them.
-    // Without a batch it is little more than one store, which takes less than a call.
+    /// The variables are not counted here. The [`Values`] have them, as hardly any request
+    /// gets as far as the limit without them.
     #[inline]
-    pub(crate) fn add_own_values(self, own_items: u32, variables: &Variables) {
-        let own_values = &self.requested.own_values;
-        let fit = |own| u32::try_from(own).unwrap_or(u32::MAX);
-        if self.is_shared {
-            let own = fit((own_items as usize).saturating_add(weight_of_all(variables)));
-            let add = |others: u32| Some(others.saturating_add(own));
-            // It never fails.
-            let _ = own_values.fetch_update(Ordering::Relaxed, Ordering::Relaxed, add);
-        } else {
-            own_values.store(own_items, Ordering::Relaxed);
-        }
+    pub(crate) fn set_own_values(&self, own_items: u32) {
+        self.own_values.store(own_items, Ordering::Relaxed);
     }
+}
+
+impl Batch {
+    /// Notes what one of its requests has itself, before the first step that reads it: the
+    /// items of its document, and its variables. This is done once for each request, as all
+    /// steps go by the same number, each with a count of its own.
+    pub(crate) fn add_own_values(&self, own_items: u32, variables: &Variables) {
+        let own = (own_items as usize).saturating_add(weight_of_all(variables));
+        let own = u32::try_from(own).unwrap_or(u32::MAX);
+        let add = |others: u32| Some(others.saturating_add(own));
+        let own_values = &self.requested.own_values;
+        // It never fails.
+        let _ = own_values.fetch_update(Ordering::Relaxed, Ordering::Relaxed, add);
+    }
+}
+
+/// What reads input values before the fields do. Each has the whole limit.
+#[derive(Clone, Copy)]
+pub(crate) enum Step {
+    /// The check of the variables.
+    Variables,
+    Validation,
 }
 
 impl<'a> ValueMeter<'a> {
@@ -55,13 +66,21 @@ impl<'a> ValueMeter<'a> {
     /// own. They are not kept, so this is for the time that it takes: all of them count, also
     /// those that are gone.
     #[inline]
-    pub(crate) fn step_values(self, limit: usize, variables: &'a Variables) -> Values<'a> {
+    pub(crate) fn step_values(
+        self,
+        step: Step,
+        limit: usize,
+        variables: &'a Variables,
+    ) -> Values<'a> {
         let of = match self.batch {
             None => {
                 self.own.sure_values.store(limit, Ordering::Relaxed);
                 Of::Step(variables)
             }
-            Some(batch) => Of::BatchStep(batch),
+            Some(batch) => Of::BatchStep(match step {
+                Step::Variables => &batch.checked,
+                Step::Validation => &batch.validated,
+            }),
         };
         Values {
             of,
@@ -85,16 +104,17 @@ pub(crate) struct Values<'a> {
 }
 
 /// What reads the values that [`Values`] count, and with what else they count. For a request
-/// that is not in a batch that is with its variables, which [`Meter::add_own_values`] did not
-/// count for it.
+/// that is not in a batch that is with its variables, which nobody counted for it
+/// yet.
 #[derive(Copy, Clone)]
 enum Of<'a> {
     Nobody,
     Fields(&'a Variables),
-    /// See [`Meter::step_values`].
+    /// See [`ValueMeter::step_values`].
     Step(&'a Variables),
     BatchFields(&'a BatchValues),
-    BatchStep(&'a BatchValues),
+    /// With how many the step has read for all requests.
+    BatchStep(&'a AtomicUsize),
 }
 
 impl<'a> Of<'a> {
@@ -205,8 +225,8 @@ impl Values<'_> {
         values: usize,
         count: usize,
     ) -> bool {
-        if let Of::BatchStep(batch) = self.of {
-            batch.checked.fetch_add(count, Ordering::Relaxed);
+        if let Of::BatchStep(read) = self.of {
+            read.fetch_add(count, Ordering::Relaxed);
         }
         let values = self.in_all(counters, values);
         let may_have = !self.is_beyond(requested, values);
@@ -232,7 +252,7 @@ impl Values<'_> {
                 let of_all = batch.held.load(Ordering::Relaxed);
                 of_all.saturating_sub(held).saturating_add(values)
             }
-            Of::BatchStep(batch) => batch.checked.load(Ordering::Relaxed),
+            Of::BatchStep(read) => read.load(Ordering::Relaxed),
         }
     }
 
@@ -263,7 +283,7 @@ impl Values<'_> {
             let values = match self.of {
                 Of::Nobody => 0,
                 Of::Step(_) => counters.values.load(Ordering::Relaxed),
-                Of::BatchStep(batch) => batch.checked.load(Ordering::Relaxed),
+                Of::BatchStep(read) => read.load(Ordering::Relaxed),
                 Of::BatchFields(batch) => batch.most.load(Ordering::Relaxed),
                 Of::Fields(_) => {
                     let most = counters.sure_values.load(Ordering::Relaxed);

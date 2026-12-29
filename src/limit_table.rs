@@ -485,7 +485,7 @@ macro_rules! limit_table {
                 /// A field whose arguments take more has an error with the code
                 /// [`ErrorCode::TooManyInputValues`](crate::ErrorCode::TooManyInputValues), and
                 /// the request is refused if its validation does. The requests of a batch
-                /// count together.
+                /// count together in each of these, and may have the limit once and what each of them brings.
                 ///
                 /// ```
                 /// use graphql_turbo::*;
