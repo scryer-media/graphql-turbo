@@ -473,6 +473,8 @@ changes of 1.0.0 to make as well. The
   the text of an error are there with `Logger::with_options`.
 - `ApolloTracing` measures with a clock that is never set back. `startTime` and `endTime` are
   the time of day as before, and each `duration` is a number, never `null` or negative.
+- The feature `apollo_tracing` does not build `chrono` any more. `startTime` and `endTime` of
+  `ApolloTracing` end in `Z`, and ended in `+00:00`.
 
 ### Fixed
 

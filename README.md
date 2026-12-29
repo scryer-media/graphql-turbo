@@ -198,7 +198,7 @@ The **adds** column is what a feature costs to build. It is what the feature add
 
 | feature                        | enables                                                                                                                                                                                       |    adds |
 | :----------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------: |
-| **`apollo_tracing`**           | Enable the [Apollo tracing extension](https://docs.rs/graphql-turbo/latest/graphql_turbo/extensions/struct.ApolloTracing.html).                                                               |    13.1 |
+| **`apollo_tracing`**           | Enable the [Apollo tracing extension](https://docs.rs/graphql-turbo/latest/graphql_turbo/extensions/struct.ApolloTracing.html).                                                               |     0.5 |
 | **`big-numbers`**              | The scalars `BigInt` and `BigDecimal`, exact numbers of any size.                                                                                                                             |     0.7 |
 | **`bytes`**                    | The `Bytes` of the [`bytes` crate](https://crates.io/crates/bytes) as the scalar `Bytes`, and in `Value::Binary`. `resolvers` activates it.                                                   |     0.2 |
 | **`chrono`**                   | Integrate with the [`chrono` crate](https://crates.io/crates/chrono).                                                                                                                         |    13.6 |

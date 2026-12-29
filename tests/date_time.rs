@@ -207,6 +207,24 @@ fn a_date_is_a_time_of_the_system() {
             "1969-12-31T23:59:59.750Z",
         ),
         (UNIX_EPOCH - Duration::from_secs(1), "1969-12-31T23:59:59Z"),
+        // The last second of a year and the first of the next, and the days after
+        // February in a leap year and in a century that is none.
+        (
+            UNIX_EPOCH + Duration::from_secs(1_735_689_599),
+            "2024-12-31T23:59:59Z",
+        ),
+        (
+            UNIX_EPOCH + Duration::from_secs(1_735_689_600),
+            "2025-01-01T00:00:00Z",
+        ),
+        (
+            UNIX_EPOCH + Duration::from_secs(1_709_251_200),
+            "2024-03-01T00:00:00Z",
+        ),
+        (
+            UNIX_EPOCH + Duration::from_secs(4_107_542_400),
+            "2100-03-01T00:00:00Z",
+        ),
     ] {
         let value = DateTime::try_from(time).unwrap();
         assert_eq!(value.to_string(), expected);

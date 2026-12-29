@@ -29,7 +29,7 @@ repository = "https://github.com/scryer-media/graphql-turbo"
 version = "2.0.0"
 
 [features]
-apollo_tracing = ["dep:chrono"]
+apollo_tracing = []
 chrono = ["dep:chrono"]
 chrono-duration = ["dep:chrono"]
 # The scalar for `chrono::DateTime<Local>`, which is there with `resolvers` anyway.
