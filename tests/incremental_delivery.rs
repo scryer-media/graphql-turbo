@@ -5,6 +5,7 @@
 //! stream is only asked again when it was woken, and no resolver is called twice.
 #![cfg(feature = "incremental-delivery")]
 
+#[path = "support/own_sdl.rs"]
 mod own_sdl;
 
 use std::{
@@ -903,17 +904,20 @@ fn a_subscription_has_no_parts() {
         let all: Vec<_> = now(schema.execute_stream(request).collect());
         all.iter().map(text).collect::<Vec<_>>()
     };
-    for parts in [false, true] {
-        let refused = run(true, parts);
+    let refused = run(true, false);
+    assert_eq!(refused.len(), 1);
+    assert!(refused[0].contains("A subscription cannot have `@defer` or `@stream`."));
+    assert_eq!(
+        run(false, false),
+        [
+            r#"{"data":{"event":{"count":0,"list":[0]}}}"#,
+            r#"{"data":{"event":{"count":1,"list":[1]}}}"#
+        ]
+    );
+    for on in [false, true] {
+        let refused = run(on, true);
         assert_eq!(refused.len(), 1);
-        assert!(refused[0].contains("A subscription cannot have `@defer` or `@stream`."));
-        assert_eq!(
-            run(false, parts),
-            [
-                r#"{"data":{"event":{"count":0,"list":[0]}}}"#,
-                r#"{"data":{"event":{"count":1,"list":[1]}}}"#
-            ]
-        );
+        assert!(refused[0].contains("Subscriptions are not supported on this transport."));
     }
 }
 
@@ -1192,6 +1196,57 @@ fn the_sdl_for_federation_has_none_of_them() {
     let sdl = data.unwrap().data.to_string();
     assert!(sdl.contains("type Node"), "{sdl}");
     assert!(!sdl.contains("directive @"), "{sdl}");
+}
+
+/// The events of a subscription are no parts of an answer. It is the operation that counts,
+/// whatever the text looks like, and also if the request has none.
+#[test]
+fn a_subscription_for_a_client_that_takes_parts() {
+    struct Events;
+
+    #[Subscription]
+    impl Events {
+        async fn numbers(&self) -> impl Stream<Item = i32> {
+            futures_util::stream::iter([1, 2])
+        }
+    }
+
+    let schema = Schema::build(Query(Gates::default()), EmptyMutation, Events);
+    #[cfg(feature = "persisted-queries")]
+    let schema =
+        schema.persisted_queries(persisted_queries::PersistedQueries::Automatic { store: None });
+    let schema = schema.finish().unwrap();
+    let all = |request: Request| -> Vec<_> {
+        let all = now(schema.execute_stream(request).collect::<Vec<_>>());
+        all.iter().map(text).collect()
+    };
+    let refused = r#"{"errors":[{"message":"Subscriptions are not supported on this transport.","extensions":{"code":"OPERATION_NOT_SUPPORTED"}}]}"#;
+
+    let query = "subscription { numbers }";
+    assert_eq!(all(query.into()).len(), 2);
+    for _ in 0..2 {
+        assert_eq!(all(Request::new(query).accept_parts()), [refused]);
+    }
+    let both = "query subscription { nums(count: 1) } subscription other { numbers }";
+    let named = |name| Request::new(both).operation_name(name).accept_parts();
+    assert_eq!(all(named("subscription")), [r#"{"data":{"nums":[0]}}"#]);
+    assert_eq!(all(named("other")), [refused]);
+
+    #[cfg(feature = "persisted-queries")]
+    {
+        let hash = persisted_queries::QueryHash::of(query).to_string();
+        let extension = value!({ "version": 1, "sha256Hash": hash });
+        let hashed = |query: &str| {
+            let mut request = Request::new(query);
+            request
+                .extensions
+                .insert("persistedQuery".to_owned(), extension.clone());
+            request
+        };
+        assert_eq!(all(hashed(query)).len(), 2);
+        assert_eq!(all(hashed("")).len(), 2);
+        assert_eq!(all(hashed("").accept_parts()), [refused]);
+    }
 }
 
 /// An operation is executed once and has one end, however many responses it has.

@@ -595,6 +595,9 @@ enum Refusal {
     Errors(Vec<ServerError>),
     /// It is no query, and came with `GET`.
     NeedsPost,
+    /// It is a subscription, and came from a client that takes the parts of one answer.
+    #[cfg(feature = "incremental-delivery")]
+    NeedsEvents,
     PersistedQuery(PersistedQueryError),
 }
 
@@ -603,6 +606,8 @@ impl Refusal {
         match self {
             Self::Errors(errors) => Response::from_request_errors(errors),
             Self::NeedsPost => Response::needs_post(),
+            #[cfg(feature = "incremental-delivery")]
+            Self::NeedsEvents => no_stream(),
             Self::PersistedQuery(error) => error.into_response(),
         }
     }
@@ -1089,6 +1094,10 @@ async fn prepare_request(
     }?;
     if request.queries_only && prepared.operation.node.ty != OperationType::Query {
         return Err(Refusal::NeedsPost);
+    }
+    #[cfg(feature = "incremental-delivery")]
+    if request.accept_parts && prepared.operation.node.ty == OperationType::Subscription {
+        return Err(Refusal::NeedsEvents);
     }
     if let Some(room) = request.peers.as_deref().and_then(Peers::room)
         && let Some(operation) = prepared.shared()

@@ -3,6 +3,7 @@
 
 #![cfg(feature = "resolvers")]
 
+#[path = "support/own_sdl.rs"]
 mod own_sdl;
 
 use futures_util::stream::{Stream, StreamExt};

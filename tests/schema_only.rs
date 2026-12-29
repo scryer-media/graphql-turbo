@@ -6,6 +6,7 @@
 //! The files `schemas/schema_only*.graphql` are what both have to write.
 #![allow(unused)]
 
+#[path = "support/own_sdl.rs"]
 mod own_sdl;
 
 use futures_util::stream::{self, Stream};

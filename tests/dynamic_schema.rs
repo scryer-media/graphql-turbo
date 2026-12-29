@@ -2,6 +2,7 @@
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
 #[cfg(feature = "dynamic-schema")]
+#[path = "support/own_sdl.rs"]
 mod own_sdl;
 
 #[cfg(feature = "dynamic-schema")]

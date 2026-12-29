@@ -4,6 +4,7 @@
 // Only the resolvers read the fields.
 #![cfg_attr(not(feature = "resolvers"), allow(dead_code))]
 
+#[path = "support/own_sdl.rs"]
 mod own_sdl;
 
 use graphql_turbo::*;

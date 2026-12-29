@@ -217,10 +217,10 @@ impl QueryEnv {
         }
     }
 
-    /// For what is sent after the response, with errors and counters of its own.
+    /// For what is sent after the response, with errors of its own.
     #[cfg(feature = "incremental-delivery")]
     pub(crate) fn part(&self) -> Self {
-        Self(self.0.clone(), Some(Arc::default()))
+        Self(self.0.clone(), Some(Arc::new(Answer::part())))
     }
 
     /// For the first event, and the few after one with an error.
@@ -235,11 +235,22 @@ impl QueryEnv {
         self.1.as_deref().unwrap_or(&self.0.answer)
     }
 
+    /// The counters that no other request has, which all parts of an answer have together.
+    #[inline]
+    fn own_counters(&self) -> &Counters {
+        match self.1.as_deref() {
+            Some(event) if !event.is_part() => &event.counters,
+            _ => &self.0.answer.counters,
+        }
+    }
+
     /// Where it is counted what is used up. No other place chooses. An event is never of a
     /// request in a batch.
     #[inline]
     pub(crate) fn meter(&self) -> Meter<'_> {
-        if let Some(event) = &self.1 {
+        if let Some(event) = &self.1
+            && !event.is_part()
+        {
             return Meter::new(&event.counters, &self.0.requested);
         }
         match &self.0.peers {
@@ -257,14 +268,14 @@ impl QueryEnv {
     /// Whoever reads arguments next holds none yet.
     #[inline]
     pub(crate) fn begin_values(&self) {
-        self.answer().counters.begin_values();
+        self.own_counters().begin_values();
     }
 
     /// Counts a value of that weight, which is lent to a resolver. `false` if there may not
     /// be as many values. With `FIRST` the resolver holds no others.
     #[inline]
     pub(crate) fn lend<const FIRST: bool>(&self, weight: usize) -> bool {
-        let counters = &self.answer().counters;
+        let counters = self.own_counters();
         counters.add_as_before::<FIRST>(weight) || self.add_values(weight, FIRST)
     }
 
@@ -282,14 +293,14 @@ impl QueryEnv {
     pub(crate) fn held_values(&self) -> Vec<usize> {
         let batch = self.0.peers.as_deref().and_then(Peers::batch);
         let batch = batch.map(Batch::held_values);
-        let own = self.answer().counters.held_values();
+        let own = self.own_counters().held_values();
         std::iter::once(own).chain(batch).collect()
     }
 
     /// What was read since then, which counts for as long as there is what this gives.
     pub(crate) fn hold_values(&self) -> HeldValues<'_> {
         let batch = self.0.peers.as_deref().and_then(Peers::batch);
-        HeldValues::new(&self.answer().counters, batch)
+        HeldValues::new(self.own_counters(), batch)
     }
 
     /// What the request counts for as long as it goes on.
@@ -924,7 +935,7 @@ impl QueryEnv {
     #[inline]
     pub(crate) fn values(&self, limits: &Limits) -> Values<'_> {
         let requested = &self.0.requested;
-        let counters = &self.answer().counters;
+        let counters = self.own_counters();
         let batch = self.0.peers.as_deref().and_then(Peers::batch);
         let meter = match batch {
             Some(batch) => batch.value_meter(counters),

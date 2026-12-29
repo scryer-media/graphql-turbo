@@ -74,4 +74,43 @@ mod tests {
         assert_eq!(counters.take_ahead(half, 512, &limits).size(), half);
         assert_eq!(counters.take_ahead(half, 512, &limits).size(), 512);
     }
+
+    #[cfg(all(feature = "resolvers", feature = "incremental-delivery"))]
+    #[tokio::test]
+    async fn the_parts_of_an_answer_take_it_together() {
+        use futures_util::StreamExt;
+
+        use crate::{delivery::PartContent, *};
+
+        struct Query;
+
+        #[Object(internal)]
+        impl Query {
+            async fn takes(&self, ctx: &Context<'_>) -> bool {
+                let half = 512 * 1024;
+                let counters = ctx.query_env.meter().counters;
+                counters.take_ahead(half, 512, ctx.limits()).size() == half
+            }
+        }
+
+        let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+        let query = "{ a: takes ... @defer { b: takes } ... @defer { c: takes } }";
+        let all = schema.execute_stream(Request::new(query).accept_parts());
+        let all = all.map(|response| {
+            let mut data = vec![response.data.clone()];
+            let parts = response.delivery().map(|delivery| &delivery.incremental);
+            let parts = parts.into_iter().flatten();
+            data.extend(parts.filter_map(|part| match &part.content {
+                PartContent::Data { value } => Some(value.clone()),
+                PartContent::Items { .. } => None,
+            }));
+            data
+        });
+        let all: Vec<_> = all.collect::<Vec<_>>().await.concat();
+        let took = all.iter().filter(|data| **data != Value::Null);
+        let took: Vec<_> = took
+            .map(|data| data.clone().into_json().unwrap().to_string())
+            .collect();
+        assert_eq!(took, [r#"{"a":true}"#, r#"{"b":true}"#, r#"{"c":false}"#]);
+    }
 }
