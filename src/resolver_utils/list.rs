@@ -347,12 +347,6 @@ struct ItemTexts<'a> {
 }
 
 impl<'a> ItemTexts<'a> {
-    /// The text of the list, once all its items are in it.
-    fn finish(&mut self) -> ServerResult<Value> {
-        self.out.raw("]");
-        self.scope.finish(std::mem::take(&mut self.out))
-    }
-
     /// Writes the comma before an item. The text does not tell whether there is
     /// one before it: a long one is kept beside.
     fn separate(&mut self) {
@@ -881,7 +875,13 @@ pub(super) async fn resolve_items<'a>(
     {
         return rest.await;
     }
-    texts.finish()
+    close(scope, texts.out)
+}
+
+/// The text of a list, once all its items are in it.
+fn close(scope: WriteScope<'_>, mut out: JsonWriter) -> ServerResult<Value> {
+    out.raw("]");
+    scope.finish(out)
 }
 
 /// Gives the text of a list, and goes on with what is left: items that are not done, and
@@ -898,7 +898,8 @@ fn stay<'a>(
         return None;
     }
     let all = Streamed::all_of(streamed.as_deref(), texts.all);
-    let value = texts.finish();
+    let out = std::mem::replace(&mut texts.out, JsonWriter::with_capacity(0));
+    let value = close(texts.scope, out);
     let next = ItemTexts {
         all,
         out: opened(),
