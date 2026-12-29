@@ -33,7 +33,7 @@ use crate::{
         output::{Kind, List, View},
         pinned::{Batch, Lender},
         rows::{may_batch, resolve_list_rows},
-        stage::{Rests, Staged, Stays, may_have_text, take_text},
+        stage::{Rests, Staged, Stays, ToPoll, Waited},
         value::{
             BoxValue, FEW, Room, Wrote, object_of, or_null, resolve_inside, write_in, write_inner,
             write_leaf, write_view,
@@ -48,7 +48,7 @@ use crate::{
     parser::types::plan::StreamPlan,
     resolver_utils::{
         later::{Due, Later, Settled, Streamed, response_of, stay_list},
-        stage::Until,
+        stage::{Until, may_have_text},
     },
 };
 
@@ -547,11 +547,15 @@ impl Children for ItemTexts<'_> {
             };
             let waker = next.waker(self.passed + self.after.len());
             let mut cx = Context::from_waker(waker);
-            let polled = Lender::with(|lender| batch.poll(lender, future.to_poll(), &mut cx));
+            let (to_poll, waited) = future.to_poll();
+            let polled = Lender::with(|lender| batch.poll(lender, to_poll, &mut cx));
             match polled {
-                Poll::Ready(value) => self.add_done(value)?,
+                Poll::Ready(value) => {
+                    waited.is_over();
+                    self.add_done(value)?;
+                }
                 Poll::Pending => {
-                    if self.add_waiting(future)? {
+                    if self.add_waiting(future, waited)? {
                         return Ok(Begun::Waits);
                     }
                 }
@@ -568,12 +572,14 @@ impl Children for ItemTexts<'_> {
         let Some(Item::Waiting(future)) = self.after.get_mut(at) else {
             return Ok(Turn::Not);
         };
-        let Poll::Ready(value) = future.poll_value(cx) else {
-            if may_have_text(self.scope.query_env) {
-                return self.take_early(at);
-            }
-            return Ok(Turn::Waits);
+        let (future, waited) = future.to_poll();
+        let Poll::Ready(value) = Pin::new(future).poll(cx) else {
+            return match waited.may_have_text(self.scope.query_env) {
+                Some(waited) => self.take_early(at, waited),
+                None => Ok(Turn::Waits),
+            };
         };
+        waited.is_over();
         self.take_done(at, value)
     }
 }
@@ -588,14 +594,17 @@ impl<'a> ItemTexts<'a> {
 
     /// Adds the next item, which is not done. `false` if its text is there.
     #[inline]
-    fn add_waiting(&mut self, future: BoxValue<'a>) -> ServerResult<bool> {
-        let future = if may_have_text(self.scope.query_env) {
-            match self.add_early(future)? {
+    fn add_waiting(
+        &mut self,
+        future: BoxValue<'a>,
+        waited: Waited<ServerResult<Value>>,
+    ) -> ServerResult<bool> {
+        let future = match waited.may_have_text(self.scope.query_env) {
+            Some(waited) => match self.add_early(future, waited)? {
                 Some(waits) => waits,
                 None => return Ok(false),
-            }
-        } else {
-            future
+            },
+            None => future,
         };
         if self.after.is_empty() {
             // Items of one type usually all wait, or none do.
@@ -617,8 +626,12 @@ impl<'a> ItemTexts<'a> {
     /// future back.
     #[cold]
     #[inline(never)]
-    fn add_early(&mut self, future: BoxValue<'a>) -> ServerResult<Option<BoxValue<'a>>> {
-        let Some((value, stays)) = take_text::<ServerResult<Value>>(self.scope.query_env) else {
+    fn add_early(
+        &mut self,
+        future: BoxValue<'a>,
+        waited: Waited<ServerResult<Value>>,
+    ) -> ServerResult<Option<BoxValue<'a>>> {
+        let Some((value, stays)) = waited.text(self.scope.query_env) else {
             return Ok(Some(future));
         };
         let is_beside = !self.after.is_empty();
@@ -631,8 +644,8 @@ impl<'a> ItemTexts<'a> {
     /// Takes the text of an item that waited and is not done, if it is there.
     #[cold]
     #[inline(never)]
-    fn take_early(&mut self, at: usize) -> ServerResult<Turn> {
-        let Some((value, stays)) = take_text::<ServerResult<Value>>(self.scope.query_env) else {
+    fn take_early(&mut self, at: usize, waited: Waited<ServerResult<Value>>) -> ServerResult<Turn> {
+        let Some((value, stays)) = waited.text(self.scope.query_env) else {
             return Ok(Turn::Waits);
         };
         self.keep(at, stays);

@@ -16,7 +16,11 @@ use graphql_turbo_value::{Key, Mark, Spot, TextRow};
 #[cfg(feature = "dynamic-schema")]
 use crate::resolver_utils::container::OfNames;
 #[cfg(feature = "incremental-delivery")]
-use crate::resolver_utils::{later::stay_object, pinned::Pinned, stage::leave};
+use crate::resolver_utils::{
+    later::stay_object,
+    pinned::Pinned,
+    stage::{leave, may_have_text},
+};
 use crate::{
     Context, ContextSelectionSet, Error, ErrorCode, JsonWriter, Positioned, QueryPathNode,
     ServerError, ServerResult, Value,
@@ -47,7 +51,7 @@ use crate::{
         pinned::{Lender, Row, TOGETHER_ALL, Together},
         plan::field_path,
         rows::may_batch,
-        stage::{Rests, Staged, Stays, may_have_text, take_text},
+        stage::{Rests, Staged, Stays, ToPoll, Waited},
         value::{Wrote, write_leaf, write_now, write_view},
     },
     types::introspection_only,
@@ -415,20 +419,6 @@ enum Resolver<'a> {
 }
 
 impl<'a> Resolver<'a> {
-    /// Polls it until there is a value.
-    fn poll(
-        &mut self,
-        cx: &mut std::task::Context<'_>,
-        scope: &WriteScope<'_>,
-        kept: &mut Rests<'a>,
-    ) -> Poll<ServerResult<Value>> {
-        // What is in it may be as deep as the query, so the rest is not in this frame.
-        match self {
-            Self::Whole(future) => future.poll_value(cx).map_ok(Option::unwrap_or_default),
-            Self::Called(..) => self.poll_called(cx, scope, kept),
-        }
-    }
-
     #[inline(never)]
     fn poll_called(
         &mut self,
@@ -502,11 +492,13 @@ fn poll_left<'a>(
     kept: &mut Rests<'a>,
 ) -> ServerResult<Option<Resolver<'a>>> {
     if let Some(Resolver::Whole(future)) = &mut left {
-        if let Poll::Ready(value) = future.poll_value(cx) {
+        let (future, waited) = future.to_poll();
+        if let Poll::Ready(value) = Pin::new(future).poll(cx) {
+            waited.is_over();
             return write_value(value, out);
         }
-        if may_have_text(env) {
-            return write_early(left, env, out, kept);
+        if let Some(waited) = waited.may_have_text(env) {
+            return write_early(left, waited, env, out, kept);
         }
     }
     Ok(left)
@@ -525,11 +517,12 @@ fn write_value<'a>(value: FieldValue, out: &mut JsonWriter) -> ServerResult<Opti
 #[inline(never)]
 fn write_early<'a>(
     left: Option<Resolver<'a>>,
+    waited: Waited<FieldValue>,
     env: &QueryEnv,
     out: &mut JsonWriter,
     kept: &mut Rests<'a>,
 ) -> ServerResult<Option<Resolver<'a>>> {
-    let Some((text, stays)) = take_text::<FieldValue>(env) else {
+    let Some((text, stays)) = waited.text(env) else {
         return Ok(left);
     };
     out.put(text?.unwrap_or_default());
@@ -604,12 +597,16 @@ impl<'a> Came<'a> {
             }
         }
         let mut future = finish_field(returned, ctx, nullable);
-        match future.poll_value(cx) {
-            Poll::Ready(value) => Ok(Ok(value?.unwrap_or_default())),
-            Poll::Pending if may_have_text(scope.query_env) => {
-                keep_early(future, scope.query_env, kept)
+        let (to_poll, waited) = future.to_poll();
+        match Pin::new(to_poll).poll(cx) {
+            Poll::Ready(value) => {
+                waited.is_over();
+                Ok(Ok(value?.unwrap_or_default()))
             }
-            Poll::Pending => Ok(Err(Resolver::Whole(future))),
+            Poll::Pending => match waited.may_have_text(scope.query_env) {
+                Some(waited) => keep_early(future, waited, scope.query_env, kept),
+                None => Ok(Err(Resolver::Whole(future))),
+            },
         }
     }
 }
@@ -620,10 +617,11 @@ impl<'a> Came<'a> {
 #[inline(never)]
 fn keep_early<'a>(
     future: FieldFuture<'a>,
+    waited: Waited<FieldValue>,
     env: &QueryEnv,
     kept: &mut Rests<'a>,
 ) -> ServerResult<Result<Value, Resolver<'a>>> {
-    let Some((text, stays)) = take_text::<FieldValue>(env) else {
+    let Some((text, stays)) = waited.text(env) else {
         return Ok(Err(Resolver::Whole(future)));
     };
     kept.push((), future.rest(stays));
@@ -1038,25 +1036,53 @@ impl<'a> Fields<'a> {
         let Some(field) = &mut waits[at] else {
             return Ok(Turn::Not);
         };
-        let Poll::Ready(value) = field.resolver.poll(cx, scope, kept)? else {
-            if may_have_text(scope.query_env) {
-                return self.fill_early(at, scope);
-            }
+        // What is in it may be as deep as the query, so the rest is not in this frame.
+        let Resolver::Whole(future) = &mut field.resolver else {
+            // What it gives early is kept already.
+            let polled = field.resolver.poll_called(cx, scope, kept)?;
+            return self.fill(at, polled.map(Some), scope);
+        };
+        let (future, waited) = future.to_poll();
+        let polled = Pin::new(future).poll(cx);
+        if polled.is_ready() {
+            waited.is_over();
+        } else if let Some(waited) = waited.may_have_text(scope.query_env) {
+            return self.fill_early(at, waited, scope);
+        }
+        self.fill(at, polled?, scope)
+    }
+
+    /// Puts the value of a field in its place, if it has one.
+    #[inline]
+    fn fill(
+        &mut self,
+        at: usize,
+        polled: Poll<Option<Value>>,
+        scope: &WriteScope<'_>,
+    ) -> ServerResult<Turn> {
+        let Poll::Ready(value) = polled else {
             return Ok(Turn::Waits);
         };
+        let Some(field) = self.late.waits[at].take() else {
+            return Ok(Turn::Not);
+        };
         if let Some(out) = &mut self.out {
-            out.fill(field.hole, value);
+            out.fill(field.hole, value.unwrap_or_default());
             scope.check(out).map_err(|err| *err)?;
         }
-        waits[at] = None;
         Ok(Turn::Done)
     }
 
     /// Puts the text of a field in its place, if it is there and the field is not done.
     #[cold]
     #[inline(never)]
-    fn fill_early(&mut self, at: usize, scope: &WriteScope<'_>) -> ServerResult<Turn> {
-        let Some((text, stays)) = take_text::<FieldValue>(scope.query_env) else {
+    fn fill_early(
+        &mut self,
+        at: usize,
+        waited: Waited<FieldValue>,
+        scope: &WriteScope<'_>,
+    ) -> ServerResult<Turn> {
+        let Some((text, stays)) = waited.text(scope.query_env) else {
             return Ok(Turn::Waits);
         };
         let Some(field) = self.late.waits[at].take() else {
@@ -1127,12 +1153,14 @@ impl<'a> Fields<'a> {
         let Resolver::Whole(future) = resolver else {
             return self.poll_plain(at, cx, set);
         };
-        let Poll::Ready(value) = future.poll_value(cx) else {
-            if may_have_text(set.scope.query_env) {
-                return self.take_early(at, cx, set);
-            }
-            return Ok(false);
+        let (future, waited) = future.to_poll();
+        let Poll::Ready(value) = Pin::new(future).poll(cx) else {
+            return match waited.may_have_text(set.scope.query_env) {
+                Some(waited) => self.take_early(at, waited, cx, set),
+                None => Ok(false),
+            };
         };
+        waited.is_over();
         self.take_in(at, Came::Value(value?.unwrap_or_default()), cx, set)
     }
 
@@ -1143,10 +1171,11 @@ impl<'a> Fields<'a> {
     fn take_early<F: Form>(
         &mut self,
         at: usize,
+        waited: Waited<FieldValue>,
         cx: &mut std::task::Context<'_>,
         set: &Set<'a, F>,
     ) -> ServerResult<bool> {
-        let Some((text, stays)) = take_text::<FieldValue>(set.scope.query_env) else {
+        let Some((text, stays)) = waited.text(set.scope.query_env) else {
             return Ok(false);
         };
         if let Slot::Open(left) = std::mem::replace(&mut self.slots[at], Slot::Written) {
@@ -2651,16 +2680,17 @@ fn write_rest(
         }
     };
     let mut cx = std::task::Context::from_waker(Waker::noop());
-    match future.poll_value(&mut cx) {
-        Poll::Ready(Ok(value)) => {
-            out.put(value.unwrap_or_default());
+    let (future, waited) = future.to_poll();
+    match Pin::new(future).poll(&mut cx) {
+        Poll::Ready(value) => {
+            waited.is_over();
+            out.put(value.map_err(Box::new)?.unwrap_or_default());
             Ok(())
         }
-        Poll::Ready(Err(err)) => Err(Box::new(err)),
         Poll::Pending => {
-            if may_have_text(ctx.query_env) {
+            if let Some(waited) = waited.may_have_text(ctx.query_env) {
                 // Not for whoever is polled next.
-                drop(take_text::<FieldValue>(ctx.query_env));
+                drop(waited.text(ctx.query_env));
             }
             write_error(no_value(ctx), planned, ctx, out)
         }

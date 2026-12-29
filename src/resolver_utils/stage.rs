@@ -4,8 +4,8 @@
 //! How far the futures of the library are.
 //!
 //! The text of an object, a list or a field may be there before all of it is done: then the
-//! rest is for a later response. Such a future waits as well, and whoever polled it finds
-//! the text with [`take_text`]. It is polled like this afterwards:
+//! rest is for a later response. Such a future waits as well, and whoever polled it gets a
+//! [`Waited`], which is to be asked for the text. It is polled like this afterwards:
 //!
 //! - [`Rest::announce`] is once the text has its place. The future tells the client what is
 //!   still to come from it. If it is dropped before, as something around it is null, the
@@ -16,8 +16,8 @@
 //! Without the feature `incremental-delivery` there is no [`Stays`], and no code for any of
 //! this.
 //!
-//! What a poll gives is a [`Poll`] and nothing more, as its frame is on the stack below all
-//! that is in the value. What is to be done with a text is in functions of its own, which
+//! The [`Waited`] is there before the poll, so that what the poll gives is a [`Poll`] and
+//! nothing more: its frame is on the stack below all that is in the value. What is to be done with a text is in functions of its own, which
 //! are called once the poll is over.
 
 use std::{
@@ -37,7 +37,7 @@ use crate::{
     resolver_utils::{pinned::Pinned, rows::Column},
 };
 
-/// Says that a future gave its text and is not done. Only [`take_text`] gives one.
+/// Says that a future gave its text and is not done. Only [`Waited::text`] gives one.
 #[cfg(feature = "incremental-delivery")]
 pub(crate) struct Stays(());
 
@@ -153,9 +153,8 @@ impl Gives for Column {
     }
 }
 
-/// Whether something that was polled just now and waits may have given its text: only then
-/// is [`take_text`] to be called. Few requests leave anything for later, so this is at one
-/// glance.
+/// Whether anything of a request may have its text before it is done. Few requests leave
+/// anything for later, so this is at one glance.
 #[inline(always)]
 pub(crate) fn may_have_text(env: &QueryEnv) -> bool {
     #[cfg(feature = "incremental-delivery")]
@@ -167,20 +166,78 @@ pub(crate) fn may_have_text(env: &QueryEnv) -> bool {
     }
 }
 
-/// The text of what was polled just now, and nothing else since. `None` if it only waits.
-#[cold]
-#[inline(never)]
-pub(crate) fn take_text<T: Gives>(env: &QueryEnv) -> Option<(T, Stays)> {
-    #[cfg(feature = "incremental-delivery")]
-    return env
-        .later
-        .as_ref()
-        .and_then(|outbox| outbox.take_early())
-        .map(|text| (T::of(text), Stays(())));
-    #[cfg(not(feature = "incremental-delivery"))]
-    {
-        let _ = env;
+/// Something that is polled with [`Waited`] at hand.
+pub(crate) trait ToPoll {
+    type Output;
+    type Future: Future<Output = Self::Output> + Unpin;
+
+    /// The future to poll once, and what is to be asked for the text if it waits after that.
+    fn to_poll(&mut self) -> (&mut Self::Future, Waited<Self::Output>);
+}
+
+/// Something is polled, and was not asked yet whether its text is there. If it waits, that is
+/// to be done before anything else is polled, or the text is lost. If it is done,
+/// [there is nothing to ask for](Waited::is_over).
+///
+/// So this is not to be dropped: with debug assertions that is a panic, whether or not there
+/// is a text. Without them it is nothing.
+#[must_use]
+pub(crate) struct Waited<T>(PhantomData<fn() -> T>);
+
+const _: () = assert!(size_of::<Waited<Column>>() == 0);
+
+#[cfg(all(feature = "incremental-delivery", debug_assertions))]
+impl<T> Drop for Waited<T> {
+    fn drop(&mut self) {
+        // Whatever panicked is what is to be seen.
+        debug_assert!(
+            std::thread::panicking(),
+            "something that waits was not asked for its text"
+        );
+    }
+}
+
+impl<T> Waited<T> {
+    #[cfg(test)]
+    pub(crate) const fn new() -> Self {
+        Self(PhantomData)
+    }
+
+    /// Says that there is nothing to ask for.
+    #[inline(always)]
+    pub(crate) const fn is_over(self) {
+        std::mem::forget(self);
+    }
+
+    /// Whether it is to be asked for its text at all, see [`may_have_text`].
+    #[inline(always)]
+    pub(crate) fn may_have_text(self, env: &QueryEnv) -> Option<Self> {
+        if may_have_text(env) {
+            return Some(self);
+        }
+        self.is_over();
         None
+    }
+
+    /// Its text. `None` if it only waits.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn text(self, env: &QueryEnv) -> Option<(T, Stays)>
+    where
+        T: Gives,
+    {
+        self.is_over();
+        #[cfg(feature = "incremental-delivery")]
+        return env
+            .later
+            .as_ref()
+            .and_then(|outbox| outbox.take_early())
+            .map(|text| (T::of(text), Stays(())));
+        #[cfg(not(feature = "incremental-delivery"))]
+        {
+            let _ = env;
+            None
+        }
     }
 }
 
@@ -217,30 +274,34 @@ impl<P> Staged<P>
 where
     P: Future<Output: Gives> + Unpin,
 {
-    /// If it waits, it may have given its text: see [`may_have_text`].
-    #[inline(always)]
-    pub(crate) fn poll_value(&mut self, cx: &mut Context<'_>) -> Poll<P::Output> {
-        Pin::new(&mut self.0).poll(cx)
-    }
-
-    /// The same for one that is not polled with its waker alone.
-    #[inline(always)]
-    pub(super) const fn to_poll(&mut self) -> &mut P {
-        &mut self.0
-    }
-
     /// Waits for its text, or its value.
     pub(crate) async fn first(mut self, env: &QueryEnv) -> (P::Output, Option<Rest<P>>) {
-        let (value, stays) = poll_fn(|cx| match self.poll_value(cx) {
-            Poll::Ready(value) => Poll::Ready((value, None)),
-            Poll::Pending if may_have_text(env) => match take_text(env) {
-                Some((value, stays)) => Poll::Ready((value, Some(stays))),
-                None => Poll::Pending,
-            },
-            Poll::Pending => Poll::Pending,
+        let (value, stays) = poll_fn(|cx| {
+            let (future, waited) = self.to_poll();
+            if let Poll::Ready(value) = Pin::new(future).poll(cx) {
+                waited.is_over();
+                return Poll::Ready((value, None));
+            }
+            let text = waited.may_have_text(env).and_then(|it| it.text(env));
+            text.map_or(Poll::Pending, |(value, stays)| {
+                Poll::Ready((value, Some(stays)))
+            })
         })
         .await;
         (value, stays.map(|stays| self.rest(stays)))
+    }
+}
+
+impl<P> ToPoll for Staged<P>
+where
+    P: Future<Output: Gives> + Unpin,
+{
+    type Output = P::Output;
+    type Future = P;
+
+    #[inline(always)]
+    fn to_poll(&mut self) -> (&mut P, Waited<P::Output>) {
+        (&mut self.0, Waited(PhantomData))
     }
 }
 
@@ -300,6 +361,17 @@ impl<P: Future + Unpin> Rest<P> {
 /// A future of which the client knows what is to come.
 #[must_use]
 pub(crate) struct Announced<P>(P);
+
+/// The client has its text already, so it is polled for what it sends.
+impl<P: Future + Unpin> ToPoll for Announced<P> {
+    type Output = P::Output;
+    type Future = P;
+
+    #[inline(always)]
+    fn to_poll(&mut self) -> (&mut P, Waited<P::Output>) {
+        (&mut self.0, Waited(PhantomData))
+    }
+}
 
 impl<P: Future + Unpin> Announced<P> {
     /// It is not to be polled again once it is done.
@@ -402,8 +474,11 @@ where
 impl<P> Until<'_, P> {
     /// The value for the hooks, if there is a text.
     #[inline(never)]
-    fn text(&mut self) -> Poll<ServerResult<Option<Value>>> {
-        let Some((value, stays)) = take_text(self.env) else {
+    fn text(
+        &mut self,
+        waited: Waited<ServerResult<Option<Value>>>,
+    ) -> Poll<ServerResult<Option<Value>>> {
+        let Some((value, stays)) = waited.text(self.env) else {
             return Poll::Pending;
         };
         self.stays = Some(stays);
@@ -423,10 +498,12 @@ where
             // It gave its text.
             return Poll::Ready(Ok(None));
         }
-        let polled = self.future.poll_value(cx);
+        let (future, waited) = self.future.to_poll();
+        let polled = Pin::new(future).poll(cx);
         if polled.is_pending() {
-            return self.text();
+            return self.text(waited);
         }
+        waited.is_over();
         polled
     }
 }
@@ -541,5 +618,42 @@ impl<'a, K> Rests<'a, K> {
     #[cfg(feature = "incremental-delivery")]
     pub(super) fn into_all(self) -> impl Iterator<Item = (K, Rest<Left<'a>>)> {
         self.all.into_iter().flat_map(|all| all.0)
+    }
+}
+
+#[cfg(all(test, debug_assertions, feature = "incremental-delivery"))]
+mod tests {
+    use super::*;
+
+    /// A poller that does not look at what waits.
+    fn forgets(future: &mut Staged<BoxFuture<'_, ServerResult<Value>>>) -> Poll<()> {
+        let mut cx = Context::from_waker(std::task::Waker::noop());
+        let (future, waited) = future.to_poll();
+        let Poll::Ready(_) = Pin::new(future).poll(&mut cx) else {
+            return Poll::Pending;
+        };
+        waited.is_over();
+        Poll::Ready(())
+    }
+
+    #[test]
+    fn a_poller_that_is_done_has_nothing_to_ask() {
+        let mut future = Staged::new(Box::pin(async { Ok(Value::Null) }) as BoxFuture<'_, _>);
+        assert!(forgets(&mut future).is_ready());
+    }
+
+    #[test]
+    #[should_panic(expected = "something that waits was not asked for its text")]
+    fn a_poller_that_forgets_the_text_panics() {
+        let mut future = Staged::new(Box::pin(std::future::pending()) as BoxFuture<'_, _>);
+        let _ = forgets(&mut future);
+    }
+
+    /// What panicked first is what is seen, and the process goes on.
+    #[test]
+    #[should_panic(expected = "the resolver")]
+    fn a_panic_is_not_covered_by_another_one() {
+        let _waited = Waited::<ServerResult<Value>>(PhantomData);
+        panic!("the resolver");
     }
 }

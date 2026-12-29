@@ -12,6 +12,7 @@ use std::{
     collections::VecDeque,
     future::{Future, poll_fn},
     ops::Range,
+    pin::Pin,
     sync::atomic::Ordering,
     task::{Context, Poll, Waker},
 };
@@ -22,7 +23,7 @@ use super::{Requested, turns::Turns};
 use crate::{
     ServerError, ServerResult, Value,
     context::QueryEnv,
-    resolver_utils::stage::{Rests, Staged, may_have_text, take_text},
+    resolver_utils::stage::{Rests, Staged, ToPoll, Waited},
     validation::Limits,
 };
 
@@ -314,7 +315,7 @@ pub(crate) fn has_room_for_entries(entries: usize, limits: &Limits) -> bool {
 
 /// [`Children`] that are futures of one type, each at a place of its own.
 pub(crate) trait Futures {
-    type Future;
+    type Future: ToPoll<Output = Self::Value>;
     /// What a future ends with.
     type Value;
     type Error;
@@ -322,17 +323,11 @@ pub(crate) trait Futures {
     /// The future of the one at an index. `None` if it is done without one.
     fn begin(&mut self, at: usize) -> Result<Option<Self::Future>, Self::Error>;
 
-    /// If it waits, see [`Futures::may_have_text`].
-    fn poll(&self, future: &mut Self::Future, cx: &mut Context<'_>) -> Poll<Self::Value>;
-
     /// Takes the value of the one at an index.
     fn take(&mut self, at: usize, value: Self::Value) -> Result<(), Self::Error>;
 
-    /// Whether one that waits may have given its text, see [`may_have_text`].
-    #[inline(always)]
-    fn may_have_text(&self) -> bool {
-        false
-    }
+    /// See [`Waited::may_have_text`]. `None` if none of these ever has one before it is done.
+    fn may_have_text(&self, waited: Waited<Self::Value>) -> Option<Waited<Self::Value>>;
 
     /// Takes the text of one that waits, and keeps the future for what is left. If there is
     /// no text, this gives the future back.
@@ -340,10 +335,8 @@ pub(crate) trait Futures {
         &mut self,
         at: usize,
         future: Self::Future,
-    ) -> Result<Option<Self::Future>, Self::Error> {
-        let _ = at;
-        Ok(Some(future))
-    }
+        waited: Waited<Self::Value>,
+    ) -> Result<Option<Self::Future>, Self::Error>;
 }
 
 impl<F: Futures> Futures for &mut F {
@@ -357,22 +350,22 @@ impl<F: Futures> Futures for &mut F {
     }
 
     #[inline]
-    fn poll(&self, future: &mut F::Future, cx: &mut Context<'_>) -> Poll<F::Value> {
-        (**self).poll(future, cx)
-    }
-
-    #[inline]
     fn take(&mut self, at: usize, value: F::Value) -> Result<(), F::Error> {
         (**self).take(at, value)
     }
 
     #[inline(always)]
-    fn may_have_text(&self) -> bool {
-        (**self).may_have_text()
+    fn may_have_text(&self, waited: Waited<F::Value>) -> Option<Waited<F::Value>> {
+        (**self).may_have_text(waited)
     }
 
-    fn keep(&mut self, at: usize, future: F::Future) -> Result<Option<F::Future>, F::Error> {
-        (**self).keep(at, future)
+    fn keep(
+        &mut self,
+        at: usize,
+        future: F::Future,
+        waited: Waited<F::Value>,
+    ) -> Result<Option<F::Future>, F::Error> {
+        (**self).keep(at, future, waited)
     }
 }
 
@@ -403,12 +396,13 @@ impl<F: Futures> Begins<F> {
     /// Keeps what is left of one that was polled just now, if its text is there.
     #[cold]
     #[inline(never)]
-    fn keep(&mut self, number: usize) -> Result<Turn, F::Error> {
+    fn keep(&mut self, number: usize, waited: Waited<F::Value>) -> Result<Turn, F::Error> {
         let entry = &mut self.futures[number - self.passed];
         let Some((at, future)) = entry.take() else {
+            waited.is_over();
             return Ok(Turn::Not);
         };
-        if let Some(waits) = self.all.keep(at, future)? {
+        if let Some(waits) = self.all.keep(at, future, waited)? {
             *entry = Some((at, waits));
             return Ok(Turn::Waits);
         }
@@ -461,12 +455,17 @@ impl<F: Futures> Children for Begins<F> {
                 continue;
             };
             let waker = next.waker(self.passed + self.futures.len());
-            match self.all.poll(&mut future, &mut Context::from_waker(waker)) {
-                Poll::Ready(value) => self.all.take(at, value)?,
+            let (to_poll, waited) = future.to_poll();
+            match Pin::new(to_poll).poll(&mut Context::from_waker(waker)) {
+                Poll::Ready(value) => {
+                    waited.is_over();
+                    self.all.take(at, value)?;
+                }
                 Poll::Pending => {
                     self.futures.push_back(Some((at, future)));
-                    if self.all.may_have_text()
-                        && let Turn::Done = self.keep(self.passed + self.futures.len() - 1)?
+                    let last = self.passed + self.futures.len() - 1;
+                    if let Some(waited) = self.all.may_have_text(waited)
+                        && let Turn::Done = self.keep(last, waited)?
                     {
                         continue;
                     }
@@ -486,12 +485,14 @@ impl<F: Futures> Children for Begins<F> {
         let Some((at, future)) = entry else {
             return Ok(Turn::Not);
         };
-        let Poll::Ready(value) = self.all.poll(future, cx) else {
-            if self.all.may_have_text() {
-                return self.keep(number);
-            }
-            return Ok(Turn::Waits);
+        let (future, waited) = future.to_poll();
+        let Poll::Ready(value) = Pin::new(future).poll(cx) else {
+            return match self.all.may_have_text(waited) {
+                Some(waited) => self.keep(number, waited),
+                None => Ok(Turn::Waits),
+            };
         };
+        waited.is_over();
         let at = *at;
         *entry = None;
         self.pass();
@@ -553,21 +554,23 @@ impl<'a> Futures for Values<'_, 'a> {
         Ok(future)
     }
 
-    fn poll(&self, future: &mut Self::Future, cx: &mut Context<'_>) -> Poll<Self::Value> {
-        future.poll_value(cx)
-    }
-
     fn take(&mut self, at: usize, value: ServerResult<Value>) -> ServerResult<()> {
         self.all.values[at] = Some(value?);
         Ok(())
     }
 
-    fn may_have_text(&self) -> bool {
-        may_have_text(self.env)
+    #[inline(always)]
+    fn may_have_text(&self, waited: Waited<Self::Value>) -> Option<Waited<Self::Value>> {
+        waited.may_have_text(self.env)
     }
 
-    fn keep(&mut self, at: usize, future: Self::Future) -> ServerResult<Option<Self::Future>> {
-        let Some((text, stays)) = take_text(self.env) else {
+    fn keep(
+        &mut self,
+        at: usize,
+        future: Self::Future,
+        waited: Waited<Self::Value>,
+    ) -> ServerResult<Option<Self::Future>> {
+        let Some((text, stays)) = waited.text(self.env) else {
             return Ok(Some(future));
         };
         self.all.kept.push((), future.rest(stays));
@@ -597,7 +600,7 @@ pub(crate) async fn resolve_values<'a>(
 
 #[cfg(test)]
 mod tests {
-    use std::{cell::RefCell, pin::Pin, rc::Rc};
+    use std::{cell::RefCell, rc::Rc};
 
     use super::*;
 
@@ -645,6 +648,15 @@ mod tests {
         log: Log,
     }
 
+    impl ToPoll for Waits {
+        type Output = ();
+        type Future = Self;
+
+        fn to_poll(&mut self) -> (&mut Self, Waited<()>) {
+            (self, Waited::new())
+        }
+    }
+
     impl Futures for All {
         type Future = Waits;
         type Value = ();
@@ -668,8 +680,19 @@ mod tests {
             }
         }
 
-        fn poll(&self, future: &mut Waits, cx: &mut Context<'_>) -> Poll<()> {
-            Pin::new(future).poll(cx)
+        fn may_have_text(&self, waited: Waited<()>) -> Option<Waited<()>> {
+            waited.is_over();
+            None
+        }
+
+        fn keep(
+            &mut self,
+            _: usize,
+            future: Waits,
+            waited: Waited<()>,
+        ) -> Result<Option<Waits>, usize> {
+            waited.is_over();
+            Ok(Some(future))
         }
     }
 

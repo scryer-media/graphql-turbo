@@ -33,7 +33,7 @@ use crate::{
         fields::{Owner, resolve_form},
         list::Items,
         pinned::{Pinned, pin},
-        stage::{Announced, Early, Left, Rest, Rests, Staged, Text, give, step_aside},
+        stage::{Announced, Early, Left, Rest, Rests, Staged, Text, Waited, give, step_aside},
     },
 };
 
@@ -43,13 +43,36 @@ pub(crate) struct Outbox(Mutex<Box<State>>);
 
 #[derive(Default)]
 struct State {
-    /// The text of what stays, for whoever polls it.
-    early: Option<Early>,
+    early: Slot,
     next_id: u32,
     /// How many the client was told of that are not completed.
     open: u32,
     /// What it is to be told next.
     notes: Delivery,
+}
+
+/// The text of what stays, for whoever polls it. It is there from the end of a poll until
+/// that one looks at it, so there is never more than one.
+#[derive(Default)]
+struct Slot(Option<Early>);
+
+impl Slot {
+    fn leave(&mut self, text: Early) {
+        debug_assert!(self.0.is_none(), "a text was not taken");
+        self.0 = Some(text);
+    }
+
+    const fn take(&mut self) -> Option<Early> {
+        self.0.take()
+    }
+}
+
+#[cfg(debug_assertions)]
+impl Drop for Slot {
+    fn drop(&mut self) {
+        let is_empty = self.0.is_none() || std::thread::panicking();
+        debug_assert!(is_empty, "a text was not taken");
+    }
 }
 
 impl Outbox {
@@ -86,7 +109,7 @@ impl Outbox {
 
     /// Only for [`stage`](super::stage), as is the next one.
     pub(super) fn leave_early(&self, text: impl Text) {
-        self.lock().early = Some(text.into_early());
+        self.lock().early.leave(text.into_early());
     }
 
     #[cold]
@@ -181,8 +204,19 @@ impl<'a> Futures for Lefts<'a> {
         Ok(part.or_else(|| self.told.pop_front()))
     }
 
-    fn poll(&self, future: &mut Told<'a>, cx: &mut Context<'_>) -> Poll<()> {
-        future.poll_rest(cx)
+    fn may_have_text(&self, waited: Waited<()>) -> Option<Waited<()>> {
+        waited.is_over();
+        None
+    }
+
+    fn keep(
+        &mut self,
+        _: usize,
+        future: Told<'a>,
+        waited: Waited<()>,
+    ) -> Result<Option<Told<'a>>, Infallible> {
+        waited.is_over();
+        Ok(Some(future))
     }
 
     fn take(&mut self, _: usize, (): ()) -> Result<(), Infallible> {

@@ -36,7 +36,7 @@ use crate::{
         list::{About, Items},
         output::{Kind, View},
         pinned::{Pinned, pin},
-        stage::{Rests, Staged, Stays, may_have_text, take_text},
+        stage::{Rests, Staged, Stays, ToPoll, Waited},
         value::{BoxValue, Room, Wrote, resolve_view, write_inner, write_leaf},
     },
 };
@@ -52,7 +52,7 @@ use {
         parser::types::plan::{Part, StreamPlan},
         resolver_utils::{
             later::{Due, Later, Settled, Streamed, Told, resolve_part, response_of, stay_list},
-            stage::{Rest, give},
+            stage::{Rest, give, may_have_text},
         },
     },
     futures_util::future::BoxFuture,
@@ -692,12 +692,15 @@ pub(super) fn resolve_list_rows<'a>(
         // response is refused, and what waits is not waited for.
         let mut stays = None;
         let column = poll_fn(|cx| {
-            let column = with_stack!(rows.poll_value(cx));
+            let (future, waited) = rows.to_poll();
+            let mut column = with_stack!(Pin::new(future).poll(cx));
+            if column.is_ready() {
+                waited.is_over();
+            } else if let Some(waited) = waited.may_have_text(ctx.query_env) {
+                column = early_column(waited, ctx.query_env, &mut stays);
+            }
             if scope.is_over() {
                 scope.check_over().map_err(|err| *err)?;
-            }
-            if column.is_pending() && may_have_text(ctx.query_env) {
-                return early_column(ctx.query_env, &mut stays).map(ServerResult::Ok);
             }
             column.map(ServerResult::Ok)
         });
@@ -720,8 +723,8 @@ pub(super) fn resolve_list_rows<'a>(
 /// The text of a column that was polled just now.
 #[cold]
 #[inline(never)]
-fn early_column(env: &QueryEnv, stays: &mut Option<Stays>) -> Poll<Column> {
-    let Some((text, left)) = take_text(env) else {
+fn early_column(waited: Waited<Column>, env: &QueryEnv, stays: &mut Option<Stays>) -> Poll<Column> {
+    let Some((text, left)) = waited.text(env) else {
         return Poll::Pending;
     };
     *stays = Some(left);
@@ -1319,20 +1322,21 @@ impl<'r> Futures for Waiting<'_, 'r> {
         Ok(())
     }
 
-    fn poll(
+    #[inline(always)]
+    fn may_have_text(
         &self,
-        future: &mut BoxValue<'r>,
-        cx: &mut std::task::Context<'_>,
-    ) -> Poll<ServerResult<Value>> {
-        future.poll_value(cx)
+        waited: Waited<ServerResult<Value>>,
+    ) -> Option<Waited<ServerResult<Value>>> {
+        waited.may_have_text(self.scope.query_env)
     }
 
-    fn may_have_text(&self) -> bool {
-        may_have_text(self.scope.query_env)
-    }
-
-    fn keep(&mut self, at: usize, future: BoxValue<'r>) -> Result<Option<BoxValue<'r>>, Over> {
-        let Some((text, stays)) = take_text(self.scope.query_env) else {
+    fn keep(
+        &mut self,
+        at: usize,
+        future: BoxValue<'r>,
+        waited: Waited<ServerResult<Value>>,
+    ) -> Result<Option<BoxValue<'r>>, Over> {
+        let Some((text, stays)) = waited.text(self.scope.query_env) else {
             return Ok(Some(future));
         };
         self.kept.push(self.cells[at] as usize, future.rest(stays));
@@ -1875,24 +1879,21 @@ impl<'r> Futures for Late<'_, 'r> {
         }
     }
 
-    fn poll(
+    #[inline(always)]
+    fn may_have_text(
         &self,
-        future: &mut FieldFuture<'r>,
-        cx: &mut std::task::Context<'_>,
-    ) -> Poll<ServerResult<Option<Value>>> {
-        future.poll_value(cx)
-    }
-
-    fn may_have_text(&self) -> bool {
-        may_have_text(self.base.query_env)
+        waited: Waited<ServerResult<Option<Value>>>,
+    ) -> Option<Waited<ServerResult<Option<Value>>>> {
+        waited.may_have_text(self.base.query_env)
     }
 
     fn keep(
         &mut self,
         at: usize,
         future: FieldFuture<'r>,
+        waited: Waited<ServerResult<Option<Value>>>,
     ) -> Result<Option<FieldFuture<'r>>, Over> {
-        let Some((text, stays)) = take_text(self.base.query_env) else {
+        let Some((text, stays)) = waited.text(self.base.query_env) else {
             return Ok(Some(future));
         };
         self.kept.push(self.fields[at].at, future.rest(stays));
@@ -1997,20 +1998,18 @@ impl<'r> Futures for Columns<'r> {
         Ok(())
     }
 
-    fn poll(&self, future: &mut BoxColumn<'r>, cx: &mut std::task::Context<'_>) -> Poll<Column> {
-        future.poll_value(cx)
-    }
-
-    fn may_have_text(&self) -> bool {
-        may_have_text(self.base.query_env)
+    #[inline(always)]
+    fn may_have_text(&self, waited: Waited<Column>) -> Option<Waited<Column>> {
+        waited.may_have_text(self.base.query_env)
     }
 
     fn keep(
         &mut self,
         at: usize,
         future: BoxColumn<'r>,
+        waited: Waited<Column>,
     ) -> Result<Option<BoxColumn<'r>>, Infallible> {
-        let Some((text, stays)) = take_text(self.base.query_env) else {
+        let Some((text, stays)) = waited.text(self.base.query_env) else {
             return Ok(Some(future));
         };
         self.kept.push((), future.rest(stays));
