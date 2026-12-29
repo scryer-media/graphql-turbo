@@ -105,7 +105,7 @@ name = "instructions"
 [[bench]]
 harness = false
 name = "request_stages"
-required-features = ["chrono"]
+required-features = ["jiff"]
 
 [dependencies]
 graphql-turbo-derive.workspace = true
