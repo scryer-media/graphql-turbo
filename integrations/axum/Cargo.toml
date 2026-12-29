@@ -41,13 +41,19 @@ tungstenite = { version = "0.29", optional = true, default-features = false, fea
 tracing = { version = "0.1.40", optional = true, default-features = false }
 
 [dev-dependencies]
-axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
+axum = { version = "0.8.9", default-features = false, features = [
+    "http1",
+    "http2",
+    "tokio",
+] }
 graphql-turbo = { workspace = true, features = [
     "dynamic-schema",
     "multipart",
     "persisted-queries",
 ] }
 flate2 = "1"
+# The client of a test for WebSockets over HTTP/2.
+h2 = "0.4"
 tokio = { version = "1", features = [
     "io-util",
     "macros",

@@ -185,6 +185,8 @@ A client that takes nothing for the `write_timeout` gets no code: no close frame
 
 A connection behaves the same with axum and actix-web. Only `WebSocketOptions::read_buffer_size` is for axum alone, as the WebSocket library of actix-web has no such setting. It is 4 KiB: how much of a client is read at once, and what each open connection keeps for that. It is no limit for a message.
 
+With axum, a WebSocket can also be a stream of an HTTP/2 connection, beside other requests on it. Turn on the feature `http2` of `axum`, and `axum::serve` tells the clients that they can do this. The request has the method `CONNECT` then, so a route needs `route_service`, or `any` for a handler of your own, and not `get`. actix-web takes a WebSocket over HTTP/1.1 only.
+
 In a handler of your own with `GraphQLWebSocket` for axum, `WebSocketUpgrade` has these settings: `max_frame_size`, which is 16 MiB there, `max_message_size` and `read_buffer_size`, which is 128 KiB.
 
 When a client takes nothing for the `write_timeout`, axum closes its TCP connection. actix-web only looks at a connection again when the client takes something, so there the operations end and the TCP connection stays until the client or the system ends it, with at most about 512 KiB that wait.

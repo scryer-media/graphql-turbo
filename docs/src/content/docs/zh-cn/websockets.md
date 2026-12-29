@@ -185,6 +185,8 @@ let subscriptions = GraphQLSubscription::new(schema).options(options);
 
 使用 axum 和 actix-web 时，连接的行为相同。只有 `WebSocketOptions::read_buffer_size` 仅用于 axum，因为 actix-web 的 WebSocket 库没有这项设置。它是 4 KiB：一次从客户端读取多少，也是每个打开的连接为此保留的内存。它不限制消息的长度。
 
+使用 axum 时，WebSocket 也可以是 HTTP/2 连接中的一个流，与该连接上的其他请求并存。启用 `axum` 的特性 `http2` 后，`axum::serve` 会告诉客户端可以这样做。这时请求的方法是 `CONNECT`，因此路由需要使用 `route_service`，自己的处理函数则使用 `any`，而不是 `get`。actix-web 只接受通过 HTTP/1.1 建立的 WebSocket。
+
 在自己的处理函数中使用 axum 的 `GraphQLWebSocket` 时，这些设置在 `WebSocketUpgrade` 上：`max_frame_size`（在那里是 16 MiB）、`max_message_size` 和 `read_buffer_size`（128 KiB）。
 
 如果客户端在 `write_timeout` 内没有接收任何内容，axum 会关闭它的 TCP 连接。actix-web 只有在客户端接收内容时才会再次查看连接，因此在那里操作会结束，而 TCP 连接会保留到客户端或系统结束它为止，其中最多约有 512 KiB 在等待。
