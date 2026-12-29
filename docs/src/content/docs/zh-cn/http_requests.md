@@ -76,7 +76,7 @@ Resolver 用 [`Context::insert_http_header`](context.md#响应头) 设置头。`
 - 如果 30 秒没有发送任何内容，客户端会收到一个内容为 `{}` 的部分，并忽略它。服务端最迟在发送内容时发现客户端已经离开，因此没有事件也没有客户端的订阅会这样结束。`keepalive_interval` 设置其他间隔。服务端前面的代理保持连接的时间必须比这个间隔长。
 - 如果客户端 30 秒没有接收发送给它的任何内容，操作就会结束，正文也随之结束，没有最后的边界。不时接收一部分的慢客户端会保留。这样的客户端停止接收后，最多 60 秒就会被发现。`write_timeout` 设置其他时间。服务器和系统为客户端缓存的内容算作已接收。
 
-`None` 关闭其中任何一项。使用 actix-web 时，还应[设置 `h1_allow_half_closed(false)`](integrations_to_actix_web.md#离开的客户端)。
+`None` 关闭其中任何一项。设置 `RequestOptions::shutdown` 后，订阅也会在[服务器停止时](websockets.md#服务器停止时)结束。使用 actix-web 时，还应[设置 `h1_allow_half_closed(false)`](integrations_to_actix_web.md#离开的客户端)。
 
 ## 压缩
 

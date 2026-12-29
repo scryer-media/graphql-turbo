@@ -62,7 +62,7 @@ This is also for the answers to ping frames. While the answer to one waits, noth
 
 ## When the server stops
 
-A server that stops gracefully waits for its requests over HTTP. axum does not wait for WebSockets, and actix-web waits for them until its `shutdown_timeout`. `WebSocketShutdown` closes them first:
+A server that stops gracefully waits for its requests over HTTP, and a subscription that a client takes [in parts](http_requests.md#responses-in-parts) may never end. axum does not wait for WebSockets, and actix-web waits for all of them until its `shutdown_timeout`. `Shutdown` ends both kinds first:
 
 ```rust,no_run
 # extern crate axum;
@@ -75,17 +75,21 @@ A server that stops gracefully waits for its requests over HTTP. axum does not w
 use std::time::Duration;
 
 use axum::Router;
-use graphql_turbo::http::{WebSocketOptions, WebSocketShutdown};
-use graphql_turbo_axum::GraphQLSubscription;
+use graphql_turbo::http::{RequestOptions, Shutdown, WebSocketOptions};
+use graphql_turbo_axum::{GraphQL, GraphQLSubscription};
 
 # #[tokio::main]
 # async fn main() -> std::io::Result<()> {
 # let schema = Schema::build(Query::default(), EmptyMutation, EmptySubscription).finish().unwrap();
 # let stop = std::future::pending::<()>();
-let shutdown = WebSocketShutdown::default();
-let options = WebSocketOptions::default().shutdown(&shutdown);
-let subscriptions = GraphQLSubscription::new(schema).options(options);
-let app = Router::new().route_service("/ws", subscriptions);
+let shutdown = Shutdown::default();
+let requests = GraphQL::new(schema.clone())
+    .options(RequestOptions::default().shutdown(&shutdown));
+let subscriptions = GraphQLSubscription::new(schema)
+    .options(WebSocketOptions::default().shutdown(&shutdown));
+let app = Router::new()
+    .route_service("/", requests)
+    .route_service("/ws", subscriptions);
 
 let listener = tokio::net::TcpListener::bind("127.0.0.1:8000").await?;
 axum::serve(listener, app)
@@ -98,6 +102,14 @@ axum::serve(listener, app)
 ```
 
 From the call of `close` on, no new connection is accepted, which has the status 503, and no new operation, which has the code `SERVER_SHUTTING_DOWN`. The operations that run go on. A connection is closed with the code 1001 when it has none, and after the 10 seconds in any case. `close` is ready when all connections have ended.
+
+The same holds for a client that takes responses in parts. A new request of it has the status 503 and the same code, and is not executed. After the 10 seconds, a subscription that still runs gets a last part, and the body ends with its last boundary:
+
+```json
+{"payload":null,"errors":[{"message":"The server is shutting down","extensions":{"code":"SERVER_SHUTTING_DOWN"}}]}
+```
+
+The operation of a client that takes nothing ends as well, and `close` does not wait for that client. The server itself may: axum waits until each connection is closed, so put a time limit on the whole if it has to stop. A request whose response comes whole is answered as always while the server stops.
 
 With actix-web, stop the server after it:
 

@@ -5,7 +5,7 @@ use std::borrow::Cow;
 
 use mime::Mime;
 
-use super::{MultipartOptions, MultipartResponseOptions, json_values::MAX_JSON_VALUES};
+use super::{MultipartOptions, MultipartResponseOptions, Shutdown, json_values::MAX_JSON_VALUES};
 use crate::ParseRequestError;
 
 static PREFLIGHT_HEADERS: [Cow<'static, str>; 2] = [
@@ -123,6 +123,8 @@ pub struct RequestOptions {
     pub credential_headers: Cow<'static, [Cow<'static, str>]>,
     /// See [`etag_seed`](RequestOptions::etag_seed).
     pub(crate) etag_seed: Option<EtagSeed>,
+    /// See [`shutdown`](RequestOptions::shutdown).
+    pub(super) shutdown: Option<Shutdown>,
 }
 
 impl Default for RequestOptions {
@@ -141,6 +143,7 @@ impl Default for RequestOptions {
             conditional_get: false,
             credential_headers: Cow::Borrowed(&CREDENTIAL_HEADERS),
             etag_seed: None,
+            shutdown: None,
         }
     }
 }
@@ -157,6 +160,21 @@ impl RequestOptions {
     pub fn multipart_response(self, multipart_response: MultipartResponseOptions) -> Self {
         Self {
             multipart_response,
+            ..self
+        }
+    }
+
+    /// Let the server end the subscriptions that a client takes in parts when it stops, with
+    /// [`Shutdown::close`]. Without this, a server that waits for its requests waits until
+    /// the last of these clients is gone.
+    ///
+    /// The client gets a last part with the error
+    /// [`SERVER_SHUTTING_DOWN`](crate::ErrorCode::ServerShuttingDown) then, and the last
+    /// boundary.
+    #[must_use]
+    pub fn shutdown(self, shutdown: &Shutdown) -> Self {
+        Self {
+            shutdown: Some(shutdown.clone()),
             ..self
         }
     }

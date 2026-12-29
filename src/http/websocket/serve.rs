@@ -18,15 +18,14 @@ use bytes::Bytes;
 use futures_util::task::AtomicWaker;
 
 use super::{
-    Connection, DEFAULT_WRITE_TIMEOUT, Protocols, Received, WebSocketOptions, WebSocketShutdown,
-    WsMessage, read,
-    shutdown::{Member, Phase},
+    Connection, DEFAULT_WRITE_TIMEOUT, Protocols, Received, WebSocketOptions, WsMessage, read,
 };
 use crate::{
     Data, Executor, Result, Value,
     http::{
-        DEFAULT_CONNECTION_INIT_TIMEOUT, DEFAULT_KEEPALIVE_INTERVAL, RequestOptions,
+        DEFAULT_CONNECTION_INIT_TIMEOUT, DEFAULT_KEEPALIVE_INTERVAL, RequestOptions, Shutdown,
         interval::Interval,
+        shutdown::{Phase, Watch},
     },
     runtime::Timer,
 };
@@ -197,9 +196,9 @@ pub struct WebSocketConnection {
     parts: Vec<u8>,
     max_message_size: usize,
     outgoing: Outgoing,
-    shutdown: Option<WebSocketShutdown>,
+    shutdown: Option<Shutdown>,
     /// There once it is served, if it has a shutdown.
-    member: Option<Member>,
+    watch: Option<Watch>,
 }
 
 /// The message that is being sent.
@@ -265,7 +264,7 @@ impl WebSocketConnection {
             max_message_size: RequestOptions::default().max_json_size,
             outgoing: Outgoing::default(),
             shutdown: None,
-            member: None,
+            watch: None,
         }
     }
 
@@ -358,15 +357,15 @@ impl WebSocketConnection {
         self.outgoing.timeout = self
             .write_timeout
             .map(|timeout| Interval::new(timer.clone(), timeout));
-        self.member = (self.shutdown.as_ref()).map(|shutdown| shutdown.join(timer.clone()));
+        self.watch = (self.shutdown.as_ref()).map(|shutdown| shutdown.join().watch(timer.clone()));
         self.connection
             .keep_alive_each(timer, self.keepalive_interval);
     }
 
     /// The only loop there is for a transport. It is compiled once, in this crate.
     fn poll(&mut self, transport: &mut dyn WsTransport, cx: &mut Context<'_>) -> Poll<()> {
-        if let Some(member) = &mut self.member {
-            match member.poll(cx) {
+        if let Some(watch) = &mut self.watch {
+            match watch.poll(cx) {
                 Phase::Open => {}
                 Phase::Closing => self.connection.is_closing = true,
                 Phase::Over => {

@@ -62,7 +62,7 @@ WebSocket 可以传输[订阅](subscription.md)、查询和变更。请在 [axum
 
 ## 服务器停止时
 
-正常停止的服务器会等待通过 HTTP 的请求。axum 不会等待 WebSocket，而 actix-web 会一直等待它们，直到其 `shutdown_timeout`。`WebSocketShutdown` 先关闭这些连接：
+正常停止的服务器会等待通过 HTTP 的请求，而客户端[分部分](http_requests.md#分部分的响应)接收的订阅可能永远不会结束。axum 不会等待 WebSocket，而 actix-web 会等待所有这些连接，直到其 `shutdown_timeout`。`Shutdown` 先结束这两种连接：
 
 ```rust,no_run
 # extern crate axum;
@@ -75,17 +75,21 @@ WebSocket 可以传输[订阅](subscription.md)、查询和变更。请在 [axum
 use std::time::Duration;
 
 use axum::Router;
-use graphql_turbo::http::{WebSocketOptions, WebSocketShutdown};
-use graphql_turbo_axum::GraphQLSubscription;
+use graphql_turbo::http::{RequestOptions, Shutdown, WebSocketOptions};
+use graphql_turbo_axum::{GraphQL, GraphQLSubscription};
 
 # #[tokio::main]
 # async fn main() -> std::io::Result<()> {
 # let schema = Schema::build(Query::default(), EmptyMutation, EmptySubscription).finish().unwrap();
 # let stop = std::future::pending::<()>();
-let shutdown = WebSocketShutdown::default();
-let options = WebSocketOptions::default().shutdown(&shutdown);
-let subscriptions = GraphQLSubscription::new(schema).options(options);
-let app = Router::new().route_service("/ws", subscriptions);
+let shutdown = Shutdown::default();
+let requests = GraphQL::new(schema.clone())
+    .options(RequestOptions::default().shutdown(&shutdown));
+let subscriptions = GraphQLSubscription::new(schema)
+    .options(WebSocketOptions::default().shutdown(&shutdown));
+let app = Router::new()
+    .route_service("/", requests)
+    .route_service("/ws", subscriptions);
 
 let listener = tokio::net::TcpListener::bind("127.0.0.1:8000").await?;
 axum::serve(listener, app)
@@ -98,6 +102,14 @@ axum::serve(listener, app)
 ```
 
 调用 `close` 之后，不再接受新的连接（状态 503），也不再接受新的操作（错误码 `SERVER_SHUTTING_DOWN`）。正在运行的操作继续运行。连接没有操作时以代码 1001 关闭，10 秒后则无论如何都会关闭。所有连接都结束后，`close` 完成。
+
+分部分接收响应的客户端也是如此。它的新请求得到状态 503 和相同的错误码，并且不会执行。10 秒后，仍在运行的订阅会收到最后一个部分，正文以最后的边界结束：
+
+```json
+{"payload":null,"errors":[{"message":"The server is shutting down","extensions":{"code":"SERVER_SHUTTING_DOWN"}}]}
+```
+
+客户端不接收任何内容时，其操作同样会结束，`close` 也不会等待该客户端。但服务器本身可能会等待：axum 会等到每个连接都关闭，因此如果它必须停止，请为整个过程设置时间限制。服务器停止期间，一次发送完整响应的请求照常得到回答。
 
 使用 actix-web 时，请在这之后停止服务器：
 

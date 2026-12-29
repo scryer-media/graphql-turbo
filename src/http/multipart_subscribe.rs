@@ -2,20 +2,18 @@
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
 use std::{
+    collections::VecDeque,
+    pin::Pin,
     sync::Arc,
-    task::{Context, Poll},
+    task::{Context, Poll, ready},
     time::Duration,
 };
 
 use bytes::Bytes;
-use futures_util::{
-    Stream, StreamExt,
-    future::ready,
-    stream::{self, BoxStream},
-};
+use futures_util::{Stream, StreamExt, stream::BoxStream};
 
-use super::{accept::Wanted, interval::Interval};
-use crate::{Response, runtime::Timer};
+use super::{ResponseFormat, accept::Wanted, interval::Interval, shutdown::SHUTTING_DOWN};
+use crate::{ErrorCode, Response, ServerError, runtime::Timer};
 
 /// The content type of the whole response, with the boundary that is before each part.
 pub(super) const MIXED_CONTENT_TYPE: &str = "multipart/mixed; boundary=graphql";
@@ -49,67 +47,118 @@ pub fn create_multipart_mixed_stream<'a, T>(
 where
     T: Timer,
 {
-    mixed_stream(input.boxed(), Arc::new(timer), Some(heartbeat_interval))
+    Parts::new(input.boxed(), Arc::new(timer), Some(heartbeat_interval)).boxed()
 }
 
-/// What a stream has while it waits for a response.
-struct Mixed<'a> {
-    input: BoxStream<'a, Response>,
+/// The operation whose responses are the parts of a body.
+pub(super) struct Operation<'a> {
+    responses: BoxStream<'a, Response>,
     heartbeat: Option<Interval>,
-    /// Whether an error of the transport was sent, after which nothing comes.
-    is_over: bool,
 }
 
-impl Mixed<'_> {
-    /// The body of the next part. A response comes first if there is also a heartbeat.
-    fn poll(&mut self, cx: &mut Context<'_>) -> Poll<Option<Bytes>> {
-        if self.is_over {
-            return Poll::Ready(None);
-        }
-        if let Poll::Ready(response) = self.input.poll_next_unpin(cx) {
+impl Operation<'_> {
+    /// The body of the next part, and whether it is the last. A response comes first if
+    /// there is also a heartbeat.
+    fn poll(&mut self, cx: &mut Context<'_>) -> Poll<Option<(Bytes, bool)>> {
+        if let Poll::Ready(response) = self.responses.poll_next_unpin(cx) {
             // It starts again when there is something to wait for.
             if let Some(heartbeat) = &mut self.heartbeat {
                 heartbeat.stop();
             }
-            return Poll::Ready(response.map(|response| {
-                self.is_over = response.is_transport_error();
-                Bytes::from(response.into_event_text())
-            }));
+            return Poll::Ready(response.map(last_or_not));
         }
         let Some(heartbeat) = &mut self.heartbeat else {
             return Poll::Pending;
         };
-        heartbeat.poll(cx).map(|()| Some(HEARTBEAT.clone()))
+        heartbeat
+            .poll(cx)
+            .map(|()| Some((HEARTBEAT.clone(), false)))
     }
 }
 
-pub(super) fn mixed_stream<'a>(
-    input: BoxStream<'a, Response>,
-    timer: Arc<dyn Timer>,
-    heartbeat_interval: Option<Duration>,
-) -> BoxStream<'a, Bytes> {
-    let mut mixed = Mixed {
-        input,
-        heartbeat: heartbeat_interval.map(|interval| Interval::new(timer, interval)),
-        is_over: false,
-    };
-    let bodies = stream::poll_fn(move |cx| mixed.poll(cx));
-    let mut first = Some(FIRST_BOUNDARY.clone());
-    bodies
-        .map(Some)
-        .chain(stream::once(ready(None)))
-        .flat_map(move |body| {
-            let rest = match body {
-                Some(body) => [
-                    Some(PART_HEADER.clone()),
-                    Some(body),
-                    Some(BOUNDARY.clone()),
-                ],
-                None => [Some(END.clone()), None, None],
-            };
-            stream::iter(first.take().into_iter().chain(rest.into_iter().flatten()))
-        })
-        .boxed()
+/// Nothing comes after an error of the transport.
+fn last_or_not(response: Response) -> (Bytes, bool) {
+    let is_last = response.is_transport_error();
+    (Bytes::from(response.into_event_text()), is_last)
+}
+
+/// A `multipart/mixed` body, in the pieces that it is sent in.
+pub(super) struct Parts<'a> {
+    /// Nothing once its last part is among the pieces.
+    operation: Option<Operation<'a>>,
+    /// What comes before the next part.
+    pieces: VecDeque<Bytes>,
+    is_started: bool,
+}
+
+impl<'a> Parts<'a> {
+    pub(super) fn new(
+        responses: BoxStream<'a, Response>,
+        timer: Arc<dyn Timer>,
+        heartbeat_interval: Option<Duration>,
+    ) -> Self {
+        Self {
+            operation: Some(Operation {
+                responses,
+                heartbeat: heartbeat_interval.map(|interval| Interval::new(timer, interval)),
+            }),
+            pieces: VecDeque::with_capacity(5),
+            is_started: false,
+        }
+    }
+
+    pub(super) fn poll_next(&mut self, cx: &mut Context<'_>) -> Poll<Option<Bytes>> {
+        if let Some(piece) = self.pieces.pop_front() {
+            return Poll::Ready(Some(piece));
+        }
+        let Some(operation) = &mut self.operation else {
+            return Poll::Ready(None);
+        };
+        let part = ready!(operation.poll(cx));
+        let is_last = part.as_ref().is_none_or(|(_, is_last)| *is_last);
+        self.push(part.map(|(body, _)| body), is_last);
+        if is_last {
+            self.operation = None;
+        }
+        Poll::Ready(self.pieces.pop_front())
+    }
+
+    /// Ends the operation with an error, after what is sent of it already. Returns it, as
+    /// dropping it can take a while.
+    pub(super) fn stop(&mut self) -> Option<Operation<'a>> {
+        let operation = self.operation.take()?;
+        // The parts are the same in each format.
+        let response = shutting_down(ResponseFormat::default());
+        self.push(Some(response.into_event_text().into()), true);
+        Some(operation)
+    }
+
+    fn push(&mut self, body: Option<Bytes>, is_last: bool) {
+        if !std::mem::replace(&mut self.is_started, true) {
+            self.pieces.push_back(FIRST_BOUNDARY.clone());
+        }
+        if let Some(body) = body {
+            self.pieces
+                .extend([PART_HEADER.clone(), body, BOUNDARY.clone()]);
+        }
+        if is_last {
+            self.pieces.push_back(END.clone());
+        }
+    }
+}
+
+impl Stream for Parts<'_> {
+    type Item = Bytes;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Bytes>> {
+        Parts::poll_next(&mut self, cx)
+    }
+}
+
+/// What a client gets of a server that stops.
+pub(super) fn shutting_down(format: ResponseFormat) -> Response {
+    let error = ServerError::coded(ErrorCode::ServerShuttingDown, SHUTTING_DOWN, None);
+    Response::refused_with(error).format(format)
 }
 
 /// Whether a client wants the responses as the parts of a `multipart/mixed` body.
@@ -152,7 +201,11 @@ pub fn is_accept_multipart_mixed(accept: &str) -> bool {
 mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    use futures_util::{FutureExt, future::pending};
+    use futures_util::{
+        FutureExt,
+        future::{pending, ready},
+        stream,
+    };
 
     use super::*;
     use crate::Value;

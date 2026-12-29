@@ -18,12 +18,13 @@ use http::{
 use super::{
     HttpResponse, JsonBody, MultipartResponseOptions, RequestOptions, RequestRefusal,
     RequestSource, ResponseFormat, accepts_multipart_mixed, check_request,
-    multipart_response::with_write_timeout,
-    multipart_subscribe::{MIXED_CONTENT_TYPE, mixed_stream},
+    multipart_response::watched,
+    multipart_subscribe::{MIXED_CONTENT_TYPE, Parts, shutting_down},
     parse_query_string, receive_batch_body,
     request_options::{BodyType, text},
     response_format,
     rest_of_body::{RestOfBody, limit},
+    shutdown::{Member, Shutdown},
 };
 use crate::{
     AnyExecutor, BatchRequest, BatchResponse, Data, Executor, ParseRequestError, Request, Response,
@@ -350,8 +351,13 @@ impl IncomingRequest {
     pub async fn exchange(self) -> Result<Exchange, RequestRefusal> {
         if self.is_mixed {
             let options = self.options.multipart_response;
-            let request = self.single().await?;
-            Ok(Exchange(Kind::Mixed(Box::new(request), options)))
+            let shutdown = self.options.shutdown.clone();
+            let request = Box::new(self.single().await?);
+            Ok(Exchange(Kind::Mixed {
+                request,
+                options,
+                shutdown,
+            }))
         } else {
             Ok(Exchange(Kind::Json(self.batch().await?)))
         }
@@ -383,7 +389,11 @@ pub struct Exchange(Kind);
 enum Kind {
     Json(BatchRequest),
     /// The client takes the responses as the parts of a `multipart/mixed` body.
-    Mixed(Box<Request>, MultipartResponseOptions),
+    Mixed {
+        request: Box<Request>,
+        options: MultipartResponseOptions,
+        shutdown: Option<Shutdown>,
+    },
 }
 
 impl Exchange {
@@ -391,7 +401,7 @@ impl Exchange {
     pub fn data_mut(&mut self) -> impl Iterator<Item = &mut Data> {
         let (batch, single) = match &mut self.0 {
             Kind::Json(batch) => (Some(batch), None),
-            Kind::Mixed(single, _) => (None, Some(&mut **single)),
+            Kind::Mixed { request, .. } => (None, Some(&mut **request)),
         };
         let batch = batch.into_iter().flat_map(BatchRequest::iter_mut);
         batch.chain(single).map(|request| &mut request.data)
@@ -433,7 +443,9 @@ async fn execute(
     match request {
         Kind::Json(BatchRequest::Single(request)) => whole(executor.execute(request).await.into()),
         Kind::Json(batch) => whole(executor.execute_batch(batch).await),
-        Kind::Mixed(request, options) if request.queries_only => {
+        Kind::Mixed {
+            request, options, ..
+        } if request.queries_only => {
             let mut response = executor.execute(*request).await;
             if !response.http_status().is_success() {
                 return whole(response.into());
@@ -444,10 +456,20 @@ async fn execute(
                 stream::once(future::ready(response)).boxed(),
                 headers,
                 &options,
+                None,
                 runtime,
             )
         }
-        Kind::Mixed(request, options) => {
+        Kind::Mixed {
+            request,
+            options,
+            shutdown,
+        } => {
+            let member = match shutdown.as_ref().map(Shutdown::accept) {
+                Some(None) => return whole(shutting_down(request.response_format).into()),
+                Some(member) => member,
+                None => None,
+            };
             // The headers are sent before the first response is there. So those that the
             // resolvers set are not among them, nor what the fields say of
             // `Cache-Control`.
@@ -456,7 +478,7 @@ async fn execute(
                 (VARY, HeaderValue::from_static("accept")),
             ]);
             let responses = executor.execute_stream(*request, None);
-            mixed(responses, headers, &options, runtime)
+            mixed(responses, headers, &options, member, runtime)
         }
     }
 }
@@ -469,13 +491,12 @@ fn mixed(
     responses: BoxStream<'static, Response>,
     mut headers: HeaderMap,
     options: &MultipartResponseOptions,
+    member: Option<Member>,
     Runtime { spawner, timer }: Runtime,
 ) -> HttpResponse<ResponseBody> {
     headers.insert(CONTENT_TYPE, HeaderValue::from_static(MIXED_CONTENT_TYPE));
-    let mut parts = mixed_stream(responses, timer.clone(), options.keepalive_interval);
-    if let Some(timeout) = options.write_timeout {
-        parts = with_write_timeout(parts, timeout, spawner, timer);
-    }
+    let parts = Parts::new(responses, timer.clone(), options.keepalive_interval);
+    let parts = watched(parts, options.write_timeout, member, &*spawner, timer);
     let mut response = HttpResponse::new(ResponseBody::Stream(parts));
     *response.headers_mut() = headers;
     response

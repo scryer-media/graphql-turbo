@@ -9,13 +9,13 @@ use futures_util::future::BoxFuture;
 
 use super::{
     DEFAULT_CONNECTION_INIT_TIMEOUT, DEFAULT_KEEPALIVE_INTERVAL, DEFAULT_MAX_OPERATIONS_SIZE,
-    Protocols, SHUTTING_DOWN, UnknownWebSocketProtocol, WebSocketShutdown,
+    Protocols, UnknownWebSocketProtocol,
 };
 use crate::{
     Data, Result, Value,
     http::{
         HttpResponse, OriginPolicy, OriginRefused, RequestHead, RequestHeaders, ResponseBody,
-        StatusCode,
+        Shutdown, StatusCode, shutdown::SHUTTING_DOWN,
     },
 };
 
@@ -65,7 +65,7 @@ pub(super) struct Settings {
     max_frame_size: usize,
     read_buffer_size: usize,
     origin_policy: OriginPolicy,
-    pub(super) shutdown: Option<WebSocketShutdown>,
+    pub(super) shutdown: Option<Shutdown>,
 }
 
 impl Default for WebSocketOptions {
@@ -241,10 +241,10 @@ impl WebSocketOptions {
     }
 
     /// Lets the server close its connections when it stops, with
-    /// [`WebSocketShutdown::close`]. Without this they end when their tasks do, and the
+    /// [`Shutdown::close`]. Without this they end when their tasks do, and the
     /// client gets no close frame.
     #[must_use]
-    pub fn shutdown(mut self, shutdown: &WebSocketShutdown) -> Self {
+    pub fn shutdown(mut self, shutdown: &Shutdown) -> Self {
         self.settings_mut().shutdown = Some(shutdown.clone());
         self
     }
@@ -277,7 +277,7 @@ impl WebSocketOptions {
             .origin_policy
             .check(head.headers.iter(), head.authority)
             .map_err(WebSocketRefusal::Origin)?;
-        if (self.0.shutdown.as_ref()).is_some_and(WebSocketShutdown::is_closing) {
+        if (self.0.shutdown.as_ref()).is_some_and(Shutdown::is_closing) {
             return Err(WebSocketRefusal::ShuttingDown);
         }
         Protocols::negotiate(&head.headers).ok_or(WebSocketRefusal::Protocol)
@@ -292,7 +292,7 @@ pub enum WebSocketRefusal {
     /// The header `Sec-WebSocket-Protocol` has none of
     /// [`ALL_WEBSOCKET_PROTOCOLS`](crate::http::ALL_WEBSOCKET_PROTOCOLS).
     Protocol,
-    /// The server stops, by [`WebSocketShutdown::close`].
+    /// The server stops, by [`Shutdown::close`].
     ShuttingDown,
 }
 

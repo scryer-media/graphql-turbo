@@ -187,9 +187,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that got a response of 15 MiB keeps 24 KiB of it in place of 15 MiB. The crate accepts
   the WebSocket itself for this. A `GraphQLWebSocket` is served on a socket of axum, which
   keeps its buffers as before.
-- `http::WebSocketShutdown` closes the WebSocket connections of a server that stops, with
-  the code 1001. The operations that run have some time to end, and no new connection or
-  operation is accepted. Pass it to `WebSocketOptions::shutdown`, and await its `close`
+- `http::Shutdown` ends the WebSocket connections and the subscriptions over HTTP of a
+  server that stops. The operations that run have some time to end, and no new connection or
+  operation is accepted. Then a WebSocket is closed with the code 1001, and a `multipart/mixed`
+  body ends with a last part that has the error `SERVER_SHUTTING_DOWN`. Pass it to
+  `WebSocketOptions::shutdown` and to `RequestOptions::shutdown`, and await its `close`
   before the server is stopped. New are `ErrorCode::ServerShuttingDown`,
   `WsCloseCode::GoingAway` and `WebSocketRefusal::ShuttingDown`: a `match` over one of these
   needs an arm for it.

@@ -18,7 +18,7 @@ use std::{
 use bytes::Bytes;
 use futures_channel::mpsc;
 use futures_util::{
-    Stream, StreamExt,
+    FutureExt, Stream, StreamExt,
     stream::{self, BoxStream},
     task::AtomicWaker,
 };
@@ -28,9 +28,9 @@ use graphql_turbo::{
     http::{
         DEFAULT_CONNECTION_INIT_TIMEOUT, DEFAULT_KEEPALIVE_INTERVAL, DEFAULT_WRITE_TIMEOUT,
         HttpResponse, IncomingRequest, MultipartResponseOptions, OriginPolicy, RequestBody,
-        RequestHead, RequestOptions, ResponseBody, RestOfBody, WebSocketConnection,
-        WebSocketOptions, WebSocketProtocols, WebSocketRefusal, WebSocketShutdown, WsCloseCode,
-        WsClosed, WsFrame, WsMessage, WsTransport,
+        RequestHead, RequestOptions, ResponseBody, RestOfBody, Shutdown, WebSocketConnection,
+        WebSocketOptions, WebSocketProtocols, WebSocketRefusal, WsCloseCode, WsClosed, WsFrame,
+        WsMessage, WsTransport,
     },
     runtime::{TokioSpawner, TokioTimer},
 };
@@ -620,7 +620,7 @@ async fn a_server_that_stops_closes_its_connections() {
     let running = Arc::new(AtomicUsize::new(0));
     let schema = Schema::new(Query, EmptyMutation, Silent(running.clone())).unwrap();
     for protocol in PROTOCOLS {
-        let shutdown = WebSocketShutdown::default();
+        let shutdown = Shutdown::default();
         let options = WebSocketOptions::default()
             .keepalive_interval(None)
             .write_timeout(None)
@@ -700,7 +700,7 @@ async fn a_server_that_stops_closes_its_connections() {
 #[tokio::test(start_paused = true)]
 async fn an_operation_ends_before_a_server_that_stops() {
     for protocol in PROTOCOLS {
-        let shutdown = WebSocketShutdown::default();
+        let shutdown = Shutdown::default();
         let options = WebSocketOptions::default().shutdown(&shutdown);
         let mut client =
             Client::connect(WebSocketConnection::new(schema(), protocol).options(&options));
@@ -730,7 +730,7 @@ async fn an_operation_ends_before_a_server_that_stops() {
 
 #[test]
 fn a_server_that_stops_accepts_no_connection() {
-    let shutdown = WebSocketShutdown::default();
+    let shutdown = Shutdown::default();
     let options = WebSocketOptions::default().shutdown(&shutdown);
     let headers = [("sec-websocket-protocol", "graphql-transport-ws")];
     let head = head("GET", "", headers);
@@ -1029,31 +1029,43 @@ struct InParts {
     running: Arc<AtomicUsize>,
 }
 
+/// The response to a subscription that the client takes in parts.
+async fn subscribe_in_parts(
+    field: &str,
+    options: RequestOptions,
+    running: Arc<AtomicUsize>,
+) -> HttpResponse<ResponseBody> {
+    let head = head(
+        "POST",
+        "",
+        [
+            ("content-type", "application/json"),
+            (
+                "accept",
+                "multipart/mixed;boundary=graphql;subscriptionSpec=1.0",
+            ),
+        ],
+    );
+    let body = format!(r#"{{"query":"subscription {{ {field} }}"}}"#);
+    let body = || stream::iter([Ok(body.into())]).boxed();
+    let request = IncomingRequest::new(&head, options, body).ok().unwrap();
+    let exchange = request
+        .exchange()
+        .await
+        .unwrap_or_else(|refusal| panic!("{:?}", refusal.error));
+    let schema = Schema::new(Query, EmptyMutation, Silent(running)).unwrap();
+    let (spawner, timer) = (TokioSpawner::default(), TokioTimer::default());
+    exchange.execute(schema, spawner, timer).await
+}
+
 impl InParts {
     async fn new(field: &str, options: MultipartResponseOptions) -> Self {
-        let head = head(
-            "POST",
-            "",
-            [
-                ("content-type", "application/json"),
-                (
-                    "accept",
-                    "multipart/mixed;boundary=graphql;subscriptionSpec=1.0",
-                ),
-            ],
-        );
-        let body = format!(r#"{{"query":"subscription {{ {field} }}"}}"#);
-        let body = || stream::iter([Ok(body.into())]).boxed();
-        let options = RequestOptions::default().multipart_response(options);
-        let request = IncomingRequest::new(&head, options, body).ok().unwrap();
-        let exchange = request
-            .exchange()
-            .await
-            .unwrap_or_else(|refusal| panic!("{:?}", refusal.error));
+        Self::with(field, RequestOptions::default().multipart_response(options)).await
+    }
+
+    async fn with(field: &str, options: RequestOptions) -> Self {
         let running = Arc::new(AtomicUsize::new(0));
-        let schema = Schema::new(Query, EmptyMutation, Silent(running.clone())).unwrap();
-        let (spawner, timer) = (TokioSpawner::default(), TokioTimer::default());
-        let response = exchange.execute(schema, spawner, timer).await;
+        let response = subscribe_in_parts(field, options, running.clone()).await;
         let ResponseBody::Stream(pieces) = response.into_body() else {
             panic!("the body is no stream");
         };
@@ -1166,6 +1178,81 @@ async fn a_body_in_parts_can_wait_for_its_events() {
     let running = body.running.clone();
     drop(body);
     assert_eq!(running.load(Ordering::SeqCst), 0);
+}
+
+/// What a client gets for a subscription that ends with the server, after its events.
+fn last_part() -> String {
+    let error =
+        format!(r#"{{"message":"{GOES_AWAY}","extensions":{{"code":"SERVER_SHUTTING_DOWN"}}}}"#);
+    format!("{PART}{{\"payload\":null,\"errors\":[{error}]}}\r\n--graphql--\r\n")
+}
+
+/// The server would wait for the end of these, as they are requests over HTTP.
+#[tokio::test(start_paused = true)]
+async fn a_server_that_stops_ends_its_bodies_in_parts() {
+    const TIMEOUT: Duration = Duration::from_secs(10);
+    let without_timers = MultipartResponseOptions::default()
+        .keepalive_interval(None)
+        .write_timeout(None);
+    for options in [MultipartResponseOptions::default(), without_timers] {
+        let shutdown = Shutdown::default();
+        let options = RequestOptions::default()
+            .multipart_response(options)
+            .shutdown(&shutdown);
+        // The server waits for more of these two, and one of them has sent nothing yet.
+        let mut waits = InParts::with("silent", options.clone()).await;
+        let mut runs = InParts::with("long", options.clone()).await;
+        assert_eq!(waits.pieces.next().now_or_never(), None);
+        runs.read_to("\r\n--graphql").await;
+        assert_eq!(runs.pieces.next().now_or_never(), None);
+        // The client of this one takes nothing. The server has not looked at the last yet.
+        let mut blocked = InParts::with("long", options.clone()).await;
+        blocked.read_to(LONG).await;
+        let untouched = InParts::with("silent", options.clone()).await;
+        let mut ends = InParts::with("numbers", options.clone()).await;
+
+        let start = Instant::now();
+        let closed = shutdown.close(TIMEOUT);
+        let running = Arc::new(AtomicUsize::new(0));
+        let refused = subscribe_in_parts("silent", options, running.clone()).await;
+        assert_eq!(refused.status(), 503);
+        let refused = text(refused).await;
+        assert!(
+            refused.contains(r#""code":"SERVER_SHUTTING_DOWN""#),
+            "{refused}"
+        );
+        assert_eq!(running.load(Ordering::SeqCst), 0);
+        // This one gets to its end.
+        let end = ends.read_to("--graphql--\r\n").await;
+        assert!(end.contains(r#"{"numbers":1}"#), "{end}");
+        drop(ends);
+
+        let all = [&waits, &runs, &blocked, &untouched].map(|body| body.running.clone());
+        let read = async {
+            for body in [&mut waits, &mut runs] {
+                let mut read = body.pieces.next().await.expect("the body ended").to_vec();
+                assert_eq!(start.elapsed(), TIMEOUT);
+                read.extend(body.read_to("--\r\n").await.bytes());
+                let read = String::from_utf8(read).unwrap();
+                assert!(read.ends_with(&last_part()), "{read}");
+                assert_eq!(body.pieces.next().await, None);
+            }
+        };
+        tokio::join!(read, closed);
+        assert_eq!(start.elapsed(), TIMEOUT);
+        assert!(
+            all.iter()
+                .all(|running| running.load(Ordering::SeqCst) == 0)
+        );
+
+        // The event that was begun comes whole if the client goes on.
+        let read = blocked.read_to("--\r\n").await;
+        let end = format!("\"}}}}}}\r\n--graphql{}", last_part());
+        assert!(read.ends_with(&end));
+        // The client had one piece of it.
+        let begin = r#"{"payload":{"data":{"long":""#.len();
+        assert_eq!(read.len(), begin + 40 * 1024 - 16 * 1024 + end.len());
+    }
 }
 
 /// The head of a request says enough to refuse it, and one with `GET` has no body.

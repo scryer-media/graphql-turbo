@@ -76,7 +76,7 @@ A client that prefers `multipart/mixed` in its `Accept` header to the types of J
 - When nothing was sent for 30 seconds, the client gets a part with `{}`, which it passes over. A server notices that a client is gone when it sends something, at the latest, so this ends a subscription that has no events and no client. `keepalive_interval` sets another interval. A proxy in front of the server has to keep a connection for longer than that.
 - When the client has taken nothing of what it is sent for 30 seconds, the operation ends, and so does the body, without its last boundary. A slow client that takes some now and then stays. When such a client stops, it is noticed after 60 seconds at most. `write_timeout` sets another time. What the server and the system keep for the client counts as taken.
 
-`None` turns either off. With actix-web, also [set `h1_allow_half_closed(false)`](integrations_to_actix_web.md#clients-that-leave).
+`None` turns either off. A subscription also ends [when the server stops](websockets.md#when-the-server-stops), with `RequestOptions::shutdown`. With actix-web, also [set `h1_allow_half_closed(false)`](integrations_to_actix_web.md#clients-that-leave).
 
 ## Compression
 

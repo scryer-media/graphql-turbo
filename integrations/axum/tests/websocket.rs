@@ -12,8 +12,8 @@ use futures_util::{Stream, StreamExt, stream};
 use graphql_turbo::{
     EmptyMutation, EmptySubscription, Object, Schema, Subscription,
     http::{
-        DEFAULT_KEEPALIVE_INTERVAL, DEFAULT_WRITE_TIMEOUT, RequestOptions, WebSocketOptions,
-        WebSocketShutdown,
+        DEFAULT_KEEPALIVE_INTERVAL, DEFAULT_WRITE_TIMEOUT, RequestOptions, Shutdown,
+        WebSocketOptions,
     },
 };
 use graphql_turbo_axum::{GraphQLOptions, GraphQLProtocol, GraphQLSubscription, GraphQLWebSocket};
@@ -573,7 +573,7 @@ async fn a_server_that_stops_closes_its_connections() {
     const TIMEOUT: Duration = Duration::from_secs(10);
     let (ended, mut has_ended) = mpsc::unbounded_channel();
     let schema = Schema::new(Query, EmptyMutation, Ending(ended)).unwrap();
-    let shutdown = WebSocketShutdown::default();
+    let shutdown = Shutdown::default();
     let service =
         GraphQLSubscription::new(schema).options(WebSocketOptions::default().shutdown(&shutdown));
     let app = Router::new().route_service("/ws", service);

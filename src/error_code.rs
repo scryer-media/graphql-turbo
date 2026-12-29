@@ -190,8 +190,9 @@ wire_names! {
     /// a WebSocket allows, or larger ones than `max_operations_size` does. The
     /// extensions have the `limit`, and for the size the `unit`, `BYTES`.
     TooManyOperations = "TOO_MANY_OPERATIONS",
-    /// A client opens an operation over a WebSocket of a server that stops. It can open
-    /// one on another connection.
+    /// A client opens an operation over a WebSocket of a server that stops, or one whose
+    /// responses it takes in parts. A subscription that it takes in parts ends with this
+    /// too. It can open one on another connection.
     ServerShuttingDown = "SERVER_SHUTTING_DOWN",
     /// There are more aliases than `limit_aliases` allows. The extensions have
     /// the `limit`.

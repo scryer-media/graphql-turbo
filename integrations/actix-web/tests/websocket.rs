@@ -25,9 +25,7 @@ use actix_web::{
 use futures_util::{Stream, StreamExt, stream};
 use graphql_turbo::{
     Context, Data, EmptyMutation, EmptySubscription, Object, Schema, Subscription, Value,
-    http::{
-        DEFAULT_WRITE_TIMEOUT, OriginPolicy, RequestOptions, WebSocketOptions, WebSocketShutdown,
-    },
+    http::{DEFAULT_WRITE_TIMEOUT, OriginPolicy, RequestOptions, Shutdown, WebSocketOptions},
 };
 use graphql_turbo_actix_web::GraphQLSubscription;
 
@@ -327,7 +325,7 @@ async fn a_server_that_stops_closes_its_connections() {
     tokio::time::pause();
     let running = Arc::new(AtomicUsize::new(0));
     let schema = Schema::new(Query, EmptyMutation, Texts(running.clone())).unwrap();
-    let shutdown = WebSocketShutdown::default();
+    let shutdown = Shutdown::default();
     let handler =
         GraphQLSubscription::new(schema).options(WebSocketOptions::default().shutdown(&shutdown));
     let init = frame(LAST | TEXT, br#"{"type":"connection_init"}"#);

@@ -27,7 +27,7 @@ use crate::{
     error_code::wire_names,
     http::{
         RequestHeaders, interval::Interval, json_values::MAX_JSON_VALUES, operations::Operations,
-        request_options::text,
+        request_options::text, shutdown::SHUTTING_DOWN,
     },
     members::Named,
     runtime::Timer as RtTimer,
@@ -36,14 +36,12 @@ use crate::{
 mod close;
 mod options;
 mod serve;
-mod shutdown;
 
 pub use close::WsCloseCode;
 pub use options::{
     DEFAULT_MAX_FRAME_SIZE, DEFAULT_WRITE_TIMEOUT, WebSocketOptions, WebSocketRefusal,
 };
 pub use serve::{ServeWebSocket, WebSocketConnection, WsClosed, WsFrame, WsTransport};
-pub use shutdown::{WebSocketShutdown, WebSocketsClosed};
 
 /// How many operations a connection has at once if nothing else is set, with
 /// [`LimitMode::Strict`].
@@ -58,7 +56,6 @@ const SAFE_MAX_OPERATIONS: usize = 10_000;
 pub const DEFAULT_MAX_OPERATIONS_SIZE: usize = 64 * 1024 * 1024;
 
 /// What a client is told once the server stops.
-const SHUTTING_DOWN: &str = "The server is shutting down";
 
 /// How long the id of an operation can be. Each message of it has the id again.
 const MAX_ID: usize = 1_024;
