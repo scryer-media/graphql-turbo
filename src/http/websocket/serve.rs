@@ -24,7 +24,7 @@ use crate::{
         interval::Interval,
         shutdown::{Member, Phase, Watch},
     },
-    runtime::Timer,
+    runtime::{Runtime, Timer},
 };
 
 /// What a [`WsTransport`] has from the client.
@@ -105,7 +105,7 @@ pub struct WsClosed;
 ///         RequestHead, WebSocketConnection, WebSocketOptions, WsClosed, WsFrame, WsMessage,
 ///         WsTransport,
 ///     },
-///     runtime::TokioTimer,
+///     runtime::Runtime,
 /// };
 ///
 /// struct Socket {
@@ -139,12 +139,8 @@ pub struct WsClosed;
 /// # }
 /// # tokio::runtime::Runtime::new().unwrap().block_on(async {
 /// let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
-/// let head = RequestHead {
-///     method: "GET",
-///     query: "",
-///     authority: None,
-///     headers: [("sec-websocket-protocol", "graphql-transport-ws")],
-/// };
+/// let protocol = ("sec-websocket-protocol", "graphql-transport-ws");
+/// let head = RequestHead::new("GET", "", [protocol]);
 /// let accepted = WebSocketOptions::default().accept(&head).unwrap();
 /// let sent = Arc::default();
 /// let init = r#"{"type":"connection_init"}"#;
@@ -153,7 +149,7 @@ pub struct WsClosed;
 ///     sent: Arc::clone(&sent),
 /// };
 /// WebSocketConnection::new(schema, accepted)
-///     .serve(socket, TokioTimer::default())
+///     .serve(socket, &Runtime::tokio())
 ///     .await;
 /// let ack = r#"{"type":"connection_ack"}"#;
 /// assert_eq!(*sent.lock().unwrap(), [WsMessage::Text(ack.into())]);
@@ -323,9 +319,9 @@ impl WebSocketConnection {
     pub fn serve<T: WsTransport + Unpin>(
         mut self,
         transport: T,
-        timer: impl Timer,
+        runtime: &Runtime,
     ) -> ServeWebSocket<T> {
-        self.start(Arc::new(timer));
+        self.start(runtime.timer.clone());
         ServeWebSocket {
             connection: self,
             transport,

@@ -86,7 +86,7 @@ This library neither compresses nor decompresses. A request with a `Content-Enco
 
 The integrations only convert the types of their server. All that this chapter and the one on [WebSockets](websockets.md) say is in `graphql-turbo` itself, so another server needs one file of conversions.
 
-For HTTP, `http::IncomingRequest` takes the method, the query string and the headers as a `RequestHead`, and the body as a stream. It reads the body only if the head is accepted. `Exchange::execute` returns the status, the headers and the body, which is a stream if the client asked for `multipart/mixed`. Ask that stream for its next piece only when the client has room for it, as the `write_timeout` goes by that. If your server closes a connection whose body was not read to its end, call `IncomingRequest::with_rest` in place of `new`, or a client that still sends loses the answer to a request that is refused:
+For HTTP, `http::IncomingRequest` takes the method, the query string and the headers as a `RequestHead`, the `Runtime` that its tasks and times run on, and the body as a stream. It reads the body only if the head is accepted. `Exchange::execute` returns the status, the headers and the body, which is a stream if the client asked for `multipart/mixed`. Ask that stream for its next piece only when the client has room for it, as the `write_timeout` goes by that. Tell the `RequestHead` the version of HTTP and the authority of the URI: with HTTP/1 the rest of the body of a refused request is read and dropped, or a client that still sends would lose the answer:
 
 ```rust
 # extern crate graphql_turbo;
@@ -94,7 +94,7 @@ For HTTP, `http::IncomingRequest` takes the method, the query string and the hea
 use graphql_turbo::{
     futures_util::{StreamExt, stream},
     http::{IncomingRequest, RequestHead, RequestOptions, ResponseBody},
-    runtime::{TokioSpawner, TokioTimer},
+    runtime::Runtime,
     *,
 };
 
@@ -110,20 +110,13 @@ impl Query {
 # #[tokio::main]
 # async fn main() {
 let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
-let head = RequestHead {
-    method: "POST",
-    query: "",
-    authority: None,
-    headers: [("content-type", "application/json")],
-};
+let head = RequestHead::new("POST", "", [("content-type", "application/json")]);
 let body = || stream::iter([Ok(r#"{"query":"{ add(a: 1, b: 2) }"}"#.into())]).boxed();
 
-let response = match IncomingRequest::new(&head, RequestOptions::default(), body) {
+let (options, runtime) = (RequestOptions::default(), Runtime::tokio());
+let response = match IncomingRequest::new(&head, options, &runtime, body) {
     Ok(request) => match request.exchange().await {
-        Ok(exchange) => {
-            let (spawner, timer) = (TokioSpawner::default(), TokioTimer::default());
-            exchange.execute(schema, spawner, timer).await
-        }
+        Ok(exchange) => exchange.execute(schema).await,
         Err(refusal) => refusal.to_http(),
     },
     Err(refusal) => refusal.to_http(),

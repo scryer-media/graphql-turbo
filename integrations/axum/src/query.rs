@@ -14,11 +14,7 @@ use axum::{
 };
 use bytes::Bytes;
 use futures_util::future::BoxFuture;
-use graphql_turbo::{
-    AnyExecutor, Data, Executor,
-    http::RequestOptions,
-    runtime::{TokioSpawner, TokioTimer},
-};
+use graphql_turbo::{AnyExecutor, Data, Executor, http::RequestOptions};
 use tower_service::Service;
 
 use crate::{
@@ -128,8 +124,7 @@ impl GraphQL {
                     if let Some((set, parts)) = request_data {
                         exchange.data_mut().for_each(|data| set(&parts, data));
                     }
-                    let (spawner, timer) = (TokioSpawner::default(), TokioTimer::default());
-                    exchange.execute(executor, spawner, timer).await
+                    exchange.execute(executor).await
                 }
                 Err(refusal) => refusal.to_http(),
             };

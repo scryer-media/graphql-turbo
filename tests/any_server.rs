@@ -28,12 +28,12 @@ use graphql_turbo::{
     http::{
         AcceptedWebSocket, DEFAULT_CONNECTION_INIT_TIMEOUT, DEFAULT_KEEPALIVE_INTERVAL,
         DEFAULT_WRITE_TIMEOUT, HttpResponse, IncomingRequest, MAX_PIECE_SIZE,
-        MultipartResponseOptions, OriginPolicy, RequestBody, RequestHead, RequestOptions,
-        ResponseBody, RestOfBody, Shutdown, WebSocketConnection, WebSocketOptions,
+        MultipartResponseOptions, OriginPolicy, RefusedBody, RequestBody, RequestHead,
+        RequestOptions, ResponseBody, Shutdown, Version, WebSocketConnection, WebSocketOptions,
         WebSocketProtocols, WebSocketRefusal, WsCloseCode, WsClosed, WsFrame, WsMessage, WsPart,
         WsTransport,
     },
-    runtime::{TokioSpawner, TokioTimer},
+    runtime::{FutureObj, Runtime, Spawn, SpawnError, TokioTimer},
 };
 use tokio::{sync::oneshot, task::JoinHandle, time::Instant};
 
@@ -203,7 +203,7 @@ impl Client {
             gate: gate.clone(),
             takes_parts,
         };
-        let server = tokio::spawn(connection.serve(socket, TokioTimer::default()));
+        let server = tokio::spawn(connection.serve(socket, &Runtime::tokio()));
         Self {
             frames,
             read,
@@ -954,12 +954,7 @@ fn head<'a, const N: usize>(
     query: &'a str,
     headers: [(&'a str, &'a str); N],
 ) -> RequestHead<'a, [(&'a str, &'a str); N]> {
-    RequestHead {
-        method,
-        query,
-        authority: None,
-        headers,
-    }
+    RequestHead::new(method, query, headers)
 }
 
 /// A client that knows both protocols gets the newer one, in whatever order it names them.
@@ -1023,16 +1018,16 @@ async fn ask<const N: usize>(
     let (first, last) = body.split_at(body.len() / 2);
     let pieces = [first, last].map(|piece| Ok(piece.to_owned().into()));
     let body = || stream::iter(pieces).boxed();
-    let request = match IncomingRequest::new(head, RequestOptions::default(), body) {
-        Ok(request) => request.exchange().await,
-        Err(refusal) => return refusal.to_http(),
-    };
+    let request =
+        match IncomingRequest::new(head, RequestOptions::default(), &Runtime::tokio(), body) {
+            Ok(request) => request.exchange().await,
+            Err(refusal) => return refusal.to_http(),
+        };
     match request {
         Ok(mut exchange) => {
             exchange.data_mut().for_each(|data| data.insert(User("a")));
             let schema = Schema::new(Query, EmptyMutation, Silent(Arc::default())).unwrap();
-            let (spawner, timer) = (TokioSpawner::default(), TokioTimer::default());
-            exchange.execute(schema, spawner, timer).await
+            exchange.execute(schema).await
         }
         Err(refusal) => refusal.to_http(),
     }
@@ -1137,14 +1132,15 @@ async fn subscribe_in_parts(
     );
     let body = format!(r#"{{"query":"subscription {{ {field} }}"}}"#);
     let body = || stream::iter([Ok(body.into())]).boxed();
-    let request = IncomingRequest::new(&head, options, body).ok().unwrap();
+    let request = IncomingRequest::new(&head, options, &Runtime::tokio(), body)
+        .ok()
+        .unwrap();
     let exchange = request
         .exchange()
         .await
         .unwrap_or_else(|refusal| panic!("{:?}", refusal.error));
     let schema = Schema::new(Query, EmptyMutation, Silent(running)).unwrap();
-    let (spawner, timer) = (TokioSpawner::default(), TokioTimer::default());
-    exchange.execute(schema, spawner, timer).await
+    exchange.execute(schema).await
 }
 
 impl InParts {
@@ -1351,12 +1347,15 @@ async fn a_body_is_only_read_if_it_is_needed() {
     let body = || panic!("the body is read");
     let options = RequestOptions::default();
     let get = head("GET", "query=%7Bvalue%7D", json);
-    let request = IncomingRequest::new(&get, options.clone(), body).ok();
+    let request = IncomingRequest::new(&get, options.clone(), &Runtime::tokio(), body).ok();
     assert_eq!(request.unwrap().single().await.unwrap().query, "{value}");
-    assert!(IncomingRequest::new(&head("PUT", "", json), options.clone(), body).is_err());
+    let put = head("PUT", "", json).refused_body(RefusedBody::Drop);
+    let request = IncomingRequest::new(&put, options.clone(), &Runtime::tokio(), body);
+    assert!(request.is_err());
 
     let broken = || stream::iter([Err(ParseRequestError::InvalidBodyEncoding)]).boxed();
-    let request = IncomingRequest::new(&head("POST", "", json), options, broken).ok();
+    let request =
+        IncomingRequest::new(&head("POST", "", json), options, &Runtime::tokio(), broken).ok();
     let refusal = request.unwrap().batch().await.unwrap_err();
     assert!(matches!(
         refusal.error,
@@ -1379,10 +1378,6 @@ fn watched(
     (body.boxed(), taken, is_dropped)
 }
 
-fn discard(rest: RestOfBody) {
-    rest.discard(TokioSpawner::default(), TokioTimer::default());
-}
-
 /// Refused for its type, and for its length.
 const REFUSED: [(&str, &[u8], u16); 2] = [
     ("text/plain", b"x", 415),
@@ -1393,7 +1388,12 @@ const REFUSED: [(&str, &[u8], u16); 2] = [
 async fn refuse(content_type: &str, body: RequestBody) -> u16 {
     let headers = [("content-type", content_type)];
     let options = RequestOptions::default().max_json_size(1_000);
-    let request = IncomingRequest::with_rest(&head("POST", "", headers), options, || body, discard);
+    let request = IncomingRequest::new(
+        &head("POST", "", headers),
+        options,
+        &Runtime::tokio(),
+        || body,
+    );
     let refusal = match request {
         Ok(request) => request.batch().await.err(),
         Err(refusal) => Some(refusal),
@@ -1442,12 +1442,40 @@ async fn the_rest_of_a_refused_body_has_a_limit() {
     }
 }
 
+/// Without tasks.
+struct NoTasks;
+
+impl Spawn for NoTasks {
+    fn spawn_obj(&self, _: FutureObj<'static, ()>) -> Result<(), SpawnError> {
+        panic!("there is nothing left")
+    }
+}
+
+/// With HTTP/2 the answer comes whole also if the body is dropped.
+#[tokio::test]
+async fn only_http_1_needs_the_rest_of_a_refused_body() {
+    for (content_type, first, status) in REFUSED {
+        for version in [Version::HTTP_2, Version::HTTP_3] {
+            let (body, taken, dropped) = watched(stream::iter([first]).chain(stream::pending()));
+            let headers = [("content-type", content_type)];
+            let head = head("POST", "", headers).version(version);
+            let options = RequestOptions::default().max_json_size(1_000);
+            let runtime = Runtime::new(NoTasks, TokioTimer::default());
+            let request = IncomingRequest::new(&head, options, &runtime, || body);
+            let refusal = async { request?.batch().await }.await.unwrap_err();
+            assert_eq!(refusal.to_http().status(), status);
+            assert!(dropped.await.is_err());
+            assert!(taken.load(Ordering::SeqCst) <= 1, "{status}");
+        }
+    }
+}
+
 /// There is nothing to do for a request that is not refused, nor for one that is refused
 /// when all of its body is there.
 #[tokio::test]
 async fn only_the_rest_of_a_refused_body_is_read() {
     let json = [("content-type", "application/json")];
-    let never: fn(RestOfBody) = |_| panic!("there is nothing left");
+    let never = Runtime::new(NoTasks, TokioTimer::default());
     for (method, body, is_refused) in [
         ("POST", r#"{"query":"{ value }"}"#, false),
         ("POST", r#"{"query":"{ value }""#, true),
@@ -1455,12 +1483,12 @@ async fn only_the_rest_of_a_refused_body_is_read() {
     ] {
         let pieces = || stream::iter([Ok(body.into())]).boxed();
         let options = RequestOptions::default();
-        let request = IncomingRequest::with_rest(&head(method, "", json), options, pieces, never);
+        let request = IncomingRequest::new(&head(method, "", json), options, &never, pieces);
         let request = async { request?.batch().await }.await;
         assert_eq!(request.is_err(), is_refused, "{method} {body}");
     }
     let get = head("GET", "query=%7Bvalue%7D", json);
     let body = || panic!("the body is read");
-    let request = IncomingRequest::with_rest(&get, RequestOptions::default(), body, never);
+    let request = IncomingRequest::new(&get, RequestOptions::default(), &never, body);
     assert!(request.is_ok());
 }

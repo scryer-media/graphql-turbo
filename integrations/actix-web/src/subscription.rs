@@ -21,7 +21,7 @@ use graphql_turbo::{
     http::{
         WebSocketConnection, WebSocketOptions, WsClosed, WsFrame, WsMessage, WsPart, WsTransport,
     },
-    runtime::TokioTimer,
+    runtime::Runtime,
 };
 
 use crate::{handler::RequestData, request};
@@ -184,7 +184,7 @@ impl GraphQLSubscription {
         let connection = WebSocketConnection::new(self.executor.clone(), accepted)
             .request_options(&request::options(request))
             .connection_data(data)
-            .serve(socket, TokioTimer::default());
+            .serve(socket, &Runtime::tokio());
         actix_web::rt::spawn(connection);
         Ok(response)
     }

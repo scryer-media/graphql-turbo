@@ -5,11 +5,7 @@ use std::sync::Arc;
 
 use actix_web::{Handler, HttpRequest, HttpResponse, Result, web};
 use futures_util::future::{FutureExt, LocalBoxFuture};
-use graphql_turbo::{
-    AnyExecutor, Data, Executor,
-    http::RequestOptions,
-    runtime::{TokioSpawner, TokioTimer},
-};
+use graphql_turbo::{AnyExecutor, Data, Executor, http::RequestOptions};
 
 use crate::request;
 
@@ -104,9 +100,7 @@ impl Handler<(HttpRequest, web::Payload)> for GraphQL {
             if let Some(set) = request_data {
                 exchange.data_mut().for_each(|data| set(&http_req, data));
             }
-            let (spawner, timer) = (TokioSpawner::default(), TokioTimer::default());
-            let answer = exchange.execute(executor, spawner, timer);
-            Ok(request::respond(answer.await))
+            Ok(request::respond(exchange.execute(executor).await))
         }
         .boxed_local()
     }

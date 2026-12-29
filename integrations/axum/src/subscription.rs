@@ -28,7 +28,7 @@ use graphql_turbo::{
         AcceptedWebSocket, RequestOptions, WebSocketConnection, WebSocketOptions, WsClosed,
         WsFrame, WsMessage, WsTransport,
     },
-    runtime::{Spawn, TokioSpawner, TokioTimer},
+    runtime::Runtime,
 };
 use tower_service::Service;
 #[cfg(feature = "tracing")]
@@ -288,14 +288,15 @@ async fn upgrade(
 
     let request_options = extract::options(&parts.extensions);
     let socket = Socket::new(upgrade, &accepted, request_options.max_json_size);
+    let runtime = Runtime::tokio();
     let task = WebSocketConnection::new(service.executor, accepted)
         .request_options(&request_options)
         .connection_data(data)
-        .serve(socket, TokioTimer::default());
+        .serve(socket, &runtime);
     #[cfg(feature = "tracing")]
     let task = task.instrument(span);
-    TokioSpawner::current()
-        .spawn_obj(Box::pin(task).into())
+    runtime
+        .spawn(Box::pin(task))
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())?;
     Ok(response)
 }
@@ -380,7 +381,7 @@ impl GraphQLWebSocket {
 
     /// Processing subscription requests.
     pub fn serve(self) -> BoxFuture<'static, ()> {
-        Box::pin(self.connection.serve(self.socket, TokioTimer::default()))
+        Box::pin(self.connection.serve(self.socket, &Runtime::tokio()))
     }
 }
 

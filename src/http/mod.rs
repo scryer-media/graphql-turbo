@@ -43,7 +43,7 @@ pub const MAX_PIECE_SIZE: usize = 16 * 1024;
 #[doc(no_inline)]
 pub use ::{
     bytes::Bytes,
-    http::{HeaderMap, HeaderName, HeaderValue, Response as HttpResponse, StatusCode},
+    http::{HeaderMap, HeaderName, HeaderValue, Response as HttpResponse, StatusCode, Version},
 };
 pub use accept::{RequestRefusal, response_format};
 #[cfg(feature = "multipart")]
@@ -67,7 +67,7 @@ pub use multipart_subscribe::{
 pub(crate) use operations::Room;
 pub use origin::{InvalidOrigin, OriginPolicy, OriginRefused};
 pub use request_options::{RequestOptions, RequestSource, check_request};
-pub use rest_of_body::RestOfBody;
+pub use rest_of_body::RefusedBody;
 pub use shutdown::{Shutdown, ShutdownDone};
 pub use websocket::{
     ALL_WEBSOCKET_PROTOCOLS, AcceptedWebSocket, ClientMessage, DEFAULT_CONNECTION_INIT_TIMEOUT,

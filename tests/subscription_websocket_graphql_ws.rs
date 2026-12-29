@@ -17,7 +17,7 @@ use futures_util::{
 };
 use graphql_turbo::{
     http::{WebSocketProtocols, WsCloseCode, WsMessage},
-    runtime::TokioTimer,
+    runtime::Runtime,
     *,
 };
 
@@ -878,7 +878,7 @@ pub async fn a_client_that_does_not_answer_a_ping_is_closed() {
     let (mut tx, rx) = mpsc::unbounded();
     let mut stream = http::WebSocket::new(schema, rx, WebSocketProtocols::GraphQLWS)
         .options(&http::WebSocketOptions::default().keepalive_interval(Duration::from_secs(3)))
-        .start_timers(TokioTimer::default());
+        .start_timers(&Runtime::tokio());
 
     tx.send(
         serde_json::to_string(&value!({
@@ -944,7 +944,7 @@ pub async fn each_message_of_the_client_counts_as_an_answer() {
     let (mut tx, rx) = mpsc::unbounded();
     let mut stream = http::WebSocket::new(schema, rx, WebSocketProtocols::GraphQLWS)
         .options(&http::WebSocketOptions::default().keepalive_interval(Duration::from_secs(3)))
-        .start_timers(TokioTimer::default());
+        .start_timers(&Runtime::tokio());
 
     tx.send(
         serde_json::to_string(&value!({
@@ -1229,7 +1229,7 @@ async fn test_connection_init_timeout() {
     ] {
         let start = tokio::time::Instant::now();
         let (tx, socket) = connect(protocol);
-        let mut socket = socket.options(&http::WebSocketOptions::default().connection_init_timeout(timeout)).start_timers(TokioTimer::default());
+        let mut socket = socket.options(&http::WebSocketOptions::default().connection_init_timeout(timeout)).start_timers(&Runtime::tokio());
         // Any other message changes nothing.
         tx.unbounded_send(r#"{"type":"pong"}"#.to_string()).unwrap();
         assert_eq!(socket.next().await, Some(refused));
@@ -1245,7 +1245,7 @@ async fn test_connection_init_timeout() {
                 tokio::time::sleep(timeout * 2).await;
                 Ok(Data::default())
             });
-        let mut socket = socket.options(&options).start_timers(TokioTimer::default());
+        let mut socket = socket.options(&options).start_timers(&Runtime::tokio());
         tx.unbounded_send(INIT.to_string()).unwrap();
         assert_eq!(socket.next().await, text(ACK));
         assert!(
@@ -1319,7 +1319,7 @@ async fn test_keep_alive_messages_of_the_older_protocol() {
     let options = http::WebSocketOptions::default()
         .keepalive_interval(interval)
         .connection_init_timeout(None);
-    let mut socket = socket.options(&options).start_timers(TokioTimer::default());
+    let mut socket = socket.options(&options).start_timers(&Runtime::tokio());
     assert!(
         tokio::time::timeout(interval * 2, socket.next())
             .await
@@ -1670,7 +1670,7 @@ async fn a_client_that_went_silent_is_closed() {
         let (tx, rx) = mpsc::unbounded();
         let mut socket = http::WebSocket::new(schema, rx, WebSocketProtocols::GraphQLWS)
             .options(&http::WebSocketOptions::default().keepalive_interval(Duration::from_secs(3)))
-            .start_timers(TokioTimer::default());
+            .start_timers(&Runtime::tokio());
         tx.unbounded_send(r#"{"type":"connection_init"}"#.to_string())
             .unwrap();
         assert!(matches!(socket.next().await, Some(WsMessage::Text(_))));

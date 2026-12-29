@@ -29,7 +29,7 @@ use crate::{
         request_options::text, shutdown::SHUTTING_DOWN,
     },
     members::Named,
-    runtime::Timer as RtTimer,
+    runtime::{Runtime, Timer as RtTimer},
 };
 
 mod close;
@@ -296,8 +296,8 @@ impl<S: Stream> WebSocket<S> {
     /// alive, so only a [`WebSocketConnection`], which can send ping frames, closes one whose
     /// client is gone.
     #[must_use]
-    pub fn start_timers(mut self, timer: impl RtTimer) -> Self {
-        self.connection.start(Arc::new(timer));
+    pub fn start_timers(mut self, runtime: &Runtime) -> Self {
+        self.connection.start(runtime.timer.clone());
         self
     }
 

@@ -86,7 +86,7 @@ Resolver 用 [`Context::insert_http_header`](context.md#响应头) 设置头。`
 
 集成只转换各自服务器的类型。本章和 [WebSocket](websockets.md) 一章所说的一切都在 `graphql-turbo` 中，因此支持另一个服务器只需要一个转换类型的文件。
 
-对于 HTTP，`http::IncomingRequest` 以 `RequestHead` 接收方法、查询字符串和请求头，以流接收正文。只有请求头被接受时才读取正文。`Exchange::execute` 返回状态、响应头和正文。如果客户端请求 `multipart/mixed`，正文就是一个流。只有客户端能够接收时才向这个流请求下一段，因为 `write_timeout` 以此计时。如果您的服务器会关闭正文没有读完的连接，请用 `IncomingRequest::with_rest` 代替 `new`，否则仍在发送的客户端会收不到请求被拒绝的回答：
+对于 HTTP，`http::IncomingRequest` 以 `RequestHead` 接收方法、查询字符串和请求头，接收运行任务和计时的 `Runtime`，并以流接收正文。只有请求头被接受时才读取正文。`Exchange::execute` 返回状态、响应头和正文。如果客户端请求 `multipart/mixed`，正文就是一个流。只有客户端能够接收时才向这个流请求下一段，因为 `write_timeout` 以此计时。请在 `RequestHead` 中设置 HTTP 版本和 URI 的 authority：使用 HTTP/1 时，被拒绝的请求的剩余正文会被读取并丢弃，否则仍在发送的客户端会收不到回答：
 
 ```rust
 # extern crate graphql_turbo;
@@ -94,7 +94,7 @@ Resolver 用 [`Context::insert_http_header`](context.md#响应头) 设置头。`
 use graphql_turbo::{
     futures_util::{StreamExt, stream},
     http::{IncomingRequest, RequestHead, RequestOptions, ResponseBody},
-    runtime::{TokioSpawner, TokioTimer},
+    runtime::Runtime,
     *,
 };
 
@@ -110,20 +110,13 @@ impl Query {
 # #[tokio::main]
 # async fn main() {
 let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
-let head = RequestHead {
-    method: "POST",
-    query: "",
-    authority: None,
-    headers: [("content-type", "application/json")],
-};
+let head = RequestHead::new("POST", "", [("content-type", "application/json")]);
 let body = || stream::iter([Ok(r#"{"query":"{ add(a: 1, b: 2) }"}"#.into())]).boxed();
 
-let response = match IncomingRequest::new(&head, RequestOptions::default(), body) {
+let (options, runtime) = (RequestOptions::default(), Runtime::tokio());
+let response = match IncomingRequest::new(&head, options, &runtime, body) {
     Ok(request) => match request.exchange().await {
-        Ok(exchange) => {
-            let (spawner, timer) = (TokioSpawner::default(), TokioTimer::default());
-            exchange.execute(schema, spawner, timer).await
-        }
+        Ok(exchange) => exchange.execute(schema).await,
         Err(refusal) => refusal.to_http(),
     },
     Err(refusal) => refusal.to_http(),

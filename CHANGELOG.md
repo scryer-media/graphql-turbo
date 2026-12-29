@@ -182,7 +182,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   library only sends whole messages says so with `WsTransport::takes_parts`.
 - `http::WebSocket::options` takes the `WebSocketOptions` in place of `on_connection_init`,
   `on_ping`, `max_operations`, `max_operations_size`, `connection_init_timeout` and
-  `keepalive_interval`. `start_timers(timer)` starts the last two. The callbacks are `Fn` and
+  `keepalive_interval`. `start_timers(&runtime)` starts the last two. The callbacks are `Fn` and
   not `FnOnce`.
 - axum, actix-web: a WebSocket message that a client sends as one frame has at most 1 MiB,
   and the connection ends for a larger one. With axum it could have 16 MiB. A message of
@@ -209,8 +209,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   sent for 30 seconds, and not every 30 seconds. `MultipartResponseOptions` has the
   `keepalive_interval`, and `None` turns it off. `http::create_multipart_mixed_stream` counts
   its interval in the same way.
-- `http::Exchange::execute` takes a spawner before the timer:
-  `exchange.execute(schema, TokioSpawner::default(), TokioTimer::default())`.
+- What an integration runs its tasks and its times on is one value, `runtime::Runtime`, which
+  is `Runtime::tokio()` or `Runtime::new(spawner, timer)`. `http::IncomingRequest::new` takes
+  it after the options, and `http::Exchange::execute` takes only the executor.
+  `http::WebSocketConnection::serve` and `http::WebSocket::start_timers` take it in place of a
+  timer.
+- `http::RequestHead` is made with `RequestHead::new(method, query, headers)`, and has
+  `authority` and `version` to set the rest. Its fields are private.
 - axum, actix-web: a WebSocket message of more than 16 KiB is sent in several frames. A
   client that reads frames itself has to put them together, as the protocol says.
 - axum: a connection of `GraphQLSubscription` gives back what a long message took. It kept
@@ -461,8 +466,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instead. Now the rest of the body is read and dropped while the answer is sent, and the
   connection can be used again. That ends after 10 seconds, or after as many more bytes as a
   body may have by `max_json_size`, or by `max_upload_size` for a form. The connection is
-  closed then. `http::IncomingRequest::with_rest` and `http::RestOfBody` do the same for an
-  integration of another server.
+  closed then. `http::IncomingRequest` does this for every integration, by the version of
+  its `RequestHead`. One whose server does it itself, like actix-web for its
+  `client_disconnect_timeout`, says so with `RequestHead::refused_body`.
 - A `OneofObject` with a type parameter and no `concrete` compiles.
 - With `ValidationMode::Fast`, a string that a query has for an argument is no value of an
   enum, as the specification has it: `side(of: "LEFT")` is an error, and `side(of: LEFT)` is
