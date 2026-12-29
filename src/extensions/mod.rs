@@ -682,6 +682,11 @@ pub trait Extension: Sync + Send + 'static {
     /// the first of several, without what `@defer` and `@stream` leave for later. Its
     /// `delivery` says so, for an extension that keeps or counts whole answers. The extension
     /// is told of the others with `delivered`.
+    ///
+    /// The parts belong to the response that `next` gives. An extension that returns that one
+    /// may have changed it, but what a part is in has to stay in the data. If it returns
+    /// another one, or one whose data is null, that is the only response, and nothing more is
+    /// resolved.
     fn execute<'a>(
         &'a self,
         ctx: &'a ExtensionContext<'_>,

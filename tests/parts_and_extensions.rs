@@ -17,7 +17,7 @@ impl Query {
     async fn name(&self) -> &str {
         "Ada"
     }
-    /// Notes that it ran.
+    /// Notes that it was called.
     async fn works(&self, ctx: &Context<'_>) -> i32 {
         ctx.data_unchecked::<Ran>().lock().unwrap().push("works");
         3
@@ -30,12 +30,12 @@ impl Query {
 type Ran = Arc<Mutex<Vec<&'static str>>>;
 
 /// Gives another response in place of the one of the operation.
-#[derive(Clone, Copy)]
-struct Replace(fn(Response) -> Response);
+#[derive(Clone)]
+struct Replace(fn(Response) -> Response, Ran);
 
 impl ExtensionFactory for Replace {
     fn create(&self) -> Arc<dyn Extension> {
-        Arc::new(*self)
+        Arc::new(self.clone())
     }
 }
 
@@ -48,6 +48,14 @@ impl Extension for Replace {
     ) -> BoxFuture<'a, Response> {
         Box::pin(async move { (self.0)(next.run(ctx, name).await) })
     }
+
+    fn wants_limits_used(&self, _: &ExtensionContext<'_>) -> bool {
+        true
+    }
+
+    fn limits_used(&self, _: &ExtensionContext<'_>, _: &LimitUsage<'_>) {
+        self.1.lock().unwrap().push("limits");
+    }
 }
 
 fn text(response: &Response) -> String {
@@ -56,15 +64,21 @@ fn text(response: &Response) -> String {
 
 /// The responses with an extension that does this to the first one.
 fn replaced(with: fn(Response) -> Response) -> Vec<String> {
+    let told = Ran::default();
     let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
         .data(Ran::default())
-        .extension(Replace(with))
+        .extension(Replace(with, told.clone()))
         .finish()
         .unwrap();
     let query = "{ name nums @stream(initialCount: 1) ... @defer { works } }";
     let all = schema.execute_stream(Request::new(query).accept_parts());
     let all: Vec<_> = all.collect().now_or_never().unwrap();
+    assert_eq!(*told.lock().unwrap(), ["limits"]);
     all.iter().map(text).collect()
+}
+
+fn error() -> Vec<ServerError> {
+    vec![ServerError::new("withheld", None)]
 }
 
 #[test]
@@ -78,6 +92,19 @@ fn a_response_that_is_kept_has_its_parts() {
     assert!(all.last().unwrap().ends_with(r#""hasNext":false}"#));
 }
 
+#[test]
+fn a_response_in_place_of_the_first_is_the_only_one() {
+    let failed = replaced(|_| Response::from_errors(error()));
+    assert_eq!(
+        failed,
+        [r#"{"errors":[{"message":"withheld"}],"data":null}"#]
+    );
+    let refused = replaced(|_| Response::from_request_errors(error()));
+    assert_eq!(refused, [r#"{"errors":[{"message":"withheld"}]}"#]);
+    let other = replaced(|_| Response::new(value!({ "name": "Bob" })));
+    assert_eq!(other, [r#"{"data":{"name":"Bob"}}"#]);
+}
+
 /// Whether the response is all of the answer can be told in `execute`.
 #[test]
 fn execute_tells_a_first_response_from_a_whole_one() {
@@ -88,7 +115,7 @@ fn execute_tells_a_first_response_from_a_whole_one() {
     let run = |request: Request| -> Vec<_> {
         let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
             .data(Ran::default())
-            .extension(Replace(mark))
+            .extension(Replace(mark, Ran::default()))
             .finish()
             .unwrap();
         let all = schema.execute_stream(request).collect::<Vec<_>>();
@@ -103,6 +130,32 @@ fn execute_tells_a_first_response_from_a_whole_one() {
         .accept_parts()
         .variables(Variables::from_value(value!({ "if": false })));
     assert_eq!(run(off), [Some(Value::Null)]);
+}
+
+/// The parts are dropped then, and not only kept from the client.
+#[test]
+fn no_part_is_resolved_for_a_response_that_was_replaced() {
+    let ran = Ran::default();
+    let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+        .data(ran.clone())
+        .extension(Replace(|_| Response::from_errors(error()), Ran::default()))
+        .finish()
+        .unwrap();
+    let query = "{ name ... @defer { works } }";
+    let all = schema.execute_stream(Request::new(query).accept_parts());
+    assert_eq!(all.count().now_or_never(), Some(1));
+    assert!(ran.lock().unwrap().is_empty());
+}
+
+/// There is nothing for the parts to be in, whatever else is left of the response.
+#[test]
+fn a_response_without_its_data_is_the_only_one() {
+    let all = replaced(|mut response| {
+        response.data = Value::Null;
+        response.errors = error();
+        response
+    });
+    assert_eq!(all, [r#"{"errors":[{"message":"withheld"}],"data":null}"#]);
 }
 
 /// The parts go on in the data that the extension has made of it.
