@@ -33,6 +33,8 @@ use crate::{
     runtime::Timer as RtTimer,
 };
 
+#[cfg(test)]
+mod book;
 mod close;
 mod options;
 mod serve;

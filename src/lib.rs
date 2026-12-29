@@ -287,6 +287,8 @@ mod apart;
 #[allow(missing_docs)]
 mod assertions;
 mod base;
+#[cfg(all(test, feature = "resolvers"))]
+mod book;
 #[cfg(feature = "resolvers")]
 mod budget;
 #[cfg(not(feature = "resolvers"))]

@@ -75,7 +75,9 @@ impl Steps {
                 let checked = validator.check(&value);
                 checked.map_err(|err| err.hide_if_secret(&value))
             });
-            checked.map_err(InputValueError::retyped)
+            // The type is that of the schema, and not the one that it is read as.
+            checked
+                .map_err(|err| InputValueError::from_parts(err.parts.without_type(&T::type_name())))
         })));
     }
 

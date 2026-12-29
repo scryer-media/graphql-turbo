@@ -30,7 +30,7 @@ title: 限制
 | `limit_waiting` | 2,048 | 2,048 | 无 | 一个请求（或一个批量请求）中同时等待的字段和列表项。它不会拒绝任何请求：达到该数量时，只是推迟开始对象的下一个字段或列表的下一项，响应不变。其中的对象共占用 128 MiB 内存时也是如此。它也会限制 [`DataLoader` 的批次](dataloader.md#何时加载)大小。一个 WebSocket 连接的所有操作[共用该限制](websockets.md#限制)。 |
 | `limit_decoded_bytes` | 16 MiB | 4 GiB | `BAD_USER_INPUT` | 一个 [`Bytes`](custom_scalars.md#字节) 的文本所代表的字节。 |
 | `limit_big_number_digits` | 4,096 | 1,000,000 | `BAD_USER_INPUT` | 一个 [`BigInt` 或 `BigDecimal`](custom_scalars.md#任意大小的数字) 的位数。 |
-| `limit_label_bytes` | 1,024 | 无 | `BAD_USER_INPUT` | 启用特性 `incremental-delivery` 时，一个 `@defer` 或 `@stream` 的 `label` 的字节数。每个有剩余内容的对象或列表都会发送它，并计入 `limit_response_bytes`。 |
+| `limit_label_bytes` | 1 KiB | 无 | `BAD_USER_INPUT` | 启用特性 `incremental-delivery` 时，一个 `@defer` 或 `@stream` 的 `label` 的字节数。每个有剩余内容的对象或列表都会发送它，并计入 `limit_response_bytes`。 |
 
 默认值的选择是为了让本库为单个请求占用的内存保持在 256 MiB 左右。Resolver 返回或自身持有的数据另计。如果需要更大的导出或更长的输入列表，请调高该请求所达到的限制，并测试它占用多少内存。
 
@@ -225,6 +225,9 @@ assert_eq!(
 | `max_num_parts` | 10,000 | 正文的部分。 |
 | `max_num_headers`、`max_header_size` | 64、64 KiB | 一个部分的头。 |
 | `max_name_length` | 4 KiB | 一个部分的名称。 |
+| `max_num_map_entries`、`max_num_map_paths` | 各 10,000 | `map` 的条目，以及其中的路径。 |
+
+前四个接受 `None`，表示没有限制。过大的请求错误码是 `PAYLOAD_TOO_LARGE`，文件、部分或头过多的请求是 `UPLOAD_LIMIT_EXCEEDED`。
 
 分部分发送的响应的时间在 `http::MultipartResponseOptions` 中，用 `RequestOptions::multipart_response` 设置。[分部分的响应](http_requests.md#分部分的响应)说明了它们的作用。`None` 关闭相应的一项：
 
@@ -232,9 +235,6 @@ assert_eq!(
 | --- | --- | --- |
 | `write_timeout` | 30 秒 | 客户端可以多久不接收发送给它的内容。 |
 | `keepalive_interval` | 30 秒 | 可以多久不发送任何内容，以便发现已经离开的客户端。 |
-| `max_num_map_entries`、`max_num_map_paths` | 各 10,000 | `map` 的条目，以及其中的路径。 |
-
-前四个接受 `None`，表示没有限制。过大的请求错误码是 `PAYLOAD_TOO_LARGE`，文件、部分或头过多的请求是 `UPLOAD_LIMIT_EXCEEDED`。
 
 连接的限制见 [WebSocket](websockets.md#限制)。一个连接最多同时有 200 个操作，使用 `LimitMode::SafeMax` 时为 10,000 个。
 

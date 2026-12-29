@@ -794,6 +794,8 @@ mod tests {
             guard: false,
             guard_once: false,
             nullable: false,
+            #[cfg(feature = "incremental-delivery")]
+            is_streamed: false,
             takes: false,
             types,
             settled: Settled::default(),

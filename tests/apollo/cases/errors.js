@@ -202,6 +202,45 @@ export function errors(server) {
     assert.deepEqual(messages(last), ["this is even"]);
   });
 
+  test("the error of an item of a @stream comes with that item and not before", async () => {
+    const { client, requests } = server.client({ keepBodies: true });
+    const results = server.watch(
+      client,
+      gql`{ maybes(count: 4) @stream(initialCount: 0) { id odd(gate: "early") } }`,
+    );
+    const item = (id) => ({ id: `${id}`, odd: `odd ${id}` });
+    await results.partial({ maybes: [] }, "complete");
+    // The last one fails while none of those ahead of it are there.
+    await server.untilRunning("early-4", 1);
+    await server.open("early-4");
+    await server.untilRunning("early-4", 0);
+    await server.open("early-1");
+    await results.partial({ maybes: [item(1)] }, "complete");
+    await server.open("early-2");
+    const second = await results.next();
+    assert.deepEqual(plain(second.data), { maybes: [item(1), null] });
+    assert.deepEqual(errorsOf(second).map(({ path }) => path), [["maybes", 1, "odd"]]);
+    assert.equal(second.loading, true);
+    await server.open("early-3");
+    const last = (await results.rest()).at(-1);
+    assert.deepEqual(plain(last.data), { maybes: [item(1), null, item(3), null] });
+    assert.deepEqual(
+      errorsOf(last).map(({ path }) => path),
+      [["maybes", 1, "odd"], ["maybes", 3, "odd"]],
+    );
+
+    // Each payload has the errors of its own items only.
+    let sent = 0;
+    for (const { incremental = [] } of await payloads(requests[0])) {
+      for (const { items, errors = [] } of incremental) {
+        const failed = items.flatMap((it, index) => (it === null ? [sent + index] : []));
+        assert.deepEqual(errors.map(({ path }) => path[1]), failed);
+        sent += items.length;
+      }
+    }
+    assert.equal(sent, 4);
+  });
+
   test("the third of five parts goes beyond the limit for a response", async () => {
     // Each part has 10,000 bytes and more, and all together may have 25,000.
     const { client } = server.client({ path: "/limited" });

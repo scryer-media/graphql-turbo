@@ -211,8 +211,10 @@ impl Reader<'_> {
         if definition.steps.is_empty() && read.is_ok() {
             return read;
         }
-        take_steps(&definition.steps, value, read)
-            .map_err(|error| hide_if_secret(definition, error))
+        take_steps(&definition.steps, value, read, &|| {
+            name_without(&definition.ty)
+        })
+        .map_err(|error| hide_if_secret(definition, error))
     }
 
     /// The same without the steps that an argument has as a whole.
@@ -401,7 +403,9 @@ impl Reader<'_> {
         if object.steps.is_empty() {
             return made;
         }
-        take_steps(&object.steps, value, made)
+        take_steps(&object.steps, value, made, &|| {
+            object.name.to_string().into()
+        })
     }
 
     #[inline(never)]
@@ -584,10 +588,17 @@ fn in_field(
 
 /// Takes the steps for a value that is of its type, unless it is null.
 #[inline(never)]
-fn take_steps(steps: &Steps, value: &mut Supplied<'_>, read: Read) -> Read {
+fn take_steps(
+    steps: &Steps,
+    value: &mut Supplied<'_>,
+    read: Read,
+    type_name: &dyn Fn() -> Cow<'static, str>,
+) -> Read {
     let mut made = read?;
     if !steps.is_empty() {
-        steps.run(value, &mut made)?;
+        steps
+            .run(value, &mut made)
+            .map_err(|error| error.of_type(&type_name()))?;
     }
     Ok(made)
 }

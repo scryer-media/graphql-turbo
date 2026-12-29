@@ -861,6 +861,22 @@ impl InputErrorParts {
         self
     }
 
+    /// The error of one of its types without that type, which [`of_type`](Self::of_type)
+    /// adds as the schema has it.
+    #[cfg(feature = "dynamic-schema")]
+    pub(crate) fn without_type(mut self: Box<Self>, type_name: &str) -> Box<Self> {
+        let start = failed(type_name);
+        if self.reason == Some(start.len()) && self.message.starts_with(&start) {
+            let by = start.len();
+            self.reason = Some(0);
+            self.shown = self
+                .shown
+                .map(|shown| shown.start.saturating_sub(by)..shown.end.saturating_sub(by));
+            self.message.drain(..by);
+        }
+        self
+    }
+
     pub(crate) fn propagated(
         self: Box<Self>,
         from: Cow<'static, str>,

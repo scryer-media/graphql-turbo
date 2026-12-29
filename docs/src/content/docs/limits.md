@@ -30,7 +30,7 @@ These are methods of `SchemaBuilder`, for static and dynamic schemas alike:
 | `limit_waiting` | 2,048 | 2,048 | none | The fields and items of a request, or of a batch, that wait at once. This never refuses a request. While so many wait, it holds back the next field of an object or item of a list, and the response is the same. So it does while the objects among them take 128 MiB. It also bounds [the batches of a `DataLoader`](dataloader.md#when-it-loads). The operations of a WebSocket connection [share it](websockets.md#limits). |
 | `limit_decoded_bytes` | 16 MiB | 4 GiB | `BAD_USER_INPUT` | The bytes that the text of one [`Bytes`](custom_scalars.md#bytes) stands for. |
 | `limit_big_number_digits` | 4,096 | 1,000,000 | `BAD_USER_INPUT` | The digits of one [`BigInt` or `BigDecimal`](custom_scalars.md#numbers-of-any-size). |
-| `limit_label_bytes` | 1,024 | none | `BAD_USER_INPUT` | The bytes of the `label` of one `@defer` or `@stream`, with the feature `incremental-delivery`. It is sent for each object or list with something left, and those count for `limit_response_bytes`. |
+| `limit_label_bytes` | 1 KiB | none | `BAD_USER_INPUT` | The bytes of the `label` of one `@defer` or `@stream`, with the feature `incremental-delivery`. It is sent for each object or list with something left, and those count for `limit_response_bytes`. |
 
 The defaults are chosen to keep what the library holds for one request near 256 MiB. What your resolvers return or hold themselves comes on top. For larger exports or longer lists of input, raise the limit that the request reaches, and test how much memory it takes.
 
@@ -225,6 +225,9 @@ These are methods of `http::RequestOptions`, which the integrations take:
 | `max_num_parts` | 10,000 | The parts of the body. |
 | `max_num_headers`, `max_header_size` | 64, 64 KiB | The headers of one part. |
 | `max_name_length` | 4 KiB | The name of a part. |
+| `max_num_map_entries`, `max_num_map_paths` | 10,000 each | The entries of the `map`, and the paths in it. |
+
+The first four take `None` for no limit. A request that is too large has the code `PAYLOAD_TOO_LARGE`, and one with too many files, parts or headers `UPLOAD_LIMIT_EXCEEDED`.
 
 `http::MultipartResponseOptions` has the times of a response in parts, which `RequestOptions::multipart_response` takes. [Responses in parts](http_requests.md#responses-in-parts) says what they do. `None` turns one off:
 
@@ -232,9 +235,6 @@ These are methods of `http::RequestOptions`, which the integrations take:
 | --- | --- | --- |
 | `write_timeout` | 30 seconds | How long a client can take nothing of what it is sent. |
 | `keepalive_interval` | 30 seconds | How long nothing is sent, so that a client that is gone is noticed. |
-| `max_num_map_entries`, `max_num_map_paths` | 10,000 each | The entries of the `map`, and the paths in it. |
-
-The first four take `None` for no limit. A request that is too large has the code `PAYLOAD_TOO_LARGE`, and one with too many files, parts or headers `UPLOAD_LIMIT_EXCEEDED`.
 
 The limits of a connection are on the page of [WebSockets](websockets.md#limits). It has 200 operations at once, and 10,000 with `LimitMode::SafeMax`.
 
