@@ -3098,9 +3098,12 @@ mod marks {
 /// what is said of caching if a field says nothing.
 mod others {
     use graphql_turbo::{
-        BatchRequest, CacheControl, EmptyMutation, EmptySubscription, InputObject, Interface,
-        Object, Schema, SimpleObject, Subscription, validators::minimum,
+        BatchRequest, CacheControl, EmptyMutation, InputObject, Interface, Object, Schema,
+        SimpleObject, Subscription, validators::minimum,
     };
+
+    #[cfg(feature = "regex")]
+    use graphql_turbo::EmptySubscription;
 
     use super::*;
 
