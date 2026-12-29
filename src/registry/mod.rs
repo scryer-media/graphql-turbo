@@ -1774,6 +1774,18 @@ impl Registry {
         }
     }
 
+    /// Puts the objects that each interface can be in the order of their names. The members
+    /// of a union stay in the order in which it has them.
+    pub(crate) fn sort_implementors(&mut self) {
+        for ty in self.types.values_mut() {
+            if let MetaType::Interface { possible_types, .. } = ty
+                && !possible_types.is_sorted()
+            {
+                possible_types.sort_unstable();
+            }
+        }
+    }
+
     /// Puts the values of all enums in the order of their names.
     pub(crate) fn sort_enum_values(&mut self) {
         for ty in self.types.values_mut() {

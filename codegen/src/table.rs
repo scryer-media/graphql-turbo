@@ -155,6 +155,7 @@ impl<'a> Arg<'a> {
                     quote!(let #mutable #ident = #ident;)
                 })
             },
+            Some(quote!(__ctx.is_given(#name))),
             &|err| {
                 code!([crate_name, outcome, name, err] return #crate_name::__private::#outcome::fail(__ctx.arg_error(#name, #err));)
             },

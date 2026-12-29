@@ -105,6 +105,7 @@ fn read(crate_name: &syn::Path, arg: &DirectiveArg) -> TokenStream {
                     __ctx.param_value::<#ty>(#name, #default)#hide?;
             }
         },
+        Some(quote!(__ctx.is_given(#name))),
         &|err| code!([err] return ::std::result::Result::Err(#err.into_server_error(__pos));),
     )
 }

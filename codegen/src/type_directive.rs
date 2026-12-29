@@ -100,6 +100,8 @@ fn read(crate_name: &syn::Path, arg: &DirectiveArg) -> TokenStream {
         &|Variable { mutable, ident, ty }| {
             code!([mutable, ident, ty, param] let #mutable #ident: #ty = #param;)
         },
+        // It is what the author of the schema gives it.
+        None,
         &|err| {
             quote! {
                 return ::std::result::Result::Err(

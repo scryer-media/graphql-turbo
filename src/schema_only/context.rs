@@ -119,6 +119,12 @@ impl<'a> ContextBase<'a, &'a Positioned<Field>> {
     }
 
     #[doc(hidden)]
+    #[must_use]
+    pub fn is_given(&self, _name: &str) -> bool {
+        self.never()
+    }
+
+    #[doc(hidden)]
     pub fn param_value<T: InputType>(
         &self,
         _name: &str,
@@ -137,6 +143,12 @@ impl<'a> ContextBase<'a, &'a Positioned<Field>> {
 }
 
 impl<'a> ContextBase<'a, &'a Positioned<Directive>> {
+    #[doc(hidden)]
+    #[must_use]
+    pub fn is_given(&self, _name: &str) -> bool {
+        self.never()
+    }
+
     #[doc(hidden)]
     pub fn param_value<T: InputType>(
         &self,
