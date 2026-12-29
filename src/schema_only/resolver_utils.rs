@@ -48,6 +48,8 @@ pub use futures_core::Stream;
 pub use crate::base::{EventStream, ResolverError};
 #[doc(hidden)]
 pub use crate::error::InputErrorParts;
+#[doc(hidden)]
+pub use crate::subscription::SubscriptionTable;
 /// What the macros need of `std`, whose name may be that of another crate where they
 /// are used.
 #[doc(hidden)]
@@ -292,11 +294,6 @@ impl<'a> Call<'a> {
 impl Subscribed<'_> {
     pub const fn none() -> Self {
         Self(PhantomData)
-    }
-
-    #[must_use]
-    pub const fn is_none(&self) -> bool {
-        true
     }
 
     pub fn fail(_err: ServerError) -> Self {

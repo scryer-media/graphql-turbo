@@ -16,10 +16,11 @@ use syn::{
 
 use crate::{
     Mode,
+    args::Argument,
+    checked::{Checked, Variable},
     code::code,
     static_desc,
-    utils::{Text, mentions, odd_name, quiet, quiet_method, while_checked, without_lifetimes},
-    validators::{Check, Validators},
+    utils::{Text, mentions, odd_name, quiet, quiet_method},
 };
 
 /// An argument of a resolver.
@@ -29,9 +30,7 @@ pub struct Arg<'a> {
     pub ty: &'a Type,
     pub name: String,
     pub default: Option<TokenStream>,
-    pub process_with: &'a Option<Expr>,
-    pub validator: &'a Option<Validators>,
-    pub secret: bool,
+    pub marks: &'a Argument,
 }
 
 /// How many arguments the functions of the library take that call a method.
@@ -40,14 +39,18 @@ const MOST_BY_NAME: usize = 4;
 /// How many arguments the library reads at once.
 const MOST_ARGS: usize = 12;
 
-impl Arg<'_> {
+impl<'a> Arg<'a> {
     /// Whether the library can read it together with others.
     fn is_plain(&self) -> bool {
-        self.default.is_none() && !self.secret && Text::of(self.ty).is_none()
+        self.default.is_none() && !self.marks.secret && Text::of(self.ty).is_none()
     }
 
     fn has_code(&self) -> bool {
-        self.process_with.is_some() || self.validator.is_some()
+        self.checked().has_code()
+    }
+
+    fn checked(&self) -> Checked<'a> {
+        Checked::new(&self.ident.ident, self.ty, self.marks)
     }
 
     /// Whether the resolver borrows it from the request.
@@ -61,11 +64,11 @@ impl Arg<'_> {
         let Self {
             name,
             default,
-            secret,
+            marks,
             ..
         } = self;
         let stop = quote!(return #crate_name::resolver_utils::#outcome::stop(__err));
-        let fail = if *secret {
+        let fail = if marks.secret {
             code! {[stop]
                 ::std::result::Result::Err(mut __err) => {
                     __err.hide_value();
@@ -132,69 +135,30 @@ impl Arg<'_> {
     }
 
     /// The variable that it is read into.
-    fn variable(&self) -> std::borrow::Cow<'_, Ident> {
-        while_checked(&self.ident.ident, self.ty, self.has_code()).0
+    fn variable(&self) -> std::borrow::Cow<'a, Ident> {
+        self.checked().variable()
     }
 
     /// Reads the argument into a variable of its name, or returns from a
     /// function that gives an `outcome`: a `Call`, a `Subscribed` or a
     /// `NotStarted`. If `is_read` it is in its variable already.
     fn read(&self, crate_name: &syn::Path, outcome: &Ident, is_read: bool) -> TokenStream {
-        let Self {
-            ident,
-            ty,
-            name,
-            process_with,
-            validator,
-            secret,
-            ..
-        } = self;
-        // A lifetime of the method has no name here.
-        let written = match Text::of(ty) {
-            Some(_) => without_lifetimes(ty),
-            None => ty.to_token_stream(),
-        };
-        let (ident, named) = while_checked(&ident.ident, &written, self.has_code());
-        let mutable = process_with.is_some().then(|| quote!(mut));
-        let odd = odd_name(&ident);
-        let read = if is_read {
-            mutable.map(|mutable| quote!(#odd let #mutable #ident = #ident;))
-        } else {
-            let value = self.value(crate_name, outcome, false);
-            Some(quote!(#odd let #mutable #ident: #written = #value;))
-        };
-        let process = process_with
-            .as_ref()
-            .map(|process| quote!(#process(&mut #ident);));
-        let validators = match validator {
-            Some(validators) => {
-                let create = match Text::of(ty) {
-                    Some(_) => Validators::create_text_validators,
-                    None => Validators::create_validators,
-                };
-                create(
-                    validators,
-                    (crate_name, quiet(&self.ident.ident)),
-                    quote!(&#ident),
-                    *secret,
-                    &|check| {
-                        let Check { result, complete } = check;
-                        code! {[result, crate_name, outcome, name, complete]
-                            if let ::std::result::Result::Err(__err) = #result {
-                                return #crate_name::resolver_utils::#outcome::fail(__ctx.arg_error(#name, __err #complete));
-                            }
-                        }
-                    },
-                )
-            }
-            None => TokenStream::new(),
-        };
-        code! {[read, process, validators, named]
-            #read
-            #process
-            #validators
-            #named
-        }
+        let name = &self.name;
+        self.checked().read(
+            crate_name,
+            &|Variable { mutable, ident, ty }| {
+                if !is_read {
+                    let value = self.value(crate_name, outcome, false);
+                    return quote!(let #mutable #ident: #ty = #value;);
+                }
+                mutable.map_or_else(TokenStream::new, |mutable| {
+                    quote!(let #mutable #ident = #ident;)
+                })
+            },
+            &|err| {
+                code!([crate_name, outcome, name, err] return #crate_name::resolver_utils::#outcome::fail(__ctx.arg_error(#name, #err));)
+            },
+        )
     }
 }
 
@@ -1148,7 +1112,7 @@ pub fn held_entries(crate_name: &syn::Path, ty: &TokenStream) -> TokenStream {
 
 /// The name of a field. It is empty when the field is not compiled in, so that
 /// the slots of the others stay the same.
-fn name_of(name: &str, cfg: &[Attribute]) -> TokenStream {
+pub fn name_of(name: &str, cfg: &[Attribute]) -> TokenStream {
     if cfg.is_empty() {
         return quote!(#name);
     }

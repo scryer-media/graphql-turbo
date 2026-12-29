@@ -751,3 +751,26 @@ fn what_is_not_understood_is_an_error() {
         assert_eq!(errors(kind, "", item), [expected], "{item}");
     }
 }
+
+/// Both kinds of directives refuse the same arguments.
+#[test]
+fn arguments_of_directives() {
+    for (args, why) in [
+        (
+            "#[graphql(name = \"b\")] a: i32, b: i32",
+            "There is an argument `b` already. Give one of them another name with `#[graphql(name = \"...\")]`",
+        ),
+        (
+            "#[graphql(key)] a: i32",
+            "Only an argument of an `entity` resolver can be a `key`.",
+        ),
+    ] {
+        for (kind, location) in [
+            (MacroKind::Directive, "location = \"Field\""),
+            (MacroKind::TypeDirective, "location = \"Object\""),
+        ] {
+            let item = format!("fn it({args}) {{}}");
+            assert_eq!(errors(kind, location, &item), [why], "{item}");
+        }
+    }
+}

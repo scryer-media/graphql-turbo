@@ -232,11 +232,31 @@ impl<'a> Answering<'a> {
     #[inline]
     pub(crate) fn run<F: Future>(
         &mut self,
+        answer: Pin<&mut F>,
+    ) -> impl Future<Output = F::Output> {
+        self.run_until(answer, || false)
+    }
+
+    /// The same for a future that may wait for something else once the answer is there, which
+    /// `is_there` says after each time that it has to wait.
+    #[inline]
+    pub(crate) fn run_until<F: Future>(
+        &mut self,
         mut answer: Pin<&mut F>,
+        is_there: impl Fn() -> bool,
     ) -> impl Future<Output = F::Output> {
         poll_fn(move |cx| match self.operation {
             None => answer.as_mut().poll(cx),
-            Some(operation) => self.poll(operation, answer.as_mut(), cx),
+            Some(operation) => {
+                let polled = self.poll(operation, answer.as_mut(), cx);
+                if polled.is_pending() {
+                    match is_there() {
+                        true => self.give_back(),
+                        false => self.note(operation),
+                    }
+                }
+                polled
+            }
         })
     }
 
@@ -254,9 +274,6 @@ impl<'a> Answering<'a> {
         requested.hold_others(self.held_by_others);
         let polled = answer.poll(cx);
         self.leave_others();
-        if polled.is_pending() {
-            self.note(operation);
-        }
         polled
     }
 
@@ -265,6 +282,17 @@ impl<'a> Answering<'a> {
         let requested = self.meter.requested;
         requested.pending.fetch_sub(others, Ordering::Relaxed);
         requested.let_go_others(std::mem::take(&mut self.held_by_others));
+    }
+
+    /// Gives back what was noted, if anything was.
+    #[inline]
+    fn give_back(&mut self) {
+        if std::mem::take(&mut self.is_noted)
+            && let Some(operation) = self.operation
+        {
+            (self.waiting, self.held) = (0, 0);
+            operation.has_none(operation.held());
+        }
     }
 
     #[inline(never)]
@@ -285,11 +313,7 @@ impl Drop for Answering<'_> {
         if self.others > 0 || self.held_by_others > 0 {
             self.leave_others();
         }
-        if self.is_noted
-            && let Some(operation) = self.operation
-        {
-            operation.has_none(operation.held());
-        }
+        self.give_back();
     }
 }
 
@@ -391,6 +415,60 @@ mod tests {
             ..LIMITS
         };
         assert_eq!(second.not_for_it(0, &none), 0);
+    }
+
+    /// An event has a part while it is made, and none once its response is on its way, which
+    /// the next one asks for only later.
+    #[test]
+    fn a_response_on_its_way_has_no_part() {
+        use std::{pin::pin, task::Waker};
+
+        use futures_util::StreamExt;
+
+        use crate::{
+            Response,
+            budget::{Counters, Requested},
+            response_stream::{ResponseStream, has_sent, send},
+        };
+
+        let (connection, [operation]) = operations(5);
+        let (counters, requested) = (Counters::default(), Requested::default());
+        let meter = Meter::new(&counters, &requested);
+        let respond = async {
+            for _ in 0..2 {
+                let mut answering = Answering::new(Some(&operation), meter, &LIMITS);
+                let respond = pin!(async {
+                    let waits = meter.waits(3);
+                    let mut is_first = true;
+                    poll_fn(|cx| match std::mem::take(&mut is_first) {
+                        true => {
+                            cx.waker().wake_by_ref();
+                            Poll::Pending
+                        }
+                        false => Poll::Ready(()),
+                    })
+                    .await;
+                    drop(waits);
+                    // The bytes stay counted until the next event.
+                    meter.add_bytes(400);
+                    send(Response::default()).await;
+                });
+                answering.run_until(respond, has_sent).await;
+            }
+        };
+        let mut responses = pin!(ResponseStream::new(respond));
+        let mut cx = Context::from_waker(Waker::noop());
+        for bytes in [0, 400] {
+            assert!(responses.poll_next_unpin(&mut cx).is_pending());
+            assert_eq!(connection.now(), (3, bytes, false));
+            assert!(matches!(
+                responses.poll_next_unpin(&mut cx),
+                Poll::Ready(Some(_))
+            ));
+            assert_eq!(connection.now(), (0, 0, false));
+        }
+        assert!(responses.poll_next_unpin(&mut cx).is_ready());
+        assert_eq!(connection.now(), (0, 0, false));
     }
 
     /// Once there are too many bytes only the one goes on that took them there.

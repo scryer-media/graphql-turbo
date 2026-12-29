@@ -171,6 +171,17 @@ impl QueryEnvInner {
     }
 }
 
+impl QueryEnvInner {
+    /// Not in [`QueryEnv::meter`], which is in many places: most requests are alone.
+    #[inline(never)]
+    fn meter_beside<'a>(&'a self, peers: &'a Peers) -> Meter<'a> {
+        match peers {
+            Peers::Batch(batch) => batch.meter(),
+            Peers::Connection(_) => Meter::new(&self.answer.counters, &self.requested),
+        }
+    }
+}
+
 impl QueryEnv {
     #[doc(hidden)]
     pub fn new(inner: QueryEnvInner) -> QueryEnv {
@@ -206,8 +217,8 @@ impl QueryEnv {
         if let Some(event) = &self.1 {
             return Meter::new(&event.counters, &self.0.requested);
         }
-        match self.0.peers.as_deref().and_then(Peers::batch) {
-            Some(batch) => batch.meter(),
+        match &self.0.peers {
+            Some(peers) => self.0.meter_beside(peers),
             None => Meter::new(&self.0.answer.counters, &self.0.requested),
         }
     }
