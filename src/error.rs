@@ -22,7 +22,8 @@ use serde_core::{
 #[cfg(feature = "resolvers")]
 use crate::members::read_members;
 use crate::{
-    DeserializerError, ErrorCode, InputType, Pos, UploadError, Value, members::transparent, parser,
+    DeserializerError, ErrorCode, InputType, Pos, UploadError, Value, members::transparent,
+    misfit::Misfit, parser,
 };
 
 #[cfg(feature = "resolvers")]
@@ -753,6 +754,20 @@ impl InputErrorParts {
     ) -> Box<Self> {
         let mut parts = custom(type_name, before);
         parts.show(value, after);
+        parts
+    }
+
+    /// That it is a value of the right kind, and not one of the type.
+    #[cold]
+    pub(crate) fn misfit(
+        type_name: &dyn Fn() -> Cow<'static, str>,
+        misfit: &Misfit<'_>,
+    ) -> Box<Self> {
+        let mut parts = custom(type_name, &"");
+        let start = parts.message.len();
+        let (text, shown) = misfit.text();
+        parts.message.push_str(&text);
+        parts.shown = shown.map(|shown| start + shown.start..start + shown.end);
         parts
     }
 

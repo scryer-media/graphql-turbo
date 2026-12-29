@@ -19,10 +19,10 @@ use crate::{
     error::InputErrorParts,
     hash::IndexMap,
     int_width::InputRules,
+    misfit::Misfit,
     parser::types::{Field, VariableDefinition},
     registry::{MetaType, Registry, Text},
-    resolver_utils::{Source, Supplied, name_of, unknown_name},
-    types::not_within,
+    resolver_utils::{Source, Supplied},
     validation::VisitorContext,
 };
 
@@ -142,7 +142,14 @@ impl Reader<'_> {
             (from, _) => (from, None),
         };
         let made = {
-            let mut value = Supplied::new(from.lend(), values, charged.part());
+            let lent = match &from {
+                // What is lent may be from a variable, and that is no matter once it is checked.
+                Source::Owned(text @ Value::String(_)) if !self.is_checked => {
+                    Source::Owned(text.clone())
+                }
+                from => from.lend(),
+            };
+            let mut value = Supplied::new(lent, values, charged.part());
             match default {
                 // The schema has it, and it counts once it is copied.
                 Some(default) => {
@@ -330,11 +337,15 @@ impl Reader<'_> {
             return self.check_scalar(name, value.get());
         };
         let type_name = || Cow::Owned(name.to_owned());
-        let Some(item) = name_of(value.get()) else {
+        let Some(item) = value.enum_name() else {
             return Err(value.unexpected(type_name()));
         };
         if !ty.enum_values.contains_key(item) {
-            return Err(unknown_name(&type_name, item));
+            let misfit = Misfit::EnumValue {
+                type_name: name,
+                name: item,
+            };
+            return Err(InputErrorParts::misfit(&type_name, &misfit));
         }
         Ok(())
     }
@@ -354,8 +365,9 @@ impl Reader<'_> {
         Ok(match name {
             TypeRef::ID => Some(Value::String(number.to_string())),
             TypeRef::INT if !number.is_f64() && !self.rules.int_width.fits(number) => {
-                let why = not_within(i32::MIN.into(), i32::MAX.into());
-                return Err(InputErrorParts::custom(&|| TypeRef::INT.into(), &why));
+                let misfit = self.rules.int_width.misfit(number);
+                let misfit = misfit.unwrap_or(Misfit::Fraction);
+                return Err(InputErrorParts::misfit(&|| TypeRef::INT.into(), &misfit));
             }
             TypeRef::INT | TypeRef::LONG if is_float_zero => Some(Value::Number(zero)),
             _ => None,
@@ -429,13 +441,9 @@ impl Reader<'_> {
     /// Reads an object that has to have one field, and nothing else.
     #[inline(never)]
     fn one_field(self, object: &InputObject, value: &mut Supplied<'_>) -> Read {
-        let mut definitions = object.fields.values();
-        let Some(definition) = definitions.find(|field| value.is_only(&field.name)) else {
-            let mut error = value.unexpected(object.name.to_string().into());
-            if object.fields.values().any(|field| field.secret) {
-                error.hide_value();
-            }
-            return Err(error);
+        let definition = value.only().and_then(|name| object.fields.get(name));
+        let Some(definition) = definition else {
+            return Err(value.not_one_field(&object.name));
         };
         let mut field = value.field(&definition.name);
         let made = match field.is_null() {

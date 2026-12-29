@@ -30,8 +30,6 @@ mod value;
 pub use container::{ContainerType, ObjectName, ObjectRef, ObjectTable};
 pub(crate) use container::{resolve_entity, resolve_event_with_hooks, resolve_output};
 pub use r#enum::*;
-#[cfg(feature = "dynamic-schema")]
-pub(crate) use r#enum::{name_of, unknown_name};
 #[doc(hidden)]
 pub use field_return::*;
 pub(crate) use fields::{Root, resolve_object};

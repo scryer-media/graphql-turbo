@@ -360,9 +360,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     response. It was left out.
   - An object with more than 65,535 fields is the new error `SchemaError::TooManyFields` of
     `finish`.
+- The validation and the fields say the same about a value that does not fit its type:
+  - A number that is no `Int` is `expected type "Int": Only integers from -2147483648 to
+    2147483647 are accepted.` or `expected type "Int": Only integers of up to 64 bits are
+    accepted.` It was `expected type "Int", which is from -2147483648 to 2147483647`, and no
+    more than `expected type "Int"` for a number like 1.5. A field said `Invalid number` for
+    that.
+  - With `ValidationMode::Fast`, a name that an enum does not have is `Failed to parse "Side":
+    enumeration type "Side" does not contain the value "UP"`. A `OneofObject` with none or
+    several of its fields is `Failed to parse "By": Oneof input objects require exactly one
+    field`, and one with a field that it does not have is `Failed to parse "By": unknown field
+    "more" of type "By"`. Neither has the value in it.
 
 ### Fixed
 
+- A `OneofObject` with a type parameter and no `concrete` compiles.
+- With `ValidationMode::Fast`, a string that a query has for an argument is no value of an
+  enum, as the specification has it: `side(of: "LEFT")` is an error, and `side(of: LEFT)` is
+  right. In the JSON of the variables it is a string as before.
 - `RequestOptions::max_json_values` holds for the `variables` and the `extensions` in the URL
   of a `GET` request as well.
 - A document that `Request::parsed_query` parsed ahead is held to `limit_document_items` of the
@@ -634,8 +649,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   place of the field. It was line 0 and column 0.
 - With `ValidationMode::Fast`, the error for a `OneofObject` that does not have exactly one
   field has `<secret>` for the value if a variant is marked `secret`.
-- A deep query takes less of the stack. For an object in an object it is some 500 bytes less
-  for each level in a release build, of 3,100 before, and 2,500 less with an extension that
+- A deep query takes less of the stack. For an object in an object it is some 1,000 bytes less
+  for each level in a release build, of 3,100 before, and 4,000 less with an extension that
   has `resolve`, of 7,100.
 - An argument of a dynamic schema takes some 600 bytes less of the stack for each level of its
   value in a release build, of 1,700 before.

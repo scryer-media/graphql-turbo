@@ -171,6 +171,12 @@ impl Values<'_> {
         }
     }
 
+    /// Whether they are those of a request.
+    #[inline]
+    pub(crate) const fn are_counted(&self) -> bool {
+        self.counts.is_some()
+    }
+
     /// Counts some that are read, if there may be as many. However few they are, they may
     /// be read for each of a lot of objects.
     // This is all there is for most arguments, so it is where they are read.
