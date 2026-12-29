@@ -13,13 +13,14 @@ use super::start::{EventKind, Message, Messages, NotStarted, RootSubscription, S
 use crate::{
     Context, ContextSelectionSet, Data, ErrorCode, JsonWriter, Name, Positioned, QueryPathNode,
     QueryPathSegment, Response, SchemaEnv, ServerError, ServerResult, Value,
+    budget::connection::Answered,
     context::QueryEnv,
     extensions::ResolveInfo,
     hash::{HashSet, IndexMap},
     merged_fields::{difference, differing_root},
     parser::types::{Field, Selection, SelectionSet},
     resolver_utils::{Told, pin, resolve_event_with_hooks},
-    response_stream::{ResponseStream, has_sent, send},
+    response_stream::{ResponseStream, send},
 };
 
 impl<'a, K: EventKind> Start<'a, K> {
@@ -138,7 +139,7 @@ fn run_field<'a, K: EventKind>(
                 let field = MessageField { ctx, env, told };
                 // In memory that the thread uses again, for the time of one response.
                 let respond = if of_connection {
-                    pin(count_for_connection(env, pin(field.respond::<K>(value))))
+                    pin(Answered::new(env.answering(), field.respond::<K>(value)))
                 } else {
                     pin(field.respond::<K>(value))
                 };
@@ -150,14 +151,6 @@ fn run_field<'a, K: EventKind>(
             }
         }
     }
-}
-
-/// Runs what makes the response to an event of a WebSocket connection, and sends it.
-async fn count_for_connection(env: &QueryEnv, respond: impl Future<Output = ()>) {
-    let mut answering = env.answering();
-    let respond = pin!(respond);
-    // It is still there while the response is on its way, but has nothing any more.
-    answering.run_until(respond, has_sent).await;
 }
 
 /// A field of the operation, or what several with one name in the response make

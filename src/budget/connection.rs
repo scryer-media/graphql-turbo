@@ -21,8 +21,10 @@ use std::{
     task::{Context, Poll},
 };
 
+use pin_project_lite::pin_project;
+
 use super::{Meter, held::PART};
-use crate::validation::Limits;
+use crate::{response_stream::has_sent, validation::Limits};
 
 /// How many fields and items of an operation may wait at least, whatever the others have.
 /// It is less for a connection that may have so many operations that this would be more
@@ -208,6 +210,8 @@ pub(crate) struct Answering<'a> {
     held_by_others: u32,
     /// Whether anything was noted.
     is_noted: bool,
+    /// Whether the answer is there, so that nothing is noted any more.
+    is_over: bool,
 }
 
 impl<'a> Answering<'a> {
@@ -226,62 +230,72 @@ impl<'a> Answering<'a> {
             others: 0,
             held_by_others: 0,
             is_noted: false,
+            is_over: false,
         }
     }
 
     #[inline]
     pub(crate) fn run<F: Future>(
         &mut self,
-        answer: Pin<&mut F>,
-    ) -> impl Future<Output = F::Output> {
-        self.run_until(answer, || false)
-    }
-
-    /// The same for a future that may wait for something else once the answer is there, which
-    /// `is_there` says after each time that it has to wait.
-    #[inline]
-    pub(crate) fn run_until<F: Future>(
-        &mut self,
         mut answer: Pin<&mut F>,
-        is_there: impl Fn() -> bool,
     ) -> impl Future<Output = F::Output> {
-        poll_fn(move |cx| match self.operation {
-            None => answer.as_mut().poll(cx),
-            Some(operation) => {
-                let polled = self.poll(operation, answer.as_mut(), cx);
-                if polled.is_pending() {
-                    match is_there() {
-                        true => self.give_back(),
-                        false => self.note(operation),
-                    }
-                }
-                polled
-            }
-        })
+        poll_fn(move |cx| self.poll(answer.as_mut(), cx, || false))
     }
 
+    /// Asks what makes the answer once. That may wait for something else once the answer is
+    /// there, which `is_there` says after each time that it has to wait.
+    #[inline]
     fn poll<F: Future>(
         &mut self,
-        operation: &Operation,
         answer: Pin<&mut F>,
         cx: &mut Context<'_>,
+        is_there: impl FnOnce() -> bool,
     ) -> Poll<F::Output> {
-        // With them among those of the request, its levels need not know of a connection.
-        self.others = operation.not_for_it(self.waiting, self.limits);
-        self.held_by_others = operation.held_by_others(self.held, self.limits);
-        let requested = self.meter.requested;
-        requested.pending.fetch_add(self.others, Ordering::Relaxed);
-        requested.hold_others(self.held_by_others);
+        // Polled in one place, so that it is compiled into this one with a connection and
+        // without one.
+        let counts = self.operation.filter(|_| !self.is_over);
+        if let Some(operation) = counts {
+            self.join_others(operation);
+        }
         let polled = answer.poll(cx);
-        self.leave_others();
+        if let Some(operation) = counts {
+            self.leave_others();
+            if polled.is_pending() {
+                if is_there() {
+                    self.give_back();
+                    self.is_over = true;
+                } else {
+                    self.note(operation);
+                }
+            }
+        }
         polled
     }
 
-    fn leave_others(&mut self) {
-        let others = std::mem::take(&mut self.others);
+    /// With them among those of the request, its levels need not know of a connection.
+    #[inline]
+    fn join_others(&mut self, operation: &Operation) {
+        self.others = operation.not_for_it(self.waiting, self.limits);
+        self.held_by_others = operation.held_by_others(self.held, self.limits);
         let requested = self.meter.requested;
-        requested.pending.fetch_sub(others, Ordering::Relaxed);
-        requested.let_go_others(std::mem::take(&mut self.held_by_others));
+        if self.others > 0 {
+            requested.pending.fetch_add(self.others, Ordering::Relaxed);
+        }
+        if self.held_by_others > 0 {
+            requested.hold_others(self.held_by_others);
+        }
+    }
+
+    #[inline]
+    fn leave_others(&mut self) {
+        let requested = self.meter.requested;
+        if self.others > 0 {
+            let others = std::mem::take(&mut self.others);
+            requested.pending.fetch_sub(others, Ordering::Relaxed);
+        }
+        if self.held_by_others > 0 {
+            requested.let_go_others(std::mem::take(&mut self.held_by_others));
+        }
     }
 
     /// Gives back what was noted, if anything was.
@@ -306,13 +320,40 @@ impl<'a> Answering<'a> {
     }
 }
 
+pin_project! {
+    /// Makes the answer to one event of a subscription and sends it, and counts what that has
+    /// until then.
+    pub(crate) struct Answered<'a, F> {
+        // Dropped first.
+        #[pin]
+        answer: F,
+        answering: Answering<'a>,
+    }
+}
+
+impl<'a, F: Future> Answered<'a, F> {
+    #[inline]
+    pub(crate) const fn new(answering: Answering<'a>, answer: F) -> Self {
+        Self { answer, answering }
+    }
+}
+
+impl<F: Future> Future for Answered<'_, F> {
+    type Output = F::Output;
+
+    #[inline]
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
+        let this = self.project();
+        // It is still there while the response is on its way, but has nothing any more.
+        this.answering.poll(this.answer, cx, has_sent)
+    }
+}
+
 impl Drop for Answering<'_> {
     #[inline]
     fn drop(&mut self) {
         // After a panic they are still there.
-        if self.others > 0 || self.held_by_others > 0 {
-            self.leave_others();
-        }
+        self.leave_others();
         self.give_back();
     }
 }
@@ -428,7 +469,7 @@ mod tests {
         use crate::{
             Response,
             budget::{Counters, Requested},
-            response_stream::{ResponseStream, has_sent, send},
+            response_stream::{ResponseStream, send},
         };
 
         let (connection, [operation]) = operations(5);
@@ -436,7 +477,7 @@ mod tests {
         let meter = Meter::new(&counters, &requested);
         let respond = async {
             for _ in 0..2 {
-                let mut answering = Answering::new(Some(&operation), meter, &LIMITS);
+                let answering = Answering::new(Some(&operation), meter, &LIMITS);
                 let respond = pin!(async {
                     let waits = meter.waits(3);
                     let mut is_first = true;
@@ -453,7 +494,7 @@ mod tests {
                     meter.add_bytes(400);
                     send(Response::default()).await;
                 });
-                answering.run_until(respond, has_sent).await;
+                Answered::new(answering, respond).await;
             }
         };
         let mut responses = pin!(ResponseStream::new(respond));
