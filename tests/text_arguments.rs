@@ -689,22 +689,27 @@ async fn text_that_is_lent_counts_as_a_copy_does() {
     #[Object]
     impl Item {
         async fn owned(&self, text: String) -> Option<usize> {
+            tokio::task::yield_now().await;
             Some(text.len())
         }
 
         async fn lent(&self, text: &str) -> Option<usize> {
+            tokio::task::yield_now().await;
             Some(text.len())
         }
 
         async fn lent_or(&self, #[graphql(default = "a")] text: &str) -> Option<usize> {
+            tokio::task::yield_now().await;
             Some(text.len())
         }
 
         async fn maybe(&self, text: Option<&str>) -> Option<usize> {
+            tokio::task::yield_now().await;
             text.map(str::len)
         }
 
         async fn cow(&self, text: Cow<'_, str>) -> Option<usize> {
+            tokio::task::yield_now().await;
             Some(text.len())
         }
     }
@@ -770,6 +775,7 @@ async fn text_is_counted_before_it_is_checked() {
     #[Object]
     impl Checked {
         async fn lent(&self, #[graphql(validator(custom = "Look"))] text: &str) -> Option<usize> {
+            tokio::task::yield_now().await;
             Some(text.len())
         }
     }

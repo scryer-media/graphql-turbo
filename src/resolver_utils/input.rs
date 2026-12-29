@@ -12,7 +12,7 @@ use std::borrow::Cow;
 use super::Supplied;
 use crate::{InputType, InputValueError, Name, Value, error::InputErrorParts, hash::IndexMap};
 #[cfg(not(feature = "resolvers"))]
-pub use tuples::{InputFieldValues, table_value};
+pub use tuples::table_value;
 
 /// An input object that is being read. It keeps the first error, after which
 /// no more fields are read.

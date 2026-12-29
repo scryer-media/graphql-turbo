@@ -24,9 +24,9 @@ use crate::{
     budget::side_by_side::{Begins, Futures, Order, Siblings, SideBySide},
     context::QueryEnv,
     delivery::{CompletedPart, DeliveredPart, Delivery, PartContent, PartId, PendingPart},
-    parser::types::{
-        Directive, Field,
-        plan::{InitialCount, LaterDirective, Part, Plan, StreamPlan},
+    parser::{
+        __private::plan::{InitialCount, LaterDirective, Part, Plan, StreamPlan},
+        types::{Directive, Field},
     },
     resolver_utils::{
         container::Form,

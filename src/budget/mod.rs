@@ -20,7 +20,7 @@ use std::sync::{
 };
 
 pub(crate) use self::ahead::Ahead;
-pub(crate) use self::held::Held;
+pub(crate) use self::held::{Held, HeldValues};
 pub(crate) use self::input::{Charged, Values};
 use self::planned::Planned;
 pub(crate) use self::planned::Selected;
@@ -69,6 +69,18 @@ pub(crate) struct Batch {
     selections: AtomicUsize,
     /// The items of the documents that were parsed.
     items: AtomicUsize,
+    values: BatchValues,
+}
+
+/// The input values of all requests of a batch.
+#[derive(Debug, Default)]
+pub(crate) struct BatchValues {
+    /// Those of the resolvers that wait.
+    held: AtomicUsize,
+    /// The most that the resolvers had at once, or that one was refused.
+    most: AtomicUsize,
+    /// How many the steps before the fields have read.
+    checked: AtomicUsize,
 }
 
 /// Counts for one answer: the response of a request, or one event of a subscription, which
@@ -79,8 +91,17 @@ pub(crate) struct Counters {
     bytes: AtomicUsize,
     /// The errors of fields. More than fit here do not fit in memory.
     errors: AtomicU32,
-    /// The input values that were read, see [`Values`].
+    /// The input values that resolvers hold which wait, with those that the last one has read,
+    /// or all that a step before the fields has read. See [`Values`]. Each request of a batch
+    /// has these for itself.
     values: AtomicUsize,
+    /// Those of the resolvers that wait.
+    held_values: AtomicUsize,
+    /// Fewer than this many may be read without another look at the limit. For the fields it
+    /// is the most there were, and it stays at 0 in a batch.
+    sure_values: AtomicUsize,
+    /// The most that a resolver was refused.
+    refused_values: AtomicUsize,
     /// How much memory it asked for because others like it took so much, see
     /// [`Self::takes_ahead`]. It takes no more than fits here.
     ahead: AtomicU32,
@@ -118,7 +139,17 @@ pub(crate) struct Meter<'a> {
     pub(crate) counters: &'a Counters,
     pub(crate) requested: &'a Requested,
     /// Whether other requests count there at the same time.
+    // The rest for the input values is in a `ValueMeter`: this is at hand for each field.
     is_shared: bool,
+}
+
+/// Where a request counts its input values, which it does for itself also in a batch.
+#[derive(Clone, Copy)]
+pub(crate) struct ValueMeter<'a> {
+    own: &'a Counters,
+    requested: &'a Requested,
+    /// Those of all requests of its batch if it is in one.
+    batch: Option<&'a BatchValues>,
 }
 
 impl<'a> Meter<'a> {
@@ -129,6 +160,18 @@ impl<'a> Meter<'a> {
             counters,
             requested,
             is_shared: false,
+        }
+    }
+}
+
+impl<'a> ValueMeter<'a> {
+    /// For a request alone, or an event.
+    #[inline]
+    pub(crate) const fn new(own: &'a Counters, requested: &'a Requested) -> Self {
+        Self {
+            own,
+            requested,
+            batch: None,
         }
     }
 }
@@ -148,6 +191,16 @@ impl Batch {
             counters: &self.counters,
             requested: &self.requested,
             is_shared: true,
+        }
+    }
+
+    /// Where one of its requests counts its input values, which has these for itself.
+    #[inline]
+    pub(crate) const fn value_meter<'a>(&'a self, own: &'a Counters) -> ValueMeter<'a> {
+        ValueMeter {
+            own,
+            requested: &self.requested,
+            batch: Some(&self.values),
         }
     }
 
@@ -213,8 +266,8 @@ mod tests {
         assert_eq!(err.code, Some(ErrorCode::TooManySelections));
 
         let list = value!([1, 2, 3, 4, 5]);
-        let none = Variables::default();
-        let values = || batch.meter().values(10, &none);
+        let (own, none) = (Counters::default(), Variables::default());
+        let values = || batch.value_meter(&own).values(10, &none);
         assert!(values().spend(&list).is_some());
         assert!(values().spend(&list).is_none());
 
@@ -233,7 +286,7 @@ mod tests {
         let first = Counters::default();
         Meter::new(&first, &requested).add_own_values(5, &variables);
         for counters in [first, Counters::default(), Counters::default()] {
-            let values = Meter::new(&counters, &requested).values(10, &variables);
+            let values = ValueMeter::new(&counters, &requested).values(10, &variables);
             assert!(values.add(10 + 5 + 4).is_some());
             assert!(values.add(1).is_none());
         }
@@ -242,12 +295,12 @@ mod tests {
     /// The requests of a batch may read what all of them have, and only once.
     #[test]
     fn what_the_requests_of_a_batch_have_is_there_once() {
-        let batch = Batch::default();
+        let (batch, own) = (Batch::default(), Counters::default());
         let variables = Variables::from_value(value!({ "list": [1, 2, 3] }));
         for _ in 0..2 {
             batch.meter().add_own_values(5, &variables);
         }
-        let values = || batch.meter().values(10, &variables);
+        let values = || batch.value_meter(&own).values(10, &variables);
         assert!(values().add(10 + 5 + 4).is_some());
         assert!(values().add(5 + 4).is_some());
         assert!(values().add(1).is_none());

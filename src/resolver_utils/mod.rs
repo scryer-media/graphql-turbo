@@ -29,107 +29,102 @@ mod supplied;
 mod text;
 mod value;
 
-#[doc(hidden)]
-pub use container::{ContainerType, ObjectName, ObjectRef, ObjectTable};
-pub(crate) use container::{resolve_entity, resolve_event_with_hooks, resolve_output};
-pub use r#enum::*;
-#[doc(hidden)]
-pub use field_return::*;
-pub(crate) use fields::{Root, resolve_object};
-#[doc(hidden)]
-pub use input::{InputFieldValue, InputFields, input_field, input_object, input_object_value};
-#[cfg(not(feature = "resolvers"))]
-#[doc(hidden)]
-pub use input::{InputFieldValues, table_value};
-#[doc(hidden)]
-pub(crate) use supplied::Source;
-pub use supplied::{Supplied, read_scalar};
-#[rustfmt::skip]
-pub use layout::{
-    Places0, Places1, Places2, Places3, Places4, Places5, Places6, Places7, Places8, Places9,
-    Places10, Places11, Places12, Places13, Places14, Places15, Places16, PlacesThen,
-};
-/// These alone, for the macros to import, with names that a type of the user has not.
-/// Nothing that is `unsafe` may be in here.
-#[doc(hidden)]
-pub mod places {
-    pub use super::layout::{
-        Places0 as __Places0, Places1 as __Places1, Places2 as __Places2, Places3 as __Places3,
-        Places4 as __Places4, Places5 as __Places5, Places6 as __Places6, Places7 as __Places7,
-        Places8 as __Places8, Places9 as __Places9, Places10 as __Places10, Places11 as __Places11,
-        Places12 as __Places12, Places13 as __Places13, Places14 as __Places14,
-        Places15 as __Places15, Places16 as __Places16, PlacesThen as __PlacesThen,
-    };
-}
 #[cfg(feature = "dynamic-schema")]
 pub(crate) use container::finish;
+pub(crate) use container::{resolve_entity, resolve_event_with_hooks, resolve_output};
+pub(crate) use r#enum::enum_name_value;
+pub use r#enum::{EnumType, enum_value, parse_enum};
+pub(crate) use fields::{Root, resolve_object};
 #[cfg(feature = "incremental-delivery")]
 pub(crate) use later::{count_of, initial_count};
-pub use layout::{
-    ArgPlace, Args, Dropped, Fields, Given, HeldColumns, HeldField, HeldFields, HeldMore,
-    HeldObject, HeldTable, NotDropped, Options, ReadColumns, ReadField, ReadFields, ReadTable,
-    Readable, Reads, Refusal, Shown, Shows, args, from_read, held, held_fields, held_table, plain,
-    plain_coded, read_fields, read_object, read_table, readable, refusal, rejected, write_object,
-};
+pub(crate) use layout::{HeldObject, Shown};
 #[cfg(feature = "resolvers")]
 pub(crate) use list::{About, Told};
-#[doc(hidden)]
-pub use method::{
-    later_0, later_1, later_2, later_3, later_4, now_0, now_1, now_2, now_3, now_4, try_later_0,
-    try_later_1, try_later_2, try_later_3, try_later_4, try_now_0, try_now_1, try_now_2, try_now_3,
-    try_now_4,
-};
+pub(crate) use macros::*;
 pub(crate) use object::find_entity_params;
-#[doc(hidden)]
-pub use object::{batch_objects, entity_param, has_keys};
+pub(crate) use output::Leaf;
 pub(crate) use output::Viewed;
-#[doc(hidden)]
-pub use output::{Call, Leaf, List, arg_or, now, object, try_now};
 #[cfg(feature = "dynamic-schema")]
 pub(crate) use output::{Fallible, Outcome, ToKeep, Wait};
-pub use output::{Output, Returned, View};
+pub use output::{Output, View};
 #[cfg(any(feature = "resolvers", feature = "dynamic-schema"))]
 pub(crate) use pinned::pin;
 #[cfg(feature = "dynamic-schema")]
 pub(crate) use pinned::pin_waiter;
-pub use pinned::{later, try_later};
 pub(crate) use plan::WriteScope;
-pub use scalar::*;
-#[doc(hidden)]
+pub use scalar::ScalarType;
+pub(crate) use scalar::not_finite;
 pub(crate) use sent::{Assured, AssuredThen};
-#[doc(hidden)]
-pub use sent::{
-    Sent, sent, sent_1, sent_2, sent_3, sent_4, sent_5, sent_6, sent_7, sent_8, sent_9, sent_10,
-    sent_11, sent_12, sent_13, sent_14, sent_15, sent_16,
-};
-#[doc(hidden)]
-pub use text::{BorrowedText, text, text_opt, text_opt_or, text_or};
+pub(crate) use supplied::Source;
 #[cfg(feature = "dynamic-schema")]
 pub(crate) use value::INT_TOO_WIDE;
 #[cfg(feature = "resolvers")]
 pub(crate) use value::resolve_returned;
 
-/// What the macros need of `std`, whose name may be that of another crate where they
-/// are used.
-#[doc(hidden)]
-pub mod mem {
-    pub use std::{
-        concat,
-        mem::{MaybeUninit, align_of},
-        module_path,
-        option::Option,
-        stringify,
+/// What the macros name of this module, for [`__private`](crate::__private).
+pub(crate) mod macros {
+    pub use futures_util::stream::Stream;
+
+    pub use super::{
+        container::{ContainerType, ObjectName, ObjectRef, ObjectTable},
+        r#enum::{EnumTable, EnumType, enum_name, enum_ref, enum_value},
+        field_return::returns,
+        input::{InputFieldValue, input_field, input_object, input_object_value},
+        layout::{
+            Dropped, Fields, Given, HeldColumns, HeldFields, HeldMore, HeldTable, NotDropped,
+            Options, ReadColumns, ReadFields, ReadTable, Reads, Refusal, Shows, args, begin_args,
+            from_read, held, held_fields, held_table, plain, plain_coded, read_fields, read_object,
+            read_table, readable, refusal, rejected, some_args, write_object,
+        },
+        method::{
+            later_0, later_1, later_2, later_3, later_4, now_0, now_1, now_2, now_3, now_4,
+            try_later_0, try_later_1, try_later_2, try_later_3, try_later_4, try_now_0, try_now_1,
+            try_now_2, try_now_3, try_now_4,
+        },
+        object::{batch_objects, entity_param, has_keys},
+        output::{Call, List, Output, Returned, View, arg_or, now, object, try_now},
+        pinned::{later, try_later},
+        scalar::{ScalarType, no_json},
+        sent::{
+            Sent, sent, sent_1, sent_2, sent_3, sent_4, sent_5, sent_6, sent_7, sent_8, sent_9,
+            sent_10, sent_11, sent_12, sent_13, sent_14, sent_15, sent_16,
+        },
+        supplied::{Supplied, read_scalar},
+        text::{
+            BorrowedText, first_text, first_text_opt, first_text_opt_or, first_text_or, text,
+            text_opt, text_opt_or, text_or,
+        },
     };
+    pub use crate::{
+        error::InputErrorParts,
+        schema_only::{pending, schema_only, schema_only_error, schema_only_input},
+        subscription::{
+            NotStarted, Subscribed, SubscriptionTable, subscribe, subscribe_guarded, try_subscribe,
+        },
+    };
+
+    /// These alone, for the macros to import, with names that a type of the user has not.
+    /// Nothing that is `unsafe` may be in here.
+    pub mod places {
+        pub use crate::resolver_utils::layout::{
+            Places0 as __Places0, Places1 as __Places1, Places2 as __Places2, Places3 as __Places3,
+            Places4 as __Places4, Places5 as __Places5, Places6 as __Places6, Places7 as __Places7,
+            Places8 as __Places8, Places9 as __Places9, Places10 as __Places10,
+            Places11 as __Places11, Places12 as __Places12, Places13 as __Places13,
+            Places14 as __Places14, Places15 as __Places15, Places16 as __Places16,
+            PlacesThen as __PlacesThen,
+        };
+    }
+
+    /// What the macros need of `std`, whose name may be that of another crate where they
+    /// are used.
+    pub mod mem {
+        pub use std::{
+            concat,
+            mem::{MaybeUninit, align_of},
+            module_path,
+            option::Option,
+            stringify,
+        };
+    }
 }
-#[doc(hidden)]
-pub use crate::base::{EventStream, ResolverError};
-#[doc(hidden)]
-pub use crate::error::InputErrorParts;
-#[doc(hidden)]
-pub use crate::schema_only::{pending, schema_only, schema_only_error, schema_only_input};
-#[doc(hidden)]
-pub use crate::subscription::{
-    NotStarted, Subscribed, SubscriptionTable, subscribe, subscribe_guarded, try_subscribe,
-};
-#[doc(hidden)]
-pub use futures_util::stream::Stream;

@@ -47,6 +47,8 @@ impl Query {
     }
 
     async fn count(&self, numbers: Vec<i32>) -> usize {
+        // It holds its argument while the others are asked.
+        tokio::task::yield_now().await;
         numbers.len()
     }
 
@@ -202,8 +204,13 @@ fn field(name: &str, ty: TypeRef, value: Value) -> dynamic::Field {
 fn query() -> dynamic::Object {
     let int = || TypeRef::named_nn(TypeRef::INT);
     let takes = |name, argument, ty| {
-        field(name, TypeRef::named_nn(TypeRef::INT), value!(0))
-            .argument(InputValue::new(argument, ty))
+        dynamic::Field::new(name, TypeRef::named_nn(TypeRef::INT), |_| {
+            FieldFuture::new(async {
+                tokio::task::yield_now().await;
+                Ok(Some(value!(0)))
+            })
+        })
+        .argument(InputValue::new(argument, ty))
     };
     dynamic::Object::new("Query")
         .field(dynamic::Field::new(

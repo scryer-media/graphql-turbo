@@ -26,7 +26,7 @@ use crate::{
     BatchRequest, BatchResponse, CacheControl, ContextBase, ErrorCode, ErrorExtensionValues,
     Executor, ObjectType, QueryEnv, QueryPathSegment, Request, Response, ServerError, ServerResult,
     SubscriptionType, Value, Variables,
-    budget::{Answer, Batch, Counters, Meter, Requested, Values},
+    budget::{Answer, Batch, Counters, Meter, Requested, ValueMeter, Values},
     context::{Data, QueryEnvInner, QueryPathNode, Seldom, SharedData},
     document_cache::{Passed, Prepared, PreparedOperation, selected_operation},
     executor::DynExecutor,
@@ -725,9 +725,12 @@ impl Request {
     ) -> T {
         let own = (Counters::default(), Requested::default());
         let batch = self.batch();
-        let meter = batch.map_or(Meter::new(&own.0, &own.1), Batch::meter);
+        let (meter, values) = match batch {
+            Some(batch) => (batch.meter(), batch.value_meter(&own.0)),
+            None => (Meter::new(&own.0, &own.1), ValueMeter::new(&own.0, &own.1)),
+        };
         meter.add_own_values(query_bytes, &self.variables);
-        step(meter.values(limits.input_values, &self.variables))
+        step(values.step_values(limits.input_values, &self.variables))
     }
 }
 

@@ -46,10 +46,10 @@ macro_rules! with_stack {
 #[macro_export]
 macro_rules! with_stack {
     ($goes:expr, $run:expr) => {
-        $crate::grown::with_stack($goes, || $run)
+        $crate::__private::grown::with_stack($goes, || $run)
     };
     ($run:expr) => {
-        $crate::grown::with_stack(true, || $run)
+        $crate::__private::grown::with_stack(true, || $run)
     };
 }
 

@@ -2,7 +2,7 @@
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
 use super::{Directive, directive::to_meta_directive_invocation, insert};
-use crate::hash::{IndexMap, map_for};
+use crate::{__private::map_for, hash::IndexMap};
 use crate::{
     dynamic::SchemaError,
     registry::Text,

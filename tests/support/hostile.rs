@@ -222,7 +222,7 @@ fn shapes() -> Vec<(&'static str, Make, Vec<(usize, Outcome)>)> {
         )), vec![(3, Data), (1_000, Data)]),
         ("a value for a list in each item", |n| plain(format!(
             "{{ items(count: 50) {{{} }} }}", repeat(n, |at| format!(" a{at}: sum(numbers: 1)"))
-        )), vec![(3, Data), (50, Data), (150, Refused(TooManyInputValues))]),
+        )), vec![(3, Data), (50, Data), (150, Data)]),
         ("many variables", |n| (
             format!(
                 "query({}) {{ item {{{} }} }}",
@@ -275,11 +275,11 @@ fn shapes() -> Vec<(&'static str, Make, Vec<(usize, Outcome)>)> {
                 repeat(n, |at| format!(" a{at}: sum(numbers: $v)"))
             ),
             object([("v", Value::from(vec![1; 100]))]),
-        ), vec![(3, Data), (50, Data), (300, Refused(TooManyInputValues))]),
+        ), vec![(3, Data), (50, Data), (300, Data)]),
         ("a large variable in each item", |n| (
             "query($v: [Int!]!) { items(count: 50) { sum(numbers: $v) } }".to_owned(),
             object([("v", Value::from(vec![1; n]))]),
-        ), vec![(3, Data), (100, Data), (1_000, Refused(TooManyInputValues))]),
+        ), vec![(3, Data), (100, Data), (1_000, Data)]),
         ("only the arguments differ", |n| plain(format!(
             "{{ item {{{} }} }}", repeat(n, |at| format!(" sum(numbers: [{at}])"))
         )), vec![(2, Refused(ValidationFailed)), (500, Refused(ValidationFailed))]),

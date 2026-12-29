@@ -28,6 +28,61 @@ use rapidhash::fast::RandomState;
 #[cfg(feature = "hash-siphash")]
 use std::hash::RandomState;
 
+/// What only the crates of the library use.
+pub(crate) mod private {
+    #[cfg(not(all(not(feature = "hash-siphash"), feature = "hash-rapidhash")))]
+    use std::hash::Hasher;
+
+    use super::{HashState, IndexMap, IndexSet};
+
+    // The macros write the first three for a new table, which is less to compile than
+    // its type with the hasher.
+
+    /// An empty map.
+    #[must_use]
+    pub fn map<K, V>() -> IndexMap<K, V> {
+        IndexMap::default()
+    }
+
+    /// An empty map with room for `len` entries.
+    #[must_use]
+    pub fn map_for<K, V>(len: usize) -> IndexMap<K, V> {
+        IndexMap::with_capacity_and_hasher(len, HashState::default())
+    }
+
+    /// An empty set.
+    #[must_use]
+    pub fn set<T>() -> IndexSet<T> {
+        IndexSet::default()
+    }
+
+    /// The hash of some bytes, which is the same in each process that has the same seed,
+    /// unlike that of a table. It takes the hash function of the tables, and is no
+    /// cryptographic one.
+    #[must_use]
+    pub fn seeded(seed: u64, bytes: &[u8]) -> u64 {
+        #[cfg(feature = "hash-siphash")]
+        {
+            let mut hasher = std::hash::DefaultHasher::new();
+            hasher.write_u64(seed);
+            hasher.write(bytes);
+            hasher.finish()
+        }
+        #[cfg(all(not(feature = "hash-siphash"), feature = "hash-rapidhash"))]
+        {
+            use rapidhash::v3::{RapidSecrets, rapidhash_v3_seeded};
+            rapidhash_v3_seeded(bytes, &RapidSecrets::seed(seed))
+        }
+        #[cfg(all(not(feature = "hash-siphash"), not(feature = "hash-rapidhash")))]
+        {
+            let shared = foldhash::SharedSeed::from_u64(seed);
+            let mut hasher = foldhash::quality::FoldHasher::with_seed(seed, &shared);
+            hasher.write(bytes);
+            hasher.finish()
+        }
+    }
+}
+
 /// A map in the order of its insertions.
 pub type IndexMap<K, V> = indexmap::IndexMap<K, V, HashState>;
 /// A set in the order of its insertions.
@@ -36,54 +91,6 @@ pub type IndexSet<T> = indexmap::IndexSet<T, HashState>;
 pub type HashMap<K, V> = std::collections::HashMap<K, V, HashState>;
 /// A set without an order.
 pub type HashSet<T> = std::collections::HashSet<T, HashState>;
-
-// What the macros write for a new table, which is less to compile than its type
-// with the hasher.
-
-#[doc(hidden)]
-#[must_use]
-pub fn map<K, V>() -> IndexMap<K, V> {
-    IndexMap::default()
-}
-
-#[doc(hidden)]
-#[must_use]
-pub fn map_for<K, V>(len: usize) -> IndexMap<K, V> {
-    IndexMap::with_capacity_and_hasher(len, HashState::default())
-}
-
-#[doc(hidden)]
-#[must_use]
-pub fn set<T>() -> IndexSet<T> {
-    IndexSet::default()
-}
-
-/// The hash of some bytes, which is the same in each process that has the same seed,
-/// unlike that of a table. It takes the hash function of the tables, and is no
-/// cryptographic one.
-#[doc(hidden)]
-#[must_use]
-pub fn seeded(seed: u64, bytes: &[u8]) -> u64 {
-    #[cfg(feature = "hash-siphash")]
-    {
-        let mut hasher = std::hash::DefaultHasher::new();
-        hasher.write_u64(seed);
-        hasher.write(bytes);
-        hasher.finish()
-    }
-    #[cfg(all(not(feature = "hash-siphash"), feature = "hash-rapidhash"))]
-    {
-        use rapidhash::v3::{RapidSecrets, rapidhash_v3_seeded};
-        rapidhash_v3_seeded(bytes, &RapidSecrets::seed(seed))
-    }
-    #[cfg(all(not(feature = "hash-siphash"), not(feature = "hash-rapidhash")))]
-    {
-        let shared = foldhash::SharedSeed::from_u64(seed);
-        let mut hasher = foldhash::quality::FoldHasher::with_seed(seed, &shared);
-        hasher.write(bytes);
-        hasher.finish()
-    }
-}
 
 /// Makes the hashers of the library's hash tables.
 #[derive(Clone, Default)]
@@ -151,9 +158,18 @@ mod tests {
         } else {
             7108623394475243914
         };
-        assert_eq!(seeded(7, b"{\"data\":{\"value\":1}}"), expected);
-        assert_ne!(seeded(7, b"{\"data\":{\"value\":2}}"), expected);
-        assert_ne!(seeded(8, b"{\"data\":{\"value\":1}}"), expected);
+        assert_eq!(
+            super::private::seeded(7, b"{\"data\":{\"value\":1}}"),
+            expected
+        );
+        assert_ne!(
+            super::private::seeded(7, b"{\"data\":{\"value\":2}}"),
+            expected
+        );
+        assert_ne!(
+            super::private::seeded(8, b"{\"data\":{\"value\":1}}"),
+            expected
+        );
     }
 
     #[test]

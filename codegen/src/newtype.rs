@@ -75,10 +75,10 @@ pub fn generate(newtype_args: &args::NewType, mode: Mode) -> GeneratorResult<Tok
         };
 
         code! {[ident, crate_name, name, desc, visible, inaccessible, specified_by_url; tags]
-            registry.create_input_type::<#ident, _>(#crate_name::registry::MetaTypeId::Scalar, |_| #crate_name::registry::ScalarParts {
+            registry.create_input_type::<#ident, _>(#crate_name::__private::MetaTypeId::Scalar, |_| #crate_name::__private::ScalarParts {
                 name: ::std::borrow::Cow::Borrowed(#name),
                 description: #desc,
-                check: #crate_name::registry::scalar_check::<#ident>(),
+                check: #crate_name::__private::scalar_check::<#ident>(),
                 visible: #visible,
                 inaccessible: #inaccessible,
                 tags: ::std::vec![ #(#tags),* ],
@@ -102,8 +102,8 @@ pub fn generate(newtype_args: &args::NewType, mode: Mode) -> GeneratorResult<Tok
                         .map(|url| url as &dyn ToTokens),
                 );
                 code! {[ident, crate_name, name, desc, visible, inaccessible, specified_by_url; tags]
-                    registry.create_input_type::<#ident, _>(#crate_name::registry::MetaTypeId::Scalar, |_| {
-                        #crate_name::registry::ScalarParts {
+                    registry.create_input_type::<#ident, _>(#crate_name::__private::MetaTypeId::Scalar, |_| {
+                        #crate_name::__private::ScalarParts {
                             name: ::std::borrow::Cow::Borrowed(#name),
                             description: #desc,
                             check: ::std::option::Option::None,
@@ -125,7 +125,7 @@ pub fn generate(newtype_args: &args::NewType, mode: Mode) -> GeneratorResult<Tok
             code! {[impl_generics, crate_name, ident, ty_generics, where_clause, inner_ty, outermost, type_name, create_type_info]
                 impl #impl_generics #crate_name::ScalarType for #ident #ty_generics #where_clause {
                     fn parse(_: #crate_name::Value) -> #crate_name::InputValueResult<Self> {
-                        #crate_name::resolver_utils::schema_only_input()
+                        #crate_name::__private::schema_only_input()
                     }
 
                     #[inline]
@@ -153,7 +153,7 @@ pub fn generate(newtype_args: &args::NewType, mode: Mode) -> GeneratorResult<Tok
                         #type_name
                     }
 
-                    fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
+                    fn create_type_info(registry: &mut #crate_name::__private::Registry) -> #crate_name::__private::Text {
                         #create_type_info
                     }
 
@@ -168,12 +168,12 @@ pub fn generate(newtype_args: &args::NewType, mode: Mode) -> GeneratorResult<Tok
                         <Self as #crate_name::InputType>::type_name()
                     }
 
-                    fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
+                    fn create_type_info(registry: &mut #crate_name::__private::Registry) -> #crate_name::__private::Text {
                         <Self as #crate_name::InputType>::create_type_info(registry)
                     }
                 }
 
-                impl #impl_generics #crate_name::resolver_utils::Output for #ident #ty_generics #where_clause {}
+                impl #impl_generics #crate_name::__private::Output for #ident #ty_generics #where_clause {}
             },
         );
     }
@@ -231,11 +231,11 @@ pub fn generate(newtype_args: &args::NewType, mode: Mode) -> GeneratorResult<Tok
                 <#inner_ty as #crate_name::ScalarType>::try_write_json(&self.0, out)
             }
 
-            fn scalar_view(&self) -> #crate_name::resolver_utils::View<'_> {
+            fn scalar_view(&self) -> #crate_name::__private::View<'_> {
                 <#inner_ty as #crate_name::ScalarType>::scalar_view(&self.0)#renamed
             }
 
-            fn into_scalar_returned<'__gql>(self, name: ::std::option::Option<&::std::primitive::str>) -> #crate_name::resolver_utils::Returned<'__gql> {
+            fn into_scalar_returned<'__gql>(self, name: ::std::option::Option<&::std::primitive::str>) -> #crate_name::__private::Returned<'__gql> {
                 #outermost
                 <#inner_ty as #crate_name::ScalarType>::into_scalar_returned(self.0, name)#renamed_returned
             }
@@ -260,7 +260,7 @@ pub fn generate(newtype_args: &args::NewType, mode: Mode) -> GeneratorResult<Tok
                 #type_name
             }
 
-            fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
+            fn create_type_info(registry: &mut #crate_name::__private::Registry) -> #crate_name::__private::Text {
                 #create_type_info
             }
 
@@ -268,8 +268,8 @@ pub fn generate(newtype_args: &args::NewType, mode: Mode) -> GeneratorResult<Tok
                 <#ident as #crate_name::ScalarType>::parse(value.unwrap_or_default())
             }
 
-            fn read_value(value: &mut #crate_name::resolver_utils::Supplied<'_>) -> ::std::result::Result<Self, ::std::boxed::Box<#crate_name::resolver_utils::InputErrorParts>> {
-                #crate_name::resolver_utils::read_scalar(value)
+            fn read_value(value: &mut #crate_name::__private::Supplied<'_>) -> ::std::result::Result<Self, ::std::boxed::Box<#crate_name::__private::InputErrorParts>> {
+                #crate_name::__private::read_scalar(value)
             }
 
             fn to_value(&self) -> #crate_name::Result<#crate_name::Value> {
@@ -286,18 +286,18 @@ pub fn generate(newtype_args: &args::NewType, mode: Mode) -> GeneratorResult<Tok
                 #type_name
             }
 
-            fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
+            fn create_type_info(registry: &mut #crate_name::__private::Registry) -> #crate_name::__private::Text {
                 #create_type_info
             }
 
         }
 
-        impl #impl_generics #crate_name::resolver_utils::Output for #ident #ty_generics #where_clause {
-            fn view(&self) -> #crate_name::resolver_utils::View<'_> {
+        impl #impl_generics #crate_name::__private::Output for #ident #ty_generics #where_clause {
+            fn view(&self) -> #crate_name::__private::View<'_> {
                 #crate_name::ScalarType::scalar_view(self)
             }
 
-            fn into_returned<'__gql>(self) -> #crate_name::resolver_utils::Returned<'__gql>
+            fn into_returned<'__gql>(self) -> #crate_name::__private::Returned<'__gql>
             where
                 Self: '__gql,
             {

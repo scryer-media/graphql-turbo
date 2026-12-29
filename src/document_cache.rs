@@ -28,7 +28,7 @@ use crate::{
 
 #[cfg(feature = "incremental-delivery")]
 use crate::{
-    parser::types::plan::{InitialCount, LaterDirective},
+    parser::__private::plan::{InitialCount, LaterDirective},
     resolver_utils::{count_of, initial_count},
 };
 
@@ -352,8 +352,7 @@ impl KnownDocument {
 
 /// The operation of one request. The plans are made while it runs, so what is
 /// too large to keep is let go of when the request is done with it.
-#[doc(hidden)]
-pub struct Prepared {
+pub(crate) struct Prepared {
     operation: Arc<PreparedOperation>,
     known: Option<Arc<KnownDocument>>,
 }
@@ -402,8 +401,7 @@ impl Drop for Prepared {
 }
 
 /// An operation ready to run: what its variables skip is gone.
-#[doc(hidden)]
-pub struct PreparedOperation {
+pub(crate) struct PreparedOperation {
     /// Its name in the document, also when the request did not say it.
     pub name: Option<Name>,
     pub operation: Positioned<OperationDefinition>,

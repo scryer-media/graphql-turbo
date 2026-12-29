@@ -161,7 +161,7 @@ pub fn generate(
                     static_desc::field(
                         &crate_name,
                         &entry,
-                        &code!([ty, crate_name] <#ty as #crate_name::resolver_utils::Stream>::Item),
+                        &code!([ty, crate_name] <#ty as #crate_name::__private::Stream>::Item),
                         static_desc::doc_literal(&Docs::of(&method.attrs))
                             .ok()?
                             .as_deref(),
@@ -176,7 +176,7 @@ pub fn generate(
             }
             let register = entry.register(
                 &crate_name,
-                &code!([stream_ty, crate_name] <#stream_ty as #crate_name::resolver_utils::Stream>::Item),
+                &code!([stream_ty, crate_name] <#stream_ty as #crate_name::__private::Stream>::Item),
                 FieldCode {
                     description: get_rustdoc(&Docs::of(&method.attrs))?,
                     args: &register_args(&crate_name, &args, subscription_args.rename_args)?,
@@ -232,7 +232,7 @@ pub fn generate(
                     let result = if fallible {
                         code! {[call, crate_name]
                             #call.await.map_err(|err| {
-                                #crate_name::resolver_utils::NotStarted::Refused(
+                                #crate_name::__private::NotStarted::Refused(
                                     ::std::convert::Into::into(err)
                                 )
                             })
@@ -294,11 +294,11 @@ pub fn generate(
                 &'__gql self,
                 slot: ::std::primitive::u16,
                 __ctx: &'__gql #crate_name::Context<'__gql>,
-            ) -> #crate_name::resolver_utils::Subscribed<'__gql> {
+            ) -> #crate_name::__private::Subscribed<'__gql> {
                 #sent
                 match slot {
                     #(#subscribes)*
-                    _ => #crate_name::resolver_utils::Subscribed::none(),
+                    _ => #crate_name::__private::Subscribed::none(),
                 }
             }
         }
@@ -320,11 +320,11 @@ pub fn generate(
     let object_builder = object.build(&crate_name, desc, &directives);
     let type_info = static_desc::type_info(&gql_typename, table, || {
         code! {[crate_name, gql_typename, field_count, object_builder; schema_fields]
-                fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
-                    registry.create_subscription_type::<Self, _>(|registry| #crate_name::registry::ObjectBuilder::new(
+                fn create_type_info(registry: &mut #crate_name::__private::Registry) -> #crate_name::__private::Text {
+                    registry.create_subscription_type::<Self, _>(|registry| #crate_name::__private::ObjectBuilder::new(
                         #gql_typename,
                         {
-                            let mut fields = #crate_name::hash::map_for(#field_count);
+                            let mut fields = #crate_name::__private::map_for(#field_count);
                             #(#schema_fields)*
                             fields
                         },

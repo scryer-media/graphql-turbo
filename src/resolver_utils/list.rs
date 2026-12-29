@@ -9,7 +9,7 @@ use std::{
     task::{Context, Poll, ready},
 };
 
-use graphql_turbo_value::Mark;
+use graphql_turbo_value::__private::Mark;
 
 #[cfg(feature = "dynamic-schema")]
 use crate::resolver_utils::container::OfNames;
@@ -24,7 +24,7 @@ use crate::{
     },
     custom_directive::BoxFuture,
     extensions::{ExtensionContext, NextFuture, ResolveFut, ResolveInfo},
-    parser::types::{Field, plan::PlannedField},
+    parser::{__private::plan::PlannedField, types::Field},
     resolver_utils::{
         ObjectRef, WriteScope,
         container::OfRust,
@@ -45,7 +45,7 @@ use crate::{
 use crate::{
     QueryEnv,
     delivery::PartContent,
-    parser::types::plan::StreamPlan,
+    parser::__private::plan::StreamPlan,
     resolver_utils::{
         later::{Due, Later, Settled, Streamed, response_of, stay_list},
         stage::{Until, may_have_text},

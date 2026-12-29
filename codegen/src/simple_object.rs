@@ -52,7 +52,7 @@ pub fn generate(object_args: &args::SimpleObject, mode: Mode) -> GeneratorResult
         let ident = &object_args.ident;
         let (impl_generics, ty_generics, where_clause) = object_args.generics.split_for_impl();
         expanded.extend(quote! {
-            impl #impl_generics #crate_name::HasComplex for #ident #ty_generics #where_clause {}
+            impl #impl_generics #crate_name::__private::HasComplex for #ident #ty_generics #where_clause {}
         });
     }
     Ok(expanded)
@@ -377,7 +377,7 @@ fn expand(
     };
     let complex = object_args
         .complex
-        .then(|| quote!(<#ident as #crate_name::ComplexObject>::FIELD_LIST));
+        .then(|| quote!(<#ident as #crate_name::__private::ComplexObject>::FIELD_LIST));
     if only_table && let Some(fields) = &static_fields {
         let Ok(description) = static_desc::doc_literal(&object_args.attrs) else {
             return Ok(None);
@@ -405,12 +405,12 @@ fn expand(
     let mut add_complex_fields = quote!();
     if object_args.complex {
         concat_complex_fields = code! {[crate_name]
-            let more = <Self as #crate_name::ComplexObject>::fields(registry);
+            let more = <Self as #crate_name::__private::ComplexObject>::fields(registry);
             registry.join_fields(&mut fields, more);
         };
         // There the fields are borrowed already.
         add_complex_fields = code! {[crate_name]
-            let more = <Self as #crate_name::ComplexObject>::fields(registry);
+            let more = <Self as #crate_name::__private::ComplexObject>::fields(registry);
             registry.join_fields(fields, more);
         };
     }
@@ -436,7 +436,7 @@ fn expand(
             } else {
                 held_entries(&crate_name, &quote!(Self))
             };
-            FieldTable::Other(quote!(#crate_name::registry::ObjectFields::Held(#entries)))
+            FieldTable::Other(quote!(#crate_name::__private::ObjectFields::Held(#entries)))
         } else {
             static_desc::described(&crate_name, &fields)
         }
@@ -444,7 +444,7 @@ fn expand(
     let map = match &fields {
         Some(fields) => quote!(registry.described_fields(const { #fields })),
         None => code!([crate_name, field_count; schema_fields] {
-            let mut fields = #crate_name::hash::map_for(#field_count);
+            let mut fields = #crate_name::__private::map_for(#field_count);
             #(#schema_fields)*
             fields
         }),
@@ -490,9 +490,9 @@ fn expand(
         code! {[type_ref, crate_name, gql_typename, map, concat_complex_fields, object_builder]
             #type_ref
 
-            fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
-                registry.create_output_type::<Self, _>(#crate_name::registry::MetaTypeId::Object, |registry| {
-                    #crate_name::registry::ObjectBuilder::new(
+            fn create_type_info(registry: &mut #crate_name::__private::Registry) -> #crate_name::__private::Text {
+                registry.create_output_type::<Self, _>(#crate_name::__private::MetaTypeId::Object, |registry| {
+                    #crate_name::__private::ObjectBuilder::new(
                         #gql_typename,
                         {
                             let mut fields = #map;
@@ -567,7 +567,7 @@ fn expand(
             let description = static_desc::doc_literal(&object_args.attrs).ok()?;
             let complex = object_args
                 .complex
-                .then(|| quote!(<#ty as #crate_name::ComplexObject>::FIELD_LIST));
+                .then(|| quote!(<#ty as #crate_name::__private::ComplexObject>::FIELD_LIST));
             static_desc::object(
                 &crate_name,
                 [&static_desc::rust_name(ty), name],
@@ -584,22 +584,22 @@ fn expand(
             let where_clause = where_self(where_clause, Some(quote!(#crate_name::OutputType)));
             code.push(code! {[impl_generics, ident, ty_generics, where_clause, crate_name, fields]
                 impl #impl_generics #ident #ty_generics #where_clause {
-                    const __INTERNAL_OBJECT_FIELDS: #crate_name::registry::ObjectFields = #fields;
+                    const __INTERNAL_OBJECT_FIELDS: #crate_name::__private::ObjectFields = #fields;
                 }
             });
         }
         let create = (!object_args.concretes.iter().all(has_table)).then(|| {
             code! {[crate_name, map, object_builder]
                 fn __internal_create_type_info_simple_object(
-                    registry: &mut #crate_name::registry::Registry,
+                    registry: &mut #crate_name::__private::Registry,
                     name: &'static ::std::primitive::str,
                     add_complex: fn(
-                        &mut #crate_name::registry::Registry,
-                        &mut #crate_name::hash::IndexMap<#crate_name::registry::Text, #crate_name::registry::MetaField>,
+                        &mut #crate_name::__private::Registry,
+                        &mut #crate_name::hash::IndexMap<#crate_name::__private::Text, #crate_name::__private::MetaField>,
                     ),
-                ) -> #crate_name::registry::Text where Self: #crate_name::OutputType {
-                    registry.create_output_type::<Self, _>(#crate_name::registry::MetaTypeId::Object, |registry| {
-                        #crate_name::registry::ObjectBuilder::new(
+                ) -> #crate_name::__private::Text where Self: #crate_name::OutputType {
+                    registry.create_output_type::<Self, _>(#crate_name::__private::MetaTypeId::Object, |registry| {
+                        #crate_name::__private::ObjectBuilder::new(
                             ::std::borrow::Cow::Borrowed(name),
                             {
                                 let mut fields = #map;
@@ -663,7 +663,7 @@ fn expand(
                 code! {[type_ref, crate_name, gql_typename, add_complex_fields]
                     #type_ref
 
-                    fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
+                    fn create_type_info(registry: &mut #crate_name::__private::Registry) -> #crate_name::__private::Text {
                         Self::__internal_create_type_info_simple_object(registry, #gql_typename, |registry, fields| {
                             #add_complex_fields
                         })

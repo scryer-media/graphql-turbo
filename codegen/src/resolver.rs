@@ -417,7 +417,7 @@ pub fn register_flattened(crate_name: &syn::Path, ty: &TokenStream, to_list: boo
         false => quote!(registry.join_fields(&mut fields, more);),
     };
     code! {[crate_name, ty, add]
-        #crate_name::assertions::object::<#ty>();
+        #crate_name::__private::assertions::object::<#ty>();
         {
             let more = registry.flattened_fields::<#ty>();
             #add

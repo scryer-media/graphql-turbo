@@ -11,8 +11,7 @@
 //! This follows the [June 2018 edition of the GraphQL spec](https://spec.graphql.org/October2021/).
 
 mod executable;
-#[doc(hidden)]
-pub mod plan;
+pub(crate) mod plan;
 mod service;
 mod shared;
 

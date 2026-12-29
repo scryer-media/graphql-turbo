@@ -106,7 +106,7 @@ pub mod returns {
 #[macro_export]
 macro_rules! __returned {
     ($value:expr) => {{
-        use $crate::resolver_utils::returns::*;
+        use $crate::__private::returns::*;
         let value = $value;
         (&value).field_return_kind().convert(value)
     }};
@@ -118,7 +118,7 @@ macro_rules! __returned {
 #[macro_export]
 macro_rules! __awaited {
     ($call:expr) => {{
-        use $crate::resolver_utils::returns::*;
+        use $crate::__private::returns::*;
         let call = $call;
         let kind = (&call).field_call_kind();
         let call = kind.future(call);

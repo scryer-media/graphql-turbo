@@ -109,10 +109,10 @@ impl InputValue<'_> {
         let value = self.default.as_ref()?;
         Some(match &self.number {
             Some(number) => {
-                code!([crate_name, ty, number] #crate_name::registry::number_text::<#ty, _>(#number))
+                code!([crate_name, ty, number] #crate_name::__private::number_text::<#ty, _>(#number))
             }
             None => {
-                code!([crate_name, ty, value] #crate_name::registry::default_text::<#ty>(&#value))
+                code!([crate_name, ty, value] #crate_name::__private::default_text::<#ty>(&#value))
             }
         })
     }
@@ -140,7 +140,7 @@ impl InputValue<'_> {
         add_with(
             "arg",
             code! {[crate_name, ty, map, name]
-                #crate_name::registry::add_input::<#ty>(#map, registry, #name)
+                #crate_name::__private::add_input::<#ty>(#map, registry, #name)
             },
             &[],
             vec![

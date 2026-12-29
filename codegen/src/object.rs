@@ -160,7 +160,7 @@ pub fn generate(
                     };
                     entity_params.push(
                         code! {[name, ty, crate_name, type_name, registry, is_key, is_secret]
-                            #crate_name::registry::EntityParam {
+                            #crate_name::__private::EntityParam {
                                 name: #name,
                                 ty: <#ty as #crate_name::InputType>::#type_name(#registry),
                                 is_key: #is_key,
@@ -192,11 +192,11 @@ pub fn generate(
                         &crate_name,
                         &|Variable { mutable, ident, ty }| {
                             code! {[mutable, ident, ty, crate_name, name, mutable_err, hide]
-                                let #mutable #ident: #ty = match #crate_name::resolver_utils::entity_param(__params, #name, __ctx) {
+                                let #mutable #ident: #ty = match #crate_name::__private::entity_param(__params, #name, __ctx) {
                                     ::std::result::Result::Ok(value) => value,
                                     ::std::result::Result::Err(#mutable_err __err) => {
                                         #hide
-                                        return ::std::option::Option::Some(#crate_name::resolver_utils::Call::fail(__err));
+                                        return ::std::option::Option::Some(#crate_name::__private::Call::fail(__err));
                                     }
                                 };
                             }
@@ -204,7 +204,7 @@ pub fn generate(
                         &|err| {
                             code! {[crate_name, err]
                                 return ::std::option::Option::Some(
-                                    #crate_name::resolver_utils::Call::fail(
+                                    #crate_name::__private::Call::fail(
                                         #err.into_server_error(__ctx.item.pos),
                                     ),
                                 );
@@ -244,7 +244,7 @@ pub fn generate(
                     code! {[entity_type, crate_name, call; cfg_attrs, key_names, getters]
                         #(#cfg_attrs)*
                         if __typename == <#entity_type as #crate_name::OutputType>::type_name() {
-                            if #crate_name::resolver_utils::has_keys(__params, &[ #(#key_names),* ]) {
+                            if #crate_name::__private::has_keys(__params, &[ #(#key_names),* ]) {
                                 #(#getters)*
                                 return ::std::option::Option::Some(#call);
                             }
@@ -309,7 +309,7 @@ pub fn generate(
                 __ctx: &'__gql #crate_name::Context<'__gql>,
                 __typename: &::std::primitive::str,
                 __params: &'__gql #crate_name::hash::IndexMap<#crate_name::Name, #crate_name::Value>,
-            ) -> ::std::option::Option<#crate_name::resolver_utils::Call<'__gql>> {
+            ) -> ::std::option::Option<#crate_name::__private::Call<'__gql>> {
                 #(#find_entities_iter)*
                 ::std::option::Option::None
             }
@@ -353,12 +353,12 @@ pub fn generate(
         code! {[type_ref, crate_name, gql_typename, field_count, object_builder; schema_fields, create_entity_types, add_keys]
             #type_ref
 
-            fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
-                let ty = registry.create_output_type::<Self, _>(#crate_name::registry::MetaTypeId::Object, |registry| {
-                    #crate_name::registry::ObjectBuilder::new(
+            fn create_type_info(registry: &mut #crate_name::__private::Registry) -> #crate_name::__private::Text {
+                let ty = registry.create_output_type::<Self, _>(#crate_name::__private::MetaTypeId::Object, |registry| {
+                    #crate_name::__private::ObjectBuilder::new(
                         #gql_typename,
                         {
-                            let mut fields = #crate_name::hash::map_for(#field_count);
+                            let mut fields = #crate_name::__private::map_for(#field_count);
                             #(#schema_fields)*
                             fields
                         },
@@ -408,12 +408,12 @@ pub fn generate(
                 #shims
 
                 impl #impl_generics #self_ty #where_clause {
-                    fn __internal_create_type_info(registry: &mut #crate_name::registry::Registry, name: &'static ::std::primitive::str) -> #crate_name::registry::Text  where Self: #crate_name::OutputType {
-                        let ty = registry.create_output_type::<Self, _>(#crate_name::registry::MetaTypeId::Object, |registry| {
-                            #crate_name::registry::ObjectBuilder::new(
+                    fn __internal_create_type_info(registry: &mut #crate_name::__private::Registry, name: &'static ::std::primitive::str) -> #crate_name::__private::Text  where Self: #crate_name::OutputType {
+                        let ty = registry.create_output_type::<Self, _>(#crate_name::__private::MetaTypeId::Object, |registry| {
+                            #crate_name::__private::ObjectBuilder::new(
                                 ::std::borrow::Cow::Borrowed(name),
                                 {
-                                    let mut fields = #crate_name::hash::map_for(#field_count);
+                                    let mut fields = #crate_name::__private::map_for(#field_count);
                                     #(#schema_fields)*
                                     fields
                                 },
@@ -471,7 +471,7 @@ pub fn generate(
                         ::std::borrow::Cow::Borrowed(#gql_typename)
                     }
 
-                    fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
+                    fn create_type_info(registry: &mut #crate_name::__private::Registry) -> #crate_name::__private::Text {
                         Self::__internal_create_type_info(registry, #gql_typename)
                     }
                 }

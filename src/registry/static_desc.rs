@@ -938,14 +938,14 @@ pub(crate) const fn name_in_list(listed: &'static str) -> &'static str {
 #[macro_export]
 macro_rules! __object {
     ($ty:ident $name:literal $description:literal $texts:literal $types:tt $($kind:expr)?) => {
-        impl $crate::resolver_utils::Output for $ty {}
+        impl $crate::__private::Output for $ty {}
         impl $crate::ObjectType for $ty {}
         impl $crate::OutputType for $ty {
-            const TYPE_REF: $crate::registry::TypeRef = {
-                static TABLE: $crate::registry::TypeTable = $crate::__table!(
+            const TYPE_REF: $crate::__private::TypeRef = {
+                static TABLE: $crate::__private::TypeTable = $crate::__table!(
                     object object_with $ty $name $description $texts $types $($kind)?
                 );
-                $crate::registry::TypeRef::new(&TABLE)
+                $crate::__private::TypeRef::new(&TABLE)
             };
         }
     };
@@ -964,16 +964,16 @@ macro_rules! __input_object {
         impl $crate::InputType for $ty {
             type RawValueType = Self;
 
-            const TYPE_REF: $crate::registry::TypeRef = {
-                static TABLE: $crate::registry::TypeTable = $crate::__table!(
+            const TYPE_REF: $crate::__private::TypeRef = {
+                static TABLE: $crate::__private::TypeTable = $crate::__table!(
                     input_object input_object_with $ty $name $description $texts $types $($kind)?
                 );
-                $crate::registry::TypeRef::new(&TABLE)
+                $crate::__private::TypeRef::new(&TABLE)
             };
 
             #[inline]
             fn to_value(&self) -> $crate::Result<$crate::Value> {
-                $crate::resolver_utils::table_value(
+                $crate::__private::table_value(
                     <Self as $crate::InputType>::TYPE_REF,
                     $crate::__field_refs!(self $($fields)*),
                 )
@@ -992,7 +992,7 @@ macro_rules! __field_refs {
         ($(&$this.$field,)*)
     };
     ($this:ident [$($field:ident)*] $($more:tt)+) => {
-        $crate::registry::Both(($(&$this.$field,)*), $crate::__field_refs!($this $($more)+))
+        $crate::__private::Both(($(&$this.$field,)*), $crate::__field_refs!($this $($more)+))
     };
 }
 
@@ -1003,7 +1003,7 @@ macro_rules! __table {
         $plain:ident $with:ident
         $ty:ident $name:literal $description:literal $texts:literal ($($types:tt)*)
     ) => {
-        $crate::registry::TypeTable::$plain::<($($types)*)>(
+        $crate::__private::TypeTable::$plain::<($($types)*)>(
             $crate::__rust_name!($ty), $name, $description, $texts,
         )
     };
@@ -1011,7 +1011,7 @@ macro_rules! __table {
         $plain:ident $with:ident
         $ty:ident $name:literal $description:literal $texts:literal ($($types:tt)*) $kind:expr
     ) => {
-        $crate::registry::TypeTable::$with::<($($types)*)>(
+        $crate::__private::TypeTable::$with::<($($types)*)>(
             $crate::__rust_name!($ty), $name, $description, $texts, $kind,
         )
     };
@@ -1023,18 +1023,14 @@ macro_rules! __table {
 #[macro_export]
 macro_rules! __rust_name {
     ($ty:ident) => {
-        $crate::resolver_utils::mem::concat!(
-            $crate::resolver_utils::mem::module_path!(),
+        $crate::__private::mem::concat!(
+            $crate::__private::mem::module_path!(),
             "::",
-            $crate::resolver_utils::mem::stringify!($ty)
+            $crate::__private::mem::stringify!($ty)
         )
     };
     ($name:literal) => {
-        $crate::resolver_utils::mem::concat!(
-            $crate::resolver_utils::mem::module_path!(),
-            "::",
-            $name
-        )
+        $crate::__private::mem::concat!($crate::__private::mem::module_path!(), "::", $name)
     };
 }
 
@@ -1055,7 +1051,7 @@ impl Registry {
     /// Registers the type a [`TypeRef`] refers to, and the types it uses, and
     /// returns its qualified name: what `create_type_info` does for it.
     #[doc(hidden)]
-    pub fn create_type_by_ref(&mut self, ty: TypeRef) -> Text {
+    pub(crate) fn create_type_by_ref(&mut self, ty: TypeRef) -> Text {
         if let Some((wrapper, inner)) = ty.unwrap() {
             let name = self.create_type_by_ref(inner);
             return match wrapper {

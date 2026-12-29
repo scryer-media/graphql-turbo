@@ -31,7 +31,7 @@ use crate::{
     validation::suggestion::Suggestions,
     validation::usage::{Definition, DefinitionIndex, Reached, Usage, VariablePosition},
     validation::utils::InvalidValue,
-    validation::{InputCheck, Limits, MAX_COMPARISONS},
+    validation::{InputCheck, Limits},
 };
 
 /// The field that every object, interface and union has without a definition.
@@ -213,7 +213,7 @@ impl<'a> VisitorContext<'a> {
             errors: Default::default(),
             limits: Limits::default(),
             stopped: false,
-            comparisons: Steps::new(MAX_COMPARISONS),
+            comparisons: Steps::new(Limits::DEFAULT.comparisons),
             misfits: Misfits::None,
             usage: Default::default(),
             reached: Default::default(),

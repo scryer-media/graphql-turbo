@@ -102,7 +102,7 @@ impl Definition {
         }
         let locations = settings.locations.iter().map(|location| {
             let location = quote::format_ident!("{location}");
-            quote!(#crate_name::registry::__DirectiveLocation::#location)
+            quote!(#crate_name::__private::__DirectiveLocation::#location)
         });
         let locations: Vec<_> = locations.collect();
 
@@ -131,14 +131,14 @@ impl Definition {
                 #name
             }
 
-            fn register(&self, registry: &mut #crate_name::registry::Registry) {
+            fn register(&self, registry: &mut #crate_name::__private::Registry) {
                 #first
-                let meta = #crate_name::registry::MetaDirective {
+                let meta = #crate_name::__private::MetaDirective {
                     name: #name,
                     description: #desc,
                     locations: ::std::vec![#(#locations),*],
                     args: {
-                        let mut args = #crate_name::hash::map();
+                        let mut args = #crate_name::__private::map();
                         #(#schema_args)*
                         args
                     },

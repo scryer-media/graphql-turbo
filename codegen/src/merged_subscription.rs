@@ -60,8 +60,8 @@ pub fn generate(
             })
             .collect();
         code! {[crate_name; types, subscribes]
-            const FIELDS: #crate_name::resolver_utils::SubscriptionTable =
-                #crate_name::resolver_utils::SubscriptionTable::merged(&[
+            const FIELDS: #crate_name::__private::SubscriptionTable =
+                #crate_name::__private::SubscriptionTable::merged(&[
                     #(<#types as #crate_name::SubscriptionType>::FIELDS),*
                 ]);
 
@@ -69,11 +69,11 @@ pub fn generate(
                 &'__gql self,
                 slot: ::std::primitive::u16,
                 ctx: &'__gql #crate_name::Context<'__gql>,
-            ) -> #crate_name::resolver_utils::Subscribed<'__gql> {
+            ) -> #crate_name::__private::Subscribed<'__gql> {
                 let (member, slot) = <Self as #crate_name::SubscriptionType>::FIELDS.member(slot);
                 match member {
                     #(#subscribes)*
-                    _ => #crate_name::resolver_utils::Subscribed::none(),
+                    _ => #crate_name::__private::Subscribed::none(),
                 }
             }
         }
@@ -98,12 +98,12 @@ pub fn generate(
     let object_builder = object.build(&crate_name, desc, &[]);
     let type_info = static_desc::type_info(&gql_typename, table, || {
         code! {[crate_name, gql_typename, object_builder; types]
-                fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
+                fn create_type_info(registry: &mut #crate_name::__private::Registry) -> #crate_name::__private::Text {
                     registry.create_subscription_type::<Self, _>(|registry| {
                         let (fields, _) = registry.merged_fields(&[
                             #(<#types as #crate_name::SubscriptionType>::create_type_info),*
                         ]);
-                        #crate_name::registry::ObjectBuilder::new(#gql_typename, fields)
+                        #crate_name::__private::ObjectBuilder::new(#gql_typename, fields)
                             #object_builder
                             .build()
                     })

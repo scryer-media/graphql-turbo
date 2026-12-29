@@ -19,7 +19,7 @@ use std::{
 };
 
 #[cfg(feature = "resolvers")]
-use graphql_turbo_value::Spot;
+use graphql_turbo_value::__private::Spot;
 
 #[cfg(feature = "resolvers")]
 use super::{
@@ -1880,13 +1880,13 @@ given_one! {
 macro_rules! __given {
     ([$($slot:tt)+] $given:tt .$name:tt($($of:tt)*)) => {{
         // An error about the type of the field is where these names are.
-        use $crate::resolver_utils::$given;
+        use $crate::__private::$given;
         $given::$name($($slot)+, $($of)*)
     }};
     ([$($slot:tt)+] $given:tt $($options:tt)+) => {
-        $crate::resolver_utils::Given::new(
+        $crate::__private::Given::new(
             $($slot)+,
-            $crate::resolver_utils::Options::NONE $($options)+,
+            $crate::__private::Options::NONE $($options)+,
         )
     };
 }
@@ -4190,9 +4190,12 @@ pub(crate) fn read<T: InputType>(value: &mut Supplied<'_>) -> Result<T, Box<Inpu
 #[diagnostic::on_unimplemented(message = "the types of these arguments are not all input types")]
 pub unsafe trait Args: Sized {
     const OF: &'static [ArgPlace];
-    /// What reads them.
+    /// What reads them, if they are all arguments of the field.
     #[cfg(feature = "resolvers")]
     const READ: ReadArgs;
+    /// The same for some of them.
+    #[cfg(feature = "resolvers")]
+    const READ_SOME: ReadArgs;
 }
 
 /// Reads arguments of these names into the room for a tuple of them. Without an error all of
@@ -4225,9 +4228,16 @@ macro_rules! args {
             const READ: ReadArgs = if $(size_of::<$done>() > SMALL_ROOM ||)*
                 size_of::<$name>() > SMALL_ROOM
             {
-                read_large_args
+                read_large_args::<true>
             } else {
-                read_small_args
+                read_small_args::<true>
+            };
+            const READ_SOME: ReadArgs = if $(size_of::<$done>() > SMALL_ROOM ||)*
+                size_of::<$name>() > SMALL_ROOM
+            {
+                read_large_args::<false>
+            } else {
+                read_small_args::<false>
             };
         }
         args!(@ [$($done $at)* $name $index] $($rest)*);
@@ -4237,12 +4247,34 @@ macro_rules! args {
 args!(A 0 B 1 C 2 D 3 E 4 F 5 G 6 H 7 I 8 J 9 K 10 L 11);
 
 #[cfg(feature = "resolvers")]
-/// Arguments of a field, up to the first one that is wrong.
+/// All arguments of a field, up to the first one that is wrong.
 #[doc(hidden)]
 pub fn args<T: Args>(ctx: &Context<'_>, names: &[&str]) -> Result<T, Box<ServerError>> {
     let mut all = MaybeUninit::<T>::uninit();
     // SAFETY: `T::OF` is right about `T`, and there is room for one.
     match unsafe { T::READ(ctx, names, T::OF, all.as_mut_ptr().cast()) } {
+        // SAFETY: there was no error, so all of them are there.
+        None => Ok(unsafe { all.assume_init() }),
+        Some(err) => Err(err),
+    }
+}
+
+/// Says that nothing is read yet of the arguments of a field. What was read for another one
+/// is counted no more, unless its resolver waits.
+#[cfg(feature = "resolvers")]
+#[doc(hidden)]
+#[inline]
+pub fn begin_args(ctx: &Context<'_>) {
+    ctx.query_env.begin_values();
+}
+
+#[cfg(feature = "resolvers")]
+/// The same as [`args`] for some of the arguments, after [`begin_args`].
+#[doc(hidden)]
+pub fn some_args<T: Args>(ctx: &Context<'_>, names: &[&str]) -> Result<T, Box<ServerError>> {
+    let mut all = MaybeUninit::<T>::uninit();
+    // SAFETY: `T::OF` is right about `T`, and there is room for one.
+    match unsafe { T::READ_SOME(ctx, names, T::OF, all.as_mut_ptr().cast()) } {
         // SAFETY: there was no error, so all of them are there.
         None => Ok(unsafe { all.assume_init() }),
         Some(err) => Err(err),
@@ -4256,14 +4288,14 @@ pub fn args<T: Args>(ctx: &Context<'_>, names: &[&str]) -> Result<T, Box<ServerE
 ///
 /// As [`ReadArgs`] says.
 #[cfg(feature = "resolvers")]
-unsafe fn read_small_args(
+unsafe fn read_small_args<const ALL: bool>(
     ctx: &Context<'_>,
     names: &[&str],
     of: &'static [ArgPlace],
     to: *mut u8,
 ) -> Option<Box<ServerError>> {
     // SAFETY: as above.
-    unsafe { read_args(ctx, names, of, to, false) }
+    unsafe { read_args::<ALL>(ctx, names, of, to, false) }
 }
 
 /// The one for arguments of which one takes more, which counts.
@@ -4272,24 +4304,25 @@ unsafe fn read_small_args(
 ///
 /// As [`ReadArgs`] says.
 #[cfg(feature = "resolvers")]
-unsafe fn read_large_args(
+unsafe fn read_large_args<const ALL: bool>(
     ctx: &Context<'_>,
     names: &[&str],
     of: &'static [ArgPlace],
     to: *mut u8,
 ) -> Option<Box<ServerError>> {
     // SAFETY: as above.
-    unsafe { read_args(ctx, names, of, to, true) }
+    unsafe { read_args::<ALL>(ctx, names, of, to, true) }
 }
 
-/// Reads the arguments into `to`, of which one is `large` or not.
+/// Reads the arguments into `to`, of which one is `large` or not. `ALL` is whether there are no
+/// others of the field, so that nothing is held yet.
 ///
 /// # Safety
 ///
 /// As [`ReadArgs`] says.
 #[cfg(feature = "resolvers")]
 #[inline(always)]
-unsafe fn read_args(
+unsafe fn read_args<const ALL: bool>(
     ctx: &Context<'_>,
     names: &[&str],
     of: &'static [ArgPlace],
@@ -4315,6 +4348,9 @@ unsafe fn read_args(
     }
 
     let values = ctx.values();
+    if ALL {
+        values.begin();
+    }
     let mut read = Read { of: &[], at: to };
     let mut argument = Argument::new(ctx.item.pos);
     argument.enter(ctx.input_rules());
@@ -4433,11 +4469,11 @@ macro_rules! __places {
 #[macro_export]
 macro_rules! __made_places {
     ($object:ident $places:ident $($field:ident)*) => {
-        $crate::resolver_utils::places::$places($(&raw mut (*$object).$field),*)
+        $crate::__private::places::$places($(&raw mut (*$object).$field),*)
     };
     ($object:ident $places:ident $($field:ident)*; $($rest:tt)+) => {
-        $crate::resolver_utils::places::__PlacesThen(
-            $crate::resolver_utils::places::$places($(&raw mut (*$object).$field),*),
+        $crate::__private::places::__PlacesThen(
+            $crate::__private::places::$places($(&raw mut (*$object).$field),*),
             $crate::__made_places!($object $($rest)+),
         )
     };
@@ -4448,7 +4484,7 @@ macro_rules! __made_places {
 /// the name of what has the places of so many, in braces.
 ///
 /// ```
-/// use graphql_turbo::resolver_utils::{Fields, HeldColumns};
+/// use graphql_turbo::__private::{Fields, HeldColumns};
 ///
 /// struct Size {
 ///     width: i32,
@@ -4475,14 +4511,14 @@ macro_rules! __made_places {
 ///     wide: f64,
 /// }
 /// # fn main() {
-/// graphql_turbo::resolver_utils::plain(&Packed { small: true, wide: 0.5 });
+/// graphql_turbo::__private::plain(&Packed { small: true, wide: 0.5 });
 /// # }
 /// ```
 ///
 /// The fields are those of no other struct:
 ///
 /// ```compile_fail,E0308
-/// # use graphql_turbo::resolver_utils::{Fields, HeldColumns};
+/// # use graphql_turbo::__private::{Fields, HeldColumns};
 /// struct Small {
 ///     value: bool,
 /// }
@@ -4499,7 +4535,7 @@ macro_rules! __made_places {
 /// Nor are they those of a union:
 ///
 /// ```compile_fail
-/// # use graphql_turbo::resolver_utils::{Fields, HeldColumns};
+/// # use graphql_turbo::__private::{Fields, HeldColumns};
 /// union Either {
 ///     number: u64,
 ///     text: &'static str,
@@ -4514,7 +4550,7 @@ macro_rules! __made_places {
 /// There are as many as it says:
 ///
 /// ```compile_fail,E0080
-/// # use graphql_turbo::resolver_utils::{Fields, HeldColumns};
+/// # use graphql_turbo::__private::{Fields, HeldColumns};
 /// struct Small {
 ///     value: bool,
 /// }
@@ -4531,10 +4567,10 @@ macro_rules! __made_places {
 /// A call of the functions that this is made of is no way around `unsafe`:
 ///
 /// ```compile_fail,E0133
-/// use graphql_turbo::resolver_utils::{HeldField, Places1, held_fields};
+/// use graphql_turbo::__private::{held_fields, places::__Places1};
 ///
 /// let (one, mut two) = (1_u8, true);
-/// let _: [HeldField; 1] = held_fields(&raw const one, Places1(&raw mut two));
+/// let _: [_; 1] = held_fields(&raw const one, __Places1(&raw mut two));
 /// ```
 #[doc(hidden)]
 #[macro_export]
@@ -4546,13 +4582,13 @@ macro_rules! __held_fields {
         // What comes from outside is not in the `unsafe` block.
         let __gql_more = const { &$more };
         let __gql_fields: &'static [_; $count] = &const {
-            let mut __gql_object = $crate::resolver_utils::mem::MaybeUninit::<Self>::uninit();
+            let mut __gql_object = $crate::__private::mem::MaybeUninit::<Self>::uninit();
             let __gql_object = &raw mut __gql_object as *mut Self;
             // SAFETY: as in `__held_object`.
             unsafe {
                 let Self { .. } = *__gql_object;
-                use $crate::resolver_utils::places::{$($then,)? $($places),*};
-                $crate::resolver_utils::held_fields(
+                use $crate::__private::places::{$($then,)? $($places),*};
+                $crate::__private::held_fields(
                     __gql_object,
                     $crate::__places!(__gql_object [$($then)?] $({$places $([$($field $and)*])+})+),
                 )
@@ -4560,8 +4596,8 @@ macro_rules! __held_fields {
         };
         // SAFETY: the places are those of fields of an object of this type.
         unsafe {
-            $crate::resolver_utils::Fields::<Self, _>::new(
-                $crate::resolver_utils::HeldColumns::new(__gql_fields, $texts, __gql_more),
+            $crate::__private::Fields::<Self, _>::new(
+                $crate::__private::HeldColumns::new(__gql_fields, $texts, __gql_more),
             )
         }
     }};
@@ -4588,13 +4624,13 @@ macro_rules! __held_fields {
 /// Nor is a function of the user called in the macro's own `unsafe` block:
 ///
 /// ```compile_fail,E0432
-/// use graphql_turbo::resolver_utils::Places1;
+/// use graphql_turbo::__private::places::__Places1;
 ///
 /// struct Small {
 ///     value: bool,
 /// }
-/// const unsafe fn odd(at: *mut bool) -> Places1<bool> {
-///     Places1(at)
+/// const unsafe fn odd(at: *mut bool) -> __Places1<bool> {
+///     __Places1(at)
 /// }
 /// graphql_turbo::__held_object! { Small 1 "[Small!]!" "" "%value " [] [{odd [value &]}] }
 /// # fn main() {}
@@ -4620,13 +4656,13 @@ macro_rules! __held_object {
         impl $crate::ObjectType for $ty {}
         impl $crate::OutputType for $ty {}
         $(#[allow($allow)])?
-        impl $crate::resolver_utils::Output for $ty {
-            const HELD: $crate::resolver_utils::Shows<Self> = {
-                static __GQL_TABLE: $crate::resolver_utils::HeldTable<$count> = {
+        impl $crate::__private::Output for $ty {
+            const HELD: $crate::__private::Shows<Self> = {
+                static __GQL_TABLE: $crate::__private::HeldTable<$count> = {
                     // What comes from outside is not in the `unsafe` block.
                     let __gql_more = [$(const { &$more })?];
                     let mut __gql_object =
-                        $crate::resolver_utils::mem::MaybeUninit::<$ty>::uninit();
+                        $crate::__private::mem::MaybeUninit::<$ty>::uninit();
                     let __gql_object = &raw mut __gql_object as *mut $ty;
                     // SAFETY: only places are taken, and nothing of the object is read, for
                     // the pattern takes nothing of it. It does not compile for a union,
@@ -4636,8 +4672,8 @@ macro_rules! __held_object {
                     // table is for.
                     unsafe {
                         let $ty { .. } = *__gql_object;
-                        use $crate::resolver_utils::places::{$($then,)? $($places),*};
-                        $crate::resolver_utils::held_table(
+                        use $crate::__private::places::{$($then,)? $($places),*};
+                        $crate::__private::held_table(
                             &__GQL_TABLE,
                             [$crate::__rust_name!($ty), $name, $description, $texts],
                             __gql_more,
@@ -4647,7 +4683,7 @@ macro_rules! __held_object {
                     }
                 };
                 // SAFETY: it is the table of this type.
-                unsafe { $crate::resolver_utils::Shows::object(&__GQL_TABLE) }
+                unsafe { $crate::__private::Shows::object(&__GQL_TABLE) }
             };
         }
     };
@@ -4660,7 +4696,7 @@ macro_rules! __held_object {
 /// type of the field is where the tokens of that are.
 ///
 /// ```
-/// use graphql_turbo::resolver_utils::{Fields, ReadColumns};
+/// use graphql_turbo::__private::{Fields, ReadColumns};
 ///
 /// struct Size {
 ///     width: i32,
@@ -4680,7 +4716,7 @@ macro_rules! __held_object {
 /// One is missing here:
 ///
 /// ```compile_fail
-/// # use graphql_turbo::resolver_utils::{Fields, ReadColumns};
+/// # use graphql_turbo::__private::{Fields, ReadColumns};
 /// # struct Size {
 /// #     width: i32,
 /// #     height: i32,
@@ -4695,7 +4731,7 @@ macro_rules! __held_object {
 /// And there twice here:
 ///
 /// ```compile_fail,E0025
-/// # use graphql_turbo::resolver_utils::{Fields, ReadColumns};
+/// # use graphql_turbo::__private::{Fields, ReadColumns};
 /// # struct Size {
 /// #     width: i32,
 /// #     height: i32,
@@ -4710,7 +4746,7 @@ macro_rules! __held_object {
 /// A default is not in an `unsafe` block, nor may it be of another type:
 ///
 /// ```compile_fail,E0133
-/// # use graphql_turbo::resolver_utils::{Fields, ReadColumns};
+/// # use graphql_turbo::__private::{Fields, ReadColumns};
 /// # struct Size {
 /// #     width: i32,
 /// # }
@@ -4725,7 +4761,7 @@ macro_rules! __held_object {
 /// ```
 ///
 /// ```compile_fail,E0308
-/// # use graphql_turbo::resolver_utils::{Fields, ReadColumns};
+/// # use graphql_turbo::__private::{Fields, ReadColumns};
 /// # struct Size {
 /// #     width: i32,
 /// # }
@@ -4737,7 +4773,7 @@ macro_rules! __held_object {
 /// ```
 ///
 /// ```compile_fail,E0308
-/// # use graphql_turbo::resolver_utils::{Fields, ReadColumns};
+/// # use graphql_turbo::__private::{Fields, ReadColumns};
 /// # struct Size {
 /// #     width: i32,
 /// # }
@@ -4751,7 +4787,7 @@ macro_rules! __held_object {
 /// Options are for no place but one of these:
 ///
 /// ```compile_fail,E0080
-/// # use graphql_turbo::resolver_utils::{Fields, ReadColumns};
+/// # use graphql_turbo::__private::{Fields, ReadColumns};
 /// # struct Size {
 /// #     width: i32,
 /// # }
@@ -4769,7 +4805,7 @@ macro_rules! __held_object {
 /// The fields are those of no other struct, nor of a union:
 ///
 /// ```compile_fail,E0308
-/// # use graphql_turbo::resolver_utils::{Fields, ReadColumns};
+/// # use graphql_turbo::__private::{Fields, ReadColumns};
 /// # struct Size {
 /// #     width: i32,
 /// # }
@@ -4783,7 +4819,7 @@ macro_rules! __held_object {
 /// ```
 ///
 /// ```compile_fail
-/// # use graphql_turbo::resolver_utils::{Fields, ReadColumns};
+/// # use graphql_turbo::__private::{Fields, ReadColumns};
 /// union Either {
 ///     width: i32,
 /// }
@@ -4837,7 +4873,7 @@ macro_rules! __held_object {
 /// What is written in it is no way around `unsafe`:
 ///
 /// ```compile_fail,E0133
-/// # use graphql_turbo::resolver_utils::{Fields, ReadColumns};
+/// # use graphql_turbo::__private::{Fields, ReadColumns};
 /// # const unsafe fn seven() -> fn() -> u8 {
 /// #     || 7
 /// # }
@@ -4852,11 +4888,11 @@ macro_rules! __held_object {
 /// ```
 ///
 /// ```compile_fail,E0133
-/// use graphql_turbo::resolver_utils::{Places0, Places1, ReadField, read_fields, readable};
+/// use graphql_turbo::__private::{places::{__Places0, __Places1}, read_fields, readable};
 ///
 /// let (one, mut two) = (1_u8, true);
-/// let places = readable(Places1(&raw mut two));
-/// let _: [ReadField; 1] = read_fields(&raw const one, &[""], &places, [], Places0());
+/// let places = readable(__Places1(&raw mut two));
+/// let _: [_; 1] = read_fields(&raw const one, &[""], &places, [], __Places0());
 /// ```
 #[doc(hidden)]
 #[macro_export]
@@ -4867,21 +4903,21 @@ macro_rules! __read_fields {
         [$($more_places:ident $($skipped:ident)*);+]
     ) => {{
         let __gql_fields: &'static [_; $count] = &const {
-            let mut __gql_object = $crate::resolver_utils::mem::MaybeUninit::<Self>::uninit();
+            let mut __gql_object = $crate::__private::mem::MaybeUninit::<Self>::uninit();
             let __gql_object = &raw mut __gql_object as *mut Self;
             // SAFETY: as in `__read_object`.
             let mut __gql_places = unsafe {
                 let Self { $($($($field: _,)*)+)+ $($($skipped: _,)*)+ } = *__gql_object;
                 let Self { .. } = *__gql_object;
-                use $crate::resolver_utils::places::{$($then,)? $($places),*};
-                $crate::resolver_utils::readable($crate::__places!(__gql_object [$($then)?] $({$places $([$($field $and)*])+})+))
+                use $crate::__private::places::{$($then,)? $($places),*};
+                $crate::__private::readable($crate::__places!(__gql_object [$($then)?] $({$places $([$($field $and)*])+})+))
             };
             // What comes from outside is not in the `unsafe` block.
             $(let $all = &__gql_places.0;)?
             let __gql_given = [$($($crate::__given!([$at $($slot)+] $given $($options)+)),+)?];
             // SAFETY: as above.
             unsafe {
-                $crate::resolver_utils::read_fields(
+                $crate::__private::read_fields(
                     __gql_object,
                     &[$($name),*],
                     &raw mut __gql_places,
@@ -4893,8 +4929,8 @@ macro_rules! __read_fields {
         // SAFETY: the places are those of fields of an object of this type, and there is
         // one for each of these.
         unsafe {
-            $crate::resolver_utils::Fields::<Self, _>::new(
-                $crate::resolver_utils::ReadColumns::new(__gql_fields, $descriptions),
+            $crate::__private::Fields::<Self, _>::new(
+                $crate::__private::ReadColumns::new(__gql_fields, $descriptions),
             )
         }
     }};
@@ -4937,12 +4973,12 @@ macro_rules! __read_object {
         impl $crate::InputType for $ty {
             type RawValueType = Self;
 
-            const READS: $crate::resolver_utils::Reads<Self> = {
-                static __GQL_TABLE: $crate::resolver_utils::ReadTable<$count> = {
-                    use $crate::resolver_utils::NotDropped as _;
+            const READS: $crate::__private::Reads<Self> = {
+                static __GQL_TABLE: $crate::__private::ReadTable<$count> = {
+                    use $crate::__private::NotDropped as _;
 
                     let mut __gql_object =
-                        $crate::resolver_utils::mem::MaybeUninit::<$ty>::uninit();
+                        $crate::__private::mem::MaybeUninit::<$ty>::uninit();
                     let __gql_object = &raw mut __gql_object as *mut $ty;
                     // SAFETY: only places are taken, and nothing of the object is read, for
                     // the patterns take nothing of it. The first one does not compile if a
@@ -4951,8 +4987,8 @@ macro_rules! __read_object {
                     let mut __gql_places = unsafe {
                         let $ty { $($($($field: _,)*)+)+ $($($skipped: _,)*)+ } = *__gql_object;
                         let $ty { .. } = *__gql_object;
-                        use $crate::resolver_utils::places::{$($then,)? $($places),*};
-                        $crate::resolver_utils::readable($crate::__places!(__gql_object [$($then)?] $({$places $([$($field $and)*])+})+))
+                        use $crate::__private::places::{$($then,)? $($places),*};
+                        $crate::__private::readable($crate::__places!(__gql_object [$($then)?] $({$places $([$($field $and)*])+})+))
                     };
                     // What comes from outside is not in the `unsafe` block.
                     $(let $all = &__gql_places.0;)?
@@ -4964,11 +5000,11 @@ macro_rules! __read_object {
                     // far apart the places of two variables are. It is this static that the
                     // table is for.
                     unsafe {
-                        $crate::resolver_utils::read_table(
+                        $crate::__private::read_table(
                             &__GQL_TABLE,
                             [$crate::__rust_name!($ty), $listed, $description, $descriptions],
                             __gql_more,
-                            $crate::resolver_utils::Dropped::<$ty>::BY_ITSELF,
+                            $crate::__private::Dropped::<$ty>::BY_ITSELF,
                             __gql_object,
                             &[$($name),*],
                             &raw mut __gql_places,
@@ -4978,7 +5014,7 @@ macro_rules! __read_object {
                     }
                 };
                 // SAFETY: it is the table of this type.
-                unsafe { $crate::resolver_utils::Reads::object(&__GQL_TABLE) }
+                unsafe { $crate::__private::Reads::object(&__GQL_TABLE) }
             };
         }
         impl $crate::InputObjectType for $ty {}
@@ -5096,7 +5132,7 @@ mod tests {
     /// A row reads the fields of each type from where they are.
     #[test]
     fn fields_are_read_without_views() {
-        use graphql_turbo_value::{JsonWriter, TextRow};
+        use graphql_turbo_value::{__private::TextRow, JsonWriter};
 
         struct One<'a> {
             reader: Reader<'a>,
@@ -5843,7 +5879,7 @@ mod tests {
     fn a_validated_object_with_defaults() {
         use crate::{
             Variables,
-            budget::{Counters, Meter, Requested},
+            budget::{Counters, Requested, ValueMeter},
         };
 
         let _all = ALL.lock().unwrap();
@@ -5858,7 +5894,7 @@ mod tests {
             MADE.store(0, Ordering::Relaxed);
             let (counters, requested) = (Counters::default(), Requested::default());
             let variables = Variables::default();
-            let values = Meter::new(&counters, &requested).values(limit, &variables);
+            let values = ValueMeter::new(&counters, &requested).values(limit, &variables);
             let mut value = Supplied::absent(&values);
             value.from = Source::Lent(&right);
             let read = Defaults::read_value(&mut value).ok();

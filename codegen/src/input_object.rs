@@ -192,7 +192,7 @@ fn expand(
                     let Check { result, complete } = check;
                     code! {[result, crate_name, complete]
                         if let ::std::result::Result::Err(error) = #result {
-                            return #crate_name::resolver_utils::refusal(error #complete);
+                            return #crate_name::__private::refusal(error #complete);
                         }
                     }
                 },
@@ -216,7 +216,7 @@ fn expand(
             if named {
                 code! {[params, crate_name, body]
                     .check({
-                        fn __gql_check(#params) -> ::std::option::Option<#crate_name::resolver_utils::Refusal> {
+                        fn __gql_check(#params) -> ::std::option::Option<#crate_name::__private::Refusal> {
                             #body
                         }
                         __gql_check
@@ -367,7 +367,7 @@ fn expand(
     let check = match &object_args.validator {
         Some(expr) => code! {[crate_name, expr]
             ::std::option::Option::Some(|object: &Self| {
-                #crate_name::resolver_utils::rejected(#crate_name::CustomValidator::check(&#expr, object))
+                #crate_name::__private::rejected(#crate_name::CustomValidator::check(&#expr, object))
             })
         },
         None => quote!(::std::option::Option::None),
@@ -406,17 +406,17 @@ fn expand(
         && !static_desc::mentions_self(&entries);
     let read = (mode == Mode::Full).then(|| {
         code! {[crate_name, check, lazily]
-            const READS: #crate_name::resolver_utils::Reads<Self> = #crate_name::resolver_utils::Reads::fields(#check);
+            const READS: #crate_name::__private::Reads<Self> = #crate_name::__private::Reads::fields(#check);
 
             #[inline]
             fn parse(value: ::std::option::Option<#crate_name::Value>) -> #crate_name::InputValueResult<Self> {
-                #crate_name::resolver_utils::from_read(Self::read_value(&mut ::std::convert::From::from(value)))
+                #crate_name::__private::from_read(Self::read_value(&mut ::std::convert::From::from(value)))
             }
 
             fn read_value(
-                value: &mut #crate_name::resolver_utils::Supplied<'_>,
-            ) -> ::std::result::Result<Self, ::std::boxed::Box<#crate_name::resolver_utils::InputErrorParts>> {
-                #crate_name::resolver_utils::read_object(value)
+                value: &mut #crate_name::__private::Supplied<'_>,
+            ) -> ::std::result::Result<Self, ::std::boxed::Box<#crate_name::__private::InputErrorParts>> {
+                #crate_name::__private::read_object(value)
             }
 
             #lazily
@@ -427,9 +427,9 @@ fn expand(
     });
     let value_names = value_names.join("\0");
     let to_value_body = match mode {
-        Mode::Full => quote!(#crate_name::resolver_utils::write_object(self)),
+        Mode::Full => quote!(#crate_name::__private::write_object(self)),
         Mode::SchemaOnly => code! {[crate_name, value_names; value_fields]
-            #crate_name::resolver_utils::input_object_value(
+            #crate_name::__private::input_object_value(
                 #value_names,
                 &[ #(&self.#value_fields),* ],
             )
@@ -455,8 +455,8 @@ fn expand(
         if mode == Mode::Full && !empty_description {
             let ty = if tabled { quote!(#ident) } else { quote!(Self) };
             FieldTable::Other(code! {[crate_name, ty]
-                #crate_name::registry::InputFields::Read(
-                    <#ty as #crate_name::resolver_utils::ReadFields>::FIELDS.entries()
+                #crate_name::__private::InputFields::Read(
+                    <#ty as #crate_name::__private::ReadFields>::FIELDS.entries()
                 )
             })
         } else {
@@ -466,7 +466,7 @@ fn expand(
     let map = match &fields {
         Some(fields) => quote!(registry.described_inputs(const { #fields })),
         None => code!([crate_name; schema_fields] {
-            let mut fields = #crate_name::hash::map();
+            let mut fields = #crate_name::__private::map();
             #(#schema_fields)*
             fields
         }),
@@ -514,9 +514,9 @@ fn expand(
     }
     let type_info = static_desc::type_info(&gql_typename, static_desc, || {
         code! {[crate_name, gql_typename, map; input_object_builder]
-            fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
-                registry.create_input_type::<Self, _>(#crate_name::registry::MetaTypeId::InputObject, |registry| {
-                    #crate_name::registry::InputObjectBuilder::new(
+            fn create_type_info(registry: &mut #crate_name::__private::Registry) -> #crate_name::__private::Text {
+                registry.create_input_type::<Self, _>(#crate_name::__private::MetaTypeId::InputObject, |registry| {
+                    #crate_name::__private::InputObjectBuilder::new(
                         #gql_typename,
                         #map,
                     )
@@ -570,16 +570,16 @@ fn expand(
             code.push(
                 code! {[impl_generics, ident, ty_generics, where_clause, crate_name, fields]
                     impl #impl_generics #ident #ty_generics #where_clause {
-                        const __INTERNAL_INPUT_FIELDS: #crate_name::registry::InputFields = #fields;
+                        const __INTERNAL_INPUT_FIELDS: #crate_name::__private::InputFields = #fields;
                     }
                 },
             );
         }
         let create = (!object_args.concretes.iter().all(has_table)).then(|| {
             code! {[crate_name, map; input_object_builder]
-                fn __internal_create_type_info_input_object(registry: &mut #crate_name::registry::Registry, name: &'static ::std::primitive::str) -> #crate_name::registry::Text where Self: #crate_name::InputType {
-                    registry.create_input_type::<Self, _>(#crate_name::registry::MetaTypeId::InputObject, |registry| {
-                        #crate_name::registry::InputObjectBuilder::new(
+                fn __internal_create_type_info_input_object(registry: &mut #crate_name::__private::Registry, name: &'static ::std::primitive::str) -> #crate_name::__private::Text where Self: #crate_name::InputType {
+                    registry.create_input_type::<Self, _>(#crate_name::__private::MetaTypeId::InputObject, |registry| {
+                        #crate_name::__private::InputObjectBuilder::new(
                             ::std::borrow::Cow::Borrowed(name),
                             #map,
                         )
@@ -620,7 +620,7 @@ fn expand(
             let name = quote!(::std::borrow::Cow::Borrowed(#gql_typename));
             let type_info = static_desc::type_info(&name, desc, || {
                 code! {[crate_name, gql_typename]
-                    fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
+                    fn create_type_info(registry: &mut #crate_name::__private::Registry) -> #crate_name::__private::Text {
                         Self::__internal_create_type_info_input_object(registry, #gql_typename)
                     }
                 }

@@ -51,6 +51,8 @@ impl Query {
     }
 
     async fn sum(&self, numbers: Vec<i32>) -> i32 {
+        // It holds its argument while the others are asked.
+        tokio::task::yield_now().await;
         numbers.iter().sum()
     }
 
@@ -90,7 +92,8 @@ fn errors(
     request: impl Into<Request>,
 ) -> Vec<(Option<ErrorCode>, String)> {
     let schema = schema.finish().unwrap();
-    let response = schema.execute(request).now_or_never().unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread().build();
+    let response = runtime.unwrap().block_on(schema.execute(request));
     let errors = response.errors.iter();
     errors.map(|err| (err.code, wire(err))).collect()
 }

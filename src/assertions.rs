@@ -9,7 +9,7 @@
 use crate::{InputObjectType, InputType, InterfaceType, ObjectType, OutputType, UnionType};
 
 /// ```
-/// use graphql_turbo::{SimpleObject, assertions::object};
+/// use graphql_turbo::{SimpleObject, __private::assertions::object};
 ///
 /// #[derive(SimpleObject)]
 /// struct User {
@@ -20,7 +20,7 @@ use crate::{InputObjectType, InputType, InterfaceType, ObjectType, OutputType, U
 /// ```
 ///
 /// ```compile_fail,E0277
-/// const _: fn() = graphql_turbo::assertions::object::<String>;
+/// const _: fn() = graphql_turbo::__private::assertions::object::<String>;
 /// ```
 ///
 /// Only an object can be flattened:
@@ -49,12 +49,12 @@ use crate::{InputObjectType, InputType, InterfaceType, ObjectType, OutputType, U
 pub fn object<T: ObjectType + ?Sized>() {}
 
 /// ```compile_fail,E0277
-/// const _: fn() = graphql_turbo::assertions::union_::<String>;
+/// const _: fn() = graphql_turbo::__private::assertions::union_::<String>;
 /// ```
 pub fn union_<T: UnionType + ?Sized>() {}
 
 /// ```compile_fail,E0277
-/// const _: fn() = graphql_turbo::assertions::input_object::<String>;
+/// const _: fn() = graphql_turbo::__private::assertions::input_object::<String>;
 /// ```
 pub fn input_object<T: InputObjectType>() {}
 
@@ -117,7 +117,7 @@ impl<T: OutputType> AlsoOutput for T {}
 /// interface.
 ///
 /// ```
-/// use graphql_turbo::{Interface, SimpleObject, assertions::interface_member};
+/// use graphql_turbo::{Interface, SimpleObject, __private::assertions::interface_member};
 ///
 /// #[derive(SimpleObject)]
 /// #[graphql(getters)]
@@ -136,7 +136,7 @@ impl<T: OutputType> AlsoOutput for T {}
 /// ```
 ///
 /// ```compile_fail
-/// const _: fn() = graphql_turbo::assertions::interface_member::<String, _>;
+/// const _: fn() = graphql_turbo::__private::assertions::interface_member::<String, _>;
 /// ```
 pub fn interface_member<T: InterfaceMember<K> + ?Sized, K>() {}
 

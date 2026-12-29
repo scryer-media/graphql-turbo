@@ -476,7 +476,7 @@ impl Output for Untrue {
 }
 
 impl OutputType for Untrue {
-    const TYPE_REF: registry::TypeRef = <Leaf as OutputType>::TYPE_REF;
+    const TYPE_REF: __private::TypeRef = <Leaf as OutputType>::TYPE_REF;
 
     fn type_name() -> std::borrow::Cow<'static, str> {
         <Leaf as OutputType>::type_name()

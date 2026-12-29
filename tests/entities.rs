@@ -58,6 +58,7 @@ impl Query {
     #[graphql(entity)]
     async fn user(&self, ctx: &Context<'_>, id: i32) -> Option<User> {
         ctx.data_unchecked::<Calls>().0.fetch_add(1, SeqCst);
+        tokio::task::yield_now().await;
         (id != 0).then_some(User { id })
     }
 }
@@ -94,6 +95,7 @@ fn find_all(ctx: ResolverContext<'_>) -> FieldFuture<'_> {
         })
     };
     FieldFuture::new(async move {
+        tokio::task::yield_now().await;
         let users: Result<Vec<_>> = ctx
             .args
             .try_get("representations")?

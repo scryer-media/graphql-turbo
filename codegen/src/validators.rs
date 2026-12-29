@@ -158,14 +158,14 @@ impl Validators {
         }
         let limit = |name: &str, value: TokenStream| {
             let name = Ident::new(name, Span::call_site());
-            code!([crate_name, name, value] #crate_name::validators::limits::Limit::#name(#value),)
+            code!([crate_name, name, value] #crate_name::__private::Limit::#name(#value),)
         };
         let number = |name, value: &Option<Number>| {
             let bound = match value.as_ref()? {
                 Number::F64(value) => quote!(Float(#value)),
                 Number::Int(value) => quote!(Int(#value)),
             };
-            let bound = quote!(#crate_name::validators::limits::Bound::#bound);
+            let bound = quote!(#crate_name::__private::Bound::#bound);
             Some(limit(name, bound))
         };
         let size = |name, value: Option<usize>| Some(limit(name, value?.into_token_stream()));
@@ -234,12 +234,11 @@ impl Validators {
         secret: bool,
         on_check: &dyn Fn(Check) -> TokenStream,
     ) -> TokenStream {
-        let raw =
-            |value: &TokenStream| quote!(#crate_name::resolver_utils::BorrowedText::text(#value));
+        let raw = |value: &TokenStream| quote!(#crate_name::__private::BorrowedText::text(#value));
         let custom = quote!(&<::std::string::String as ::std::convert::From<
             &::std::primitive::str,
         >>::from(__raw_value));
-        let of_text = quote!(#crate_name::validators::borrowed);
+        let of_text = quote!(#crate_name::__private::borrowed);
         let parts = [value, TokenStream::new(), custom, of_text];
         self.checks((crate_name, at), parts, secret, &raw, on_check)
     }

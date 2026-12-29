@@ -11,7 +11,7 @@ use crate::{
     context::QueryEnv,
     introspection::KnownSchema,
     model::{__Schema, __Type},
-    parser::types::plan::QueryField,
+    parser::__private::plan::QueryField,
     registry::SDLExportOptions,
     resolver_utils::{About, ObjectRef, find_entity_params, resolve_entity, resolve_output},
     schema::IntrospectionMode,
@@ -111,7 +111,9 @@ async fn resolve_type(ctx: &Context<'_>) -> ServerResult<Value> {
         ctx.add_error_for_null(error)?;
         return Ok(Value::Null);
     }
+    ctx.query_env.begin_values();
     let (_, type_name) = ctx.param_value::<String>("name", None)?;
+    let _held = ctx.query_env.hold_values();
     let mut ctx_obj = ctx.with_selection_set(&ctx.item.node.selection_set);
     ctx_obj.is_for_introspection = true;
     let registry = &ctx.schema_env.registry;
@@ -150,7 +152,10 @@ pub(crate) async fn resolve_query_field<'a>(
             // Only a dynamic schema has a resolver whose answer has items to tell of.
             #[cfg(not(feature = "dynamic-schema"))]
             let _ = about;
+            ctx.query_env.begin_values();
             let (_, representations) = ctx.param_value::<Vec<Any>>("representations", None)?;
+            // They are here until all entities are.
+            let _held = ctx.query_env.hold_values();
             #[cfg(feature = "dynamic-schema")]
             let representations = match root.find_entities(ctx, representations) {
                 Ok(call) => return finish(call.wait(ctx).await?, ctx, about).await,

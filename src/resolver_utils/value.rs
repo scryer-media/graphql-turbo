@@ -3,7 +3,7 @@
 
 use std::future::Future;
 
-use graphql_turbo_value::{Spot, TextRow};
+use graphql_turbo_value::__private::{Spot, TextRow};
 
 use crate::{
     ContextSelectionSet, ErrorCode, IntWidth, JsonWriter, Name, Positioned, QueryPathNode,

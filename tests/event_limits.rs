@@ -70,6 +70,8 @@ impl Item {
     }
 
     async fn sum(&self, of: Vec<i32>) -> Option<i32> {
+        // It holds its argument while the others are asked.
+        tokio::task::yield_now().await;
         Some(of.iter().sum())
     }
 
@@ -110,6 +112,7 @@ fn dynamic_schema() -> dynamic::SchemaBuilder {
         .field(
             Field::new("sum", TypeRef::named(TypeRef::INT), |ctx| {
                 FieldFuture::new(async move {
+                    tokio::task::yield_now().await;
                     let of = ctx.args.try_get("of")?.list()?;
                     let sum: i64 = of.iter().map(|n| n.i64().unwrap()).sum();
                     Ok(Some(Value::from(sum)))

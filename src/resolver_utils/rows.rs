@@ -9,9 +9,10 @@ use std::{
     task::Poll,
 };
 
-use graphql_turbo_value::Mark;
+use graphql_turbo_value::__private::Mark;
 
 use crate::hash::HashMap;
+use crate::parser::__private::plan::{Plan, PlannedField, Source};
 #[cfg(all(feature = "incremental-delivery", feature = "dynamic-schema"))]
 use crate::resolver_utils::container::OfNames;
 use crate::{
@@ -23,18 +24,15 @@ use crate::{
     },
     context::QueryEnv,
     parser::{
-        types::{
-            Field, SelectionSet,
-            plan::{Plan, PlannedField, Source},
-        },
+        types::{Field, SelectionSet},
         with_stack,
     },
     resolver_utils::{
         WriteScope,
-        container::{FieldFuture, ObjectRef, OfRust, Way, any_part_of, resolve_field},
+        container::{FieldFuture, ObjectRef, OfRust, Way, any_part_of, ask_guard, resolve_field},
         fields::{begin_field, end_object, note_size, write_held, write_quick},
         list::{About, Items},
-        output::{Kind, View},
+        output::{Call, Kind, View},
         pinned::{Pinned, pin},
         stage::{Rests, Staged, Stays, ToPoll, Waited},
         value::{BoxValue, Room, Wrote, resolve_view, write_inner, write_leaf},
@@ -49,7 +47,7 @@ use {
     crate::{
         PathSegment, Response,
         delivery::PartContent,
-        parser::types::plan::{Part, StreamPlan},
+        parser::__private::plan::{Part, StreamPlan},
         resolver_utils::{
             later::{Due, Later, Settled, Streamed, Told, resolve_part, response_of, stay_list},
             stage::{Rest, give, may_have_text},
@@ -954,13 +952,14 @@ async fn resolve_batch<'a>(batch: Batch<'a>, ctx: &'a Context<'a>) -> Column {
     // There is one place that calls the resolver with all of them, as each has room for it
     // in the frame of this.
     if planned.guard && planned.guard_once {
-        if let Err(err) = first.guard(slot, ctx).wait(ctx).await {
+        if let Err(err) = ask_guard(*first, slot, planned.takes, ctx).wait(ctx).await {
             return all_failed(ctx, planned.nullable, without_path(err), paths);
         }
     } else if planned.guard {
         let mut asked = EachGuard {
             objects,
             slot,
+            takes: planned.takes,
             base: ctx,
             paths,
         };
@@ -1080,7 +1079,13 @@ async fn call_batch<'a>(batch: Batch<'a>, some: Option<&[u32]>, ctx: &'a Context
         return Column::default();
     };
     let failed = |err| all_failed(ctx, planned.nullable, without_path(err), paths);
-    let values = match first.batch(slot, objects, ctx).wait(ctx).await {
+    let call = || first.batch(slot, objects, ctx);
+    let call = if planned.takes {
+        Call::holding(ctx, call)
+    } else {
+        call()
+    };
+    let values = match call.wait(ctx).await {
         Ok(values) => values,
         Err(err) => return failed(err),
     };
@@ -1408,6 +1413,8 @@ impl<'r> Each<'r> for EachField<'r> {
 struct EachGuard<'r> {
     objects: &'r [ObjectRef<'r>],
     slot: u16,
+    /// See [`PlannedField::takes`].
+    takes: bool,
     base: &'r Context<'r>,
     paths: Paths<'r>,
 }
@@ -1428,13 +1435,13 @@ impl<'r> Each<'r> for EachGuard<'r> {
     }
 
     fn start(&self, at: usize) -> BoxValue<'r> {
-        let (object, slot) = (self.objects[at], self.slot);
+        let (object, slot, takes) = (self.objects[at], self.slot, self.takes);
         let ctx = ContextBase {
             path_node: Some(self.paths.at(at)),
             ..self.base.clone()
         };
         Staged::new(pin(async move {
-            match object.guard(slot, &ctx).wait(&ctx).await {
+            match ask_guard(object, slot, takes, &ctx).wait(&ctx).await {
                 Ok(_) => Ok(Value::Null),
                 Err(err) => Err(ctx.complete_error_path(err)),
             }

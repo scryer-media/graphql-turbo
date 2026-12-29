@@ -51,24 +51,31 @@ pub use binary::Bytes;
 #[cfg(feature = "bytes")]
 pub use bytes::Bytes;
 pub use deserializer::{DeserializerError, from_value};
-#[cfg(feature = "json")]
-#[doc(hidden)]
-pub use escape::{Spot, TextRow};
 pub use extensions::Extensions;
 use hash::IndexMap;
 #[doc(hidden)]
 pub use indexmap;
-#[doc(hidden)]
-pub use key::Key;
 pub use number::{Number, ParseNumberError};
-#[cfg(feature = "json")]
-#[doc(hidden)]
-pub use rendered::Mark;
 #[cfg(feature = "json")]
 pub use rendered::{JsonPieces, JsonWriter, Rendered};
 use serde_core::{Deserialize, Deserializer, Serialize, Serializer};
 pub use serializer::{SerializerError, to_value};
 pub use variables::Variables;
+
+/// What the other crates of the library use of this one. It is no part of the API and may
+/// change with every release.
+#[doc(hidden)]
+pub mod __private {
+    #[cfg(feature = "json")]
+    pub use crate::{
+        escape::{Spot, TextRow},
+        rendered::Mark,
+    };
+    pub use crate::{
+        hash::private::{map, map_for, seeded, set},
+        key::Key,
+    };
+}
 
 /// A GraphQL name.
 ///

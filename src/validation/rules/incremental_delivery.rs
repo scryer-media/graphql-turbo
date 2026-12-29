@@ -11,8 +11,9 @@ use crate::hash::HashSet;
 use crate::{
     Positioned,
     model::__DirectiveLocation,
-    parser::types::{
-        Directive, ExecutableDocument, OperationType, Selection, SelectionSet, plan::LaterDirective,
+    parser::{
+        __private::plan::LaterDirective,
+        types::{Directive, ExecutableDocument, OperationType, Selection, SelectionSet},
     },
     registry::MetaTypeName,
     validation::visitor::{Visitor, VisitorContext},

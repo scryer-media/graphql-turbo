@@ -12,7 +12,9 @@ use std::{
 
 use http::{HeaderMap, HeaderValue, StatusCode, header};
 
-use crate::{CacheControl, hash, http::RequestOptions};
+use graphql_turbo_value::__private::seeded;
+
+use crate::{CacheControl, http::RequestOptions};
 
 /// The seed of a server that has none set.
 static SEED: LazyLock<u64> = LazyLock::new(|| RandomState::new().hash_one(()));
@@ -156,7 +158,7 @@ fn is_never_kept(headers: &HeaderMap) -> bool {
 fn tag_of(seed: u64, body: &[u8]) -> HeaderValue {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
     let mut tag = *b"W/\"________________________________\"";
-    let parts = [hash::seeded(seed, body), body.len() as u64];
+    let parts = [seeded(seed, body), body.len() as u64];
     let bytes = parts.into_iter().flat_map(u64::to_be_bytes);
     for (digits, byte) in tag[3..35].as_chunks_mut::<2>().0.iter_mut().zip(bytes) {
         *digits = [byte >> 4, byte & 15].map(|digit| DIGITS[usize::from(digit)]);

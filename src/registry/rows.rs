@@ -312,6 +312,11 @@ impl MetaField {
         }
     }
 
+    /// Whether it has any.
+    pub(crate) fn has_args(&self) -> bool {
+        self.args.is_some()
+    }
+
     pub fn set_args(&mut self, args: IndexMap<Text, MetaInputValue>) {
         self.args = (!args.is_empty()).then(|| Box::new(args));
     }
@@ -341,7 +346,7 @@ impl MetaField {
         self.more().complexity.as_ref()
     }
 
-    #[doc(hidden)]
+    #[doc(hidden)] // For the macros.
     pub fn set_compute_complexity(&mut self, compute: Option<ComputeComplexityFn>) {
         self.set_complexity(compute.map(Complexity::Static));
     }

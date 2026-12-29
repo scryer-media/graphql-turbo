@@ -14,7 +14,7 @@ use std::{
     },
 };
 
-use graphql_turbo_value::Key;
+use graphql_turbo_value::__private::Key;
 
 use super::Field;
 #[cfg(feature = "incremental-delivery")]
@@ -102,7 +102,9 @@ pub struct Plan {
 /// A part of an object that comes after the rest of it.
 #[cfg(feature = "incremental-delivery")]
 pub struct Part {
+    /// What the query calls it.
     pub label: Option<String>,
+    /// Its fields, without those that the object has anyway.
     pub plan: Plan,
 }
 
@@ -110,12 +112,15 @@ pub struct Part {
 #[cfg(feature = "incremental-delivery")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LaterDirective {
+    /// For a fragment.
     Defer,
+    /// For the items of a list.
     Stream,
 }
 
 #[cfg(feature = "incremental-delivery")]
 impl LaterDirective {
+    /// The one of a name, if it is one of these.
     #[must_use]
     pub fn named(name: &str) -> Option<Self> {
         match name {
@@ -125,6 +130,7 @@ impl LaterDirective {
         }
     }
 
+    /// The name it has in a query.
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
@@ -137,19 +143,24 @@ impl LaterDirective {
 /// How the list of a field is sent item by item.
 #[cfg(feature = "incremental-delivery")]
 pub struct StreamPlan {
+    /// What the query calls it.
     pub label: Option<String>,
     /// How many items come first.
     pub initial: InitialCount,
 }
 
+/// How many items of a list come first.
 #[cfg(feature = "incremental-delivery")]
 pub enum InitialCount {
+    /// As many as the query says.
     Literal(usize),
     /// What a variable says, which another request may have another value for.
     Variable(Name),
 }
 
+/// Nothing is known of the plan yet, or a field has to be waited for.
 pub const NOT_IMMEDIATE: u8 = 0;
+/// No field of the plan has to be waited for.
 pub const IMMEDIATE: u8 = 1;
 /// The same for a plan that [is checked](Plan::is_checked).
 pub const IMMEDIATE_CHECKED: u8 = 2;
@@ -266,10 +277,12 @@ pub struct PlannedField {
     /// Whether the field may be `null`: then it is when there is an error in
     /// it, and otherwise the object it is in fails with it.
     pub nullable: bool,
+    /// Whether it has arguments that its resolver may read, or there is no telling.
+    pub takes: bool,
     /// How many types of objects there may be in it: those that the type it has
     /// in the schema stands for. Zero if there is no telling, as for a Rust type
     /// that is not from the macros and may give any object.
-    pub types: usize,
+    pub types: u32,
     /// See [`PlannedField::settled`].
     pub settled: Settled,
     /// Which extensions of the schema do not want to be told of the field. Half of
@@ -279,6 +292,16 @@ pub struct PlannedField {
     #[cfg(feature = "incremental-delivery")]
     pub streamed: Option<Box<StreamPlan>>,
 }
+
+// Each object goes over these. With one word more it takes longer for every field.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(size_of::<PlannedField>() <= 216 + STREAMED);
+#[cfg(target_pointer_width = "64")]
+const STREAMED: usize = if cfg!(feature = "incremental-delivery") {
+    8
+} else {
+    0
+};
 
 #[cfg(feature = "grow-stack")]
 impl Made {
@@ -359,14 +382,14 @@ impl PlannedField {
     fn settle(&self) -> Option<bool> {
         let plans = &self.field.node.selection_set.node.plans;
         let mut all = Some(true);
-        let mut types = 0;
+        let mut types = 0_u32;
         for (at, plan) in plans.iter().enumerate() {
             // Two Rust types may share a name.
             let seen = plans
                 .iter()
                 .take(at)
                 .any(|it| it.type_name == plan.type_name);
-            types += usize::from(!seen);
+            types = types.saturating_add(u32::from(!seen));
             match plan.settled.find(|| plan.settle()) {
                 Some(true) => {}
                 Some(false) => return Some(false),
@@ -578,7 +601,7 @@ mod tests {
         assert!(plans.clone().get_or_build(0, || Err(())).is_err());
     }
 
-    fn field(source: Source, types: usize) -> PlannedField {
+    fn field(source: Source, types: u32) -> PlannedField {
         let operation = crate::parse_query("{ a { b } }").unwrap();
         let (_, operation) = operation.operations.iter().next().unwrap();
         let Selection::Field(field) = &operation.node.selection_set.node.items[0].node else {
@@ -593,6 +616,7 @@ mod tests {
             guard: false,
             guard_once: false,
             nullable: false,
+            takes: false,
             types,
             settled: Settled::default(),
             unwanted: AtomicU64::new(0),

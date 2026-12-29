@@ -5,9 +5,10 @@ use std::{mem::take, sync::OnceLock};
 
 use super::{Directive, checks::Steps, directive::to_meta_directive_invocation};
 use crate::{
+    __private::map_for,
     CustomValidator, InputType, Name, Value,
     dynamic::TypeRef,
-    hash::{IndexMap, map_for},
+    hash::IndexMap,
     registry::{Deprecation, MetaInputValue, Text},
 };
 

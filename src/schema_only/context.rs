@@ -13,8 +13,8 @@ use std::{
 use graphql_turbo_value::Value as InputValue;
 
 use crate::{
-    InputType, InputValueError, Lookahead, Name, OneofObjectType, Pos, Positioned, Result,
-    ServerError, ServerResult, Value,
+    InputType, InputValueError, Lookahead, Name, Pos, Positioned, Result, ServerError,
+    ServerResult, Value,
     budget::Charged,
     parser::types::{ConstDirective, Directive, Field, SelectionSet},
 };
@@ -26,7 +26,7 @@ mod names;
 #[path = "../context/path.rs"]
 mod path;
 
-pub use data::{Data, DataContext, SharedData};
+pub use data::{Data, DataContext};
 pub(crate) use names::{find_field, position_of_field};
 pub use path::{Parents, QueryPathNode, QueryPathSegment};
 
@@ -46,7 +46,7 @@ pub type ContextDirective<'a> = ContextBase<'a, &'a Positioned<Directive>>;
 pub struct ContextBase<'a, T> {
     /// The current path node being resolved.
     pub path_node: Option<QueryPathNode<'a>>,
-    #[doc(hidden)]
+    /// What it is the context of.
     pub item: T,
     never: Infallible,
 }
@@ -70,14 +70,6 @@ impl<'a, T> ContextBase<'a, T> {
     /// There is no context to ask.
     pub(crate) const fn never(&self) -> ! {
         match self.never {}
-    }
-
-    #[doc(hidden)]
-    pub fn with_field(
-        &'a self,
-        _field: &'a Positioned<Field>,
-    ) -> ContextBase<'a, &'a Positioned<Field>> {
-        self.never()
     }
 
     #[doc(hidden)]
@@ -132,11 +124,6 @@ impl<'a> ContextBase<'a, &'a Positioned<Field>> {
         _name: &str,
         _default: Option<fn() -> T>,
     ) -> ServerResult<(Pos, T)> {
-        self.never()
-    }
-
-    #[doc(hidden)]
-    pub fn oneof_param_value<T: OneofObjectType>(&self) -> ServerResult<(Pos, T)> {
         self.never()
     }
 

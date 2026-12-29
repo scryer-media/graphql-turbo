@@ -157,7 +157,7 @@ fn expand(
         let hide = variant.secret.then(|| quote!(__fields.hide_value();));
 
         let read = code! {[crate_name, ty, field_name]
-            #crate_name::resolver_utils::input_field::<#ty>(__fields, #field_name)
+            #crate_name::__private::input_field::<#ty>(__fields, #field_name)
         };
         let read = match hide {
             Some(hide) => code! {[read, hide]
@@ -208,7 +208,7 @@ fn expand(
     }
     .build();
     let parse_body = code! {[crate_name; parse_item]
-        #crate_name::resolver_utils::input_object(__gql_input, |__fields| {
+        #crate_name::__private::input_object(__gql_input, |__fields| {
             #(#parse_item)*
             ::std::option::Option::None
         })
@@ -216,10 +216,10 @@ fn expand(
     let read = |body: TokenStream| {
         (mode == Mode::Full).then(|| code! {[crate_name, body, lazily]
             fn parse(__gql_input: ::std::option::Option<#crate_name::Value>) -> #crate_name::InputValueResult<Self> {
-                #crate_name::resolver_utils::from_read(Self::read_value(&mut ::std::convert::From::from(__gql_input)))
+                #crate_name::__private::from_read(Self::read_value(&mut ::std::convert::From::from(__gql_input)))
             }
 
-            fn read_value(__gql_input: &mut #crate_name::resolver_utils::Supplied<'_>) -> ::std::result::Result<Self, ::std::boxed::Box<#crate_name::resolver_utils::InputErrorParts>> {
+            fn read_value(__gql_input: &mut #crate_name::__private::Supplied<'_>) -> ::std::result::Result<Self, ::std::boxed::Box<#crate_name::__private::InputErrorParts>> {
                 #body
             }
 
@@ -231,11 +231,11 @@ fn expand(
     };
     let type_info = static_desc::type_info(&gql_typename, static_desc, || {
         code! {[crate_name, gql_typename, about; schema_fields]
-                fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
-                    registry.create_input_type::<Self, _>(#crate_name::registry::MetaTypeId::InputObject, |registry| #crate_name::registry::InputObjectBuilder::new(
+                fn create_type_info(registry: &mut #crate_name::__private::Registry) -> #crate_name::__private::Text {
+                    registry.create_input_type::<Self, _>(#crate_name::__private::MetaTypeId::InputObject, |registry| #crate_name::__private::InputObjectBuilder::new(
                         #gql_typename,
                         {
-                            let mut fields = #crate_name::hash::map();
+                            let mut fields = #crate_name::__private::map();
                             #(#schema_fields)*
                             fields
                         },
@@ -258,10 +258,10 @@ fn expand(
 
                 #lazily
                 fn to_value(&self) -> #crate_name::Result<#crate_name::Value> {
-                    let (name, value): (&'static ::std::primitive::str, &dyn #crate_name::resolver_utils::InputFieldValue) = match self {
+                    let (name, value): (&'static ::std::primitive::str, &dyn #crate_name::__private::InputFieldValue) = match self {
                         #(#put_fields)*
                     };
-                    #crate_name::resolver_utils::input_object_value(name, &[value])
+                    #crate_name::__private::input_object_value(name, &[value])
                 }
             }
 
@@ -271,7 +271,7 @@ fn expand(
     } else {
         let mut code = Vec::new();
         let internal_parse = (mode == Mode::Full).then(|| code! {[crate_name, parse_body]
-            fn __internal_parse(__gql_input: &mut #crate_name::resolver_utils::Supplied<'_>) -> ::std::result::Result<Self, ::std::boxed::Box<#crate_name::resolver_utils::InputErrorParts>> where Self: #crate_name::InputType {
+            fn __internal_parse(__gql_input: &mut #crate_name::__private::Supplied<'_>) -> ::std::result::Result<Self, ::std::boxed::Box<#crate_name::__private::InputErrorParts>> where Self: #crate_name::InputType {
                 #parse_body
             }
         });
@@ -279,11 +279,11 @@ fn expand(
 
         code.push(code! {[impl_generics, ident, ty_generics, where_clause, crate_name, about, internal_parse; schema_fields, put_fields]
             impl #impl_generics #ident #ty_generics #where_clause {
-                fn __internal_create_type_info(registry: &mut #crate_name::registry::Registry, name: &'static ::std::primitive::str) -> #crate_name::registry::Text where Self: #crate_name::InputType {
-                    registry.create_input_type::<Self, _>(#crate_name::registry::MetaTypeId::InputObject, |registry| #crate_name::registry::InputObjectBuilder::new(
+                fn __internal_create_type_info(registry: &mut #crate_name::__private::Registry, name: &'static ::std::primitive::str) -> #crate_name::__private::Text where Self: #crate_name::InputType {
+                    registry.create_input_type::<Self, _>(#crate_name::__private::MetaTypeId::InputObject, |registry| #crate_name::__private::InputObjectBuilder::new(
                         ::std::borrow::Cow::Borrowed(name),
                         {
-                            let mut fields = #crate_name::hash::map();
+                            let mut fields = #crate_name::__private::map();
                             #(#schema_fields)*
                             fields
                         },
@@ -296,10 +296,10 @@ fn expand(
                 #internal_parse
 
                 fn __internal_to_value(&self) -> #crate_name::Result<#crate_name::Value> where Self: #crate_name::InputType {
-                    let (name, value): (&'static ::std::primitive::str, &dyn #crate_name::resolver_utils::InputFieldValue) = match self {
+                    let (name, value): (&'static ::std::primitive::str, &dyn #crate_name::__private::InputFieldValue) = match self {
                         #(#put_fields)*
                     };
-                    #crate_name::resolver_utils::input_object_value(name, &[value])
+                    #crate_name::__private::input_object_value(name, &[value])
                 }
             }
         });
@@ -325,7 +325,7 @@ fn expand(
                         ::std::borrow::Cow::Borrowed(#gql_typename)
                     }
 
-                    fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
+                    fn create_type_info(registry: &mut #crate_name::__private::Registry) -> #crate_name::__private::Text {
                         Self::__internal_create_type_info(registry, #gql_typename)
                     }
 
