@@ -10,6 +10,10 @@
 /// and one that goes past another limit with the
 /// [`MultipartError`](crate::MultipartError) of that limit.
 #[derive(Debug, Clone, Copy)]
+#[cfg_attr(
+    not(feature = "multipart"),
+    allow(dead_code, reason = "without the feature no such request is read")
+)]
 pub struct MultipartOptions {
     pub(crate) max_file_size: Option<usize>,
     pub(crate) max_num_files: Option<usize>,
