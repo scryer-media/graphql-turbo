@@ -17,7 +17,8 @@ use crate::{PathSegment, ServerError, Value};
 ///
 /// The first response to an operation has the data without the parts that come later, and
 /// `pending` names those. Each further one has no data of its own. It has what came of the
-/// parts since the one before it. The last one is the first that has `has_next` off.
+/// parts since the one before it. [`Response::has_next`](crate::Response::has_next) says
+/// whether there is another one after it.
 ///
 /// ```
 /// use futures_util::StreamExt;
@@ -44,7 +45,7 @@ use crate::{PathSegment, ServerError, Value};
 ///
 /// assert_eq!(responses[0].data, value!({ "name": "Ada" }));
 /// let first = responses[0].delivery().unwrap();
-/// assert!(first.has_next);
+/// assert!(responses[0].has_next());
 ///
 /// let last = responses[1].delivery().unwrap();
 /// assert_eq!(last.incremental[0].id, first.pending[0].id);
@@ -52,7 +53,7 @@ use crate::{PathSegment, ServerError, Value};
 ///     last.incremental[0].content,
 ///     PartContent::data(value!({ "works": 3 }))
 /// );
-/// assert!(!last.has_next);
+/// assert!(!responses[1].has_next());
 /// # });
 /// ```
 #[non_exhaustive]
@@ -64,8 +65,6 @@ pub struct Delivery {
     pub incremental: Vec<DeliveredPart>,
     /// The parts of which nothing more comes.
     pub completed: Vec<CompletedPart>,
-    /// Whether there is another response after this one.
-    pub has_next: bool,
 }
 
 /// Names a part within the responses to one operation.
@@ -162,7 +161,7 @@ impl Delivery {
     }
 
     /// Writes the members of a response that this is, with commas between them.
-    pub(crate) fn write_members(&self, out: &mut Vec<u8>) {
+    pub(crate) fn write_members(&self, has_next: bool, out: &mut Vec<u8>) {
         if !self.pending.is_empty() {
             out.extend_from_slice(b"\"pending\":");
             json::write_list(out, &self.pending, |out, part| part.write_json(out));
@@ -178,7 +177,7 @@ impl Delivery {
             json::write_list(out, &self.completed, |out, part| part.write_json(out));
             out.push(b',');
         }
-        out.extend_from_slice(match self.has_next {
+        out.extend_from_slice(match has_next {
             true => b"\"hasNext\":true",
             false => b"\"hasNext\":false",
         });
@@ -194,6 +193,7 @@ impl Delivery {
     /// The same members for a serializer.
     pub(crate) fn serialize_members<S: SerializeStruct>(
         &self,
+        has_next: bool,
         out: &mut S,
     ) -> Result<(), S::Error> {
         if !self.pending.is_empty() {
@@ -205,7 +205,7 @@ impl Delivery {
         if !self.completed.is_empty() {
             out.serialize_field("completed", &self.completed)?;
         }
-        out.serialize_field("hasNext", &self.has_next)
+        out.serialize_field("hasNext", &has_next)
     }
 
     /// About how long the content is as JSON.

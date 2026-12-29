@@ -179,7 +179,7 @@ assert_eq!(first.pending[0].label.as_deref(), Some("works"));
 let last = responses[1].delivery().unwrap();
 let works = value!({ "works": ["Notes", "Letters"] });
 assert_eq!(last.incremental[0].content, PartContent::data(works));
-assert!(!last.has_next);
+assert!(responses[0].has_next() && !responses[1].has_next());
 # }
 ```
 

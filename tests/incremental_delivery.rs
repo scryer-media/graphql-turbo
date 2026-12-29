@@ -1539,7 +1539,7 @@ fn one_response_with_all_of_it() {
             .collect());
         assert!(all.len() > 1);
         assert!(text(&all[0]).starts_with(r#"{"data":{"nums":[0],"nodes":[]},"pending":[{"#));
-        assert!(!all.last().unwrap().delivery().unwrap().has_next);
+        assert!(!all.last().unwrap().has_next());
     }
 }
 
@@ -2072,7 +2072,7 @@ fn errors_of_a_response_with_parts() {
         PartContent::items(value!([1])),
     ));
     delivery.completed.push(CompletedPart::new(PartId::new(0)));
-    let later = |delivery: &Delivery| Response::delivered(delivery.clone());
+    let later = |delivery: &Delivery| Response::from_delivery(delivery.clone(), false);
     assert!(later(&delivery).is_ok());
     assert!(later(&delivery).into_result().is_ok());
     assert_eq!(

@@ -239,20 +239,19 @@ impl Outbox {
     }
 
     /// What to say next, if there is anything. `goes_on` is whether more may come.
-    pub(crate) fn take(&self, env: &QueryEnv, goes_on: bool) -> Option<Delivery> {
+    pub(crate) fn take(&self, env: &QueryEnv, goes_on: bool) -> Option<(Delivery, bool)> {
         self.next(env.requested(), goes_on)
     }
 
-    fn next(&self, requested: &Requested, goes_on: bool) -> Option<Delivery> {
+    fn next(&self, requested: &Requested, goes_on: bool) -> Option<(Delivery, bool)> {
         let mut state = self.lock();
         state.settle();
         state.let_go(requested);
         if state.notes.is_empty() {
             return None;
         }
-        let mut delivery = std::mem::take(&mut state.notes);
-        delivery.has_next = goes_on && state.open > 0;
-        Some(delivery)
+        let has_next = goes_on && state.open > 0;
+        Some((std::mem::take(&mut state.notes), has_next))
     }
 
     fn finish(&self, number: u32, requested: &Requested, response: Response) {
@@ -979,7 +978,7 @@ mod tests {
             let groups = [vec![one.clone()], vec![one, other]];
             let add = |group: Vec<_>| outbox.lock().add_group(&[], &group, Around::Nothing);
             let numbers = groups.map(add);
-            assert_eq!(take().unwrap().pending.len(), 2);
+            assert_eq!(take().unwrap().0.pending.len(), 2);
             let finish = |number, response| outbox.finish(number, &requested, response);
             finish(numbers[0], text());
             assert!(take().is_none());
@@ -990,10 +989,10 @@ mod tests {
                 text()
             };
             finish(numbers[1], last);
-            let last = take().unwrap();
+            let (last, has_next) = take().unwrap();
             assert_eq!(last.incremental.len(), if fails { 0 } else { 2 });
             assert_eq!(last.completed.len(), 2);
-            assert!(!last.has_next && !requested.holds_enough(&limits));
+            assert!(!has_next && !requested.holds_enough(&limits));
             let state = outbox.lock();
             assert!(state.groups.is_empty() && state.fragments.is_empty());
             assert!(state.places.is_empty());
@@ -1034,7 +1033,7 @@ mod tests {
                 id: PartId::new(u32::MAX),
                 errors: vec![err],
             });
-            let text = serde_json::to_string(&Response::delivered(delivery)).unwrap();
+            let text = serde_json::to_string(&Response::from_delivery(delivery, false)).unwrap();
             assert!(text.len() <= MOST_AT_END, "{text}");
         }
         let expected = [

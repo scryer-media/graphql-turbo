@@ -370,7 +370,7 @@ impl QueryEnv {
         match self.limits_used() {
             Some(used) if more_comes => {
                 let extensions = &self.extensions;
-                self.with_limits_used(used, |used| extensions.first_limits_used(used));
+                self.with_limits_used(used, |used| extensions.limits_used_so_far(used));
             }
             Some(used) => self.tell_limits_used(used),
             None => {}

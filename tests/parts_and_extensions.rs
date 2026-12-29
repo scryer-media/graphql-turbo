@@ -109,7 +109,7 @@ fn a_response_in_place_of_the_first_is_the_only_one() {
 #[test]
 fn execute_tells_a_first_response_from_a_whole_one() {
     fn mark(response: Response) -> Response {
-        let more = response.delivery().map(|it| it.has_next);
+        let more = response.has_next();
         response.extension("more", value!(more))
     }
     let run = |request: Request| -> Vec<_> {
@@ -125,11 +125,11 @@ fn execute_tells_a_first_response_from_a_whole_one() {
     let query = "query($if: Boolean = true) { name ... @defer(if: $if) { works } }";
     let parts = Request::new(query).accept_parts();
     assert_eq!(run(parts), [Some(value!(true)), None]);
-    assert_eq!(run(Request::new(query)), [Some(Value::Null)]);
+    assert_eq!(run(Request::new(query)), [Some(value!(false))]);
     let off = Request::new(query)
         .accept_parts()
         .variables(Variables::from_value(value!({ "if": false })));
-    assert_eq!(run(off), [Some(Value::Null)]);
+    assert_eq!(run(off), [Some(value!(false))]);
 }
 
 /// The parts are dropped then, and not only kept from the client.
@@ -171,4 +171,24 @@ fn an_extension_may_change_the_data() {
     });
     assert!(all[0].starts_with(r#"{"data":{"name":"Bob","nums":[0]},"pending":[{"#));
     assert!(all.last().unwrap().ends_with(r#""hasNext":false}"#));
+}
+
+/// Whether there is another response is not a part of what an extension can change.
+#[test]
+fn a_changed_delivery_does_not_end_the_responses() {
+    let query = "{ name ... @defer { works } }";
+    let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+        .data(Ran::default())
+        .finish()
+        .unwrap();
+    let all = schema.execute_stream(Request::new(query).accept_parts());
+    let all = all.map(|mut response| {
+        if let Some(delivery) = response.delivery_mut() {
+            *delivery = delivery::Delivery::default();
+        }
+        (response.has_next(), text(&response))
+    });
+    let all: Vec<_> = all.collect().now_or_never().unwrap();
+    let first = r#"{"data":{"name":"Ada"},"hasNext":true}"#.to_string();
+    assert_eq!(all, [(true, first), (false, r#"{"hasNext":false}"#.into())]);
 }

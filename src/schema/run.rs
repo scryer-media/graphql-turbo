@@ -405,11 +405,11 @@ impl SchemaInner {
                     // Here, so that an extension sees whether it is the only response.
                     *left =
                         poll_fn(|cx| Poll::Ready(rest.take().and_then(|it| it.announce(cx)))).await;
-                    if let Some(delivery) = outbox.take(env, left.is_some()) {
-                        response.is_first_with(delivery);
+                    if let Some((delivery, has_next)) = outbox.take(env, left.is_some()) {
+                        response = response.with_delivery(delivery, has_next);
                     }
                 }
-                if !response.goes_on() {
+                if !response.has_next() {
                     *left = None;
                 }
                 env.tell_used(left.is_some());
@@ -436,13 +436,13 @@ impl SchemaInner {
                 }
                 match outbox.take(env, left.is_some()) {
                     None if left.is_some() => Poll::Pending,
-                    delivery => Poll::Ready(delivery.map(Response::delivered)),
+                    next => Poll::Ready(next.map(|(it, more)| Response::from_delivery(it, more))),
                 }
             });
             let Some(response) = next.await else {
                 return;
             };
-            goes_on = response.goes_on();
+            goes_on = response.has_next();
             if !goes_on {
                 env.tell_used(false);
             }

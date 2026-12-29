@@ -148,7 +148,7 @@ impl Extension for LimitReportExtension {
     }
 
     #[cfg(feature = "incremental-delivery")]
-    fn first_limits_used(&self, _: &ExtensionContext<'_>, usage: &LimitUsage<'_>) {
+    fn limits_used_so_far(&self, _: &ExtensionContext<'_>, usage: &LimitUsage<'_>) {
         self.put(Some(report(usage)));
     }
 }

@@ -734,8 +734,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The feature `incremental-delivery`, off by default: `@defer` and `@stream` for queries and
   mutations, after a draft of the specification. For a request with
   `Request::accept_parts`, `Schema::execute_stream` gives a response for what is there
-  first, and more for the rest. `Response::delivery` says which parts come later, what came
-  of them and whether there is another response. A subscription with `accept_parts` is refused with
+  first, and more for the rest. `Response::delivery` says which parts come later and what came
+  of them, and `Response::has_next` whether there is another response. An `Executor` that is
+  not a schema makes such responses with `Response::with_delivery` and
+  `Response::from_delivery`. A subscription with `accept_parts` is refused with
   `OPERATION_NOT_SUPPORTED`. Every other request has all of the answer in
   one response, as if the directives were not there: that is so for `Schema::execute`,
   `execute_batch` and the responses over HTTP and WebSockets. `Response::is_ok` is false if a
@@ -745,12 +747,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `delivery` says there that more come. If it returns another response, or
   one without data, that is the only one. The new
   `Extension::delivered` is called with each of the others, and `Extension::limits_used` is
-  called once, when the last part is done. `LimitReport` and `ApolloTracing` cover the first
+  called once, when the last part is done. `Extension::limits_used_so_far` has what the first
+  response used. `LimitReport` and `ApolloTracing` cover the first
   response, and `Logger` and `Tracing` tell the errors of all. Introspection and
   `Schema::sdl` list the two directives, and the SDL for federation leaves them out. The
   limits of a response are for all parts of an answer together, and the part that goes
   beyond one is completed with the error alone. Until all parts of an object or a list are
-  resolved, 256 bytes of `limit_response_bytes` for each are kept for that. A subscription can only have them with an `if` that is false when it runs. The rules of the
+  resolved, 256 bytes of `limit_response_bytes` for each are kept for that. A subscription
+  can only have them with an `if` that is false when it runs. The rules of the
   draft are checked: neither directive at the root of a mutation or a subscription, a
   `label` that is a string and there once in the document, `@stream` only on lists, and a
   streamed field not merged with another one. `ValidationMode::Fast` checks them as well,
