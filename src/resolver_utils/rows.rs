@@ -11,8 +11,6 @@ use std::{
 
 use graphql_turbo_value::__private::Mark;
 
-#[cfg(feature = "incremental-delivery")]
-use crate::apart::ON_HEAP;
 use crate::hash::HashMap;
 use crate::parser::__private::plan::{Plan, PlannedField, Source};
 #[cfg(all(feature = "incremental-delivery", feature = "dynamic-schema"))]
@@ -20,7 +18,6 @@ use crate::resolver_utils::container::OfNames;
 use crate::{
     Context, ContextBase, ContextSelectionSet, ErrorCode, JsonWriter, Positioned, QueryPathNode,
     QueryPathSegment, ServerError, ServerResult, Value,
-    apart::apart,
     budget::{
         KeptText,
         side_by_side::{Futures, Order, Siblings, SideBySide, resolve_all},
@@ -352,23 +349,20 @@ fn resolve_rows<'a>(items: Items<'a>, which: Option<&'a [u32]>, place: Place<'a>
         if may_batch(items, &scope, place.base.item) {
             match find_objects(items, which, count) {
                 Found::Objects(objects, rows, picks) => {
-                    let resolved = apart(|| {
-                        resolve_objects(
-                            &objects,
-                            rows,
-                            picks,
-                            &place,
-                            |scope, selection_set, object| {
-                                let plan =
-                                    scope.plan_of(selection_set, object.key(), || *object)?;
-                                #[cfg(feature = "incremental-delivery")]
-                                let plan =
-                                    scope.plan_with_room(plan, selection_set, (*object, count))?;
-                                Ok(plan)
-                            },
-                        )
-                    });
-                    return resolved.await;
+                    return resolve_objects(
+                        &objects,
+                        rows,
+                        picks,
+                        &place,
+                        |scope, selection_set, object| {
+                            let plan = scope.plan_of(selection_set, object.key(), || *object)?;
+                            #[cfg(feature = "incremental-delivery")]
+                            let plan =
+                                scope.plan_with_room(plan, selection_set, (*object, count))?;
+                            Ok(plan)
+                        },
+                    )
+                    .await;
                 }
                 Found::Made => {
                     let made: Vec<_> = (0..items.len()).map(|index| items.at(index)).collect();
@@ -974,7 +968,7 @@ async fn resolve_batch<'a>(batch: Batch<'a>, ctx: &'a Context<'a>) -> Column {
             return resolve_allowed(batch, asked, ctx).await;
         }
     }
-    apart(|| call_batch(batch, None, ctx)).await
+    call_batch(batch, None, ctx).await
 }
 
 /// The same once the guard refused some of the objects. `asked` has what it said of each.
@@ -1462,11 +1456,6 @@ impl<'r> Each<'r> for EachGuard<'r> {
 #[cfg(feature = "incremental-delivery")]
 const ROW: usize = size_of::<(ObjectRef<'_>, Cell, QueryPathNode<'_>, usize)>();
 
-/// What they have on the heap together because of [`apart`]: they are resolved by up to three
-/// such futures in each other.
-#[cfg(feature = "incremental-delivery")]
-pub(super) const ROWS_ON_HEAP: usize = 3 * ON_HEAP;
-
 /// Resolves objects of one type field by field: each field for all of them at
 /// once, and then their text.
 async fn resolve_objects<'a>(
@@ -1658,9 +1647,8 @@ fn resolve_together<'a>(
                 some: None,
                 nullable: false,
             };
-            let column = apart(|| resolve_objects(&objects, all, None, &place, |_, _, _| Ok(plan)));
-            let column = pin_here!(column);
-            let column = Staged::new(column);
+            let column = resolve_objects(&objects, all, None, &place, |_, _, _| Ok(plan));
+            let column: BoxColumn<'_> = Staged::new(Box::pin(column));
             if let Some(told) = finish_together(column, dues, &place).await {
                 told.run().await;
             }
@@ -1913,7 +1901,7 @@ impl<'a, 'r: 'a> OfObjects<'a, 'r> {
                 memory += note_told(env, Some(&path), plan.labels(), plan.groups());
             });
         }
-        let _memory = env.requested().hold_all(memory + ROWS_ON_HEAP);
+        let _memory = env.requested().hold_all(memory);
         drop(of_rows);
         give(env, column).await;
         let mut later = Later::new(env, Siblings::Items);
@@ -2064,7 +2052,7 @@ impl<'r> Futures for Columns<'r> {
                         distinct,
                         paths,
                     };
-                    return apart(|| resolve_batch(batch, &ctx)).await;
+                    return resolve_batch(batch, &ctx).await;
                 }
             }
             let mut kept = Rests::new();

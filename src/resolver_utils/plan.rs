@@ -468,10 +468,7 @@ impl<'a> WriteScope<'a> {
         self.query_env.later.as_ref()?;
         let groups = |later: &Later| memory_at_least(later.groups.len(), later.labels.len());
         let each = each + plan.later.as_ref().map_or(0, |later| groups(later));
-        let bytes = count
-            .saturating_mul(each)
-            .saturating_add(super::rows::ROWS_ON_HEAP);
-        Some(self.requested().hold_all(bytes))
+        Some(self.requested().hold_all(count.saturating_mul(each)))
     }
 
     /// Adds the fields of a selection set, each with the fragments that ask for it.

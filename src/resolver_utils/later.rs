@@ -21,7 +21,6 @@ use graphql_turbo_value::{Number, Value as Literal};
 
 use crate::{
     ContextSelectionSet, Name, QueryPathNode, Response, ServerResult, Value,
-    apart::apart,
     budget::{
         HeldMemory,
         side_by_side::{Begins, Futures, Order, Siblings, SideBySide},
@@ -284,8 +283,7 @@ pub(super) async fn resolve_group<'a, F: Form>(
     let env = ctx.query_env.part();
     let ctx = in_part(ctx, &env);
     let owner = PartOf { ctx: &ctx, plan };
-    let future = apart(|| resolve_form::<F, _>(owner, F::near(object), None).inside());
-    let future = std::pin::pin!(future);
+    let future = std::pin::pin!(resolve_form::<F, _>(owner, F::near(object), None).inside());
     if let Some(told) = finish_group(&env, Staged::new(future), due).await {
         told.run().await;
     }

@@ -46,7 +46,6 @@ use crate::{
 #[cfg(feature = "incremental-delivery")]
 use crate::{
     QueryEnv,
-    apart::apart,
     resolver_utils::{
         later::{Counted, Later, Streamed, in_part, response_of, stay_list},
         outbox::{DueStream, Settled},
@@ -901,7 +900,7 @@ async fn go_on<'a>(
     // Each of these is polled with little else on the stack: what is in it may be as deep as
     // the query.
     if let (Some(streamed), Some(due)) = (streamed, due) {
-        apart(|| send_items(&mut texts, &streamed, due, &mut later)).await;
+        send_items(&mut texts, &streamed, due, &mut later).await;
     } else {
         poll_fn(|cx| later.poll(cx)).await;
     }

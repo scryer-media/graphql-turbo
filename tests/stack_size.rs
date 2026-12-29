@@ -379,7 +379,9 @@ mod in_parts {
                 variables = serde_json::from_str(&json).unwrap();
             }
             let request = Request::new(query).variables(variables);
-            let (_, sent) = send(KIB, request, directives);
+            // The argument takes more than all else, see `deep_arguments_of_deep_queries`.
+            let kib = if last.contains("$nest") { 2048 } else { KIB };
+            let (_, sent) = send(kib, request, directives);
             assert_eq!(sent, expected, "{outer} {last}");
         }
     }
