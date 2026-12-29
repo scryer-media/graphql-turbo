@@ -15,18 +15,24 @@ use std::{
     time::Duration,
 };
 
+use bytes::Bytes;
 use futures_channel::mpsc;
-use futures_util::{Stream, StreamExt, stream, task::AtomicWaker};
+use futures_util::{
+    Stream, StreamExt,
+    stream::{self, BoxStream},
+    task::AtomicWaker,
+};
 use graphql_turbo::{
     Data, EmptyMutation, EmptySubscription, LimitMode, Object, ParseRequestError, Schema,
     Subscription, Value,
     http::{
         DEFAULT_CONNECTION_INIT_TIMEOUT, DEFAULT_KEEPALIVE_INTERVAL, DEFAULT_WRITE_TIMEOUT,
-        HttpResponse, IncomingRequest, OriginPolicy, RequestHead, RequestOptions, ResponseBody,
-        WebSocketConnection, WebSocketOptions, WebSocketProtocols, WebSocketRefusal,
-        WebSocketShutdown, WsCloseCode, WsClosed, WsFrame, WsMessage, WsTransport,
+        HttpResponse, IncomingRequest, MultipartResponseOptions, OriginPolicy, RequestHead,
+        RequestOptions, ResponseBody, WebSocketConnection, WebSocketOptions, WebSocketProtocols,
+        WebSocketRefusal, WebSocketShutdown, WsCloseCode, WsClosed, WsFrame, WsMessage,
+        WsTransport,
     },
-    runtime::TokioTimer,
+    runtime::{TokioSpawner, TokioTimer},
 };
 use tokio::{task::JoinHandle, time::Instant};
 
@@ -55,7 +61,10 @@ impl Query {
     }
 }
 
-/// Counts the subscriptions that run, which say nothing.
+/// What the long event is made of.
+const LONG: &str = "x";
+
+/// Counts the subscriptions that run.
 struct Silent(Arc<AtomicUsize>);
 
 struct Running(Arc<AtomicUsize>);
@@ -69,16 +78,36 @@ impl Drop for Running {
 #[Subscription]
 impl Silent {
     async fn silent(&self) -> impl Stream<Item = i32> + use<> {
-        self.0.fetch_add(1, Ordering::SeqCst);
-        let running = Running(self.0.clone());
-        stream::pending().map(move |value: i32| {
-            let _ = &running;
-            value
-        })
+        self.run(stream::pending())
+    }
+
+    /// One event that is sent in several pieces.
+    async fn long(&self) -> impl Stream<Item = String> + use<> {
+        self.run(stream::iter([LONG.repeat(40 * 1024)]).chain(stream::pending()))
+    }
+
+    /// Two events, each after 20 seconds.
+    async fn slow(&self) -> impl Stream<Item = i32> + use<> {
+        let events = stream::iter(0..2).then(|event| async move {
+            tokio::time::sleep(Duration::from_secs(20)).await;
+            event
+        });
+        self.run(events.chain(stream::pending()))
     }
 
     async fn numbers(&self) -> impl Stream<Item = i32> {
         stream::iter(0..2)
+    }
+}
+
+impl Silent {
+    fn run<S: Stream>(&self, events: S) -> impl Stream<Item = S::Item> + use<S> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        let running = Running(self.0.clone());
+        events.map(move |event| {
+            let _ = &running;
+            event
+        })
     }
 }
 
@@ -818,7 +847,8 @@ async fn ask<const N: usize>(
         Ok(mut exchange) => {
             exchange.data_mut().for_each(|data| data.insert(User("a")));
             let schema = Schema::new(Query, EmptyMutation, Silent(Arc::default())).unwrap();
-            exchange.execute(schema, TokioTimer::default()).await
+            let (spawner, timer) = (TokioSpawner::default(), TokioTimer::default());
+            exchange.execute(schema, spawner, timer).await
         }
         Err(refusal) => refusal.to_http(),
     }
@@ -835,6 +865,20 @@ async fn text(response: HttpResponse<ResponseBody>) -> String {
     String::from_utf8(body).unwrap()
 }
 
+const PREFLIGHT: (&str, &str) = ("x-graphql-turbo-preflight", "1");
+
+#[cfg(feature = "multipart")]
+#[tokio::test(start_paused = true)]
+async fn a_form_has_its_response() {
+    let body = "--x\r\ncontent-disposition: form-data; name=\"operations\"\r\n\r\n\
+        {\"query\":\"{ who }\"}\r\n\
+        --x\r\ncontent-disposition: form-data; name=\"map\"\r\n\r\n{}\r\n--x--\r\n";
+    let form = ("content-type", "multipart/form-data; boundary=x");
+    let response = ask(&head("POST", "", [form, PREFLIGHT]), body).await;
+    assert_eq!(response.status(), 200);
+    assert_eq!(text(response).await, r#"{"data":{"who":"a -"}}"#);
+}
+
 #[tokio::test(start_paused = true)]
 async fn requests_have_their_response() {
     const JSON: (&str, &str) = ("content-type", "application/json");
@@ -842,15 +886,10 @@ async fn requests_have_their_response() {
         "accept",
         r#"multipart/mixed;boundary="graphql";subscriptionSpec="1.0""#,
     );
-    const PREFLIGHT: (&str, &str) = ("x-graphql-turbo-preflight", "1");
     let who = r#"{"query":"{ who }"}"#;
     let list = format!("[{who},{who}]");
     let answer = r#"{"data":{"who":"a -"}}"#;
     let both = format!("[{answer},{answer}]");
-    let multipart = "--x\r\ncontent-disposition: form-data; name=\"operations\"\r\n\r\n\
-        {\"query\":\"{ who }\"}\r\n\
-        --x\r\ncontent-disposition: form-data; name=\"map\"\r\n\r\n{}\r\n--x--\r\n";
-    let form = ("content-type", "multipart/form-data; boundary=x");
     let none = ("x-other", "");
     for (head, body, status, expected) in [
         (
@@ -861,7 +900,6 @@ async fn requests_have_their_response() {
         ),
         (head("POST", "", [JSON, none]), who, 200, answer),
         (head("POST", "", [JSON, none]), &list, 200, &both),
-        (head("POST", "", [form, PREFLIGHT]), multipart, 200, answer),
     ] {
         let response = ask(&head, body).await;
         assert_eq!(response.status(), status, "{head:?}");
@@ -888,6 +926,151 @@ async fn requests_have_their_response() {
         let expected = format!(r#"{{"data":{{"numbers":{number}}}}}"#);
         assert!(parts.contains(&expected), "{parts}");
     }
+}
+
+/// A subscription whose events come as the parts of a body.
+struct InParts {
+    pieces: BoxStream<'static, Bytes>,
+    running: Arc<AtomicUsize>,
+}
+
+impl InParts {
+    async fn new(field: &str, options: MultipartResponseOptions) -> Self {
+        let head = head(
+            "POST",
+            "",
+            [
+                ("content-type", "application/json"),
+                (
+                    "accept",
+                    "multipart/mixed;boundary=graphql;subscriptionSpec=1.0",
+                ),
+            ],
+        );
+        let body = format!(r#"{{"query":"subscription {{ {field} }}"}}"#);
+        let body = || stream::iter([Ok(body.into())]).boxed();
+        let options = RequestOptions::default().multipart_response(options);
+        let request = IncomingRequest::new(&head, options, body).ok().unwrap();
+        let exchange = request
+            .exchange()
+            .await
+            .unwrap_or_else(|refusal| panic!("{:?}", refusal.error));
+        let running = Arc::new(AtomicUsize::new(0));
+        let schema = Schema::new(Query, EmptyMutation, Silent(running.clone())).unwrap();
+        let (spawner, timer) = (TokioSpawner::default(), TokioTimer::default());
+        let response = exchange.execute(schema, spawner, timer).await;
+        let ResponseBody::Stream(pieces) = response.into_body() else {
+            panic!("the body is no stream");
+        };
+        Self { pieces, running }
+    }
+
+    fn running(&self) -> usize {
+        self.running.load(Ordering::SeqCst)
+    }
+
+    /// Takes the pieces up to the one that ends with this.
+    async fn read_to(&mut self, end: &str) -> String {
+        let mut read = Vec::new();
+        while !read.ends_with(end.as_bytes()) {
+            assert!(read.len() < 100 * 1024, "{end:?} does not come");
+            let piece = tokio::time::timeout(DEFAULT_KEEPALIVE_INTERVAL * 2, self.pieces.next());
+            read.extend(piece.await.expect("nothing comes").expect("the body ended"));
+        }
+        String::from_utf8(read).unwrap()
+    }
+}
+
+const PART: &str = "\r\nContent-Type: application/json\r\n\r\n";
+const A_MOMENT: Duration = Duration::from_millis(1);
+
+#[tokio::test(start_paused = true)]
+async fn a_body_in_parts_ends_when_the_client_takes_nothing() {
+    let timeout = Duration::from_secs(5);
+    let options = MultipartResponseOptions::default();
+    for (options, timeout) in [
+        (options, DEFAULT_WRITE_TIMEOUT),
+        (options.write_timeout(timeout), timeout),
+        // The time is the same if there is nothing else to send.
+        (
+            options.write_timeout(timeout).keepalive_interval(None),
+            timeout,
+        ),
+    ] {
+        let mut body = InParts::new("long", options).await;
+        body.read_to(LONG).await;
+        assert_eq!(body.running(), 1);
+        tokio::time::sleep(timeout - A_MOMENT).await;
+        assert_eq!(body.running(), 1);
+        tokio::time::sleep(timeout + A_MOMENT * 2).await;
+        assert_eq!(body.running(), 0);
+        // There is no last boundary.
+        assert_eq!(body.pieces.next().await, None);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_client_can_have_all_the_time_to_take_a_part() {
+    let options = MultipartResponseOptions::default().write_timeout(None);
+    let mut body = InParts::new("long", options).await;
+    body.read_to(PART).await;
+    tokio::time::sleep(DEFAULT_WRITE_TIMEOUT * 10).await;
+    assert_eq!(body.running(), 1);
+    body.read_to("\r\n--graphql").await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_client_that_takes_a_part_slowly_stays() {
+    let options = MultipartResponseOptions::default().keepalive_interval(None);
+    let mut body = InParts::new("long", options).await;
+    let mut read = body.read_to(PART).await;
+    let mut pieces = 0;
+    while !read.ends_with("\r\n--graphql") {
+        tokio::time::sleep(DEFAULT_WRITE_TIMEOUT - A_MOMENT).await;
+        let piece = body.pieces.next().await.expect("the body ended");
+        read.push_str(std::str::from_utf8(&piece).unwrap());
+        pieces += 1;
+    }
+    assert!(pieces > 3, "{pieces}");
+    let event = LONG.repeat(40 * 1024);
+    let part = format!(r#"{{"payload":{{"data":{{"long":"{event}"}}}}}}"#);
+    assert_eq!(read, format!("--graphql{PART}{part}\r\n--graphql"));
+    assert_eq!(body.running(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_client_gets_a_part_when_there_is_nothing_else() {
+    let mut body = InParts::new("slow", MultipartResponseOptions::default()).await;
+    let start = Instant::now();
+    assert_eq!(body.read_to("--graphql").await, "--graphql");
+    for (seconds, part) in [
+        (20, r#"{"payload":{"data":{"slow":0}}}"#),
+        (40, r#"{"payload":{"data":{"slow":1}}}"#),
+        (70, "{}"),
+        (100, "{}"),
+        (130, "{}"),
+    ] {
+        let read = body.read_to("\r\n--graphql").await;
+        assert_eq!(read, format!("{PART}{part}\r\n--graphql"));
+        assert_eq!(start.elapsed().as_secs(), seconds, "{part}");
+    }
+    assert_eq!(body.running(), 1);
+}
+
+/// A server that waits for the next piece has sent the one before.
+#[tokio::test(start_paused = true)]
+async fn a_body_in_parts_can_wait_for_its_events() {
+    let options = MultipartResponseOptions::default().keepalive_interval(None);
+    let mut body = InParts::new("slow", options).await;
+    for _ in 0..2 {
+        body.read_to("\r\n--graphql").await;
+    }
+    let waited = tokio::time::timeout(DEFAULT_WRITE_TIMEOUT * 10, body.pieces.next()).await;
+    assert!(waited.is_err());
+    assert_eq!(body.running(), 1);
+    let running = body.running.clone();
+    drop(body);
+    assert_eq!(running.load(Ordering::SeqCst), 0);
 }
 
 /// The head of a request says enough to refuse it, and one with `GET` has no body.

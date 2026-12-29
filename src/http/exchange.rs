@@ -16,8 +16,9 @@ use http::{
 };
 
 use super::{
-    DEFAULT_KEEPALIVE_INTERVAL, HttpResponse, JsonBody, RequestOptions, RequestRefusal,
+    HttpResponse, JsonBody, MultipartResponseOptions, RequestOptions, RequestRefusal,
     RequestSource, ResponseFormat, accepts_multipart_mixed, check_request,
+    multipart_response::with_write_timeout,
     multipart_subscribe::{MIXED_CONTENT_TYPE, mixed_stream},
     parse_query_string, receive_batch_body,
     request_options::text,
@@ -25,7 +26,7 @@ use super::{
 };
 use crate::{
     AnyExecutor, BatchRequest, BatchResponse, Data, Executor, ParseRequestError, Request, Response,
-    runtime::Timer,
+    runtime::{Spawn, Timer},
 };
 
 /// What an HTTP request has before its body, in the types of no server.
@@ -89,7 +90,7 @@ pub enum ResponseBody {
 /// use graphql_turbo::{
 ///     EmptyMutation, EmptySubscription, Object, Schema,
 ///     http::{IncomingRequest, RequestHead, RequestOptions, ResponseBody},
-///     runtime::TokioTimer,
+///     runtime::{TokioSpawner, TokioTimer},
 /// };
 /// # struct Query;
 /// # #[Object]
@@ -107,7 +108,8 @@ pub enum ResponseBody {
 /// let body = || stream::iter([Ok(r#"{"query":"{ value }"}"#.into())]).boxed();
 /// let request = IncomingRequest::new(&head, RequestOptions::default(), body).unwrap();
 /// let exchange = request.exchange().await.unwrap();
-/// let response = exchange.execute(schema, TokioTimer::default()).await;
+/// let (spawner, timer) = (TokioSpawner::default(), TokioTimer::default());
+/// let response = exchange.execute(schema, spawner, timer).await;
 /// assert_eq!(response.status(), 200);
 /// let ResponseBody::Full(body) = response.into_body() else {
 ///     panic!("the client asked for no stream");
@@ -221,8 +223,9 @@ impl IncomingRequest {
     /// responses as parts, as those of one request are.
     pub async fn exchange(self) -> Result<Exchange, RequestRefusal> {
         if self.is_mixed {
+            let options = self.options.multipart_response;
             let request = self.single().await?;
-            Ok(Exchange(Kind::Mixed(Box::new(request))))
+            Ok(Exchange(Kind::Mixed(Box::new(request), options)))
         } else {
             Ok(Exchange(Kind::Json(self.batch().await?)))
         }
@@ -254,7 +257,7 @@ pub struct Exchange(Kind);
 enum Kind {
     Json(BatchRequest),
     /// The client takes the responses as the parts of a `multipart/mixed` body.
-    Mixed(Box<Request>),
+    Mixed(Box<Request>, MultipartResponseOptions),
 }
 
 impl Exchange {
@@ -262,7 +265,7 @@ impl Exchange {
     pub fn data_mut(&mut self) -> impl Iterator<Item = &mut Data> {
         let (batch, single) = match &mut self.0 {
             Kind::Json(batch) => (Some(batch), None),
-            Kind::Mixed(single) => (None, Some(&mut **single)),
+            Kind::Mixed(single, _) => (None, Some(&mut **single)),
         };
         let batch = batch.into_iter().flat_map(BatchRequest::iter_mut);
         batch.chain(single).map(|request| &mut request.data)
@@ -270,24 +273,41 @@ impl Exchange {
 
     /// Executes it. The response has all that is to be sent: the status, the headers and
     /// the body.
+    ///
+    /// The spawner and the timer are for a body that comes in parts, which has the
+    /// [`MultipartResponseOptions`]. Its [`write_timeout`] goes by when the server asks for
+    /// more of the body, so a server has to do that only when it has place for more.
+    ///
+    /// [`write_timeout`]: MultipartResponseOptions::write_timeout
     pub fn execute(
         self,
         executor: impl Executor,
+        spawner: impl Spawn + Send + 'static,
         timer: impl Timer,
     ) -> impl Future<Output = HttpResponse<ResponseBody>> + Send + 'static {
-        execute(self.0, executor.into_any(), Arc::new(timer))
+        let runtime = Runtime {
+            spawner: Box::new(spawner),
+            timer: Arc::new(timer),
+        };
+        execute(self.0, executor.into_any(), runtime)
     }
+}
+
+/// What a body in parts needs beside its responses.
+struct Runtime {
+    spawner: Box<dyn Spawn + Send>,
+    timer: Arc<dyn Timer>,
 }
 
 async fn execute(
     request: Kind,
     executor: AnyExecutor,
-    timer: Arc<dyn Timer>,
+    runtime: Runtime,
 ) -> HttpResponse<ResponseBody> {
     match request {
         Kind::Json(BatchRequest::Single(request)) => whole(executor.execute(request).await.into()),
         Kind::Json(batch) => whole(executor.execute_batch(batch).await),
-        Kind::Mixed(request) if request.queries_only => {
+        Kind::Mixed(request, options) if request.queries_only => {
             let mut response = executor.execute(*request).await;
             if !response.http_status().is_success() {
                 return whole(response.into());
@@ -297,10 +317,11 @@ async fn execute(
             mixed(
                 stream::once(future::ready(response)).boxed(),
                 headers,
-                timer,
+                &options,
+                runtime,
             )
         }
-        Kind::Mixed(request) => {
+        Kind::Mixed(request, options) => {
             // The protocol is that of subscriptions, whose events have a form of their own.
             #[cfg(feature = "incremental-delivery")]
             let mut request = request;
@@ -315,7 +336,8 @@ async fn execute(
                 (CACHE_CONTROL, HeaderValue::from_static("no-store")),
                 (VARY, HeaderValue::from_static("accept")),
             ]);
-            mixed(executor.execute_stream(*request, None), headers, timer)
+            let responses = executor.execute_stream(*request, None);
+            mixed(responses, headers, &options, runtime)
         }
     }
 }
@@ -327,10 +349,14 @@ fn whole(response: BatchResponse) -> HttpResponse<ResponseBody> {
 fn mixed(
     responses: BoxStream<'static, Response>,
     mut headers: HeaderMap,
-    timer: Arc<dyn Timer>,
+    options: &MultipartResponseOptions,
+    Runtime { spawner, timer }: Runtime,
 ) -> HttpResponse<ResponseBody> {
     headers.insert(CONTENT_TYPE, HeaderValue::from_static(MIXED_CONTENT_TYPE));
-    let parts = mixed_stream(responses, timer, DEFAULT_KEEPALIVE_INTERVAL);
+    let mut parts = mixed_stream(responses, timer.clone(), options.keepalive_interval);
+    if let Some(timeout) = options.write_timeout {
+        parts = with_write_timeout(parts, timeout, spawner, timer);
+    }
     let mut response = HttpResponse::new(ResponseBody::Stream(parts));
     *response.headers_mut() = headers;
     response

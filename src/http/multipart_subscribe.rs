@@ -35,7 +35,8 @@ static HEARTBEAT: Bytes = Bytes::from_static(b"{}");
 /// the only one: `{"payload":{"data":{"value":1}}}`. A response that says that the
 /// request was not taken, as one of a [`ParseRequestError`](crate::ParseRequestError)
 /// does, has the errors beside a `payload` of `null`, and is the last part. A part
-/// with `{}` says that the stream is still there.
+/// with `{}` says that the stream is still there, and is sent when there was no other
+/// for this time.
 ///
 /// The boundary after a part is sent with it, so that a client has the part at once.
 ///
@@ -48,13 +49,13 @@ pub fn create_multipart_mixed_stream<'a, T>(
 where
     T: Timer,
 {
-    mixed_stream(input.boxed(), Arc::new(timer), heartbeat_interval)
+    mixed_stream(input.boxed(), Arc::new(timer), Some(heartbeat_interval))
 }
 
 /// What a stream has while it waits for a response.
 struct Mixed<'a> {
     input: BoxStream<'a, Response>,
-    heartbeat: Interval,
+    heartbeat: Option<Interval>,
     /// Whether an error of the transport was sent, after which nothing comes.
     is_over: bool,
 }
@@ -66,23 +67,30 @@ impl Mixed<'_> {
             return Poll::Ready(None);
         }
         if let Poll::Ready(response) = self.input.poll_next_unpin(cx) {
+            // It starts again when there is something to wait for.
+            if let Some(heartbeat) = &mut self.heartbeat {
+                heartbeat.stop();
+            }
             return Poll::Ready(response.map(|response| {
                 self.is_over = response.is_transport_error();
                 Bytes::from(response.into_event_text())
             }));
         }
-        self.heartbeat.poll(cx).map(|()| Some(HEARTBEAT.clone()))
+        let Some(heartbeat) = &mut self.heartbeat else {
+            return Poll::Pending;
+        };
+        heartbeat.poll(cx).map(|()| Some(HEARTBEAT.clone()))
     }
 }
 
 pub(super) fn mixed_stream<'a>(
     input: BoxStream<'a, Response>,
     timer: Arc<dyn Timer>,
-    heartbeat_interval: Duration,
+    heartbeat_interval: Option<Duration>,
 ) -> BoxStream<'a, Bytes> {
     let mut mixed = Mixed {
         input,
-        heartbeat: Interval::new(timer, heartbeat_interval),
+        heartbeat: heartbeat_interval.map(|interval| Interval::new(timer, interval)),
         is_over: false,
     };
     let bodies = stream::poll_fn(move |cx| mixed.poll(cx));

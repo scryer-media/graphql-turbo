@@ -22,8 +22,11 @@ mod tokio {
     ///
     /// We use this abstraction across the crate for spawning tasks onto the
     /// runtime
+    ///
+    /// The default one has no runtime of its own. It takes the one that it is called in.
+    #[derive(Default)]
     pub struct TokioSpawner {
-        handle: Handle,
+        handle: Option<Handle>,
     }
 
     impl TokioSpawner {
@@ -38,13 +41,19 @@ mod tokio {
 
         /// Construct a spawner with a handle of a specific runtime
         pub fn with_handle(handle: Handle) -> Self {
-            Self { handle }
+            Self {
+                handle: Some(handle),
+            }
         }
     }
 
     impl Spawn for TokioSpawner {
         fn spawn_obj(&self, future: FutureObj<'static, ()>) -> Result<(), SpawnError> {
-            self.handle.spawn(future);
+            let handle = match &self.handle {
+                Some(handle) => handle,
+                None => &Handle::try_current().map_err(|_| SpawnError::shutdown())?,
+            };
+            handle.spawn(future);
             Ok(())
         }
     }

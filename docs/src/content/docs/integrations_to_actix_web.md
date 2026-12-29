@@ -171,4 +171,35 @@ async fn index_ws(
 
 [WebSockets](websockets.md) has the protocols, the limits and the `WebSocketOptions` that change them. By default, only a web page of the same host can open a connection: see [pages of other sites](websockets.md#pages-of-other-sites).
 
-`GraphQL` also runs subscriptions, over HTTP. A client that prefers `multipart/mixed;boundary=graphql;subscriptionSpec=1.0` in its `Accept` header to the types of JSON gets each event as a part of the response, with the result as the `payload`: `{"payload":{"data":{"value":1}}}`. The answer to a query has one such part.
+`GraphQL` also runs subscriptions, over HTTP. A client that prefers `multipart/mixed;boundary=graphql;subscriptionSpec=1.0` in its `Accept` header to the types of JSON gets each event as a part of the response, with the result as the `payload`: `{"payload":{"data":{"value":1}}}`. The answer to a query has one such part. [Responses in parts](http_requests.md#responses-in-parts) has the timers of these.
+
+## Clients that leave
+
+A server that sends responses in parts should set `h1_allow_half_closed(false)`:
+
+```rust,no_run
+# extern crate graphql_turbo_actix_web;
+# extern crate graphql_turbo;
+# extern crate actix_web;
+# use graphql_turbo::*;
+# struct Query;
+# #[Object]
+# impl Query { async fn version(&self) -> &str { "1.0" } }
+use actix_web::{web, App, HttpServer};
+use graphql_turbo_actix_web::GraphQL;
+
+# async fn serve() -> std::io::Result<()> {
+let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+HttpServer::new(move || {
+    App::new().service(web::resource("/graphql").to(GraphQL::new(schema.clone())))
+})
+.h1_allow_half_closed(false)
+.bind("127.0.0.1:8000")?
+.run()
+.await
+# }
+```
+
+By default, actix-web takes a client that closes its connection for one that has only sent its last request and still reads. The operation then runs on until the server writes to that connection and fails. With `false`, the operation ends as soon as the client leaves.
+
+Without this setting, the part that is sent when there was nothing else for 30 seconds bounds how long that takes. `MultipartResponseOptions::keepalive_interval` sets a shorter interval. The setting is one of `HttpServer`, so the integration cannot make it for you. It is for HTTP/1 only.

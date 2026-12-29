@@ -171,4 +171,35 @@ async fn index_ws(
 
 协议、限制以及改变它们的 `WebSocketOptions` 见 [WebSocket](websockets.md)。默认只有同一主机的网页可以建立连接，见[其他网站的页面](websockets.md#其他网站的页面)。
 
-`GraphQL` 也可以通过 HTTP 执行订阅。如果客户端在 `Accept` 头中优先选择 `multipart/mixed;boundary=graphql;subscriptionSpec=1.0` 而不是 JSON 类型，每个事件就作为响应的一个部分发送，结果在 `payload` 中：`{"payload":{"data":{"value":1}}}`。查询的响应只有一个这样的部分。
+`GraphQL` 也可以通过 HTTP 执行订阅。如果客户端在 `Accept` 头中优先选择 `multipart/mixed;boundary=graphql;subscriptionSpec=1.0` 而不是 JSON 类型，每个事件就作为响应的一个部分发送，结果在 `payload` 中：`{"payload":{"data":{"value":1}}}`。查询的响应只有一个这样的部分。这种响应的计时器见[分部分的响应](http_requests.md#分部分的响应)。
+
+## 离开的客户端
+
+发送分部分响应的服务器应当设置 `h1_allow_half_closed(false)`：
+
+```rust,no_run
+# extern crate graphql_turbo_actix_web;
+# extern crate graphql_turbo;
+# extern crate actix_web;
+# use graphql_turbo::*;
+# struct Query;
+# #[Object]
+# impl Query { async fn version(&self) -> &str { "1.0" } }
+use actix_web::{web, App, HttpServer};
+use graphql_turbo_actix_web::GraphQL;
+
+# async fn serve() -> std::io::Result<()> {
+let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+HttpServer::new(move || {
+    App::new().service(web::resource("/graphql").to(GraphQL::new(schema.clone())))
+})
+.h1_allow_half_closed(false)
+.bind("127.0.0.1:8000")?
+.run()
+.await
+# }
+```
+
+默认情况下，actix-web 认为关闭连接的客户端只是发送完了最后一个请求，仍在读取。于是操作继续运行，直到服务器向该连接写入并失败。设置为 `false` 时，客户端一离开操作就结束。
+
+没有这项设置时，30 秒没有其他内容就会发送的那个部分限制了这需要多久。`MultipartResponseOptions::keepalive_interval` 可以设置更短的间隔。这是 `HttpServer` 的设置，因此集成无法替你完成。它只用于 HTTP/1。
