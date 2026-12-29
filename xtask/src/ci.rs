@@ -548,10 +548,12 @@ fn few_features() -> bool {
             ROOT,
             &["--benches", "--features", PARTS_FEATURE],
         ])
-        // Elsewhere it is there with all others, and it has code for `dynamic-schema`.
+        // Elsewhere it is there with all others, and it has code for `dynamic-schema`. The
+        // plan of a document is in the parser, which has tests of its own.
         & cargo(&[
             &["nextest", "run"],
             ROOT,
+            &["-p", "graphql-turbo-parser"],
             &["--features", PARTS_FEATURE, "--no-fail-fast"],
         ])
         & cargo(&[
