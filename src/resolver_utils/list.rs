@@ -46,8 +46,9 @@ use crate::{
 #[cfg(feature = "incremental-delivery")]
 use crate::{
     QueryEnv,
+    apart::apart,
     resolver_utils::{
-        later::{Counted, Later, Streamed, response_of, stay_list},
+        later::{Counted, Later, Streamed, in_part, response_of, stay_list},
         outbox::{DueStream, Settled},
         stage::{Left, Rest, Until, may_have_text},
     },
@@ -885,39 +886,57 @@ fn stay<'a>(
         ..*texts
     };
     let env = texts.ctx.query_env;
-    let rest = async move { go_on(value?, next, streamed).await };
+    let rest = go_on(value, next, streamed);
     Some(Box::pin(Counted::new(env, 0, rest)))
 }
 
 #[cfg(feature = "incremental-delivery")]
 async fn go_on<'a>(
-    value: Value,
-    texts: ItemTexts<'a>,
+    value: ServerResult<Value>,
+    mut texts: ItemTexts<'a>,
     streamed: Option<Box<Streamed<'a>>>,
 ) -> ServerResult<Value> {
+    let mut later = left_of(&mut texts);
+    let due = stay_list(texts.ctx, value?, streamed.as_deref(), &mut later).await;
+    // Each of these is polled with little else on the stack: what is in it may be as deep as
+    // the query.
+    if let (Some(streamed), Some(due)) = (streamed, due) {
+        apart(|| send_items(&mut texts, &streamed, due, &mut later)).await;
+    } else {
+        poll_fn(|cx| later.poll(cx)).await;
+    }
+    Ok(Value::Null)
+}
+
+/// What is left of the items that are in the text.
+#[cfg(feature = "incremental-delivery")]
+#[inline(never)]
+fn left_of<'a>(texts: &mut ItemTexts<'a>) -> Later<'a> {
+    let mut later = Later::new(texts.ctx.query_env, Siblings::Items);
+    let kept = std::mem::take(&mut texts.kept);
+    kept.into_all().for_each(|(_, item)| later.add(item));
+    later
+}
+
+/// Sends the items of a stream, and goes on with what is left of the list.
+#[cfg(feature = "incremental-delivery")]
+async fn send_items<'a>(
+    texts: &mut ItemTexts<'a>,
+    streamed: &Streamed<'a>,
+    due: DueStream<'a>,
+    later: &mut Later<'a>,
+) {
     let ItemTexts {
         all,
         ctx,
         field,
         told,
         hooks,
-        kept,
         ..
-    } = texts;
-    let mut later = Later::new(ctx.query_env, Siblings::Items);
-    kept.into_all().for_each(|(_, item)| later.add(item));
-    let due = stay_list(ctx, value, streamed.as_deref(), &mut later).await;
-    let (Some(streamed), Some(due)) = (streamed, due) else {
-        poll_fn(|cx| later.poll(cx)).await;
-        return Ok(Value::Null);
-    };
+    } = *texts;
     // The errors of these are not those of the response.
     let env = ctx.query_env.part();
-    let ctx = ContextSelectionSet {
-        query_env: &env,
-        ..ctx.clone()
-    };
-    let ctx = &ctx;
+    let ctx = &in_part(ctx, &env);
     let scope = WriteScope::new(ctx);
     let first = streamed.initial;
     let texts = ItemTexts {
@@ -964,7 +983,6 @@ async fn go_on<'a>(
         }
     })
     .await;
-    Ok(Value::Null)
 }
 
 #[cfg(feature = "incremental-delivery")]

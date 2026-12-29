@@ -387,6 +387,38 @@ fn a_part_in_a_part() {
     });
 }
 
+/// What would be in more than 16 others is not left for later, and comes with the last one.
+#[test]
+fn parts_in_too_many_others() {
+    for (times, inside, data) in [
+        (
+            15,
+            "child { id ... @defer { slow ... @defer { other } } }",
+            r#""child":{"id":10,"slow":"slow10","other":"other10"}"#,
+        ),
+        (16, "nums @stream", r#""nums":[0,1]"#),
+    ] {
+        let mut query = inside.to_owned();
+        for at in (1..=times).rev() {
+            query = format!("a{at}: id ... @defer {{ {query} }}");
+        }
+        each(&format!("{{ node(id: 1) {{ {query} }} }}"), |mut run| {
+            run.gates.open("slow10");
+            run.gates.open("other10");
+            let all: Vec<_> = std::iter::from_fn(|| run.next()).collect();
+            assert_eq!(all.len(), times + 1);
+            let id = times - 1;
+            assert_eq!(
+                all[times],
+                format!(
+                    r#"{{"incremental":[{{"id":"{id}","data":{{{data}}}}}],"completed":[{{"id":"{id}"}}],"hasNext":false}}"#
+                )
+            );
+            run.ends();
+        });
+    }
+}
+
 /// Each field is resolved once, and sent with the first fragment that has all of its own.
 #[test]
 fn fragments_with_the_same_field() {

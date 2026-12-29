@@ -430,7 +430,8 @@ impl<'a> WriteScope<'a> {
     /// The plan for `count` objects like this one, which has something left for later. Each
     /// that goes on keeps memory until all of it is sent, and cannot wait for room, as what
     /// it is in waits for its text. So once the request has as much as it may, the client
-    /// gets the fields at once, which it has to be ready for.
+    /// gets the fields at once, which it has to be ready for. The same is so if they would be
+    /// in too many others.
     #[cfg(feature = "incremental-delivery")]
     #[cold]
     #[inline(never)]
@@ -444,7 +445,9 @@ impl<'a> WriteScope<'a> {
             return Ok(plan);
         };
         let bytes = count.saturating_mul(memory_at_least(later.groups.len(), later.labels.len()));
-        if self.requested().has_room_for(bytes, self.limits()) {
+        if self.query_env.has_room_for_parts(later.depth)
+            && self.requested().has_room_for(bytes, self.limits())
+        {
             return Ok(plan);
         }
         later.at_once(|| {
@@ -465,7 +468,10 @@ impl<'a> WriteScope<'a> {
         self.query_env.later.as_ref()?;
         let groups = |later: &Later| memory_at_least(later.groups.len(), later.labels.len());
         let each = each + plan.later.as_ref().map_or(0, |later| groups(later));
-        Some(self.requested().hold_all(count.saturating_mul(each)))
+        let bytes = count
+            .saturating_mul(each)
+            .saturating_add(super::rows::ROWS_ON_HEAP);
+        Some(self.requested().hold_all(bytes))
     }
 
     /// Adds the fields of a selection set, each with the fragments that ask for it.

@@ -112,10 +112,10 @@ pub(crate) struct Counters {
     looked_at: AtomicU32,
     /// Whether the response is made. That of a batch does not tell this.
     is_made: AtomicBool,
-    /// Whether this is for a part of an answer, which has errors of its own. All else counts
-    /// where the answer does.
+    /// How many parts of an answer are in each other down to the one that this is for, which
+    /// has errors of its own. All else counts where the answer does. None for the answer.
     #[cfg(feature = "incremental-delivery")]
-    is_part: bool,
+    parts: u8,
 }
 
 /// Counts for one request for as long as it goes on, over all events of a subscription.

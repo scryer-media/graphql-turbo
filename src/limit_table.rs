@@ -152,8 +152,8 @@ macro_rules! limit_table {
                 //
                 // In `SafeMax`: the default. The levels of fragments are not there any more
                 // when a field runs, but while the document is read and checked: up to 7.4
-                // KiB each without optimizations. Those of fragments with `@defer` are, with
-                // up to 6 KiB each.
+                // KiB each without optimizations. Those of fragments with `@defer` are, but no
+                // more than 16 of them, see `MOST_PARTS`.
                 number nested_selections = 128, safe 128, most MOST_NESTED_SELECTIONS;
                 /// Set how many selection sets can be in each other, of fields, of inline fragments
                 /// and of fragments that are spread. (default: 128)

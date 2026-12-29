@@ -149,6 +149,8 @@ pub struct Later {
     pub labels: Vec<Option<Arc<str>>>,
     /// Those of the object, in the order of the query.
     pub groups: Vec<Group>,
+    /// How many of the groups are in each other at most.
+    pub depth: usize,
     /// See [`Later::at_once`].
     at_once: OnceLock<Box<Plan>>,
 }
@@ -158,7 +160,12 @@ impl Later {
     /// With the plans of the groups.
     #[must_use]
     pub fn new(labels: Vec<Option<Arc<str>>>, groups: Vec<Group>) -> Self {
+        let inside = groups.iter().map(|group| match &group.plan.later {
+            Some(later) => later.depth.saturating_add(1),
+            None => 1,
+        });
         Self {
+            depth: inside.max().unwrap_or(0),
             labels,
             groups,
             at_once: OnceLock::new(),

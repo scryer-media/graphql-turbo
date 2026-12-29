@@ -21,6 +21,7 @@ use graphql_turbo_value::{Number, Value as Literal};
 
 use crate::{
     ContextSelectionSet, Name, QueryPathNode, Response, ServerResult, Value,
+    apart::apart,
     budget::{
         HeldMemory,
         side_by_side::{Begins, Futures, Order, Siblings, SideBySide},
@@ -167,7 +168,7 @@ impl<'a> Later<'a> {
 
     /// Lets each of those that were added tell the client of what is left of it, and goes
     /// on with them after that.
-    pub(super) async fn run(mut self) {
+    pub(super) async fn run(&mut self) {
         poll_fn(|cx| {
             self.announce(cx);
             Poll::Ready(())
@@ -201,21 +202,33 @@ pub(super) fn stay_object<'a, F: Form>(
     kept: Rests<'a>,
     more: usize,
 ) -> Pinned<dyn Future<Output = ()> + Send + 'a> {
-    let env = ctx.query_env;
+    // What is in it may be as deep as the query, so what begins it is not on the stack then.
     let rest = async move {
-        let mut later = Later::new(env, Siblings::Fields);
-        kept.into_all().for_each(|((), rest)| later.add(rest));
-        if !groups.is_empty() {
-            let dues = add_groups(env, ctx.path_node.as_ref(), groups);
-            let parts = groups.iter().zip(dues).map(move |(group, due)| {
-                let part = resolve_group::<F>(ctx, object, &group.plan, due);
-                Told::part(env, pin(part))
-            });
-            later.add_parts(groups.len(), parts);
-        }
+        let mut later = begin_object::<F>(ctx, object, groups, kept);
         later.run().await;
     };
-    pin(Counted::new(env, more, rest))
+    pin(Counted::new(ctx.query_env, more, rest))
+}
+
+#[inline(never)]
+fn begin_object<'a, F: Form>(
+    ctx: &'a ContextSelectionSet<'a>,
+    object: F::Object<'a>,
+    groups: &'a [Group],
+    kept: Rests<'a>,
+) -> Later<'a> {
+    let env = ctx.query_env;
+    let mut later = Later::new(env, Siblings::Fields);
+    kept.into_all().for_each(|((), rest)| later.add(rest));
+    if !groups.is_empty() {
+        let dues = add_groups(env, ctx.path_node.as_ref(), groups);
+        let parts = groups.iter().zip(dues).map(move |(group, due)| {
+            let part = resolve_group::<F>(ctx, object, &group.plan, due);
+            Told::part(env, pin(part))
+        });
+        later.add_parts(groups.len(), parts);
+    }
+    later
 }
 
 /// A group of fields of an object, with a plan of its own.
@@ -269,23 +282,46 @@ pub(super) async fn resolve_group<'a, F: Form>(
     due: DueGroup<'a>,
 ) {
     let env = ctx.query_env.part();
-    let ctx = ContextSelectionSet {
-        query_env: &env,
-        ..ctx.clone()
-    };
+    let ctx = in_part(ctx, &env);
     let owner = PartOf { ctx: &ctx, plan };
-    let future = std::pin::pin!(resolve_form::<F, _>(owner, F::near(object), None).inside());
-    let (result, rest) = Staged::new(future).first(&env).await;
-    let response = response_of(&env, result);
+    let future = apart(|| resolve_form::<F, _>(owner, F::near(object), None).inside());
+    let future = std::pin::pin!(future);
+    if let Some(told) = finish_group(&env, Staged::new(future), due).await {
+        told.run().await;
+    }
+}
+
+/// The same context in a part, which has an environment of its own.
+#[inline(never)]
+pub(super) fn in_part<'a>(
+    ctx: &ContextSelectionSet<'a>,
+    env: &'a QueryEnv,
+) -> ContextSelectionSet<'a> {
+    ContextSelectionSet {
+        query_env: env,
+        ..ctx.clone()
+    }
+}
+
+/// Gives what a group came to, and what is left of it. This is not on the stack any more
+/// below that.
+async fn finish_group<P>(
+    env: &QueryEnv,
+    group: Staged<P>,
+    due: DueGroup<'_>,
+) -> Option<Announced<P>>
+where
+    P: Future<Output = ServerResult<Value>> + Unpin,
+{
+    let (result, rest) = group.first(env).await;
+    let response = response_of(env, result);
     // Without data there is nothing for the rest to be in.
     let rest = rest.filter(|_| response.data != Value::Null);
     let dues = [due];
     let told = tell(rest, |run| within_groups(&dues, run)).await;
     let [due] = dues;
     due.finish(response);
-    if let Some(told) = told {
-        told.run().await;
-    }
+    told
 }
 
 /// Lets what is left of something say what there is in it, before that is finished. `within`
@@ -355,7 +391,7 @@ impl<'a> Streamed<'a> {
             return None;
         }
         // As for an object, see `WriteScope::plan_with_room`.
-        if !env.requested().has_room_for(0, &env.limits) {
+        if !(env.has_room_for_parts(1) && env.requested().has_room_for(0, &env.limits)) {
             return None;
         }
         *items = all.first(initial);
