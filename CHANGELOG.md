@@ -418,6 +418,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   any time to answer.
 - An operation that a WebSocket client ends while it waits for the answers of another one, by
   `limit_response_bytes`, leaves nothing behind in the connection.
+- `http::IncomingRequest` does not poll a body again after its end, which it could do when it
+  refused a request.
 - axum: a client that still sends the body of a request when it is refused gets the answer,
   for example status 413 for a body that is too long, or 415 for a wrong content type. With
   HTTP/1 the connection was closed at once, so the client could see a broken connection

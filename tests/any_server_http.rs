@@ -6,7 +6,7 @@
 //! What the responses over HTTP are with every integration, on a server that is only in
 //! memory.
 
-use std::{future, time::Duration};
+use std::{future, task::Poll, time::Duration};
 
 use futures_util::{FutureExt, Stream, StreamExt, future::BoxFuture, stream};
 use graphql_turbo::{
@@ -707,6 +707,48 @@ fn the_input_is_not_in_a_refusal() {
         let expected = format!(r#"{{"errors":[{{"message":"{message}"#);
         assert!(body.starts_with(&expected), "{body}");
         assert!(!body.contains("hunter2"), "{body}");
+    }
+}
+
+/// A body that was read to its end is not asked again when the request is refused, and there
+/// is no rest of it.
+#[test]
+fn a_body_that_ended_is_left_alone() {
+    let form =
+        "--b\r\ncontent-disposition: form-data; name=\"operations\"\r\n\r\n{hunter2\r\n--b--\r\n";
+    let too_early = "--b\r\ncontent-disposition: form-data; name=\"operations\"\r\n\r\n{";
+    for (content_type, body) in [
+        (JSON, ""),
+        (JSON, "{hunter2"),
+        ("text/plain", "{hunter2"),
+        (MULTIPART, ""),
+        (MULTIPART, form),
+        (MULTIPART, too_early),
+    ] {
+        let head = RequestHead {
+            method: "POST",
+            query: "",
+            authority: None,
+            headers: [
+                ("content-type", content_type),
+                ("x-graphql-turbo-preflight", "1"),
+            ],
+        };
+        let pieces = || {
+            let mut pieces = [Some(Ok(body.into())), None].into_iter();
+            let next = move |_: &mut std::task::Context<'_>| {
+                Poll::Ready(pieces.next().expect("asked after its end"))
+            };
+            stream::poll_fn(next).boxed()
+        };
+        let request = async {
+            let options = RequestOptions::default();
+            IncomingRequest::with_rest(&head, options, pieces, |_| panic!("nothing is left"))?
+                .batch()
+                .await
+        };
+        let refused = request.now_or_never().unwrap();
+        assert!(refused.is_err(), "{content_type} {body}");
     }
 }
 

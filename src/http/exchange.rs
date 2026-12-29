@@ -8,7 +8,7 @@ use std::{future::Future, io, sync::Arc};
 use bytes::Bytes;
 use futures_util::{
     StreamExt, TryStreamExt, future,
-    stream::{self, BoxStream},
+    stream::{self, BoxStream, Fuse},
 };
 use http::{
     HeaderMap, HeaderValue,
@@ -133,10 +133,10 @@ pub struct IncomingRequest {
 
 enum Source {
     QueryString(BatchRequest),
-    Json(RequestBody),
+    Json(Fuse<RequestBody>),
     Multipart {
         content_type: Option<String>,
-        body: RequestBody,
+        body: Fuse<RequestBody>,
         /// Whether the client waits to be asked for it.
         waits: bool,
     },
@@ -146,7 +146,7 @@ enum Source {
 fn source(
     head: &RequestHead<'_, impl RequestHeaders>,
     options: &RequestOptions,
-    body: &mut Option<impl FnOnce() -> RequestBody>,
+    body: &mut Option<impl FnOnce() -> Fuse<RequestBody>>,
 ) -> Result<(ResponseFormat, Source), RequestRefusal> {
     let headers = || head.headers.iter();
     let format = response_format(values(headers(), "accept"), options)?;
@@ -154,7 +154,7 @@ fn source(
     let from = check_request(head.method, headers(), options).map_err(refuse)?;
     let mut body = || match body.take() {
         Some(body) => body(),
-        None => stream::empty().boxed(),
+        None => stream::empty().boxed().fuse(),
     };
     let source = match from {
         RequestSource::QueryString => {
@@ -172,7 +172,7 @@ fn source(
 }
 
 /// Gives `rest` what is left of the body of a request that is refused, if anything is.
-fn hand_over(body: RequestBody, limit: usize, rest: fn(RestOfBody)) {
+fn hand_over(body: Fuse<RequestBody>, limit: usize, rest: fn(RestOfBody)) {
     if let Some(left) = RestOfBody::of(body, limit) {
         rest(left);
     }
@@ -263,7 +263,7 @@ impl IncomingRequest {
         body: impl FnOnce() -> RequestBody,
         rest: Option<fn(RestOfBody)>,
     ) -> Result<Self, RequestRefusal> {
-        let mut body = Some(body);
+        let mut body = Some(|| body().fuse());
         match source(head, &options, &mut body) {
             Ok((format, source)) => Ok(Self {
                 format,
@@ -359,7 +359,7 @@ impl IncomingRequest {
 }
 
 async fn read_json(
-    body: &mut RequestBody,
+    body: &mut Fuse<RequestBody>,
     options: &RequestOptions,
 ) -> Result<BatchRequest, ParseRequestError> {
     let mut json = JsonBody::default();
