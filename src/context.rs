@@ -243,6 +243,16 @@ impl QueryEnv {
         self.1 = Some(Arc::default());
     }
 
+    /// Whether the answer to the request is in parts. If so, an answer that is not the one of
+    /// the request is a part. If not it is an event: a subscription has nothing for later.
+    #[inline]
+    fn is_in_parts(&self) -> bool {
+        #[cfg(feature = "incremental-delivery")]
+        return self.later().is_some();
+        #[cfg(not(feature = "incremental-delivery"))]
+        false
+    }
+
     #[inline]
     fn answer(&self) -> &Answer {
         self.1.as_deref().unwrap_or(&self.0.answer)
@@ -252,7 +262,7 @@ impl QueryEnv {
     #[inline]
     fn own_counters(&self) -> &Counters {
         match self.1.as_deref() {
-            Some(event) if !event.is_part() => &event.counters,
+            Some(event) if !self.is_in_parts() => &event.counters,
             _ => &self.0.answer.counters,
         }
     }
@@ -262,7 +272,7 @@ impl QueryEnv {
     #[inline]
     pub(crate) fn meter(&self) -> Meter<'_> {
         if let Some(event) = &self.1
-            && !event.is_part()
+            && !self.is_in_parts()
         {
             return Meter::new(&event.counters, &self.0.requested);
         }
@@ -343,7 +353,7 @@ impl QueryEnv {
     /// first response, or of an event, is the only one of its kind.
     #[cfg(feature = "incremental-delivery")]
     pub(crate) fn note_failure(&self, error: &ServerError) {
-        if self.answer().is_part() {
+        if self.1.is_some() && self.is_in_parts() {
             self.counters().note_error(error);
         }
     }
