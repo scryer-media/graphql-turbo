@@ -156,7 +156,7 @@ fn tell_error(options: TellOptions, err: &ServerError) {
 }
 
 fn tell_errors(options: TellOptions, response: &Response) {
-    for err in &response.errors {
+    for err in response.all_errors() {
         tell_error(options, err);
     }
 }

@@ -395,9 +395,12 @@ impl SchemaInner {
                 if let Err(ty) = self.root(env) {
                     return no_root(ty);
                 }
-                let result;
-                (result, *rest) = future.first(env).await;
-                response_of(env, result)
+                let (result, left) = future.first(env).await;
+                let response = response_of(env, result);
+                // Without data there is nothing for the rest to be in.
+                *rest = left.filter(|_| response.data != Value::Null);
+                env.tell_used(rest.is_some());
+                response
                     .http_headers(env.take_http_headers())
                     .cache_control(cache_control)
             };
@@ -405,8 +408,6 @@ impl SchemaInner {
                 .execute(env.prepared.name.as_deref(), execute)
                 .await
         };
-        // Without data there is nothing for the rest to be in.
-        let rest = rest.filter(|_| response.data != Value::Null);
         let Some(rest) = rest else {
             return send(response).await;
         };
@@ -418,8 +419,15 @@ impl SchemaInner {
             response.is_first_with(delivery);
         }
         let mut next = Some(response);
+        let mut is_first = true;
         while let Some(response) = next {
             let has_next = response.delivery().is_some_and(|it| it.has_next);
+            if !has_next {
+                env.tell_used(false);
+            }
+            if !std::mem::take(&mut is_first) {
+                env.extensions.delivered(&response);
+            }
             send(response).await;
             if !has_next {
                 return;

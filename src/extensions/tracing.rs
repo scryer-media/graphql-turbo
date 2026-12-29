@@ -138,7 +138,7 @@ struct TracingExtension {
 }
 
 fn tell_errors(options: TellOptions, response: &Response) {
-    for err in &response.errors {
+    for err in response.all_errors() {
         tracing::info!(
             target: "graphql_turbo::graphql",
             code = err.code.map(crate::ErrorCode::as_str),

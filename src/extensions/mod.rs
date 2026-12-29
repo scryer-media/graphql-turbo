@@ -623,6 +623,10 @@ pub trait Extension: Sync + Send + 'static {
     /// for counting: it changes nothing. A request that is refused before it runs has no such
     /// call.
     ///
+    /// With the feature `incremental-delivery`, an operation with parts that come later has
+    /// one call too: when the last part is done, and so after `execute`. There is none if the
+    /// client leaves before that.
+    ///
     /// Only an extension that [wants](Extension::wants_limits_used) to be told is.
     ///
     /// ```
@@ -642,6 +646,13 @@ pub trait Extension: Sync + Send + 'static {
     /// }
     /// ```
     fn limits_used(&self, ctx: &ExtensionContext<'_>, usage: &LimitUsage<'_>) {
+        let _ = (ctx, usage);
+    }
+
+    /// The same for the first response of an operation that has others, inside of `execute`.
+    #[cfg(feature = "incremental-delivery")]
+    #[doc(hidden)]
+    fn first_limits_used(&self, ctx: &ExtensionContext<'_>, usage: &LimitUsage<'_>) {
         let _ = (ctx, usage);
     }
 
@@ -666,6 +677,10 @@ pub trait Extension: Sync + Send + 'static {
     }
 
     /// Called at execute query.
+    ///
+    /// It lasts until there is a response. With the feature `incremental-delivery` that is the
+    /// first one, and what `@defer` and `@stream` leave for later is resolved after it. An
+    /// extension is told of the others with `delivered`.
     fn execute<'a>(
         &'a self,
         ctx: &'a ExtensionContext<'_>,
@@ -673,6 +688,16 @@ pub trait Extension: Sync + Send + 'static {
         next: NextExecute<'a>,
     ) -> BoxFuture<'a, Response> {
         next.run(ctx, operation_name).into_boxed()
+    }
+
+    /// Called with each response after the first one to an operation with `@defer` or
+    /// `@stream`, before it is sent. This is for looking at it: it changes nothing. An
+    /// extension that changes such responses does so in [`subscribe`](Extension::subscribe),
+    /// which has all responses.
+    #[cfg(feature = "incremental-delivery")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "incremental-delivery")))]
+    fn delivered(&self, ctx: &ExtensionContext<'_>, response: &Response) {
+        let _ = (ctx, response);
     }
 
     /// Called at resolve field.
@@ -902,6 +927,28 @@ impl Extensions {
             if extension.wants_limits_used(&ctx) {
                 extension.limits_used(&ctx, &usage);
             }
+        }
+    }
+
+    #[cfg(feature = "incremental-delivery")]
+    pub(crate) fn first_limits_used(&self, used: &LimitsUsed) {
+        let ctx = self.create_context();
+        let usage = LimitUsage::new(used, &self.schema_env);
+        for extension in &self.extensions {
+            if extension.wants_limits_used(&ctx) {
+                extension.first_limits_used(&ctx, &usage);
+            }
+        }
+    }
+
+    #[cfg(feature = "incremental-delivery")]
+    pub(crate) fn delivered(&self, response: &Response) {
+        if self.is_empty() {
+            return;
+        }
+        let ctx = self.create_context();
+        for extension in &self.extensions {
+            extension.delivered(&ctx, response);
         }
     }
 

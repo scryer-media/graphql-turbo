@@ -1150,6 +1150,100 @@ fn mappers_and_extensions() {
     assert_eq!(*notes.lock().unwrap(), ["{node: {id: 1}}"]);
 }
 
+/// An operation is executed once and has one end, however many responses it has.
+#[test]
+fn what_an_extension_is_told_of_an_operation() {
+    use extensions::*;
+
+    #[derive(Clone, Default)]
+    struct Told(Arc<Mutex<Vec<String>>>);
+
+    impl Told {
+        fn note(&self, what: impl Into<String>) {
+            self.0.lock().unwrap().push(what.into());
+        }
+    }
+
+    impl ExtensionFactory for Told {
+        fn create(&self) -> Arc<dyn Extension> {
+            Arc::new(self.clone())
+        }
+    }
+
+    impl Extension for Told {
+        fn execute<'a>(
+            &'a self,
+            ctx: &'a ExtensionContext<'_>,
+            name: Option<&'a str>,
+            next: NextExecute<'a>,
+        ) -> BoxFuture<'a, Response> {
+            Box::pin(async move {
+                let response = next.run(ctx, name).await;
+                self.note(format!("executed {}", response.data));
+                response
+            })
+        }
+
+        fn wants_limits_used(&self, _: &ExtensionContext<'_>) -> bool {
+            true
+        }
+
+        fn limits_used(&self, _: &ExtensionContext<'_>, usage: &LimitUsage<'_>) {
+            assert!(usage.used(LimitKind::ResponseBytes).is_some());
+            self.note("limits");
+        }
+
+        fn delivered(&self, _: &ExtensionContext<'_>, response: &Response) {
+            self.note(text(response));
+        }
+    }
+
+    let told = Told::default();
+    let gates = Gates::default();
+    let schema = Schema::build(Query(gates.clone()), EmptyMutation, EmptySubscription)
+        .extension(told.clone())
+        .extension(LimitReport::always())
+        .finish()
+        .unwrap();
+    let take = || std::mem::take(&mut *told.0.lock().unwrap());
+    let reports = |all: &[Response]| -> Vec<_> {
+        let has = |it: &Response| it.extensions.contains_key("limits");
+        all.iter().map(has).collect()
+    };
+
+    let query = "{ nums(count: 1) @stream ... @defer { node(id: 1) { id } } }";
+    let request = || Request::new(query).accept_parts();
+    let all: Vec<_> = now(schema.execute_stream(request()).collect());
+    let mut expected = vec!["executed {nums: []}".to_owned()];
+    expected.extend(all[1..].iter().map(text));
+    expected.insert(expected.len() - 1, "limits".to_owned());
+    assert!(all.len() > 1);
+    assert_eq!(take(), expected);
+    assert!(
+        reports(&all)
+            .into_iter()
+            .eq((0..all.len()).map(|at| at == 0))
+    );
+
+    // In one response, and in an operation that turns out to have only one.
+    let whole = now(schema.execute(request()));
+    assert_eq!(take(), ["limits", "executed {nums: [0], node: {id: 1}}"]);
+    assert_eq!(reports(&[whole]), [true]);
+    let query = "query($no: Boolean! = false) { ... @defer(if: $no) { node(id: 1) { id } } }";
+    let all: Vec<_> = now(schema
+        .execute_stream(Request::new(query).accept_parts())
+        .collect());
+    let ends = take().iter().filter(|it| *it == "limits").count();
+    assert_eq!((all.len(), ends), (1, 1));
+    assert_eq!(reports(&all), [true]);
+
+    // The client leaves after the first response.
+    let mut stream = schema.execute_stream(request());
+    now(stream.next()).unwrap();
+    drop(stream);
+    assert_eq!(take(), ["executed {nums: []}"]);
+}
+
 /// A response is only fine if the parts in it are.
 #[test]
 fn errors_of_a_response_with_parts() {
