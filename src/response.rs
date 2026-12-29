@@ -290,6 +290,18 @@ impl Response {
         self.delivery().is_some_and(|it| it.has_next)
     }
 
+    /// The same for the first response, once the extensions are done with it. If there is
+    /// nothing for parts to be in, or if none `are_left`, it is the only one.
+    #[cfg(feature = "incremental-delivery")]
+    pub(crate) fn keeps_parts(&mut self, are_left: bool) -> bool {
+        let goes_on = self.goes_on();
+        if self.data == Value::Null || goes_on && !are_left {
+            self.delivery = None;
+            return false;
+        }
+        goes_on
+    }
+
     /// What it says of the parts of the operation that `@defer` and `@stream` leave for
     /// later. `None` if this is the only response to the operation, which an extension can
     /// also tell in [`execute`](crate::extensions::Extension::execute).
@@ -632,7 +644,8 @@ impl Response {
     fn end_json(&self, out: &mut Vec<u8>) {
         #[cfg(feature = "incremental-delivery")]
         if let Some(delivery) = self.delivery() {
-            if self.has_data() {
+            // Other errors have a comma after them already.
+            if self.has_data() || self.is_request_error() {
                 out.push(b',');
             }
             delivery.write_members(out);
@@ -904,6 +917,22 @@ impl From<Vec<Response>> for BatchResponse {
 mod tests {
     use super::*;
     use crate::{ErrorExtensionValues, PathSegment, Pos};
+
+    /// A response that was refused is JSON too if it says something of parts.
+    #[cfg(feature = "incremental-delivery")]
+    #[test]
+    fn a_refusal_that_says_something_of_parts() {
+        let error = || vec![ServerError::new("no", None)];
+        let mut first = Response::from_request_errors(error());
+        first.is_first_with(Delivery::default());
+        let mut later = Response::delivered(Delivery::default());
+        later.errors = error();
+        for response in [first, later] {
+            let text = String::from_utf8(response.to_json()).unwrap();
+            assert_eq!(text, r#"{"errors":[{"message":"no"}],"hasNext":false}"#);
+            assert_eq!(serde_json::to_string(&response).unwrap(), text);
+        }
+    }
 
     #[test]
     fn test_batch_response_single() {

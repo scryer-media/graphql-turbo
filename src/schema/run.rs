@@ -409,14 +409,22 @@ impl SchemaInner {
                         response.is_first_with(delivery);
                     }
                 }
-                env.tell_used(response.goes_on());
+                if !response.goes_on() {
+                    *left = None;
+                }
+                env.tell_used(left.is_some());
                 response
             };
             env.extensions
                 .execute(env.prepared.name.as_deref(), execute)
                 .await
         };
-        let mut goes_on = response.goes_on();
+        let mut response = response;
+        // An extension may have given another one, which the parts do not belong to.
+        let mut goes_on = response.keeps_parts(left.is_some());
+        if !goes_on && left.take().is_some() {
+            env.tell_used(false);
+        }
         send(response).await;
         while goes_on {
             let next = poll_fn(|cx| {

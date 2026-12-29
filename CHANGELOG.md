@@ -721,7 +721,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   part in the response has an error, and `Response::into_result` gives the errors of the
   response and then those of its parts, as `Response::all_errors` does. For an operation
   with more than one response, `Extension::execute` lasts until the first one, whose
-  `delivery` says there that more come, the new
+  `delivery` says there that more come. If it returns another response, or
+  one without data, that is the only one. The new
   `Extension::delivered` is called with each of the others, and `Extension::limits_used` is
   called once, when the last part is done. `LimitReport` and `ApolloTracing` cover the first
   response, and `Logger` and `Tracing` tell the errors of all. Introspection and
