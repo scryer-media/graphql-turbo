@@ -287,7 +287,13 @@ fn the_smallest_query_takes_four_allocations() {
     assert_eq!(allocations, 4, "{bytes} bytes");
     // What a request that runs takes in all. With a box for the future that runs
     // the operation it was 1,451.
-    assert!(bytes <= 976, "{bytes} bytes");
+    // What a response can leave for later is a pointer in it and what its parts share.
+    let most = if cfg!(feature = "incremental-delivery") {
+        992
+    } else {
+        976
+    };
+    assert!(bytes <= most, "{bytes} bytes");
 }
 
 /// Buffers double, so more objects take a few more allocations at most.

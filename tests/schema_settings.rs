@@ -6,6 +6,9 @@
 
 #![cfg(all(feature = "dynamic-schema", feature = "big-numbers"))]
 
+#[path = "support/own_sdl.rs"]
+mod own_sdl;
+
 use std::borrow::Cow;
 
 use futures_util::Stream;
@@ -156,7 +159,7 @@ directive @edits(by: String! = "me") on FIELD
         .directive(Edits)
         .finish()
         .unwrap();
-    assert_eq!(of_types.sdl(), SDL);
+    assert_eq!(own_sdl::own_sdl(of_types.sdl()), SDL);
     let value = dynamic::Field::new("value", TypeRef::named_nn(TypeRef::INT), |_| {
         FieldFuture::new(async { Ok(Some(FieldValue::value(1))) })
     });
@@ -165,7 +168,7 @@ directive @edits(by: String! = "me") on FIELD
         .directive(Edits)
         .finish()
         .unwrap();
-    assert_eq!(made.sdl(), SDL);
+    assert_eq!(own_sdl::own_sdl(made.sdl()), SDL);
 
     let query = &made.registry().types["Query"];
     assert_eq!(
@@ -538,7 +541,7 @@ fn the_sdl_is_the_same() {
     );
     for (sdl, federation) in [of_types, made] {
         assert_eq!(
-            sdl,
+            own_sdl::own_sdl(sdl),
             r#"type Query {
 	user: User!
 	_service: _Service!
@@ -658,7 +661,7 @@ fn all_fields_and_enum_values_are_sorted() {
             .sdl(),
         with_shirt(made()).finish().unwrap().sdl(),
     ] {
-        assert_eq!(sdl, AS_WRITTEN);
+        assert_eq!(own_sdl::own_sdl(sdl), AS_WRITTEN);
     }
     for sdl in [
         of_types()
@@ -686,7 +689,7 @@ fn all_fields_and_enum_values_are_sorted() {
             .unwrap()
             .sdl(),
     ] {
-        assert_eq!(sdl, SORTED);
+        assert_eq!(own_sdl::own_sdl(sdl), SORTED);
     }
 }
 
