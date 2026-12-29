@@ -848,6 +848,7 @@ async fn parts_load_together() {
 fn a_resolver_that_panics_in_a_part() {
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
+    #[expect(dead_code, reason = "it is only counted")]
     struct Held(Arc<()>);
 
     #[Object]

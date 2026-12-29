@@ -12,9 +12,10 @@
 ///   [`LimitKind`](crate::LimitKind), and the codes of the errors about it: the first is the
 ///   one of the report. A `number` can be up to `most`, or `finish` refuses the schema, and
 ///   is no more than `cut`. An `optional` one is a number or none.
-/// - `of_a_value` is for a single value. A scalar refuses it, or the check of the document, so
-///   there is no report.
+/// - `of_a_value` is for a single value. A scalar refuses it, so there is no report.
 /// - `not_reported` only says how a request is worked on.
+/// - `of_a_directive` is for a single directive. The check of the document refuses it, so there
+///   is no report.
 macro_rules! limit_table {
     ($then:path) => {
         $then! {
@@ -654,38 +655,6 @@ macro_rules! limit_table {
                 /// ```
                 fn limit_decoded_bytes(max_bytes);
             }
-            {
-                [#[cfg(feature = "incremental-delivery")]]
-                /// How many bytes the `label` of a `@defer` or `@stream` may have.
-                //
-                // In `SafeMax`: each copy of it counts for `response_bytes`.
-                label_bytes = 1024, safe u32::MAX;
-                /// Set how many bytes the `label` of a `@defer` or `@stream` may have, default is
-                /// 1,024.
-                ///
-                /// The label is sent with the path of each object or list that has something
-                /// left. These count for
-                /// [`limit_response_bytes`](Self::limit_response_bytes).
-                ///
-                /// ```
-                /// use graphql_turbo::*;
-                /// # struct Query;
-                /// # #[Object]
-                /// # impl Query {
-                /// #     async fn value(&self) -> i32 { 1 }
-                /// # }
-                ///
-                /// # tokio::runtime::Runtime::new().unwrap().block_on(async {
-                /// let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
-                ///     .limit_label_bytes(4)
-                ///     .finish()
-                ///     .unwrap();
-                /// let response = schema.execute(r#"{ ... @defer(label: "later") { value } }"#).await;
-                /// assert_eq!(response.errors[0].code, Some(ErrorCode::BadUserInput));
-                /// # });
-                /// ```
-                fn limit_label_bytes(max_bytes);
-            }
             not_reported
             {
                 /// How many fields and items of a request wait at once, or of a batch of them, unless the
@@ -754,6 +723,39 @@ macro_rules! limit_table {
                 /// How often it may go through each thing in a larger one beyond that.
                 walk_per_entry: usize = 8;
             }
+            of_a_directive
+            {
+                [#[cfg(feature = "incremental-delivery")]]
+                /// How many bytes the `label` of a `@defer` or `@stream` may have.
+                //
+                // In `SafeMax`: each copy of it counts for `response_bytes`.
+                label_bytes = 1024, safe usize::MAX;
+                /// Set how many bytes the `label` of a `@defer` or `@stream` may have, default is
+                /// 1,024.
+                ///
+                /// The label is sent with the path of each object or list that has something
+                /// left. These count for
+                /// [`limit_response_bytes`](Self::limit_response_bytes).
+                ///
+                /// ```
+                /// use graphql_turbo::*;
+                /// # struct Query;
+                /// # #[Object]
+                /// # impl Query {
+                /// #     async fn value(&self) -> i32 { 1 }
+                /// # }
+                ///
+                /// # tokio::runtime::Runtime::new().unwrap().block_on(async {
+                /// let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+                ///     .limit_label_bytes(4)
+                ///     .finish()
+                ///     .unwrap();
+                /// let response = schema.execute(r#"{ ... @defer(label: "later") { value } }"#).await;
+                /// assert_eq!(response.errors[0].code, Some(ErrorCode::BadUserInput));
+                /// # });
+                /// ```
+                fn limit_label_bytes(max_bytes);
+            }
         }
     };
 }
@@ -801,6 +803,13 @@ macro_rules! limit_setters {
             $own:ident: $own_type:ty = $own_default:expr;
             $($(#[$own_setter_doc:meta])* fn $own_setter:ident($own_arg:ident);)?
         })*
+        of_a_directive $({
+            [$(#[$part_cfg:meta])*]
+            $(#[$part_doc:meta])*
+            $part:ident = $part_default:expr, safe $part_safe:expr;
+            $(#[$part_setter_doc:meta])*
+            fn $part_setter:ident($part_arg:ident);
+        })*
     ) => {
         $(
             $(#[$doc])*
@@ -828,6 +837,15 @@ macro_rules! limit_setters {
                 self
             }
         )?)*
+        $(
+            $(#[$part_cfg])*
+            $(#[$part_setter_doc])*
+            #[must_use]
+            pub fn $part_setter(mut self, $part_arg: usize) -> Self {
+                self.limits_mut().$part = $part_arg;
+                self
+            }
+        )*
     };
 }
 

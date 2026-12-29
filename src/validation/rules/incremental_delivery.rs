@@ -174,11 +174,12 @@ impl<'a> Visitor<'a> for IncrementalDirectives<'a> {
                     vec![label.pos],
                     format!("The label of \"@{name}\" must not be a variable."),
                 ),
-                Value::String(text) if text.len() > ctx.limits.input.label_bytes as usize => ctx
-                    .append_errors([RuleError {
+                Value::String(text) if text.len() > ctx.limits.label_bytes => {
+                    ctx.append_errors([RuleError {
                         code: ErrorCode::BadUserInput,
                         ..RuleError::new(vec![label.pos], "The label is too long.")
-                    }]),
+                    }])
+                }
                 Value::String(text) if !self.labels.insert(text) => {
                     ctx.report_error(vec![label.pos], "The label is there more than once.")
                 }

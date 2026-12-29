@@ -42,8 +42,9 @@ pub struct Response {
     /// HTTP headers
     pub http_headers: http::HeaderMap,
 
+    /// What there is to say of parts. `None` if it is the only response to the operation.
     #[cfg(feature = "incremental-delivery")]
-    place: Place,
+    delivery: Option<Box<Placed>>,
     outcome: Outcome,
     pub(crate) format: ResponseFormat,
     /// The one of the request.
@@ -160,16 +161,22 @@ enum Outcome {
     NotTaken(Option<ErrorCode>),
 }
 
-/// Which of the responses to one operation it is.
+/// What one of several responses to an operation says of its parts.
 #[cfg(feature = "incremental-delivery")]
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, PartialEq)]
+struct Placed {
+    place: Place,
+    delivery: Delivery,
+}
+
+/// Which of several responses to one operation it is.
+#[cfg(feature = "incremental-delivery")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Place {
-    #[default]
-    Only,
     /// It has the data, but for some parts.
-    First(Box<Delivery>),
+    First,
     /// It has some of the parts, and an earlier one has the data.
-    Later(Box<Delivery>),
+    Later,
 }
 
 impl Serialize for Response {
@@ -260,7 +267,10 @@ impl Response {
     #[must_use]
     pub fn delivered(delivery: Delivery) -> Self {
         Self {
-            place: Place::Later(Box::new(delivery)),
+            delivery: Some(Box::new(Placed {
+                place: Place::Later,
+                delivery,
+            })),
             ..Default::default()
         }
     }
@@ -268,7 +278,10 @@ impl Response {
     /// Makes it the first of more than one response.
     #[cfg(feature = "incremental-delivery")]
     pub(crate) fn is_first_with(&mut self, delivery: Delivery) {
-        self.place = Place::First(Box::new(delivery));
+        self.delivery = Some(Box::new(Placed {
+            place: Place::First,
+            delivery,
+        }));
     }
 
     /// What it says of the parts of the operation that `@defer` and `@stream` leave for
@@ -279,10 +292,7 @@ impl Response {
     #[cfg_attr(docsrs, doc(cfg(feature = "incremental-delivery")))]
     #[must_use]
     pub fn delivery(&self) -> Option<&Delivery> {
-        match &self.place {
-            Place::Only => None,
-            Place::First(delivery) | Place::Later(delivery) => Some(delivery),
-        }
+        self.delivery.as_deref().map(|placed| &placed.delivery)
     }
 
     /// The same, to change it.
@@ -290,10 +300,9 @@ impl Response {
     #[cfg_attr(docsrs, doc(cfg(feature = "incremental-delivery")))]
     #[must_use]
     pub fn delivery_mut(&mut self) -> Option<&mut Delivery> {
-        match &mut self.place {
-            Place::Only => None,
-            Place::First(delivery) | Place::Later(delivery) => Some(delivery),
-        }
+        self.delivery
+            .as_deref_mut()
+            .map(|placed| &mut placed.delivery)
     }
 
     /// All errors in it. With the feature `incremental-delivery` these are those of `errors`,
@@ -349,7 +358,9 @@ impl Response {
     #[inline]
     fn has_data(&self) -> bool {
         #[cfg(feature = "incremental-delivery")]
-        if matches!(self.place, Place::Later(_)) {
+        if let Some(placed) = &self.delivery
+            && placed.place == Place::Later
+        {
             return false;
         }
         !self.is_request_error()
@@ -629,7 +640,13 @@ impl Response {
     /// Returns `true` if the response is ok: there is none of [`Self::all_errors`].
     #[inline]
     pub fn is_ok(&self) -> bool {
-        self.all_errors().next().is_none()
+        #[cfg(feature = "incremental-delivery")]
+        if let Some(delivery) = self.delivery()
+            && delivery.errors().next().is_some()
+        {
+            return false;
+        }
+        self.errors.is_empty()
     }
 
     /// Returns `true` if the response is error.
@@ -646,8 +663,8 @@ impl Response {
     ) -> Result<Self, Vec<ServerError>> {
         if self.is_err() {
             #[cfg(feature = "incremental-delivery")]
-            if let Place::First(delivery) | Place::Later(delivery) = &mut self.place {
-                let parts = delivery.error_lists();
+            if let Some(placed) = &mut self.delivery {
+                let parts = placed.delivery.error_lists();
                 parts.for_each(|errors| self.errors.append(errors));
             }
             Err(self.errors)
