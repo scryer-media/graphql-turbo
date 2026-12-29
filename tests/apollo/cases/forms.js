@@ -137,9 +137,10 @@ export function forms(server) {
   }
 
   test("@stream with an initialCount of more than the list has", async () => {
-    const { client } = server.client();
+    const { client, requests } = server.client();
     const results = server.watch(client, gql`{ nodes(count: 2) @stream(initialCount: 5) { id } }`);
     await results.wholeList({ nodes: [{ id: "1" }, { id: "2" }] });
+    assert.match(requests[0].type, JSON_TYPE);
   });
 
   test("@defer and @stream that are off", async () => {
@@ -388,13 +389,21 @@ export function forms(server) {
   test("20 parts in each other, all of one object", async () => {
     const levels = Array.from({ length: 20 }, (_, index) => `level${index + 1}`);
     const query = levels.reduceRight((inner, name) => `... @defer { ${name}: name ${inner} }`, "");
-    const { client } = server.client();
+    const { client, requests } = server.client({ keepBodies: true });
     const results = server.watch(client, gql(`{ node(id: 1) { id ${query} } }`));
     const { data, error, dataState } = (await results.rest()).at(-1);
     assert.equal(error, undefined);
     assert.equal(dataState, "complete");
     const names = Object.fromEntries(levels.map((name) => [name, "node 1"]));
     assert.deepEqual(plain(data), { node: { id: "1", ...names } });
+
+    // What is deeper than 16 comes with the last of them here as well.
+    assert.match(requests[0].type, PARTS);
+    const parts = await delivered(requests[0]);
+    assert.deepEqual(parts.map(Object.keys), [
+      ...levels.slice(0, 15).map((name) => [name]),
+      levels.slice(15),
+    ]);
   });
 
   test("@stream inside @defer", async () => {
@@ -450,6 +459,78 @@ export function forms(server) {
     await results.partial({ nodes: [all(1), early(2)] });
     await server.open("late-2");
     await results.wholeList({ nodes: [all(1), all(2)] });
+  });
+
+  const child = (id) => ({ id: `${id}`, slow: `slow ${id}` });
+  const parents = (...lists) => ({
+    nodes: lists.map((ids, index) => ({ id: `${index + 1}`, children: ids.map(child) })),
+  });
+
+  test("@stream inside the items of another @stream", async () => {
+    const { client, requests } = server.client({ keepBodies: true });
+    const results = server.watch(
+      client,
+      gql`{
+        nodes(count: 2) @stream(initialCount: 1) {
+          id
+          children(count: 3) @stream(initialCount: 1) { id slow(gate: "inner") }
+        }
+      }`,
+    );
+    const order = [11, 21, 12, 22, 13, 23];
+    for (const id of order.slice(0, -1)) {
+      await server.open(`inner-${id}`);
+      assert.equal((await results.next()).loading, true);
+    }
+    await server.open(`inner-${order.at(-1)}`);
+    const last = (await results.rest()).at(-1);
+
+    // The server sends each item once, in the list that it told of.
+    const all = await payloads(requests[0]);
+    const lists = {};
+    const paths = {};
+    const put = (path, items) => {
+      for (const { id, children } of items) {
+        const list = (lists[path] ??= []);
+        if (children) put(`${path}.${list.length}.children`, children);
+        list.push(id);
+      }
+    };
+    put("nodes", all[0].data.nodes);
+    for (const { pending = [], incremental = [] } of all) {
+      for (const { id, path } of pending) paths[id] = path.join(".");
+      for (const { id, items } of incremental) put(paths[id], items);
+    }
+    assert.deepEqual(lists, {
+      nodes: ["1", "2"],
+      "nodes.0.children": ["11", "12", "13"],
+      "nodes.1.children": ["21", "22", "23"],
+    });
+    assert.equal(all.at(-1).hasNext, false);
+
+    // The client finds the place of an item only in lists that came with `data`. It loses the
+    // others without a word. Once it does not, the book has to be corrected.
+    assert.equal(last.error, undefined);
+    assert.equal(last.dataState, "complete");
+    assert.deepEqual(plain(last.data), parents([11, 12, 13], []));
+  });
+
+  test("@stream inside @defer inside the items of another @stream", async () => {
+    const { client } = server.client();
+    const results = server.watch(
+      client,
+      gql`{
+        nodes(count: 2) @stream(initialCount: 1) {
+          id
+          ... @defer { children(count: 3) @stream(initialCount: 1) { id slow(gate: "between") } }
+        }
+      }`,
+    );
+    for (const id of [11, 21, 12, 22, 13, 23]) await server.open(`between-${id}`);
+    const { data, error, dataState } = (await results.rest()).at(-1);
+    assert.equal(error, undefined);
+    assert.equal(dataState, "complete");
+    assert.deepEqual(plain(data), parents([11, 12, 13], [21, 22, 23]));
   });
 
   test("two lists with @stream beside each other", async () => {

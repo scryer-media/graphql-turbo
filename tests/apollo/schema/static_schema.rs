@@ -14,7 +14,7 @@ use graphql_turbo::{
 
 use super::{
     Gates, IN_PAGES, LIMIT, Received, STRICT_COMPLEXITY, STRICT_DEPTH, STRICT_INPUT_VALUES,
-    Schemas, Store, Who, is_time, long, node_of_name, numbers, repeated,
+    Schemas, Store, Who, Withhold, is_time, long, node_of_name, numbers, repeated,
 };
 
 struct Node(i32);
@@ -394,9 +394,11 @@ pub fn schemas(gates: &Gates) -> Result<Schemas, SchemaError> {
         .limit_complexity(STRICT_COMPLEXITY)
         .limit_input_values(STRICT_INPUT_VALUES)
         .finish()?;
+    let withheld = schema().extension(Withhold).finish()?;
     Ok(Schemas {
         usual: usual.into_any(),
         limited: limited.into_any(),
         strict: strict.into_any(),
+        withheld: withheld.into_any(),
     })
 }

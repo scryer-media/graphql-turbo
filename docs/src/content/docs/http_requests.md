@@ -80,6 +80,8 @@ Every other client has all of the answer to a query in one response, as have the
 
 With `@defer` and `@stream`, a part is resolved when the client has taken the one before it. The status is 200 and `Cache-Control` is `no-store`. A request that is refused, or that leaves nothing for later, has a usual response with its own status and headers. The headers are sent with the first part, so what a resolver sets for a later one is not sent. The directives do nothing in a handler that calls `Schema::execute`: use the `GraphQL` service of the integration.
 
+Apollo Client 4.3.12 loses items if a list with `@stream` is inside the items of another one. It keeps the inner items of the objects that are in the first part. For an object that comes later, the inner list ends empty, without an error. Put the inner list into a fragment with `@defer`, as in `... @defer { children @stream { id } }`, or leave out its `@stream`.
+
 What still runs ends when the client goes away. `RequestOptions::multipart_response` takes the `MultipartResponseOptions` for clients that do not say so:
 
 - When nothing was sent for 30 seconds, the client gets a part with `{}`, which it passes over. A server notices that a client is gone when it sends something, at the latest, so this ends an operation that has nothing to send and no client. `keepalive_interval` sets another interval. A proxy in front of the server has to keep a connection for longer than that.

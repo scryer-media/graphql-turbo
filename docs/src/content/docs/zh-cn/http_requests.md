@@ -80,6 +80,8 @@ Resolver 用 [`Context::insert_http_header`](context.md#响应头) 设置头。`
 
 使用 `@defer` 和 `@stream` 时，客户端取走一个部分之后，才会解析下一个部分。状态是 200，`Cache-Control` 是 `no-store`。被拒绝的请求，以及没有留下任何后续内容的请求，得到带有自己的状态和头的普通响应。响应头随第一个部分发送，因此 resolver 为后面的部分设置的头不会发送。在调用 `Schema::execute` 的处理函数中，这两个指令不起作用：请使用集成的 `GraphQL` 服务。
 
+如果带有 `@stream` 的列表位于另一个带有 `@stream` 的列表的元素中，Apollo Client 4.3.12 会丢失元素。对于第一个部分中的对象，它会保留内层列表的元素；对于之后到达的对象，内层列表最终为空，而且没有错误。请把内层列表放进带有 `@defer` 的片段，例如 `... @defer { children @stream { id } }`，或者去掉它的 `@stream`。
+
 客户端离开时，仍在运行的工作随之结束。对于不声不响离开的客户端，`RequestOptions::multipart_response` 接受 `MultipartResponseOptions`：
 
 - 如果 30 秒没有发送任何内容，客户端会收到一个内容为 `{}` 的部分，并忽略它。服务端最迟在发送内容时发现客户端已经离开，因此没有内容可发送也没有客户端的操作会这样结束。`keepalive_interval` 设置其他间隔。服务端前面的代理保持连接的时间必须比这个间隔长。

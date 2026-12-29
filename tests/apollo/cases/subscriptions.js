@@ -8,28 +8,11 @@ import { test } from "node:test";
 
 import { CombinedGraphQLErrors, gql } from "@apollo/client";
 
-import { PARTS } from "../server.js";
+import { PARTS, held } from "../server.js";
 
 const TICKS = gql`subscription ($gate: String!, $to: Int!) { ticks(gate: $gate, to: $to) { id name } }`;
 const ids = (count) => Array.from({ length: count }, (_, index) => index + 1);
 const event = (id) => ({ data: { ticks: { id: `${id}`, name: `node ${id}` } }, error: undefined });
-
-/** A body that is read only while `isOpen` says so. */
-function held(body, isOpen) {
-  const reader = body.getReader();
-  return new ReadableStream(
-    {
-      async pull(controller) {
-        await isOpen();
-        const { done, value } = await reader.read();
-        if (done) controller.close();
-        else controller.enqueue(value);
-      },
-      cancel: (reason) => reader.cancel(reason),
-    },
-    { highWaterMark: 0 },
-  );
-}
 
 export function subscriptions(server) {
   const ticks = (client, gate, to) =>

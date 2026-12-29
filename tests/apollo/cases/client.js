@@ -14,7 +14,7 @@ import { BatchHttpLink } from "@apollo/client/link/batch-http";
 import { PersistedQueryLink } from "@apollo/client/link/persisted-queries";
 import { print } from "graphql";
 
-import { JSON_TYPE, PARTS, plain } from "../server.js";
+import { JSON_TYPE, PARTS, held, plain } from "../server.js";
 
 const sha256 = (text) => createHash("sha256").update(text).digest("hex");
 
@@ -219,6 +219,173 @@ export function clientBehaviour(server) {
     await results.whole({ node: { id: "1", slow: "slow 1" } });
     await server.untilRunning("leave-c-1", 0);
     await works(client);
+  });
+
+  /** A deferred part of 8 MB, and another one that is not there while it is sent. */
+  const large = (gate) => gql`{
+    node(id: 1) {
+      id
+      ... @defer { slow(gate: "${gate}-a") say(text: "x", times: ${8 * 1024 * 1024}) }
+      ... @defer { other: slow(gate: "${gate}-b") }
+    }
+  }`;
+
+  test("a client that leaves while a large part is on the way", async () => {
+    const SOME = 100_000;
+    let taken = 0;
+    const never = new Promise(() => {});
+    const { client } = server.client({
+      through: (body) =>
+        held(body, (bytes) => {
+          taken = bytes;
+          return bytes > SOME ? never : undefined;
+        }),
+    });
+    const results = server.watch(client, large("cut"));
+    await results.partial({ node: { id: "1" } });
+    await server.untilRunning("cut-b-1", 1);
+    await server.open("cut-a-1");
+    await server.until("piece of the part", async () => (taken > SOME ? true : undefined));
+    assert.equal(await server.running("cut-b-1"), 1);
+    await results.quiet();
+    results.stop();
+    await server.untilRunning("cut-b-1", 0);
+    // It takes no more than some of each body, which is enough for this.
+    await works(client);
+  });
+
+  test("a client that stops reading loses its answer in parts", async () => {
+    let release;
+    let gate = Promise.resolve();
+    const { client } = server.client({
+      path: "/write-timeout",
+      through: (body) => held(body, () => gate),
+    });
+    const results = server.watch(client, large("stall"));
+    await results.partial({ node: { id: "1" } });
+    await server.untilRunning("stall-b-1", 1);
+    gate = new Promise((resolve) => (release = resolve));
+    await server.open("stall-a-1");
+    await server.untilRunning("stall-b-1", 0);
+    // It gets what was on the way, and then hears that this was not all.
+    release();
+    const last = (await results.rest()).at(-1);
+    assert.ok(last.error, JSON.stringify(last));
+    assert.ok(!CombinedGraphQLErrors.is(last.error));
+    assert.equal(last.data?.node.other, undefined);
+  });
+
+  for (const isShared of [true, false]) {
+    test(`a refetch while parts are open, ${isShared ? "in one request" : "in a second one"}`, async () => {
+      const name = `refetch-${isShared}`;
+      const query = gql`{
+        count(name: "${name}")
+        node(id: 1) { id ... @defer { slow(gate: "${name}") } }
+      }`;
+      const { client, requests } = server.client();
+      const observable = client.watchQuery({
+        query,
+        context: { queryDeduplication: isShared },
+      });
+      const results = server.results(observable);
+      await results.partial({ count: 1, node: { id: "1" } });
+      const again = observable.refetch();
+      // The client does not ask twice for what is still on its way, unless it is told to.
+      const count = isShared ? 1 : 2;
+      if (!isShared) {
+        let result;
+        do result = await results.next();
+        while (result.data.count !== count);
+        assert.deepEqual(plain(result.data), { count, node: { id: "1" } });
+        assert.equal(result.dataState, "streaming");
+      }
+      await server.open(`${name}-1`);
+      const whole = { count, node: { id: "1", slow: "slow 1" } };
+      const { data, error } = await server.settled(again);
+      assert.equal(error, undefined);
+      assert.deepEqual(plain(data), whole);
+      const last = (await results.rest()).at(-1);
+      assert.equal(last.error, undefined);
+      assert.equal(last.dataState, "complete");
+      assert.deepEqual(plain(last.data), whole);
+      assert.equal(requests.length, count);
+      for (const { type } of requests) assert.match(type, PARTS);
+      await server.untilRunning(`${name}-1`, 0);
+    });
+  }
+
+  test("a query that gets its object from the parts of another query", async () => {
+    const { client, requests } = server.client();
+    const parts = server.watch(
+      client,
+      gql`{ node(id: 7) { id ... @defer { name slow(gate: "fill") } } }`,
+    );
+    await parts.partial({ node: { id: "7" } });
+    const query = gql`{ node(id: 7) { name slow(gate: "fill") } }`;
+    const other = server.watch(client, query, { fetchPolicy: "cache-only" });
+    // It has nothing while the part is not there.
+    const none = await other.next();
+    assert.deepEqual([none.data, none.dataState], [undefined, "empty"]);
+    await server.open("fill-7");
+    await parts.whole({ node: { id: "7", name: "node 7", slow: "slow 7" } });
+    await other.whole({ node: { name: "node 7", slow: "slow 7" } });
+    assert.equal(requests.length, 1);
+  });
+
+  test("a query whose object is changed by the parts of another query", async () => {
+    const { client, requests } = server.client();
+    const other = server.watch(client, gql`{ node(id: 8000) { id name } }`);
+    await other.whole({ node: { id: "8000", name: "node 8000" } });
+    // Another client does this, so the first one does not know of it.
+    await server.open("elsewhere-8000");
+    const rename = gql`mutation {
+      rename(id: 8000, name: "new", gate: "elsewhere") { id name }
+    }`;
+    await server.settled(server.client().client.mutate({ mutation: rename }));
+
+    const parts = server.watch(
+      client,
+      gql`{ node(id: 8000) { id ... @defer { name slow(gate: "changed") } } }`,
+      { fetchPolicy: "network-only" },
+    );
+    await parts.partial({ node: { id: "8000" } });
+    await other.quiet();
+    await server.open("changed-8000");
+    await parts.whole({ node: { id: "8000", name: "new", slow: "slow 8000" } });
+    await other.whole({ node: { id: "8000", name: "new" } });
+    assert.equal(requests.length, 2);
+  });
+
+  test("one header Accept for all operations", async () => {
+    const forParts = "multipart/mixed;incrementalSpec=v0.2";
+    const forEvents = "multipart/mixed;boundary=graphql;subscriptionSpec=1.0";
+    const query = gql`{ node(id: 1) { id ... @defer { name } } }`;
+    const mutation = gql`mutation { change(id: 1) { id ... @defer { name } } }`;
+    const node = { id: "1", name: "node 1" };
+    for (const both of [
+      [forParts, forEvents],
+      [forEvents, forParts],
+    ]) {
+      const accept = [...both, "application/graphql-response+json"].join(",");
+      const { client, requests } = server.client({
+        change: (options) => ({ ...options, headers: { ...options.headers, accept } }),
+      });
+      const results = server.watch(client, query);
+      await results.partial({ node: { id: "1" } });
+      await results.whole({ node });
+      const changed = await server.settled(client.mutate({ mutation }));
+      assert.deepEqual(plain(changed.data), { change: node });
+      const events = await server.subscribe(client, gql`subscription { numbers }`).events();
+      assert.deepEqual(events, [
+        { data: { numbers: 1 }, error: undefined },
+        { data: { numbers: 2 }, error: undefined },
+      ]);
+      assert.ok(requests.every((request) => request.accept === accept));
+      assert.deepEqual(
+        requests.map(({ type }) => /boundary="?([^";]+)/.exec(type)?.[1]),
+        ["-", "-", "graphql"],
+      );
+    }
   });
 
   test("introspection has the directives", async () => {

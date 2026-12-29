@@ -22,9 +22,11 @@ use std::{
     time::Duration,
 };
 
-use futures_util::{AsyncReadExt, Stream, stream};
+use futures_util::{AsyncReadExt, Stream, future::BoxFuture, stream};
 use graphql_turbo::{
-    AnyExecutor, Context, Data, LimitMode, Result, Upload, UploadValue, Value,
+    AnyExecutor, Context, Data, LimitMode, Response, Result, ServerError, Upload, UploadValue,
+    Value,
+    extensions::{Extension, ExtensionContext, ExtensionFactory, NextExecute},
     http::{
         MultipartOptions, MultipartResponseOptions, RequestOptions, WebSocketOptions,
         WebSocketShutdown,
@@ -181,6 +183,29 @@ impl Received {
     }
 }
 
+/// An extension that runs an operation and gives an error in place of what came of it.
+struct Withhold;
+
+impl ExtensionFactory for Withhold {
+    fn create(&self) -> Arc<dyn Extension> {
+        Arc::new(Self)
+    }
+}
+
+impl Extension for Withhold {
+    fn execute<'a>(
+        &'a self,
+        ctx: &'a ExtensionContext<'_>,
+        operation_name: Option<&'a str>,
+        next: NextExecute<'a>,
+    ) -> BoxFuture<'a, Response> {
+        Box::pin(async move {
+            next.run(ctx, operation_name).await;
+            Response::from_errors(vec![ServerError::new("withheld", None)])
+        })
+    }
+}
+
 /// How many requests with GraphQL a server works on that it has not begun to answer.
 #[derive(Clone, Default)]
 pub struct Busy(Arc<AtomicUsize>);
@@ -242,11 +267,13 @@ struct Schemas {
     limited: AnyExecutor,
     /// With low limits for what a request asks for.
     strict: AnyExecutor,
+    /// With the extension [`Withhold`].
+    withheld: AnyExecutor,
 }
 
 impl Place {
     /// The paths with GraphQL, and what is there.
-    pub fn routes(&self) -> [(&'static str, AnyExecutor, RequestOptions); 7] {
+    pub fn routes(&self) -> [(&'static str, AnyExecutor, RequestOptions); 8] {
         let options = RequestOptions::default;
         let parts = |parts| options().multipart_response(parts);
         let times = MultipartResponseOptions::default;
@@ -254,11 +281,13 @@ impl Place {
             usual,
             limited,
             strict,
+            withheld,
         } = &self.schemas;
         [
             ("/graphql", usual.clone(), options()),
             ("/limited", limited.clone(), options()),
             ("/strict", strict.clone(), options()),
+            ("/withheld", withheld.clone(), options()),
             ("/batches-of-3", usual.clone(), options().max_batch_size(3)),
             (
                 "/small-uploads",

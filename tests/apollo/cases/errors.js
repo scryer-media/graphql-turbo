@@ -8,7 +8,7 @@ import { test } from "node:test";
 
 import { CombinedGraphQLErrors, gql } from "@apollo/client";
 
-import { PARTS, plain } from "../server.js";
+import { JSON_TYPE, PARTS, payloads, plain } from "../server.js";
 
 /** The errors, which have to be those of GraphQL. */
 function errorsOf({ error }) {
@@ -20,6 +20,23 @@ const messages = (result) => errorsOf(result).map(({ message }) => message);
 const codes = (result) => errorsOf(result).map(({ extensions }) => extensions?.code);
 
 export function errors(server) {
+  test("a server that puts an error in place of the first response", async () => {
+    const { client, requests } = server.client({ path: "/withheld", keepBodies: true });
+    const query = gql`{ node(id: 1) { id ... @defer { name slow(gate: "withheld") } } }`;
+    const [only, ...others] = await server.watch(client, query).rest();
+    assert.deepEqual(others, []);
+    assert.equal(only.data, null);
+    assert.deepEqual(messages(only), ["withheld"]);
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].status, 200);
+    assert.match(requests[0].type, JSON_TYPE);
+    assert.deepEqual(await payloads(requests[0]), [
+      { errors: [{ message: "withheld" }], data: null },
+    ]);
+    // Nothing is resolved for later.
+    assert.equal(await server.running("withheld-1"), 0);
+  });
+
   test("an error in a part, on a field that can be null", async () => {
     const { client, requests } = server.client();
     const results = server.watch(client, gql`{ node(id: 1) { id ... @defer { name fails } } }`);

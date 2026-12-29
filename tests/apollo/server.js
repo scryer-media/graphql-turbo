@@ -399,6 +399,28 @@ export function plain(data) {
   });
 }
 
+/** A body that is read only while `isOpen`, which gets the bytes read so far, says so. */
+export function held(body, isOpen) {
+  const reader = body.getReader();
+  let bytes = 0;
+  return new ReadableStream(
+    {
+      async pull(controller) {
+        await isOpen(bytes);
+        const { done, value } = await reader.read();
+        if (done) {
+          controller.close();
+          return;
+        }
+        bytes += value.length;
+        controller.enqueue(value);
+      },
+      cancel: (reason) => reader.cancel(reason),
+    },
+    { highWaterMark: 0 },
+  );
+}
+
 export const PARTS = /^multipart\/mixed/;
 export const JSON_TYPE = /^application\/(graphql-response\+)?json/;
 
