@@ -10,6 +10,12 @@ use futures_util::{
 };
 use graphql_turbo::{http::WebSocketProtocols, *};
 
+#[path = "support/socket.rs"]
+#[allow(dead_code)]
+mod socket;
+
+use socket::Socket;
+
 #[tokio::test]
 pub async fn test_subscription_ws_transport() {
     struct Query;
@@ -32,7 +38,7 @@ pub async fn test_subscription_ws_transport() {
 
     let schema = Schema::new(Query, EmptyMutation, Subscription).unwrap();
     let (mut tx, rx) = mpsc::unbounded();
-    let mut stream = http::WebSocket::new(schema, rx, WebSocketProtocols::SubscriptionsTransportWS);
+    let mut stream = Socket::new(schema, rx, WebSocketProtocols::GraphqlWs);
 
     tx.send(
         serde_json::to_string(&value!({
@@ -119,8 +125,8 @@ pub async fn test_subscription_ws_transport_with_token() {
 
     let schema = Schema::new(Query, EmptyMutation, Subscription).unwrap();
     let (mut tx, rx) = mpsc::unbounded();
-    let mut stream = http::WebSocket::new(schema, rx, WebSocketProtocols::SubscriptionsTransportWS)
-        .on_connection_init(|value| async {
+    let mut stream = Socket::new(schema, rx, WebSocketProtocols::GraphqlWs).options(
+        &http::WebSocketOptions::default().on_connection_init(|value| async {
             #[derive(serde::Deserialize)]
             struct Payload {
                 token: String,
@@ -130,7 +136,8 @@ pub async fn test_subscription_ws_transport_with_token() {
             let mut data = Data::default();
             data.insert(Token(payload.token));
             Ok(data)
-        });
+        }),
+    );
 
     tx.send(
         serde_json::to_string(&value!({
@@ -219,7 +226,7 @@ pub async fn test_subscription_ws_transport_error() {
 
     let schema = Schema::new(Query, EmptyMutation, Subscription).unwrap();
     let (mut tx, rx) = mpsc::unbounded();
-    let mut stream = http::WebSocket::new(schema, rx, WebSocketProtocols::SubscriptionsTransportWS);
+    let mut stream = Socket::new(schema, rx, WebSocketProtocols::GraphqlWs);
 
     tx.send(
         serde_json::to_string(&value!({
@@ -300,7 +307,7 @@ pub async fn test_subscription_too_many_initialisation_requests_error() {
 
     let schema = Schema::new(Query, EmptyMutation, Subscription).unwrap();
     let (mut tx, rx) = mpsc::unbounded();
-    let mut stream = http::WebSocket::new(schema, rx, WebSocketProtocols::SubscriptionsTransportWS);
+    let mut stream = Socket::new(schema, rx, WebSocketProtocols::GraphqlWs);
 
     tx.send(
         serde_json::to_string(&value!({
@@ -351,7 +358,7 @@ pub async fn test_query_over_websocket() {
 
     let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let (mut tx, rx) = mpsc::unbounded();
-    let mut stream = http::WebSocket::new(schema, rx, WebSocketProtocols::SubscriptionsTransportWS);
+    let mut stream = Socket::new(schema, rx, WebSocketProtocols::GraphqlWs);
 
     tx.send(
         serde_json::to_string(&value!({
@@ -413,7 +420,7 @@ pub async fn test_start_before_connection_init() {
 
     let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let (mut tx, rx) = mpsc::unbounded();
-    let mut stream = http::WebSocket::new(schema, rx, WebSocketProtocols::SubscriptionsTransportWS);
+    let mut stream = Socket::new(schema, rx, WebSocketProtocols::GraphqlWs);
 
     tx.send(
         serde_json::to_string(&value!({
@@ -466,8 +473,8 @@ async fn nothing_comes_after_the_error_of_a_replaced_operation() {
     const MAX: usize = 300_000;
     let schema = Schema::new(Query, EmptyMutation, Subscription).unwrap();
     let (tx, rx) = mpsc::unbounded::<String>();
-    let mut stream = http::WebSocket::new(schema, rx, WebSocketProtocols::SubscriptionsTransportWS)
-        .max_operations_size(MAX);
+    let mut stream = Socket::new(schema, rx, WebSocketProtocols::GraphqlWs)
+        .options(&http::WebSocketOptions::default().max_operations_size(MAX));
     let start = |id: &str, query: &str, bytes: usize| {
         let payload = serde_json::json!({
             "query": query,
@@ -500,7 +507,7 @@ async fn nothing_comes_after_the_error_of_a_replaced_operation() {
     );
     assert_eq!(
         refused["payload"]["extensions"],
-        serde_json::json!({ "code": "TOO_MANY_OPERATIONS", "limit": MAX, "unit": "BYTES" })
+        serde_json::json!({ "code": "OPERATIONS_TOO_LARGE", "limit": MAX })
     );
 
     // There is room again for one as large as the old one, and only that one and the

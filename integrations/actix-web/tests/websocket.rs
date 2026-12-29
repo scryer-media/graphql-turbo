@@ -25,9 +25,7 @@ use actix_web::{
 use futures_util::{Stream, StreamExt, stream};
 use graphql_turbo::{
     Context, Data, EmptyMutation, EmptySubscription, Object, Schema, Subscription, Value,
-    http::{
-        DEFAULT_WRITE_TIMEOUT, OriginPolicy, RequestOptions, WebSocketOptions, WebSocketShutdown,
-    },
+    http::{DEFAULT_WRITE_TIMEOUT, OriginPolicy, RequestOptions, Shutdown, WebSocketOptions},
 };
 use graphql_turbo_actix_web::GraphQLSubscription;
 
@@ -327,7 +325,7 @@ async fn a_server_that_stops_closes_its_connections() {
     tokio::time::pause();
     let running = Arc::new(AtomicUsize::new(0));
     let schema = Schema::new(Query, EmptyMutation, Texts(running.clone())).unwrap();
-    let shutdown = WebSocketShutdown::default();
+    let shutdown = Shutdown::default();
     let handler =
         GraphQLSubscription::new(schema).options(WebSocketOptions::default().shutdown(&shutdown));
     let init = frame(LAST | TEXT, br#"{"type":"connection_init"}"#);
@@ -358,6 +356,22 @@ async fn a_server_that_stops_closes_its_connections() {
     let payload = Payload::from_request(&request, &mut payload).await.unwrap();
     let refused = handler.start(&request, payload).unwrap_err();
     assert_eq!(refused.error_response().status().as_u16(), 503);
+}
+
+/// A connection counts from when its request was answered.
+#[actix_rt::test]
+async fn a_server_that_stops_waits_for_a_connection_that_was_accepted() {
+    let shutdown = Shutdown::default();
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+    let handler =
+        GraphQLSubscription::new(schema).options(WebSocketOptions::default().shutdown(&shutdown));
+    let (request, mut payload) = upgrade().to_http_parts();
+    let payload = Payload::from_request(&request, &mut payload).await.unwrap();
+    let accepted = handler.start(&request, payload).unwrap();
+    let mut closed = shutdown.close(Duration::from_secs(10));
+    assert!(futures_util::poll!(&mut closed).is_pending());
+    drop(accepted);
+    closed.await;
 }
 
 /// A client may send all that it wants at once. Nothing waits then for the ping of the
@@ -407,7 +421,8 @@ async fn many_messages_at_once_are_read_without_a_pause() {
 #[actix_rt::test]
 async fn a_frame_and_a_message_have_a_limit() {
     const MIB: usize = 1024 * 1024;
-    let max = RequestOptions::default().max_json_size;
+    // The default of `max_json_size`.
+    let max = 16 * MIB;
     let half = max / 2;
     let init = |length: usize| {
         let mut init = br#"{"type":"connection_init"}"#.to_vec();

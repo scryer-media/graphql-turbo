@@ -8,8 +8,10 @@
 //! the client took is given back.
 
 use std::{
+    future::Future,
     io::{self, Read, Write},
     pin::Pin,
+    task::ready,
 };
 
 use axum::{
@@ -27,7 +29,10 @@ use axum::{
 use bytes::Bytes;
 use graphql_turbo::{
     futures_util::task::{Context, Poll},
-    http::{WebSocketOptions, WebSocketProtocols, WsClosed, WsFrame, WsMessage, WsTransport},
+    http::{
+        AcceptedWebSocket, MAX_PIECE_SIZE, RequestOptions, WebSocketProtocols, WsClosed, WsFrame,
+        WsMessage, WsPart, WsTransport,
+    },
 };
 use hyper::{
     rt::{Read as _, ReadBuf, Write as _},
@@ -46,13 +51,10 @@ use tungstenite::{
     },
 };
 
-/// How long a frame is of a message that is sent in several.
-const FRAME: usize = 16 * 1024;
-
 /// How many bytes wait at most to be written: a frame and the answer to a ping, with the
 /// heads of both. A new frame is handed over when all before it is out, so one always has
 /// place.
-const MAX_WAITING: usize = FRAME + 256;
+const MAX_WAITING: usize = MAX_PIECE_SIZE + 256;
 
 /// Accepts the WebSocket of a request, with the protocol that was negotiated. The socket is
 /// there once the client has the response.
@@ -87,60 +89,49 @@ pub(crate) async fn accept(
 }
 
 /// Whether a frame or a message has more bytes than the connection was accepted with.
-pub(crate) fn is_too_large(error: &Error) -> bool {
+fn is_too_large(error: &Error) -> bool {
     matches!(error, Error::Capacity(CapacityError::MessageTooLong { .. }))
 }
 
-/// A socket that was accepted.
+/// A socket that was accepted. It waits until the client has the response.
 pub(crate) struct Socket {
     stream: Stream,
     context: WebSocketContext,
     config: WebSocketConfig,
     /// The frame that is sent next.
     next: Option<Message>,
-    /// What is left after it of a message that is sent in several frames.
-    rest: Bytes,
 }
 
 impl Socket {
     pub(crate) fn new(
-        upgraded: Upgraded,
-        options: &WebSocketOptions,
-        max_json_size: usize,
+        upgrade: OnUpgrade,
+        accepted: &AcceptedWebSocket,
+        options: &RequestOptions,
     ) -> Self {
-        let max_frame_size = options.frame_limit();
+        let max_frame_size = accepted.max_frame_size();
+        // The connection is what refuses a message, so that the client gets the reason.
+        // This one only counts whole frames, so it needs room for one more.
+        let max_message_size = accepted
+            .max_message_size(options)
+            .saturating_add(max_frame_size);
         let config = WebSocketConfig::default()
-            .read_buffer_size(options.read_buffer())
+            .read_buffer_size(accepted.read_buffer_size())
             // A frame goes out at once, and not together with the next one.
             .write_buffer_size(0)
             .max_write_buffer_size(MAX_WAITING)
             .max_frame_size(Some(max_frame_size))
-            // The connection is what refuses a message, so that the client gets the reason.
-            // This one only counts whole frames, so it needs room for one more.
-            .max_message_size(Some(max_json_size.saturating_add(max_frame_size)));
+            .max_message_size(Some(max_message_size));
         Self {
             stream: Stream {
-                upgraded,
+                upgrade: Upgrade::Waiting(upgrade),
                 position: Position::default(),
-                buffer_size: options.read_buffer() as u64,
+                buffer_size: accepted.read_buffer_size() as u64,
                 has_grown: false,
             },
             context: WebSocketContext::new(Role::Server, Some(config)),
             config,
             next: None,
-            rest: Bytes::new(),
         }
-    }
-
-    /// The frame to send next, if there is one.
-    fn next_frame(&mut self) -> Option<Message> {
-        if self.next.is_some() || self.rest.is_empty() {
-            return self.next.take();
-        }
-        let part = self.rest.split_to(FRAME.min(self.rest.len()));
-        let is_last = self.rest.is_empty();
-        let frame = Frame::message(part, OpCode::Data(Data::Continue), is_last);
-        Some(Message::Frame(frame))
     }
 
     /// Gives back the buffer that a long frame was read into, after a whole message.
@@ -181,7 +172,7 @@ impl WsTransport for Socket {
     }
 
     fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), WsClosed>> {
-        if self.next.is_none() && self.rest.is_empty() {
+        if self.next.is_none() {
             return Poll::Ready(Ok(()));
         }
         self.poll_flush(cx)
@@ -189,12 +180,15 @@ impl WsTransport for Socket {
 
     fn start_send(&mut self, message: WsMessage) -> Result<(), WsClosed> {
         self.next = Some(match message {
-            WsMessage::Text(text) if text.len() > FRAME => {
-                self.rest = text.into();
-                let first = self.rest.split_to(FRAME);
-                Message::Frame(Frame::message(first, OpCode::Data(Data::Text), false))
-            }
             WsMessage::Text(text) => Message::Text(text.into()),
+            WsMessage::Part { bytes, place } => {
+                let kind = match place {
+                    WsPart::First => Data::Text,
+                    WsPart::Middle | WsPart::Last => Data::Continue,
+                };
+                let is_last = place == WsPart::Last;
+                Message::Frame(Frame::message(bytes, OpCode::Data(kind), is_last))
+            }
             WsMessage::Ping => Message::Ping(Bytes::new()),
             WsMessage::Pong(payload) => Message::Pong(payload),
             WsMessage::Close(code, reason) => Message::Close(Some(CloseFrame {
@@ -205,9 +199,8 @@ impl WsTransport for Socket {
         Ok(())
     }
 
-    /// Hands over one frame after the other, each when all before it is out. So no more
-    /// than a frame is ever copied into the buffer that is kept, and there is always place
-    /// for it.
+    /// Hands over the frame when all before it is out. So no more than a frame is ever copied
+    /// into the buffer that is kept, and there is always place for it.
     fn poll_flush(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), WsClosed>> {
         loop {
             match self.context.flush(&mut self.stream.with(cx)) {
@@ -219,7 +212,7 @@ impl WsTransport for Socket {
                 Err(Error::ConnectionClosed) => return Poll::Ready(Ok(())),
                 Err(_) => return Poll::Ready(Err(WsClosed)),
             }
-            let Some(message) = self.next_frame() else {
+            let Some(message) = self.next.take() else {
                 return Poll::Ready(Ok(()));
             };
             match self.context.write(&mut self.stream.with(cx), message) {
@@ -232,9 +225,31 @@ impl WsTransport for Socket {
     }
 }
 
+/// The connection of a request, which is there once the client has the response.
+enum Upgrade {
+    Waiting(OnUpgrade),
+    Done(Upgraded),
+}
+
+impl Upgrade {
+    /// It is an error if the client is gone before.
+    fn poll(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<Pin<&mut Upgraded>>> {
+        if let Self::Waiting(upgrade) = self {
+            match ready!(Pin::new(upgrade).poll(cx)) {
+                Ok(upgraded) => *self = Self::Done(upgraded),
+                Err(error) => return Poll::Ready(Err(io::Error::other(error))),
+            }
+        }
+        match self {
+            Self::Done(upgraded) => Poll::Ready(Ok(Pin::new(upgraded))),
+            Self::Waiting(_) => Poll::Pending,
+        }
+    }
+}
+
 /// What the frames are read from and written to.
 struct Stream {
-    upgraded: Upgraded,
+    upgrade: Upgrade,
     position: Position,
     /// How many bytes the buffer to read into has at first.
     buffer_size: u64,
@@ -270,7 +285,7 @@ impl Read for Io<'_, '_> {
             most = usize::try_from(stream.position.missing()).map_or(most, |rest| rest.min(most));
         }
         let mut buffer = ReadBuf::new(buffer.get_mut(..most).unwrap_or_default());
-        let upgraded = Pin::new(&mut stream.upgraded);
+        let upgraded = or_would_block(stream.upgrade.poll(self.cx))?;
         or_would_block(upgraded.poll_read(self.cx, buffer.unfilled()))?;
         let read = buffer.filled();
         stream.position.advance(read);
@@ -285,11 +300,13 @@ impl Read for Io<'_, '_> {
 
 impl Write for Io<'_, '_> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        or_would_block(Pin::new(&mut self.stream.upgraded).poll_write(self.cx, bytes))
+        let upgraded = or_would_block(self.stream.upgrade.poll(self.cx))?;
+        or_would_block(upgraded.poll_write(self.cx, bytes))
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        or_would_block(Pin::new(&mut self.stream.upgraded).poll_flush(self.cx))
+        let upgraded = or_would_block(self.stream.upgrade.poll(self.cx))?;
+        or_would_block(upgraded.poll_flush(self.cx))
     }
 }
 

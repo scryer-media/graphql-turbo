@@ -13,6 +13,7 @@ pub(super) const JSON: &str = "application/json; charset=utf-8";
 /// `application/json` such a response could be one of a proxy that knows nothing
 /// of GraphQL.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ResponseFormat {
     /// `application/graphql-response+json`, whatever the status is.
     GraphqlResponse,

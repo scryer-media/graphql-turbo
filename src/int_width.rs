@@ -37,7 +37,7 @@ macro_rules! input_rules {
             $value:ident = $default:expr, safe $safe:expr;
             $($setter:tt)*
         })*
-        not_reported $($rest:tt)*
+        setting $($rest:tt)*
     ) => {
         /// What is set on a schema for the scalars that a request has values of. A
         /// scalar is only given its value, so it asks the thread for the rest.

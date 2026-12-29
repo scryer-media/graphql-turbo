@@ -478,6 +478,16 @@ impl<'a> ObjectRef<'a> {
         }
     }
 
+    /// Asks the guard of the entities, if they are found at once and there is one. Those
+    /// that are found one by one ask their own.
+    #[cfg(feature = "dynamic-schema")]
+    pub(crate) fn guard_entities(self, ctx: &'a Context<'a>) -> Option<Call<'a>> {
+        match self {
+            Self::Named(object) => object.guard_entities(ctx),
+            Self::Rust(_) => None,
+        }
+    }
+
     /// Asks for all entities at once, if that is how they are found.
     #[cfg(feature = "dynamic-schema")]
     pub(crate) fn find_entities(

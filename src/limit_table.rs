@@ -13,7 +13,8 @@
 ///   one of the report. A `number` can be up to `most`, or `finish` refuses the schema, and
 ///   is no more than `cut`. An `optional` one is a number or none.
 /// - `of_a_value` is for a single value. A scalar refuses it, so there is no report.
-/// - `not_reported` only says how a request is worked on.
+/// - `setting` only says how a request is worked on. No request is refused for it.
+/// - `fixed` has no setter. Such a row says itself what goes beyond it, if anything does.
 /// - `of_a_directive` is for a single directive. The check of the document refuses it, so there
 ///   is no report.
 macro_rules! limit_table {
@@ -663,7 +664,7 @@ macro_rules! limit_table {
                 /// ```
                 fn limit_decoded_bytes(max_bytes);
             }
-            not_reported
+            setting
             {
                 /// How many fields and items of a request wait at once, or of a batch of them, unless the
                 /// schema says otherwise. Items of lists and fields of objects that come after them are
@@ -704,34 +705,6 @@ macro_rules! limit_table {
                 /// ```
                 fn limit_waiting(max_waiting);
             }
-            {
-                /// How much memory the objects that wait have before no others are begun next to them, and
-                /// those that go on do with less. An object with twenty fields takes about 2 KiB until all
-                /// of them are there, so this is for as many as may wait and all but the deepest of what
-                /// these are in. Those with something left for `@defer` or `@stream` count until it is
-                /// sent. Once three quarters are taken, nothing more is left for later.
-                held: usize = 128 * 1024 * 1024;
-            }
-            {
-                /// The most memory that a request takes for no other reason than that others like it took
-                /// as much, beyond what it has in its response so far. There is no more than a little
-                /// for each object of a query, but a short query can have thousands of them.
-                ahead: usize = 1024 * 1024;
-            }
-            {
-                /// How many selections the resolvers of a request look at before it counts. A thousand
-                /// objects that each look at a thousand are as many.
-                looked_at: u32 = 1024 * 1024;
-            }
-            {
-                /// How much of a document of any size the validation may go through for all of its
-                /// operations.
-                walk_least: usize = 1_000_000;
-            }
-            {
-                /// How often it may go through each thing in a larger one beyond that.
-                walk_per_entry: usize = 8;
-            }
             of_a_directive
             {
                 [#[cfg(feature = "incremental-delivery")]]
@@ -764,6 +737,36 @@ macro_rules! limit_table {
                 /// # });
                 /// ```
                 fn limit_label_bytes(max_bytes);
+            }
+            fixed
+            {
+                /// How much memory the objects that wait have before no others are begun next to them, and
+                /// those that go on do with less. An object with twenty fields takes about 2 KiB until all
+                /// of them are there, so this is for as many as may wait and all but the deepest of what
+                /// these are in. Those with something left for `@defer` or `@stream` count until it is
+                /// sent. Once three quarters are taken, nothing more is left for later.
+                held: usize = 128 * 1024 * 1024;
+            }
+            {
+                /// The most memory that a request takes for no other reason than that others like it took
+                /// as much, beyond what it has in its response so far. There is no more than a little
+                /// for each object of a query, but a short query can have thousands of them.
+                ahead: usize = 1024 * 1024;
+            }
+            {
+                /// How many selections the resolvers of a request look at before it counts. A thousand
+                /// objects that each look at a thousand are as many.
+                looked_at: u32 = 1024 * 1024;
+            }
+            {
+                /// How much of a document of any size the validation may go through for all of its
+                /// operations. A request that needs more than this and `walk_per_entry` is refused
+                /// with [`ErrorCode::TooManyFragmentVisits`](crate::ErrorCode::TooManyFragmentVisits).
+                walk_least: usize = 1_000_000;
+            }
+            {
+                /// How often it may go through each thing in a larger one beyond `walk_least`.
+                walk_per_entry: usize = 8;
             }
         }
     };
@@ -807,10 +810,11 @@ macro_rules! limit_setters {
             $(#[$value_setter_doc:meta])*
             fn $value_setter:ident($value_arg:ident);
         })*
-        not_reported $({
+        setting $({
             $(#[$own_doc:meta])*
             $own:ident: $own_type:ty = $own_default:expr;
-            $($(#[$own_setter_doc:meta])* fn $own_setter:ident($own_arg:ident);)?
+            $(#[$own_setter_doc:meta])*
+            fn $own_setter:ident($own_arg:ident);
         })*
         of_a_directive $({
             [$(#[$part_cfg:meta])*]
@@ -819,6 +823,7 @@ macro_rules! limit_setters {
             $(#[$part_setter_doc:meta])*
             fn $part_setter:ident($part_arg:ident);
         })*
+        fixed $($fixed:tt)*
     ) => {
         $(
             $(#[$doc])*
@@ -838,14 +843,14 @@ macro_rules! limit_setters {
                 self
             }
         )*
-        $($(
+        $(
             $(#[$own_setter_doc])*
             #[must_use]
             pub fn $own_setter(mut self, $own_arg: $own_type) -> Self {
                 self.limits_mut().$own = $own_arg;
                 self
             }
-        )?)*
+        )*
         $(
             $(#[$part_cfg])*
             $(#[$part_setter_doc])*

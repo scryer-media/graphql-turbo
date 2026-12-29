@@ -25,4 +25,4 @@ pub use options::GraphQLOptions;
 pub use query::GraphQL;
 pub use response::GraphQLResponse;
 #[cfg(feature = "ws")]
-pub use subscription::{GraphQLProtocol, GraphQLSubscription, GraphQLWebSocket};
+pub use subscription::GraphQLSubscription;

@@ -13,7 +13,7 @@ use graphql_turbo::{
     AnyExecutor, Context, EmptyMutation, EmptySubscription, Executor, LimitMode, Object, Schema,
     Subscription,
     http::{IncomingRequest, MultipartOptions, RequestHead, RequestOptions, ResponseBody},
-    runtime::{FutureObj, Spawn, SpawnError, Timer},
+    runtime::{FutureObj, Runtime, Spawn, SpawnError, Timer},
 };
 use http::{HeaderValue, Request, Response, request::Builder};
 
@@ -99,17 +99,16 @@ impl Server {
     /// The response to a request, whose body is there at once.
     fn answer(&self, request: Builder, body: &str) -> Response<String> {
         let (parts, body) = request.body(body.to_owned()).unwrap().into_parts();
-        let head = RequestHead {
-            method: parts.method.as_str(),
-            query: parts.uri.query().unwrap_or_default(),
-            authority: None,
-            headers: &parts.headers,
-        };
+        let head = RequestHead::new(
+            parts.method.as_str(),
+            parts.uri.query().unwrap_or_default(),
+            &parts.headers,
+        );
         let body = || stream::iter([Ok(body.into())]).boxed();
-        let request = IncomingRequest::new(&head, self.options.clone(), body);
+        let request = IncomingRequest::new(&head, self.options.clone(), &never(), body);
         let answer = async {
             let response = match async { request?.exchange().await }.await {
-                Ok(exchange) => exchange.execute(self.executor.clone(), Never, Never).await,
+                Ok(exchange) => exchange.execute(self.executor.clone()).await,
                 Err(refusal) => refusal.to_http(),
             };
             let (parts, body) = response.into_parts();
@@ -121,6 +120,11 @@ impl Server {
         };
         answer.now_or_never().expect("the answer waits")
     }
+}
+
+/// Nothing here needs a task or a time.
+fn never() -> Runtime {
+    Runtime::new(Never, Never)
 }
 
 /// The time does not go on here.
@@ -617,14 +621,9 @@ fn a_refusal_has_the_type_that_was_asked_for() {
         ),
     ] {
         for body in ["{", list] {
-            let head = RequestHead {
-                method: "POST",
-                query: "",
-                authority: None,
-                headers: [("content-type", JSON), ("accept", accept)],
-            };
+            let head = RequestHead::new("POST", "", [("content-type", JSON), ("accept", accept)]);
             let body = || stream::iter([Ok(body.into())]).boxed();
-            let request = IncomingRequest::new(&head, RequestOptions::default(), body);
+            let request = IncomingRequest::new(&head, RequestOptions::default(), &never(), body);
             let request = request.ok().unwrap().single().now_or_never().unwrap();
             let refused = request.err().unwrap().to_http();
             assert_eq!(refused.headers()["content-type"], content_type);
@@ -681,15 +680,10 @@ fn the_input_is_not_in_a_refusal() {
         ("PUT", "", [none, none], "", 405, method),
         ("POST", "", [json, ("accept", "text/html")], "", 406, ""),
     ] {
-        let head = RequestHead {
-            method,
-            query,
-            authority: None,
-            headers,
-        };
+        let head = RequestHead::new(method, query, headers);
         let body = || stream::iter([Ok(body.into())]).boxed();
         let request = async {
-            let request = IncomingRequest::new(&head, RequestOptions::default(), body);
+            let request = IncomingRequest::new(&head, RequestOptions::default(), &never(), body);
             request?.single().await
         };
         let refused = request.now_or_never().unwrap().err().unwrap().to_http();
@@ -725,15 +719,14 @@ fn a_body_that_ended_is_left_alone() {
         (MULTIPART, form),
         (MULTIPART, too_early),
     ] {
-        let head = RequestHead {
-            method: "POST",
-            query: "",
-            authority: None,
-            headers: [
+        let head = RequestHead::new(
+            "POST",
+            "",
+            [
                 ("content-type", content_type),
                 ("x-graphql-turbo-preflight", "1"),
             ],
-        };
+        );
         let pieces = || {
             let mut pieces = [Some(Ok(body.into())), None].into_iter();
             let next = move |_: &mut std::task::Context<'_>| {
@@ -743,7 +736,7 @@ fn a_body_that_ended_is_left_alone() {
         };
         let request = async {
             let options = RequestOptions::default();
-            IncomingRequest::with_rest(&head, options, pieces, |_| panic!("nothing is left"))?
+            IncomingRequest::new(&head, options, &never(), pieces)?
                 .batch()
                 .await
         };
@@ -762,19 +755,18 @@ fn a_refusal_does_not_say_why_the_body_did_not_come() {
         &[JSON]
     };
     for &content_type in content_types {
-        let head = RequestHead {
-            method: "POST",
-            query: "",
-            authority: None,
-            headers: [
+        let head = RequestHead::new(
+            "POST",
+            "",
+            [
                 ("content-type", content_type),
                 ("x-graphql-turbo-preflight", "1"),
             ],
-        };
+        );
         let broken = || Err(io::Error::other("hunter2").into());
         let body = || stream::iter([broken()]).boxed();
         let request = async {
-            let request = IncomingRequest::new(&head, RequestOptions::default(), body);
+            let request = IncomingRequest::new(&head, RequestOptions::default(), &never(), body);
             request?.batch().await
         };
         let refusal = request.now_or_never().unwrap().err().unwrap();

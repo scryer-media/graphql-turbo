@@ -29,7 +29,6 @@ let options = RequestOptions::default()
     .max_batch_size(10)
     .max_json_size(1024 * 1024)
     .multipart(MultipartOptions::default().max_file_size(10 * 1024 * 1024));
-# assert_eq!(options.max_batch_size, 10);
 ```
 
 [限制](limits.md#通过-http-的请求)列出了可以限制的所有内容和默认值。
@@ -87,7 +86,7 @@ Resolver 用 [`Context::insert_http_header`](context.md#响应头) 设置头。`
 - 如果 30 秒没有发送任何内容，客户端会收到一个内容为 `{}` 的部分，并忽略它。服务端最迟在发送内容时发现客户端已经离开，因此没有内容可发送也没有客户端的操作会这样结束。`keepalive_interval` 设置其他间隔。服务端前面的代理保持连接的时间必须比这个间隔长。
 - 如果客户端 30 秒没有接收发送给它的任何内容，操作就会结束，正文也随之结束，没有最后的边界。不时接收一部分的慢客户端会保留。这样的客户端停止接收后，最多 60 秒就会被发现。`write_timeout` 设置其他时间。服务器和系统为客户端缓存的内容算作已接收。
 
-`None` 关闭其中任何一项。使用 actix-web 时，还应[设置 `h1_allow_half_closed(false)`](integrations_to_actix_web.md#离开的客户端)。
+`None` 关闭其中任何一项。设置 `RequestOptions::shutdown` 后，订阅也会在[服务器停止时](websockets.md#服务器停止时)结束。使用 actix-web 时，还应[设置 `h1_allow_half_closed(false)`](integrations_to_actix_web.md#离开的客户端)。
 
 ## 压缩
 
@@ -97,7 +96,7 @@ Resolver 用 [`Context::insert_http_header`](context.md#响应头) 设置头。`
 
 集成只转换各自服务器的类型。本章和 [WebSocket](websockets.md) 一章所说的一切都在 `graphql-turbo` 中，因此支持另一个服务器只需要一个转换类型的文件。
 
-对于 HTTP，`http::IncomingRequest` 以 `RequestHead` 接收方法、查询字符串和请求头，以流接收正文。只有请求头被接受时才读取正文。`Exchange::execute` 返回状态、响应头和正文。如果客户端请求 `multipart/mixed`，正文就是一个流。只有客户端能够接收时才向这个流请求下一段，因为 `write_timeout` 以此计时。如果您的服务器会关闭正文没有读完的连接，请用 `IncomingRequest::with_rest` 代替 `new`，否则仍在发送的客户端会收不到请求被拒绝的回答：
+对于 HTTP，`http::IncomingRequest` 以 `RequestHead` 接收方法、查询字符串和请求头，接收运行任务和计时的 `Runtime`，并以流接收正文。只有请求头被接受时才读取正文。`respond` 读取并执行请求，然后返回状态、响应头和正文。如果客户端请求 `multipart/mixed`，正文就是一个流。只有客户端能够接收时才向这个流请求下一段，因为 `write_timeout` 以此计时。请在 `RequestHead` 中设置 HTTP 版本和 URI 的 authority：使用 HTTP/1 时，被拒绝的请求的剩余正文会被读取并丢弃，否则仍在发送的客户端会收不到回答：
 
 ```rust
 # extern crate graphql_turbo;
@@ -105,7 +104,7 @@ Resolver 用 [`Context::insert_http_header`](context.md#响应头) 设置头。`
 use graphql_turbo::{
     futures_util::{StreamExt, stream},
     http::{IncomingRequest, RequestHead, RequestOptions, ResponseBody},
-    runtime::{TokioSpawner, TokioTimer},
+    runtime::Runtime,
     *,
 };
 
@@ -121,24 +120,16 @@ impl Query {
 # #[tokio::main]
 # async fn main() {
 let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
-let head = RequestHead {
-    method: "POST",
-    query: "",
-    authority: None,
-    headers: [("content-type", "application/json")],
-};
+let head = RequestHead::new("POST", "", [("content-type", "application/json")]);
 let body = || stream::iter([Ok(r#"{"query":"{ add(a: 1, b: 2) }"}"#.into())]).boxed();
 
-let response = match IncomingRequest::new(&head, RequestOptions::default(), body) {
-    Ok(request) => match request.exchange().await {
-        Ok(exchange) => {
-            let (spawner, timer) = (TokioSpawner::default(), TokioTimer::default());
-            exchange.execute(schema, spawner, timer).await
-        }
-        Err(refusal) => refusal.to_http(),
-    },
-    Err(refusal) => refusal.to_http(),
+let (options, runtime) = (RequestOptions::default(), Runtime::tokio());
+let response = match IncomingRequest::new(&head, options, &runtime, body) {
+    // 这个函数放入服务器的数据，正文中的每个 GraphQL 请求调用一次。
+    Ok(request) => request.respond(schema, |_data| {}).await,
+    Err(refusal) => Err(refusal),
 };
+let response = response.unwrap_or_else(|refusal| refusal.to_http());
 assert_eq!(response.status(), 200);
 let ResponseBody::Full(body) = response.into_body() else {
     panic!("the client asked for no stream");
@@ -148,3 +139,59 @@ assert_eq!(body, br#"{"data":{"add":3}}"#);
 ```
 
 对于 WebSocket，请为服务器的套接字实现 `http::WsTransport`：下一个帧、是否有空间放一条消息，以及发送消息。`WebSocketOptions::accept` 检查请求并选择协议，`WebSocketConnection::serve` 完成其余的工作，包括所有限制、计时器和关闭代码。`WsTransport` 的文档中有步骤和示例。
+
+如果服务器提供消息的流和发送一条消息的方法，`http::MessageTransport` 可以把两者变成 `WsTransport`。这里使用的是通道：
+
+```rust
+# extern crate graphql_turbo;
+# extern crate tokio;
+use graphql_turbo::{
+    futures_util::{StreamExt, stream},
+    http::{
+        AcceptedWebSocket, MessageTransport, RequestHead, WebSocketConnection, WebSocketOptions,
+        WsClosed, WsFrame, WsMessage,
+    },
+    runtime::Runtime,
+    *,
+};
+use tokio::sync::mpsc;
+
+async fn serve(
+    schema: impl Executor,
+    accepted: AcceptedWebSocket,
+    mut from_client: mpsc::Receiver<String>,
+    to_client: mpsc::Sender<WsMessage>,
+) {
+    let texts = stream::poll_fn(move |cx| from_client.poll_recv(cx));
+    let frames = texts.map(|text| WsFrame::Message(text.into()));
+    let socket = MessageTransport::new(frames, to_client, |to_client, message| async move {
+        to_client.send(message).await.map_err(|_| WsClosed)?;
+        Ok(to_client)
+    });
+    WebSocketConnection::new(schema, accepted)
+        .serve(socket, &Runtime::tokio())
+        .await;
+}
+
+# struct Query;
+# #[Object]
+# impl Query { async fn value(&self) -> i32 { 1 } }
+# #[tokio::main]
+# async fn main() {
+# let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+// 服务器对升级请求所做的处理。
+let head = RequestHead::new("GET", "", [("sec-websocket-protocol", "graphql-transport-ws")]);
+let accepted = WebSocketOptions::default().accept(&head).unwrap();
+let (client, from_client) = mpsc::channel(1);
+let (to_client, mut received) = mpsc::channel(1);
+tokio::spawn(serve(schema, accepted, from_client, to_client));
+
+client.send(r#"{"type":"connection_init"}"#.to_string()).await.unwrap();
+let answer = received.recv().await.unwrap();
+assert_eq!(answer.into_text().unwrap(), r#"{"type":"connection_ack"}"#);
+# }
+```
+
+服务器会得到每一种 `WsMessage`：文本、ping、pong 和关闭帧，关闭帧是最后一个。请用 `WsFrame::Ping` 把客户端的 ping 帧告诉连接，用 `WsFrame::Alive` 告诉它其他表明客户端还在的情况。
+
+函数返回时，消息就算已经发送。因此，只有当函数在客户端接收消息之后才返回，或者之后等待的内容很少时，`write_timeout` 才能限制客户端多久可以不接收任何内容：请让通道只容纳一条消息。长消息不会分成多个部分发送。如果服务器可以用多个帧发送一条消息，请实现 `WsTransport`。

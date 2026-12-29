@@ -15,6 +15,12 @@ use graphql_turbo::{
     value,
 };
 
+#[path = "support/socket.rs"]
+#[allow(dead_code)]
+mod socket;
+
+use socket::Socket;
+
 fn query() -> Object {
     Object::new("Query").field(Field::new(
         "ready",
@@ -294,7 +300,7 @@ async fn interleaved_operations_of_a_connection_keep_their_errors() {
         extensions::{
             BoxFuture, Extension, ExtensionContext, ExtensionFactory, NextResolve, ResolveInfo,
         },
-        http::{WebSocket, WebSocketProtocols},
+        http::WebSocketProtocols,
     };
     use tokio::sync::Notify;
 
@@ -374,7 +380,7 @@ async fn interleaved_operations_of_a_connection_keep_their_errors() {
         .unwrap();
 
     let (mut sender, receiver) = futures_channel::mpsc::unbounded();
-    let mut messages = WebSocket::new(schema, receiver, WebSocketProtocols::GraphQLWS);
+    let mut messages = Socket::new(schema, receiver, WebSocketProtocols::GraphqlTransportWs);
     for message in [
         r#"{"type":"connection_init"}"#,
         r#"{"type":"subscribe","id":"failed","payload":{"query":"subscription { broken { bad } }"}}"#,

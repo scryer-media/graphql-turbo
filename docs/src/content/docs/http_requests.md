@@ -29,7 +29,6 @@ let options = RequestOptions::default()
     .max_batch_size(10)
     .max_json_size(1024 * 1024)
     .multipart(MultipartOptions::default().max_file_size(10 * 1024 * 1024));
-# assert_eq!(options.max_batch_size, 10);
 ```
 
 [Limits](limits.md#requests-over-http) has all that can be limited, and the defaults.
@@ -87,7 +86,7 @@ What still runs ends when the client goes away. `RequestOptions::multipart_respo
 - When nothing was sent for 30 seconds, the client gets a part with `{}`, which it passes over. A server notices that a client is gone when it sends something, at the latest, so this ends an operation that has nothing to send and no client. `keepalive_interval` sets another interval. A proxy in front of the server has to keep a connection for longer than that.
 - When the client has taken nothing of what it is sent for 30 seconds, the operation ends, and so does the body, without its last boundary. A slow client that takes some now and then stays. When such a client stops, it is noticed after 60 seconds at most. `write_timeout` sets another time. What the server and the system keep for the client counts as taken.
 
-`None` turns either off. With actix-web, also [set `h1_allow_half_closed(false)`](integrations_to_actix_web.md#clients-that-leave).
+`None` turns either off. A subscription also ends [when the server stops](websockets.md#when-the-server-stops), with `RequestOptions::shutdown`. With actix-web, also [set `h1_allow_half_closed(false)`](integrations_to_actix_web.md#clients-that-leave).
 
 ## Compression
 
@@ -97,7 +96,7 @@ This library neither compresses nor decompresses. A request with a `Content-Enco
 
 The integrations only convert the types of their server. All that this chapter and the one on [WebSockets](websockets.md) say is in `graphql-turbo` itself, so another server needs one file of conversions.
 
-For HTTP, `http::IncomingRequest` takes the method, the query string and the headers as a `RequestHead`, and the body as a stream. It reads the body only if the head is accepted. `Exchange::execute` returns the status, the headers and the body, which is a stream if the client asked for `multipart/mixed`. Ask that stream for its next piece only when the client has room for it, as the `write_timeout` goes by that. If your server closes a connection whose body was not read to its end, call `IncomingRequest::with_rest` in place of `new`, or a client that still sends loses the answer to a request that is refused:
+For HTTP, `http::IncomingRequest` takes the method, the query string and the headers as a `RequestHead`, the `Runtime` that its tasks and times run on, and the body as a stream. It reads the body only if the head is accepted. `respond` reads and executes the request, and returns the status, the headers and the body, which is a stream if the client asked for `multipart/mixed`. Ask that stream for its next piece only when the client has room for it, as the `write_timeout` goes by that. Tell the `RequestHead` the version of HTTP and the authority of the URI: with HTTP/1 the rest of the body of a refused request is read and dropped, or a client that still sends would lose the answer:
 
 ```rust
 # extern crate graphql_turbo;
@@ -105,7 +104,7 @@ For HTTP, `http::IncomingRequest` takes the method, the query string and the hea
 use graphql_turbo::{
     futures_util::{StreamExt, stream},
     http::{IncomingRequest, RequestHead, RequestOptions, ResponseBody},
-    runtime::{TokioSpawner, TokioTimer},
+    runtime::Runtime,
     *,
 };
 
@@ -121,24 +120,16 @@ impl Query {
 # #[tokio::main]
 # async fn main() {
 let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
-let head = RequestHead {
-    method: "POST",
-    query: "",
-    authority: None,
-    headers: [("content-type", "application/json")],
-};
+let head = RequestHead::new("POST", "", [("content-type", "application/json")]);
 let body = || stream::iter([Ok(r#"{"query":"{ add(a: 1, b: 2) }"}"#.into())]).boxed();
 
-let response = match IncomingRequest::new(&head, RequestOptions::default(), body) {
-    Ok(request) => match request.exchange().await {
-        Ok(exchange) => {
-            let (spawner, timer) = (TokioSpawner::default(), TokioTimer::default());
-            exchange.execute(schema, spawner, timer).await
-        }
-        Err(refusal) => refusal.to_http(),
-    },
-    Err(refusal) => refusal.to_http(),
+let (options, runtime) = (RequestOptions::default(), Runtime::tokio());
+let response = match IncomingRequest::new(&head, options, &runtime, body) {
+    // The function is for data of the server, once for each GraphQL request of the body.
+    Ok(request) => request.respond(schema, |_data| {}).await,
+    Err(refusal) => Err(refusal),
 };
+let response = response.unwrap_or_else(|refusal| refusal.to_http());
 assert_eq!(response.status(), 200);
 let ResponseBody::Full(body) = response.into_body() else {
     panic!("the client asked for no stream");
@@ -148,3 +139,59 @@ assert_eq!(body, br#"{"data":{"add":3}}"#);
 ```
 
 For WebSockets, implement `http::WsTransport` for the socket of the server: the next frame, whether there is place for a message, and to send one. `WebSocketOptions::accept` checks the request and chooses the protocol, and `WebSocketConnection::serve` does the rest, with all limits, timers and close codes. The documentation of `WsTransport` has the steps and an example.
+
+If the server has a stream of messages and something that sends one, `http::MessageTransport` is a `WsTransport` of the two. Here they are channels:
+
+```rust
+# extern crate graphql_turbo;
+# extern crate tokio;
+use graphql_turbo::{
+    futures_util::{StreamExt, stream},
+    http::{
+        AcceptedWebSocket, MessageTransport, RequestHead, WebSocketConnection, WebSocketOptions,
+        WsClosed, WsFrame, WsMessage,
+    },
+    runtime::Runtime,
+    *,
+};
+use tokio::sync::mpsc;
+
+async fn serve(
+    schema: impl Executor,
+    accepted: AcceptedWebSocket,
+    mut from_client: mpsc::Receiver<String>,
+    to_client: mpsc::Sender<WsMessage>,
+) {
+    let texts = stream::poll_fn(move |cx| from_client.poll_recv(cx));
+    let frames = texts.map(|text| WsFrame::Message(text.into()));
+    let socket = MessageTransport::new(frames, to_client, |to_client, message| async move {
+        to_client.send(message).await.map_err(|_| WsClosed)?;
+        Ok(to_client)
+    });
+    WebSocketConnection::new(schema, accepted)
+        .serve(socket, &Runtime::tokio())
+        .await;
+}
+
+# struct Query;
+# #[Object]
+# impl Query { async fn value(&self) -> i32 { 1 } }
+# #[tokio::main]
+# async fn main() {
+# let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+// What the server does with a request to upgrade.
+let head = RequestHead::new("GET", "", [("sec-websocket-protocol", "graphql-transport-ws")]);
+let accepted = WebSocketOptions::default().accept(&head).unwrap();
+let (client, from_client) = mpsc::channel(1);
+let (to_client, mut received) = mpsc::channel(1);
+tokio::spawn(serve(schema, accepted, from_client, to_client));
+
+client.send(r#"{"type":"connection_init"}"#.to_string()).await.unwrap();
+let answer = received.recv().await.unwrap();
+assert_eq!(answer.into_text().unwrap(), r#"{"type":"connection_ack"}"#);
+# }
+```
+
+The server gets each kind of `WsMessage`: a text, a ping, a pong, and a close frame, which is the last one. Tell the connection of the ping frames of the client with `WsFrame::Ping`, and of all else that shows that the client is there with `WsFrame::Alive`.
+
+A message counts as sent when the function returns. So `write_timeout` bounds how long the client may take nothing only if that is when the client took it, or if little waits after it: give a channel room for one message. A long message is not sent in parts. Implement `WsTransport` for a server that can send a message in several frames.

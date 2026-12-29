@@ -157,6 +157,10 @@ pub(crate) async fn resolve_query_field<'a>(
             // They are here until all entities are.
             let _held = ctx.query_env.hold_values();
             #[cfg(feature = "dynamic-schema")]
+            if let Some(guard) = root.guard_entities(ctx) {
+                guard.wait(ctx).await?;
+            }
+            #[cfg(feature = "dynamic-schema")]
             let representations = match root.find_entities(ctx, representations) {
                 Ok(call) => return finish(call.wait(ctx).await?, ctx, about).await,
                 Err(representations) => representations,

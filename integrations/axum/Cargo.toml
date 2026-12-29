@@ -19,7 +19,7 @@ sonic-rs = ["graphql-turbo/sonic-rs"]
 # The answer to a query with `@defer` or `@stream` in parts.
 incremental-delivery = ["graphql-turbo/incremental-delivery"]
 # Subscriptions over WebSockets.
-ws = ["axum/ws", "futures-util/sink", "dep:hyper", "dep:tungstenite"]
+ws = ["axum/ws", "dep:hyper", "dep:tungstenite"]
 
 [dependencies]
 graphql-turbo = { workspace = true, features = ["resolvers", "tokio"] }
@@ -33,8 +33,7 @@ tower-service = "0.3"
 # For the sockets of GraphQLSubscription. axum has both with its feature `ws`, and hands over
 # a connection by a type of hyper.
 hyper = { version = "1", optional = true, default-features = false }
-# The version that axum has, as the errors of its sockets are told apart by this type as well.
-# A test fails if it is another.
+# The version that axum has, so that a program builds it once.
 tungstenite = { version = "0.29", optional = true, default-features = false, features = [
     "handshake",
 ] }

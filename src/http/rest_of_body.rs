@@ -10,9 +10,10 @@ use std::{
 };
 
 use futures_util::{StreamExt, future::select, stream::Fuse, task::noop_waker_ref};
+use http::Version;
 
 use super::{MultipartOptions, RequestBody, RequestOptions};
-use crate::runtime::{Spawn, Timer};
+use crate::runtime::Runtime;
 
 /// How long the rest of a body is read, all in all. A client that is not much slower than
 /// that has sent it by then. One that sends a byte now and then keeps a task for no longer.
@@ -21,12 +22,44 @@ const MOST_TIME: Duration = Duration::from_secs(10);
 /// How many pieces are taken before other tasks have their turn.
 const PIECES_AT_ONCE: usize = 64;
 
-/// What is left of the body of a request that is refused, for
-/// [`IncomingRequest::with_rest`](super::IncomingRequest::with_rest).
-///
-/// Most clients read the answer only once they have sent their whole body. A server that
-/// closes the connection before that takes the answer away from them.
-pub struct RestOfBody {
+/// What happens to the rest of the body of a request that is refused. Without
+/// [`RequestHead::refused_body`](super::RequestHead::refused_body) the version of HTTP decides.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RefusedBody {
+    /// It is dropped. With HTTP/2 that ends one stream of the connection, and the client still
+    /// gets the answer. It is also right for a server that reads the rest itself.
+    Drop,
+    /// It is read. Most clients read the answer only once they have sent their whole body, and
+    /// a server that closes the connection before that takes the answer away from them. That
+    /// is how it is with HTTP/1.
+    Discard,
+}
+
+impl RefusedBody {
+    /// With HTTP/1 the body is all that a connection has until its end. Later versions have
+    /// streams.
+    pub(super) fn of(version: Version) -> Self {
+        match version {
+            Version::HTTP_2 | Version::HTTP_3 => Self::Drop,
+            _ => Self::Discard,
+        }
+    }
+
+    /// Does that with what the client still has to send, if it is anything.
+    pub(super) fn handle(self, body: Fuse<RequestBody>, limit: usize, runtime: &Runtime) {
+        match self {
+            Self::Drop => drop(body),
+            Self::Discard => {
+                if let Some(rest) = RestOfBody::of(body, limit) {
+                    rest.discard(runtime);
+                }
+            }
+        }
+    }
+}
+
+/// What is left of the body of a request that is refused.
+struct RestOfBody {
     /// Can be asked again after its end, which may be before the request is refused.
     body: Fuse<RequestBody>,
     /// How many bytes are read at most.
@@ -40,16 +73,17 @@ impl RestOfBody {
     /// The task ends with the body, and so with the connection. It also ends after as many
     /// bytes as a body of this type may have, and after 10 seconds. The body is dropped then,
     /// and the server should close the connection.
-    pub fn discard(mut self, spawner: impl Spawn, timer: impl Timer) {
+    fn discard(mut self, runtime: &Runtime) {
+        let timer = runtime.timer.clone();
         let task = async move {
             select(timer.delay(MOST_TIME), poll_fn(|cx| self.poll(cx))).await;
         };
         // Without a runtime the body is dropped here.
-        let _ = spawner.spawn_obj(Box::pin(task).into());
+        let _ = runtime.spawn(Box::pin(task));
     }
 
     /// The rest of this body, if the client still has some of it to send.
-    pub(super) fn of(body: Fuse<RequestBody>, limit: usize) -> Option<Self> {
+    fn of(body: Fuse<RequestBody>, limit: usize) -> Option<Self> {
         let mut rest = Self { body, left: limit };
         let mut cx = Context::from_waker(noop_waker_ref());
         // The answer waits for this. A body that came whole is one piece, and its end.

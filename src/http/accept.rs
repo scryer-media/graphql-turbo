@@ -344,6 +344,7 @@ fn end(text: &str, separator: u8, quotes: bool) -> Option<usize> {
 
 /// Why an HTTP request is refused, and the content type to say so in.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct RequestRefusal {
     /// What is wrong with the request.
     pub error: ParseRequestError,

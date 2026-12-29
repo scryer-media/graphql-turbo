@@ -231,7 +231,7 @@ impl Request {
     }
 
     /// Answer with `304 Not Modified` where the client has the response already,
-    /// if [`RequestOptions::conditional_get`](crate::http::RequestOptions#structfield.conditional_get)
+    /// if [`RequestOptions::conditional_get`](crate::http::RequestOptions::conditional_get)
     /// is on. This is for a request that came with the HTTP method `GET`.
     ///
     /// `headers` has the names and the values of all headers of the request, a name

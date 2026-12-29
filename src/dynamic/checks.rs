@@ -4,21 +4,23 @@
 //! What runs before a resolver of a dynamic schema does.
 
 use std::{
+    borrow::Cow,
     fmt::{self, Debug, Formatter},
+    slice,
     sync::Arc,
 };
 
 use futures_util::future::BoxFuture;
 
 use crate::{
-    Any, Context, CustomValidator, Guard, InputType, InputValueError, Result, Value,
+    Context, CustomValidator, Guard, InputType, PathSegment, Result, Value,
     error::InputErrorParts,
     resolver_utils::{Source, Supplied, from_read},
 };
 
 type AskGuard = dyn for<'a> Fn(&'a Context<'a>) -> BoxFuture<'a, Result<()>> + Send + Sync;
 
-/// The guards of a field.
+/// The guards of a field, or those of an object for its fields.
 #[derive(Clone, Default)]
 pub(crate) struct Guards(Vec<Arc<AskGuard>>);
 
@@ -35,6 +37,14 @@ impl Guards {
         self.0.is_empty()
     }
 
+    /// Those of a field, or those of its object if it has none.
+    pub(crate) fn or<'a>(&'a self, of_object: &'a Self) -> &'a Self {
+        match self.is_empty() {
+            true => of_object,
+            false => self,
+        }
+    }
+
     /// Fails if one of them does not agree.
     pub(crate) async fn check(&self, ctx: &Context<'_>) -> Result<()> {
         for ask in &self.0 {
@@ -44,10 +54,68 @@ impl Guards {
     }
 }
 
-#[expect(clippy::type_complexity, reason = "the type is used in this one place")]
+impl Debug for Guards {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Guards").finish_non_exhaustive()
+    }
+}
+
 enum Step {
     Process(Box<dyn Fn(&mut Value) + Send + Sync>),
-    Validate(Box<dyn Fn(&Value) -> Result<(), InputValueError<Any>> + Send + Sync>),
+    Validate(Box<Check>),
+    ValidateItems(Box<Check>),
+}
+
+type Check = dyn Fn(&Value) -> Result<(), Box<InputErrorParts>> + Send + Sync;
+
+/// Checks a value as one of `T`. The error does not say the type, which is that of the
+/// schema and not the one that it is read as.
+fn check_as<T: InputType>(
+    validator: impl CustomValidator<T> + Send + Sync + 'static,
+) -> Box<Check> {
+    Box::new(move |value| {
+        let read = from_read(T::read_value(&mut Supplied::uncounted(Source::Lent(value))));
+        let checked = read.and_then(|value| {
+            let checked = validator.check(&value);
+            checked.map_err(|err| err.hide_if_secret(&value))
+        });
+        checked.map_err(|err| err.parts.without_type(&T::type_name()))
+    })
+}
+
+/// Checks the items that are not null. One value stands for a list of it.
+fn check_items(check: &Check, value: &Value) -> Result<(), Box<InputErrorParts>> {
+    let items = match value {
+        Value::List(items) => items,
+        value => slice::from_ref(value),
+    };
+    for (index, item) in items.iter().enumerate() {
+        if matches!(item, Value::Null) {
+            continue;
+        }
+        check(item).map_err(|mut error| {
+            error.set_extension("index", index.into());
+            error.push_step(PathSegment::Index(index));
+            error
+        })?;
+    }
+    Ok(())
+}
+
+/// What a step is about, which the error has the type of.
+#[derive(Clone, Copy)]
+pub(crate) enum Part {
+    Whole,
+    Item,
+}
+
+/// Which steps are taken.
+#[derive(Clone, Copy)]
+pub(crate) enum Taken {
+    All,
+    /// Those that check. A field of an input object has these for its default, which is
+    /// not processed.
+    Checks,
 }
 
 /// What is done with a value that is of its type, in this order.
@@ -69,16 +137,14 @@ impl Steps {
         &mut self,
         validator: impl CustomValidator<T> + Send + Sync + 'static,
     ) {
-        self.0.push(Step::Validate(Box::new(move |value| {
-            let read = from_read(T::read_value(&mut Supplied::uncounted(Source::Lent(value))));
-            let checked = read.and_then(|value| {
-                let checked = validator.check(&value);
-                checked.map_err(|err| err.hide_if_secret(&value))
-            });
-            // The type is that of the schema, and not the one that it is read as.
-            checked
-                .map_err(|err| InputValueError::from_parts(err.parts.without_type(&T::type_name())))
-        })));
+        self.0.push(Step::Validate(check_as(validator)));
+    }
+
+    pub(crate) fn validate_items<T: InputType>(
+        &mut self,
+        validator: impl CustomValidator<T> + Send + Sync + 'static,
+    ) {
+        self.0.push(Step::ValidateItems(check_as(validator)));
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -91,6 +157,8 @@ impl Steps {
         &self,
         value: &mut Supplied<'_>,
         made: &mut Option<Value>,
+        taken: Taken,
+        type_name: &dyn Fn(Part) -> Cow<'static, str>,
     ) -> Result<(), Box<InputErrorParts>> {
         for step in &self.0 {
             let current = match made {
@@ -100,9 +168,16 @@ impl Steps {
             match step {
                 _ if matches!(current, Value::Null) => {}
                 Step::Process(process) => {
+                    if let Taken::Checks = taken {
+                        continue;
+                    }
                     process(made.get_or_insert_with(|| value.take().unwrap_or_default()));
                 }
-                Step::Validate(validate) => validate(current).map_err(|err| err.parts)?,
+                Step::Validate(check) => {
+                    check(current).map_err(|error| error.of_type(&type_name(Part::Whole)))?;
+                }
+                Step::ValidateItems(check) => check_items(check, current)
+                    .map_err(|error| error.of_type(&type_name(Part::Item)))?,
             }
         }
         Ok(())

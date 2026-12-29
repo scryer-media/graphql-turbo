@@ -1114,7 +1114,9 @@ async fn prepare_request(
         return Err(Refusal::NeedsPost);
     }
     #[cfg(feature = "incremental-delivery")]
-    if request.accept_parts && prepared.operation.node.ty == OperationType::Subscription {
+    if prepared.operation.node.ty == OperationType::Subscription
+        && (request.accept_parts || request.subscribed.is_some())
+    {
         match request.subscribed.take() {
             Some(subscribed) => subscribed.tell(),
             None => return Err(Refusal::NeedsEvents),

@@ -58,8 +58,8 @@ impl WsCloseCode {
     /// That of a message which is not one of the protocol.
     pub(super) const fn invalid(protocol: Protocols) -> Self {
         match protocol {
-            Protocols::SubscriptionsTransportWS => Self::ProtocolError,
-            Protocols::GraphQLWS => Self::InvalidMessage,
+            Protocols::GraphqlWs => Self::ProtocolError,
+            Protocols::GraphqlTransportWs => Self::InvalidMessage,
         }
     }
 }

@@ -94,16 +94,21 @@ macro_rules! limits {
             fn $setter:ident($arg:ident);
         })*
         of_a_value $({ $($value:tt)* })*
-        not_reported $({
+        setting $({
             $(#[$doc:meta])*
             $own:ident: $own_type:ty = $own_default:expr;
-            $($(#[$own_setter_doc:meta])* fn $own_setter:ident($own_arg:ident);)?
+            $(#[$own_setter_doc:meta])*
+            fn $own_setter:ident($own_arg:ident);
         })*
         of_a_directive $({
             [$(#[$cfg:meta])*]
             $(#[$part_doc:meta])*
             $part:ident = $part_default:expr, safe $part_safe:expr;
             $($part_setter:tt)*
+        })*
+        fixed $({
+            $(#[$fixed_doc:meta])*
+            $fixed:ident: $fixed_type:ty = $fixed_default:expr;
         })*
     ) => {
         /// The limits of a schema.
@@ -112,6 +117,7 @@ macro_rules! limits {
             $(pub(crate) $field: limit_shape!(type $shape),)*
             $($(#[$doc])* pub(crate) $own: $own_type,)*
             $($(#[$cfg])* $(#[$part_doc])* pub(crate) $part: usize,)*
+            $($(#[$fixed_doc])* pub(crate) $fixed: $fixed_type,)*
             /// What a scalar goes by while it is parsed.
             pub(crate) input: InputRules,
         }
@@ -123,6 +129,7 @@ macro_rules! limits {
                 $($field: $default,)*
                 $($own: $own_default,)*
                 $($(#[$cfg])* $part: $part_default,)*
+                $($fixed: $fixed_default,)*
                 input: InputRules::DEFAULT,
             };
 
@@ -133,6 +140,7 @@ macro_rules! limits {
                 $($field: $safe,)*
                 $($own: $own_default,)*
                 $($(#[$cfg])* $part: $part_safe,)*
+                $($fixed: $fixed_default,)*
                 input: InputRules::SAFE_MAX,
             };
 
@@ -147,6 +155,7 @@ macro_rules! limits {
                         $(#[$cfg])*
                         $part: limit_shape!(larger number self.$part, safe.$part),
                     )*
+                    $($fixed: self.$fixed,)*
                     input: self.input.or_safe_max(),
                 }
             }

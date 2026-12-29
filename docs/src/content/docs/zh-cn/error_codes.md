@@ -78,7 +78,8 @@ assert_eq!(ErrorCode::from_wire("QUERY_TOO_DEEP"), Some(ErrorCode::QueryTooDeep)
 | `RESPONSE_TOO_LARGE` | 422 | `limit_response_bytes` |
 | `TOO_MANY_LOOKAHEAD_SELECTIONS` | 422 | `limit_response_bytes`，针对 resolver 查看的选择 |
 | `BATCH_TOO_LARGE` | 422 | `max_batch_size` |
-| `TOO_MANY_OPERATIONS` | — | `WebSocketOptions` 的 `max_operations` 和 `max_operations_size` |
+| `TOO_MANY_OPERATIONS` | — | `WebSocketOptions` 的 `max_operations` |
+| `OPERATIONS_TOO_LARGE` | — | `WebSocketOptions` 的 `max_operations_size` |
 
 ## HTTP
 
@@ -96,7 +97,7 @@ assert_eq!(ErrorCode::from_wire("QUERY_TOO_DEEP"), Some(ErrorCode::QueryTooDeep)
 | `PREFLIGHT_REQUIRED` | 400 | 任何网页都可能让浏览器发送了这个请求。 |
 | `PAYLOAD_TOO_LARGE` | 413 | JSON 或某个文件太大。 |
 | `TOO_MANY_JSON_VALUES` | 413 | JSON 中的值多于 `max_json_values` 所允许的数量。 |
-| `SERVER_SHUTTING_DOWN` | — | 操作来自正在[停止](websockets.md#服务器停止时)的服务器的 WebSocket。 |
+| `SERVER_SHUTTING_DOWN` | 503 | 服务器正在[停止](websockets.md#服务器停止时)，而操作来自 WebSocket 或分部分接收响应的客户端。订阅的最后一个部分也有此错误码，状态为 200。 |
 
 ## 上传
 

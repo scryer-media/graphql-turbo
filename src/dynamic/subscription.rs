@@ -119,6 +119,8 @@ pub struct Subscription {
     /// The first name that was added twice.
     duplicate: Option<Text>,
     directives: Vec<Directive>,
+    /// Those of the fields that have none.
+    guards: Guards,
 }
 
 impl Subscription {
@@ -132,12 +134,14 @@ impl Subscription {
             fields: Default::default(),
             duplicate: None,
             directives: Vec::new(),
+            guards: Guards::default(),
         }
     }
 
     impl_set_description!();
     impl_set_visible!();
     impl_directive!();
+    impl_guard_of_fields!();
 
     /// Add a field to the object
     #[inline]
@@ -179,10 +183,11 @@ impl SubscriptionField {
     /// stream.
     async fn start<'a>(
         &'a self,
+        root: &'a Subscription,
         types: &'a Types,
         ctx: &'a Context<'a>,
     ) -> Result<Messages<'a, NamedEvent<'a>>, NotStarted> {
-        self.guards.check(ctx).await?;
+        self.guards.or(&root.guards).check(ctx).await?;
         let args = match read_arguments(types, ctx, &self.parts.arguments) {
             Ok(args) => args,
             Err(err) => return NotStarted::fail(err),
@@ -210,7 +215,7 @@ impl RootSubscription<Named> for Types {
             return Start::Failed(Box::new(no_object()));
         };
         match root.fields.get(ctx.item.node.name.node.as_str()) {
-            Some(field) => Start::Later(Box::pin(field.start(self, ctx))),
+            Some(field) => Start::Later(Box::pin(field.start(root, self, ctx))),
             None => Start::Unknown,
         }
     }

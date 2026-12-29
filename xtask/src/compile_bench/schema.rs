@@ -546,37 +546,28 @@ impl Loader<i32> for NameLoader {
 "#;
 
 const SERVE: &str = r#"use axum::{
-    Router,
-    extract::{State, WebSocketUpgrade},
-    response::Response,
-    routing::get,
+    Router, extract::State, http::request::Parts, response::Response, routing::get,
 };
-use graphql_turbo::{Data, Result, Value, http::ALL_WEBSOCKET_PROTOCOLS};
-use graphql_turbo_axum::{GraphQL, GraphQLProtocol, GraphQLSubscription, GraphQLWebSocket};
+use graphql_turbo::{Data, Result, Value, http::WebSocketOptions};
+use graphql_turbo_axum::{GraphQL, GraphQLSubscription};
 
 use crate::{AppSchema, common::Role};
 
 /// The schema over HTTP, and over WebSockets with and without a login.
 pub fn router(schema: AppSchema) -> Router {
+    let options = WebSocketOptions::default().on_connection_init(login);
     Router::new()
         .route_service("/graphql", GraphQL::new(schema.clone()))
         .route_service("/public/ws", GraphQLSubscription::new(schema.clone()))
         .route("/ws", get(subscribe))
-        .with_state(schema)
+        .with_state(GraphQLSubscription::new(schema).options(options))
 }
 
-async fn subscribe(
-    State(schema): State<AppSchema>,
-    protocol: GraphQLProtocol,
-    upgrade: WebSocketUpgrade,
-) -> Response {
-    upgrade
-        .protocols(ALL_WEBSOCKET_PROTOCOLS)
-        .on_upgrade(move |stream| {
-            GraphQLWebSocket::new(stream, schema, protocol)
-                .on_connection_init(login)
-                .serve()
-        })
+/// A connection with what is known of the request.
+async fn subscribe(State(subscriptions): State<GraphQLSubscription>, parts: Parts) -> Response {
+    let mut data = Data::default();
+    data.insert(parts.uri.clone());
+    subscriptions.start_with_data(parts, data).await
 }
 
 async fn login(payload: Value) -> Result<Data> {

@@ -32,13 +32,22 @@ mod origin;
 mod query_string;
 mod request_options;
 mod rest_of_body;
+mod shutdown;
 mod websocket;
+
+/// How many bytes of a long response a web server is given at once: 16 KiB. It gets more when
+/// that is on its way, so this is also what a slow client has to take in the time of a
+/// `write_timeout`.
+///
+/// It is the longest [`WsMessage::Part`], and the longest piece of a
+/// [`ResponseBody::Stream`].
+pub const MAX_PIECE_SIZE: usize = 16 * 1024;
 
 /// The types of the crates `bytes` and `http` that requests and responses are made of.
 #[doc(no_inline)]
 pub use ::{
     bytes::Bytes,
-    http::{HeaderMap, HeaderName, HeaderValue, Response as HttpResponse, StatusCode},
+    http::{HeaderMap, HeaderName, HeaderValue, Response as HttpResponse, StatusCode, Version},
 };
 pub use accept::{RequestRefusal, response_format};
 #[cfg(feature = "multipart")]
@@ -58,18 +67,17 @@ pub use graphiql_source::{Credentials, GraphiQLSource};
 pub(crate) use incremental::Subscribed;
 pub use multipart_options::MultipartOptions;
 pub use multipart_response::MultipartResponseOptions;
-pub use multipart_subscribe::{
-    accepts_multipart_mixed, create_multipart_mixed_stream, is_accept_multipart_mixed,
-};
+pub use multipart_subscribe::accepts_multipart_mixed;
 pub(crate) use operations::Room;
 pub use origin::{InvalidOrigin, OriginPolicy, OriginRefused};
 pub use request_options::{RequestOptions, RequestSource, check_request};
-pub use rest_of_body::RestOfBody;
+pub use rest_of_body::RefusedBody;
+pub use shutdown::{Shutdown, ShutdownDone};
 pub use websocket::{
-    ALL_WEBSOCKET_PROTOCOLS, ClientMessage, DEFAULT_CONNECTION_INIT_TIMEOUT,
+    ALL_WEBSOCKET_PROTOCOLS, AcceptedWebSocket, DEFAULT_CONNECTION_INIT_TIMEOUT,
     DEFAULT_KEEPALIVE_INTERVAL, DEFAULT_MAX_FRAME_SIZE, DEFAULT_MAX_OPERATIONS,
-    DEFAULT_MAX_OPERATIONS_SIZE, DEFAULT_WRITE_TIMEOUT, Protocols as WebSocketProtocols,
-    ServeWebSocket, UnknownWebSocketProtocol, WebSocket, WebSocketConnection, WebSocketOptions,
-    WebSocketRefusal, WebSocketShutdown, WebSocketsClosed, WsCloseCode, WsClosed, WsFrame,
-    WsMessage, WsTransport,
+    DEFAULT_MAX_OPERATIONS_SIZE, DEFAULT_WRITE_TIMEOUT, MessageTransport,
+    Protocols as WebSocketProtocols, ServeWebSocket, UnknownWebSocketProtocol, WebSocketConnection,
+    WebSocketOptions, WebSocketRefusal, WsCloseCode, WsClosed, WsFrame, WsMessage, WsPart,
+    WsTransport,
 };

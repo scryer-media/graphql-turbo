@@ -5,10 +5,26 @@
 //! A message of a websocket: the type, the identifier and the payload as JSON, a
 //! line each. It means the same in any order.
 
+use std::{
+    future::Future,
+    pin::Pin,
+    sync::{Arc, Mutex},
+    task::{Context, Poll, Waker},
+    time::Duration,
+};
+
+use futures_util::{
+    future::BoxFuture,
+    stream::{self, BoxStream},
+};
 use graphql_turbo::{
-    Request,
-    http::ClientMessage,
+    Data, Executor, Request, Response,
+    http::{
+        RequestHead, RequestOptions, WebSocketConnection, WebSocketOptions, WsCloseCode, WsClosed,
+        WsFrame, WsMessage, WsTransport,
+    },
     json::{self, ErrorKind},
+    runtime::{FutureObj, Runtime, Spawn, SpawnError, Timer},
 };
 use libfuzzer_sys::fuzz_target;
 use serde_json::Value;
@@ -43,24 +59,140 @@ fn of_request(request: &Request) -> String {
     )
 }
 
-/// All that a message says.
-fn read(text: &[u8]) -> Result<(usize, String), ErrorKind> {
-    let message = ClientMessage::from_bytes(text).map_err(|err| err.kind())?;
-    let payload = |payload: Option<graphql_turbo::Value>| format!("{payload:?}");
-    Ok(match message {
-        ClientMessage::ConnectionInit { payload: it } => (0, payload(it)),
-        ClientMessage::Start { id, payload } => (1, id + &of_request(&payload)),
-        ClientMessage::Subscribe { id, payload } => (2, id + &of_request(&payload)),
-        ClientMessage::Stop { id } => (3, id),
-        ClientMessage::Complete { id } => (4, id),
-        ClientMessage::ConnectionTerminate => (5, String::new()),
-        ClientMessage::Ping { payload: it } => (6, payload(it)),
-        ClientMessage::Pong { payload: it } => (7, payload(it)),
-    })
+/// What a connection knows of a message, and what it answers: the value of a first message
+/// or of a ping, or the request of an operation, whose answer has the id. It is the code of
+/// the close frame if the message is none.
+type Said = Result<(String, Vec<String>), WsCloseCode>;
+
+type Seen = Arc<Mutex<Option<String>>>;
+
+/// Runs nothing, and keeps what it should run.
+#[derive(Clone)]
+struct Asked(Seen);
+
+impl Executor for Asked {
+    async fn execute(&self, _: Request) -> Response {
+        unreachable!("a connection only has streams")
+    }
+
+    fn execute_stream(
+        &self,
+        request: Request,
+        _: Option<Arc<Data>>,
+    ) -> BoxStream<'static, Response> {
+        *self.0.lock().unwrap() = Some(of_request(&request));
+        Box::pin(stream::empty())
+    }
+}
+
+/// The socket of a client that sends these messages and goes.
+struct Socket {
+    messages: std::vec::IntoIter<Vec<u8>>,
+    sent: Arc<Mutex<Vec<WsMessage>>>,
+    /// How often it is asked for more before it goes, so that an operation ends before.
+    polls: usize,
+}
+
+impl WsTransport for Socket {
+    fn poll_next(&mut self, cx: &mut Context<'_>) -> Poll<Option<WsFrame>> {
+        if self.messages.len() == 0 && self.polls > 0 {
+            self.polls -= 1;
+            cx.waker().wake_by_ref();
+            return Poll::Pending;
+        }
+        let message = self.messages.next();
+        Poll::Ready(message.map(|message| WsFrame::Message(message.into())))
+    }
+
+    fn poll_ready(&mut self, _: &mut Context<'_>) -> Poll<Result<(), WsClosed>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn start_send(&mut self, message: WsMessage) -> Result<(), WsClosed> {
+        self.sent.lock().unwrap().push(message);
+        Ok(())
+    }
+
+    fn poll_flush(&mut self, _: &mut Context<'_>) -> Poll<Result<(), WsClosed>> {
+        Poll::Ready(Ok(()))
+    }
+}
+
+/// Lets no time pass, and has nothing to spawn.
+struct Still;
+
+impl Spawn for Still {
+    fn spawn_obj(&self, _: FutureObj<'static, ()>) -> Result<(), SpawnError> {
+        Err(SpawnError::shutdown())
+    }
+}
+
+impl Timer for Still {
+    fn delay(&self, _: Duration) -> BoxFuture<'static, ()> {
+        Box::pin(std::future::pending())
+    }
+}
+
+/// Sends the message to a connection of the protocol, which it is the first one of or not.
+fn send(text: &[u8], protocol: &str, is_first: bool) -> Said {
+    let seen = Seen::default();
+    let (init, ping) = (seen.clone(), seen.clone());
+    let options = WebSocketOptions::default()
+        .on_connection_init(move |payload| {
+            *init.lock().unwrap() = Some(format!("{payload:?}"));
+            async { Ok(Data::default()) }
+        })
+        .on_ping(move |_, payload| {
+            *ping.lock().unwrap() = Some(format!("{payload:?}"));
+            async { Ok(None) }
+        });
+    let head = RequestHead::new("GET", "", [("sec-websocket-protocol", protocol)]);
+    let accepted = options.accept(&head).unwrap();
+    let mut messages = vec![text.to_vec()];
+    if !is_first {
+        messages.insert(0, br#"{"type":"connection_init"}"#.to_vec());
+    }
+    let sent = Arc::default();
+    let socket = Socket {
+        messages: messages.into_iter(),
+        sent: Arc::clone(&sent),
+        polls: 8,
+    };
+    let mut serve = WebSocketConnection::new(Asked(seen.clone()), accepted)
+        .request_options(&RequestOptions::default().max_json_values(usize::MAX))
+        .serve(socket, &Runtime::new(Still, Still));
+    let mut cx = Context::from_waker(Waker::noop());
+    while Pin::new(&mut serve).poll(&mut cx).is_pending() {}
+
+    let sent = std::mem::take(&mut *sent.lock().unwrap());
+    let mut texts = Vec::new();
+    for message in sent {
+        match message {
+            // The client may end the connection.
+            WsMessage::Close(WsCloseCode::Normal, _) => {}
+            WsMessage::Close(code, _) => return Err(code),
+            message => texts.push(message.into_text().unwrap()),
+        }
+    }
+    let said = seen.lock().unwrap().take().unwrap_or_default();
+    Ok((said, texts))
+}
+
+/// What a connection that takes such a message knows of it.
+fn read(text: &[u8], ty: usize) -> Said {
+    let older = matches!(TYPES[ty], "start" | "stop" | "connection_terminate");
+    let protocol = if older {
+        "graphql-ws"
+    } else {
+        "graphql-transport-ws"
+    };
+    send(text, protocol, TYPES[ty] == "connection_init")
 }
 
 fuzz_target!(|data: &[u8]| {
-    let _ = read(data);
+    for protocol in ["graphql-ws", "graphql-transport-ws"] {
+        let _ = send(data, protocol, false);
+    }
 
     let [ty, data @ ..] = data else {
         return;
@@ -91,7 +223,7 @@ fuzz_target!(|data: &[u8]| {
     ];
     let all = ORDERS.map(|order| {
         let members = order.map(|at| &members[at][..]).join(&b","[..]);
-        read(&[b"{", &members[..], b"}"].concat())
+        read(&[b"{", &members[..], b"}"].concat(), ty)
     });
     let show = || String::from_utf8_lossy(&members.join(&b","[..])).into_owned();
     for other in &all[1..] {
@@ -102,9 +234,9 @@ fuzz_target!(|data: &[u8]| {
     }
 
     // What it should say.
-    let Ok((found, said)) = &all[0] else {
+    let Ok((said, texts)) = &all[0] else {
         // Something is wrong with one of these.
-        let is_id = serde_json::from_slice::<String>(id).is_ok();
+        let is_id = serde_json::from_slice::<String>(id).is_ok_and(|id| id.len() <= 1024);
         let is_value =
             payload.is_none_or(|it| json::from_slice::<graphql_turbo::Value>(it).is_ok());
         let is_request = payload.is_some_and(|it| json::from_slice::<Request>(it).is_ok());
@@ -114,21 +246,18 @@ fuzz_target!(|data: &[u8]| {
             3 | 4 => is_id,
             _ => serde_json::from_slice::<Value>(id).is_ok(),
         };
-        assert!(
-            !right || all.contains(&Err(ErrorKind::TooDeep)),
-            "{all:?} {}",
-            show()
-        );
+        // It is one level deeper in a message.
+        let message = [b"{", &members.join(&b","[..])[..], b"}"].concat();
+        let is_too_deep = json::from_slice::<graphql_turbo::Value>(&message)
+            .is_err_and(|err| err.kind() == ErrorKind::TooDeep);
+        assert!(!right || is_too_deep, "{all:?} {}", show());
         return;
     };
-    assert_eq!(*found, ty);
-    match ty {
-        1 | 2 => {
-            let request = json::from_slice::<Request>(payload.unwrap()).unwrap();
-            let id = serde_json::from_slice::<String>(id).unwrap();
-            assert_eq!(*said, id + &of_request(&request));
-        }
-        3 | 4 => assert_eq!(*said, serde_json::from_slice::<String>(id).unwrap()),
-        _ => {}
+    if let 1 | 2 = ty {
+        let request = json::from_slice::<Request>(payload.unwrap()).unwrap();
+        let id = serde_json::from_slice::<String>(id).unwrap();
+        assert_eq!(*said, of_request(&request));
+        let answer = serde_json::from_str::<Value>(texts.last().unwrap()).unwrap();
+        assert_eq!(answer["id"], id);
     }
 });

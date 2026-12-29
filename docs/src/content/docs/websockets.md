@@ -25,7 +25,7 @@ A browser sends the cookies of a user with a connection that a page of any other
 | `OriginPolicy::listed(["https://example.com"])` | Pages of these origins only, by scheme, host and port. |
 | `OriginPolicy::any()` | All pages. For a server that does not go by cookies. |
 
-Set a list if your pages are on another host or port than the server, or if a proxy in front of it changes `Host`. `X-Forwarded-Host` and headers like it do not count. A handler of your own that accepts the connection itself calls `OriginPolicy::check` before that, or `WebSocketOptions::accept`, which chooses the protocol as well.
+Set a list if your pages are on another host or port than the server, or if a proxy in front of it changes `Host`. `X-Forwarded-Host` and headers like it do not count.
 
 ## The life of a connection
 
@@ -68,7 +68,7 @@ This is also for the answers to ping frames. While the answer to one waits, noth
 
 ## When the server stops
 
-A server that stops gracefully waits for its requests over HTTP. axum does not wait for WebSockets, and actix-web waits for them until its `shutdown_timeout`. `WebSocketShutdown` closes them first:
+A server that stops gracefully waits for its requests over HTTP, and a subscription that a client takes [in parts](http_requests.md#responses-in-parts) may never end. axum does not wait for WebSockets, and actix-web waits for all of them until its `shutdown_timeout`. `Shutdown` ends both kinds first:
 
 ```rust,no_run
 # extern crate axum;
@@ -81,17 +81,21 @@ A server that stops gracefully waits for its requests over HTTP. axum does not w
 use std::time::Duration;
 
 use axum::Router;
-use graphql_turbo::http::{WebSocketOptions, WebSocketShutdown};
-use graphql_turbo_axum::GraphQLSubscription;
+use graphql_turbo::http::{RequestOptions, Shutdown, WebSocketOptions};
+use graphql_turbo_axum::{GraphQL, GraphQLSubscription};
 
 # #[tokio::main]
 # async fn main() -> std::io::Result<()> {
 # let schema = Schema::build(Query::default(), EmptyMutation, EmptySubscription).finish().unwrap();
 # let stop = std::future::pending::<()>();
-let shutdown = WebSocketShutdown::default();
-let options = WebSocketOptions::default().shutdown(&shutdown);
-let subscriptions = GraphQLSubscription::new(schema).options(options);
-let app = Router::new().route_service("/ws", subscriptions);
+let shutdown = Shutdown::default();
+let requests = GraphQL::new(schema.clone())
+    .options(RequestOptions::default().shutdown(&shutdown));
+let subscriptions = GraphQLSubscription::new(schema)
+    .options(WebSocketOptions::default().shutdown(&shutdown));
+let app = Router::new()
+    .route_service("/", requests)
+    .route_service("/ws", subscriptions);
 
 let listener = tokio::net::TcpListener::bind("127.0.0.1:8000").await?;
 axum::serve(listener, app)
@@ -104,6 +108,14 @@ axum::serve(listener, app)
 ```
 
 From the call of `close` on, no new connection is accepted, which has the status 503, and no new operation, which has the code `SERVER_SHUTTING_DOWN`. The operations that run go on. A connection is closed with the code 1001 when it has none, and after the 10 seconds in any case. `close` is ready when all connections have ended.
+
+The same holds for a client that takes responses in parts. A new request of it has the status 503 and the same code, and is not executed. After the 10 seconds, a subscription that still runs gets a last part, and the body ends with its last boundary:
+
+```json
+{"payload":null,"errors":[{"message":"The server is shutting down","extensions":{"code":"SERVER_SHUTTING_DOWN"}}]}
+```
+
+The operation of a client that takes nothing ends as well, and `close` does not wait for that client. The server itself may: axum waits until each connection is closed, so put a time limit on the whole if it has to stop. A request whose response comes whole is answered as always while the server stops.
 
 With actix-web, stop the server after it:
 
@@ -147,9 +159,9 @@ let subscriptions = GraphQLSubscription::new(schema).options(options);
 | `keepalive_interval` | 30 seconds | [See above](#clients-that-are-gone). |
 | `write_timeout` | 30 seconds | [See above](#clients-that-take-nothing). |
 | `max_operations` | 200 | The new operation is refused with an `error` of the code `TOO_MANY_OPERATIONS`. The others go on. |
-| `max_operations_size` | 64 MiB | The same. It counts the requests of the operations that run, and a document that several of them share once. One alone is never refused for this. |
+| `max_operations_size` | 64 MiB | The same, with the code `OPERATIONS_TOO_LARGE`. It counts the requests of the operations that run, and a document that several of them share once. One alone is never refused for this. |
 
-With [`LimitMode::SafeMax`](limits.md#the-safe-maximum) a connection has 10,000 operations, or what `max_operations` says if that is more. The mode is a `LimitMode` in the data of the connection, or else that of the schema. An executor of your own that is around a schema has to pass on its `Executor::limit_mode`.
+With [`LimitMode::SafeMax`](limits.md#the-safe-maximum) a connection has 10,000 operations of 256 MiB together, or what the options say of each if that is more. The mode is a `LimitMode` in the data of the connection, or else that of the schema. An executor of your own that is around a schema has to pass on its `Executor::limit_mode`.
 
 An operation of the client has an `id` of at most 1,024 bytes. A message has the limits `max_json_size` and `max_json_values` of a [request](limits.md#requests-over-http), and the operation those of the schema.
 
@@ -193,12 +205,10 @@ A client that takes nothing for the `write_timeout` gets no code: no close frame
 
 A connection behaves the same with axum and actix-web. Only `WebSocketOptions::read_buffer_size` is for axum alone, as the WebSocket library of actix-web has no such setting. It is 4 KiB: how much of a client is read at once, and what each open connection keeps for that. It is no limit for a message.
 
-With axum, a WebSocket can also be a stream of an HTTP/2 connection, beside other requests on it. Turn on the feature `http2` of `axum`, and `axum::serve` tells the clients that they can do this. The request has the method `CONNECT` then, so a route needs `route_service`, or `any` for a handler of your own, and not `get`. actix-web takes a WebSocket over HTTP/1.1 only.
-
-In a handler of your own with `GraphQLWebSocket` for axum, `WebSocketUpgrade` has these settings: `max_frame_size`, which is 16 MiB there, `max_message_size` and `read_buffer_size`, which is 128 KiB. If the handler reads the socket itself, or leaves the ping frames out of the stream that it passes on, set `max_write_buffer_size` too. It has no limit there, and the answers to ping frames wait in that buffer when the client does not take them. It has to be more than `write_buffer_size`, which is 128 KiB, and the longest message that is sent together.
+With axum, a WebSocket can also be a stream of an HTTP/2 connection, beside other requests on it. Turn on the feature `http2` of `axum`, and `axum::serve` tells the clients that they can do this. The request has the method `CONNECT` then, so a route needs `route_service`, and not `get`. actix-web takes a WebSocket over HTTP/1.1 only.
 
 When a client takes nothing for the `write_timeout`, axum closes its TCP connection. actix-web only looks at a connection again when the client takes something, so there the operations end and the TCP connection stays until the client or the system ends it, with at most about 512 KiB that wait.
 
-A message of more than 16 KiB goes out in several frames. So a connection of a `GraphQLSubscription` keeps little of a long message, in either direction: less than 64 KiB once it is out. `GraphQLWebSocket` for axum is served on a socket of axum, which keeps its buffers until it ends: as much as the longest frame that the client sent and the longest message that it got, which can be [`limit_response_bytes`](limits.md#the-schema). Use `GraphQLSubscription` if many clients stay connected.
+A message of more than 16 KiB goes out in several frames. So a connection of a `GraphQLSubscription` keeps little of a long message, in either direction: less than 64 KiB once it is out.
 
 For a server without an integration, see [a server of your own](http_requests.md#a-server-of-your-own).

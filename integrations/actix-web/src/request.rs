@@ -20,9 +20,10 @@ use futures_util::{
 use graphql_turbo::{
     ParseRequestError,
     http::{
-        HttpResponse as Answer, IncomingRequest, RequestBody, RequestHead, RequestHeaders,
-        RequestOptions, RequestRefusal, ResponseBody,
+        HttpResponse as Answer, IncomingRequest, RefusedBody, RequestBody, RequestHead,
+        RequestHeaders, RequestOptions, RequestRefusal, ResponseBody,
     },
+    runtime::Runtime,
 };
 use tokio::sync::mpsc;
 
@@ -83,12 +84,15 @@ pub(crate) fn options(req: &HttpRequest) -> RequestOptions {
 
 /// The head of a request in the types of the core.
 pub(crate) fn head(req: &HttpRequest) -> RequestHead<'_, Headers<'_>> {
-    RequestHead {
-        method: req.method().as_str(),
-        query: req.query_string(),
-        authority: req.uri().authority().map(|authority| authority.as_str()),
-        headers: Headers(req.headers()),
-    }
+    RequestHead::new(
+        req.method().as_str(),
+        req.query_string(),
+        Headers(req.headers()),
+    )
+    .authority(req.uri().authority().map(|authority| authority.as_str()))
+    // For the `client_disconnect_timeout`, actix-web reads what is left of a body that was
+    // dropped.
+    .refused_body(RefusedBody::Drop)
 }
 
 pub(crate) struct Headers<'a>(&'a HeaderMap);
@@ -105,7 +109,8 @@ pub(crate) fn incoming(
     payload: &mut Payload,
     options: RequestOptions,
 ) -> Result<IncomingRequest> {
-    IncomingRequest::new(&head(req), options, || body(payload.take())).map_err(reject)
+    let body = || body(payload.take());
+    IncomingRequest::new(&head(req), options, &Runtime::tokio(), body).map_err(reject)
 }
 
 /// A payload is not `Send`, which the core needs. So a task of this thread reads it, and

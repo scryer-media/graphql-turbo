@@ -4,20 +4,17 @@
 //! What `@defer` and `@stream` leave for later, in the parts of one HTTP response.
 
 use std::{
+    collections::BTreeSet,
     future,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    task::{Context, Poll, ready},
+    task::Poll,
 };
 
 use bytes::Bytes;
-use futures_util::{
-    StreamExt,
-    stream::{self, BoxStream},
-    task::AtomicWaker,
-};
+use futures_util::{StreamExt, stream, task::AtomicWaker};
 use http::{
     HeaderValue,
     header::{CACHE_CONTROL, CONTENT_TYPE},
@@ -26,25 +23,51 @@ use http::{
 use super::{
     HttpResponse, ResponseBody,
     exchange::{as_events, whole},
-    multipart_response::Runtime,
-    multipart_subscribe::Frame,
+    multipart_response::{InParts, Stopping},
+    multipart_subscribe::{Format, Frame, Parts, shutting_down},
 };
-use crate::{AnyExecutor, CacheControl, ErrorCode, Executor, Request, Response, ServerError};
+use crate::{
+    AnyExecutor, CacheControl, ErrorCode, Executor, Request, Response, ServerError,
+    delivery::{CompletedPart, Delivery, PartId},
+};
 
 /// JSON has no line that begins with this boundary.
 const CONTENT_TYPE_OF_PARTS: &str = "multipart/mixed; boundary=\"-\"";
 
-static PARTS: Frame = Frame {
+pub(super) static PARTS: Frame = Frame {
     // Clients look for the end of the line before a boundary, also before the first one.
     first: Bytes::from_static(b"\r\n---"),
     boundary: Bytes::from_static(b"\r\n---"),
     header: Bytes::from_static(b"\r\nContent-Type: application/json; charset=utf-8\r\n\r\n"),
 };
 
-/// Whether there is another response after this one. `None` if it says nothing of parts, and
-/// then it is the only one.
-fn has_next(response: &Response) -> Option<bool> {
-    response.delivery().map(|_| response.has_next())
+/// The parts that the client was told of and that are not completed, by their numbers.
+#[derive(Default)]
+pub(super) struct Unfinished(BTreeSet<u32>);
+
+impl Unfinished {
+    pub(super) fn note(&mut self, response: &Response) {
+        let Some(delivery) = response.delivery() else {
+            return;
+        };
+        self.0
+            .extend(delivery.pending.iter().map(|part| part.id.number()));
+        for part in &delivery.completed {
+            self.0.remove(&part.id.number());
+        }
+    }
+
+    /// The last response, in which all of them are completed with this error.
+    pub(super) fn fail(&mut self, error: &ServerError) -> Response {
+        let parts = std::mem::take(&mut self.0).into_iter();
+        let mut delivery = Delivery::default();
+        delivery.completed.extend(parts.map(|number| {
+            let mut part = CompletedPart::new(PartId::new(number));
+            part.errors.push(error.clone());
+            part
+        }));
+        Response::from_delivery(delivery, false)
+    }
 }
 
 /// Hears that a request is a subscription, which is known only once its document is there. The
@@ -68,22 +91,41 @@ impl Subscribed {
 /// any other client, and so is what refuses the request, with its status. The events of a
 /// subscription have the protocol for them if the client accepts it, and otherwise it is
 /// refused.
+///
+/// A server that stops waits for the operation as for a subscription. It leaves nothing for
+/// later in what comes after that, and refuses subscriptions.
 pub(super) async fn answer(
     mut request: Request,
     accepts_events: bool,
     executor: AnyExecutor,
-    runtime: Runtime,
+    in_parts: InParts,
 ) -> HttpResponse<ResponseBody> {
-    let subscribed = accepts_events.then(Arc::<Subscribed>::default);
+    let (mut watch, mut is_stopping) = match in_parts.watch() {
+        Ok(watch) => (watch, false),
+        Err(Stopping) => (None, true),
+    };
+    let subscribed = (accepts_events || is_stopping).then(Arc::<Subscribed>::default);
     request.subscribed.clone_from(&subscribed);
     let format = request.response_format;
     let condition = std::mem::take(&mut request.condition);
-    let responses = executor.execute_stream(request.accept_parts(), None);
+    if is_stopping {
+        request.take_one_response();
+    } else {
+        request = request.accept_parts();
+    }
+    let responses = executor.execute_stream(request, None);
     let mut responses = responses.fuse();
     // The first response, and whether it is of a subscription, for which it can be missing yet.
     let (first, is_event) = future::poll_fn(|cx| {
         if let Some(subscribed) = &subscribed {
             subscribed.task.register(cx.waker());
+        }
+        if let Some(stop) = &mut watch
+            && stop.poll_over(cx).is_ready()
+        {
+            // The server itself waits for the head of a response, as it does for a whole one.
+            watch = None;
+            is_stopping = true;
         }
         let first = responses.poll_next_unpin(cx);
         let is_event = subscribed
@@ -97,7 +139,11 @@ pub(super) async fn answer(
     })
     .await;
     if is_event {
-        return as_events(stream::iter(first).chain(responses).boxed(), runtime);
+        if is_stopping {
+            return whole(shutting_down(format).into());
+        }
+        let responses = stream::iter(first).chain(responses).boxed();
+        return as_events(responses, watch, in_parts);
     }
     let Some(mut first) = first else {
         // Only an executor of a program does this.
@@ -112,7 +158,7 @@ pub(super) async fn answer(
                 .into(),
         );
     };
-    if has_next(&first).is_none() {
+    if first.delivery().is_none() {
         first.condition = condition;
         return whole(first.into());
     }
@@ -127,35 +173,13 @@ pub(super) async fn answer(
         HeaderValue::from_static(CONTENT_TYPE_OF_PARTS),
     );
 
-    let mut parts = Parts {
-        first: Some(first),
-        rest: Some(responses.into_inner()),
-    };
-    let bodies = stream::poll_fn(move |cx| parts.poll(cx));
-    let mut response = HttpResponse::new(runtime.body(bodies, &PARTS));
+    let format = Format::Incremental(Unfinished::default());
+    let mut parts = Parts::new(responses.into_inner(), format, in_parts.heartbeat());
+    parts.begin_with(first);
+    if is_stopping {
+        drop(parts.stop());
+    }
+    let mut response = HttpResponse::new(in_parts.body(parts, watch));
     *response.headers_mut() = headers;
     response
-}
-
-/// The responses that were not sent yet.
-struct Parts {
-    first: Option<Response>,
-    /// Nothing after the last one, so that the end of the body does not wait for what an
-    /// extension still does.
-    rest: Option<BoxStream<'static, Response>>,
-}
-
-impl Parts {
-    /// The body of the next part. Only this makes the operation go on.
-    fn poll(&mut self, cx: &mut Context<'_>) -> Poll<Option<Bytes>> {
-        let next = match (self.first.take(), &mut self.rest) {
-            (Some(first), _) => Some(first),
-            (None, Some(rest)) => ready!(rest.poll_next_unpin(cx)),
-            (None, None) => None,
-        };
-        if next.as_ref().and_then(has_next) != Some(true) {
-            self.rest = None;
-        }
-        Poll::Ready(next.map(|response| Bytes::from(response.into_json_text())))
-    }
 }

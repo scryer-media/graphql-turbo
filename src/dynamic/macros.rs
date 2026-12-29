@@ -215,6 +215,20 @@ macro_rules! impl_guard {
     };
 }
 
+macro_rules! impl_guard_of_fields {
+    () => {
+        /// Add a guard for the fields, which is asked before the arguments of one are
+        /// read and its resolver runs. With more than one, all of them have to agree.
+        ///
+        /// A field with a guard of its own has that one instead.
+        #[inline]
+        pub fn guard(mut self, guard: impl $crate::Guard + Send + Sync + 'static) -> Self {
+            self.guards.push(guard);
+            self
+        }
+    };
+}
+
 macro_rules! impl_set_complexity {
     () => {
         /// Set what calculates the complexity of the field, from its arguments and

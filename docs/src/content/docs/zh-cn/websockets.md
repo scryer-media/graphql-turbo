@@ -25,7 +25,7 @@ WebSocket 可以传输[订阅](subscription.md)、查询和变更。请在 [axum
 | `OriginPolicy::listed(["https://example.com"])` | 只接受这些来源的页面，比较协议、主机和端口。 |
 | `OriginPolicy::any()` | 所有页面。用于不依赖 Cookie 的服务端。 |
 
-如果你的页面与服务端的主机或端口不同，或者前面的代理会更改 `Host`，请设置列表。`X-Forwarded-Host` 之类的请求头不起作用。自己接受连接的处理函数要在此之前调用 `OriginPolicy::check`，或者调用 `WebSocketOptions::accept`，它同时选择协议。
+如果你的页面与服务端的主机或端口不同，或者前面的代理会更改 `Host`，请设置列表。`X-Forwarded-Host` 之类的请求头不起作用。
 
 ## 连接的过程
 
@@ -68,7 +68,7 @@ new GraphQLWsLink(createClient({ url, shouldRetry: () => true }));
 
 ## 服务器停止时
 
-正常停止的服务器会等待通过 HTTP 的请求。axum 不会等待 WebSocket，而 actix-web 会一直等待它们，直到其 `shutdown_timeout`。`WebSocketShutdown` 先关闭这些连接：
+正常停止的服务器会等待通过 HTTP 的请求，而客户端[分部分](http_requests.md#分部分的响应)接收的订阅可能永远不会结束。axum 不会等待 WebSocket，而 actix-web 会等待所有这些连接，直到其 `shutdown_timeout`。`Shutdown` 先结束这两种连接：
 
 ```rust,no_run
 # extern crate axum;
@@ -81,17 +81,21 @@ new GraphQLWsLink(createClient({ url, shouldRetry: () => true }));
 use std::time::Duration;
 
 use axum::Router;
-use graphql_turbo::http::{WebSocketOptions, WebSocketShutdown};
-use graphql_turbo_axum::GraphQLSubscription;
+use graphql_turbo::http::{RequestOptions, Shutdown, WebSocketOptions};
+use graphql_turbo_axum::{GraphQL, GraphQLSubscription};
 
 # #[tokio::main]
 # async fn main() -> std::io::Result<()> {
 # let schema = Schema::build(Query::default(), EmptyMutation, EmptySubscription).finish().unwrap();
 # let stop = std::future::pending::<()>();
-let shutdown = WebSocketShutdown::default();
-let options = WebSocketOptions::default().shutdown(&shutdown);
-let subscriptions = GraphQLSubscription::new(schema).options(options);
-let app = Router::new().route_service("/ws", subscriptions);
+let shutdown = Shutdown::default();
+let requests = GraphQL::new(schema.clone())
+    .options(RequestOptions::default().shutdown(&shutdown));
+let subscriptions = GraphQLSubscription::new(schema)
+    .options(WebSocketOptions::default().shutdown(&shutdown));
+let app = Router::new()
+    .route_service("/", requests)
+    .route_service("/ws", subscriptions);
 
 let listener = tokio::net::TcpListener::bind("127.0.0.1:8000").await?;
 axum::serve(listener, app)
@@ -104,6 +108,14 @@ axum::serve(listener, app)
 ```
 
 调用 `close` 之后，不再接受新的连接（状态 503），也不再接受新的操作（错误码 `SERVER_SHUTTING_DOWN`）。正在运行的操作继续运行。连接没有操作时以代码 1001 关闭，10 秒后则无论如何都会关闭。所有连接都结束后，`close` 完成。
+
+分部分接收响应的客户端也是如此。它的新请求得到状态 503 和相同的错误码，并且不会执行。10 秒后，仍在运行的订阅会收到最后一个部分，正文以最后的边界结束：
+
+```json
+{"payload":null,"errors":[{"message":"The server is shutting down","extensions":{"code":"SERVER_SHUTTING_DOWN"}}]}
+```
+
+客户端不接收任何内容时，其操作同样会结束，`close` 也不会等待该客户端。但服务器本身可能会等待：axum 会等到每个连接都关闭，因此如果它必须停止，请为整个过程设置时间限制。服务器停止期间，一次发送完整响应的请求照常得到回答。
 
 使用 actix-web 时，请在这之后停止服务器：
 
@@ -147,9 +159,9 @@ let subscriptions = GraphQLSubscription::new(schema).options(options);
 | `keepalive_interval` | 30 秒 | [见上文](#已经离开的客户端)。 |
 | `write_timeout` | 30 秒 | [见上文](#不接收内容的客户端)。 |
 | `max_operations` | 200 | 新的操作以错误码为 `TOO_MANY_OPERATIONS` 的 `error` 拒绝，其他操作继续。 |
-| `max_operations_size` | 64 MiB | 同上。它计算正在运行的操作的请求，多个操作共用的文档只计一次。单独一个操作不会因此被拒绝。 |
+| `max_operations_size` | 64 MiB | 同上，错误码为 `OPERATIONS_TOO_LARGE`。它计算正在运行的操作的请求，多个操作共用的文档只计一次。单独一个操作不会因此被拒绝。 |
 
-使用 [`LimitMode::SafeMax`](limits.md#安全上限) 时，一个连接可以有 10,000 个操作；如果 `max_operations` 设置得更大，则以它为准。这个模式是连接的数据中的 `LimitMode`，没有时是 schema 的 `LimitMode`。如果你自己的执行器包装了一个 schema，它必须转发 `Executor::limit_mode`。
+使用 [`LimitMode::SafeMax`](limits.md#安全上限) 时，一个连接可以有 10,000 个操作，合计 256 MiB；如果选项中某一项设置得更大，则以它为准。这个模式是连接的数据中的 `LimitMode`，没有时是 schema 的 `LimitMode`。如果你自己的执行器包装了一个 schema，它必须转发 `Executor::limit_mode`。
 
 客户端的操作的 `id` 最多 1,024 字节。消息的限制是[请求](limits.md#通过-http-的请求)的 `max_json_size` 和 `max_json_values`，操作的限制是模式的限制。
 
@@ -193,12 +205,10 @@ let subscriptions = GraphQLSubscription::new(schema).options(options);
 
 使用 axum 和 actix-web 时，连接的行为相同。只有 `WebSocketOptions::read_buffer_size` 仅用于 axum，因为 actix-web 的 WebSocket 库没有这项设置。它是 4 KiB：一次从客户端读取多少，也是每个打开的连接为此保留的内存。它不限制消息的长度。
 
-使用 axum 时，WebSocket 也可以是 HTTP/2 连接中的一个流，与该连接上的其他请求并存。启用 `axum` 的特性 `http2` 后，`axum::serve` 会告诉客户端可以这样做。这时请求的方法是 `CONNECT`，因此路由需要使用 `route_service`，自己的处理函数则使用 `any`，而不是 `get`。actix-web 只接受通过 HTTP/1.1 建立的 WebSocket。
-
-在自己的处理函数中使用 axum 的 `GraphQLWebSocket` 时，这些设置在 `WebSocketUpgrade` 上：`max_frame_size`（在那里是 16 MiB）、`max_message_size` 和 `read_buffer_size`（128 KiB）。如果处理函数自己读取套接字，或者传入的流中去掉了 ping 帧，还要设置 `max_write_buffer_size`。它在那里没有限制，客户端不接收时，对 ping 帧的回答会在这个缓冲区中等待。它必须大于 `write_buffer_size`（128 KiB）与所发送的最长消息之和。
+使用 axum 时，WebSocket 也可以是 HTTP/2 连接中的一个流，与该连接上的其他请求并存。启用 `axum` 的特性 `http2` 后，`axum::serve` 会告诉客户端可以这样做。这时请求的方法是 `CONNECT`，因此路由需要使用 `route_service`，而不是 `get`。actix-web 只接受通过 HTTP/1.1 建立的 WebSocket。
 
 如果客户端在 `write_timeout` 内没有接收任何内容，axum 会关闭它的 TCP 连接。actix-web 只有在客户端接收内容时才会再次查看连接，因此在那里操作会结束，而 TCP 连接会保留到客户端或系统结束它为止，其中最多约有 512 KiB 在等待。
 
-超过 16 KiB 的消息用多个帧发送。因此，`GraphQLSubscription` 的连接在长消息（无论哪个方向）发送完之后只保留很少的内存：少于 64 KiB。axum 的 `GraphQLWebSocket` 使用 axum 的套接字，它会一直保留缓冲区直到连接结束：大小为客户端发送过的最长的帧，加上它收到过的最长的消息，后者最多为 [`limit_response_bytes`](limits.md#模式)。如果有许多客户端保持连接，请使用 `GraphQLSubscription`。
+超过 16 KiB 的消息用多个帧发送。因此，`GraphQLSubscription` 的连接在长消息（无论哪个方向）发送完之后只保留很少的内存：少于 64 KiB。
 
 没有集成的服务器见[自己的服务器](http_requests.md#自己的服务器)。
