@@ -71,6 +71,39 @@ export function order(server) {
     assert.equal(rest.at(-1).dataState, "complete");
   });
 
+  test("64,000 lists with @stream, more than a request may leave for later", async () => {
+    const { client, requests } = server.client({ keepBodies: true });
+    // Those of `@defer` are as many, but the client looks at all others for each of them.
+    const results = server.watch(
+      client,
+      gql`{
+        nodes(count: 40) {
+          children(count: 40) {
+            children(count: 40) { id later: children(count: 1) @stream(initialCount: 0) { id } }
+          }
+        }
+      }`,
+      { fetchPolicy: "no-cache" },
+    );
+    const inTree = ({ nodes }) =>
+      nodes.flatMap(({ children }) => children).flatMap(({ children }) => children);
+    const { data, error } = (await results.rest()).at(-1);
+    assert.equal(error, undefined);
+    const all = inTree(data);
+    assert.equal(all.length, 64_000);
+    for (const { id, later } of all) {
+      assert.equal(later.length, 1);
+      assert.equal(later[0].id, `${Number(id) * 10 + 1}`);
+    }
+
+    // A list that there is no room for has its item at once, and that does not come again.
+    const [first, ...rest] = await payloads(requests[0]);
+    const now = inTree(first.data).filter(({ later }) => later.length === 1);
+    const later = rest.flatMap(({ incremental = [] }) => incremental);
+    assert.ok(now.length > 0 && later.length > 0, `${now.length} at once`);
+    assert.equal(now.length + later.length, 64_000);
+  });
+
   test("200 parts in the reverse order", async () => {
     const { client } = server.client();
     const results = server.watch(

@@ -9,7 +9,7 @@ import { test } from "node:test";
 import { gql } from "@apollo/client";
 import { visit } from "graphql";
 
-import { JSON_TYPE, PARTS, payloads } from "../server.js";
+import { JSON_TYPE, PARTS, payloads, plain } from "../server.js";
 
 /** The data that came in parts, without the names of types. */
 async function delivered(request) {
@@ -305,6 +305,96 @@ export function forms(server) {
       { name: "node 1", first: "slow 1" },
       { second: "slow 1" },
     ]);
+  });
+
+  test("a field of two fragments with @defer, which is resolved and sent once", async () => {
+    const { client, requests } = server.client({ keepBodies: true });
+    const results = server.watch(
+      client,
+      gql`{
+        node(id: 1) { id }
+        ... @defer { shared: count(name: "shared") node(id: 1) { one: slow(gate: "shared-a") } }
+        ... @defer { shared: count(name: "shared") node(id: 1) { two: slow(gate: "shared-b") } }
+      }`,
+    );
+    await results.partial({ node: { id: "1" } });
+    await server.open("shared-b-1");
+    await results.partial({ node: { id: "1", two: "slow 1" }, shared: 1 });
+    await server.open("shared-a-1");
+    await results.whole({ node: { id: "1", one: "slow 1", two: "slow 1" }, shared: 1 });
+    const parts = await delivered(requests[0]);
+    assert.equal(parts.filter((data) => "shared" in data).length, 1);
+    const again = client.query({
+      query: gql`{ again: count(name: "shared") }`,
+      fetchPolicy: "network-only",
+    });
+    assert.equal((await server.settled(again)).data.again, 2);
+  });
+
+  test("a deferred part of objects that are there", async () => {
+    const { client, requests } = server.client({ keepBodies: true });
+    const results = server.watch(
+      client,
+      gql`{
+        nodes(count: 2) { id child { id } }
+        ... @defer { nodes(count: 2) { slow(gate: "there") child { name } } }
+      }`,
+    );
+    const node = (id, slow, name) => ({ id: `${id}`, ...slow, child: { id: `${id * 10}`, ...name } });
+    await results.partial({ nodes: [node(1), node(2)] });
+    await server.open("there-2", "there-1");
+    const whole = (id) => node(id, { slow: `slow ${id}` }, { name: `node ${id * 10}` });
+    await results.whole({ nodes: [whole(1), whole(2)] });
+    const all = await payloads(requests[0]);
+    assert.deepEqual(all[0].pending, [{ id: "0", path: [], label: all[0].pending[0].label }]);
+    const paths = all.flatMap(({ incremental = [] }) => incremental.map(({ subPath }) => subPath));
+    // The client asks for the type of the query as well, which is where the fragment is.
+    assert.deepEqual(paths.map((path = []) => path.join(".")).sort(), [
+      "",
+      "nodes.0",
+      "nodes.0.child",
+      "nodes.1",
+      "nodes.1.child",
+    ]);
+  });
+
+  test("20 parts in each other, of which 16 come one by one", async () => {
+    const LEVELS = 20;
+    const inner = "... @defer { name child { id ".repeat(LEVELS);
+    const { client, requests } = server.client({ keepBodies: true });
+    const results = server.watch(
+      client,
+      gql(`{ node(id: 1) { id ${inner} ${"} }".repeat(LEVELS)} } }`),
+    );
+    const { data, error, dataState } = (await results.rest()).at(-1);
+    assert.equal(error, undefined);
+    assert.equal(dataState, "complete");
+    let { node } = plain(data);
+    let id = 1;
+    for (let level = 0; level < LEVELS; level++) {
+      assert.deepEqual([node.id, node.name], [`${id}`, `node ${id}`]);
+      id = Math.imul(id, 10);
+      node = node.child;
+    }
+    assert.deepEqual(node, { id: `${id}` });
+
+    // What is deeper comes with the last of them.
+    const parts = await delivered(requests[0]);
+    assert.equal(parts.length, 16);
+    const names = parts.map((data) => JSON.stringify(data).split('"name"').length - 1);
+    assert.deepEqual(names, [...Array(15).fill(1), LEVELS - 15]);
+  });
+
+  test("20 parts in each other, all of one object", async () => {
+    const levels = Array.from({ length: 20 }, (_, index) => `level${index + 1}`);
+    const query = levels.reduceRight((inner, name) => `... @defer { ${name}: name ${inner} }`, "");
+    const { client } = server.client();
+    const results = server.watch(client, gql(`{ node(id: 1) { id ${query} } }`));
+    const { data, error, dataState } = (await results.rest()).at(-1);
+    assert.equal(error, undefined);
+    assert.equal(dataState, "complete");
+    const names = Object.fromEntries(levels.map((name) => [name, "node 1"]));
+    assert.deepEqual(plain(data), { node: { id: "1", ...names } });
   });
 
   test("@stream inside @defer", async () => {
