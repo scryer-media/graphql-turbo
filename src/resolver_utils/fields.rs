@@ -87,7 +87,7 @@ pub(crate) fn resolve_object<'a>(
     #[cfg(not(feature = "dynamic-schema"))]
     {
         let ObjectRef::Rust(object) = object;
-        resolve_form::<OfRust, _>(ctx, object, root)
+        resolve_form::<OfRust, _>(ctx, object, root).inside()
     }
 }
 
