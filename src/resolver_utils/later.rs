@@ -96,7 +96,7 @@ impl Outbox {
             });
         }
         let mut state = self.lock();
-        let id = PartId(state.next_id);
+        let id = PartId::new(state.next_id);
         state.next_id += 1;
         state.open += 1;
         state.notes.pending.push(PendingPart {
@@ -169,7 +169,7 @@ impl<'a> Due<'a> {
 
     /// The same for something of which this is all.
     pub(super) fn settle_all(self, response: Response) {
-        if let Settled::Sent(due) = self.settle(PartContent::Data, response) {
+        if let Settled::Sent(due) = self.settle(PartContent::data, response) {
             due.complete(Vec::new());
         }
     }

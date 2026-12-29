@@ -201,7 +201,7 @@ impl SchemaInner {
     pub(crate) fn execute(&self, mut request: Request) -> BoxFuture<'_, Response> {
         #[cfg(feature = "incremental-delivery")]
         {
-            request.single_response = true;
+            request.accept_parts = false;
         }
         let format = request.response_format;
         let condition = std::mem::take(&mut request.condition);
@@ -414,10 +414,12 @@ impl SchemaInner {
         let announced = poll_fn(|cx| Poll::Ready(rest.take().and_then(|it| it.announce(cx))));
         let mut announced = announced.await;
         let mut response = response;
-        response.delivery = outbox.take(announced.is_some()).map(Box::new);
+        if let Some(delivery) = outbox.take(announced.is_some()) {
+            response.is_first_with(delivery);
+        }
         let mut next = Some(response);
         while let Some(response) = next {
-            let has_next = response.delivery.as_ref().is_some_and(|it| it.has_next);
+            let has_next = response.delivery().is_some_and(|it| it.has_next);
             send(response).await;
             if !has_next {
                 return;
@@ -565,7 +567,7 @@ fn complete(response: &mut Response, format: ResponseFormat, error_mapper: Optio
         let errors = std::mem::take(&mut response.errors);
         response.errors = errors.into_iter().map(error_mapper).collect();
         #[cfg(feature = "incremental-delivery")]
-        if let Some(delivery) = &mut response.delivery {
+        if let Some(delivery) = response.delivery_mut() {
             for errors in delivery.error_lists() {
                 *errors = std::mem::take(errors)
                     .into_iter()
@@ -1100,10 +1102,10 @@ async fn prepare_request(
             return Err(err.into());
         }
         prepared.check_counts(&request.variables)?;
-        if request.single_response {
-            prepared = prepared.in_one();
-        } else {
+        if request.accept_parts {
             later = Some(Box::default());
+        } else {
+            prepared = prepared.in_one();
         }
     }
 

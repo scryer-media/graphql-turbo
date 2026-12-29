@@ -306,7 +306,7 @@ async fn execute(
             let mut request = request;
             #[cfg(feature = "incremental-delivery")]
             {
-                request.single_response = true;
+                request.accept_parts = false;
             }
             // The headers are sent before the first response is there. So those that the
             // resolvers set are not among them, nor what the fields say of

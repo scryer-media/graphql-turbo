@@ -807,7 +807,7 @@ fn send_rows<'a>(
                     _ => true,
                 });
             }
-            let Settled::Sent(sent) = due.settle(PartContent::Items, response) else {
+            let Settled::Sent(sent) = due.settle(PartContent::items, response) else {
                 return;
             };
             due = sent;

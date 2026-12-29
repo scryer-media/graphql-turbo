@@ -79,13 +79,14 @@ pub struct Request {
     /// [`parse_query_string`](crate::http::parse_query_string) sets this.
     pub queries_only: bool,
 
-    /// Whether the client takes no more than one response to a query or a mutation. Then
-    /// what `@defer` and `@stream` leave for later is in it. Off by default, and
-    /// [`Schema::execute`](crate::Schema::execute) and its like take each request as if it
-    /// were on.
+    /// Whether the client takes more than one response to a query or a mutation. Without it,
+    /// what `@defer` and `@stream` leave for later is in the only one. Off by default.
+    ///
+    /// It is for `execute_stream`. [`Schema::execute`](crate::Schema::execute) and its like
+    /// give one response to each request.
     #[cfg(feature = "incremental-delivery")]
     #[cfg_attr(docsrs, doc(cfg(feature = "incremental-delivery")))]
-    pub single_response: bool,
+    pub accept_parts: bool,
 
     /// The content type that the client accepts for the response, which the
     /// [`Response`](crate::Response) takes over.
@@ -171,7 +172,7 @@ impl Request {
             introspection_mode: IntrospectionMode::Enabled,
             queries_only: false,
             #[cfg(feature = "incremental-delivery")]
-            single_response: false,
+            accept_parts: false,
             response_format: ResponseFormat::default(),
             condition: Condition::default(),
             peers: None,
@@ -186,13 +187,13 @@ impl Request {
         self
     }
 
-    /// Have all of the answer in one response. See
-    /// [`single_response`](Request#structfield.single_response).
+    /// Take what `@defer` and `@stream` leave for later in responses of its own. See
+    /// [`accept_parts`](Request#structfield.accept_parts).
     #[cfg(feature = "incremental-delivery")]
     #[cfg_attr(docsrs, doc(cfg(feature = "incremental-delivery")))]
     #[must_use]
-    pub fn single_response(mut self) -> Self {
-        self.single_response = true;
+    pub fn accept_parts(mut self) -> Self {
+        self.accept_parts = true;
         self
     }
 

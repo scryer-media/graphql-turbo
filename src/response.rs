@@ -42,14 +42,8 @@ pub struct Response {
     /// HTTP headers
     pub http_headers: http::HeaderMap,
 
-    /// What there is to say of the parts of the operation that come later. `None` if this
-    /// is the only response to it.
-    ///
-    /// It is written, and left out when a response is deserialized.
     #[cfg(feature = "incremental-delivery")]
-    #[cfg_attr(docsrs, doc(cfg(feature = "incremental-delivery")))]
-    pub delivery: Option<Box<Delivery>>,
-
+    place: Place,
     outcome: Outcome,
     pub(crate) format: ResponseFormat,
     /// The one of the request.
@@ -164,9 +158,18 @@ enum Outcome {
     Refused(Option<ErrorCode>),
     /// It was not one that HTTP lets the server take.
     NotTaken(Option<ErrorCode>),
-    /// It was executed, and an earlier response has its data.
-    #[cfg(feature = "incremental-delivery")]
-    Delivered,
+}
+
+/// Which of the responses to one operation it is.
+#[cfg(feature = "incremental-delivery")]
+#[derive(Debug, Default, PartialEq)]
+enum Place {
+    #[default]
+    Only,
+    /// It has the data, but for some parts.
+    First(Box<Delivery>),
+    /// It has some of the parts, and an earlier one has the data.
+    Later(Box<Delivery>),
 }
 
 impl Serialize for Response {
@@ -175,7 +178,7 @@ impl Serialize for Response {
         let extensions = !self.extensions.is_empty();
         let fields = usize::from(errors) + usize::from(data) + usize::from(extensions);
         #[cfg(feature = "incremental-delivery")]
-        let fields = fields + self.delivery.as_ref().map_or(0, |it| it.members());
+        let fields = fields + self.delivery().map_or(0, |it| it.members());
         let mut response = serializer.serialize_struct("Response", fields)?;
         if errors {
             response.serialize_field("errors", &self.errors)?;
@@ -184,7 +187,7 @@ impl Serialize for Response {
             response.serialize_field("data", &self.data)?;
         }
         #[cfg(feature = "incremental-delivery")]
-        if let Some(delivery) = &self.delivery {
+        if let Some(delivery) = self.delivery() {
             delivery.serialize_members(&mut response)?;
         }
         if extensions {
@@ -250,14 +253,57 @@ impl Response {
         }
     }
 
-    /// What there is to say of the parts of an operation after its first response.
+    /// Create a response after the first one to an operation. It has no `data`, but what
+    /// came of the parts of the operation since the response before it.
     #[cfg(feature = "incremental-delivery")]
-    pub(crate) fn delivered(delivery: Delivery) -> Self {
+    #[cfg_attr(docsrs, doc(cfg(feature = "incremental-delivery")))]
+    #[must_use]
+    pub fn delivered(delivery: Delivery) -> Self {
         Self {
-            delivery: Some(Box::new(delivery)),
-            outcome: Outcome::Delivered,
+            place: Place::Later(Box::new(delivery)),
             ..Default::default()
         }
+    }
+
+    /// Makes it the first of more than one response.
+    #[cfg(feature = "incremental-delivery")]
+    pub(crate) fn is_first_with(&mut self, delivery: Delivery) {
+        self.place = Place::First(Box::new(delivery));
+    }
+
+    /// What it says of the parts of the operation that `@defer` and `@stream` leave for
+    /// later. `None` if this is the only response to the operation.
+    ///
+    /// It is written, and left out when a response is deserialized.
+    #[cfg(feature = "incremental-delivery")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "incremental-delivery")))]
+    #[must_use]
+    pub fn delivery(&self) -> Option<&Delivery> {
+        match &self.place {
+            Place::Only => None,
+            Place::First(delivery) | Place::Later(delivery) => Some(delivery),
+        }
+    }
+
+    /// The same, to change it.
+    #[cfg(feature = "incremental-delivery")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "incremental-delivery")))]
+    #[must_use]
+    pub fn delivery_mut(&mut self) -> Option<&mut Delivery> {
+        match &mut self.place {
+            Place::Only => None,
+            Place::First(delivery) | Place::Later(delivery) => Some(delivery),
+        }
+    }
+
+    /// All errors in it. With the feature `incremental-delivery` these are those of `errors`,
+    /// and then those of the parts that it has.
+    pub fn all_errors(&self) -> impl Iterator<Item = &ServerError> {
+        #[cfg(feature = "incremental-delivery")]
+        let parts = self.delivery().into_iter().flat_map(Delivery::errors);
+        #[cfg(not(feature = "incremental-delivery"))]
+        let parts = std::iter::empty();
+        self.errors.iter().chain(parts)
     }
 
     /// Refuses a request that was executed, for the first of the errors.
@@ -293,8 +339,6 @@ impl Response {
     pub fn is_request_error(&self) -> bool {
         match self.outcome {
             Outcome::Executed => false,
-            #[cfg(feature = "incremental-delivery")]
-            Outcome::Delivered => false,
             Outcome::Refused(_) | Outcome::NotTaken(_) => {
                 !self.errors.is_empty() && self.data == Value::Null
             }
@@ -305,7 +349,7 @@ impl Response {
     #[inline]
     fn has_data(&self) -> bool {
         #[cfg(feature = "incremental-delivery")]
-        if self.outcome == Outcome::Delivered {
+        if matches!(self.place, Place::Later(_)) {
             return false;
         }
         !self.is_request_error()
@@ -333,8 +377,6 @@ impl Response {
             Outcome::NotTaken(code) => status_of(code),
             Outcome::Refused(code) if self.is_request_error() => status_for(code, self.format),
             Outcome::Refused(_) | Outcome::Executed => http::StatusCode::OK,
-            #[cfg(feature = "incremental-delivery")]
-            Outcome::Delivered => http::StatusCode::OK,
         }
     }
 
@@ -533,7 +575,7 @@ impl Response {
     pub fn json_size_hint(&self) -> usize {
         let size = self.data.json_size_hint();
         #[cfg(feature = "incremental-delivery")]
-        let size = size + self.delivery.as_ref().map_or(0, |it| it.json_size_hint());
+        let size = size + self.delivery().map_or(0, |it| it.json_size_hint());
         size
     }
 
@@ -541,7 +583,7 @@ impl Response {
     #[inline]
     fn ends_with_data(&self) -> bool {
         #[cfg(feature = "incremental-delivery")]
-        if self.delivery.is_some() {
+        if self.delivery().is_some() {
             return false;
         }
         self.extensions.is_empty()
@@ -571,8 +613,8 @@ impl Response {
     /// Writes what comes after the data.
     fn end_json(&self, out: &mut Vec<u8>) {
         #[cfg(feature = "incremental-delivery")]
-        if let Some(delivery) = &self.delivery {
-            if self.outcome != Outcome::Delivered {
+        if let Some(delivery) = self.delivery() {
+            if self.has_data() {
                 out.push(b',');
             }
             delivery.write_members(out);
@@ -584,10 +626,10 @@ impl Response {
         out.push(b'}');
     }
 
-    /// Returns `true` if the response is ok.
+    /// Returns `true` if the response is ok: there is none of [`Self::all_errors`].
     #[inline]
     pub fn is_ok(&self) -> bool {
-        self.errors.is_empty()
+        self.all_errors().next().is_none()
     }
 
     /// Returns `true` if the response is error.
@@ -596,11 +638,18 @@ impl Response {
         !self.is_ok()
     }
 
-    /// Extract the error from the response. Only if the `error` field is empty
-    /// will this return `Ok`.
+    /// Extract the error from the response. Only if there is none of
+    /// [`Self::all_errors`] will this return `Ok`.
     #[inline]
-    pub fn into_result(self) -> Result<Self, Vec<ServerError>> {
+    pub fn into_result(
+        #[cfg_attr(not(feature = "incremental-delivery"), expect(unused_mut))] mut self,
+    ) -> Result<Self, Vec<ServerError>> {
         if self.is_err() {
+            #[cfg(feature = "incremental-delivery")]
+            if let Place::First(delivery) | Place::Later(delivery) = &mut self.place {
+                let parts = delivery.error_lists();
+                parts.for_each(|errors| self.errors.append(errors));
+            }
             Err(self.errors)
         } else {
             Ok(self)

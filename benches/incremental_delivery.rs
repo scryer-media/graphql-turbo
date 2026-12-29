@@ -80,7 +80,7 @@ fn run(
     most: usize,
 ) -> (Cost, usize) {
     let start = Start::now();
-    let mut stream = pin!(schema.execute_stream(query));
+    let mut stream = pin!(schema.execute_stream(Request::new(query).accept_parts()));
     let mut cx = Task::from_waker(Waker::noop());
     let mut payloads = 0;
     // Enough turns for all that takes one.

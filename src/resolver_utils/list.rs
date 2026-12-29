@@ -992,7 +992,7 @@ impl<'a> ItemTexts<'a> {
         out.raw("]");
         self.in_text = 0;
         let response = response_of(env, Ok(out.finish()));
-        let Settled::Sent(due) = due.settle(PartContent::Items, response) else {
+        let Settled::Sent(due) = due.settle(PartContent::items, response) else {
             return Settled::Refused;
         };
         let passed = self.passed;
