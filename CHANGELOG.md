@@ -1696,6 +1696,13 @@ And with both protocols:
   as long as it runs: a message of 300 KB made 8 MB, and there could be 10,000 of them.
   One more is answered as one too many, with the `unit` `BYTES`. An operation that is
   the only one always runs.
+- What the operations of a connection have in memory while they run is bounded for all of
+  them together. No more fields and items of theirs wait at once than `limit_waiting` allows
+  one request, 2,048, and as many again at most, as each operation may always have some:
+  16, or its equal part of the limit if `max_operations` makes that less. Once their
+  unfinished responses are as long as one may be with `limit_response_bytes`, 64 MiB, one
+  of them goes on alone until its response is there. No operation is refused for either,
+  and the responses are the same. Each operation had these limits for itself.
 - A message has at most 1,000,000 values, or as many as `max_json_values` says. The
   connection is closed with the code 1009 for more.
 - A connection gives back the memory of its operations when most of them have ended.

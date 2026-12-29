@@ -9,7 +9,7 @@ use super::Requested;
 use crate::validation::Limits;
 
 /// What is counted as one.
-const PART: usize = 256;
+pub(super) const PART: usize = 256;
 
 /// What an object takes to wait, see [`Requested::hold`]. It is to be given back.
 #[derive(Debug, Default)]
@@ -38,10 +38,27 @@ impl Requested {
         self.held.fetch_sub(parts.into(), Ordering::Relaxed);
     }
 
+    /// How many parts are held now.
+    #[inline]
+    pub(crate) fn held(&self) -> u32 {
+        self.held.load(Ordering::Relaxed)
+    }
+
+    /// Counts what the other operations of its connection hold, while it runs.
+    #[inline]
+    pub(super) fn hold_others(&self, parts: u32) {
+        self.held.fetch_add(parts, Ordering::Relaxed);
+    }
+
+    #[inline]
+    pub(super) fn let_go_others(&self, parts: u32) {
+        self.held.fetch_sub(parts, Ordering::Relaxed);
+    }
+
     /// Whether the objects that wait have as much as they may.
     #[inline]
     pub(crate) fn holds_enough(&self, limits: &Limits) -> bool {
-        self.held.load(Ordering::Relaxed) as usize >= limits.held / PART
+        self.held() as usize >= limits.held / PART
     }
 }
 

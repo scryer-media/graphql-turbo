@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
-use std::{
-    any::TypeId,
-    sync::{Arc, PoisonError, RwLock},
-};
+use std::sync::{Arc, PoisonError, RwLock};
 
 use super::{
     EXTENSION, LoadError, Lookup, Origin, PersistedQueryError, PersistedQueryEvent,
@@ -12,9 +9,9 @@ use super::{
 };
 use crate::{
     Request,
+    budget::Peers,
     document_cache::{DocumentCache, KnownDocument, Passed, size_of_text},
     extensions::{BoxFuture, Extensions},
-    http::Room,
     validation::InForce,
 };
 
@@ -263,14 +260,14 @@ enum Found<'a> {
 }
 
 /// What a request is refused with whose operation has no room for its document. The
-/// client gets another error from the connection, which sees that in its [`Room`].
+/// client gets another error from the connection, which sees that in its
+/// [`Room`](crate::http::Room).
 const NO_ROOM: PersistedQueryError = PersistedQueryError::NotFound;
 
 /// Takes the room for a document that a request over a WebSocket names by its hash. Its
 /// text would have been counted when the request came.
 fn has_room(request: &Request, query_len: usize) -> bool {
-    let room = request.data.get(&TypeId::of::<Arc<Room>>());
-    let room = room.and_then(|room| room.downcast_ref::<Arc<Room>>());
+    let room = request.peers.as_deref().and_then(Peers::room);
     room.is_none_or(|room| room.take(size_of_text(query_len)))
 }
 
