@@ -15,25 +15,24 @@ use crate::{ErrorCode, Pos, ServerError, Value, error::InputErrorParts};
 
 impl<'a> Meter<'a> {
     /// Notes what a request has itself, for each of the steps that reads it: the
-    /// check of the variables, the validation, and the fields. To read it once takes
-    /// no more than the request.
+    /// check of the variables, the validation, and the fields. Its document has `own_items`:
+    /// each value that is written there is one of them, and what is none of them, such as
+    /// spaces and comments, allows nothing.
     ///
     /// The variables are only counted for a batch. Otherwise the [`Values`] have them,
     /// as hardly any request gets as far as the limit without them.
     // Without a batch it is little more than one store, which takes less than a call.
     #[inline]
-    pub(crate) fn add_own_values(self, query_bytes: u32, variables: &Variables) {
-        // A value takes at least one byte there.
-        let own = query_bytes as usize;
+    pub(crate) fn add_own_values(self, own_items: u32, variables: &Variables) {
         let own_values = &self.requested.own_values;
         let fit = |own| u32::try_from(own).unwrap_or(u32::MAX);
         if self.is_shared {
-            let own = fit(own.saturating_add(weight_of_all(variables)));
+            let own = fit((own_items as usize).saturating_add(weight_of_all(variables)));
             let add = |others: u32| Some(others.saturating_add(own));
             // It never fails.
             let _ = own_values.fetch_update(Ordering::Relaxed, Ordering::Relaxed, add);
         } else {
-            own_values.store(fit(own), Ordering::Relaxed);
+            own_values.store(own_items, Ordering::Relaxed);
         }
     }
 }

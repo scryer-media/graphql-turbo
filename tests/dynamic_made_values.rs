@@ -15,6 +15,10 @@ use graphql_turbo::{
     value,
 };
 
+#[path = "support/items.rs"]
+mod items;
+use items::items;
+
 /// How long the first argument is, or how many fields it has.
 fn count(ctx: ResolverContext<'_>) -> FieldFuture<'_> {
     let value = ctx.args.to_index_map().values().next().cloned();
@@ -99,7 +103,7 @@ fn assert_refused(response: &Response) {
 }
 
 async fn assert_made(query: &str, variable: Value, made: usize, data: Value) {
-    let spare = made - query.len();
+    let spare = made - items(query);
     let response = run(spare, query, variable.clone()).await;
     assert_eq!(response.errors, [], "{query}");
     assert_eq!(response.data, data, "{query}");
@@ -135,7 +139,7 @@ async fn defaults_in_defaults_count() {
 async fn the_default_of_an_argument_counts() {
     let query = "{ wideByDefault }";
     // The request has the query itself, and the variable that nothing reads.
-    let spare = WIDE + 1 - query.len() - 1;
+    let spare = WIDE + 1 - items(query) - 1;
     let response = run(spare, query, value!(null)).await;
     assert_eq!(response.errors, []);
     assert_eq!(response.data, value!({ "wideByDefault": 2 }));

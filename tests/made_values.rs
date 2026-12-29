@@ -10,6 +10,10 @@ use std::collections::{LinkedList, VecDeque};
 
 use graphql_turbo::*;
 
+#[path = "support/items.rs"]
+mod items;
+use items::items;
+
 #[derive(InputObject)]
 struct Inner {
     #[graphql(default = 7)]
@@ -122,7 +126,7 @@ async fn run(limit: usize, query: &str, variable: Value) -> Response {
 
 /// `query` reads its variable once, which the request has itself, and `made` values more.
 async fn assert_made(query: &str, variable: Value, made: usize, data: Value) {
-    let spare = made - query.len();
+    let spare = made - items(query);
     let response = run(spare, query, variable.clone()).await;
     assert_eq!(response.errors, [], "{query}");
     assert_eq!(response.data, data, "{query}");
@@ -223,7 +227,7 @@ async fn the_digits_of_an_exponent_count() {
             .await
     };
     // 4,096 digits count for 64 more than a short text, and so do as many after the point.
-    let spare = 6_400 - query.len();
+    let spare = 6_400 - items(query);
     for (number, digits) in [("1e4095", 409_600), ("1E-4095", 409_700)] {
         let response = run(spare, number).await;
         assert_eq!(response.errors, [], "{number}");

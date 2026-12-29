@@ -386,7 +386,14 @@ async fn the_limits_of_one_value_follow_the_mode() {
             "1e4096",
             json!(zeros.len()),
         ),
-        (both!(), "Bytes", "len", bytes.as_str(), json!(16_777_218)),
+        // Such a text counts for 350,000 values, which are of the limit in a literal.
+        (
+            both!(.limit_input_values(400_000)),
+            "Bytes",
+            "len",
+            bytes.as_str(),
+            json!(16_777_218),
+        ),
         (
             both!(.limit_big_number_digits(4)),
             "BigInt",

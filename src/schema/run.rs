@@ -604,14 +604,14 @@ impl Request {
     }
 
     /// Has a step count the input values it reads, with those of the batch if the
-    /// request is in one. `query_bytes` is how long the query is.
+    /// request is in one. `own_items` is how many its document has.
     ///
     /// Inlined, as each step has one caller, which LLVM does not see when the two are in
     /// different codegen units.
     #[inline]
     fn count_values<T>(
         &self,
-        query_bytes: u32,
+        own_items: u32,
         limits: &Limits,
         step: impl FnOnce(Values<'_>) -> T,
     ) -> T {
@@ -621,7 +621,7 @@ impl Request {
             Some(batch) => (batch.meter(), batch.value_meter(&own.0)),
             None => (Meter::new(&own.0, &own.1), ValueMeter::new(&own.0, &own.1)),
         };
-        meter.add_own_values(query_bytes, &self.variables);
+        meter.add_own_values(own_items, &self.variables);
         step(values.step_values(limits.input_values, &self.variables))
     }
 }
@@ -731,8 +731,6 @@ async fn prepare_request(
     if !extensions.is_empty() {
         extensions.prepare_request(request).await?;
     }
-    // Later the cache may have the text.
-    let query_bytes = u32::try_from(request.query.len()).unwrap_or(u32::MAX);
     let origin = match checks.persisted.origin(
         request,
         // Taken again below, as it would stay in the future otherwise.
@@ -794,20 +792,33 @@ async fn prepare_request(
     // cache of documents have it.
     let mut parsed: Option<Box<Parsed>> = None;
 
+    let fit = |items| u32::try_from(items).unwrap_or(u32::MAX);
+    // How many items the document has, which is as many as were counted when it was parsed.
+    // Nobody counted those of one that the server or an extension has from elsewhere: then
+    // there are no more than its text has bytes, nor than a document may have.
+    let mut own_items = {
+        let most = InForce::new(schema_env, mode).limits.document_items;
+        fit(request.query.len().min(most))
+    };
     let parsed_query = request.parsed_query.take();
     let parse = || {
         let limits = InForce::new(schema_env, mode).limits;
         if let Some(known) = &known {
             let text = matches!(origin, Origin::Text).then_some(&*request.query);
+            own_items = fit(known.items);
             return parsed_before(&known.document, known.items, limits, text);
         }
         if let Some(ahead) = parsed_query {
             // One that the server parsed itself is not counted.
             let items = ahead.items.unwrap_or(0);
+            if ahead.items.is_some() {
+                own_items = fit(items);
+            }
             return parsed_before(&ahead.document, items, limits, Some(&request.query));
         }
         let batch = request.batch();
         let (document, items) = parse_document(&request.query, limits, batch)?;
+        own_items = fit(items);
         let document = Arc::new(document);
         if documents.is_some() || matches!(text, Text::OfStream) || used.is_some() {
             parsed = Some(Box::new(Parsed {
@@ -845,7 +856,7 @@ async fn prepare_request(
             operation.map_or(&[][..], |operation| &operation.node.variable_definitions);
         let limits = InForce::new(schema_env, mode).limits;
         request
-            .count_values(query_bytes, limits, |values| {
+            .count_values(own_items, limits, |values| {
                 if definitions.is_empty() {
                     return Ok(());
                 }
@@ -866,7 +877,7 @@ async fn prepare_request(
     let mut is_checked = false;
     let validate = || {
         let in_force = InForce::new(schema_env, mode);
-        let result = request.count_values(query_bytes, in_force.limits, |values| {
+        let result = request.count_values(own_items, in_force.limits, |values| {
             let asked = Asked {
                 document: &document,
                 operation_name: request.operation_name.as_deref(),
@@ -967,7 +978,7 @@ async fn prepare_request(
     let (answer, requested) = (Answer::default(), Requested::default());
     let batch = request.batch();
     let meter = batch.map_or(Meter::new(&answer.counters, &requested), Batch::meter);
-    meter.add_own_values(query_bytes, &request.variables);
+    meter.add_own_values(own_items, &request.variables);
     #[cfg(feature = "dynamic-schema")]
     let is_unchecked = !is_checked && !schema_env.types.is_empty();
     #[cfg(not(feature = "dynamic-schema"))]
