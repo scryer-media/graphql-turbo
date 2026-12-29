@@ -573,19 +573,22 @@ fn no_stream() -> Response {
 #[inline]
 fn complete(response: &mut Response, format: ResponseFormat, error_mapper: Option<&ErrorMapper>) {
     if let Some(error_mapper) = error_mapper {
-        let errors = std::mem::take(&mut response.errors);
-        response.errors = errors.into_iter().map(error_mapper).collect();
-        #[cfg(feature = "incremental-delivery")]
-        if let Some(delivery) = response.delivery_mut() {
-            for errors in delivery.error_lists() {
-                *errors = std::mem::take(errors)
-                    .into_iter()
-                    .map(error_mapper)
-                    .collect();
-            }
-        }
+        map_errors(response, error_mapper);
     }
     response.format = format;
+}
+
+/// Lets the schema change each error, those of parts as well.
+fn map_errors(response: &mut Response, error_mapper: &ErrorMapper) {
+    let map = |errors: &mut Vec<ServerError>| {
+        let mapped = std::mem::take(errors).into_iter().map(error_mapper);
+        *errors = mapped.collect();
+    };
+    map(&mut response.errors);
+    #[cfg(feature = "incremental-delivery")]
+    if let Some(delivery) = response.delivery_mut() {
+        delivery.error_lists().for_each(map);
+    }
 }
 
 /// What is needed to execute a request, and how long its response may be cached.
