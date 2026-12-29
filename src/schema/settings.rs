@@ -85,6 +85,7 @@ impl Settings {
         // They are there if introspection is disabled as well: it is refused where it is
         // asked for.
         registry.finish_introspection();
+        registry.sort_implementors();
         if self.sorted_fields {
             registry.sort_fields();
         }

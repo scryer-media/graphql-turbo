@@ -23,6 +23,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the impl.
 - The guard of a whole type cannot use the arguments of a field, as it is
   asked before they are read. Give such a guard to the fields that have the argument.
+- Introspection has the `possibleTypes` of an interface in the order of their names, in both
+  kinds of schema. They were in the order of the builder in a dynamic schema, and in that of
+  the enum for the objects that a `#[derive(Interface)]` has itself. Those of a union are
+  still in the order in which it has them.
+- `process_with` is only called for a value that the request has, on an argument as on a field
+  of an input object, and in a dynamic schema as in one of Rust types. The default of an
+  argument was processed too, and so was the `None` of one that is left out. Write a default
+  as the resolver is to have it. Validators still check defaults.
 - `http::parse_query_string` takes the `RequestOptions` as its second argument.
 - The text of `ParseRequestError::Io`, which is also the message for the client, is "The body of
   the request did not come whole". The `io::Error` is the `source` of the error.
@@ -481,6 +489,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The error of a validator that refuses the default of an argument is at the field that leaves
+  the argument out. It was at line 0 and column 0.
 - axum: what waits to be written on one WebSocket connection has a fixed limit, of one frame
   of 16 KiB and the answer to one ping. While the answer to a ping frame waits, nothing more
   is read from the client, and `WebSocketOptions::write_timeout` is for these answers as it
@@ -2271,8 +2281,7 @@ What a crate that uses the library has to change:
 - The types of a dynamic schema have what attributes say in a static one:
   - `InputValue::validator`, with the functions of `validators` and their codes, or
     a function of your own. `InputObject::validator` checks an object as a whole.
-  - `InputValue::process_with` and `InputValue::secret`. As in the attributes, the default
-    of an argument is processed, and that of a field of an input object is not.
+  - `InputValue::process_with` and `InputValue::secret`.
   - `guard` and `complexity` of `Field` and `SubscriptionField`.
   - `cache_control` of `Object` and `Field`, and `SchemaBuilder::default_max_age`.
   - `visible` of each type, field, argument, input field, enum value and

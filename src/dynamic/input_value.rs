@@ -76,8 +76,7 @@ impl InputValue {
     }
 
     /// Change the value before the resolver gets it. It is not called for null, and not for
-    /// the default of a field of an input object. It is for that of an argument, as
-    /// `process_with` in the attributes is.
+    /// a default, which is only checked.
     ///
     /// Several of these, and the [`validator`](Self::validator)s, run in the order
     /// in which they are added.

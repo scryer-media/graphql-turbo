@@ -202,6 +202,7 @@ pub fn generate(
                                 };
                             }
                         },
+                        Some(quote!(#crate_name::__private::has_keys(__params, &[#name]))),
                         &|err| {
                             code! {[crate_name, err]
                                 return ::std::option::Option::Some((

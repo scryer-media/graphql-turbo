@@ -114,8 +114,7 @@ pub(crate) enum Part {
 #[derive(Clone, Copy)]
 pub(crate) enum Taken {
     All,
-    /// Those that check. A field of an input object has these for its default, which is
-    /// not processed.
+    /// Those that check. A default has these: only what a request has is processed.
     Checks,
 }
 

@@ -58,11 +58,14 @@ impl<'a> Checked<'a> {
 
     /// Reads the argument into a variable of its name. `declare` makes the `let` that
     /// gives it its value, or nothing if it has that already, and `fail` the statement
-    /// that leaves the function with the error of a check.
+    /// that leaves the function with the error of a check. `given` is whether the request
+    /// has a value for it: a default is checked and not processed. Without it there always
+    /// is one.
     pub fn read(
         &self,
         crate_name: &syn::Path,
         declare: &dyn Fn(Variable<'_>) -> TokenStream,
+        given: Option<TokenStream>,
         fail: &dyn Fn(TokenStream) -> TokenStream,
     ) -> TokenStream {
         // A lifetime of the method has no name here.
@@ -77,10 +80,13 @@ impl<'a> Checked<'a> {
             ty: &ty,
         });
         let odd = odd_name(&ident).filter(|_| !declared.is_empty());
-        let process = self
-            .process_with
-            .as_ref()
-            .map(|process| quote!(#process(&mut #ident);));
+        let process = self.process_with.as_ref().map(|process| {
+            let process = quote!(#process(&mut #ident););
+            match &given {
+                Some(given) => quote!(if #given { #process }),
+                None => process,
+            }
+        });
         let validators = self.validator.as_ref().map(|validators| {
             let create = match Text::of(self.ty) {
                 Some(_) => Validators::create_text_validators,
