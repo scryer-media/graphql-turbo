@@ -17,6 +17,7 @@ use axum::{
     extract::{Path, Request, State},
     middleware::{self, Next},
     routing::{any_service, get, post},
+    serve::ListenerExt,
 };
 use graphql_turbo_axum::{GraphQL, GraphQLSubscription};
 use schema::{Busy, Gates, Place, Requests};
@@ -98,6 +99,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
         });
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
     println!("{}", listener.local_addr()?.port());
+    // Without it, Linux can hold back a write until the client has acknowledged the one before.
+    let listener = listener.tap_io(|connection| {
+        let _ = connection.set_nodelay(true);
+    });
     axum::serve(listener, app).await?;
     Ok(())
 }

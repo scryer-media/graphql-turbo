@@ -19,6 +19,27 @@ let app: Router = Router::new()
     .route_service("/", GraphQL::new(schema));
 ```
 
+## 监听器
+
+为服务端接受的连接开启 `TCP_NODELAY`。`axum::serve` 默认不开启它：
+
+```rust,no_run
+# extern crate axum;
+# extern crate tokio;
+use axum::{Router, serve::ListenerExt};
+
+# #[tokio::main]
+# async fn main() -> std::io::Result<()> {
+# let app = Router::new();
+let listener = tokio::net::TcpListener::bind("127.0.0.1:8000").await?.tap_io(|connection| {
+    let _ = connection.set_nodelay(true);
+});
+axum::serve(listener, app).await
+# }
+```
+
+如果不开启，系统可能会留住一次小的写入，直到客户端确认了前一次写入，这在 Linux 上大约需要 40 毫秒。受影响的是分多次发送的响应：[分部分的响应](http_requests.md#分部分的响应)、订阅，或通过 HTTP/2 发送的很大的正文，它可能要等待很多次。actix-web 会自己开启它。
+
 ## HTTP 请求中的数据
 
 `GraphQL::request_data` 和 `GraphQLSubscription::request_data` 接受一个函数。它能看到正文之前的内容，例如请求头、URI 和某个层设置的扩展，并把数据放进请求或连接。Resolver 用 `Context::data` 取得它。`WebSocketOptions::on_connection_init` 返回的内容会加到连接的数据中，并代替相同类型的数据。后者需要特性 `ws`：

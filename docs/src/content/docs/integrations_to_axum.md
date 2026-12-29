@@ -19,6 +19,27 @@ let app: Router = Router::new()
     .route_service("/", GraphQL::new(schema));
 ```
 
+## The listener
+
+Turn on `TCP_NODELAY` for the connections that the server accepts. `axum::serve` leaves it off:
+
+```rust,no_run
+# extern crate axum;
+# extern crate tokio;
+use axum::{Router, serve::ListenerExt};
+
+# #[tokio::main]
+# async fn main() -> std::io::Result<()> {
+# let app = Router::new();
+let listener = tokio::net::TcpListener::bind("127.0.0.1:8000").await?.tap_io(|connection| {
+    let _ = connection.set_nodelay(true);
+});
+axum::serve(listener, app).await
+# }
+```
+
+Without it, the system can hold back a small write until the client has acknowledged the one before, which takes about 40 ms on Linux. That is for a response that is sent in more than one piece: one [in parts](http_requests.md#responses-in-parts), a subscription, or a large body over HTTP/2, which can wait many times. Actix-web turns it on by itself.
+
 ## Data of the HTTP request
 
 `GraphQL::request_data` and `GraphQLSubscription::request_data` take a function that sees what is before the body, such as the headers, the URI and the extensions that a layer has set, and puts data into the request or the connection. A resolver finds it with `Context::data`. What `WebSocketOptions::on_connection_init` returns is added to that of the connection, and takes the place of what has the same type. This needs the `ws` feature for the second one:
