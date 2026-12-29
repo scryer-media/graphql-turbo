@@ -985,7 +985,7 @@ mod tests {
 
     /// How many steps the document takes, and how many conflicts it has.
     fn steps(query: &str) -> (usize, usize) {
-        steps_within(query, crate::validation::MAX_COMPARISONS).unwrap()
+        steps_within(query, crate::validation::Limits::DEFAULT.comparisons).unwrap()
     }
 
     /// The same, or `None` if the document takes more than `most` steps.

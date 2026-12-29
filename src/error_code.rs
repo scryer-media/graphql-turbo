@@ -6,9 +6,9 @@ use std::fmt::{self, Display, Formatter};
 #[cfg(feature = "resolvers")]
 use http::StatusCode;
 
-use crate::Value;
 #[cfg(feature = "resolvers")]
 use crate::http::ResponseFormat;
+use crate::{Value, limit_table::limit_table};
 
 /// A closed list of names that clients get, each with the variant that stands for it.
 macro_rules! wire_names {
@@ -266,153 +266,102 @@ wire_names! {
     SchemaOnly = "SCHEMA_ONLY",
 }
 
-wire_names! {
-    /// What a schema limits, and a request can use up or go beyond.
-    ///
-    /// Each has a setter of the [`SchemaBuilder`](crate::SchemaBuilder). The limits of a
-    /// single value, such as `limit_decoded_bytes`, are not among them, and neither are those
-    /// of a transport. [`ErrorCode::limit_kind`] says which of them an error is about.
-    ///
-    /// ```
-    /// use graphql_turbo::{ErrorCode, LimitKind};
-    ///
-    /// assert_eq!(ErrorCode::QueryTooDeep.limit_kind(), Some(LimitKind::Depth));
-    /// assert_eq!(ErrorCode::BadUserInput.limit_kind(), None);
-    /// ```
-    LimitKind;
-    /// What the query costs, of `limit_complexity`.
-    Complexity = "COMPLEXITY",
-    /// How deep the fields are nested, of `limit_depth`.
-    Depth = "DEPTH",
-    /// The aliases of an operation, of `limit_aliases`.
-    Aliases = "ALIASES",
-    /// How many fields with selections are in each other, of `limit_recursive_depth`.
-    RecursiveDepth = "RECURSIVE_DEPTH",
-    /// How many selection sets are in each other, of fields and of fragments, of
-    /// `limit_nested_selections`.
-    NestedSelections = "NESTED_SELECTIONS",
-    /// The selections of an operation with its fragments written out, of
-    /// `limit_selections`.
-    Selections = "SELECTIONS",
-    /// The items of a document, of `limit_document_items`.
-    DocumentItems = "DOCUMENT_ITEMS",
-    /// The directives in one place, of `limit_directives`.
-    Directives = "DIRECTIVES",
-    /// The custom directives of fields that run inside of each other, of
-    /// `limit_nested_directives`.
-    NestedDirectives = "NESTED_DIRECTIVES",
-    /// How deep the lists of an introspection query are nested, of
-    /// `limit_introspection_depth`.
-    IntrospectionDepth = "INTROSPECTION_DEPTH",
-    /// The steps that the validation takes to compare fields and to calculate the
-    /// complexity of those on interfaces, of `limit_field_comparisons`.
-    FieldComparisons = "FIELD_COMPARISONS",
-    /// The errors of the validation, of `limit_validation_errors`.
-    ValidationErrors = "VALIDATION_ERRORS",
-    /// The values that the arguments of a request take, of `limit_input_values`.
-    InputValues = "INPUT_VALUES",
-    /// The errors of fields, of `limit_execution_errors`.
-    ExecutionErrors = "EXECUTION_ERRORS",
-    /// How long a response is, of `limit_response_bytes`.
-    ResponseBytes = "RESPONSE_BYTES",
-}
-
-impl LimitKind {
-    /// The code of a request that is past the limit. Two of them have a second code for a
-    /// part of what they count, which is not told apart here.
-    pub(crate) const fn error_code(self) -> ErrorCode {
-        match self {
-            Self::Complexity => ErrorCode::QueryTooComplex,
-            Self::Depth => ErrorCode::QueryTooDeep,
-            Self::Aliases => ErrorCode::AliasLimitExceeded,
-            Self::RecursiveDepth => ErrorCode::RecursionLimitExceeded,
-            Self::NestedSelections => ErrorCode::TooManyNestedSelections,
-            Self::Selections => ErrorCode::TooManySelections,
-            Self::DocumentItems => ErrorCode::TooManyDocumentItems,
-            Self::Directives => ErrorCode::DirectiveLimitExceeded,
-            Self::NestedDirectives => ErrorCode::TooManyNestedDirectives,
-            Self::IntrospectionDepth => ErrorCode::IntrospectionTooDeep,
-            Self::FieldComparisons => ErrorCode::TooManyFieldComparisons,
-            Self::ValidationErrors => ErrorCode::TooManyValidationErrors,
-            Self::InputValues => ErrorCode::TooManyInputValues,
-            Self::ExecutionErrors => ErrorCode::TooManyExecutionErrors,
-            Self::ResponseBytes => ErrorCode::ResponseTooLarge,
+/// What the limits of a schema have to do with the errors about them.
+macro_rules! limit_kinds {
+    (
+        refused $({
+            $(#[$doc:meta])*
+            $kind:ident = $wire:literal => $code:ident $(, $more:ident)*;
+            $($number_and_setter:tt)*
+        })*
+        of_a_value $($rest:tt)*
+    ) => {
+        wire_names! {
+            /// What a schema limits, and a request can use up or go beyond.
+            ///
+            /// Each has a setter of the [`SchemaBuilder`](crate::SchemaBuilder). The limits of a
+            /// single value, such as `limit_decoded_bytes`, are not among them, and neither are those
+            /// of a transport. [`ErrorCode::limit_kind`] says which of them an error is about.
+            ///
+            /// ```
+            /// use graphql_turbo::{ErrorCode, LimitKind};
+            ///
+            /// assert_eq!(ErrorCode::QueryTooDeep.limit_kind(), Some(LimitKind::Depth));
+            /// assert_eq!(ErrorCode::BadUserInput.limit_kind(), None);
+            /// ```
+            LimitKind;
+            $($(#[$doc])* $kind = $wire,)*
         }
-    }
+
+        impl LimitKind {
+            /// The code of a request that is past the limit. Two of them have a second code
+            /// for a part of what they count, which is not told apart here.
+            pub(crate) const fn error_code(self) -> ErrorCode {
+                match self {
+                    $(Self::$kind => ErrorCode::$code,)*
+                }
+            }
+        }
+
+        impl ErrorCode {
+            /// The limit of the schema that this error is about, or `None` for any other
+            /// error, also for one about a limit of a transport or of a validator.
+            #[must_use]
+            pub const fn limit_kind(self) -> Option<LimitKind> {
+                match self {
+                    $(Self::$code $(| Self::$more)* => Some(LimitKind::$kind),)*
+                    Self::ParseFailed
+                    | Self::ValidationFailed
+                    | Self::TooManyFragmentVisits
+                    | Self::BadUserInput
+                    | Self::ValueTooLarge
+                    | Self::ValueTooSmall
+                    | Self::ValueNotMultiple
+                    | Self::ValueTooLong
+                    | Self::ValueTooShort
+                    | Self::TooManyItems
+                    | Self::TooFewItems
+                    | Self::ValuePatternMismatch
+                    | Self::OperationResolutionFailure
+                    | Self::OperationNotSupported
+                    | Self::BadRequest
+                    | Self::InvalidJson
+                    | Self::BodyNotReceived
+                    | Self::TooManyJsonValues
+                    | Self::InternalServerError
+                    | Self::ServerShuttingDown
+                    | Self::TooManyOperations
+                    | Self::BatchTooLarge
+                    | Self::BatchNotSupported
+                    | Self::IntrospectionDisabled
+                    | Self::MethodNotAllowed
+                    | Self::UnsupportedMediaType
+                    | Self::UnsupportedContentEncoding
+                    | Self::InvalidBodyEncoding
+                    | Self::NotAcceptable
+                    | Self::PreflightRequired
+                    | Self::PayloadTooLarge
+                    | Self::UploadMalformed
+                    | Self::UploadMissingFile
+                    | Self::UploadUnmappedFile
+                    | Self::UploadDuplicatePart
+                    | Self::UploadLimitExceeded
+                    | Self::UploadEncodingNotSupported
+                    | Self::UploadStorageFailed
+                    | Self::DataNotLoaded
+                    | Self::PersistedQueryNotFound
+                    | Self::PersistedQueryNotSupported
+                    | Self::PersistedQueryHashMismatch
+                    | Self::PersistedQueryNotInList
+                    | Self::PersistedQueryInvalid
+                    | Self::SchemaOnly => None,
+                }
+            }
+        }
+    };
 }
 
-impl ErrorCode {
-    /// The limit of the schema that this error is about, or `None` for any other error, also
-    /// for one about a limit of a transport or of a validator.
-    #[must_use]
-    pub const fn limit_kind(self) -> Option<LimitKind> {
-        let kind = match self {
-            Self::TooManyValidationErrors => LimitKind::ValidationErrors,
-            Self::TooManyFieldComparisons | Self::TooManyComplexityCalculations => {
-                LimitKind::FieldComparisons
-            }
-            Self::QueryTooDeep => LimitKind::Depth,
-            Self::QueryTooComplex => LimitKind::Complexity,
-            Self::RecursionLimitExceeded => LimitKind::RecursiveDepth,
-            Self::TooManyNestedSelections => LimitKind::NestedSelections,
-            Self::TooManySelections => LimitKind::Selections,
-            Self::TooManyDocumentItems => LimitKind::DocumentItems,
-            Self::IntrospectionTooDeep => LimitKind::IntrospectionDepth,
-            Self::TooManyExecutionErrors => LimitKind::ExecutionErrors,
-            Self::ResponseTooLarge | Self::TooManyLookaheadSelections => LimitKind::ResponseBytes,
-            Self::TooManyInputValues => LimitKind::InputValues,
-            Self::AliasLimitExceeded => LimitKind::Aliases,
-            Self::DirectiveLimitExceeded => LimitKind::Directives,
-            Self::TooManyNestedDirectives => LimitKind::NestedDirectives,
-            Self::ParseFailed
-            | Self::ValidationFailed
-            | Self::TooManyFragmentVisits
-            | Self::BadUserInput
-            | Self::ValueTooLarge
-            | Self::ValueTooSmall
-            | Self::ValueNotMultiple
-            | Self::ValueTooLong
-            | Self::ValueTooShort
-            | Self::TooManyItems
-            | Self::TooFewItems
-            | Self::ValuePatternMismatch
-            | Self::OperationResolutionFailure
-            | Self::OperationNotSupported
-            | Self::BadRequest
-            | Self::InvalidJson
-            | Self::BodyNotReceived
-            | Self::TooManyJsonValues
-            | Self::InternalServerError
-            | Self::ServerShuttingDown
-            | Self::TooManyOperations
-            | Self::BatchTooLarge
-            | Self::BatchNotSupported
-            | Self::IntrospectionDisabled
-            | Self::MethodNotAllowed
-            | Self::UnsupportedMediaType
-            | Self::UnsupportedContentEncoding
-            | Self::InvalidBodyEncoding
-            | Self::NotAcceptable
-            | Self::PreflightRequired
-            | Self::PayloadTooLarge
-            | Self::UploadMalformed
-            | Self::UploadMissingFile
-            | Self::UploadUnmappedFile
-            | Self::UploadDuplicatePart
-            | Self::UploadLimitExceeded
-            | Self::UploadEncodingNotSupported
-            | Self::UploadStorageFailed
-            | Self::DataNotLoaded
-            | Self::PersistedQueryNotFound
-            | Self::PersistedQueryNotSupported
-            | Self::PersistedQueryHashMismatch
-            | Self::PersistedQueryNotInList
-            | Self::PersistedQueryInvalid
-            | Self::SchemaOnly => return None,
-        };
-        Some(kind)
-    }
-}
+limit_table!(limit_kinds);
 
 /// The status of the HTTP response to a GraphQL request that was read, but is
 /// refused before it is executed. `code` is that of the first error. An extension

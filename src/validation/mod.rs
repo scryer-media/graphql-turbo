@@ -16,10 +16,8 @@ mod utils;
 mod visitor;
 
 pub(crate) use costs::{Measured, too_many_nested_selections};
-#[cfg(test)]
-pub(crate) use limits::MAX_ERRORS;
 pub use limits::{LimitMode, ValidationMode};
-pub(crate) use limits::{Limits, MAX_COMPARISONS, PerMode};
+pub(crate) use limits::{Limits, PerMode};
 pub(crate) use usage::{DefinitionIndex, Variables as Definitions};
 pub(crate) use utils::{Input, InputCheck, UniqueNames, invalid_default, is_valid_input_value};
 pub(crate) use visitor::Misfits;

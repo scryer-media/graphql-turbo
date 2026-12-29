@@ -656,7 +656,7 @@ mod tests {
     use super::*;
     use crate::{
         EmptyMutation, Object, Schema, SimpleObject, Subscription,
-        document_cache::selected_operation, parser::parse_query, validation::MAX_ERRORS,
+        document_cache::selected_operation, parser::parse_query,
     };
 
     struct Query;
@@ -760,7 +760,7 @@ mod tests {
     }
 
     const NO_LIMITS: Limits = Limits {
-        errors: MAX_ERRORS,
+        errors: Limits::DEFAULT.errors,
         comparisons: usize::MAX,
         recursive_depth: 1000,
         nested_selections: 1000,
@@ -1029,7 +1029,7 @@ mod tests {
     #[test]
     fn nesting_of_chained_fragments() {
         let limits = Limits {
-            errors: MAX_ERRORS,
+            errors: Limits::DEFAULT.errors,
             comparisons: usize::MAX,
             nested_selections: 41,
             ..NO_LIMITS
@@ -1047,7 +1047,7 @@ mod tests {
     #[test]
     fn a_cycle_ends_at_the_limit() {
         let limits = Limits {
-            errors: MAX_ERRORS,
+            errors: Limits::DEFAULT.errors,
             comparisons: usize::MAX,
             nested_selections: 128,
             ..NO_LIMITS

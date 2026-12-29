@@ -11,7 +11,7 @@ use std::sync::OnceLock;
 use crate::{
     futures_util::stream::Stream,
     parser::types::ExecutableDocument,
-    validation::MAX_ERRORS,
+    validation::Limits,
     validation::visitor::{RuleError, Visitor, visit},
     *,
 };
@@ -387,7 +387,7 @@ where
     V: Visitor<'a> + 'a,
     F: Fn() -> V,
 {
-    let errors = validate_with_limit(doc, factory, MAX_ERRORS).0;
+    let errors = validate_with_limit(doc, factory, Limits::DEFAULT.errors).0;
     if errors.is_empty() {
         Ok(())
     } else {

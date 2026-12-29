@@ -307,6 +307,7 @@ mod hex;
 mod int_width;
 #[cfg(feature = "resolvers")]
 mod introspection;
+mod limit_table;
 #[cfg(feature = "resolvers")]
 mod look_ahead;
 #[cfg(not(feature = "resolvers"))]
