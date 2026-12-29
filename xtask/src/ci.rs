@@ -30,7 +30,9 @@ cargo xtask ci parts
           JSON library and with both, and with each hasher, and their
           documentation examples; and those of the root crate with few
           features: with its default ones, for which its benchmarks are checked
-          too, its unit tests with sonic-rs alone, and without `resolvers`. The
+          too, its unit tests with sonic-rs alone, and without `resolvers`; and
+          with all but `incremental-delivery`, which the others have, and of
+          which the benchmarks are checked. The
           part `neon` has the tests of the code for vectors alone, and needs a
           processor of ARM with 64 bits: elsewhere it fails, and is left out of
           a run of all parts.
@@ -265,6 +267,10 @@ const SONIC_FEATURES: &[&str] = &["sonic-rs"];
 
 /// The features that need `serde_json`.
 const SERDE_JSON_FEATURES: &[&str] = &["default", "serde_json", "raw_value"];
+
+/// The feature for `@defer` and `@stream`. Lists and objects are resolved by other code with
+/// it, so the tests run without it as well.
+const PARTS_FEATURE: &str = "incremental-delivery";
 
 /// The features that choose another hasher. Each build of `test` has another
 /// one, so that all three are tested.
@@ -508,13 +514,25 @@ fn test(chosen: &Chosen) -> bool {
 /// does not say so passes there.
 fn few_features() -> bool {
     const ROOT: &[&str] = &["--locked", "-p", "graphql-turbo"];
+    let without = [SONIC_FEATURES, HASH_FEATURES, &[PARTS_FEATURE]].concat();
+    let at_once = tested_features(&manifest(), &without);
     cargo(&[&["nextest", "run"], ROOT, &["--no-fail-fast"]])
         & cargo(&[&["check"], ROOT, &["--benches"]])
+        & cargo(&[
+            &["check"],
+            ROOT,
+            &["--benches", "--features", PARTS_FEATURE],
+        ])
         & cargo(&[
             &["nextest", "run", "--lib"],
             ROOT,
             &["--no-default-features", "--features", "resolvers,sonic-rs"],
             &["--no-fail-fast"],
+        ])
+        & cargo(&[
+            &["nextest", "run"],
+            ROOT,
+            &["--features", &at_once, "--no-fail-fast"],
         ])
 }
 
@@ -922,9 +940,12 @@ fn run(command: &mut Command, args: &[&[&str]]) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::{fs, path::Path};
+
     use super::{
-        MIRI_STREAMS, MIRI_THREADS, MIRI_TOOLCHAIN, SERDE_JSON_FEATURES, SONIC_FEATURES, USAGE,
-        chosen, named_features, rust_version, selectors, tested_features,
+        MIRI_STREAMS, MIRI_THREADS, MIRI_TOOLCHAIN, PARTS_FEATURE, SERDE_JSON_FEATURES,
+        SONIC_FEATURES, USAGE, chosen, named_features, rust_files, rust_version, selectors,
+        tested_features,
     };
 
     const MANIFEST: &str = r#"[package]
@@ -983,6 +1004,44 @@ fn a() {}
                     .any(|name| name == "graphql-turbo/multipart"),
                 "{features}"
             );
+        }
+    }
+
+    /// Whether each JSON library answers with parts.
+    #[test]
+    fn parts_are_tested_with_each_json_library() {
+        let manifest = include_str!("../../Cargo.toml");
+        let name = format!("graphql-turbo/{PARTS_FEATURE}");
+        for without in [&[][..], SONIC_FEATURES, SERDE_JSON_FEATURES] {
+            let features = tested_features(manifest, without);
+            assert!(features.split(',').any(|other| other == name), "{features}");
+        }
+    }
+
+    /// What the macros expand to is the same with and without the feature: it turns nothing
+    /// on in their crates, and these do not name it, nor does what they expand to.
+    #[test]
+    fn the_macros_do_not_depend_on_parts() {
+        let manifest = include_str!("../../Cargo.toml");
+        let line = manifest
+            .lines()
+            .find(|line| line.starts_with(PARTS_FEATURE))
+            .unwrap();
+        let (_, turned_on) = line.split_once(" = ").unwrap();
+        assert_eq!(
+            turned_on,
+            r#"["resolvers", "graphql-turbo-parser/incremental-delivery"]"#
+        );
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        for name in ["codegen", "derive"] {
+            let directory = root.join(name);
+            let mut files = rust_files(&directory.join("src"));
+            assert!(!files.is_empty());
+            files.push(directory.join("Cargo.toml"));
+            for file in files {
+                let text = fs::read_to_string(&file).unwrap();
+                assert!(!text.contains(PARTS_FEATURE), "{}", file.display());
+            }
         }
     }
 
