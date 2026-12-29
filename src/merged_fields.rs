@@ -5,10 +5,11 @@
 
 use graphql_turbo_value::{Name, Value};
 
+use crate::parser::__private::plan::Difference;
 use crate::{
     ErrorCode, PathSegment, Positioned, ServerError,
     hash::HashMap,
-    parser::types::{Directive, Field, plan::Difference},
+    parser::types::{Directive, Field},
 };
 
 /// The steps to compare a text, which are more for a long one.

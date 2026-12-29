@@ -11,8 +11,11 @@ use std::{
 
 #[cfg(feature = "dynamic-schema")]
 use futures_util::future::Either;
-use graphql_turbo_value::{Key, Mark, Spot, TextRow};
+use graphql_turbo_value::__private::{Key, Mark, Spot, TextRow};
 
+use crate::parser::__private::plan::{
+    IMMEDIATE, IMMEDIATE_MIXED, IMMEDIATE_NUMBERS, NOT_IMMEDIATE, Plan, PlannedField, Source,
+};
 #[cfg(feature = "dynamic-schema")]
 use crate::resolver_utils::container::OfNames;
 use crate::{
@@ -22,16 +25,7 @@ use crate::{
         Ahead, CHARGED_ALONE, Held, Kept,
         side_by_side::{Begun, Children, Next, Order, Siblings, SideBySide, Turn},
     },
-    parser::{
-        types::{
-            Field,
-            plan::{
-                IMMEDIATE, IMMEDIATE_MIXED, IMMEDIATE_NUMBERS, NOT_IMMEDIATE, Plan, PlannedField,
-                Source,
-            },
-        },
-        with_stack,
-    },
+    parser::{types::Field, with_stack},
     resolver_utils::{
         WriteScope,
         container::{

@@ -96,7 +96,7 @@ fn expand(union_args: &args::Union, mode: Mode) -> GeneratorResult<TokenStream> 
         });
 
         views.push(code! {[ident, enum_name, crate_name]
-            #ident::#enum_name(obj) => #crate_name::resolver_utils::Output::view(obj)
+            #ident::#enum_name(obj) => #crate_name::__private::Output::view(obj)
         });
     }
 
@@ -142,7 +142,7 @@ fn expand(union_args: &args::Union, mode: Mode) -> GeneratorResult<TokenStream> 
             }
         } else {
             code! {[crate_name, ty]
-                if let ::std::option::Option::Some(#crate_name::registry::MetaType::Union { possible_types: possible_types2, .. }) =
+                if let ::std::option::Option::Some(#crate_name::__private::MetaType::Union { possible_types: possible_types2, .. }) =
                     registry.create_fake_output_type::<#ty>() {
                     ::std::iter::Extend::extend(&mut possible_types, possible_types2);
                 }
@@ -197,7 +197,7 @@ fn expand(union_args: &args::Union, mode: Mode) -> GeneratorResult<TokenStream> 
     // Without resolvers no value is made or looked at.
     let view = (mode == Mode::Full).then(|| {
         code! {[crate_name; views]
-            fn view(&self) -> #crate_name::resolver_utils::View<'_> {
+            fn view(&self) -> #crate_name::__private::View<'_> {
                 match self { #(#views),* }
             }
         }
@@ -214,14 +214,14 @@ fn expand(union_args: &args::Union, mode: Mode) -> GeneratorResult<TokenStream> 
             code! {[type_ref, crate_name, gql_typename, about; registry_types, possible_types]
                     #type_ref
 
-                    fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
-                        registry.create_output_type::<Self, _>(#crate_name::registry::MetaTypeId::Union, |registry| {
+                    fn create_type_info(registry: &mut #crate_name::__private::Registry) -> #crate_name::__private::Text {
+                        registry.create_output_type::<Self, _>(#crate_name::__private::MetaTypeId::Union, |registry| {
                             #(#registry_types)*
 
-                            #crate_name::registry::UnionBuilder::new(
+                            #crate_name::__private::UnionBuilder::new(
                                 #gql_typename,
                                 {
-                                    let mut possible_types = #crate_name::hash::set();
+                                    let mut possible_types = #crate_name::__private::set();
                                     #(#possible_types)*
                                     possible_types
                                 },
@@ -236,7 +236,7 @@ fn expand(union_args: &args::Union, mode: Mode) -> GeneratorResult<TokenStream> 
         code! {[impl_generics, crate_name, ident, ty_generics, where_clause, view, type_info; type_into_impls]
             #(#type_into_impls)*
 
-            impl #impl_generics #crate_name::resolver_utils::Output for #ident #ty_generics #where_clause {
+            impl #impl_generics #crate_name::__private::Output for #ident #ty_generics #where_clause {
                 #view
             }
 
@@ -330,7 +330,7 @@ fn expand(union_args: &args::Union, mode: Mode) -> GeneratorResult<TokenStream> 
             let type_ref = type_ref(&lazy_types);
 
             let expanded = code! {[def_bounds, crate_name, concrete_type, view, type_ref, gql_typename, about; registry_types, possible_types]
-                impl #def_bounds #crate_name::resolver_utils::Output for #concrete_type {
+                impl #def_bounds #crate_name::__private::Output for #concrete_type {
                     #view
                 }
 
@@ -341,14 +341,14 @@ fn expand(union_args: &args::Union, mode: Mode) -> GeneratorResult<TokenStream> 
                         ::std::borrow::Cow::Borrowed(#gql_typename)
                     }
 
-                    fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
-                        registry.create_output_type::<Self, _>(#crate_name::registry::MetaTypeId::Union, |registry| {
+                    fn create_type_info(registry: &mut #crate_name::__private::Registry) -> #crate_name::__private::Text {
+                        registry.create_output_type::<Self, _>(#crate_name::__private::MetaTypeId::Union, |registry| {
                             #(#registry_types)*
 
-                            #crate_name::registry::UnionBuilder::new(
+                            #crate_name::__private::UnionBuilder::new(
                                 ::std::borrow::Cow::Borrowed(#gql_typename),
                                 {
-                                    let mut possible_types = #crate_name::hash::set();
+                                    let mut possible_types = #crate_name::__private::set();
                                     #(#possible_types)*
                                     possible_types
                                 },

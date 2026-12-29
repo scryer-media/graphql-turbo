@@ -230,8 +230,8 @@
 //! * [Apollo Tracing](https://github.com/apollographql/apollo-tracing)
 //! * [Apollo Federation](https://www.apollographql.com/docs/apollo-server/federation/introduction)
 
-// Without `resolvers` nothing calls much of what executes a request. What is worth
-// it is left out, and the rest stays as it is.
+// Without `resolvers` nothing calls what executes a request. Most of that is left out, and
+// what is in one file with the description of the schema stays as it is.
 #![cfg_attr(not(feature = "resolvers"), allow(dead_code))]
 #![deny(clippy::all)]
 // #![deny(clippy::pedantic)]
@@ -283,8 +283,8 @@ compile_error!("enable the feature `serde_json` or `sonic-rs`: one of them has t
 mod after_poll;
 #[cfg(feature = "resolvers")]
 mod apart;
-#[doc(hidden)]
-pub mod assertions;
+#[allow(missing_docs)]
+mod assertions;
 mod base;
 #[cfg(feature = "resolvers")]
 mod budget;
@@ -350,6 +350,8 @@ pub mod guard;
 pub mod http;
 #[cfg(feature = "resolvers")]
 pub mod persisted_queries;
+#[allow(missing_docs)]
+pub mod registry;
 #[cfg(feature = "resolvers")]
 pub mod resolver_utils;
 #[cfg(not(feature = "resolvers"))]
@@ -358,19 +360,37 @@ pub mod resolver_utils;
 #[cfg(any(feature = "resolvers", feature = "dataloader"))]
 pub mod runtime;
 pub mod types;
-#[doc(hidden)]
 pub mod validators;
 
+/// What the code that the macros write names of this crate. It is no part of the API and
+/// may change with every release.
 #[doc(hidden)]
-pub mod registry;
+#[allow(missing_docs)]
+pub mod __private {
+    pub use graphql_turbo_value::__private::{map, map_for, set};
+
+    pub use crate::{
+        base::{ComplexObject, HasComplex},
+        registry::macros::*,
+        resolver_utils::macros::*,
+        validators::limits::{Bound, Limit},
+    };
+
+    pub mod assertions {
+        pub use crate::assertions::*;
+    }
+
+    /// The validators for text that is lent.
+    pub mod borrowed {
+        pub use crate::validators::borrowed::*;
+    }
+}
 
 #[doc(hidden)]
 pub use base::{
-    ComplexObject, Description, HasComplex, InputObjectType, InputType, InterfaceType, ObjectType,
-    OneofObjectType, OutputType, TypeName, UnionType,
+    Description, InputObjectType, InputType, InterfaceType, ObjectType, OneofObjectType,
+    OutputType, TypeName, UnionType,
 };
-#[doc(hidden)]
-pub use context::ContextSelectionSet;
 pub use context::*;
 pub use custom_directive::{BoxFuture, ResolveFut};
 pub use custom_directive::{CustomDirective, CustomDirectiveFactory, TypeDirective};
@@ -413,8 +433,6 @@ pub use parser::{Pos, Positioned};
 pub use registry::{CacheControl, SDLExportOptions, SchemaError};
 #[cfg(feature = "resolvers")]
 pub use request::{BatchRequest, Request};
-#[doc(hidden)]
-pub use resolver_utils::ContainerType;
 #[doc(no_inline)]
 pub use resolver_utils::{EnumType, Output, ScalarType};
 #[cfg(feature = "resolvers")]
@@ -425,9 +443,11 @@ pub use schema_only::json_writer::JsonWriter;
 #[doc(hidden)]
 pub use subscription::SubscriptionType;
 pub use types::*;
-pub use validation::{LimitMode, ValidationMode};
 #[cfg(feature = "resolvers")]
-pub use validation::{ValidationResult, VisitorContext};
+pub use validation::ValidationResult;
+#[cfg(feature = "resolvers")]
+pub(crate) use validation::VisitorContext;
+pub use validation::{LimitMode, ValidationMode};
 pub use validators::CustomValidator;
 
 #[doc = include_str!("docs/complex_object.md")]

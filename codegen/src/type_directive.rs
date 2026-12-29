@@ -56,7 +56,7 @@ pub fn generate(
             let ident = &ident.ident;
             code! {[crate_name, ident, name]
                 if let ::std::option::Option::Some(val) = #crate_name::InputType::as_raw_value(&#ident) {
-                    #crate_name::registry::add_directive_argument(&mut __directive, #name, val)?;
+                    #crate_name::__private::add_directive_argument(&mut __directive, #name, val)?;
                 }
             }
         })
@@ -69,14 +69,14 @@ pub fn generate(
             #methods
         }
 
-       #(impl #crate_name::registry::location_traits::#location_traits for #ident {})*
+       #(impl #crate_name::__private::location_traits::#location_traits for #ident {})*
 
         impl #ident {
             #[doc = "A use of the directive."]
-            pub fn apply(#(#params),*) -> ::std::result::Result<#crate_name::registry::MetaDirectiveInvocation, #crate_name::SchemaError> {
-                let mut __directive = #crate_name::registry::MetaDirectiveInvocation {
+            pub fn apply(#(#params),*) -> ::std::result::Result<#crate_name::__private::MetaDirectiveInvocation, #crate_name::SchemaError> {
+                let mut __directive = #crate_name::__private::MetaDirectiveInvocation {
                     name: #name,
-                    args: #crate_name::hash::map(),
+                    args: #crate_name::__private::map(),
                 };
                 #(#reads)*
                 #(#values)*
@@ -103,7 +103,7 @@ fn read(crate_name: &syn::Path, arg: &DirectiveArg) -> TokenStream {
         &|err| {
             quote! {
                 return ::std::result::Result::Err(
-                    #crate_name::registry::refuse_directive_argument(&__directive, #name, #err)
+                    #crate_name::__private::refuse_directive_argument(&__directive, #name, #err)
                 );
             }
         },

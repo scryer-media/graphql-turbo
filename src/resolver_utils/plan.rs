@@ -6,8 +6,12 @@ use std::sync::{
     atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize},
 };
 
-use graphql_turbo_value::{Key, Rendered};
+use graphql_turbo_value::{__private::Key, Rendered};
 
+use crate::parser::__private::plan::{
+    Difference, IMMEDIATE, IMMEDIATE_CHECKED, IMMEDIATE_MIXED, IMMEDIATE_NUMBERS, Made,
+    NOT_IMMEDIATE, Plan, PlannedField, Plans, Settled, Source,
+};
 use crate::{
     Context, ContextBase, Data, ErrorCode, JsonWriter, Name, Positioned, QueryPathNode,
     QueryPathSegment, SchemaEnv, ServerError, ServerResult, Value,
@@ -16,13 +20,7 @@ use crate::{
     hash::{HashMap, IndexSet},
     merged_fields::difference,
     parser::{
-        types::{
-            Field, Selection, SelectionSet, TypeCondition,
-            plan::{
-                Difference, IMMEDIATE, IMMEDIATE_CHECKED, IMMEDIATE_MIXED, IMMEDIATE_NUMBERS, Made,
-                NOT_IMMEDIATE, Plan, PlannedField, Plans, Settled, Source,
-            },
-        },
+        types::{Field, Selection, SelectionSet, TypeCondition},
         with_stack,
     },
     registry::{MetaField, MetaType, MetaTypeName},

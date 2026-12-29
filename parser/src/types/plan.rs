@@ -14,7 +14,7 @@ use std::{
     },
 };
 
-use graphql_turbo_value::Key;
+use graphql_turbo_value::__private::Key;
 
 use super::Field;
 use crate::Positioned;
@@ -94,7 +94,9 @@ pub struct Plan {
     pub waits: AtomicU32,
 }
 
+/// Nothing is known of the plan yet, or a field has to be waited for.
 pub const NOT_IMMEDIATE: u8 = 0;
+/// No field of the plan has to be waited for.
 pub const IMMEDIATE: u8 = 1;
 /// The same for a plan that [is checked](Plan::is_checked).
 pub const IMMEDIATE_CHECKED: u8 = 2;

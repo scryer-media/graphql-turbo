@@ -57,7 +57,7 @@ pub fn generate(
             }
         }
         Mode::SchemaOnly => code! {[crate_name]
-            ::std::result::Result::Err(#crate_name::resolver_utils::schema_only_error())
+            ::std::result::Result::Err(#crate_name::__private::schema_only_error())
         },
     };
     let expanded = code! {[item, ident, crate_name, methods, create]

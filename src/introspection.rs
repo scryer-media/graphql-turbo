@@ -61,8 +61,7 @@ pub(crate) struct LastIntrospection {
 }
 
 /// The `__schema` of a query, once it was asked for.
-#[doc(hidden)]
-pub struct KnownSchema {
+pub(crate) struct KnownSchema {
     query: Box<str>,
     value: OnceLock<Value>,
 }

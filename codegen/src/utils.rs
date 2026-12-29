@@ -754,15 +754,15 @@ pub fn gen_complexity(
 pub fn gen_deprecation(deprecation: &Deprecation, crate_name: &syn::Path) -> TokenStream {
     match deprecation {
         Deprecation::NoDeprecated => {
-            quote! { #crate_name::registry::Deprecation::NoDeprecated }
+            quote! { #crate_name::__private::Deprecation::NoDeprecated }
         }
         Deprecation::Deprecated {
             reason: Some(reason),
         } => {
-            code! {[crate_name, reason] #crate_name::registry::Deprecation::Deprecated { reason: ::std::option::Option::Some(::std::borrow::Cow::Borrowed(#reason)) } }
+            code! {[crate_name, reason] #crate_name::__private::Deprecation::Deprecated { reason: ::std::option::Option::Some(::std::borrow::Cow::Borrowed(#reason)) } }
         }
         Deprecation::Deprecated { reason: None } => {
-            code! {[crate_name] #crate_name::registry::Deprecation::Deprecated { reason: ::std::option::Option::None } }
+            code! {[crate_name] #crate_name::__private::Deprecation::Deprecated { reason: ::std::option::Option::None } }
         }
     }
 }
@@ -899,7 +899,7 @@ pub fn gen_directive_calls(
             })?;
             let identifier = location.location_trait_identifier();
             Ok(code!([directive_path, crate_name, identifier, directive] {
-                <#directive_path as #crate_name::registry::location_traits::#identifier>::check();
+                <#directive_path as #crate_name::__private::location_traits::#identifier>::check();
                 <#directive_path as #crate_name::TypeDirective>::register(&#directive_path, registry);
                 registry.directive_call(#directive)
             }))

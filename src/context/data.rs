@@ -83,9 +83,8 @@ impl Debug for Data {
 
 /// The data of a connection or a request, for all that runs for it. Most have
 /// none, which takes no memory.
-#[doc(hidden)]
 #[derive(Clone, Default)]
-pub struct SharedData(Option<Arc<Data>>);
+pub(crate) struct SharedData(Option<Arc<Data>>);
 
 impl SharedData {
     /// Whether there is anything to look for.

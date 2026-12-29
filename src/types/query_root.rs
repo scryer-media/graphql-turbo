@@ -9,7 +9,7 @@ use crate::{
     context::QueryEnv,
     introspection::KnownSchema,
     model::{__Schema, __Type},
-    parser::types::plan::QueryField,
+    parser::__private::plan::QueryField,
     registry::SDLExportOptions,
     resolver_utils::{ObjectRef, Told, find_entity_params, resolve_entity, resolve_output},
     schema::IntrospectionMode,

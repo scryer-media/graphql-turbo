@@ -20,13 +20,14 @@ mod path;
 #[allow(unsafe_code)]
 mod shared;
 
-pub use data::{Data, DataContext, SharedData};
+pub(crate) use data::SharedData;
+pub use data::{Data, DataContext};
 pub(crate) use names::{find_field, is_same_name, position_of_field};
 pub use path::{Parents, QueryPathNode, QueryPathSegment};
 
 use crate::{
-    Error, ErrorCode, InputType, InputValueError, Lookahead, Name, OneofObjectType, OutputType,
-    PathSegment, Pos, Positioned, Response, Result, ServerError, ServerResult, UploadValue, Value,
+    Error, ErrorCode, InputType, InputValueError, Lookahead, Name, OutputType, PathSegment, Pos,
+    Positioned, Response, Result, ServerError, ServerResult, UploadValue, Value,
     budget::{Answer, Batch, Charged, Counters, Meter, Requested, Values, text_weight},
     document_cache::Prepared,
     error::{InputErrorParts, input_server_error},
@@ -61,20 +62,17 @@ pub struct ContextBase<'a, T> {
     pub path_node: Option<QueryPathNode<'a>>,
     /// If `true` means the current field is for introspection.
     pub(crate) is_for_introspection: bool,
-    #[doc(hidden)]
+    /// What it is the context of: the field, the directive or the selection, with its place
+    /// in the document.
     pub item: T,
-    #[doc(hidden)]
-    pub schema_env: &'a SchemaEnv,
-    #[doc(hidden)]
-    pub query_env: &'a QueryEnv,
-    #[doc(hidden)]
-    pub execute_data: Option<&'a Data>,
+    pub(crate) schema_env: &'a SchemaEnv,
+    pub(crate) query_env: &'a QueryEnv,
+    pub(crate) execute_data: Option<&'a Data>,
 }
 
 /// What few requests have. The state of all others has a pointer less for each.
-#[doc(hidden)]
 #[derive(Default)]
-pub struct Seldom {
+pub(crate) struct Seldom {
     /// Where the `__schema` of the query is, if it is always the same.
     pub(crate) known_schema: Option<Arc<KnownSchema>>,
     pub(crate) uploads: Vec<Arc<UploadValue>>,
@@ -90,8 +88,7 @@ pub struct Seldom {
     pub(crate) limits_used: Option<Box<LimitsUsed>>,
 }
 
-#[doc(hidden)]
-pub struct QueryEnvInner {
+pub(crate) struct QueryEnvInner {
     pub extensions: Extensions,
     pub variables: Variables,
     pub prepared: Prepared,
@@ -107,9 +104,8 @@ pub struct QueryEnvInner {
     pub(crate) batch: Option<Arc<Batch>>,
 }
 
-#[doc(hidden)]
 #[derive(Clone)]
-pub struct QueryEnv(Arc<QueryEnvInner>, Option<Arc<Answer>>);
+pub(crate) struct QueryEnv(Arc<QueryEnvInner>, Option<Arc<Answer>>);
 
 impl QueryEnvInner {
     pub(crate) fn known_schema(&self) -> Option<&KnownSchema> {
@@ -168,8 +164,7 @@ impl QueryEnvInner {
 }
 
 impl QueryEnv {
-    #[doc(hidden)]
-    pub fn new(inner: QueryEnvInner) -> QueryEnv {
+    pub(crate) fn new(inner: QueryEnvInner) -> QueryEnv {
         QueryEnv(Arc::new(inner), None)
     }
 
@@ -260,8 +255,7 @@ impl QueryEnv {
         });
     }
 
-    #[doc(hidden)]
-    pub fn create_context<'a, T>(
+    pub(crate) fn create_context<'a, T>(
         &'a self,
         schema_env: &'a SchemaEnv,
         path_node: Option<QueryPathNode<'a>>,
@@ -294,29 +288,10 @@ impl<'a, T> DataContext<'a> for ContextBase<'a, T> {
 }
 
 impl<'a, T> ContextBase<'a, T> {
-    #[doc(hidden)]
-    pub fn with_field(
-        &'a self,
-        field: &'a Positioned<Field>,
-    ) -> ContextBase<'a, &'a Positioned<Field>> {
-        ContextBase {
-            path_node: Some(QueryPathNode {
-                parent: self.path_node.as_ref(),
-                segment: QueryPathSegment::Name(&field.node.response_key().node),
-            }),
-            is_for_introspection: self.is_for_introspection,
-            item: field,
-            schema_env: self.schema_env,
-            query_env: self.query_env,
-            execute_data: self.execute_data,
-        }
-    }
-
     // Out of line: every field's resolver calls these two, and inlining them
     // costs more code than the calls do.
-    #[doc(hidden)]
     #[inline(never)]
-    pub fn with_selection_set(
+    pub(crate) fn with_selection_set(
         &self,
         selection_set: &'a Positioned<SelectionSet>,
     ) -> ContextBase<'a, &'a Positioned<SelectionSet>> {
@@ -330,10 +305,9 @@ impl<'a, T> ContextBase<'a, T> {
         }
     }
 
-    #[doc(hidden)]
     #[cold]
     #[inline(never)]
-    pub fn set_error_path(&self, error: ServerError) -> ServerError {
+    pub(crate) fn set_error_path(&self, error: ServerError) -> ServerError {
         if let Some(node) = self.path_node {
             let mut path = Vec::with_capacity(node.parents().count() + 1);
             node.for_each(|current_node| {
@@ -580,9 +554,8 @@ impl<'a, T> ContextBase<'a, T> {
             .map_err(|err| *err)
     }
 
-    #[doc(hidden)]
     #[must_use]
-    pub fn with_index(&'a self, idx: usize) -> ContextBase<'a, T>
+    pub(crate) fn with_index(&'a self, idx: usize) -> ContextBase<'a, T>
     where
         T: Copy,
     {
@@ -788,24 +761,6 @@ impl QueryEnv {
         self.variables
             .get(&def.name.node)
             .or_else(|| def.default_value.as_ref().map(|value| &value.node))
-    }
-
-    /// All arguments as one object.
-    fn arguments_as_object(
-        &self,
-        limits: &Limits,
-        arguments: &Arguments,
-    ) -> Result<(Source<'static>, Charged), Box<ServerError>> {
-        let mut object = IndexMap::default();
-        for (name, value) in arguments {
-            // Skip omitted variable-backed arguments so input objects can observe
-            // `Undefined`.
-            if let Some(value) = self.resolve_input_value(limits, &value.node, value.pos)? {
-                object.insert(name.node.clone(), value);
-            }
-        }
-        // Each of them has counted.
-        Ok((Source::Owned(Value::Object(object)), Charged::ELSEWHERE))
     }
 
     /// The value of a variable, `None` if the request leaves it out.
@@ -1098,18 +1053,6 @@ impl<'a> ContextBase<'a, &'a Positioned<Field>> {
         let mut argument = Argument::new(self.item.pos);
         let value = self.argument(&values, name, &mut argument);
         argument.parse(value, default)
-    }
-
-    #[doc(hidden)]
-    pub fn oneof_param_value<T: OneofObjectType>(&self) -> ServerResult<(Pos, T)> {
-        let object = self
-            .query_env
-            .arguments_as_object(self.limits(), &self.item.node.arguments);
-        let values = self.values();
-        let object = object.map(|(object, charged)| Supplied::new(object, &values, charged));
-        let mut argument = Argument::new(self.item.pos);
-        argument.enter(self.input_rules());
-        argument.parse(object, None)
     }
 
     /// Creates a uniform interface to inspect the forthcoming selections.

@@ -70,7 +70,7 @@ pub fn empty(crate_name: &syn::Path, method: &mut ImplItemFn) {
 
 /// The body of a function that cannot return an error.
 pub fn refuse(crate_name: &syn::Path) -> TokenStream {
-    quote!(#crate_name::resolver_utils::schema_only())
+    quote!(#crate_name::__private::schema_only())
 }
 
 /// What is left of a resolver.
@@ -84,8 +84,9 @@ enum Body {
 /// A body for the type a resolver returns.
 fn instead(crate_name: &syn::Path, ty: &Type) -> Option<Body> {
     match ty {
-        Type::ImplTrait(ty) => is_stream(&ty.bounds)
-            .then(|| Body::Value(quote!(#crate_name::resolver_utils::pending()))),
+        Type::ImplTrait(ty) => {
+            is_stream(&ty.bounds).then(|| Body::Value(quote!(#crate_name::__private::pending())))
+        }
         Type::Paren(ty) => instead(crate_name, &ty.elem),
         Type::Group(ty) => instead(crate_name, &ty.elem),
         Type::Path(path) => {
@@ -100,7 +101,9 @@ fn instead(crate_name: &syn::Path, ty: &Type) -> Option<Body> {
             match first {
                 Some(GenericArgument::Type(Type::ImplTrait(value))) => is_stream(&value.bounds)
                     .then(|| {
-                        Body::Value(quote!(::std::result::Result::Ok(#crate_name::resolver_utils::pending())))
+                        Body::Value(
+                            quote!(::std::result::Result::Ok(#crate_name::__private::pending())),
+                        )
                     }),
                 _ => Some(Body::Refuse),
             }

@@ -17,7 +17,13 @@ use serde_core::{
     ser::{Error as _, SerializeMap, SerializeSeq},
 };
 
-use crate::{ConstValue, Key, Name, Number, SerializerError, TextRow, escape, json, write_quoted};
+use crate::{
+    ConstValue, Name, Number, SerializerError,
+    escape::{self, TextRow},
+    json,
+    key::Key,
+    write_quoted,
+};
 
 /// A value that is already JSON text.
 ///

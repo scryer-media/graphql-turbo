@@ -125,7 +125,7 @@ fn expand(
                 None => quote!(::std::option::Option::None),
             };
             schema_enum_items.push(code! {[crate_name, gql_item_name, description, deprecation, visible, inaccessible; tags]
-                #crate_name::registry::EnumValueDef {
+                #crate_name::__private::EnumValueDef {
                     name: #gql_item_name,
                     description: #description,
                     deprecation: #deprecation,
@@ -275,12 +275,12 @@ fn expand(
                 #gql_typename
             }
 
-            fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
-                registry.create_input_type::<Self, _>(#crate_name::registry::MetaTypeId::Enum, |registry| {
-                    #crate_name::registry::EnumBuilder::new(
+            fn create_type_info(registry: &mut #crate_name::__private::Registry) -> #crate_name::__private::Text {
+                registry.create_input_type::<Self, _>(#crate_name::__private::MetaTypeId::Enum, |registry| {
+                    #crate_name::__private::EnumBuilder::new(
                         #gql_typename,
                         {
-                            let mut enum_items = #crate_name::registry::enum_values(&[ #(#schema_enum_items),* ]);
+                            let mut enum_items = #crate_name::__private::enum_values(&[ #(#schema_enum_items),* ]);
                             #(#schema_enum_directives)*
                             enum_items
                         },
@@ -298,7 +298,7 @@ fn expand(
         }
 
         #lazily
-        fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
+        fn create_type_info(registry: &mut #crate_name::__private::Registry) -> #crate_name::__private::Text {
             <Self as #crate_name::InputType>::create_type_info(registry)
         }
     };
@@ -311,8 +311,8 @@ fn expand(
             }
         }
     } else {
-        code!([crate_name] #crate_name::resolver_utils::enum_name(
-            <Self as #crate_name::resolver_utils::EnumType>::NAMES,
+        code!([crate_name] #crate_name::__private::enum_name(
+            <Self as #crate_name::__private::EnumType>::NAMES,
             self as ::std::primitive::usize,
         ))
     };
@@ -324,7 +324,7 @@ fn expand(
             code! {[lazily, crate_name]
                 #lazily
                 fn to_value(&self) -> #crate_name::Result<#crate_name::Value> {
-                    ::std::result::Result::Ok(#crate_name::resolver_utils::enum_value(*self))
+                    ::std::result::Result::Ok(#crate_name::__private::enum_value(*self))
                 }
             },
             TokenStream::new(),
@@ -338,19 +338,19 @@ fn expand(
             },
             code! {[crate_name]
                 #[doc(hidden)]
-                const READS: #crate_name::resolver_utils::Reads<Self> =
-                    #crate_name::resolver_utils::Reads::enumeration();
+                const READS: #crate_name::__private::Reads<Self> =
+                    #crate_name::__private::Reads::enumeration();
             },
             code! {[lazily, crate_name]
                 #lazily
-                fn view(&self) -> #crate_name::resolver_utils::View<'_> {
-                    #crate_name::resolver_utils::View::enumeration(#crate_name::resolver_utils::EnumType::name(*self))
+                fn view(&self) -> #crate_name::__private::View<'_> {
+                    #crate_name::__private::View::enumeration(#crate_name::__private::EnumType::name(*self))
                 }
 
                 #lazily
-                fn into_returned<'__gql>(self) -> #crate_name::resolver_utils::Returned<'__gql> {
-                    #crate_name::resolver_utils::Returned::view(
-                        #crate_name::resolver_utils::View::enumeration(#crate_name::resolver_utils::EnumType::name(self))
+                fn into_returned<'__gql>(self) -> #crate_name::__private::Returned<'__gql> {
+                    #crate_name::__private::Returned::view(
+                        #crate_name::__private::View::enumeration(#crate_name::__private::EnumType::name(self))
                     )
                 }
             },
@@ -358,7 +358,7 @@ fn expand(
                 impl ::std::convert::From<#ident> for #crate_name::Value {
                     #lazily
                     fn from(value: #ident) -> #crate_name::Value {
-                        #crate_name::resolver_utils::enum_value(value)
+                        #crate_name::__private::enum_value(value)
                     }
                 }
             },
@@ -366,7 +366,7 @@ fn expand(
     };
 
     let expanded = code! {[crate_name, ident, name, type_info, input, output_info, output, into_value, remote_conversion, display; enum_names, enum_items]
-        impl #crate_name::resolver_utils::EnumType for #ident {
+        impl #crate_name::__private::EnumType for #ident {
             const NAMES: &'static [&'static ::std::primitive::str] = &[ #(#enum_names),* ];
             const VALUES: &'static [Self] = &[ #(#ident::#enum_items),* ];
 
@@ -386,7 +386,7 @@ fn expand(
             #output_info
         }
 
-        impl #crate_name::resolver_utils::Output for #ident {
+        impl #crate_name::__private::Output for #ident {
             #output
         }
 
@@ -430,7 +430,7 @@ fn enum_table(
         for ((variant, name), description) in variants.iter().zip(names).zip(descriptions) {
             let (inaccessible, tags) = (variant.inaccessible, &variant.tags);
             entries.push(static_desc::entry(
-                quote!(#crate_name::registry::EnumValueDef),
+                quote!(#crate_name::__private::EnumValueDef),
                 &[
                     ("name", quote!(#name)),
                     ("description", static_desc::opt_str(description.as_deref())),
@@ -456,7 +456,7 @@ fn enum_table(
             static_desc::str_slice(&enum_args.requires_scopes),
         ),
     ];
-    let more = static_desc::unless_default(quote!(#crate_name::registry::EnumDesc), &parts)
+    let more = static_desc::unless_default(quote!(#crate_name::__private::EnumDesc), &parts)
         .map(|more| quote!(.with(&#more)));
     Some(quote!(#table #described #more))
 }

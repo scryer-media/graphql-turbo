@@ -10,8 +10,9 @@ use super::{
     input_value::move_meta_arguments,
 };
 use crate::{
+    __private::map_for,
     CacheControl,
-    hash::{IndexMap, map_for},
+    hash::IndexMap,
     registry::{Deprecation, MetaField, SchemaCoordinate, Text},
 };
 

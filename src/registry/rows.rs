@@ -341,7 +341,7 @@ impl MetaField {
         self.more().complexity.as_ref()
     }
 
-    #[doc(hidden)]
+    #[doc(hidden)] // For the macros.
     pub fn set_compute_complexity(&mut self, compute: Option<ComputeComplexityFn>) {
         self.set_complexity(compute.map(Complexity::Static));
     }

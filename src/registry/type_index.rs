@@ -11,7 +11,6 @@ use crate::{by_name::sort_map, hash::IndexMap};
 /// It is right from when the schema is finished, as the types do not change any more
 /// then. Before that it is where the type was when it was asked for, or unknown, and
 /// [`Registry::index_types`] finds those that are elsewhere by their names.
-#[doc(hidden)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TypeIndex(u32);
 

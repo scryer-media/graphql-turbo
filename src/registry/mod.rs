@@ -28,20 +28,18 @@ pub use check::SchemaError;
 use check::{INTROSPECTION_TYPES, is_of_introspection};
 pub use coordinate::{SchemaCoordinate, SchemaCoordinateError, SchemaElement};
 pub use export_sdl::SDLExportOptions;
+pub(crate) use macros::*;
 pub use rows::{MetaEnumValue, MetaField, MetaInputValue};
-pub use static_desc::*;
-#[doc(hidden)]
 pub(crate) use static_desc::{Kept, Texts, name_in_list};
-#[doc(hidden)]
-pub use type_index::TypeIndex;
+pub(crate) use type_index::TypeIndex;
 pub use types::{
     EnumBuilder, InputObjectBuilder, InterfaceBuilder, MetaType, MetaTypeAbout, MetaTypeId,
-    ObjectBuilder, ScalarBuilder, ScalarParts, UnionBuilder,
+    ObjectBuilder, ScalarBuilder, UnionBuilder,
 };
 
-pub use crate::model::{__DirectiveLocation, location_traits};
+pub use crate::model::__DirectiveLocation;
 #[cfg(feature = "resolvers")]
-use crate::parser::types::plan::QueryField;
+use crate::parser::__private::plan::QueryField;
 use crate::{
     Any, Context, CustomDirectiveFactory, ID, InputType, InputValueError, InputValueResult,
     OutputType, Pos, Positioned, ScalarType, ServerResult, SubscriptionType, Value,
@@ -53,6 +51,24 @@ use crate::{
     schema::IntrospectionMode,
     validation::VisitorContext,
 };
+
+/// What the macros name of this module, for [`__private`](crate::__private).
+pub(crate) mod macros {
+    pub use super::{
+        CacheControl, Deprecation, EntityParam, EnumBuilder, EnumValueDef, InputObjectBuilder,
+        InterfaceBuilder, MetaDirective, MetaDirectiveInvocation, MetaField, MetaType, MetaTypeId,
+        ObjectBuilder, Registry, Text, UnionBuilder, add_directive_argument, add_input,
+        enum_values, refuse_directive_argument, scalar_check,
+        static_desc::{
+            Both, Columns, DefaultValue, EnumDesc, EnumValues, FieldExtra, FieldList, FieldMore,
+            InputFields, InputMore, InputObjectDesc, InputTypes, InputValueExtra, Joined,
+            ObjectDesc, ObjectFields, OutputTypes, TypeKind, TypeRef, TypeTable, UnionDesc,
+            default_text, number_text,
+        },
+        types::ScalarParts,
+    };
+    pub use crate::model::{__DirectiveLocation, location_traits};
+}
 
 /// The names of what federation adds to a schema.
 pub(crate) mod federation {
@@ -111,7 +127,7 @@ fn strip_brackets(type_name: &str) -> Option<&str> {
 }
 
 #[derive(Clone, Copy, Eq, PartialEq, Debug)]
-pub enum MetaTypeName<'a> {
+pub(crate) enum MetaTypeName<'a> {
     List(&'a str),
     NonNull(&'a str),
     Named(&'a str),
@@ -129,7 +145,7 @@ impl Display for MetaTypeName<'_> {
 
 impl MetaTypeName<'_> {
     #[inline]
-    pub fn create(type_name: &str) -> MetaTypeName<'_> {
+    pub(crate) fn create(type_name: &str) -> MetaTypeName<'_> {
         if let Some(type_name) = type_name.strip_suffix('!') {
             MetaTypeName::NonNull(type_name)
         } else if let Some(type_name) = strip_brackets(type_name) {
@@ -140,7 +156,7 @@ impl MetaTypeName<'_> {
     }
 
     #[inline]
-    pub fn concrete_typename(type_name: &str) -> &str {
+    pub(crate) fn concrete_typename(type_name: &str) -> &str {
         match MetaTypeName::create(type_name) {
             MetaTypeName::List(type_name) => Self::concrete_typename(type_name),
             MetaTypeName::NonNull(type_name) => Self::concrete_typename(type_name),
@@ -149,44 +165,16 @@ impl MetaTypeName<'_> {
     }
 
     #[inline]
-    pub fn is_non_null(&self) -> bool {
+    pub(crate) fn is_non_null(&self) -> bool {
         matches!(self, MetaTypeName::NonNull(_))
     }
 
     #[inline]
     #[must_use]
-    pub fn unwrap_non_null(&self) -> Self {
+    pub(crate) fn unwrap_non_null(&self) -> Self {
         match self {
             MetaTypeName::NonNull(ty) => MetaTypeName::create(ty),
             _ => *self,
-        }
-    }
-
-    #[inline]
-    pub fn is_subtype(&self, sub: &MetaTypeName<'_>) -> bool {
-        match (self, sub) {
-            (MetaTypeName::NonNull(super_type), MetaTypeName::NonNull(sub_type)) => {
-                MetaTypeName::create(super_type).is_subtype(&MetaTypeName::create(sub_type))
-            }
-            (_, MetaTypeName::NonNull(sub_type)) => {
-                self.is_subtype(&MetaTypeName::create(sub_type))
-            }
-            (MetaTypeName::Named(super_type), MetaTypeName::Named(sub_type)) => {
-                super_type == sub_type
-            }
-            (MetaTypeName::List(super_type), MetaTypeName::List(sub_type)) => {
-                MetaTypeName::create(super_type).is_subtype(&MetaTypeName::create(sub_type))
-            }
-            _ => false,
-        }
-    }
-
-    #[inline]
-    pub fn is_list(&self) -> bool {
-        match self {
-            MetaTypeName::List(_) => true,
-            MetaTypeName::NonNull(ty) => MetaTypeName::create(ty).is_list(),
-            MetaTypeName::Named(name) => name.ends_with(']'),
         }
     }
 }
@@ -509,15 +497,15 @@ pub struct Registry {
     /// The types, in the order of their names once the schema is finished.
     pub types: IndexMap<Text, MetaType>,
     pub directives: BTreeMap<Text, MetaDirective>,
-    pub implements: HashMap<Text, IndexSet<Text>>,
+    pub(crate) implements: HashMap<Text, IndexSet<Text>>,
     pub query_type: Text,
     pub mutation_type: Option<Text>,
     pub subscription_type: Option<Text>,
-    pub introspection_mode: IntrospectionMode,
+    pub(crate) introspection_mode: IntrospectionMode,
     pub enable_federation: bool,
-    pub federation_subscription: bool,
+    pub(crate) federation_subscription: bool,
     pub ignore_name_conflicts: HashSet<Text>,
-    pub enable_suggestions: bool,
+    pub(crate) enable_suggestions: bool,
     /// What counts for selections on interfaces and unions, by their names. It is there
     /// once the schema is finished.
     pub(crate) abstract_types: HashMap<Text, AbstractType>,
@@ -1219,7 +1207,7 @@ impl Registry {
         self.create_and_get(T::create_type_info, T::type_name)
     }
 
-    pub fn create_fake_input_type<T: InputType>(&mut self) -> Option<MetaType> {
+    pub(crate) fn create_fake_input_type<T: InputType>(&mut self) -> Option<MetaType> {
         self.create_and_get(T::create_type_info, T::type_name)
     }
 
@@ -1537,7 +1525,10 @@ impl Registry {
         self.types.get(MetaTypeName::concrete_typename(type_name))
     }
 
-    pub fn concrete_type_by_parsed_type(&self, query_type: &ParsedType) -> Option<&MetaType> {
+    pub(crate) fn concrete_type_by_parsed_type(
+        &self,
+        query_type: &ParsedType,
+    ) -> Option<&MetaType> {
         match &query_type.base {
             ParsedBaseType::Named(name) => self.types.get(name.as_str()),
             ParsedBaseType::List(ty) => self.concrete_type_by_parsed_type(ty),
@@ -1822,7 +1813,7 @@ impl Registry {
     }
 
     #[cfg(feature = "resolvers")]
-    pub fn find_visible_types(&self, ctx: &Context<'_>) -> HashSet<&str> {
+    pub(crate) fn find_visible_types(&self, ctx: &Context<'_>) -> HashSet<&str> {
         let mut visible_types = HashSet::default();
 
         fn traverse_field<'a>(

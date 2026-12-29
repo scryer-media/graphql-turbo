@@ -34,12 +34,12 @@ pub fn assert_kind(
         TypeKind::InterfaceMember => quote!(interface_member::<#ty, _>),
     };
     if generics.is_empty() {
-        code!([crate_name, assertion] const _: fn() = #crate_name::assertions::#assertion;)
+        code!([crate_name, assertion] const _: fn() = #crate_name::__private::assertions::#assertion;)
     } else {
         code! {[generics, crate_name, assertion]
             const _: () = {
                 fn _assert<#generics>() {
-                    #crate_name::assertions::#assertion();
+                    #crate_name::__private::assertions::#assertion();
                 }
             };
         }
@@ -146,13 +146,13 @@ fn assert_also(
     };
     let Some(generics) = generics else {
         return code!([crate_name, assertion, ty]
-            const _: fn() = #crate_name::assertions::#assertion::<#ty>;
+            const _: fn() = #crate_name::__private::assertions::#assertion::<#ty>;
         );
     };
     code! {[generics, where_clause, crate_name, assertion, ty]
         const _: () = {
             fn _assert #generics () #where_clause {
-                #crate_name::assertions::#assertion::<#ty>();
+                #crate_name::__private::assertions::#assertion::<#ty>();
             }
         };
     }
@@ -171,7 +171,7 @@ mod tests {
         assert_eq!(
             assert(quote!(), quote!(User), TypeKind::Object),
             quote!(
-                const _: fn() = ::graphql_turbo::assertions::object::<User>;
+                const _: fn() = ::graphql_turbo::__private::assertions::object::<User>;
             )
             .to_string()
         );
@@ -184,7 +184,7 @@ mod tests {
             quote!(
                 const _: () = {
                     fn _assert<T: OutputType>() {
-                        ::graphql_turbo::assertions::interface_member::<Page<T>, _>();
+                        ::graphql_turbo::__private::assertions::interface_member::<Page<T>, _>();
                     }
                 };
             )

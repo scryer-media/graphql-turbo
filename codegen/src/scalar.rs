@@ -41,7 +41,7 @@ pub fn generate(
             .unwrap_or_else(|| RenameTarget::Type.rename(self_name.clone()));
         let name = format!("{name}!");
         code! {[crate_name, name]
-            fn qualified_type_name() -> #crate_name::registry::Text {
+            fn qualified_type_name() -> #crate_name::__private::Text {
                 ::std::borrow::Cow::Borrowed(#name)
             }
         }
@@ -69,7 +69,7 @@ pub fn generate(
     );
     let reads = (scalar_args.internal && is_integer).then(|| {
         code! {[crate_name]
-            const READS: #crate_name::resolver_utils::Reads<Self> = #crate_name::resolver_utils::Reads::whole();
+            const READS: #crate_name::__private::Reads<Self> = #crate_name::__private::Reads::whole();
         }
     });
     let generic = &item_impl.generics;
@@ -101,9 +101,9 @@ pub fn generate(
                         #gql_typename
                     }
 
-                    fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
-                        registry.create_input_type::<#self_ty, _>(#crate_name::registry::MetaTypeId::Scalar, |registry| {
-                            #crate_name::registry::ScalarParts {
+                    fn create_type_info(registry: &mut #crate_name::__private::Registry) -> #crate_name::__private::Text {
+                        registry.create_input_type::<#self_ty, _>(#crate_name::__private::MetaTypeId::Scalar, |registry| {
+                            #crate_name::__private::ScalarParts {
                                 name: #gql_typename,
                                 description: #desc,
                                 check: ::std::option::Option::None,
@@ -129,12 +129,12 @@ pub fn generate(
                         <Self as #crate_name::InputType>::type_name()
                     }
 
-                    fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
+                    fn create_type_info(registry: &mut #crate_name::__private::Registry) -> #crate_name::__private::Text {
                         <Self as #crate_name::InputType>::create_type_info(registry)
                     }
                 }
 
-                impl #generic #crate_name::resolver_utils::Output for #self_ty #where_clause {}
+                impl #generic #crate_name::__private::Output for #self_ty #where_clause {}
             },
         );
     }
@@ -142,7 +142,7 @@ pub fn generate(
     // The library reads some of its own without a view.
     let held = scalar_args.internal.then(|| {
         code! {[crate_name]
-            const HELD: #crate_name::resolver_utils::Shows<Self> = #crate_name::resolver_utils::Shows::scalar();
+            const HELD: #crate_name::__private::Shows<Self> = #crate_name::__private::Shows::scalar();
         }
     });
 
@@ -158,11 +158,11 @@ pub fn generate(
 
             #qualified
 
-            fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
-                registry.create_input_type::<#registered, _>(#crate_name::registry::MetaTypeId::Scalar, |registry| #crate_name::registry::ScalarParts {
+            fn create_type_info(registry: &mut #crate_name::__private::Registry) -> #crate_name::__private::Text {
+                registry.create_input_type::<#registered, _>(#crate_name::__private::MetaTypeId::Scalar, |registry| #crate_name::__private::ScalarParts {
                     name: #gql_typename,
                     description: #desc,
-                    check: #crate_name::registry::scalar_check::<#self_ty>(),
+                    check: #crate_name::__private::scalar_check::<#self_ty>(),
                     visible: #visible,
                     inaccessible: #inaccessible,
                     tags: ::std::vec![ #(#tags),* ],
@@ -177,8 +177,8 @@ pub fn generate(
                 <#self_ty as #crate_name::ScalarType>::parse(value.unwrap_or_default())
             }
 
-            fn read_value(value: &mut #crate_name::resolver_utils::Supplied<'_>) -> ::std::result::Result<Self, ::std::boxed::Box<#crate_name::resolver_utils::InputErrorParts>> {
-                #crate_name::resolver_utils::read_scalar(value)
+            fn read_value(value: &mut #crate_name::__private::Supplied<'_>) -> ::std::result::Result<Self, ::std::boxed::Box<#crate_name::__private::InputErrorParts>> {
+                #crate_name::__private::read_scalar(value)
             }
 
             fn to_value(&self) -> #crate_name::Result<#crate_name::Value> {
@@ -197,11 +197,11 @@ pub fn generate(
 
             #qualified
 
-            fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
-                registry.create_output_type::<#registered, _>(#crate_name::registry::MetaTypeId::Scalar, |registry| #crate_name::registry::ScalarParts {
+            fn create_type_info(registry: &mut #crate_name::__private::Registry) -> #crate_name::__private::Text {
+                registry.create_output_type::<#registered, _>(#crate_name::__private::MetaTypeId::Scalar, |registry| #crate_name::__private::ScalarParts {
                     name: #gql_typename,
                     description: #desc,
-                    check: #crate_name::registry::scalar_check::<#self_ty>(),
+                    check: #crate_name::__private::scalar_check::<#self_ty>(),
                     visible: #visible,
                     inaccessible: #inaccessible,
                     tags: ::std::vec![ #(#tags),* ],
@@ -214,14 +214,14 @@ pub fn generate(
 
         }
 
-        impl #generic #crate_name::resolver_utils::Output for #self_ty #where_clause {
+        impl #generic #crate_name::__private::Output for #self_ty #where_clause {
             #held
 
-            fn view(&self) -> #crate_name::resolver_utils::View<'_> {
+            fn view(&self) -> #crate_name::__private::View<'_> {
                 #crate_name::ScalarType::scalar_view(self)
             }
 
-            fn into_returned<'__gql>(self) -> #crate_name::resolver_utils::Returned<'__gql>
+            fn into_returned<'__gql>(self) -> #crate_name::__private::Returned<'__gql>
             where
                 Self: '__gql,
             {

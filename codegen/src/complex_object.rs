@@ -71,14 +71,14 @@ pub fn generate(
         Some(fields) => {
             let fields = static_desc::complex(&crate_name, fields);
             code! {[crate_name, fields]
-            const FIELD_LIST: #crate_name::registry::FieldList =
-                #crate_name::registry::FieldList::Static(#fields);
+            const FIELD_LIST: #crate_name::__private::FieldList =
+                #crate_name::__private::FieldList::Static(#fields);
             }
         }
         None => {
             let schema_fields = resolvers.register()?;
             code! {[crate_name; schema_fields]
-                fn fields(registry: &mut #crate_name::registry::Registry) -> ::std::vec::Vec<(#crate_name::registry::Text, #crate_name::registry::MetaField)> {
+                fn fields(registry: &mut #crate_name::__private::Registry) -> ::std::vec::Vec<(#crate_name::__private::Text, #crate_name::__private::MetaField)> {
                     let mut fields = ::std::vec::Vec::new();
                     #(#schema_fields)*
                     fields
@@ -91,7 +91,7 @@ pub fn generate(
     let (table_entries, slots) = match mode {
         Mode::Full => (table.table(None, false, None), table.methods(false)),
         Mode::SchemaOnly => (
-            quote!(&#crate_name::resolver_utils::ObjectTable::EMPTY),
+            quote!(&#crate_name::__private::ObjectTable::EMPTY),
             TokenStream::new(),
         ),
     };
@@ -99,10 +99,10 @@ pub fn generate(
     let expanded = code! {[shims, generics, crate_name, self_ty, where_clause, field_list, table_entries, slots]
         #shims
 
-        impl #generics #crate_name::ComplexObject for #self_ty #where_clause {
+        impl #generics #crate_name::__private::ComplexObject for #self_ty #where_clause {
             #field_list
 
-            const TABLE: &'static #crate_name::resolver_utils::ObjectTable = #table_entries;
+            const TABLE: &'static #crate_name::__private::ObjectTable = #table_entries;
 
             #slots
         }

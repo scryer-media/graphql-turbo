@@ -25,9 +25,6 @@ pub use parse::{
 };
 pub use pos::{Pos, Positioned};
 pub use stack::STACK_GROWS;
-#[cfg(all(feature = "grow-stack", not(target_family = "wasm")))]
-#[doc(hidden)]
-pub use stack::grown;
 
 pub mod types;
 
@@ -35,3 +32,16 @@ mod error;
 mod parse;
 mod pos;
 mod stack;
+
+/// What `graphql-turbo` and the macros of this crate use of it. It is no part of the API
+/// and may change with every release.
+#[doc(hidden)]
+#[allow(missing_docs)]
+pub mod __private {
+    #[cfg(all(feature = "grow-stack", not(target_family = "wasm")))]
+    pub use crate::stack::grown;
+
+    pub mod plan {
+        pub use crate::types::plan::*;
+    }
+}

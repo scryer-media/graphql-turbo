@@ -12,16 +12,14 @@ use std::{
 
 #[cfg(feature = "dynamic-schema")]
 use crate::dynamic::NamedObject;
+use crate::parser::__private::plan::{PlannedField, QueryField, Source};
 use crate::{
     Context, ContextBase, ContextSelectionSet, ErrorCode, Name, Positioned, ServerError,
     ServerResult, Value,
     extensions::{ExtensionContext, NextFuture, ResolveFut, ResolveInfo},
     hash::{HashMap, IndexMap},
     merged_fields::differing,
-    parser::types::{
-        Field,
-        plan::{PlannedField, QueryField, Source},
-    },
+    parser::types::Field,
     resolver_utils::{
         HeldColumns, HeldObject,
         list::{FirstItems, Told, resolve_items},

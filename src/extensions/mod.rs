@@ -742,8 +742,7 @@ pub trait ExtensionFactory: Send + Sync + 'static {
     }
 }
 
-#[doc(hidden)]
-pub struct Extensions {
+pub(crate) struct Extensions {
     extensions: Box<[Arc<dyn Extension>]>,
     /// Bit `i` is set if extension `i` has nothing to do for a field, or once it is
     /// seen to use the default [`Extension::resolve`]. When every extension does, fields and list items
@@ -771,7 +770,6 @@ impl Clone for Extensions {
     }
 }
 
-#[doc(hidden)]
 impl Extensions {
     /// The extensions that a request has of those of the schema.
     pub(crate) fn new(

@@ -9,7 +9,7 @@ use std::{
     task::{Context, Poll, ready},
 };
 
-use graphql_turbo_value::Mark;
+use graphql_turbo_value::__private::Mark;
 
 #[cfg(feature = "dynamic-schema")]
 use crate::resolver_utils::container::OfNames;

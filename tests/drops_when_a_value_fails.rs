@@ -15,8 +15,9 @@ use std::{
 };
 
 use graphql_turbo::{
+    __private::Reads,
     registry::{Registry, Text},
-    resolver_utils::{EnumType, Output, Reads, View},
+    resolver_utils::{EnumType, Output, View},
     *,
 };
 

@@ -8,9 +8,10 @@ use std::{
     sync::OnceLock,
 };
 
-use graphql_turbo_value::Mark;
+use graphql_turbo_value::__private::Mark;
 
 use crate::hash::HashMap;
+use crate::parser::__private::plan::{Plan, PlannedField, Source};
 use crate::{
     Context, ContextBase, ContextSelectionSet, ErrorCode, JsonWriter, Positioned, QueryPathNode,
     QueryPathSegment, ServerError, ServerResult, Value,
@@ -18,13 +19,7 @@ use crate::{
         KeptText,
         side_by_side::{Futures, Order, Siblings, SideBySide, resolve_all},
     },
-    parser::{
-        types::{
-            Field,
-            plan::{Plan, PlannedField, Source},
-        },
-        with_stack,
-    },
+    parser::{types::Field, with_stack},
     resolver_utils::{
         WriteScope,
         container::{FieldFuture, ObjectRef, OfRust, Way, any_part_of, resolve_field},

@@ -126,12 +126,12 @@ pub fn generate(object_args: &args::MergedObject, mode: Mode) -> GeneratorResult
         code! {[type_ref, crate_name, gql_typename, object_builder, cache_control; types]
                 #type_ref
 
-                fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
-                    registry.create_output_type::<Self, _>(#crate_name::registry::MetaTypeId::Object, |registry| {
+                fn create_type_info(registry: &mut #crate_name::__private::Registry) -> #crate_name::__private::Text {
+                    registry.create_output_type::<Self, _>(#crate_name::__private::MetaTypeId::Object, |registry| {
                         let (fields, cache_control) = registry.merged_object(#cache_control, &[
                             #(<#types as #crate_name::OutputType>::create_type_info),*
                         ]);
-                        #crate_name::registry::ObjectBuilder::new(#gql_typename, fields)
+                        #crate_name::__private::ObjectBuilder::new(#gql_typename, fields)
                             #object_builder
                             .cache_control(cache_control)
                             .build()

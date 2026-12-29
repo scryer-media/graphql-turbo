@@ -509,7 +509,7 @@ impl MetaType {
     }
 
     #[inline]
-    pub fn is_possible_type(&self, type_name: &str) -> bool {
+    pub(crate) fn is_possible_type(&self, type_name: &str) -> bool {
         match self {
             MetaType::Object { .. } => self.name() == type_name,
             _ => self
@@ -527,7 +527,7 @@ impl MetaType {
         }
     }
 
-    pub fn type_overlap(&self, ty: &MetaType) -> bool {
+    pub(crate) fn type_overlap(&self, ty: &MetaType) -> bool {
         if std::ptr::eq(self, ty) {
             return true;
         }

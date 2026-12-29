@@ -9,7 +9,7 @@ use std::{any::Any, borrow::Cow, future::Future, marker::PhantomData};
 
 use crate::{
     Context, Error, Guard, InputType, JsonWriter, Name, OutputType, ServerError, ServerResult,
-    Value, hash::IndexMap, types::ShortScalar,
+    Value, base::ResolverError, hash::IndexMap, types::ShortScalar,
 };
 
 #[path = "../resolver_utils/enum.rs"]
@@ -27,43 +27,50 @@ mod scalar;
 #[allow(dead_code)]
 mod supplied;
 
-pub use r#enum::*;
-#[doc(hidden)]
-pub use field_return::*;
-#[doc(hidden)]
-pub use input::{
-    InputFieldValue, InputFieldValues, InputFields, input_field, input_object, input_object_value,
-    table_value,
-};
-pub use layout::{HeldColumns, HeldObject, ReadColumns, Reads, Shown, Shows, from_read, rejected};
-pub use scalar::*;
-#[doc(hidden)]
+pub(crate) use r#enum::enum_name_value;
+pub use r#enum::{EnumType, enum_value, parse_enum};
+pub(crate) use layout::{HeldObject, Shown};
+pub(crate) use macros::*;
+pub use scalar::ScalarType;
+pub(crate) use scalar::not_finite;
 pub(crate) use supplied::Source;
-pub use supplied::{Supplied, read_scalar};
 
-#[doc(hidden)]
-pub use futures_core::Stream;
+/// What the macros name of this module, for [`__private`](crate::__private).
+pub(crate) mod macros {
+    pub use futures_core::Stream;
 
-#[doc(hidden)]
-pub use crate::base::{EventStream, ResolverError};
-#[doc(hidden)]
-pub use crate::error::InputErrorParts;
-#[doc(hidden)]
-pub use crate::subscription::SubscriptionTable;
-/// What the macros need of `std`, whose name may be that of another crate where they
-/// are used.
-#[doc(hidden)]
-pub mod mem {
-    pub use std::{
-        concat,
-        mem::{MaybeUninit, align_of},
-        module_path,
-        option::Option,
-        stringify,
+    pub use super::{
+        BorrowedText, Call, ContainerType, List, ObjectName, ObjectRef, ObjectTable, Output,
+        Returned, Subscribed, View, arg, arg_or, batch_objects, entity_param,
+        r#enum::{EnumTable, EnumType, enum_name, enum_ref, enum_value},
+        field_return::returns,
+        has_keys,
+        input::{InputFieldValue, input_field, input_object, input_object_value, table_value},
+        later,
+        layout::{HeldColumns, ReadColumns, Reads, Shows, from_read, rejected},
+        now, object,
+        scalar::{ScalarType, no_json},
+        supplied::{Supplied, read_scalar},
+        text, text_opt, text_opt_or, text_or, try_later, try_now,
     };
+    pub use crate::{
+        error::InputErrorParts,
+        schema_only::{pending, schema_only, schema_only_error, schema_only_input},
+        subscription::SubscriptionTable,
+    };
+
+    /// What the macros need of `std`, whose name may be that of another crate where they
+    /// are used.
+    pub mod mem {
+        pub use std::{
+            concat,
+            mem::{MaybeUninit, align_of},
+            module_path,
+            option::Option,
+            stringify,
+        };
+    }
 }
-#[doc(hidden)]
-pub use crate::schema_only::{pending, schema_only, schema_only_error, schema_only_input};
 
 /// A value that can go into a response. The derive macros implement it.
 pub trait Output: Send + Sync {

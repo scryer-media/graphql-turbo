@@ -217,7 +217,7 @@ impl Desc {
         let all_default = parts.iter().all(|(_, value)| is_default(value));
         let more = (fields.is_none() || !all_default).then(|| {
             let of = Ident::new(&format!("{kind}Desc"), Span::call_site());
-            entry(quote!(#crate_name::registry::#of), parts)
+            entry(quote!(#crate_name::__private::#of), parts)
         });
         Self {
             kind,
@@ -238,7 +238,7 @@ impl Desc {
     /// What it has if there is nothing else than fields.
     fn default(&self, crate_name: &syn::Path) -> TokenStream {
         let desc = Ident::new(&format!("{}Desc", self.kind), Span::call_site());
-        quote!(#crate_name::registry::#desc::DEFAULT)
+        quote!(#crate_name::__private::#desc::DEFAULT)
     }
 
     /// The `TypeKind` for these fields, `None` if there is nothing but what each has.
@@ -251,7 +251,7 @@ impl Desc {
         let more = self.more.clone();
         let more = more.unwrap_or_else(|| self.default(crate_name));
         Some(
-            code!([crate_name, kind, more; entries] &#crate_name::registry::TypeKind::#kind(&[ #(#entries),* ], &#more)),
+            code!([crate_name, kind, more; entries] &#crate_name::__private::TypeKind::#kind(&[ #(#entries),* ], &#more)),
         )
     }
 
@@ -320,17 +320,17 @@ impl Desc {
                         #rust_name,
                         #listed,
                         #description,
-                        &#crate_name::registry::TypeKind::#variant(#parts)
+                        &#crate_name::__private::TypeKind::#variant(#parts)
                     )
                 }
             }
         };
         code! {[crate_name, table]
             #[doc(hidden)]
-            const TYPE_REF: #crate_name::registry::TypeRef = {
-                static TABLE: #crate_name::registry::TypeTable =
-                    #crate_name::registry::TypeTable::#table;
-                #crate_name::registry::TypeRef::new(&TABLE)
+            const TYPE_REF: #crate_name::__private::TypeRef = {
+                static TABLE: #crate_name::__private::TypeTable =
+                    #crate_name::__private::TypeTable::#table;
+                #crate_name::__private::TypeRef::new(&TABLE)
             };
         }
     }
@@ -378,11 +378,11 @@ pub fn input_parts(
                 return None;
             }
             Some(if let Some(text) = default_text {
-                code!([crate_name, text] ::std::option::Option::Some(#crate_name::registry::DefaultValue::Text(#text)))
+                code!([crate_name, text] ::std::option::Option::Some(#crate_name::__private::DefaultValue::Text(#text)))
             } else {
                 let text = this.computed_text(crate_name, ty)?;
                 code! {[crate_name, text]
-                    ::std::option::Option::Some(#crate_name::registry::DefaultValue::Code(|| #text))
+                    ::std::option::Option::Some(#crate_name::__private::DefaultValue::Code(|| #text))
                 }
             })
         }
@@ -399,7 +399,7 @@ pub fn input_parts(
         let vis = visible(vis)?;
         let tags = str_slice(tags);
         Some(entry(
-            quote!(#crate_name::registry::InputValueExtra),
+            quote!(#crate_name::__private::InputValueExtra),
             &[
                 ("deprecation", dep),
                 ("visible", vis),
@@ -492,7 +492,7 @@ fn tuple(crate_name: &syn::Path, items: &[impl ToTokens]) -> Option<TokenStream>
     let all = groups.fold(last, |rest, items| {
         count += items.len();
         let count = Literal::usize_unsuffixed(count);
-        quote!(#crate_name::registry::Joined<#count, ( #(#items,)* ), #rest>)
+        quote!(#crate_name::__private::Joined<#count, ( #(#items,)* ), #rest>)
     });
     Some(quote!((#all)))
 }
@@ -524,15 +524,15 @@ impl ToTokens for Columns {
             more,
         } = self;
         let types = match self.tuple() {
-            Some(types) if *input => quote!(<#types as #crate_name::registry::InputTypes>::LIST),
-            Some(types) => quote!(<#types as #crate_name::registry::OutputTypes>::LIST),
+            Some(types) if *input => quote!(<#types as #crate_name::__private::InputTypes>::LIST),
+            Some(types) => quote!(<#types as #crate_name::__private::OutputTypes>::LIST),
             None => {
                 let types = types.iter().map(|ty| type_ref(crate_name, ty, *input));
                 quote!(&[ #(#types),* ])
             }
         };
         tokens.extend(code! {[crate_name, texts, types; more]
-            #crate_name::registry::Columns(#texts, #types, &[ #(#more),* ])
+            #crate_name::__private::Columns(#texts, #types, &[ #(#more),* ])
         });
     }
 }
@@ -569,9 +569,9 @@ impl ToTokens for FieldTable {
             Self::Columns(columns) => {
                 let crate_name = &columns.crate_name;
                 tokens.extend(if columns.input {
-                    quote!(#crate_name::registry::InputFields::Described(#columns))
+                    quote!(#crate_name::__private::InputFields::Described(#columns))
                 } else {
-                    quote!(#crate_name::registry::ObjectFields::Described(#columns))
+                    quote!(#crate_name::__private::ObjectFields::Described(#columns))
                 });
             }
             Self::Other(fields) => fields.to_tokens(tokens),
@@ -613,7 +613,7 @@ pub fn input_value(
     let more = (extra.is_some() || default_value.is_some()).then(|| {
         let default_value = default_value.unwrap_or_else(|| opt_str(None));
         entry(
-            quote!(#crate_name::registry::InputMore),
+            quote!(#crate_name::__private::InputMore),
             &[("default_value", default_value), ("extra", opt_ref(extra))],
         )
     });
@@ -663,7 +663,7 @@ pub fn field_extra(crate_name: &syn::Path, field: &Field<'_>) -> Option<Option<T
     let override_from = opt_str(*override_from);
     let requires_scopes = str_slice(requires_scopes);
     Some(Some(entry(
-        quote!(#crate_name::registry::FieldExtra),
+        quote!(#crate_name::__private::FieldExtra),
         &[
             ("deprecation", dep),
             ("cache_control", cc),
@@ -702,7 +702,7 @@ pub fn field(
             })
         }
     };
-    let more = more.map(|more| quote!(#crate_name::registry::FieldMore::#more));
+    let more = more.map(|more| quote!(#crate_name::__private::FieldMore::#more));
     Column::new([Some(field.name), description], ty.clone(), more)
 }
 
@@ -799,7 +799,7 @@ pub fn object_desc(
 /// The references of these types, each of which has to be an `of`, as a slice.
 fn type_refs(crate_name: &syn::Path, types: &[TokenStream], of: &str) -> TokenStream {
     if let Some(types) = tuple(crate_name, types).filter(|_| of == "OutputType") {
-        return quote!(<#types as #crate_name::registry::OutputTypes>::LIST);
+        return quote!(<#types as #crate_name::__private::OutputTypes>::LIST);
     }
     let of = Ident::new(of, Span::call_site());
     code!([crate_name, of; types] &[ #(<#types as #crate_name::#of>::TYPE_REF),* ])
@@ -819,7 +819,7 @@ pub fn merged(
         .collect::<Option<Vec<_>>>()?;
     let members = type_refs(crate_name, &members, of);
     Some(FieldTable::Other(
-        quote!(#crate_name::registry::ObjectFields::Merged(#members)),
+        quote!(#crate_name::__private::ObjectFields::Merged(#members)),
     ))
 }
 
@@ -923,15 +923,15 @@ pub fn object_ref(crate_name: &syn::Path) -> TokenStream {
 pub fn one_of_ref(crate_name: &syn::Path, members: &[TokenStream]) -> TokenStream {
     let create = quote!(<Self as #crate_name::OutputType>::create_type_info);
     let members = type_refs(crate_name, members, "OutputType");
-    let kind = quote!(&#crate_name::registry::TypeKind::OneOf(#members));
+    let kind = quote!(&#crate_name::__private::TypeKind::OneOf(#members));
     code_ref(crate_name, &quote!(coded(#create, #kind)))
 }
 
 fn code_ref(crate_name: &syn::Path, table: &TokenStream) -> TokenStream {
     code! {[crate_name, table]
         #[doc(hidden)]
-        const TYPE_REF: #crate_name::registry::TypeRef = #crate_name::registry::TypeRef::new(
-            const { &#crate_name::registry::TypeTable::#table },
+        const TYPE_REF: #crate_name::__private::TypeRef = #crate_name::__private::TypeRef::new(
+            const { &#crate_name::__private::TypeTable::#table },
         );
     }
 }

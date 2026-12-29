@@ -205,8 +205,8 @@ impl Parts {
 #[doc(hidden)]
 pub struct SchemaEnvInner {
     pub registry: Registry,
-    pub data: Data,
-    pub custom_directives: HashMap<String, Box<dyn CustomDirectiveFactory>>,
+    pub(crate) data: Data,
+    pub(crate) custom_directives: HashMap<String, Box<dyn CustomDirectiveFactory>>,
     /// Those that were made at run time.
     #[cfg(feature = "dynamic-schema")]
     pub(crate) types: Types,

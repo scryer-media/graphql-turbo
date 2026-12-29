@@ -91,7 +91,7 @@ fn expand(interface_args: &args::Interface, mode: Mode) -> GeneratorResult<Token
         members.push(quote!(#ty));
 
         views.push(code! {[ident, enum_name, crate_name]
-            #ident::#enum_name(obj) => #crate_name::resolver_utils::Output::view(obj)
+            #ident::#enum_name(obj) => #crate_name::__private::Output::view(obj)
         });
     }
 
@@ -263,7 +263,7 @@ fn expand(interface_args: &args::Interface, mode: Mode) -> GeneratorResult<Token
     // Without resolvers no value is made or looked at.
     let view = (mode == Mode::Full).then(|| {
         code! {[crate_name; views]
-            fn view(&self) -> #crate_name::resolver_utils::View<'_> {
+            fn view(&self) -> #crate_name::__private::View<'_> {
                 match self { #(#views),* }
             }
         }
@@ -284,7 +284,7 @@ fn expand(interface_args: &args::Interface, mode: Mode) -> GeneratorResult<Token
 
         #methods
 
-        impl #impl_generics #crate_name::resolver_utils::Output for #ident #ty_generics #where_clause {
+        impl #impl_generics #crate_name::__private::Output for #ident #ty_generics #where_clause {
             #view
         }
 
@@ -295,16 +295,16 @@ fn expand(interface_args: &args::Interface, mode: Mode) -> GeneratorResult<Token
                 #gql_typename
             }
 
-            fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
-                registry.create_output_type::<Self, _>(#crate_name::registry::MetaTypeId::Interface, |registry| {
+            fn create_type_info(registry: &mut #crate_name::__private::Registry) -> #crate_name::__private::Text {
+                registry.create_output_type::<Self, _>(#crate_name::__private::MetaTypeId::Interface, |registry| {
                     let possible_types = registry.create_implementors(
                         const { <Self as #crate_name::OutputType>::TYPE_REF },
                         #gql_typename,
                     );
-                    #crate_name::registry::InterfaceBuilder::new(
+                    #crate_name::__private::InterfaceBuilder::new(
                         #gql_typename,
                         {
-                            let mut fields = #crate_name::hash::map_for(#field_count);
+                            let mut fields = #crate_name::__private::map_for(#field_count);
                             #(#schema_fields)*
                             fields
                         },

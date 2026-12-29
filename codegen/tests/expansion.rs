@@ -502,16 +502,13 @@ fn a_schema_alone_has_streams() {
     for (returns, instead) in [
         (
             "impl Stream<Item = i32>",
-            "ready (:: graphql_turbo :: resolver_utils :: pending ())",
+            "ready (:: graphql_turbo :: __private :: pending ())",
         ),
         (
             "Result<impl Stream<Item = i32> + use<>>",
             "Result :: Ok (:: graphql_turbo",
         ),
-        (
-            "BoxStream<'static, i32>",
-            "resolver_utils :: schema_only ()",
-        ),
+        ("BoxStream<'static, i32>", "__private :: schema_only ()"),
         ("impl Ticks<Item = i32>", "ticks ()"),
     ] {
         let item =

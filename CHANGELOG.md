@@ -21,8 +21,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the time of day as before, and each `duration` is a number, never `null` or negative.
 - The message for a `OneofObject` with none or several of its fields is "Oneof input objects
   require exactly one field".
-- `registry::Registry::create_fake_output_type` and `create_fake_input_type` return an
-  `Option`, and `create_fake_subscription_type` is gone.
+- What the code of the macros needs of the crate is in one hidden module, which is no part of
+  the API. These were public or hidden and can no longer be named:
+  - in the crate: `ContainerType`, `ComplexObject` the trait, `HasComplex`, `VisitorContext`,
+    `QueryEnv`, `QueryEnvInner`, `Seldom`, `SharedData` and `assertions`;
+  - in `resolver_utils`: everything but `EnumType`, `enum_value`, `parse_enum`, `Output`,
+    `View` and `ScalarType`;
+  - in `registry`: the descriptors of the macros such as `TypeRef`, `MetaTypeId`,
+    `MetaTypeName` and `TypeIndex`. Of the `Registry`: `find_visible_types`,
+    `concrete_type_by_parsed_type`, `create_type_by_ref`, `create_fake_input_type`,
+    `create_fake_subscription_type`, and the fields `implements`, `introspection_mode`,
+    `federation_subscription` and `enable_suggestions`. Of `MetaType`: `is_possible_type`
+    and `type_overlap`;
+  - in `validators`: the modules `limits` and `borrowed`;
+  - of `ContextBase`: `schema_env`, `query_env`, `execute_data`, `with_field`,
+    `with_selection_set`, `with_index`, `set_error_path` and `oneof_param_value`. `item` is
+    documented and stays;
+  - in `extensions`: `Extensions`;
+  - in `graphql-turbo-parser`: `types::plan`; in `graphql-turbo-value`: `Key`, `Mark`,
+    and `map`, `map_for`, `set` and `seeded` in `hash`.
+- `registry` and `validators` are in the documentation.
 - An interface or a subscription of a dynamic schema with more than 65,535 fields is the
   error `SchemaError::TooManyFields`, as an object is.
 - `process_with` and `validator` on an argument of a `#[TypeDirective]` do what they say, and
@@ -31,8 +49,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the error does not show the value.
 - Two arguments of one name, and `key` on an argument, are compile errors for `#[Directive]`
   and `#[TypeDirective]`, as they are for a resolver.
-- `registry::MetaType::scalar` is gone. `registry::ScalarParts { .. }.build()` makes the
-  same, with a name for each part.
 - The extensions `Logger`, `Tracing` and `OpenTelemetry` have one type for what they tell,
   `extensions::TellOptions`, and take it with `with_options`.
   `Tracing::config().with_document(true).with_trace_scalars(true)` is
