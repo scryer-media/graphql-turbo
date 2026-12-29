@@ -267,6 +267,9 @@ fn update_interface_possible_types(types: &mut IndexMap<Text, Type>, registry: &
         Type::Object(obj) => Some((&obj.name, &obj.implements)),
         _ => None,
     });
+    // By their names, as those of a schema of Rust types are.
+    let mut objs: Vec<_> = objs.collect();
+    objs.sort_unstable_by_key(|(name, _)| *name);
 
     for (obj_name, implements) in objs {
         for interface in implements {
