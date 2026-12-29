@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
-use std::{ops::Deref, pin::pin, sync::atomic::AtomicU64};
+use std::{
+    ops::Deref,
+    pin::{Pin, pin},
+    sync::atomic::AtomicU64,
+};
 
 use futures_util::{
     future::Either,
@@ -13,7 +17,6 @@ use super::start::{EventKind, Message, Messages, NotStarted, RootSubscription, S
 use crate::{
     Context, ContextSelectionSet, Data, ErrorCode, JsonWriter, Name, Positioned, QueryPathNode,
     QueryPathSegment, Response, SchemaEnv, ServerError, ServerResult, Value,
-    budget::connection::Answered,
     context::QueryEnv,
     extensions::ResolveInfo,
     hash::{HashSet, IndexMap},
@@ -126,26 +129,24 @@ fn run_field<'a, K: EventKind>(
                 }
             }
         };
-        let of_connection = env.room().is_some();
+        let mut answering = env.room().is_some().then(|| env.answering());
         let mut env = env.clone();
         let told = told_of(&ctx, root_name(schema_env));
         loop {
-            let (is_last, respond) = {
-                let Some(Message { is_last, value }) = messages.next().await else {
-                    break;
-                };
-                env.start_event();
+            let Some(Message { is_last, value }) = messages.next().await else {
+                break;
+            };
+            env.start_event();
+            let mut respond = {
                 let (ctx, env) = (&ctx, &env);
                 let field = MessageField { ctx, env, told };
                 // In memory that the thread uses again, for the time of one response.
-                let respond = if of_connection {
-                    pin(Answered::new(env.answering(), field.respond::<K>(value)))
-                } else {
-                    pin(field.respond::<K>(value))
-                };
-                (is_last, respond)
+                pin(field.respond::<K>(value))
             };
-            respond.await;
+            match &mut answering {
+                Some(answering) => answering.run(&env, Pin::new(&mut respond)).await,
+                None => (&mut respond).await,
+            }
             if is_last {
                 break;
             }

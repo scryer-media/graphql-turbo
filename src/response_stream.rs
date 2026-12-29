@@ -160,6 +160,8 @@ impl Drop for Around<'_> {
 }
 
 /// Whether the future that waits now does so because it sent a response.
+#[cold]
+#[inline(never)]
 pub(crate) fn has_sent() -> bool {
     with_sent(|sent| sent.response.borrow().is_some())
 }

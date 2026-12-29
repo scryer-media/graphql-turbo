@@ -16,7 +16,7 @@ pub(crate) mod weight;
 
 use std::sync::{
     Arc,
-    atomic::{AtomicU32, AtomicUsize, Ordering},
+    atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
 };
 
 pub(crate) use self::ahead::Ahead;
@@ -108,6 +108,8 @@ pub(crate) struct Counters {
     /// How many selections its resolvers looked at, see [`Self::add_looked_at`]. It stays
     /// at the most that fits here.
     looked_at: AtomicU32,
+    /// Whether the response is made. That of a batch does not tell this.
+    is_made: AtomicBool,
 }
 
 /// Counts for one request for as long as it goes on, over all events of a subscription.

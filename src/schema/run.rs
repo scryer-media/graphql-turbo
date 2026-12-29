@@ -313,10 +313,10 @@ impl SchemaInner {
                 prepared => {
                     // Only here can a query be one of a WebSocket connection.
                     let env = prepared.as_ref().ok().map(|(env, _)| env.clone());
-                    let mut answering = env.as_ref().map(QueryEnv::answering);
+                    let mut answering = env.as_ref().map(|env| (env, env.answering()));
                     let response = pin!(self.execute_prepared(prepared));
                     let response = match &mut answering {
-                        Some(answering) => answering.run(response).await,
+                        Some((env, answering)) => answering.run(*env, response).await,
                         None => response.await,
                     };
                     return Begun::Answered(response);

@@ -12,7 +12,7 @@
 //! that runs them elsewhere gets the same numbers, only a little later.
 
 use std::{
-    future::{Future, poll_fn},
+    future::Future,
     pin::Pin,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
@@ -21,10 +21,8 @@ use std::{
     task::{Context, Poll},
 };
 
-use pin_project_lite::pin_project;
-
-use super::{Meter, held::PART};
-use crate::{response_stream::has_sent, validation::Limits};
+use super::{Meter, Requested, held::PART};
+use crate::validation::Limits;
 
 /// How many fields and items of an operation may wait at least, whatever the others have.
 /// It is less for a connection that may have so many operations that this would be more
@@ -47,6 +45,8 @@ pub(crate) struct Connection {
     /// The number of the operation that took the bytes to the limit. Only this one goes on
     /// until its answer is there, or there is less for another reason. 0 if there is none.
     goes_on: AtomicU64,
+    /// How many operations have any part of these.
+    noted: AtomicUsize,
     /// The number of the last operation.
     last: AtomicU64,
 }
@@ -66,12 +66,19 @@ struct Held {
     waiting: usize,
     held: usize,
     bytes: usize,
+    is_noted: bool,
     /// The connection has no such operation any more, so it takes nothing, also if the
     /// executor still runs it.
     has_ended: bool,
 }
 
 impl Connection {
+    /// Whether any operation waits in the middle of an answer.
+    #[inline]
+    fn has_any(&self) -> bool {
+        self.noted.load(Ordering::Relaxed) != 0
+    }
+
     /// Whether one operation has to be done before the others go on.
     pub(crate) fn is_full(&self) -> bool {
         self.goes_on.load(Ordering::Relaxed) != 0
@@ -124,23 +131,19 @@ impl Operation {
         u32::try_from(all.saturating_sub(own).min(most)).unwrap_or(u32::MAX)
     }
 
-    /// Notes what its objects hold now.
-    fn holds(&self, parts: usize) {
-        let mut held = self.held();
-        if !held.has_ended {
-            change(&self.connection.held, &mut held.held, parts);
-        }
-    }
-
-    /// Notes what it has now, instead of what it had. `most_bytes` is the limit for the
-    /// answers of all operations.
-    fn has(&self, waiting: usize, bytes: usize, most_bytes: usize) {
+    /// Notes what it has now, instead of what it had. `parts` is what its objects hold, and
+    /// `most_bytes` is the limit for the answers of all operations.
+    fn has(&self, waiting: usize, parts: usize, bytes: usize, most_bytes: usize) {
         let mut held = self.held();
         if held.has_ended {
             return;
         }
         let connection = &*self.connection;
+        if !std::mem::replace(&mut held.is_noted, true) {
+            connection.noted.fetch_add(1, Ordering::Relaxed);
+        }
         change(&connection.waiting, &mut held.waiting, waiting);
+        change(&connection.held, &mut held.held, parts);
         let all = change(&connection.bytes, &mut held.bytes, bytes);
         if all >= most_bytes && bytes > 0 {
             // Unless there is one already.
@@ -160,6 +163,9 @@ impl Operation {
     #[inline(never)]
     fn has_none(&self, mut held: MutexGuard<'_, Held>) {
         let connection = &*self.connection;
+        if std::mem::take(&mut held.is_noted) {
+            connection.noted.fetch_sub(1, Ordering::Relaxed);
+        }
         change(&connection.waiting, &mut held.waiting, 0);
         change(&connection.held, &mut held.held, 0);
         change(&connection.bytes, &mut held.bytes, 0);
@@ -198,162 +204,160 @@ fn change(all: &AtomicUsize, own: &mut usize, now: usize) -> usize {
 /// answer is there when this one gives back what it has.
 pub(crate) struct Answering<'a> {
     operation: Option<&'a Operation>,
-    meter: Meter<'a>,
-    limits: &'a Limits,
-    /// How many wait, as they were noted last.
+    /// What was noted last, if anything was since it had nothing.
+    noted: Option<Noted>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Noted {
+    /// How many wait.
     waiting: usize,
-    /// What its objects hold, as that was noted last.
+    /// What its objects hold.
     held: usize,
-    /// How many of the others the request counts with its own, while it runs.
-    others: u32,
-    /// And what those hold.
-    held_by_others: u32,
-    /// Whether anything was noted.
-    is_noted: bool,
-    /// Whether the answer is there, so that nothing is noted any more.
-    is_over: bool,
+}
+
+/// What the others of the connection have. The request counts it with its own while it runs,
+/// which is until this is dropped, so its levels need not know of a connection.
+struct Others<'a> {
+    requested: &'a Requested,
+    waiting: u32,
+    held: u32,
+}
+
+impl Drop for Others<'_> {
+    #[inline]
+    fn drop(&mut self) {
+        self.requested
+            .pending
+            .fetch_sub(self.waiting, Ordering::Relaxed);
+        self.requested.let_go_others(self.held);
+    }
+}
+
+/// One answer of an operation, as far as a connection has to know it.
+pub(crate) trait Asked {
+    fn meter(&self) -> Meter<'_>;
+    fn limits(&self) -> &Limits;
+    /// Whether it was sent, by what makes it. That has nothing any more then, but is still
+    /// there until the next answer is asked for.
+    fn is_sent(&self) -> bool;
 }
 
 impl<'a> Answering<'a> {
     #[inline]
-    pub(crate) const fn new(
-        operation: Option<&'a Operation>,
-        meter: Meter<'a>,
-        limits: &'a Limits,
-    ) -> Self {
+    pub(crate) const fn new(operation: Option<&'a Operation>) -> Self {
         Self {
             operation,
-            meter,
-            limits,
-            waiting: 0,
-            held: 0,
-            others: 0,
-            held_by_others: 0,
-            is_noted: false,
-            is_over: false,
+            noted: None,
         }
     }
 
+    /// Runs what makes the answer that was `asked` for.
     #[inline]
-    pub(crate) fn run<F: Future>(
-        &mut self,
-        mut answer: Pin<&mut F>,
-    ) -> impl Future<Output = F::Output> {
-        poll_fn(move |cx| self.poll(answer.as_mut(), cx, || false))
-    }
-
-    /// Asks what makes the answer once. That may wait for something else once the answer is
-    /// there, which `is_there` says after each time that it has to wait.
-    #[inline]
-    fn poll<F: Future>(
-        &mut self,
-        answer: Pin<&mut F>,
-        cx: &mut Context<'_>,
-        is_there: impl FnOnce() -> bool,
-    ) -> Poll<F::Output> {
-        // Polled in one place, so that it is compiled into this one with a connection and
-        // without one.
-        let counts = self.operation.filter(|_| !self.is_over);
-        if let Some(operation) = counts {
-            self.join_others(operation);
-        }
-        let polled = answer.poll(cx);
-        if let Some(operation) = counts {
-            self.leave_others();
-            if polled.is_pending() {
-                if is_there() {
-                    self.give_back();
-                    self.is_over = true;
-                } else {
-                    self.note(operation);
-                }
-            }
-        }
-        polled
-    }
-
-    /// With them among those of the request, its levels need not know of a connection.
-    #[inline]
-    fn join_others(&mut self, operation: &Operation) {
-        self.others = operation.not_for_it(self.waiting, self.limits);
-        self.held_by_others = operation.held_by_others(self.held, self.limits);
-        let requested = self.meter.requested;
-        if self.others > 0 {
-            requested.pending.fetch_add(self.others, Ordering::Relaxed);
-        }
-        if self.held_by_others > 0 {
-            requested.hold_others(self.held_by_others);
+    pub(crate) const fn run<'r, F: Future + ?Sized, A: Asked>(
+        &'r mut self,
+        asked: &'r A,
+        answer: Pin<&'r mut F>,
+    ) -> Run<'r, 'a, F, A> {
+        Run {
+            answering: self,
+            asked,
+            answer,
         }
     }
 
-    #[inline]
-    fn leave_others(&mut self) {
-        let requested = self.meter.requested;
-        if self.others > 0 {
-            let others = std::mem::take(&mut self.others);
-            requested.pending.fetch_sub(others, Ordering::Relaxed);
-        }
-        if self.held_by_others > 0 {
-            requested.let_go_others(std::mem::take(&mut self.held_by_others));
-        }
+    #[cold]
+    #[inline(never)]
+    fn others<'r>(&self, operation: &Operation, asked: &'r impl Asked) -> Others<'r> {
+        let limits = asked.limits();
+        let Noted { waiting, held } = self.noted.unwrap_or_default();
+        let others = Others {
+            requested: asked.meter().requested,
+            waiting: operation.not_for_it(waiting, limits),
+            held: operation.held_by_others(held, limits),
+        };
+        let requested = others.requested;
+        requested
+            .pending
+            .fetch_add(others.waiting, Ordering::Relaxed);
+        requested.hold_others(others.held);
+        others
     }
 
     /// Gives back what was noted, if anything was.
     #[inline]
     fn give_back(&mut self) {
-        if std::mem::take(&mut self.is_noted)
-            && let Some(operation) = self.operation
-        {
-            (self.waiting, self.held) = (0, 0);
-            operation.has_none(operation.held());
+        if self.noted.is_some() {
+            self.noted = None;
+            if let Some(operation) = self.operation {
+                operation.has_none(operation.held());
+            }
         }
     }
 
+    #[cold]
     #[inline(never)]
-    fn note(&mut self, operation: &Operation) {
-        self.waiting = self.meter.requested.pending.load(Ordering::Relaxed) as usize;
-        self.held = self.meter.requested.held() as usize;
-        self.is_noted = true;
-        let bytes = self.meter.counters.bytes();
-        operation.has(self.waiting, bytes, self.limits.response_bytes);
-        operation.holds(self.held);
+    fn note(&mut self, operation: &Operation, asked: &impl Asked) {
+        let Meter {
+            counters,
+            requested,
+            ..
+        } = asked.meter();
+        let waiting = requested.pending.load(Ordering::Relaxed) as usize;
+        let held = requested.held() as usize;
+        self.noted = Some(Noted { waiting, held });
+        operation.has(
+            waiting,
+            held,
+            counters.bytes(),
+            asked.limits().response_bytes,
+        );
     }
 }
 
-pin_project! {
-    /// Makes the answer to one event of a subscription and sends it, and counts what that has
-    /// until then.
-    pub(crate) struct Answered<'a, F> {
-        // Dropped first.
-        #[pin]
-        answer: F,
-        answering: Answering<'a>,
-    }
+/// See [`Answering::run`].
+pub(crate) struct Run<'r, 'a, F: ?Sized, A> {
+    answering: &'r mut Answering<'a>,
+    asked: &'r A,
+    answer: Pin<&'r mut F>,
 }
 
-impl<'a, F: Future> Answered<'a, F> {
-    #[inline]
-    pub(crate) const fn new(answering: Answering<'a>, answer: F) -> Self {
-        Self { answer, answering }
-    }
-}
-
-impl<F: Future> Future for Answered<'_, F> {
+impl<F: Future + ?Sized, A: Asked> Future for Run<'_, '_, F, A> {
     type Output = F::Output;
 
-    #[inline]
-    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
-        let this = self.project();
-        // It is still there while the response is on its way, but has nothing any more.
-        this.answering.poll(this.answer, cx, has_sent)
+    // Part of the loop over the events of a subscription.
+    #[inline(always)]
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
+        let Self {
+            answering,
+            asked,
+            answer,
+        } = &mut *self;
+        // Polled in one place, so that it is compiled into this one with a connection and
+        // without one. Most of the time nothing of the connection waits.
+        let operation = answering.operation;
+        let others = match operation {
+            Some(operation) if operation.connection.has_any() => {
+                Some(answering.others(operation, *asked))
+            }
+            _ => None,
+        };
+        let polled = answer.as_mut().poll(cx);
+        drop(others);
+        if let Some(operation) = operation {
+            if polled.is_pending() && !asked.is_sent() {
+                answering.note(operation, *asked);
+            } else {
+                answering.give_back();
+            }
+        }
+        polled
     }
 }
 
 impl Drop for Answering<'_> {
     #[inline]
     fn drop(&mut self) {
-        // After a panic they are still there.
-        self.leave_others();
         self.give_back();
     }
 }
@@ -371,6 +375,29 @@ impl Connection {
             self.bytes.load(Ordering::Relaxed),
             self.goes_on.load(Ordering::Relaxed) != 0,
         )
+    }
+}
+
+/// An answer that is not of a request.
+#[cfg(test)]
+pub(crate) struct Fixed<'a> {
+    pub(crate) meter: Meter<'a>,
+    pub(crate) limits: &'a Limits,
+    pub(crate) is_sent: Arc<std::sync::atomic::AtomicBool>,
+}
+
+#[cfg(test)]
+impl Asked for Fixed<'_> {
+    fn meter(&self) -> Meter<'_> {
+        self.meter
+    }
+
+    fn limits(&self) -> &Limits {
+        self.limits
+    }
+
+    fn is_sent(&self) -> bool {
+        self.is_sent.load(Ordering::Relaxed)
     }
 }
 
@@ -395,6 +422,8 @@ impl Drop for Waits<'_> {
 
 #[cfg(test)]
 mod tests {
+    use std::future::poll_fn;
+
     use super::*;
 
     const LIMITS: Limits = Limits {
@@ -417,16 +446,16 @@ mod tests {
             ..Limits::DEFAULT
         };
         let (connection, [first, second]) = operations(5);
-        first.holds(100);
+        first.has(0, 100, 0, 1_000);
         assert_eq!(first.held_by_others(100, &LIMITS), 0);
         // A fifth of the limit is for each of the five.
         assert_eq!(second.held_by_others(0, &LIMITS), 80);
-        second.holds(20);
+        second.has(0, 20, 0, 1_000);
         assert_eq!(connection.held(), 120);
-        first.holds(30);
+        first.has(0, 30, 0, 1_000);
         assert_eq!(second.held_by_others(20, &LIMITS), 30);
         first.end();
-        first.holds(30);
+        first.has(0, 30, 0, 1_000);
         second.has_none(second.held());
         assert_eq!(connection.held(), 0);
     }
@@ -436,19 +465,19 @@ mod tests {
     fn each_operation_has_room_for_some() {
         let (connection, [first, second]) = operations(5);
         assert_eq!(first.not_for_it(0, &LIMITS), 0);
-        first.has(100, 0, 1_000);
+        first.has(100, 0, 0, 1_000);
         assert_eq!(first.not_for_it(100, &LIMITS), 0);
         assert_eq!(second.not_for_it(0, &LIMITS), 84);
-        second.has(16, 0, 1_000);
+        second.has(16, 0, 0, 1_000);
         assert_eq!(first.not_for_it(100, &LIMITS), 16);
-        first.has(30, 0, 1_000);
+        first.has(30, 0, 0, 1_000);
         assert_eq!(second.not_for_it(16, &LIMITS), 30);
         assert_eq!(connection.now(), (46, 0, false));
 
         // Together the least of all is no more than the limit once more.
         for (max, least) in [(0, 16), (6, 16), (10, 10), (100, 1), (10_000, 1)] {
             let (_, [first, second]) = operations(max);
-            first.has(1_000, 0, 1_000);
+            first.has(1_000, 0, 0, 1_000);
             assert_eq!(second.not_for_it(0, &LIMITS), 100 - least, "{max}");
         }
         let none = Limits {
@@ -462,13 +491,13 @@ mod tests {
     /// the next one asks for only later.
     #[test]
     fn a_response_on_its_way_has_no_part() {
-        use std::{pin::pin, task::Waker};
+        use std::{pin::pin, sync::atomic::AtomicBool, task::Waker};
 
         use futures_util::StreamExt;
 
         use crate::{
             Response,
-            budget::{Counters, Requested},
+            budget::Counters,
             response_stream::{ResponseStream, send},
         };
 
@@ -477,7 +506,13 @@ mod tests {
         let meter = Meter::new(&counters, &requested);
         let respond = async {
             for _ in 0..2 {
-                let answering = Answering::new(Some(&operation), meter, &LIMITS);
+                let is_sent = Arc::new(AtomicBool::new(false));
+                let asked = Fixed {
+                    meter,
+                    limits: &LIMITS,
+                    is_sent: is_sent.clone(),
+                };
+                let mut answering = Answering::new(Some(&operation));
                 let respond = pin!(async {
                     let waits = meter.waits(3);
                     let mut is_first = true;
@@ -492,9 +527,10 @@ mod tests {
                     drop(waits);
                     // The bytes stay counted until the next event.
                     meter.add_bytes(400);
+                    is_sent.store(true, Ordering::Relaxed);
                     send(Response::default()).await;
                 });
-                Answered::new(answering, respond).await;
+                answering.run(&asked, respond).await;
             }
         };
         let mut responses = pin!(ResponseStream::new(respond));
@@ -517,21 +553,21 @@ mod tests {
     fn one_operation_goes_on_until_there_is_room() {
         let (connection, [first, second, third]) = operations(5);
         let held_back = || [&first, &second, &third].map(Operation::is_held_back);
-        first.has(1, 600, 1_000);
+        first.has(1, 0, 600, 1_000);
         assert_eq!(held_back(), [false; 3]);
-        second.has(1, 400, 1_000);
+        second.has(1, 0, 400, 1_000);
         assert_eq!(held_back(), [true, false, true]);
-        second.has(1, 900, 1_000);
+        second.has(1, 0, 900, 1_000);
         assert_eq!(held_back(), [true, false, true]);
         second.has_none(second.held());
         assert_eq!(held_back(), [false; 3]);
         assert_eq!(connection.now(), (1, 600, false));
 
         // There is less as another one ends, which is not the one that goes on.
-        second.has(1, 500, 1_000);
+        second.has(1, 0, 500, 1_000);
         assert_eq!(held_back(), [true, false, true]);
         first.end();
-        second.has(1, 510, 1_000);
+        second.has(1, 0, 510, 1_000);
         assert_eq!(held_back(), [false; 3]);
         second.end();
         assert_eq!(connection.now(), (0, 0, false));
@@ -540,10 +576,10 @@ mod tests {
     #[test]
     fn what_ended_takes_nothing() {
         let (connection, [first, second]) = operations(5);
-        first.has(7, 2_000, 1_000);
+        first.has(7, 0, 2_000, 1_000);
         assert!(second.is_held_back());
         first.end();
-        first.has(7, 2_000, 1_000);
+        first.has(7, 0, 2_000, 1_000);
         first.end();
         assert!(!second.is_held_back());
         assert_eq!(connection.now(), (0, 0, false));

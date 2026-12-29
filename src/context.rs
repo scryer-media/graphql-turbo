@@ -30,7 +30,8 @@ use crate::{
     Positioned, Response, Result, ServerError, ServerResult, UploadValue, Value,
     budget::{
         Answer, Batch, Charged, Counters, HeldValues, Meter, Peers, Requested, ValueMeter, Values,
-        connection::Answering, text_weight,
+        connection::{Answering, Asked},
+        text_weight,
     },
     document_cache::Prepared,
     error::{InputErrorParts, input_server_error},
@@ -44,6 +45,7 @@ use crate::{
         TypeCondition,
     },
     resolver_utils::{Source, Supplied},
+    response_stream::has_sent,
     schema::{IntrospectionMode, SchemaEnv},
     validation::{Limits, ValidationResult},
 };
@@ -178,6 +180,22 @@ impl QueryEnvInner {
     }
 }
 
+impl Asked for QueryEnv {
+    fn meter(&self) -> Meter<'_> {
+        self.meter()
+    }
+
+    fn limits(&self) -> &Limits {
+        &self.limits
+    }
+
+    #[inline]
+    fn is_sent(&self) -> bool {
+        // Only an extension can wait between the two.
+        self.answer().is_made() && (self.extensions.is_empty() || has_sent())
+    }
+}
+
 impl QueryEnv {
     pub(crate) fn new(inner: QueryEnvInner) -> QueryEnv {
         QueryEnv(Arc::new(inner), None)
@@ -201,6 +219,7 @@ impl QueryEnv {
         self.1 = Some(Arc::default());
     }
 
+    #[inline]
     fn answer(&self) -> &Answer {
         self.1.as_deref().unwrap_or(&self.0.answer)
     }
@@ -277,8 +296,7 @@ impl QueryEnv {
     /// What an answer runs in, so that it counts for its connection.
     #[inline]
     pub(crate) fn answering(&self) -> Answering<'_> {
-        let operation = self.room().map(Room::operation);
-        Answering::new(operation, self.meter(), &self.limits)
+        Answering::new(self.room().map(Room::operation))
     }
 
     pub(crate) fn add_error(&self, error: ServerError) {

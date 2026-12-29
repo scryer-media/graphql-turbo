@@ -350,7 +350,10 @@ mod tests {
 
     use super::*;
     use crate::{
-        budget::{Counters, Meter, Requested, connection::Answering},
+        budget::{
+            Counters, Meter, Requested,
+            connection::{Answering, Fixed},
+        },
         validation::Limits,
     };
 
@@ -533,6 +536,87 @@ mod tests {
         assert_eq!(*lock(&operations.size), 100);
     }
 
+    /// An extension may wait once the answer to an event is made, which is not sent yet then.
+    #[test]
+    fn an_answer_that_is_not_sent_has_a_part() {
+        use futures_util::StreamExt;
+
+        use crate::{
+            EmptyMutation, Request, Schema,
+            budget::Peers,
+            extensions::{Extension, ExtensionContext, ExtensionFactory, NextExecute},
+        };
+
+        struct Query;
+
+        #[crate::Object(internal)]
+        impl Query {
+            async fn value(&self) -> i32 {
+                1
+            }
+        }
+
+        struct Events;
+
+        #[crate::Subscription(internal)]
+        impl Events {
+            async fn numbers(&self) -> impl futures_util::Stream<Item = i32> {
+                stream::iter(0..2)
+            }
+        }
+
+        struct WaitsOnce;
+
+        impl ExtensionFactory for WaitsOnce {
+            fn create(&self) -> Arc<dyn Extension> {
+                Arc::new(Self)
+            }
+        }
+
+        impl Extension for WaitsOnce {
+            fn execute<'a>(
+                &'a self,
+                ctx: &'a ExtensionContext<'_>,
+                operation_name: Option<&'a str>,
+                next: NextExecute<'a>,
+            ) -> futures_util::future::BoxFuture<'a, Response> {
+                Box::pin(async move {
+                    let response = next.run(ctx, operation_name).await;
+                    let mut waits = true;
+                    poll_fn(|_| match std::mem::take(&mut waits) {
+                        true => Poll::Pending,
+                        false => Poll::Ready(()),
+                    })
+                    .await;
+                    response
+                })
+            }
+        }
+
+        let schema = Schema::build(Query, EmptyMutation, Events)
+            .extension(WaitsOnce)
+            .finish()
+            .unwrap();
+        let operations = Operations::new();
+        let room = operations.room(1, 10, usize::MAX);
+        let mut request = Request::new("subscription { numbers }");
+        request.peers = Some(Arc::new(Peers::Connection(room)));
+        let mut responses = schema.execute_stream(request).boxed();
+        let mut cx = Context::from_waker(Waker::noop());
+        for _ in 0..2 {
+            assert!(responses.poll_next_unpin(&mut cx).is_pending());
+            let (_, bytes, _) = operations.connection.now();
+            assert!(bytes > 0);
+            let response = responses.poll_next_unpin(&mut cx);
+            assert!(matches!(response, Poll::Ready(Some(response)) if response.is_ok()));
+            assert_eq!(operations.connection.now(), (0, 0, false));
+        }
+        assert!(matches!(
+            responses.poll_next_unpin(&mut cx),
+            Poll::Ready(None)
+        ));
+    }
+
     /// What an operation has while it waits is given back however it ends, or a connection
     /// that is there for days would come to a stop.
     #[test]
@@ -547,7 +631,12 @@ mod tests {
             stream::once(async move {
                 let (counters, requested) = (Counters::default(), Requested::default());
                 let meter = Meter::new(&counters, &requested);
-                let mut answering = Answering::new(Some(room.operation()), meter, &limits);
+                let asked = Fixed {
+                    meter,
+                    limits: &limits,
+                    is_sent: Arc::default(),
+                };
+                let mut answering = Answering::new(Some(room.operation()));
                 let level = pin!(async {
                     let (_level, mut waits) = (meter.waits(30), false);
                     meter.add_bytes(400);
@@ -560,7 +649,7 @@ mod tests {
                     })
                     .await;
                 });
-                answering.run(level).await;
+                answering.run(&asked, level).await;
                 Response::default()
             })
             .boxed()

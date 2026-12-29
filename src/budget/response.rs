@@ -200,6 +200,11 @@ impl Answer {
         has_none
     }
 
+    #[inline]
+    pub(crate) fn is_made(&self) -> bool {
+        self.counters.is_made.load(Ordering::Relaxed)
+    }
+
     /// The `counters` may be those of a batch.
     pub(crate) fn add_error(&self, counters: &Counters, limits: &Limits, error: ServerError) {
         counters.add_bytes(length_of(&error));
@@ -220,6 +225,7 @@ impl Answer {
         operation: &PreparedOperation,
         is_event: bool,
     ) {
+        self.counters.is_made.store(true, Ordering::Relaxed);
         if let Some(errors) = self.errors.get() {
             let mut errors = std::mem::take(&mut *errors.lock().unwrap());
             if response.errors.is_empty() {
