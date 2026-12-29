@@ -221,14 +221,20 @@ export function clientBehaviour(server) {
     await works(client);
   });
 
-  /** A deferred part of 8 MB, and another one that is not there while it is sent. */
-  const large = (gate) => gql`{
-    node(id: 1) {
-      id
-      ... @defer { slow(gate: "${gate}-a") say(text: "x", times: ${8 * 1024 * 1024}) }
-      ... @defer { other: slow(gate: "${gate}-b") }
-    }
-  }`;
+  /**
+   * A deferred part of 8 MB for each of `texts`, and another one that is not there while
+   * it is sent.
+   */
+  const large = (gate, texts = 1) => {
+    const say = (_, at) => `say${at}: say(text: "x", times: ${8 * 1024 * 1024})`;
+    return gql`{
+      node(id: 1) {
+        id
+        ... @defer { slow(gate: "${gate}-a") ${Array.from({ length: texts }, say).join(" ")} }
+        ... @defer { other: slow(gate: "${gate}-b") }
+      }
+    }`;
+  };
 
   test("a client that leaves while a large part is on the way", async () => {
     const SOME = 100_000;
@@ -261,7 +267,10 @@ export function clientBehaviour(server) {
       path: "/write-timeout",
       through: (body) => held(body, () => gate),
     });
-    const results = server.watch(client, large("stall"));
+    // What the server and the system keep for a client counts as taken, and Linux can keep
+    // 10 MB for one connection by default: 4 to send and 6 that are received. So the part
+    // is more than three times that, or a server may be done with it and never notice.
+    const results = server.watch(client, large("stall", 4));
     await results.partial({ node: { id: "1" } });
     await server.untilRunning("stall-b-1", 1);
     gate = new Promise((resolve) => (release = resolve));
