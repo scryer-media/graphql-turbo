@@ -460,22 +460,10 @@ impl Outgoing {
         Poll::Pending
     }
 
-    /// The message, or the next part of it.
-    fn next(&mut self, transport: &dyn WsTransport) -> Option<WsMessage> {
-        let place = match self.message.take() {
-            Some(WsMessage::Text(text))
-                if text.len() > MAX_PIECE_SIZE && transport.takes_parts() =>
-            {
-                self.rest = text.into();
-                WsPart::First
-            }
-            Some(message) => return Some(message),
-            None if self.rest.is_empty() => return None,
-            None if self.rest.len() <= MAX_PIECE_SIZE => WsPart::Last,
-            None => WsPart::Middle,
-        };
+    /// The next part of the message.
+    fn part(&mut self, place: WsPart) -> WsMessage {
         let bytes = self.rest.split_to(self.rest.len().min(MAX_PIECE_SIZE));
-        Some(WsMessage::Part { bytes, place })
+        WsMessage::Part { bytes, place }
     }
 
     /// Hands the message over if that was not done yet, and sends it.
@@ -484,11 +472,30 @@ impl Outgoing {
         transport: &mut dyn WsTransport,
         cx: &mut Context<'_>,
     ) -> Poll<Result<(), WsClosed>> {
-        while self.message.is_some() || !self.rest.is_empty() {
+        if self.message.is_some() {
             ready!(transport.poll_ready(cx))?;
-            if let Some(message) = self.next(transport) {
+            let message = match self.message.take() {
+                Some(WsMessage::Text(text))
+                    if text.len() > MAX_PIECE_SIZE && transport.takes_parts() =>
+                {
+                    self.rest = text.into();
+                    Some(self.part(WsPart::First))
+                }
+                message => message,
+            };
+            if let Some(message) = message {
                 transport.start_send(message)?;
             }
+        }
+        while !self.rest.is_empty() {
+            ready!(transport.poll_ready(cx))?;
+            let is_last = self.rest.len() <= MAX_PIECE_SIZE;
+            let part = self.part(if is_last {
+                WsPart::Last
+            } else {
+                WsPart::Middle
+            });
+            transport.start_send(part)?;
         }
         ready!(transport.poll_flush(cx))?;
         self.is_sending = false;
