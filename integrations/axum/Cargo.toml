@@ -8,7 +8,7 @@ keywords = ["futures", "async", "graphql", "axum"]
 license = "MIT OR Apache-2.0"
 name = "graphql-turbo-axum"
 readme = "README.md"
-exclude = ["/tests/", "/benches/"]
+exclude = ["/tests/", "/benches/", "/examples/"]
 repository = "https://github.com/scryer-media/graphql-turbo"
 version = "2.0.0"
 
@@ -16,6 +16,8 @@ version = "2.0.0"
 default = ["serde_json"]
 serde_json = ["graphql-turbo/serde_json"]
 sonic-rs = ["graphql-turbo/sonic-rs"]
+# The answer to a query with `@defer` or `@stream` in parts.
+incremental-delivery = ["graphql-turbo/incremental-delivery"]
 # Subscriptions over WebSockets.
 ws = ["axum/ws", "futures-util/sink", "dep:hyper", "dep:tungstenite"]
 
@@ -60,6 +62,11 @@ tower-http = { version = "0.7", default-features = false, features = [
     "decompression-gzip",
     "limit",
 ] }
+
+# What `cargo xtask apollo` has Apollo Client talk to.
+[[example]]
+name = "apollo"
+required-features = ["incremental-delivery"]
 
 [[bench]]
 harness = false

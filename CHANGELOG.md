@@ -715,6 +715,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `GraphQL17Alpha9Handler`. A part is resolved once the one before it is taken. Such a
   response has `Cache-Control: no-store`, and only the headers that were set up to its first
   part. All other clients, `deferSpec=20220824` among them, and batches have one response.
+  `graphql-turbo-axum` has a feature `incremental-delivery` that turns on the one of
+  `graphql-turbo`.
 - `QueryPathSegment` implements `PartialEq`, `Eq` and `Hash`.
 - Dynamic schemas: `requires_scopes` of `Object`, `Interface`, `Enum`, `Scalar`, `Field` and
   `InterfaceField`, and `DirectiveDefinition::composable`, which write `@requiresScopes` and

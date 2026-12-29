@@ -187,7 +187,7 @@ Subscriptions over WebSockets need the `ws` feature of the integration, which is
 
 ## Crate features
 
-Only `resolvers` and `serde_json` are on by default. The integration crates have three features of their own: `serde_json` and `sonic-rs`, which turn on the features of the same names in this crate, and `ws`.
+Only `resolvers` and `serde_json` are on by default. The integration crates have the features `serde_json` and `sonic-rs`, which turn on the features of the same names in this crate, and `ws`. The one for axum has `incremental-delivery` too, which does the same.
 
 The **adds** column is what a feature costs to build. It is what the feature adds to a debug build of this crate and its dependencies from nothing, in billions of instructions of rustc 1.97.1 on an Apple M5 Max (`cargo xtask compile-bench features`). For scale, the build takes 148.5 with the default features and 88.9 with none. When reading the column:
 

@@ -23,7 +23,8 @@ env:
 # any machine. `build`, `test`, `targets`, `miri` and `docs` are made of parts, and each part
 # has a runner of its own: the time a run takes is that of its slowest part. A
 # test of `xtask` fails if a part has no job here. There are 31 jobs at once, and
-# `ci-complete` after them.
+# `ci-complete` after them. `apollo` is one more, and a command of its own: a pull
+# request has it only if it changes what the job is about.
 #
 # A pull request that changes only files that no check reads takes the quick
 # path: `changes` finds that out, `hygiene` runs, the other jobs are skipped, and
@@ -43,6 +44,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       full: ${{ steps.files.outputs.full }}
+      apollo: ${{ steps.files.outputs.apollo }}
     steps:
       # The commit of a pull request's run is the merge into its base, so its first
       # parent is the base.
@@ -68,8 +70,24 @@ jobs:
               ".github/FUNDING.yml",
           }
           UNCHECKED_FOLDERS = (".github/ISSUE_TEMPLATE/",)
+          # What `apollo` runs for: what executes and writes an answer in parts, the
+          # server and the tests. A test of `xtask` fails if one of them is not there.
+          APOLLO = (
+              ".github/workflows/ci.yml",
+              "integrations/axum/",
+              "parser/",
+              "src/budget/",
+              "src/delivery.rs",
+              "src/http/",
+              "src/request.rs",
+              "src/resolver_utils/",
+              "src/response.rs",
+              "src/schema/run.rs",
+              "tests/apollo/",
+              "xtask/src/apollo.rs",
+          )
 
-          full = True
+          full = apollo = True
           if os.environ["EVENT"] == "pull_request":
               listed = subprocess.run(
                   ["git", "diff", "--name-only", "--no-renames", "-z", "HEAD^1", "HEAD"],
@@ -82,9 +100,13 @@ jobs:
                   name not in UNCHECKED and not name.startswith(UNCHECKED_FOLDERS)
                   for name in files
               )
-          print("full:", full)
+              apollo = full and (
+                  not files or any(name.startswith(APOLLO) for name in files)
+              )
+          print("full:", full, "apollo:", apollo)
           with open(os.environ["GITHUB_OUTPUT"], "a") as output:
               output.write("full=" + ("true" if full else "false") + "\n")
+              output.write("apollo=" + ("true" if apollo else "false") + "\n")
           PY
 
   hygiene:
@@ -368,15 +390,41 @@ jobs:
           cache-dependency-path: docs/package-lock.json
       - run: cargo xtask ci "docs:site"
 
+  # Apollo Client reads what the server writes for `@defer` and `@stream`.
+  apollo:
+    name: apollo
+    needs: changes
+    if: needs.changes.outputs.apollo == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: apollo
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: tests/apollo/package-lock.json
+      - run: cargo xtask apollo
+
   # The one check that `main` requires. It runs whatever became of the others, and
   # passes only when every one of them did: a job that failed, was cancelled or
-  # was skipped fails it. On the quick path, `changes` and `hygiene` have to pass
-  # and every other job has to be skipped, and nothing else passes it: not a
-  # job that was cancelled, nor `changes` without an answer.
+  # was skipped fails it. Only `apollo` is skipped, and has to be, when `changes`
+  # says that it has nothing to test. On the quick path, `changes` and `hygiene`
+  # have to pass and every other job has to be skipped, and nothing else passes it:
+  # not a job that was cancelled, nor `changes` without an answer.
   ci-complete:
     name: ci-complete
     if: always()
-    needs: [changes, hygiene, fmt, clippy, build, test, msrv, targets, miri, bench, docs-examples, docs-site]
+    needs: [changes, hygiene, fmt, clippy, build, test, msrv, targets, miri, bench, docs-examples, docs-site, apollo]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -387,9 +435,17 @@ jobs:
           import json, os
 
           jobs = json.loads(os.environ["RESULTS"])
-          full = (jobs["changes"].get("outputs") or {}).get("full")
+          outputs = jobs["changes"].get("outputs") or {}
+          full, apollo = outputs.get("full"), outputs.get("apollo")
           assert full in ("true", "false"), os.environ["RESULTS"]
+          assert apollo in ("true", "false"), os.environ["RESULTS"]
           for name, job in jobs.items():
-              wanted = "success" if full == "true" or name in ("changes", "hygiene") else "skipped"
+              if name in ("changes", "hygiene"):
+                  runs = True
+              elif name == "apollo":
+                  runs = apollo == "true"
+              else:
+                  runs = full == "true"
+              wanted = "success" if runs else "skipped"
               assert job["result"] == wanted, (name, os.environ["RESULTS"])
           PY
