@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Introspection has the `possibleTypes` of an interface in the order of their names, in both
+  kinds of schema. They were in the order of the builder in a dynamic schema, and in that of
+  the enum for the objects that a `#[derive(Interface)]` has itself. Those of a union are
+  still in the order in which it has them.
 - `http::parse_query_string` takes the `RequestOptions` as its second argument.
 - The text of `ParseRequestError::Io`, which is also the message for the client, is "The body of
   the request did not come whole". The `io::Error` is the `source` of the error.

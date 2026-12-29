@@ -511,13 +511,9 @@ mod of_names {
     }
 
     fn objects() -> [Object; 6] {
-        // The possible types of an interface are in the order of the builder, and in that of
-        // their names in a schema of Rust types.
+        // The possible types of an interface are in the order of their names, and not in this
+        // one.
         [
-            Object::new("Room")
-                .implement("Node")
-                .field(field("id", sure("Int"), 7))
-                .field(field("size", sure("Int"), 20)),
             Object::new("User")
                 .implement("Named")
                 .implement("Node")
@@ -541,6 +537,10 @@ mod of_names {
                         FieldFuture::Value(Some(FieldValue::list([user(id + 1), user(id + 2)])))
                     },
                 )),
+            Object::new("Room")
+                .implement("Node")
+                .field(field("id", sure("Int"), 7))
+                .field(field("size", sure("Int"), 20)),
             Object::new("Hidden")
                 .visible(is_admin)
                 .description("Whoever is no administrator sees nothing of it.")
@@ -2017,8 +2017,9 @@ mod shapes {
     #[derive(Interface)]
     #[graphql(field(name = "id", ty = "&i32"))]
     enum Being {
-        Cat(Cat),
+        // The possible types are in the order of their names, and not in this one.
         Spy(Spy),
+        Cat(Cat),
     }
 
     #[derive(Interface)]
@@ -2152,17 +2153,17 @@ mod shapes {
                     .field(known("act", 1)),
             )
             .register(
+                dynamic::Object::new("Spy")
+                    .visible(is_admin)
+                    .implement("Being")
+                    .field(id()),
+            )
+            .register(
                 dynamic::Object::new("Cat")
                     .implement("Being")
                     .implement("Living")
                     .field(id())
                     .field(known("lives", 9)),
-            )
-            .register(
-                dynamic::Object::new("Spy")
-                    .visible(is_admin)
-                    .implement("Being")
-                    .field(id()),
             )
             .register(dynamic::Interface::new("Being").field(InterfaceField::new("id", sure())))
             .register(dynamic::Interface::new("Living").field(InterfaceField::new("lives", sure())))
