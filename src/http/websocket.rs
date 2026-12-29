@@ -20,8 +20,8 @@ use pin_project_lite::pin_project;
 use serde_core::de::{Error as _, IgnoredAny, MapAccess, Visitor};
 
 use crate::{
-    AnyExecutor, Data, Error, ErrorCode, Executor, LimitMode, Request, Response, Result,
-    ServerError, Value,
+    AnyExecutor, Data, ErrorCode, Executor, LimitMode, Request, Response, Result, ServerError,
+    Value,
     budget::Peers,
     document_cache::size_of_request,
     error_code::wire_names,
@@ -826,20 +826,28 @@ impl Protocols {
 }
 
 impl std::str::FromStr for Protocols {
-    type Err = Error;
+    type Err = UnknownWebSocketProtocol;
 
     fn from_str(protocol: &str) -> Result<Self, Self::Err> {
-        let known = Self::PREFERRED
-            .into_iter()
-            .find(|known| known.is_named(protocol));
-        known.ok_or_else(|| {
-            Error::coded(
-                ErrorCode::BadRequest,
-                format!("Unsupported Sec-WebSocket-Protocol: {protocol}"),
-            )
-        })
+        let mut known = Self::PREFERRED.into_iter();
+        let known = known.find(|known| known.is_named(protocol));
+        known.ok_or(UnknownWebSocketProtocol)
     }
 }
+
+/// The text is the name of no protocol of
+/// [`ALL_WEBSOCKET_PROTOCOLS`](crate::http::ALL_WEBSOCKET_PROTOCOLS). It is not in here, as a
+/// client may have chosen it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UnknownWebSocketProtocol;
+
+impl fmt::Display for UnknownWebSocketProtocol {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("`Sec-WebSocket-Protocol` has to be `graphql-transport-ws` or `graphql-ws`")
+    }
+}
+
+impl std::error::Error for UnknownWebSocketProtocol {}
 
 /// A websocket message received from the client
 #[allow(clippy::large_enum_variant)] // Request is at fault

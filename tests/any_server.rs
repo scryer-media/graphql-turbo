@@ -533,6 +533,20 @@ async fn a_client_that_took_a_message_late_is_not_silent() {
     }
 }
 
+/// What a client says is not in the error for it.
+#[test]
+fn a_protocol_that_is_not_known_is_not_in_the_error() {
+    let name = format!("graphql-ws\n{}", "hunter2".repeat(10_000));
+    let error = name.parse::<WebSocketProtocols>().unwrap_err();
+    let text = format!("{error:?}");
+    assert!(text.len() < 200 && !text.contains("hunter2"), "{text:.200}");
+    for protocol in PROTOCOLS {
+        let name = protocol.sec_websocket_protocol();
+        assert_eq!(name.parse(), Ok(protocol));
+        assert!(error.to_string().contains(name), "{error}");
+    }
+}
+
 /// How many operations there are is up to the mode: that of the connection, or else that
 /// of the schema.
 #[tokio::test(start_paused = true)]

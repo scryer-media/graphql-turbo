@@ -10,6 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - `http::parse_query_string` takes the `RequestOptions` as its second argument.
+- The error of `http::WebSocketProtocols::from_str` is `http::UnknownWebSocketProtocol`, which
+  names the protocols there are and does not repeat the text. It was an `Error` with the code
+  `BAD_REQUEST`.
 - `Request::limit_mode` and `BatchRequest::limit_mode` put the `LimitMode` into the data of
   the request, and are no setting beside it. If a request has both, the last one counts;
   the method used to go before the data.
