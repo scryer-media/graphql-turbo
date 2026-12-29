@@ -20,7 +20,7 @@ use std::{
     marker::PhantomData,
     pin::Pin,
     sync::{
-        Arc,
+        Arc, OnceLock, Weak,
         atomic::{AtomicU32, AtomicU64, Ordering},
     },
     task::Poll,
@@ -974,20 +974,35 @@ impl Extensions {
         })
     }
 
+    /// Also says whether the document is the one that `parse` made.
     pub(crate) fn parse_query<'a>(
         &'a self,
         query: &'a str,
         variables: &'a Variables,
         parse: impl FnOnce() -> ServerResult<Arc<ExecutableDocument>> + Send + 'a,
-    ) -> BoxFuture<'a, ServerResult<Arc<ExecutableDocument>>> {
+    ) -> BoxFuture<'a, ServerResult<(Arc<ExecutableDocument>, bool)>> {
         Box::pin(async move {
-            let parse_query_fut = async move { parse() };
+            // Weak, so that an extension can still take the document apart. It keeps the
+            // place in memory, where no other document can be then.
+            let parsed = OnceLock::new();
+            let parse_query_fut = async {
+                let document = parse();
+                if let Ok(document) = &document {
+                    let _ = parsed.set(Arc::downgrade(document));
+                }
+                document
+            };
             futures_util::pin_mut!(parse_query_fut);
             let next = NextParseQuery {
                 chain: &self.extensions,
                 parse_query_fut: &mut parse_query_fut,
             };
-            next.run(&self.create_context(), query, variables).await
+            let context = self.create_context();
+            let document = next.run(&context, query, variables).await?;
+            let is_parsed = parsed
+                .get()
+                .is_some_and(|parsed| std::ptr::eq(Weak::as_ptr(parsed), &*document));
+            Ok((document, is_parsed))
         })
     }
 

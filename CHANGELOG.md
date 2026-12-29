@@ -98,7 +98,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - What a request may hold beyond `limit_input_values` is one value for each item of its
   document, as `limit_document_items` counts them, and those of its variables once. It was
   one for each byte of the query, so spaces and comments allowed more values, and a request
-  with only the hash of its query was allowed fewer. A text in the query brings one value,
+  with only the hash of its query was allowed fewer. A document that was given to
+  `Request::set_parsed_query`, or that an extension gives, is counted for this. The requests
+  of a batch may hold what all of them bring, once: it was three times that, and the check
+  of their variables and their validation counted together. A text in the query brings one value,
   and counts for one more for each 64 bytes: one of more than about 16 MB is refused with
   the default limit, but not in a variable. With a very low limit, an input object that is
   written in the query may be refused as well: raise the limit, or send it in a variable.

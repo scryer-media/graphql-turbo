@@ -51,7 +51,7 @@ Some of what is read is of the limit in any case:
 - A text in the query is one item, however long it is, and counts for one value more for each 64 bytes. In a variable, all of it is what the request brings.
 - An input object counts for the names of its fields, for the defaults that are filled in, and for the memory that a large one takes.
 
-A request that has only the [hash of its query](persisted_queries.md) brings the items of that document. In a batch, what the requests bring is added up.
+A request that has only the [hash of its query](persisted_queries.md) brings the items of that document, and so does one whose document was set with `Request::set_parsed_query` or comes from an extension. In a batch, what the requests bring is added up, once for each of them: together they may hold the limit and that.
 
 ### Depth
 
