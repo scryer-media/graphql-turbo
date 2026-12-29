@@ -23,7 +23,7 @@ use crate::{
         types::{Field, Selection, SelectionSet, TypeCondition},
         with_stack,
     },
-    registry::{MetaField, MetaType, MetaTypeName},
+    registry::{MetaField, MetaType, MetaTypeName, Text},
     resolver_utils::{
         container::{Form, Found, Located, ObjectRef, Places, RustObject, locate},
         layout::Shape,
@@ -376,15 +376,11 @@ impl<'a> WriteScope<'a> {
         if is_simple {
             let count = selection_set.items.len();
             self.count_planned(Selected::Fields, count.max(1))?;
-            let mut fields = fields_of(selection_set).map(|field| (field.clone(), None));
-            return Ok(self.plan_fields(
-                (count, &mut fields),
-                None,
-                type_name,
-                object,
-                #[cfg(feature = "incremental-delivery")]
-                None,
-            ));
+            let mut planner = Planner::new(self, type_name, object, count);
+            for field in fields_of(selection_set) {
+                planner.add(None, field.clone(), None);
+            }
+            return Ok(planner.finish());
         }
         let mut selected = Fields {
             fields: Vec::with_capacity(room_for(selection_set).max(Fields::FEW)),
@@ -405,15 +401,12 @@ impl<'a> WriteScope<'a> {
         let count = selected.fields.len();
         self.count_planned(Selected::Fields, count.max(1))?;
         let places = Places::for_many(object, selected.fields.iter().map(Picked::name));
-        let mut fields = selected.fields.into_iter().map(Picked::into_field);
-        Ok(self.plan_fields(
-            (count, &mut fields),
-            places.as_ref(),
-            type_name,
-            object,
-            #[cfg(feature = "incremental-delivery")]
-            None,
-        ))
+        let mut planner = Planner::new(self, type_name, object, count);
+        for field in selected.fields {
+            let conflict = field.conflict;
+            planner.add(places.as_ref(), field.into_field(), conflict);
+        }
+        Ok(planner.finish())
     }
 
     /// The plan of an object with nothing left for later: what fragments with `@defer` ask
@@ -435,16 +428,17 @@ impl<'a> WriteScope<'a> {
         let count = selected.fields.len();
         self.count_planned(Selected::Fields, count.max(1))?;
         let places = Places::for_many(object, selected.fields.iter().map(Picked::name));
-        let mut fields = selected.fields.into_iter().map(|field| {
-            let (mut field, conflict) = field.into_field();
+        let mut planner = Planner::new(self, type_name, object, count);
+        for field in selected.fields {
+            let conflict = field.conflict;
+            let mut field = field.into_field();
             let selections = &mut field.node.selection_set.node;
             if !selections.items.is_empty() {
                 selections.plans = Plans::at_once();
             }
-            (field, conflict)
-        });
-        let places = places.as_ref();
-        Ok(self.plan_fields((count, &mut fields), places, type_name, object, None))
+            planner.add(places.as_ref(), field, conflict);
+        }
+        Ok(planner.finish())
     }
 
     /// The plan for `count` objects like this one, which has something left for later. Each
@@ -559,14 +553,16 @@ impl<'a> WriteScope<'a> {
 
         let plan = |set: &[u32], fields: Vec<Picked<'_>>, later: Later| {
             let places = Places::for_many(object, fields.iter().map(Picked::name));
-            let count = fields.len();
-            let mut fields = fields.into_iter().map(|field| field.into_part(set, &known));
+            let mut planner = Planner::new(self, type_name, object, fields.len());
+            for field in fields {
+                let conflict = field.conflict;
+                planner.add(places.as_ref(), field.into_part(set, &known), conflict);
+            }
             let size = size_of_val(&*later.groups) + size_of_val(&*later.labels);
             self.query_env.prepared.grew(size);
             let is_empty = later.groups.is_empty() && later.labels.is_empty();
-            let later = (!is_empty).then(|| Box::new(later));
-            let places = places.as_ref();
-            self.plan_fields((count, &mut fields), places, type_name, object, later)
+            planner.later = (!is_empty).then(|| Box::new(later));
+            planner.finish()
         };
         let mut left: Vec<_> = sets.groups.into_iter().map(Some).collect();
         let mut inside: Vec<Vec<(usize, Group)>> = left.iter().map(|_| Vec::new()).collect();
@@ -586,116 +582,6 @@ impl<'a> WriteScope<'a> {
         }
         let later = Later::new(known.labels(), in_order(top));
         Ok(plan(&sets.here, at_once, later))
-    }
-
-    /// The plan with these fields, which are counted.
-    fn plan_fields(
-        self,
-        (count, all): (
-            usize,
-            &mut dyn Iterator<Item = (Positioned<Field>, Option<Difference>)>,
-        ),
-        places: Option<&Places<'_>>,
-        type_name: &str,
-        object: ObjectRef<'_>,
-        #[cfg(feature = "incremental-delivery")] later: Option<Box<Later>>,
-    ) -> Plan {
-        let ty = self.schema_env.registry.types.get_key_value(type_name);
-        let (known_name, ty) = ty.unzip();
-        let registry = &self.schema_env.registry;
-        let is_query = type_name == registry.query_type;
-        // It is kept for as long as the document is, so there is no room to spare.
-        let mut fields: Vec<PlannedField> = Vec::with_capacity(count);
-        for (field, conflict) in all {
-            let key = Key::new(&field.node.response_key().node, fields.is_empty());
-            let mut planned = plan_field(object, places, key, field);
-            // These come before what the object has by the name.
-            if is_query && let Some(field) = registry.query_field(&planned.field.node.name.node) {
-                planned.source = Source::OfQuery(field);
-                planned.guards = Guards::NONE;
-            }
-            if let Some(difference) = conflict {
-                planned.source = Source::Conflict(difference);
-                planned.guards = Guards::NONE;
-            }
-            let field = ty.and_then(|ty| ty.field_by_name(&planned.field.node.name.node));
-            planned.nullable = field.is_some_and(|field| !field.ty().ends_with('!'));
-            planned.takes = field.is_none_or(MetaField::has_args);
-            planned.types = field.map_or(0, |field| self.types_in(field));
-            // The fields that every query has come as one, whatever resolves them. The
-            // specification leaves it to the server whether a list is streamed.
-            #[cfg(feature = "incremental-delivery")]
-            {
-                let stream = applied(&planned.field.node.directives, LaterDirective::Stream);
-                planned.is_streamed =
-                    stream.is_some() && !matches!(planned.source, Source::OfQuery(_));
-            }
-            planned.moves = fields.last().map_or(&[][..], |last| &last.parts) != &*planned.parts;
-            fields.push(planned);
-        }
-        self.query_env
-            .prepared
-            .grew(size_of::<Plan>() + size_of_val(fields.as_slice()));
-        let any =
-            |wanted: &dyn Fn(&Source) -> bool| fields.iter().any(|field| wanted(&field.source));
-        let calls = any(&|source| matches!(source, Source::Quick(_) | Source::Ready(_)));
-        let is_checked = self.query_env.has_many_fields();
-        let immediate = !any(&|source| {
-            !matches!(
-                source,
-                Source::Typename | Source::Now(_) | Source::Nested(_)
-            )
-        });
-        let immediate = match (immediate, in_rows(object, &fields), is_checked) {
-            (false, ..) => NOT_IMMEDIATE,
-            (true, Some(rows), _) => rows,
-            (true, None, false) => IMMEDIATE,
-            (true, None, true) => IMMEDIATE_CHECKED,
-        };
-        #[cfg(feature = "incremental-delivery")]
-        let has_parts = later.is_some();
-        #[cfg(feature = "incremental-delivery")]
-        let immediate = if has_parts { NOT_IMMEDIATE } else { immediate };
-        let keys = fields.iter().map(|field| field.key.json_len()).sum();
-        let batches = any(&|source| matches!(source, Source::Batch(_)));
-        #[cfg(feature = "incremental-delivery")]
-        let batches = batches
-            || later
-                .iter()
-                .any(|later| later.groups.iter().any(|group| group.plan.batches));
-        Plan {
-            type_name: known_name
-                .cloned()
-                .unwrap_or_else(|| type_name.to_owned().into()),
-            table: object.key(),
-            immediate: AtomicU8::new(immediate),
-            is_checked,
-            batches,
-            calls,
-            #[cfg(not(feature = "incremental-delivery"))]
-            settled: Settled::default(),
-            #[cfg(feature = "incremental-delivery")]
-            settled: if has_parts {
-                Settled::waits()
-            } else {
-                Settled::default()
-            },
-            keys,
-            // The first object has to do with a guess.
-            size: AtomicUsize::new(keys + 8 * fields.len()),
-            futures: AtomicUsize::new(0),
-            beside: AtomicUsize::new(0),
-            slots: fields
-                .iter()
-                .filter(|field| !matches!(field.source, Source::Typename | Source::Now(_)))
-                .count(),
-            plain: fields.iter().filter(|field| field.is_plain()).count(),
-            nested_waits: AtomicBool::new(false),
-            waits: AtomicU32::new(0),
-            #[cfg(feature = "incremental-delivery")]
-            later,
-            fields,
-        }
     }
 
     /// Adds the fields a selection set asks of an object, those in fragments
@@ -846,6 +732,149 @@ impl<'a> WriteScope<'a> {
     }
 }
 
+/// Makes the plan of an object, whose fields are counted, a field at a time.
+struct Planner<'p, 'a> {
+    scope: WriteScope<'a>,
+    object: ObjectRef<'p>,
+    type_name: &'p str,
+    known: Option<(&'p Text, &'p MetaType)>,
+    is_query: bool,
+    fields: Vec<PlannedField>,
+    #[cfg(feature = "incremental-delivery")]
+    later: Option<Box<Later>>,
+}
+
+impl<'p, 'a: 'p> Planner<'p, 'a> {
+    /// It is kept for as long as the document is, so there is only room for `count` fields.
+    fn new(scope: WriteScope<'a>, type_name: &'p str, object: ObjectRef<'p>, count: usize) -> Self {
+        let registry = &scope.schema_env.registry;
+        Self {
+            scope,
+            object,
+            type_name,
+            known: registry.types.get_key_value(type_name),
+            is_query: type_name == registry.query_type,
+            fields: Vec::with_capacity(count),
+            #[cfg(feature = "incremental-delivery")]
+            later: None,
+        }
+    }
+
+    fn add(
+        &mut self,
+        places: Option<&Places<'_>>,
+        field: Positioned<Field>,
+        conflict: Option<Difference>,
+    ) {
+        let registry = &self.scope.schema_env.registry;
+        let key = Key::new(&field.node.response_key().node, self.fields.is_empty());
+        let mut planned = plan_field(self.object, places, key, field);
+        // These come before what the object has by the name.
+        if self.is_query
+            && let Some(field) = registry.query_field(&planned.field.node.name.node)
+        {
+            planned.source = Source::OfQuery(field);
+            planned.guards = Guards::NONE;
+        }
+        if let Some(difference) = conflict {
+            planned.source = Source::Conflict(difference);
+            planned.guards = Guards::NONE;
+        }
+        let name = &planned.field.node.name.node;
+        let field = self.known.and_then(|(_, ty)| ty.field_by_name(name));
+        planned.nullable = field.is_some_and(|field| !field.ty().ends_with('!'));
+        planned.takes = field.is_none_or(MetaField::has_args);
+        planned.types = field.map_or(0, |field| self.scope.types_in(field));
+        // The fields that every query has come as one, whatever resolves them. The
+        // specification leaves it to the server whether a list is streamed.
+        #[cfg(feature = "incremental-delivery")]
+        {
+            let stream = applied(&planned.field.node.directives, LaterDirective::Stream);
+            planned.is_streamed = stream.is_some() && !matches!(planned.source, Source::OfQuery(_));
+        }
+        let last = self.fields.last().map_or(&[][..], |last| &last.parts);
+        planned.moves = last != &*planned.parts;
+        self.fields.push(planned);
+    }
+
+    fn finish(self) -> Plan {
+        let Self {
+            scope,
+            object,
+            type_name,
+            fields,
+            ..
+        } = self;
+        #[cfg(feature = "incremental-delivery")]
+        let later = self.later;
+        let query_env = scope.query_env;
+        query_env
+            .prepared
+            .grew(size_of::<Plan>() + size_of_val(fields.as_slice()));
+        let any =
+            |wanted: &dyn Fn(&Source) -> bool| fields.iter().any(|field| wanted(&field.source));
+        let calls = any(&|source| matches!(source, Source::Quick(_) | Source::Ready(_)));
+        let is_checked = query_env.has_many_fields();
+        let immediate = !any(&|source| {
+            !matches!(
+                source,
+                Source::Typename | Source::Now(_) | Source::Nested(_)
+            )
+        });
+        let immediate = match (immediate, in_rows(object, &fields), is_checked) {
+            (false, ..) => NOT_IMMEDIATE,
+            (true, Some(rows), _) => rows,
+            (true, None, false) => IMMEDIATE,
+            (true, None, true) => IMMEDIATE_CHECKED,
+        };
+        #[cfg(feature = "incremental-delivery")]
+        let has_parts = later.is_some();
+        #[cfg(feature = "incremental-delivery")]
+        let immediate = if has_parts { NOT_IMMEDIATE } else { immediate };
+        let keys = fields.iter().map(|field| field.key.json_len()).sum();
+        let batches = any(&|source| matches!(source, Source::Batch(_)));
+        #[cfg(feature = "incremental-delivery")]
+        let batches = batches
+            || later
+                .iter()
+                .any(|later| later.groups.iter().any(|group| group.plan.batches));
+        Plan {
+            type_name: match self.known {
+                Some((name, _)) => name.clone(),
+                None => type_name.to_owned().into(),
+            },
+            table: object.key(),
+            immediate: AtomicU8::new(immediate),
+            is_checked,
+            batches,
+            calls,
+            #[cfg(not(feature = "incremental-delivery"))]
+            settled: Settled::default(),
+            #[cfg(feature = "incremental-delivery")]
+            settled: if has_parts {
+                Settled::waits()
+            } else {
+                Settled::default()
+            },
+            keys,
+            // The first object has to do with a guess.
+            size: AtomicUsize::new(keys + 8 * fields.len()),
+            futures: AtomicUsize::new(0),
+            beside: AtomicUsize::new(0),
+            slots: fields
+                .iter()
+                .filter(|field| !matches!(field.source, Source::Typename | Source::Now(_)))
+                .count(),
+            plain: fields.iter().filter(|field| field.is_plain()).count(),
+            nested_waits: AtomicBool::new(false),
+            waits: AtomicU32::new(0),
+            #[cfg(feature = "incremental-delivery")]
+            later,
+            fields,
+        }
+    }
+}
+
 /// The fields that were selected so far, each once.
 struct Fields<'s> {
     fields: Vec<Picked<'s>>,
@@ -891,12 +920,11 @@ impl<'s> Picked<'s> {
         self.merged.get_or_insert_with(|| Box::new(field.clone()))
     }
 
-    fn into_field(self) -> (Positioned<Field>, Option<Difference>) {
-        let field = match self.merged {
+    fn into_field(self) -> Positioned<Field> {
+        match self.merged {
             Some(field) => *field,
             None => self.field.clone(),
-        };
-        (field, self.conflict)
+        }
     }
 
     /// Notes that it is asked for once more.
@@ -910,20 +938,16 @@ impl<'s> Picked<'s> {
     /// The same as [`Self::into_field`] for a group of the fragments in `set`, or for the
     /// object itself.
     #[cfg(feature = "incremental-delivery")]
-    fn into_part(
-        mut self,
-        set: &[u32],
-        known: &Known<'_>,
-    ) -> (Positioned<Field>, Option<Difference>) {
+    fn into_part(mut self, set: &[u32], known: &Known<'_>) -> Positioned<Field> {
         let asked = std::mem::take(&mut self.asked);
-        let (mut field, conflict) = self.into_field();
+        let mut field = self.into_field();
         // The items of a stream come after all that was asked for around it.
         if applied(&field.node.directives, LaterDirective::Stream).is_none()
             && let Some(origins) = asked.origins(set, known)
         {
             field.node.selection_set.node.plans = Plans::with_origins(origins);
         }
-        (field, conflict)
+        field
     }
 }
 
