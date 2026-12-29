@@ -206,22 +206,22 @@ export function errors(server) {
     const { client, requests } = server.client({ keepBodies: true });
     const results = server.watch(
       client,
-      gql`{ maybes(count: 4) @stream(initialCount: 0) { id odd(gate: "early") } }`,
+      gql`{ maybes(count: 4) @stream(initialCount: 0) { id odd(gate: "sooner") } }`,
     );
     const item = (id) => ({ id: `${id}`, odd: `odd ${id}` });
     await results.partial({ maybes: [] }, "complete");
     // The last one fails while none of those ahead of it are there.
-    await server.untilRunning("early-4", 1);
-    await server.open("early-4");
-    await server.untilRunning("early-4", 0);
-    await server.open("early-1");
+    await server.untilRunning("sooner-4", 1);
+    await server.open("sooner-4");
+    await server.untilRunning("sooner-4", 0);
+    await server.open("sooner-1");
     await results.partial({ maybes: [item(1)] }, "complete");
-    await server.open("early-2");
+    await server.open("sooner-2");
     const second = await results.next();
     assert.deepEqual(plain(second.data), { maybes: [item(1), null] });
     assert.deepEqual(errorsOf(second).map(({ path }) => path), [["maybes", 1, "odd"]]);
     assert.equal(second.loading, true);
-    await server.open("early-3");
+    await server.open("sooner-3");
     const last = (await results.rest()).at(-1);
     assert.deepEqual(plain(last.data), { maybes: [item(1), null, item(3), null] });
     assert.deepEqual(
