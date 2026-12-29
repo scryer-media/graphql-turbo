@@ -23,7 +23,7 @@ use crate::{
 };
 #[cfg(feature = "resolvers")]
 use crate::{
-    document_cache::DocumentCache,
+    document_cache::{DocumentCache, LiveDocuments},
     extensions::ExtensionFactory,
     introspection::LastIntrospection,
     persisted_queries::Persisted,
@@ -93,6 +93,9 @@ pub(crate) struct Checks {
     pub(crate) limit_mode: LimitMode,
     #[cfg(feature = "resolvers")]
     pub(crate) documents: Option<DocumentCache>,
+    /// Those of the subscriptions that run, which are there without a cache too.
+    #[cfg(feature = "resolvers")]
+    pub(crate) live: LiveDocuments,
     #[cfg(feature = "resolvers")]
     pub(crate) persisted: Persisted,
     #[cfg(feature = "resolvers")]
@@ -106,6 +109,8 @@ impl Default for Checks {
             limit_mode: LimitMode::Strict,
             #[cfg(feature = "resolvers")]
             documents: None,
+            #[cfg(feature = "resolvers")]
+            live: LiveDocuments::default(),
             #[cfg(feature = "resolvers")]
             persisted: Persisted::off(),
             #[cfg(feature = "resolvers")]

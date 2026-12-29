@@ -4,7 +4,7 @@ title: Run time
 
 ## Keep the documents
 
-By default, the schema parses, validates and plans documents for each request. Enable `document_cache` to reuse work for repeated documents. Send changing values as variables to keep the query text stable.
+By default, the schema parses, validates and plans documents for each request. Enable `document_cache` to reuse work for repeated documents. Send changing values as variables to keep the query text stable. Subscriptions that run at the same time [share their document](websockets.md#many-subscriptions-with-the-same-query) without this cache.
 
 ```rust
 # extern crate graphql_turbo;

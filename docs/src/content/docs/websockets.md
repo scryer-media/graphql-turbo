@@ -139,7 +139,7 @@ let subscriptions = GraphQLSubscription::new(schema).options(options);
 | `keepalive_interval` | 30 seconds | [See above](#clients-that-are-gone). |
 | `write_timeout` | 30 seconds | [See above](#clients-that-take-nothing). |
 | `max_operations` | 200 | The new operation is refused with an `error` of the code `TOO_MANY_OPERATIONS`. The others go on. |
-| `max_operations_size` | 64 MiB | The same. It counts the requests of the operations that run. One alone is never refused for this. |
+| `max_operations_size` | 64 MiB | The same. It counts the requests of the operations that run, and a document that several of them share once. One alone is never refused for this. |
 
 With [`LimitMode::SafeMax`](limits.md#the-safe-maximum) a connection has 10,000 operations, or what `max_operations` says if that is more. The mode is a `LimitMode` in the data of the connection, or else that of the schema. An executor of your own that is around a schema has to pass on its `Executor::limit_mode`.
 
@@ -151,6 +151,10 @@ The operations of a connection also share two limits of the schema while they ru
 - [`limit_response_bytes`](limits.md#the-schema), 64 MiB by default, is for their responses that are not finished, together. Once these are as long, only the operation that got them there goes on until its response is sent or the client ends it. Then the others do.
 
 An idle subscription has no part in either. What an operation has counted there is free again as soon as its response is there or it ends.
+
+### Many subscriptions with the same query
+
+Subscriptions with the same query text share one parsed document and its plans while any of them runs, on all connections of a schema. This needs no setting, and nothing is kept when the last one ends. Send the values that differ as variables, so that the text stays the same: each subscription has its own variables. A subscription whose text no other one has needs several times as much memory.
 
 ### The size of a message
 

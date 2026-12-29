@@ -139,7 +139,7 @@ let subscriptions = GraphQLSubscription::new(schema).options(options);
 | `keepalive_interval` | 30 秒 | [见上文](#已经离开的客户端)。 |
 | `write_timeout` | 30 秒 | [见上文](#不接收内容的客户端)。 |
 | `max_operations` | 200 | 新的操作以错误码为 `TOO_MANY_OPERATIONS` 的 `error` 拒绝，其他操作继续。 |
-| `max_operations_size` | 64 MiB | 同上。它计算正在运行的操作的请求。单独一个操作不会因此被拒绝。 |
+| `max_operations_size` | 64 MiB | 同上。它计算正在运行的操作的请求，多个操作共用的文档只计一次。单独一个操作不会因此被拒绝。 |
 
 使用 [`LimitMode::SafeMax`](limits.md#安全上限) 时，一个连接可以有 10,000 个操作；如果 `max_operations` 设置得更大，则以它为准。这个模式是连接的数据中的 `LimitMode`，没有时是 schema 的 `LimitMode`。如果你自己的执行器包装了一个 schema，它必须转发 `Executor::limit_mode`。
 
@@ -151,6 +151,10 @@ let subscriptions = GraphQLSubscription::new(schema).options(options);
 - [`limit_response_bytes`](limits.md#模式)，默认 64 MiB，限制所有未完成响应的总长度。达到该长度后，只有使其达到该长度的操作继续运行，直到其响应发出或客户端结束该操作，然后其他操作继续。
 
 空闲的订阅不占用这两个限制。操作的响应完成或操作结束后，它占用的部分立即释放。
+
+### 许多查询相同的订阅
+
+查询文本相同的订阅，只要其中任何一个还在运行，就在模式的所有连接上共用一份解析后的文档及其执行计划。这不需要任何设置，最后一个订阅结束后也不保留任何内容。请把不同的值作为变量发送，使文本保持不变：每个订阅都有自己的变量。如果没有其他订阅使用相同的文本，一个订阅需要的内存是共用时的数倍。
 
 ### 消息的大小
 

@@ -26,9 +26,11 @@ use crate::{
     BatchRequest, BatchResponse, CacheControl, ContextBase, ErrorCode, ErrorExtensionValues,
     Executor, ObjectType, QueryEnv, QueryPathSegment, Request, Response, ServerError, ServerResult,
     SubscriptionType, Value, Variables,
-    budget::{Answer, Batch, Counters, Meter, Requested, ValueMeter, Values},
+    budget::{Answer, Batch, Counters, Meter, Peers, Requested, ValueMeter, Values},
     context::{Data, QueryEnvInner, QueryPathNode, Seldom, SharedData},
-    document_cache::{Passed, Prepared, PreparedOperation, selected_operation},
+    document_cache::{
+        KnownDocument, LiveDocuments, Passed, Prepared, PreparedOperation, selected_operation,
+    },
     executor::DynExecutor,
     extensions::{Extensions, LimitsUsed},
     http::ResponseFormat,
@@ -245,7 +247,7 @@ impl SchemaInner {
             // None of the schema's are asked: there is none that is enabled.
             let extensions = extensions
                 .unwrap_or_else(|| Extensions::new(&[], self.env.clone(), Default::default()));
-            prepare_request(extensions, &mut request, &self.env, &self.checks).await
+            prepare_request(extensions, &mut request, &self.env, &self.checks, false).await
         };
         Steps::new(prepare, move |prepared| self.execute_prepared(prepared))
     }
@@ -318,7 +320,8 @@ impl SchemaInner {
         mut request: Request,
     ) -> BoxStream<'static, Response> {
         let begin = async move {
-            let prepared = prepare_request(extensions, &mut request, &self.env, &self.checks);
+            let (env, checks) = (&self.env, &self.checks);
+            let prepared = prepare_request(extensions, &mut request, env, checks, true);
             let env = match prepared.await {
                 #[cfg(feature = "incremental-delivery")]
                 Ok((env, cache_control)) if env.later.is_some() => {
@@ -331,10 +334,10 @@ impl SchemaInner {
                 prepared => {
                     // Only here can a query be one of a WebSocket connection.
                     let env = prepared.as_ref().ok().map(|(env, _)| env.clone());
-                    let mut answering = env.as_ref().map(QueryEnv::answering);
+                    let mut answering = env.as_ref().map(|env| (env, env.answering()));
                     let response = pin!(self.execute_prepared(prepared));
                     let response = match &mut answering {
-                        Some(answering) => answering.run(response).await,
+                        Some((env, answering)) => answering.run(*env, response).await,
                         None => response.await,
                     };
                     return Begun::Answered(response);
@@ -758,11 +761,73 @@ fn call<T>(f: impl FnOnce() -> T) -> T {
     f()
 }
 
+/// Whether the document of a request is that of its text.
+#[derive(Clone, Copy)]
+enum Text {
+    OfRequest,
+    /// The document may be shared with the subscriptions that run.
+    OfStream,
+    /// It came with the request.
+    Parsed,
+    #[cfg(feature = "persisted-queries")]
+    OfHash,
+}
+
 /// A document that was parsed for this request, and what the rules found in it once they ran.
 struct Parsed {
     document: Arc<ExecutableDocument>,
     items: usize,
     found: Option<(Misfits, usize)>,
+}
+
+impl Parsed {
+    /// Nothing if the rules did not run, as an extension may also answer without them.
+    fn passed(self, mode: LimitMode) -> Option<Passed> {
+        let (misfits, compared) = self.found?;
+        Some(Passed {
+            document: self.document,
+            misfits,
+            mode,
+            items: self.items,
+            compared,
+        })
+    }
+}
+
+/// Has a subscription share the document of its text with the others that run. Not inlined, as
+/// most requests are no subscriptions.
+#[inline(never)]
+fn share_document(
+    checks: &Checks,
+    request: &Request,
+    document: &ExecutableDocument,
+    known: Option<Arc<KnownDocument>>,
+    parsed: Option<Box<Parsed>>,
+    mode: LimitMode,
+) -> Option<Arc<KnownDocument>> {
+    // Only of a document that is the one of the text.
+    if known.is_none() && parsed.is_none() {
+        return None;
+    }
+    let operation = selected_operation(document, request.operation_name.as_deref());
+    let runs_on =
+        operation.is_some_and(|operation| operation.node.ty == OperationType::Subscription);
+    let known = known.or_else(|| {
+        let passed = parsed?.passed(mode)?;
+        match &checks.documents {
+            Some(documents) => Some(documents.insert(request.query.clone(), passed)),
+            None => runs_on.then(|| Arc::new(KnownDocument::new(passed))),
+        }
+    })?;
+    // One that is known may have been checked with another mode, and an extension may have
+    // answered without running the rules.
+    if !runs_on || LiveDocuments::has(&known) || !known.has_passed(mode) {
+        return Some(known);
+    }
+    let known = checks.live.share(&request.query, known);
+    // What another subscription brought first has the same text.
+    known.set_passed(mode);
+    Some(known)
 }
 
 /// The future of a request has room for this one in it, so it holds little: there is
@@ -772,6 +837,7 @@ async fn prepare_request(
     request: &mut Request,
     schema_env: &SchemaEnvInner,
     checks: &Checks,
+    is_stream: bool,
 ) -> PreparedRequest {
     if !extensions.is_empty() {
         extensions.prepare_request(request).await?;
@@ -814,8 +880,22 @@ async fn prepare_request(
         .documents
         .as_ref()
         .filter(|_| request.parsed_query.is_none());
+    let text = match origin {
+        Origin::Text if request.parsed_query.is_some() => Text::Parsed,
+        Origin::Text if is_stream => Text::OfStream,
+        Origin::Text => Text::OfRequest,
+        // What a client names by its hash is shared by the cache.
+        #[cfg(feature = "persisted-queries")]
+        _ => Text::OfHash,
+    };
     let known = match &origin {
-        Origin::Text => documents.and_then(|documents| documents.get(&request.query)),
+        Origin::Text => {
+            let known = documents.and_then(|documents| documents.get(&request.query));
+            match text {
+                Text::OfStream if known.is_none() => checks.live.get(&request.query),
+                _ => known,
+            }
+        }
         #[cfg(feature = "persisted-queries")]
         Origin::Known(known) => Some(known.clone()),
         #[cfg(feature = "persisted-queries")]
@@ -830,7 +910,6 @@ async fn prepare_request(
     let mut may_have_later = true;
 
     let parsed_query = request.parsed_query.take();
-    let was_parsed = parsed_query.is_some();
     let parse = || {
         let limits = InForce::new(schema_env, mode).limits;
         if let Some(known) = &known {
@@ -849,7 +928,7 @@ async fn prepare_request(
             may_have_later = read.has_later || !extensions.is_empty();
         }
         let (document, items) = (Arc::new(read.document), read.items);
-        if documents.is_some() || used.is_some() {
+        if documents.is_some() || matches!(text, Text::OfStream) || used.is_some() {
             parsed = Some(Box::new(Parsed {
                 document: document.clone(),
                 items,
@@ -873,7 +952,7 @@ async fn prepare_request(
     if let Some(used) = &mut used {
         let known = known.as_ref().map(|known| known.items);
         used.items = known.or(parsed.as_ref().map(|parsed| parsed.items));
-        if documents.is_none() {
+        if documents.is_none() && !matches!(text, Text::OfStream) {
             parsed = None;
         }
     }
@@ -950,8 +1029,7 @@ async fn prepare_request(
     }
     let has_many_fields = costs.selections > MANY_FIELDS;
     // Only of a document that is known to be the one of the text.
-    let is_text = matches!(origin, Origin::Text)
-        && !was_parsed
+    let is_text = matches!(text, Text::OfRequest | Text::OfStream)
         && (known.is_some() || parsed.is_some() || extensions.is_empty());
     let known_schema = if is_text {
         let (query, last) = (&request.query, &checks.introspection);
@@ -959,21 +1037,19 @@ async fn prepare_request(
     } else {
         None
     };
+    let known = match text {
+        Text::OfStream => {
+            let parsed = parsed.take();
+            share_document(checks, request, &document, known, parsed, mode)
+        }
+        _ => known,
+    };
     let mut keep = None;
     let known = if known.is_none()
-            && let Some(documents) = documents
-            && let Some(parsed) = parsed
-            // An extension may also have answered without running the rules.
-            && let Some((misfits, compared)) = parsed.found
+        && let Some(documents) = documents
+        && let Some(passed) = parsed.and_then(|parsed| parsed.passed(mode))
     {
         let query = std::mem::take(&mut request.query);
-        let passed = Passed {
-            document: parsed.document,
-            misfits,
-            mode,
-            items: parsed.items,
-            compared,
-        };
         let (known, store) =
             checks
                 .persisted
@@ -1003,6 +1079,11 @@ async fn prepare_request(
     }?;
     if request.queries_only && prepared.operation.node.ty != OperationType::Query {
         return Err(Refusal::NeedsPost);
+    }
+    if let Some(room) = request.peers.as_deref().and_then(Peers::room)
+        && let Some(operation) = prepared.shared()
+    {
+        room.share(operation);
     }
 
     #[cfg(feature = "incremental-delivery")]

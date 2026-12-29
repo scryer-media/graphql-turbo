@@ -1721,7 +1721,11 @@ And with both protocols:
   `max_operations_size` changes this. A subscription keeps its variables and its document
   as long as it runs: a message of 300 KB made 8 MB, and there could be 10,000 of them.
   One more is answered as one too many, with the `unit` `BYTES`. An operation that is
-  the only one always runs.
+  the only one always runs. A document that several operations share counts once.
+- Subscriptions with the same query text share one document and its plans while any of
+  them runs, on all connections of a schema and without `document_cache`. One of 25 fields
+  that waits for its next event takes 1.4 KB, where it took 17 KB. Nothing is kept once the
+  last of them ended. Clients should send what differs between them as variables.
 - What the operations of a connection have in memory while they run is bounded for all of
   them together. No more fields and items of theirs wait at once than `limit_waiting` allows
   one request, 2,048, and as many again at most, as each operation may always have some:
