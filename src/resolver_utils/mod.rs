@@ -67,9 +67,9 @@ pub(crate) mod macros {
         input::{InputFieldValue, input_field, input_object, input_object_value},
         layout::{
             Dropped, Fields, Given, HeldColumns, HeldFields, HeldMore, HeldTable, NotDropped,
-            Options, ReadColumns, ReadFields, ReadTable, Reads, Refusal, Shows, args, from_read,
-            held, held_fields, held_table, plain, plain_coded, read_fields, read_object,
-            read_table, readable, refusal, rejected, write_object,
+            Options, ReadColumns, ReadFields, ReadTable, Reads, Refusal, Shows, args, begin_args,
+            from_read, held, held_fields, held_table, plain, plain_coded, read_fields, read_object,
+            read_table, readable, refusal, rejected, some_args, write_object,
         },
         method::{
             later_0, later_1, later_2, later_3, later_4, now_0, now_1, now_2, now_3, now_4,
@@ -85,7 +85,10 @@ pub(crate) mod macros {
             sent_10, sent_11, sent_12, sent_13, sent_14, sent_15, sent_16,
         },
         supplied::{Supplied, read_scalar},
-        text::{BorrowedText, text, text_opt, text_opt_or, text_or},
+        text::{
+            BorrowedText, first_text, first_text_opt, first_text_opt_or, first_text_or, text,
+            text_opt, text_opt_or, text_or,
+        },
     };
     pub use crate::{
         error::InputErrorParts,

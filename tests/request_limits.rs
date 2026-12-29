@@ -21,6 +21,8 @@ impl Item {
     }
 
     async fn sum(&self, numbers: Vec<i32>) -> i32 {
+        // It holds its argument while the others are asked.
+        tokio::task::yield_now().await;
         numbers.into_iter().sum()
     }
 
@@ -44,6 +46,7 @@ impl Query {
     }
 
     async fn length(&self, text: String) -> usize {
+        tokio::task::yield_now().await;
         text.len()
     }
 

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
-//! Each input value that is read counts, however little it is and whoever reads it.
+//! Each input value that is read counts for as long as it is held, however little it is and
+//! whoever reads it.
 
 #![cfg(feature = "resolvers")]
 
@@ -26,35 +27,43 @@ impl Row {
     }
 }
 
+/// Its resolvers wait, so all of them hold their arguments at once.
 struct Item;
 
 #[Object]
 impl Item {
     async fn plus(&self, by: i32) -> Option<i32> {
+        tokio::task::yield_now().await;
         Some(by)
     }
 
     async fn is(&self, it: bool) -> Option<bool> {
+        tokio::task::yield_now().await;
         Some(it)
     }
 
     async fn sum(&self, numbers: Vec<i32>) -> Option<i32> {
+        tokio::task::yield_now().await;
         Some(numbers.into_iter().sum())
     }
 
     async fn filtered(&self, filter: Filter) -> Option<i32> {
+        tokio::task::yield_now().await;
         Some(filter.by)
     }
 
     async fn texts(&self, list: Vec<String>) -> Option<usize> {
+        tokio::task::yield_now().await;
         Some(list.len())
     }
 
     async fn nested(&self, list: Vec<Vec<Option<i64>>>) -> Option<usize> {
+        tokio::task::yield_now().await;
         Some(list.len())
     }
 
     async fn filters(&self, list: Vec<Filter>) -> Option<usize> {
+        tokio::task::yield_now().await;
         Some(list.len())
     }
 }

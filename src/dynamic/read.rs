@@ -42,6 +42,7 @@ pub(super) fn read_arguments<'a>(
         return Ok(ObjectAccessor::arguments(args));
     }
     let values = ctx.values();
+    values.begin();
     let rules = ctx.input_rules();
     let reader = Reader {
         known: &Known {

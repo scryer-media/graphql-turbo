@@ -53,8 +53,14 @@ impl<'a> Arg<'a> {
         Checked::new(&self.ident.ident, self.ty, self.marks)
     }
 
-    /// The value of an argument, or a return from the function around it.
-    fn value(&self, crate_name: &syn::Path, outcome: &Ident) -> TokenStream {
+    /// Whether the resolver borrows it from the request.
+    fn is_lent(&self) -> bool {
+        Text::of(self.ty).is_some()
+    }
+
+    /// The value of an argument, or a return from the function around it. For one that
+    /// is lent and `is_first`, the reader does what `begin_args` does for others.
+    fn value(&self, crate_name: &syn::Path, outcome: &Ident, is_first: bool) -> TokenStream {
         let Self {
             name,
             default,
@@ -73,11 +79,15 @@ impl<'a> Arg<'a> {
             code!([stop] ::std::result::Result::Err(__err) => #stop,)
         };
         let borrowed = |text: Text| {
-            let name = match (text.is_optional, default.is_some()) {
-                (false, false) => "text",
-                (false, true) => "text_or",
-                (true, false) => "text_opt",
-                (true, true) => "text_opt_or",
+            let name = match (text.is_optional, default.is_some(), is_first) {
+                (false, false, false) => "text",
+                (false, false, true) => "first_text",
+                (false, true, false) => "text_or",
+                (false, true, true) => "first_text_or",
+                (true, false, false) => "text_opt",
+                (true, false, true) => "first_text_opt",
+                (true, true, false) => "text_opt_or",
+                (true, true, true) => "first_text_opt_or",
             };
             let value = match (text.is_optional, text.is_cow) {
                 (_, false) => quote!(value),
@@ -100,7 +110,7 @@ impl<'a> Arg<'a> {
             (None, None) => {
                 let ty = self.ty;
                 return code! {[crate_name, ty, name, fail]
-                    match #crate_name::__private::args::<(#ty,)>(__ctx, &[#name]) {
+                    match #crate_name::__private::some_args::<(#ty,)>(__ctx, &[#name]) {
                         ::std::result::Result::Ok((value,)) => value,
                         #fail
                     }
@@ -138,7 +148,7 @@ impl<'a> Arg<'a> {
             crate_name,
             &|Variable { mutable, ident, ty }| {
                 if !is_read {
-                    let value = self.value(crate_name, outcome);
+                    let value = self.value(crate_name, outcome, false);
                     return quote!(let #mutable #ident: #ty = #value;);
                 }
                 mutable.map_or_else(TokenStream::new, |mutable| {
@@ -254,10 +264,14 @@ impl Method<'_> {
         {
             // A variable for it would be code to drop it, for a call that it is moved
             // into at once.
-            let value = arg.value(crate_name, &outcome);
+            let begin =
+                (!arg.is_lent()).then(|| quote!(#crate_name::__private::begin_args(__ctx);));
+            let value = arg.value(crate_name, &outcome, true);
             let call = quote_spanned!(self.at=> self.#ident(__ctx, #value));
-            return code!([crate_name, constructor, sent, call]
-                #crate_name::__private::#constructor(#sent #call));
+            return code! {[crate_name, constructor, sent, call, begin] {
+                #begin
+                #crate_name::__private::#constructor(#sent #call)
+            }};
         }
         let args = self.idents();
         let call = quote_spanned!(self.at=> self.#ident(__ctx, #(#args),*));
@@ -274,7 +288,7 @@ impl Method<'_> {
         {
             // Variables after a `let` would be code to drop them, for a call that they
             // are moved into at once.
-            let read = args_at_once(crate_name, &self.args);
+            let read = args_at_once(crate_name, "args", &self.args);
             let args = self.idents();
             return code! {[read, call, crate_name; args]
                 match #read {
@@ -284,7 +298,11 @@ impl Method<'_> {
             };
         }
         let read = read_args(crate_name, &outcome, &self.args);
-        code!([read, call] { #read #call })
+        code! {[crate_name, read, call] {
+            #crate_name::__private::begin_args(__ctx);
+            #read
+            #call
+        }}
     }
 
     /// The proof that its future is `Send`, for one that is not proven with others.
@@ -1108,11 +1126,13 @@ pub fn name_of(name: &str, cfg: &[Attribute]) -> TokenStream {
     }
 }
 
-/// The call of the library that reads these arguments, all of them plain ones.
-fn args_at_once(crate_name: &syn::Path, args: &[Arg<'_>]) -> TokenStream {
+/// The call of the function of the library that reads these arguments, all of them plain ones:
+/// `args` for all that a field has, or `some_args`.
+fn args_at_once(crate_name: &syn::Path, function: &str, args: &[Arg<'_>]) -> TokenStream {
     let types = args.iter().map(|arg| arg.ty).collect::<Vec<_>>();
     let names = args.iter().map(|arg| &arg.name).collect::<Vec<_>>();
-    code!([crate_name; types, names] #crate_name::__private::args::<(#(#types,)*)>(__ctx, &[#(#names),*]))
+    let function = Ident::new(function, Span::call_site());
+    code!([crate_name, function; types, names] #crate_name::__private::#function::<(#(#types,)*)>(__ctx, &[#(#names),*]))
 }
 
 /// Reads arguments into variables of their names, or returns an `outcome` from the
@@ -1139,7 +1159,7 @@ pub fn read_args(crate_name: &syn::Path, outcome: &Ident, args: &[Arg<'_>]) -> T
             continue;
         }
         let (now, later) = rest.split_at(count);
-        let values = args_at_once(crate_name, now);
+        let values = args_at_once(crate_name, "some_args", now);
         let names = now.iter().map(Arg::variable).collect::<Vec<_>>();
         let odd = names.iter().find_map(|name| odd_name(name));
         read.extend(code! {[odd, values, crate_name, outcome; names]

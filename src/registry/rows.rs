@@ -312,6 +312,11 @@ impl MetaField {
         }
     }
 
+    /// Whether it has any.
+    pub(crate) fn has_args(&self) -> bool {
+        self.args.is_some()
+    }
+
     pub fn set_args(&mut self, args: IndexMap<Text, MetaInputValue>) {
         self.args = (!args.is_empty()).then(|| Box::new(args));
     }

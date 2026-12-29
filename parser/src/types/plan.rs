@@ -203,16 +203,22 @@ pub struct PlannedField {
     /// Whether the field may be `null`: then it is when there is an error in
     /// it, and otherwise the object it is in fails with it.
     pub nullable: bool,
+    /// Whether it has arguments that its resolver may read, or there is no telling.
+    pub takes: bool,
     /// How many types of objects there may be in it: those that the type it has
     /// in the schema stands for. Zero if there is no telling, as for a Rust type
     /// that is not from the macros and may give any object.
-    pub types: usize,
+    pub types: u32,
     /// See [`PlannedField::settled`].
     pub settled: Settled,
     /// Which extensions of the schema do not want to be told of the field. Half of
     /// the bits say which were asked.
     pub unwanted: AtomicU64,
 }
+
+// Each object goes over these. With one word more it takes longer for every field.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(size_of::<PlannedField>() <= 216);
 
 #[cfg(feature = "grow-stack")]
 impl Made {
@@ -293,14 +299,14 @@ impl PlannedField {
     fn settle(&self) -> Option<bool> {
         let plans = &self.field.node.selection_set.node.plans;
         let mut all = Some(true);
-        let mut types = 0;
+        let mut types = 0_u32;
         for (at, plan) in plans.iter().enumerate() {
             // Two Rust types may share a name.
             let seen = plans
                 .iter()
                 .take(at)
                 .any(|it| it.type_name == plan.type_name);
-            types += usize::from(!seen);
+            types = types.saturating_add(u32::from(!seen));
             match plan.settled.find(|| plan.settle()) {
                 Some(true) => {}
                 Some(false) => return Some(false),
@@ -510,7 +516,7 @@ mod tests {
         assert!(plans.clone().get_or_build(0, || Err(())).is_err());
     }
 
-    fn field(source: Source, types: usize) -> PlannedField {
+    fn field(source: Source, types: u32) -> PlannedField {
         let operation = crate::parse_query("{ a { b } }").unwrap();
         let (_, operation) = operation.operations.iter().next().unwrap();
         let Selection::Field(field) = &operation.node.selection_set.node.items[0].node else {
@@ -525,6 +531,7 @@ mod tests {
             guard: false,
             guard_once: false,
             nullable: false,
+            takes: false,
             types,
             settled: Settled::default(),
             unwanted: AtomicU64::new(0),

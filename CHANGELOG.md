@@ -77,7 +77,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   | Limit | Before | Now | To restore it |
   | --- | --- | --- | --- |
   | Length of a response | 256 MiB | 64 MiB | `SchemaBuilder::limit_response_bytes(256 * 1024 * 1024)` |
-  | Input values that a request reads | 10,000,000 | 250,000 | `SchemaBuilder::limit_input_values(10_000_000)` |
+  | Input values that resolvers hold at once | 10,000,000, of all that a request read | 250,000 | `SchemaBuilder::limit_input_values(10_000_000)` |
   | Selections of an operation | 250,000 | 50,000 | `SchemaBuilder::limit_selections(250_000)` |
   | Errors of fields in a response | 100,000 | 10,000 | `SchemaBuilder::limit_execution_errors(100_000)` |
   | Values in the JSON of a request or a message, and in the `map` of an upload | 1,000,000 | 250,000 | `RequestOptions::max_json_values(1_000_000)` |
@@ -85,6 +85,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The setters are the same for a dynamic schema. Three limits are new: for nested
   selections, for the items of a document and for what waits at once. They are described
   below.
+- `limit_input_values` is for the values that resolvers hold at the same time. What the
+  arguments of a field take is there for others again once its resolver is done. It was for
+  all that a request ever read, so 10,000 rows with 25 fields that have an argument each
+  reached 250,000. Now such a request counts one argument at a time, unless its resolvers
+  wait. One that was refused may be answered, and none is refused that was not. A list in a
+  variable that is read for each of many rows takes the time for that, and the memory of
+  those that are there at once: use `limit_complexity` or `limit_depth` for the work of a
+  request. The check of the variables and the validation count for themselves, each up to
+  the same number. `LimitUsage::used` and the report of `LimitReport` have the most that
+  were held at once.
 - `limit_recursive_depth` counts fields only: one in a fragment is as deep as with the
   fragment written out. The default is still 32. Fragments counted as a level each, so a
   client with a fragment for each of its components was refused with far fewer fields.
@@ -580,8 +590,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and for the errors of validation.
 - `limit_input_values` counts all arguments that the fields read. One that takes less than
   16 values was not counted at all, so a list of 14 numbers, or a text of 900 bytes, could
-  be read for any number of objects. A schema that sets a low limit may refuse requests that
-  it did not: a number in an argument now counts 1 for each object whose field has it.
+  be held for any number of objects. A schema that sets a low limit may refuse requests that
+  it did not: a number in an argument now counts 1 for each resolver that has it and waits.
 - Once a request read as many input values as `limit_input_values` allows, no further list
   or object is looked at for its size. Each field that had such a variable as an argument
   went through all of it, only to be refused. The complexity is not calculated any further

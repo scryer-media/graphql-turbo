@@ -20,7 +20,7 @@ pub(crate) struct LimitsUsed {
     /// `None` if the request came with a document that somebody else parsed.
     pub(crate) items: Option<usize>,
     /// The most that one of the steps read which each may read as many: the check of the
-    /// variables, the validation, and the fields.
+    /// variables, the validation, and the fields, of which it is the most held at once.
     pub(crate) input_values: usize,
     pub(crate) execution_errors: usize,
     pub(crate) response_bytes: usize,
@@ -84,7 +84,9 @@ impl<'a> LimitUsage<'a> {
     /// document that was parsed before the request came to the schema, and for the document
     /// as a whole if an extension answered in place of the validation.
     ///
-    /// The input values are those beyond the ones that the request has itself.
+    /// The input values are the most that resolvers held at once, or that the check of the
+    /// variables or the validation went through if that is more. They are those beyond the
+    /// ones that the request has itself.
     #[must_use]
     pub fn used(&self, kind: LimitKind) -> Option<usize> {
         let measured = self.used.measured.as_ref();

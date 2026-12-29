@@ -144,7 +144,11 @@ async fn an_argument_is_refused_where_its_value_is() {
 async fn one_value_too_many_is_refused_where_it_is() {
     let all = || {
         Field::new("all", TypeRef::named(TypeRef::INT), |_| {
-            FieldFuture::from_value(None)
+            // All of them hold their arguments at once.
+            FieldFuture::new(async {
+                tokio::task::yield_now().await;
+                Ok(None::<Value>)
+            })
         })
         .argument(InputValue::new("of", TypeRef::named_list(TypeRef::INT)))
     };

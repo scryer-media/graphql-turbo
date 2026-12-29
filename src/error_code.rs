@@ -180,7 +180,7 @@ wire_names! {
     /// [`SelectionField`](crate::SelectionField), than there is room for in what
     /// `limit_response_bytes` allows. The extensions have the `limit`.
     TooManyLookaheadSelections = "TOO_MANY_LOOKAHEAD_SELECTIONS",
-    /// The arguments of a request take more values than `limit_input_values`
+    /// The arguments of a request take more values at once than `limit_input_values`
     /// allows. The extensions have the `limit`.
     TooManyInputValues = "TOO_MANY_INPUT_VALUES",
     /// The JSON of a request has more values than `max_json_values` allows. The

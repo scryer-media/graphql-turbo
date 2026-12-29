@@ -29,8 +29,8 @@ use crate::{
     Error, ErrorCode, InputType, InputValueError, Lookahead, Name, OutputType, PathSegment, Pos,
     Positioned, Response, Result, ServerError, ServerResult, UploadValue, Value,
     budget::{
-        Answer, Batch, Charged, Counters, Meter, Peers, Requested, Values, connection::Answering,
-        text_weight,
+        Answer, Batch, Charged, Counters, HeldValues, Meter, Peers, Requested, ValueMeter, Values,
+        connection::Answering, text_weight,
     },
     document_cache::Prepared,
     error::{InputErrorParts, input_server_error},
@@ -224,6 +224,44 @@ impl QueryEnv {
         self.meter().counters
     }
 
+    /// Whoever reads arguments next holds none yet.
+    #[inline]
+    pub(crate) fn begin_values(&self) {
+        self.answer().counters.begin_values();
+    }
+
+    /// Counts a value of that weight, which is lent to a resolver. `false` if there may not
+    /// be as many values. With `FIRST` the resolver holds no others.
+    #[inline]
+    pub(crate) fn lend<const FIRST: bool>(&self, weight: usize) -> bool {
+        let counters = &self.answer().counters;
+        counters.add_as_before::<FIRST>(weight) || self.add_values(weight, FIRST)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn add_values(&self, count: usize, is_first: bool) -> bool {
+        if is_first {
+            self.begin_values();
+        }
+        self.values(&self.limits).add(count).is_some()
+    }
+
+    /// What resolvers hold of the request, and of its batch if it is in one.
+    #[cfg(test)]
+    pub(crate) fn held_values(&self) -> Vec<usize> {
+        let batch = self.0.peers.as_deref().and_then(Peers::batch);
+        let batch = batch.map(Batch::held_values);
+        let own = self.answer().counters.held_values();
+        std::iter::once(own).chain(batch).collect()
+    }
+
+    /// What was read since then, which counts for as long as there is what this gives.
+    pub(crate) fn hold_values(&self) -> HeldValues<'_> {
+        let batch = self.0.peers.as_deref().and_then(Peers::batch);
+        HeldValues::new(&self.answer().counters, batch)
+    }
+
     /// What the request counts for as long as it goes on.
     #[inline]
     pub(crate) fn requested(&self) -> &Requested {
@@ -266,7 +304,7 @@ impl QueryEnv {
     #[inline(never)]
     fn tell_limits_used(&self, used: &LimitsUsed) {
         let meter = self.meter();
-        let values = meter.values(self.limits.input_values, &self.variables);
+        let values = self.values(&self.limits);
         let batch = self.0.peers.as_deref().and_then(Peers::batch);
         let batch = batch.map(Batch::document_totals);
         let (selections, items) = batch.unwrap_or_default();
@@ -823,7 +861,14 @@ impl QueryEnv {
 
     #[inline]
     pub(crate) fn values(&self, limits: &Limits) -> Values<'_> {
-        self.meter().values(limits.input_values, &self.variables)
+        let requested = &self.0.requested;
+        let counters = &self.answer().counters;
+        let batch = self.0.peers.as_deref().and_then(Peers::batch);
+        let meter = match batch {
+            Some(batch) => batch.value_meter(counters),
+            None => ValueMeter::new(counters, requested),
+        };
+        meter.values(limits.input_values, &self.variables)
     }
 
     fn resolve_input_value(

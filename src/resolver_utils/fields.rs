@@ -339,8 +339,19 @@ struct LateField<'a> {
 #[derive(Clone, Copy)]
 struct Plain<'a> {
     ctx: &'a Context<'a>,
-    /// See [`PlannedField::nullable`].
-    nullable: bool,
+    /// Few need it, so it is only looked at then.
+    planned: &'a PlannedField,
+}
+
+impl<'a> Plain<'a> {
+    /// Its resolver was just called and has to wait. From here on it holds its arguments.
+    #[inline]
+    fn waits(self, future: Waiting<'a>) -> Waiting<'a> {
+        if self.planned.takes {
+            return future.holds(self.ctx);
+        }
+        future
+    }
 }
 
 /// What there is to do for a field with a resolver that nothing was done for yet.
@@ -408,15 +419,15 @@ fn call_plain<'a, F: Form>(
         return Ok(match Pin::new(future).poll(cx) {
             Poll::Ready(result) => Ok(Came::Returned(result, plain)),
             Poll::Pending => match call.into_waiting() {
-                Some(future) => Err(future),
+                Some(future) => Err(plain.waits(future)),
                 None => Ok(Came::Value(Value::Null)),
             },
         });
     }
     Ok(Ok(match call.start(plain.ctx) {
         Ok(Started::Returned(result)) => Came::Returned(result, plain),
-        Ok(Started::Waits(future)) => return Ok(Err(future)),
-        Err(err) => Came::Value(failed(plain.ctx, plain.nullable, err)?),
+        Ok(Started::Waits(future)) => return Ok(Err(plain.waits(future))),
+        Err(err) => Came::Value(failed(plain.ctx, plain.planned.nullable, err)?),
     }))
 }
 
@@ -485,7 +496,7 @@ impl<'a> Came<'a> {
             Self::Returned(result, plain) => (result, plain),
             Self::Value(value) => return Ok(Ok(value)),
         };
-        let Plain { ctx, nullable } = plain;
+        let (ctx, nullable) = (plain.ctx, plain.planned.nullable);
         let returned = match result {
             Ok(returned) => returned,
             Err(err) => return failed(ctx, nullable, resolver_error(ctx, err)).map(Ok),
@@ -535,7 +546,7 @@ fn start_plain<'a, F: Form>(
     }
     match call.start(plain.ctx) {
         Ok(Started::Returned(result)) => write_result(result, plain, scope, out),
-        Ok(Started::Waits(future)) => Ok(Some(Resolver::Called(future, plain))),
+        Ok(Started::Waits(future)) => Ok(Some(Resolver::Called(plain.waits(future), plain))),
         Err(err) => write_failed(plain, err, out),
     }
 }
@@ -562,7 +573,7 @@ fn write_result<'a>(
             Ok(Some(Resolver::Whole(finish_field(
                 returned,
                 ctx,
-                plain.nullable,
+                plain.planned.nullable,
             ))))
         }
         Ok(Some(Rest::Items(items))) => {
@@ -570,7 +581,7 @@ fn write_result<'a>(
                 out: out.split_off(mark),
                 items,
             };
-            let future = finish_list(returned, begun, ctx, plain.nullable);
+            let future = finish_list(returned, begun, ctx, plain.planned.nullable);
             Ok(Some(Resolver::Whole(future)))
         }
         Err(err) => {
@@ -587,7 +598,7 @@ fn write_failed<'a>(
     err: ServerError,
     out: &mut JsonWriter,
 ) -> ServerResult<Option<Resolver<'a>>> {
-    out.put(failed(plain.ctx, plain.nullable, err)?);
+    out.put(failed(plain.ctx, plain.planned.nullable, err)?);
     Ok(None)
 }
 
@@ -1315,6 +1326,7 @@ impl<'a> Fields<'a> {
 
     /// Resolves the fields that the object holds and that are not in the text yet, up to
     /// the next one that has to wait.
+    #[inline(always)]
     fn start_held<F: Form>(
         &mut self,
         next: &mut Next<'_>,
@@ -1737,8 +1749,7 @@ impl<'a, F: Form> Set<'a, F> {
             && let Some(ctx) = contexts.next()
             && let Some(part) = part_of::<F>(self.object, planned)
         {
-            let nullable = planned.nullable;
-            return Begin::Plain(part, slot, Plain { ctx, nullable });
+            return Begin::Plain(part, slot, Plain { ctx, planned });
         }
         Begin::Whole(self.resolve(planned))
     }

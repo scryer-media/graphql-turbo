@@ -44,6 +44,8 @@ impl Query {
     }
 
     async fn count(&self, numbers: Vec<i32>) -> usize {
+        // It holds its argument while the others are asked.
+        tokio::task::yield_now().await;
         numbers.len()
     }
 
@@ -75,6 +77,7 @@ macro_rules! both {
             .field(
                 dynamic::Field::new("count", int(), |ctx| {
                     FieldFuture::new(async move {
+                        tokio::task::yield_now().await;
                         let numbers = ctx.args.try_get("numbers")?.list()?.len();
                         Ok(Some(Value::from(numbers)))
                     })

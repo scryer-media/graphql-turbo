@@ -31,13 +31,14 @@ impl Work {
     pub fn called(ctx: &Context<'_>, values: usize) {
         let work = ctx.data_unchecked::<Self>();
         work.0.calls.fetch_add(1, Ordering::Relaxed);
-        work.0.values.fetch_add(values, Ordering::Relaxed);
+        work.0.values.fetch_max(values, Ordering::Relaxed);
     }
 
     pub fn calls(&self) -> usize {
         self.0.calls.load(Ordering::Relaxed)
     }
 
+    /// The most that a resolver got. None that gets some waits, so no others are there then.
     pub fn values(&self) -> usize {
         self.0.values.load(Ordering::Relaxed)
     }

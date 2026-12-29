@@ -17,7 +17,7 @@ use crate::{
     QueryPathSegment, SchemaEnv, ServerError, ServerResult, Value,
     budget::{CHARGED_ALONE, CHARGED_AT_ONCE, Counters, Kept, KeptText, Requested, Selected},
     context::{QueryEnv, is_same_name},
-    hash::{HashMap, IndexSet},
+    hash::HashMap,
     merged_fields::difference,
     parser::{
         types::{Field, Selection, SelectionSet, TypeCondition},
@@ -343,6 +343,7 @@ impl<'a> WriteScope<'a> {
             }
             let field = ty.and_then(|ty| ty.field_by_name(&planned.field.node.name.node));
             planned.nullable = field.is_some_and(|field| !field.ty().ends_with('!'));
+            planned.takes = field.is_none_or(MetaField::has_args);
             planned.types = field.map_or(0, |field| self.types_in(field));
             planned.moves = fields.last().map_or(&[][..], |last| &last.parts) != &*planned.parts;
             fields.push(planned);
@@ -501,7 +502,7 @@ impl<'a> WriteScope<'a> {
     /// How many types of objects there may be in a field. Zero if there is no
     /// telling: if the objects may be of others, or if a name may stand for
     /// several Rust types.
-    fn types_in(self, field: &MetaField) -> usize {
+    fn types_in(self, field: &MetaField) -> u32 {
         let registry = &self.schema_env.registry;
         let name = MetaTypeName::concrete_typename(field.ty());
         let shared = &registry.ignore_name_conflicts;
@@ -513,7 +514,8 @@ impl<'a> WriteScope<'a> {
             Some(ty) => ty
                 .possible_types()
                 .filter(|types| !types.iter().any(|name| shared.contains(name)))
-                .map_or(0, IndexSet::len),
+                .and_then(|types| u32::try_from(types.len()).ok())
+                .unwrap_or(0),
             None => 0,
         }
     }
@@ -662,6 +664,7 @@ fn plan_field(
         guard: false,
         guard_once: false,
         nullable: false,
+        takes: true,
         types: 0,
         settled: Settled::default(),
         unwanted: AtomicU64::new(0),

@@ -1044,7 +1044,7 @@ async fn call_field<'a>(
     let Some(part) = any_part_of(object, planned) else {
         return run_named(object, ctx, told).await.map(Called::Done);
     };
-    let returned = call_slot(part, found, slot, planned.guard, ctx).await?;
+    let returned = call_slot(part, found, slot, planned.guard, planned.takes, ctx).await?;
     Ok(Called::Returned(returned, matches!(found, Found::Batch)))
 }
 
@@ -1061,21 +1061,44 @@ fn query_field_on_heap<'a>(
 }
 
 /// Calls what gives the field at a slot. Every guard of a field that is not resolved
-/// for many objects at once is asked here, before anything else is done.
+/// for many objects at once is asked here, before anything else is done. `takes` is whether
+/// there may be arguments to read.
 async fn call_slot<'a>(
     object: ObjectRef<'a>,
     found: Found,
     slot: u16,
     guard: bool,
+    takes: bool,
     ctx: &'a Context<'a>,
 ) -> ServerResult<Returned<'a>> {
     if guard {
-        object.guard(slot, ctx).wait(ctx).await?;
+        ask_guard(object, slot, takes, ctx).wait(ctx).await?;
     }
-    match found {
-        Found::Held => Ok(Returned::view(object.held(slot))),
-        Found::Quick | Found::Call => object.call(slot, ctx).wait(ctx).await,
-        Found::Batch => object.batch(slot, &[], ctx).wait(ctx).await,
+    let call = || match found {
+        Found::Held => Call::none(),
+        Found::Quick | Found::Call => object.call(slot, ctx),
+        Found::Batch => object.batch(slot, &[], ctx),
+    };
+    let call = match found {
+        Found::Held => return Ok(Returned::view(object.held(slot))),
+        _ if takes => Call::holding(ctx, call),
+        _ => call(),
+    };
+    call.wait(ctx).await
+}
+
+/// Asks the guard of a field. `takes` is as in [`call_slot`].
+pub(super) fn ask_guard<'a>(
+    object: ObjectRef<'a>,
+    slot: u16,
+    takes: bool,
+    ctx: &'a Context<'a>,
+) -> Call<'a> {
+    let ask = || object.guard(slot, ctx);
+    if takes {
+        Call::guard_holding(ctx, ask)
+    } else {
+        ask()
     }
 }
 
@@ -1144,7 +1167,7 @@ fn run_named<'a>(
                     Ok(None) | Err(_) => return Ok(None),
                 }
             }
-            let returned = call_slot(part, place.found, place.slot, place.guard, ctx).await?;
+            let returned = call_slot(part, place.found, place.slot, place.guard, true, ctx).await?;
             let batch = matches!(place.found, Found::Batch);
             return resolve_called!(returned, batch, ctx, told).map(Some);
         }
@@ -1181,7 +1204,16 @@ pub(crate) fn resolve_entity<'a>(
     params: &'a IndexMap<Name, Value>,
 ) -> BoxFieldResult<'a> {
     Box::pin(async move {
-        if let Some(call) = object.find_entity(ctx, typename, params) {
+        let mut found = true;
+        let call = Call::holding(ctx, || {
+            object
+                .find_entity(ctx, typename, params)
+                .unwrap_or_else(|| {
+                    found = false;
+                    Call::none()
+                })
+        });
+        if found {
             let returned = call.wait(ctx).await?;
             return finish(returned, ctx, None).await.map(Some);
         }
@@ -1314,8 +1346,12 @@ fn in_directives<'a>(
                 query_env: ctx_field.query_env,
                 execute_data: ctx_field.execute_data,
             };
+            ctx_field.query_env.begin_values();
             let directive_instance = directive_factory.create(&ctx_directive, &directive.node)?;
+            // It has them until the field is done.
+            let held = ctx_field.query_env.hold_values();
             resolve_fut = Box::pin(async move {
+                let _held = held;
                 directive_instance
                     .resolve_field(ctx_field, &mut resolve_fut)
                     .await

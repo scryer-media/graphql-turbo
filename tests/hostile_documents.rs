@@ -48,7 +48,7 @@ struct Bounds {
     peak: usize,
     /// Of resolvers.
     calls: usize,
-    /// The input values that resolvers get.
+    /// The input values that resolvers have at once.
     values: usize,
 }
 

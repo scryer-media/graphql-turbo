@@ -27,7 +27,6 @@ use std::{
     task::{Context, Poll},
 };
 
-#[cfg(feature = "dynamic-schema")]
 use super::output::Fallible;
 use super::{
     output::{Call, Output, Returned, Viewed, Wait, Waiter},
@@ -953,7 +952,6 @@ where
 }
 
 /// The same for one whose result is made into what is in the response.
-#[cfg(feature = "dynamic-schema")]
 pub(crate) fn pin_waiter<'a>(
     future: impl Wait<'a, Fallible> + Send + 'a,
 ) -> Pinned<Waiter<'a, Fallible>> {
