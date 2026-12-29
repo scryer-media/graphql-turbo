@@ -115,7 +115,7 @@ mod websocket {
         time::Duration,
     };
 
-    use axum::Router;
+    use axum::{Router, extract::State, routing::get};
     use graphql_turbo::{
         Value,
         http::{OriginPolicy, RequestOptions, WebSocketOptions},
@@ -149,7 +149,10 @@ mod websocket {
     /// Sends messages to a server that has the service, and has one answer to each.
     /// Without messages it waits for the first one of the server.
     async fn exchange(service: GraphQLSubscription, sent: &[&str]) -> Vec<(u8, Vec<u8>)> {
-        let app = Router::new().route_service("/ws", service);
+        exchange_with(Router::new().route_service("/ws", service), sent).await
+    }
+
+    async fn exchange_with(app: Router, sent: &[&str]) -> Vec<(u8, Vec<u8>)> {
         let (mut client, server, answer) = open(app, &["x-user: a"]).await;
         assert!(answer.starts_with("HTTP/1.1 101"), "{answer:?}");
 
@@ -249,6 +252,26 @@ mod websocket {
                 text(r#"{"type":"next","id":"1","payload":{"data":{"who":"a 7"}}}"#),
             ]
         );
+    }
+
+    /// The data of the handler and that of the service are both there.
+    #[tokio::test]
+    async fn a_handler_starts_a_connection_with_its_data() {
+        let handler = |State(service): State<GraphQLSubscription>, parts: Parts| async move {
+            let mut data = Data::default();
+            data.insert(Role("7".to_owned()));
+            service.start_with_data(parts, data).await
+        };
+        let app = Router::new()
+            .route("/ws", get(handler))
+            .with_state(service().request_data(user));
+        let sent = [
+            r#"{"type":"connection_init"}"#,
+            r#"{"type":"subscribe","id":"1","payload":{"query":"{ who }"}}"#,
+        ];
+        let received = exchange_with(app, &sent).await;
+        let expected = r#"{"type":"next","id":"1","payload":{"data":{"who":"a 7"}}}"#;
+        assert_eq!(received[1], (TEXT, expected.as_bytes().to_vec()));
     }
 
     /// The data of a connection marks all of its operations, and no other connection's.

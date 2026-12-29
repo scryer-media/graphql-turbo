@@ -3094,18 +3094,18 @@ GraphQLWebSocket::new(stream, schema, protocol).serve()
 # extern crate graphql_turbo_axum;
 # extern crate axum;
 # use std::time::Duration;
-# use axum::extract::ws::WebSocket;
+# use axum::{Extension, Router, extract::ws::WebSocket};
 # use graphql_turbo::Executor;
 use graphql_turbo::http::WebSocketOptions;
 use graphql_turbo_axum::{GraphQLProtocol, GraphQLWebSocket};
 
 async fn serve(stream: WebSocket, schema: impl Executor, protocol: GraphQLProtocol) {
-    let options = WebSocketOptions::default().connection_init_timeout(Duration::from_secs(10));
-    GraphQLWebSocket::new(stream, schema, protocol)
-        .options(&options)
-        .serve()
-        .await
+    GraphQLWebSocket::new(stream, schema, protocol).serve().await
 }
+
+let options = WebSocketOptions::default().connection_init_timeout(Duration::from_secs(10));
+// 这一层之前的路由中的提取器 `GraphQLProtocol` 会取得它们。
+let app: Router = Router::new().layer(Extension(options));
 ```
 
 ## 解析器

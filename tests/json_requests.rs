@@ -11,8 +11,8 @@ use graphql_turbo::http::{MultipartOptions, receive_body};
 use graphql_turbo::{
     futures_util::{FutureExt, Stream, StreamExt, stream},
     http::{
-        ClientMessage, RequestOptions, WebSocket, WebSocketProtocols, WsCloseCode, WsMessage,
-        parse_query_string, receive_batch_body, receive_json,
+        ClientMessage, RequestOptions, WebSocket, WebSocketOptions, WebSocketProtocols,
+        WsCloseCode, WsMessage, parse_query_string, receive_batch_body, receive_json,
     },
     *,
 };
@@ -669,8 +669,8 @@ pub async fn test_multipart_inside_multipart() {
 /// say.
 fn talk(protocol: WebSocketProtocols, messages: Vec<String>) -> Vec<WsMessage> {
     let messages = stream::iter(messages).chain(stream::pending());
-    let mut socket = WebSocket::new(schema(), messages, protocol)
-        .on_ping(|_, payload| async move { Ok(payload) });
+    let options = WebSocketOptions::default().on_ping(|_, payload| async move { Ok(payload) });
+    let mut socket = WebSocket::new(schema(), messages, protocol).options(&options);
     let mut answers = Vec::new();
     while let Some(Some(answer)) = socket.next().now_or_never() {
         answers.push(answer);

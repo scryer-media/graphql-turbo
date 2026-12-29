@@ -131,17 +131,19 @@ pub async fn test_subscription_ws_transport_with_token() {
     let schema = Schema::new(Query, EmptyMutation, Subscription).unwrap();
     let (mut tx, rx) = mpsc::unbounded();
     let mut stream = http::WebSocket::new(schema.clone(), rx, WebSocketProtocols::GraphQLWS)
-        .on_connection_init(|value| async {
-            #[derive(serde::Deserialize)]
-            struct Payload {
-                token: String,
-            }
+        .options(
+            &http::WebSocketOptions::default().on_connection_init(|value| async {
+                #[derive(serde::Deserialize)]
+                struct Payload {
+                    token: String,
+                }
 
-            let payload: Payload = from_value(value).unwrap();
-            let mut data = Data::default();
-            data.insert(Token(payload.token));
-            Ok(data)
-        });
+                let payload: Payload = from_value(value).unwrap();
+                let mut data = Data::default();
+                data.insert(Token(payload.token));
+                Ok(data)
+            }),
+        );
 
     tx.send(
         serde_json::to_string(&value!({
@@ -269,11 +271,13 @@ async fn what_the_client_says_is_who_it_is() {
     let (tx, rx) = mpsc::unbounded();
     let mut socket = http::WebSocket::new(schema, rx, WebSocketProtocols::GraphQLWS)
         .connection_data(data)
-        .on_connection_init(|_| async {
-            let mut data = Data::default();
-            data.insert(2_u8);
-            Ok(data)
-        });
+        .options(
+            &http::WebSocketOptions::default().on_connection_init(|_| async {
+                let mut data = Data::default();
+                data.insert(2_u8);
+                Ok(data)
+            }),
+        );
     for message in [
         r#"{"type":"connection_init"}"#,
         r#"{"type":"subscribe","id":"1","payload":{"query":"{ seen }"}}"#,
@@ -403,8 +407,10 @@ pub async fn test_subscription_init_error() {
 
     let schema = Schema::new(Query, EmptyMutation, Subscription).unwrap();
     let (mut tx, rx) = mpsc::unbounded();
-    let mut stream = http::WebSocket::new(schema, rx, WebSocketProtocols::GraphQLWS)
-        .on_connection_init(|_| async move { Err("Error!".into()) });
+    let mut stream = http::WebSocket::new(schema, rx, WebSocketProtocols::GraphQLWS).options(
+        &http::WebSocketOptions::default()
+            .on_connection_init(|_| async move { Err("Error!".into()) }),
+    );
 
     tx.send(
         serde_json::to_string(&value!({
@@ -871,7 +877,8 @@ pub async fn a_client_that_does_not_answer_a_ping_is_closed() {
     let schema = Schema::new(Query, EmptyMutation, Subscription).unwrap();
     let (mut tx, rx) = mpsc::unbounded();
     let mut stream = http::WebSocket::new(schema, rx, WebSocketProtocols::GraphQLWS)
-        .keepalive_interval(TokioTimer::default(), Duration::from_secs(3));
+        .options(&http::WebSocketOptions::default().keepalive_interval(Duration::from_secs(3)))
+        .start_timers(TokioTimer::default());
 
     tx.send(
         serde_json::to_string(&value!({
@@ -936,7 +943,8 @@ pub async fn each_message_of_the_client_counts_as_an_answer() {
     let schema = Schema::new(Query, EmptyMutation, Subscription).unwrap();
     let (mut tx, rx) = mpsc::unbounded();
     let mut stream = http::WebSocket::new(schema, rx, WebSocketProtocols::GraphQLWS)
-        .keepalive_interval(TokioTimer::default(), Duration::from_secs(3));
+        .options(&http::WebSocketOptions::default().keepalive_interval(Duration::from_secs(3)))
+        .start_timers(TokioTimer::default());
 
     tx.send(
         serde_json::to_string(&value!({
@@ -1021,11 +1029,11 @@ pub async fn test_on_ping() {
 
     let schema = Schema::new(Query, EmptyMutation, Subscription).unwrap();
     let (mut tx, rx) = mpsc::unbounded();
-    let mut stream = http::WebSocket::new(schema, rx, WebSocketProtocols::GraphQLWS).on_ping(
-        |_, payload| async move {
+    let mut stream = http::WebSocket::new(schema, rx, WebSocketProtocols::GraphQLWS).options(
+        &http::WebSocketOptions::default().on_ping(|_, payload| async move {
             assert_eq!(payload, Some(value!({"a": 1, "b": "abc"})));
             Ok(Some(value!({ "a": "abc", "b": 1 })))
-        },
+        }),
     );
 
     tx.send(
@@ -1167,7 +1175,10 @@ async fn test_messages_while_the_connection_is_not_accepted_yet() {
         (INIT.to_string(), 4429),
     ] {
         let (tx, socket) = connect(WebSocketProtocols::GraphQLWS);
-        let mut socket = socket.on_connection_init(|_| futures_util::future::pending());
+        let mut socket = socket.options(
+            &http::WebSocketOptions::default()
+                .on_connection_init(|_| futures_util::future::pending()),
+        );
         tx.unbounded_send(INIT.to_string()).unwrap();
         tx.unbounded_send(message).unwrap();
         assert_eq!(
@@ -1179,10 +1190,15 @@ async fn test_messages_while_the_connection_is_not_accepted_yet() {
     // The older protocol lets them wait.
     let (tx, socket) = connect(WebSocketProtocols::SubscriptionsTransportWS);
     let (accept, accepted) = futures_channel::oneshot::channel::<()>();
-    let mut socket = socket.on_connection_init(|_| async move {
-        accepted.await.map_err(|_| "not accepted")?;
-        Ok(Data::default())
+    let accepted = futures_util::FutureExt::shared(accepted);
+    let options = http::WebSocketOptions::default().on_connection_init(move |_| {
+        let accepted = accepted.clone();
+        async move {
+            accepted.await.map_err(|_| "not accepted")?;
+            Ok(Data::default())
+        }
     });
+    let mut socket = socket.options(&options);
     tx.unbounded_send(INIT.to_string()).unwrap();
     tx.unbounded_send(r#"{"type":"start","id":"1","payload":{"query":"{ value }"}}"#.to_string())
         .unwrap();
@@ -1213,7 +1229,7 @@ async fn test_connection_init_timeout() {
     ] {
         let start = tokio::time::Instant::now();
         let (tx, socket) = connect(protocol);
-        let mut socket = socket.connection_init_timeout(TokioTimer::default(), timeout);
+        let mut socket = socket.options(&http::WebSocketOptions::default().connection_init_timeout(timeout)).start_timers(TokioTimer::default());
         // Any other message changes nothing.
         tx.unbounded_send(r#"{"type":"pong"}"#.to_string()).unwrap();
         assert_eq!(socket.next().await, Some(refused));
@@ -1222,12 +1238,14 @@ async fn test_connection_init_timeout() {
 
         // The message counts, not when it is accepted.
         let (tx, socket) = connect(protocol);
-        let mut socket = socket
-            .connection_init_timeout(TokioTimer::default(), timeout)
+        let options = http::WebSocketOptions::default()
+            .connection_init_timeout(timeout)
+            .keepalive_interval(None)
             .on_connection_init(move |_| async move {
                 tokio::time::sleep(timeout * 2).await;
                 Ok(Data::default())
             });
+        let mut socket = socket.options(&options).start_timers(TokioTimer::default());
         tx.unbounded_send(INIT.to_string()).unwrap();
         assert_eq!(socket.next().await, text(ACK));
         assert!(
@@ -1298,7 +1316,10 @@ async fn test_keep_alive_messages_of_the_older_protocol() {
     let interval = Duration::from_secs(10);
     let start = tokio::time::Instant::now();
     let (tx, socket) = connect(WebSocketProtocols::SubscriptionsTransportWS);
-    let mut socket = socket.keepalive_interval(TokioTimer::default(), interval);
+    let options = http::WebSocketOptions::default()
+        .keepalive_interval(interval)
+        .connection_init_timeout(None);
+    let mut socket = socket.options(&options).start_timers(TokioTimer::default());
     assert!(
         tokio::time::timeout(interval * 2, socket.next())
             .await
@@ -1345,7 +1366,7 @@ async fn a_connection_has_so_many_operations_at_once() {
             let (tx, rx) = mpsc::unbounded();
             let mut stream = http::WebSocket::new(schema, rx, protocol);
             if let Some(set) = set {
-                stream = stream.max_operations(set);
+                stream = stream.options(&http::WebSocketOptions::default().max_operations(set));
             }
             let (subscribe, stop) = match protocol {
                 WebSocketProtocols::GraphQLWS => ("subscribe", "complete"),
@@ -1430,7 +1451,8 @@ async fn the_operations_of_a_connection_have_a_size_together() {
     // 8 MiB each, whatever the size of a value is with the features of this build: two
     // have room, and a third has not.
     let values = (8 << 20) / size_of::<Value>();
-    let mut stream = stream.max_operations_size(20 << 20);
+    let mut stream =
+        stream.options(&http::WebSocketOptions::default().max_operations_size(20 << 20));
     stream.next().await.unwrap();
     for id in 0..5 {
         send(subscribe(id, values));
@@ -1454,7 +1476,7 @@ async fn the_operations_of_a_connection_have_a_size_together() {
 
     // One alone may have any size that a message can have.
     let (send, stream) = connect();
-    let mut stream = stream.max_operations_size(1);
+    let mut stream = stream.options(&http::WebSocketOptions::default().max_operations_size(1));
     stream.next().await.unwrap();
     send(subscribe(0, 1_000));
     send(subscribe(1, 1_000));
@@ -1479,7 +1501,8 @@ async fn a_connection_can_have_any_number_of_operations_one_after_the_other() {
     let schema = Schema::new(AnyQuery, EmptyMutation, EmptySubscription).unwrap();
     let (tx, rx) = mpsc::unbounded();
     let protocol = WebSocketProtocols::GraphQLWS;
-    let mut stream = http::WebSocket::new(schema, rx, protocol).max_operations(2);
+    let mut stream = http::WebSocket::new(schema, rx, protocol)
+        .options(&http::WebSocketOptions::default().max_operations(2));
     let send = |message: Value| {
         tx.unbounded_send(serde_json::to_string(&message).unwrap())
             .unwrap();
@@ -1646,7 +1669,8 @@ async fn a_client_that_went_silent_is_closed() {
         let schema = Schema::new(Query, EmptyMutation, Subscription).unwrap();
         let (tx, rx) = mpsc::unbounded();
         let mut socket = http::WebSocket::new(schema, rx, WebSocketProtocols::GraphQLWS)
-            .keepalive_interval(TokioTimer::default(), Duration::from_secs(3));
+            .options(&http::WebSocketOptions::default().keepalive_interval(Duration::from_secs(3)))
+            .start_timers(TokioTimer::default());
         tx.unbounded_send(r#"{"type":"connection_init"}"#.to_string())
             .unwrap();
         assert!(matches!(socket.next().await, Some(WsMessage::Text(_))));

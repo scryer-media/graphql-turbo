@@ -73,6 +73,29 @@ The function is called for each request of a batch. It cannot wait. To look up a
 
 `GraphQL` and `GraphQLSubscription` are services. A handler of your own does the same with the extractors `GraphQLRequest`, `GraphQLBatchRequest` and `GraphQLProtocol`, and can do more. [Quickstart](quickstart.md) has one. Prefer the services where they are enough: axum compiles a handler anew for its types, in the crate of your server.
 
+A handler that only has data of its own for a WebSocket, like a session that it waited for, starts the connection of a `GraphQLSubscription`:
+
+```rust
+# extern crate graphql_turbo;
+# extern crate graphql_turbo_axum;
+# extern crate axum;
+# use axum::{extract::State, http::request::Parts, response::Response};
+# use graphql_turbo::Data;
+# use graphql_turbo_axum::GraphQLSubscription;
+# struct Session;
+# async fn session(_: &Parts) -> Result<Session, Response> { Ok(Session) }
+async fn subscribe(
+    State(subscriptions): State<GraphQLSubscription>,
+    parts: Parts,
+) -> Result<Response, Response> {
+    let mut data = Data::default();
+    data.insert(session(&parts).await?);
+    Ok(subscriptions.start_with_data(parts, data).await)
+}
+```
+
+With `GraphQLProtocol` and `GraphQLWebSocket` a handler upgrades the connection itself. The extractor has the checks of `GraphQLSubscription`, and takes the `WebSocketOptions` from a layer `axum::Extension(options)`. A handler that makes the options for each request calls `GraphQLProtocol::accept` with them.
+
 ## Options
 
 [HTTP requests](http_requests.md) says which requests are accepted, what limits they have, and which status and content type a response gets. `RequestOptions` changes these. The extractors take them from the layer `graphql_turbo_axum::GraphQLOptions(options)`, on a route or on the router, and the service has a method:

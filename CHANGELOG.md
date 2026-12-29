@@ -151,8 +151,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   pages have another origin than the server, or a proxy changes `Host`, set the origins
   with `WebSocketOptions::origin_policy(OriginPolicy::listed(["https://example.com"])?)`,
   or `OriginPolicy::any()` for a server that does not go by cookies. Clients that send no
-  `Origin` are accepted as before. A handler that makes a `GraphQLWebSocket` itself
-  calls `OriginPolicy::check`.
+  `Origin` are accepted as before.
+- axum: the extractor `GraphQLProtocol` checks a request like `GraphQLSubscription` does. It
+  refuses a web page of another origin with status 403, and a server that stops with 503. It
+  takes the `WebSocketOptions` from a layer `axum::Extension(options)`, and a handler can call
+  `GraphQLProtocol::accept(&parts, &options)` in place of it. The `GraphQLWebSocket` made of
+  it has these options. So `GraphQLWebSocket::options`, `on_connection_init` and `on_ping`
+  are removed: set the callbacks in the options, where they are `Fn` and not `FnOnce`. The
+  rejection is a `rejection::WebSocketRejection` in place of a `StatusCode`, and
+  `GraphQLProtocol` is not `Copy`, `Clone` or `PartialEq`.
+- axum: `GraphQLSubscription::start` and `start_with_data` open a connection in a handler,
+  with data that the handler has, as in actix-web.
+- `http::WebSocketOptions::accept` returns an `AcceptedWebSocket`, and
+  `WebSocketConnection::new(executor, accepted)` takes it. It has the `protocol()`, the
+  `max_frame_size()` and the `read_buffer_size()` to tell the server, which were
+  `WebSocketOptions::frame_limit` and `read_buffer`. `WebSocketConnection` has no `options`,
+  `on_connection_init` and `on_ping`, as it has the options that it was accepted with.
+- `http::WebSocket::options` takes the `WebSocketOptions` in place of `on_connection_init`,
+  `on_ping`, `max_operations`, `max_operations_size`, `connection_init_timeout` and
+  `keepalive_interval`. `start_timers(timer)` starts the last two. The callbacks are `Fn` and
+  not `FnOnce`.
 - axum, actix-web: a WebSocket message that a client sends as one frame has at most 1 MiB,
   and the connection ends for a larger one. With axum it could have 16 MiB. A message of
   several frames can have `max_json_size`, which is 16 MiB. If your clients send longer
@@ -192,7 +210,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   operation is accepted. Then a WebSocket is closed with the code 1001, and a `multipart/mixed`
   body ends with a last part that has the error `SERVER_SHUTTING_DOWN`. Pass it to
   `WebSocketOptions::shutdown` and to `RequestOptions::shutdown`, and await its `close`
-  before the server is stopped. New are `ErrorCode::ServerShuttingDown`,
+  before the server is stopped. It waits for a WebSocket from when its request was accepted,
+  also if the client has no response yet. New are `ErrorCode::ServerShuttingDown`,
   `WsCloseCode::GoingAway` and `WebSocketRefusal::ShuttingDown`: a `match` over one of these
   needs an arm for it.
 - axum: `graphql-turbo-axum` needs axum 0.8.9 or later of 0.8. With the feature `ws` it
@@ -208,8 +227,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `GraphQLSubscription::options` takes: `on_connection_init`, `on_ping`,
   `connection_init_timeout`, `max_operations`, `max_operations_size`, `origin_policy` and
   `read_buffer_size` were methods of `GraphQLSubscription`. `keepalive_timeout` is
-  `keepalive_interval`. `GraphQLWebSocket` of axum has `options` too, and keeps `with_data`,
-  `on_connection_init` and `on_ping`.
+  `keepalive_interval`.
 - actix-web: a `MultipartOptions` in `app_data` is not read. Put it into the
   `RequestOptions` there with `RequestOptions::multipart`.
 - axum: a client that names both WebSocket protocols gets `graphql-transport-ws`, as with
@@ -2601,8 +2619,6 @@ Documents that are read differently:
   a handler itself, whose output is a `Result<HttpResponse, Error>`, and `start`
   borrows it. Its callbacks are `Fn` and `Sync`, as in
   axum; they were `FnOnce`. `start_with_data` takes the place of `with_data`.
-  The callbacks of `http::WebSocket` and `GraphQLWebSocket`, which are for one
-  connection, are `FnOnce` as before.
 - `Request::conditional` takes the headers of a `GET` request for
   `RequestOptions::conditional_get`.
 - `GraphQLRejection` of the axum integration holds an `http::RequestRefusal`, and

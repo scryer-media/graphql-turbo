@@ -20,7 +20,7 @@ use std::{
 use futures_channel::mpsc::{UnboundedSender, unbounded};
 use futures_util::{Stream, StreamExt, stream, stream::BoxStream};
 use graphql_turbo::{
-    http::{WebSocket, WebSocketProtocols, WsMessage},
+    http::{WebSocket, WebSocketOptions, WebSocketProtocols, WsMessage},
     *,
 };
 
@@ -156,7 +156,8 @@ fn connect(protocol: WebSocketProtocols) -> Connection {
         .finish()
         .unwrap();
     let (send, receive) = unbounded::<String>();
-    let socket = WebSocket::new(schema, receive, protocol).max_operations(10);
+    let socket = WebSocket::new(schema, receive, protocol)
+        .options(&WebSocketOptions::default().max_operations(10));
     let mut connection = Connection {
         protocol,
         gates,

@@ -8,8 +8,10 @@
 //! the client took is given back.
 
 use std::{
+    future::Future,
     io::{self, Read, Write},
     pin::Pin,
+    task::ready,
 };
 
 use axum::{
@@ -27,7 +29,7 @@ use axum::{
 use bytes::Bytes;
 use graphql_turbo::{
     futures_util::task::{Context, Poll},
-    http::{WebSocketOptions, WebSocketProtocols, WsClosed, WsFrame, WsMessage, WsTransport},
+    http::{AcceptedWebSocket, WebSocketProtocols, WsClosed, WsFrame, WsMessage, WsTransport},
 };
 use hyper::{
     rt::{Read as _, ReadBuf, Write as _},
@@ -91,7 +93,7 @@ pub(crate) fn is_too_large(error: &Error) -> bool {
     matches!(error, Error::Capacity(CapacityError::MessageTooLong { .. }))
 }
 
-/// A socket that was accepted.
+/// A socket that was accepted. It waits until the client has the response.
 pub(crate) struct Socket {
     stream: Stream,
     context: WebSocketContext,
@@ -104,13 +106,13 @@ pub(crate) struct Socket {
 
 impl Socket {
     pub(crate) fn new(
-        upgraded: Upgraded,
-        options: &WebSocketOptions,
+        upgrade: OnUpgrade,
+        accepted: &AcceptedWebSocket,
         max_json_size: usize,
     ) -> Self {
-        let max_frame_size = options.frame_limit();
+        let max_frame_size = accepted.max_frame_size();
         let config = WebSocketConfig::default()
-            .read_buffer_size(options.read_buffer())
+            .read_buffer_size(accepted.read_buffer_size())
             // A frame goes out at once, and not together with the next one.
             .write_buffer_size(0)
             .max_write_buffer_size(MAX_WAITING)
@@ -120,9 +122,9 @@ impl Socket {
             .max_message_size(Some(max_json_size.saturating_add(max_frame_size)));
         Self {
             stream: Stream {
-                upgraded,
+                upgrade: Upgrade::Waiting(upgrade),
                 position: Position::default(),
-                buffer_size: options.read_buffer() as u64,
+                buffer_size: accepted.read_buffer_size() as u64,
                 has_grown: false,
             },
             context: WebSocketContext::new(Role::Server, Some(config)),
@@ -232,9 +234,31 @@ impl WsTransport for Socket {
     }
 }
 
+/// The connection of a request, which is there once the client has the response.
+enum Upgrade {
+    Waiting(OnUpgrade),
+    Done(Upgraded),
+}
+
+impl Upgrade {
+    /// It is an error if the client is gone before.
+    fn poll(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<Pin<&mut Upgraded>>> {
+        if let Self::Waiting(upgrade) = self {
+            match ready!(Pin::new(upgrade).poll(cx)) {
+                Ok(upgraded) => *self = Self::Done(upgraded),
+                Err(error) => return Poll::Ready(Err(io::Error::other(error))),
+            }
+        }
+        match self {
+            Self::Done(upgraded) => Poll::Ready(Ok(Pin::new(upgraded))),
+            Self::Waiting(_) => Poll::Pending,
+        }
+    }
+}
+
 /// What the frames are read from and written to.
 struct Stream {
-    upgraded: Upgraded,
+    upgrade: Upgrade,
     position: Position,
     /// How many bytes the buffer to read into has at first.
     buffer_size: u64,
@@ -270,7 +294,7 @@ impl Read for Io<'_, '_> {
             most = usize::try_from(stream.position.missing()).map_or(most, |rest| rest.min(most));
         }
         let mut buffer = ReadBuf::new(buffer.get_mut(..most).unwrap_or_default());
-        let upgraded = Pin::new(&mut stream.upgraded);
+        let upgraded = or_would_block(stream.upgrade.poll(self.cx))?;
         or_would_block(upgraded.poll_read(self.cx, buffer.unfilled()))?;
         let read = buffer.filled();
         stream.position.advance(read);
@@ -285,11 +309,13 @@ impl Read for Io<'_, '_> {
 
 impl Write for Io<'_, '_> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        or_would_block(Pin::new(&mut self.stream.upgraded).poll_write(self.cx, bytes))
+        let upgraded = or_would_block(self.stream.upgrade.poll(self.cx))?;
+        or_would_block(upgraded.poll_write(self.cx, bytes))
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        or_would_block(Pin::new(&mut self.stream.upgraded).poll_flush(self.cx))
+        let upgraded = or_would_block(self.stream.upgrade.poll(self.cx))?;
+        or_would_block(upgraded.poll_flush(self.cx))
     }
 }
 

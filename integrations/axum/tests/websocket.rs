@@ -7,7 +7,14 @@
 
 use std::time::Duration;
 
-use axum::{Router, extract::WebSocketUpgrade, routing::get, serve::Listener};
+use axum::{
+    Extension, Router,
+    extract::{FromRequestParts, WebSocketUpgrade},
+    http::Request,
+    response::IntoResponse,
+    routing::get,
+    serve::Listener,
+};
 use futures_util::{Stream, StreamExt, stream};
 use graphql_turbo::{
     EmptyMutation, EmptySubscription, Object, Schema, Subscription,
@@ -95,6 +102,11 @@ async fn receive(client: &mut DuplexStream) -> String {
     String::from_utf8(text).unwrap()
 }
 
+const REQUEST: &str = "GET /ws HTTP/1.1\r\nhost: localhost\r\nconnection: upgrade\r\n\
+        upgrade: websocket\r\nsec-websocket-version: 13\r\n\
+        sec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
+        sec-websocket-protocol: graphql-transport-ws\r\n\r\n";
+
 /// Opens a connection, which the server has accepted then.
 async fn connect(server: &mpsc::UnboundedSender<DuplexStream>) -> DuplexStream {
     connect_over(server, 64 * 1024).await
@@ -104,11 +116,7 @@ async fn connect(server: &mpsc::UnboundedSender<DuplexStream>) -> DuplexStream {
 async fn connect_over(server: &mpsc::UnboundedSender<DuplexStream>, room: usize) -> DuplexStream {
     let (mut client, stream) = duplex(room);
     server.send(stream).unwrap();
-    let head = "GET /ws HTTP/1.1\r\nhost: localhost\r\nconnection: upgrade\r\n\
-        upgrade: websocket\r\nsec-websocket-version: 13\r\n\
-        sec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
-        sec-websocket-protocol: graphql-transport-ws\r\n\r\n";
-    client.write_all(head.as_bytes()).await.unwrap();
+    client.write_all(REQUEST.as_bytes()).await.unwrap();
     let mut answer = Vec::new();
     while !answer.ends_with(b"\r\n\r\n") {
         answer.push(client.read_u8().await.unwrap());
@@ -425,19 +433,18 @@ fn ping() -> Vec<u8> {
 
 /// The socket of this crate and the one of axum, with these options.
 fn both_sockets(options: &WebSocketOptions) -> [mpsc::UnboundedSender<DuplexStream>; 2] {
-    let own = options.clone();
     let handler = move |upgrade: WebSocketUpgrade, protocol: GraphQLProtocol| async move {
         upgrade
             .protocols(["graphql-transport-ws"])
             .on_upgrade(move |socket| {
                 let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
-                GraphQLWebSocket::new(socket, schema, protocol)
-                    .options(&own)
-                    .serve()
+                GraphQLWebSocket::new(socket, schema, protocol).serve()
             })
     };
     let (streams, received) = mpsc::unbounded_channel();
-    let app = Router::new().route("/ws", get(handler));
+    let app = Router::new()
+        .route("/ws", get(handler))
+        .layer(Extension(options.clone()));
     tokio::spawn(async move { axum::serve(InMemory(received), app).await.unwrap() });
     [serve(service().options(options.clone()), 1024), streams]
 }
@@ -605,4 +612,50 @@ async fn a_server_that_stops_closes_its_connections() {
     }
     has_ended.recv().await.unwrap();
     server.await.unwrap();
+}
+
+/// The response does not fit between the two sides, so there is no socket yet.
+#[tokio::test(start_paused = true)]
+async fn a_server_that_stops_waits_for_a_connection_that_was_accepted() {
+    const TIMEOUT: Duration = Duration::from_secs(10);
+    let shutdown = Shutdown::default();
+    let (accepted, mut was_accepted) = mpsc::unbounded_channel();
+    let service = service()
+        .options(WebSocketOptions::default().shutdown(&shutdown))
+        .request_data(move |_, _| accepted.send(()).unwrap());
+    let server = serve(service, 1024);
+    let (mut client, stream) = duplex(16);
+    server.send(stream).unwrap();
+    client.write_all(REQUEST.as_bytes()).await.unwrap();
+    was_accepted.recv().await.unwrap();
+    let start = Instant::now();
+    shutdown.close(TIMEOUT).await;
+    assert_eq!(start.elapsed(), TIMEOUT);
+}
+
+/// A handler that upgrades the connection itself has the checks and the options as well.
+#[tokio::test]
+async fn a_handler_refuses_what_the_options_do() {
+    let shutdown = Shutdown::default();
+    let options = WebSocketOptions::default().shutdown(&shutdown);
+    let extract = async |origin: &str, protocol: &str| {
+        let request = Request::builder()
+            .header("host", "api.example")
+            .header("origin", origin)
+            .header("sec-websocket-protocol", protocol)
+            .extension(options.clone());
+        let mut parts = request.body(()).unwrap().into_parts().0;
+        let protocol = GraphQLProtocol::from_request_parts(&mut parts, &()).await;
+        protocol.map_err(|refused| refused.into_response().status().as_u16())
+    };
+    let own = "https://api.example";
+    let accepted = extract(own, "graphql-ws").await.unwrap();
+    let refused = extract("https://app.example", "graphql-ws").await;
+    assert_eq!(refused.unwrap_err(), 403);
+    assert_eq!(extract(own, "other").await.unwrap_err(), 400);
+    let mut closed = shutdown.close(Duration::from_secs(10));
+    assert!(futures_util::poll!(&mut closed).is_pending());
+    assert_eq!(extract(own, "graphql-ws").await.unwrap_err(), 503);
+    drop(accepted);
+    closed.await;
 }

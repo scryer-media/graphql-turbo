@@ -25,10 +25,12 @@ server forces a difference, the documentation says so.
 	1. Send a `graphql_turbo::BatchResponse` of a handler with `BatchResponse::into_http`.
 - GraphQL over WebSockets:
 	1. Call `graphql_turbo::http::WebSocketOptions::accept` with the head of the request. It checks the
-	   origin and chooses the protocol.
-	1. Tell the server the `frame_limit` of the options.
+	   origin and chooses the protocol. Answer with `WebSocketRefusal::to_response` if it refuses.
+	1. Tell the server the protocol and the `max_frame_size` of the `AcceptedWebSocket`.
 	1. Implement `graphql_turbo::http::WsTransport` for the socket of the server.
-	1. Run what `graphql_turbo::http::WebSocketConnection::serve` returns until it ends.
+	1. Make a `graphql_turbo::http::WebSocketConnection` of the `AcceptedWebSocket`, and run what its
+	   `serve` returns until it ends. If the server has the socket only later, the transport waits
+	   for it.
 
 `tests/any_server.rs` and `tests/any_server_http.rs` have such a server that is only in memory, and
 test there what is the same for all. The tests of an integration are for its conversions.

@@ -161,7 +161,7 @@ impl GraphQLSubscription {
         stream: web::Payload,
         mut data: Data,
     ) -> Result<HttpResponse, Error> {
-        let protocol = self
+        let accepted = self
             .options
             .accept(&request::head(request))
             .map_err(|err| {
@@ -170,7 +170,7 @@ impl GraphQLSubscription {
         let (mut response, session, frames) = actix_ws::handle(request, stream)?;
         response.headers_mut().insert(
             HeaderName::from_static("sec-websocket-protocol"),
-            HeaderValue::from_static(protocol.sec_websocket_protocol()),
+            HeaderValue::from_static(accepted.protocol().sec_websocket_protocol()),
         );
         if let Some(set) = &self.request_data {
             set(request, &mut data);
@@ -178,10 +178,9 @@ impl GraphQLSubscription {
         let socket = Socket {
             session,
             rest: web::Bytes::new(),
-            frames: frames.max_frame_size(self.options.frame_limit()),
+            frames: frames.max_frame_size(accepted.max_frame_size()),
         };
-        let connection = WebSocketConnection::new(self.executor.clone(), protocol)
-            .options(&self.options)
+        let connection = WebSocketConnection::new(self.executor.clone(), accepted)
             .request_options(&request::options(request))
             .connection_data(data)
             .serve(socket, TokioTimer::default());

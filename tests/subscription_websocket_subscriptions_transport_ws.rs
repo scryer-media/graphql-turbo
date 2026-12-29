@@ -120,17 +120,19 @@ pub async fn test_subscription_ws_transport_with_token() {
     let schema = Schema::new(Query, EmptyMutation, Subscription).unwrap();
     let (mut tx, rx) = mpsc::unbounded();
     let mut stream = http::WebSocket::new(schema, rx, WebSocketProtocols::SubscriptionsTransportWS)
-        .on_connection_init(|value| async {
-            #[derive(serde::Deserialize)]
-            struct Payload {
-                token: String,
-            }
+        .options(
+            &http::WebSocketOptions::default().on_connection_init(|value| async {
+                #[derive(serde::Deserialize)]
+                struct Payload {
+                    token: String,
+                }
 
-            let payload: Payload = from_value(value).unwrap();
-            let mut data = Data::default();
-            data.insert(Token(payload.token));
-            Ok(data)
-        });
+                let payload: Payload = from_value(value).unwrap();
+                let mut data = Data::default();
+                data.insert(Token(payload.token));
+                Ok(data)
+            }),
+        );
 
     tx.send(
         serde_json::to_string(&value!({
@@ -467,7 +469,7 @@ async fn nothing_comes_after_the_error_of_a_replaced_operation() {
     let schema = Schema::new(Query, EmptyMutation, Subscription).unwrap();
     let (tx, rx) = mpsc::unbounded::<String>();
     let mut stream = http::WebSocket::new(schema, rx, WebSocketProtocols::SubscriptionsTransportWS)
-        .max_operations_size(MAX);
+        .options(&http::WebSocketOptions::default().max_operations_size(MAX));
     let start = |id: &str, query: &str, bytes: usize| {
         let payload = serde_json::json!({
             "query": query,

@@ -119,7 +119,8 @@ async fn a_lot_of_output() {
 async fn a_lot_of_subscriptions() {
     let (tx, rx) = mpsc::unbounded();
     let protocol = http::WebSocketProtocols::GraphQLWS;
-    let mut socket = http::WebSocket::new(schema(), rx, protocol).max_operations(5_000);
+    let mut socket = http::WebSocket::new(schema(), rx, protocol)
+        .options(&http::WebSocketOptions::default().max_operations(5_000));
     let send = |message: Value| {
         let message = serde_json::to_string(&message).unwrap();
         tx.unbounded_send(message).unwrap();

@@ -22,10 +22,10 @@ use axum::{
 use bytes::Bytes;
 use futures_util::{Sink, Stream, future::BoxFuture, ready};
 use graphql_turbo::{
-    AnyExecutor, Data, Executor, Result, Value,
+    AnyExecutor, Data, Executor,
     futures_util::task::{Context, Poll},
     http::{
-        RequestOptions, WebSocketConnection, WebSocketOptions, WebSocketProtocols, WsClosed,
+        AcceptedWebSocket, RequestOptions, WebSocketConnection, WebSocketOptions, WsClosed,
         WsFrame, WsMessage, WsTransport,
     },
     runtime::{Spawn, TokioSpawner, TokioTimer},
@@ -36,28 +36,79 @@ use tracing::{Instrument, Span};
 
 use crate::{
     extract::{self, RequestData},
-    response,
+    rejection::WebSocketRejection,
     socket::{self, Socket},
 };
 
-/// A GraphQL protocol extractor.
+/// A request for a WebSocket that is let in, for a handler of your own with a
+/// [`GraphQLWebSocket`].
 ///
-/// It extract GraphQL protocol from `SEC_WEBSOCKET_PROTOCOL` header.
-#[derive(Debug, Copy, Clone, PartialEq, Eq)]
-pub struct GraphQLProtocol(WebSocketProtocols);
+/// As an extractor this takes the [`WebSocketOptions`] from the extensions of the request,
+/// where `axum::Extension(options)` puts them as a layer, or has the defaults. A handler
+/// with options of its own calls [`accept`](Self::accept).
+///
+/// A server that stops with a [`Shutdown`](graphql_turbo::http::Shutdown) waits from now on
+/// until the connection is over, or until this is dropped.
+#[derive(Debug)]
+pub struct GraphQLProtocol(AcceptedWebSocket);
+
+impl GraphQLProtocol {
+    /// Decides whether a request may open a connection with these options.
+    ///
+    /// ```
+    /// use axum::{
+    ///     extract::{State, WebSocketUpgrade},
+    ///     http::request::Parts,
+    ///     response::{IntoResponse, Response},
+    /// };
+    /// use graphql_turbo::{
+    ///     AnyExecutor, Data,
+    ///     http::{ALL_WEBSOCKET_PROTOCOLS, WebSocketOptions},
+    /// };
+    /// use graphql_turbo_axum::{GraphQLProtocol, GraphQLWebSocket, rejection::WebSocketRejection};
+    ///
+    /// async fn subscribe(
+    ///     State(schema): State<AnyExecutor>,
+    ///     parts: Parts,
+    ///     upgrade: WebSocketUpgrade,
+    /// ) -> Result<Response, WebSocketRejection> {
+    ///     let options = WebSocketOptions::default()
+    ///         .on_connection_init(async |_payload| Ok(Data::default()));
+    ///     let protocol = GraphQLProtocol::accept(&parts, &options)?;
+    ///     Ok(upgrade
+    ///         .protocols(ALL_WEBSOCKET_PROTOCOLS)
+    ///         .on_upgrade(|socket| GraphQLWebSocket::new(socket, schema, protocol).serve()))
+    /// }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// If the page may not open one, if the client knows neither protocol, or if the server
+    /// stops.
+    pub fn accept(parts: &Parts, options: &WebSocketOptions) -> Result<Self, WebSocketRejection> {
+        let accepted = options.accept(&extract::head(parts));
+        accepted.map(Self).map_err(WebSocketRejection)
+    }
+}
 
 impl<S> FromRequestParts<S> for GraphQLProtocol
 where
     S: Send + Sync,
 {
-    type Rejection = StatusCode;
+    type Rejection = WebSocketRejection;
 
     fn from_request_parts(
         parts: &mut Parts,
         _state: &S,
     ) -> impl Future<Output = Result<Self, Self::Rejection>> + Send {
-        let protocol = WebSocketProtocols::negotiate(&&parts.headers);
-        future::ready(protocol.map(Self).ok_or(StatusCode::BAD_REQUEST))
+        future::ready(from_parts(parts))
+    }
+}
+
+fn from_parts(parts: &Parts) -> Result<GraphQLProtocol, WebSocketRejection> {
+    match parts.extensions.get::<WebSocketOptions>() {
+        Some(options) => GraphQLProtocol::accept(parts, options),
+        None => GraphQLProtocol::accept(parts, &WebSocketOptions::default()),
     }
 }
 
@@ -155,6 +206,44 @@ impl GraphQLSubscription {
             ..self
         }
     }
+
+    /// Starts a connection, in a handler of your own. The response is the refusal if the
+    /// request may not open one.
+    pub fn start(&self, parts: Parts) -> impl Future<Output = Response<Body>> + Send + use<> {
+        self.start_with_data(parts, Data::default())
+    }
+
+    /// Starts a connection with data that the handler has, like that of a session
+    /// it waited for. That of [`request_data`](Self::request_data) is added to it.
+    ///
+    /// ```
+    /// use axum::{
+    ///     extract::State,
+    ///     http::request::Parts,
+    ///     response::{IntoResponse, Response},
+    /// };
+    /// use graphql_turbo::Data;
+    /// use graphql_turbo_axum::GraphQLSubscription;
+    /// # struct Session;
+    /// # async fn session(_: &Parts) -> Result<Session, Response> { Ok(Session) }
+    ///
+    /// async fn subscribe(
+    ///     State(subscriptions): State<GraphQLSubscription>,
+    ///     parts: Parts,
+    /// ) -> Result<Response, Response> {
+    ///     let mut data = Data::default();
+    ///     data.insert(session(&parts).await?);
+    ///     Ok(subscriptions.start_with_data(parts, data).await)
+    /// }
+    /// ```
+    pub fn start_with_data(
+        &self,
+        parts: Parts,
+        data: Data,
+    ) -> impl Future<Output = Response<Body>> + Send + use<> {
+        let answer = answer(parts, self.clone(), data);
+        async move { answer.await.unwrap_or_else(|never| match never {}) }
+    }
 }
 
 impl<B> Service<Request<B>> for GraphQLSubscription {
@@ -167,7 +256,7 @@ impl<B> Service<Request<B>> for GraphQLSubscription {
     }
 
     fn call(&mut self, req: Request<B>) -> Self::Future {
-        answer(req.into_parts().0, self.clone())
+        answer(req.into_parts().0, self.clone(), Data::default())
     }
 }
 
@@ -176,21 +265,20 @@ impl<B> Service<Request<B>> for GraphQLSubscription {
 fn answer(
     parts: Parts,
     service: GraphQLSubscription,
+    data: Data,
 ) -> BoxFuture<'static, Result<Response<Body>, Infallible>> {
-    let answer = upgrade(parts, service);
+    let answer = upgrade(parts, service, data);
     Box::pin(async move { Ok(answer.await.unwrap_or_else(|refused| refused)) })
 }
 
 async fn upgrade(
     mut parts: Parts,
     service: GraphQLSubscription,
+    mut data: Data,
 ) -> Result<Response<Body>, Response<Body>> {
-    let options = service.options;
-    let protocol = options
-        .accept(&extract::head(&parts))
-        .map_err(|refusal| refusal.to_response().map(response::body))?;
-    let (response, upgraded) = socket::accept(&mut parts, protocol).await?;
-    let mut data = Data::default();
+    let GraphQLProtocol(accepted) =
+        GraphQLProtocol::accept(&parts, &service.options).map_err(IntoResponse::into_response)?;
+    let (response, upgrade) = socket::accept(&mut parts, accepted.protocol()).await?;
     if let Some(set) = &service.request_data {
         set(&parts, &mut data);
     }
@@ -199,17 +287,11 @@ async fn upgrade(
     let span = Span::current();
 
     let request_options = extract::options(&parts.extensions);
-    let connection = WebSocketConnection::new(service.executor, protocol)
-        .options(&options)
+    let socket = Socket::new(upgrade, &accepted, request_options.max_json_size);
+    let task = WebSocketConnection::new(service.executor, accepted)
         .request_options(&request_options)
-        .connection_data(data);
-    let task = async move {
-        // It fails if the client is gone before it has the response.
-        if let Ok(upgraded) = upgraded.await {
-            let socket = Socket::new(upgraded, &options, request_options.max_json_size);
-            connection.serve(socket, TokioTimer::default()).await;
-        }
-    };
+        .connection_data(data)
+        .serve(socket, TokioTimer::default());
     #[cfg(feature = "tracing")]
     let task = task.instrument(span);
     TokioSpawner::current()
@@ -220,13 +302,14 @@ async fn upgrade(
 
 /// A Websocket connection for GraphQL subscription.
 ///
-/// This is for a handler of your own that accepts the connection. Any web page can open
-/// one, with the cookies of the user, so such a handler checks where the page is from
-/// with [`OriginPolicy::check`](graphql_turbo::http::OriginPolicy::check) first. A
-/// [`GraphQLSubscription`] does that.
+/// This is for a handler of your own that upgrades the connection. Its
+/// [`GraphQLProtocol`] has the [`WebSocketOptions`], and has checked with them where the web
+/// page is from. A handler that only needs data of its own for the connection is served
+/// better by [`GraphQLSubscription::start_with_data`].
 ///
-/// It also sets `max_frame_size`, `max_message_size` and `read_buffer_size` of the
-/// [`WebSocketUpgrade`](axum::extract::WebSocketUpgrade) itself. Without them axum makes
+/// The handler sets `max_frame_size`, `max_message_size` and `read_buffer_size` of the
+/// [`WebSocketUpgrade`](axum::extract::WebSocketUpgrade), as those of the options are for the
+/// socket of a [`GraphQLSubscription`]. Without them axum makes
 /// place for a frame of 16 MiB as soon as a client says that it sends one, and each
 /// connection keeps 128 KiB to read into.
 ///
@@ -244,8 +327,7 @@ async fn upgrade(
 /// them back.
 pub struct GraphQLWebSocket {
     connection: WebSocketConnection,
-    // An application has its own copy of what is generic over its executor, its callbacks
-    // or its socket. So a connection is used without their types.
+    // An application has its own copy of what is generic over its executor or its socket. So a connection is used without their types.
     socket: Box<dyn WsTransport + Send>,
 }
 
@@ -275,19 +357,6 @@ impl GraphQLWebSocket {
         Self::new(pair, executor, protocol)
     }
 
-    /// Sets what connections have in common. The origin and the sizes of a frame and of the
-    /// buffer to read into have to be known before a connection is accepted, so they do
-    /// nothing here.
-    ///
-    /// A callback among them takes the place of one that was set before.
-    #[must_use]
-    pub fn options(self, options: &WebSocketOptions) -> Self {
-        Self {
-            connection: self.connection.options(options),
-            ..self
-        }
-    }
-
     /// Sets how many bytes and how many values a message of the client has, which are
     /// `max_json_size` and `max_json_values` of the options. The connection is closed when
     /// one has more. A [`GraphQLSubscription`] takes them from the request.
@@ -305,36 +374,6 @@ impl GraphQLWebSocket {
     pub fn with_data(self, data: Data) -> Self {
         Self {
             connection: self.connection.connection_data(data),
-            ..self
-        }
-    }
-
-    /// Like [`WebSocketOptions::on_connection_init`], with a callback for this connection
-    /// alone.
-    ///
-    /// The data returned by this callback function will be merged with the data
-    /// specified by [`with_data`](Self::with_data).
-    #[must_use]
-    pub fn on_connection_init<F, R>(self, callback: F) -> Self
-    where
-        F: FnOnce(Value) -> R + Send + 'static,
-        R: Future<Output = Result<Data>> + Send + 'static,
-    {
-        Self {
-            connection: self.connection.on_connection_init(callback),
-            ..self
-        }
-    }
-
-    /// Like [`WebSocketOptions::on_ping`], with a callback for this connection alone.
-    #[must_use]
-    pub fn on_ping<F, R>(self, callback: F) -> Self
-    where
-        F: FnOnce(Option<&Data>, Option<Value>) -> R + Clone + Send + 'static,
-        R: Future<Output = Result<Option<Value>>> + Send + 'static,
-    {
-        Self {
-            connection: self.connection.on_ping(callback),
             ..self
         }
     }
@@ -497,6 +536,12 @@ mod tests {
         }
     }
 
+    fn protocol() -> GraphQLProtocol {
+        let request = Request::builder().header("sec-websocket-protocol", "graphql-transport-ws");
+        let parts = request.body(()).unwrap().into_parts().0;
+        GraphQLProtocol::accept(&parts, &WebSocketOptions::default()).unwrap()
+    }
+
     /// What a client gets for a query, and whether the connection ended then.
     fn answers(limit: usize) -> (Vec<String>, bool) {
         let messages = [
@@ -518,7 +563,7 @@ mod tests {
                 sink,
                 stream::iter(messages.map(Ok)).chain(stream::pending()),
                 Schema::new(Query, EmptyMutation, EmptySubscription).unwrap(),
-                GraphQLProtocol(WebSocketProtocols::GraphQLWS),
+                protocol(),
             )
             .serve()
         );

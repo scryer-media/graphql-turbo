@@ -120,11 +120,6 @@ impl Shutdown {
         (!self.is_closing()).then(|| self.add(state))
     }
 
-    /// Adds a connection, also if the server stops already.
-    pub(super) fn join(&self) -> Member {
-        self.add(self.0.state())
-    }
-
     fn add(&self, mut state: MutexGuard<'_, State>) -> Member {
         let waker = Arc::new(AtomicWaker::new());
         let id = state.id();

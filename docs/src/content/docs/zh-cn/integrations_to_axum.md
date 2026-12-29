@@ -73,6 +73,29 @@ let app: Router = Router::new()
 
 `GraphQL` 和 `GraphQLSubscription` 是服务。你自己的处理函数可以用提取器 `GraphQLRequest`、`GraphQLBatchRequest` 和 `GraphQLProtocol` 做同样的事，还可以做更多。[快速开始](quickstart.md)中有一个例子。如果服务已经够用，请优先使用服务：axum 会针对处理函数的类型重新编译它，而且是在你的服务端的 crate 中。
 
+如果处理函数只是有自己的数据要交给 WebSocket，例如它等待得到的会话，可以由它启动 `GraphQLSubscription` 的连接：
+
+```rust
+# extern crate graphql_turbo;
+# extern crate graphql_turbo_axum;
+# extern crate axum;
+# use axum::{extract::State, http::request::Parts, response::Response};
+# use graphql_turbo::Data;
+# use graphql_turbo_axum::GraphQLSubscription;
+# struct Session;
+# async fn session(_: &Parts) -> Result<Session, Response> { Ok(Session) }
+async fn subscribe(
+    State(subscriptions): State<GraphQLSubscription>,
+    parts: Parts,
+) -> Result<Response, Response> {
+    let mut data = Data::default();
+    data.insert(session(&parts).await?);
+    Ok(subscriptions.start_with_data(parts, data).await)
+}
+```
+
+使用 `GraphQLProtocol` 和 `GraphQLWebSocket` 时，处理函数自己升级连接。这个提取器执行与 `GraphQLSubscription` 相同的检查，并从层 `axum::Extension(options)` 取得 `WebSocketOptions`。如果处理函数为每个请求创建选项，则用它们调用 `GraphQLProtocol::accept`。
+
 ## 选项
 
 接受哪些请求、它们有哪些限制，以及响应得到什么状态和内容类型，见 [HTTP 请求](http_requests.md)。`RequestOptions` 可以改变这些。提取器从路由或路由器上的层 `graphql_turbo_axum::GraphQLOptions(options)` 取得它，服务则有一个方法：

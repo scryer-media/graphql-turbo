@@ -358,6 +358,22 @@ async fn a_server_that_stops_closes_its_connections() {
     assert_eq!(refused.error_response().status().as_u16(), 503);
 }
 
+/// A connection counts from when its request was answered.
+#[actix_rt::test]
+async fn a_server_that_stops_waits_for_a_connection_that_was_accepted() {
+    let shutdown = Shutdown::default();
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+    let handler =
+        GraphQLSubscription::new(schema).options(WebSocketOptions::default().shutdown(&shutdown));
+    let (request, mut payload) = upgrade().to_http_parts();
+    let payload = Payload::from_request(&request, &mut payload).await.unwrap();
+    let accepted = handler.start(&request, payload).unwrap();
+    let mut closed = shutdown.close(Duration::from_secs(10));
+    assert!(futures_util::poll!(&mut closed).is_pending());
+    drop(accepted);
+    closed.await;
+}
+
 /// A client may send all that it wants at once. Nothing waits then for the ping of the
 /// server, which is the only thing that happens later.
 #[actix_rt::test]

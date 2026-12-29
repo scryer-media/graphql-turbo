@@ -14,7 +14,10 @@ use std::{
 use futures_util::{Stream, StreamExt, stream};
 use graphql_turbo::{
     extensions::{BoxFuture, Extension, ExtensionContext, ExtensionFactory},
-    http::{RequestOptions, WebSocketProtocols, WsMessage, parse_query_string, receive_body},
+    http::{
+        RequestOptions, WebSocketOptions, WebSocketProtocols, WsMessage, parse_query_string,
+        receive_body,
+    },
     persisted_queries::*,
     *,
 };
@@ -1004,7 +1007,8 @@ async fn refused_for_size(
 ) -> [Vec<usize>; 2] {
     let (sender, messages) = futures_channel::mpsc::unbounded::<String>();
     let send = |message: serde_json::Value| sender.unbounded_send(message.to_string()).unwrap();
-    let mut socket = http::WebSocket::new(executor, messages, protocol).max_operations_size(max);
+    let mut socket = http::WebSocket::new(executor, messages, protocol)
+        .options(&WebSocketOptions::default().max_operations_size(max));
     let (start, stop) = match protocol {
         WebSocketProtocols::GraphQLWS => ("subscribe", "complete"),
         WebSocketProtocols::SubscriptionsTransportWS => ("start", "stop"),

@@ -6,7 +6,6 @@
 use std::{
     any::TypeId,
     fmt,
-    future::Future,
     pin::Pin,
     sync::Arc,
     task::{Context, Poll},
@@ -39,7 +38,8 @@ mod serve;
 
 pub use close::WsCloseCode;
 pub use options::{
-    DEFAULT_MAX_FRAME_SIZE, DEFAULT_WRITE_TIMEOUT, WebSocketOptions, WebSocketRefusal,
+    AcceptedWebSocket, DEFAULT_MAX_FRAME_SIZE, DEFAULT_WRITE_TIMEOUT, WebSocketOptions,
+    WebSocketRefusal,
 };
 pub use serve::{ServeWebSocket, WebSocketConnection, WsClosed, WsFrame, WsTransport};
 
@@ -54,8 +54,6 @@ const SAFE_MAX_OPERATIONS: usize = 10_000;
 /// About how many bytes the requests of the operations of a connection hold together if
 /// nothing else is set: 64 MiB.
 pub const DEFAULT_MAX_OPERATIONS_SIZE: usize = 64 * 1024 * 1024;
-
-/// What a client is told once the server stops.
 
 /// How long the id of an operation can be. Each message of it has the id again.
 const MAX_ID: usize = 1_024;
@@ -172,11 +170,6 @@ fn read(message: &[u8], max_values: usize) -> Received {
     }
 }
 
-type OnInit = Box<dyn FnOnce(Value) -> BoxFuture<'static, Result<Data>> + Send>;
-type OnPing = Box<
-    dyn FnMut(Option<&Data>, Option<Value>) -> BoxFuture<'static, Result<Option<Value>>> + Send,
->;
-
 /// Which limit of its operations a connection has reached.
 enum OperationsLimit {
     Count,
@@ -187,10 +180,7 @@ enum OperationsLimit {
 /// in this crate.
 struct Connection {
     executor: AnyExecutor,
-    /// Without one the client is let in, and has no data of its own.
-    on_connection_init: Option<OnInit>,
-    /// Without one the answer has no payload.
-    on_ping: Option<OnPing>,
+    options: WebSocketOptions,
     /// Whether the message that initialises the connection was there.
     is_initialised: bool,
     init_fut: Option<BoxFuture<'static, Result<Data>>>,
@@ -198,9 +188,6 @@ struct Connection {
     connection_data: Option<Data>,
     data: Option<Arc<Data>>,
     operations: Operations,
-    /// What was set. See [`Self::most_operations`].
-    max_operations: Option<usize>,
-    max_operations_size: usize,
     /// How many messages there were since the operations were asked. An answer to one of
     /// them ends a turn of the connection, but not this count.
     taken: usize,
@@ -232,7 +219,7 @@ impl<S: Stream<Item = json::Result<ClientMessage>>> WebSocket<S> {
         WebSocket {
             stream,
             parse: |message, _| message.into(),
-            connection: Connection::new(executor.into_any(), protocol),
+            connection: Connection::new(executor.into_any(), protocol, Default::default()),
         }
     }
 }
@@ -246,7 +233,7 @@ impl<S: Stream> WebSocket<S> {
         WebSocket {
             stream,
             parse: |message, max_values| read(message.as_ref(), max_values),
-            connection: Connection::new(executor.into_any(), protocol),
+            connection: Connection::new(executor.into_any(), protocol, Default::default()),
         }
     }
 
@@ -259,7 +246,7 @@ impl<S: Stream> WebSocket<S> {
     /// Specify a connection data.
     ///
     /// This data usually comes from HTTP requests.
-    /// The data that [`on_connection_init`](Self::on_connection_init) returns is
+    /// The data that [`on_connection_init`](WebSocketOptions::on_connection_init) returns is
     /// added to it, and takes the place of what has the same type.
     #[must_use]
     pub fn connection_data(mut self, data: Data) -> Self {
@@ -267,90 +254,29 @@ impl<S: Stream> WebSocket<S> {
         self
     }
 
-    /// Specify a connection initialize callback function.
+    /// Sets the callbacks and the limits of the operations, and the times that
+    /// [`start_timers`](Self::start_timers) uses. The defaults are those of the
+    /// [`WebSocketOptions`].
     ///
-    /// This function if present, will be called with the data sent by the
-    /// client in the [`GQL_CONNECTION_INIT` message](https://github.com/apollographql/subscriptions-transport-ws/blob/master/PROTOCOL.md#gql_connection_init).
-    /// From that point on the returned data will be accessible to all requests.
+    /// What is for a request or for a socket does nothing here, as this has neither: the
+    /// origin, the sizes of a frame and of a buffer, the time for a client that takes
+    /// nothing, and the shutdown. A [`WebSocketConnection`] has all of them.
     #[must_use]
-    pub fn on_connection_init<F, R>(mut self, callback: F) -> Self
-    where
-        F: FnOnce(Value) -> R + Send + 'static,
-        R: Future<Output = Result<Data>> + Send + 'static,
-    {
-        self.connection.on_connection_init =
-            Some(Box::new(move |payload| Box::pin(callback(payload))));
+    pub fn options(mut self, options: &WebSocketOptions) -> Self {
+        self.connection.options = options.clone();
         self
     }
 
-    /// Specify a ping callback function.
+    /// Starts the [`connection_init_timeout`](WebSocketOptions::connection_init_timeout) and
+    /// the [`keepalive_interval`](WebSocketOptions::keepalive_interval) of the options that
+    /// were set before. Without them a client can hold a connection that does nothing.
     ///
-    /// This function if present, will be called with the data sent by the
-    /// client in the [`Ping` message](https://github.com/enisdenjo/graphql-ws/blob/master/PROTOCOL.md#ping).
-    ///
-    /// The function should return the data to be sent in the [`Pong` message](https://github.com/enisdenjo/graphql-ws/blob/master/PROTOCOL.md#pong).
-    ///
-    /// Both protocols can send one. An error ends the connection.
+    /// With the older `graphql-ws` protocol no client answers to what keeps the connection
+    /// alive, so only a [`WebSocketConnection`], which can send ping frames, closes one whose
+    /// client is gone.
     #[must_use]
-    pub fn on_ping<F, R>(mut self, callback: F) -> Self
-    where
-        F: FnOnce(Option<&Data>, Option<Value>) -> R + Send + Clone + 'static,
-        R: Future<Output = Result<Option<Value>>> + Send + 'static,
-    {
-        self.connection.on_ping = Some(Box::new(move |data, payload| {
-            Box::pin(callback.clone()(data, payload))
-        }));
-        self
-    }
-
-    /// Closes the connection if the client does not send the message that
-    /// initialises it in this time, which starts now.
-    ///
-    /// Without this a client can hold a connection that does nothing.
-    /// [`DEFAULT_CONNECTION_INIT_TIMEOUT`] is a good value.
-    #[must_use]
-    pub fn connection_init_timeout<T>(
-        mut self,
-        timer: T,
-        timeout: impl Into<Option<Duration>>,
-    ) -> Self
-    where
-        T: RtTimer,
-    {
-        self.connection.init_timer = timeout.into().map(|timeout| timer.delay(timeout));
-        self
-    }
-
-    /// Sets how many operations the connection has at once,
-    /// [`DEFAULT_MAX_OPERATIONS`] by default.
-    ///
-    /// A connection with [`LimitMode::SafeMax`] has the larger of this and 10,000. The mode
-    /// is that in the data of the connection, or else that of the schema.
-    ///
-    /// One more is answered with an `error` message, which has the code
-    /// [`ErrorCode::TooManyOperations`]. The connection and its other operations
-    /// stay.
-    #[must_use]
-    pub fn max_operations(mut self, max: usize) -> Self {
-        self.connection.max_operations = Some(max);
-        self
-    }
-
-    /// Sets about how many bytes the requests of the operations hold together,
-    /// [`DEFAULT_MAX_OPERATIONS_SIZE`] by default.
-    ///
-    /// An operation holds its variables and its document until it ends. For the document
-    /// 40 bytes are counted for each one of the query, which few documents take. One that
-    /// a request names by its hash counts as if its text had been sent. One that several
-    /// operations of the connection share counts once, but there has to be room for all of it
-    /// when an operation starts.
-    ///
-    /// One more is refused as with [`max_operations`](Self::max_operations). An operation
-    /// that is the only one is never refused for its size, as
-    /// [`max_json_size`](crate::http::RequestOptions::max_json_size) limits it already.
-    #[must_use]
-    pub fn max_operations_size(mut self, max: usize) -> Self {
-        self.connection.max_operations_size = max;
+    pub fn start_timers(mut self, timer: impl RtTimer) -> Self {
+        self.connection.start(Arc::new(timer));
         self
     }
 
@@ -361,30 +287,6 @@ impl<S: Stream> WebSocket<S> {
     #[must_use]
     pub fn max_json_values(mut self, max: usize) -> Self {
         self.connection.max_json_values = max;
-        self
-    }
-
-    /// Asks the client whether it is still there each time this interval has passed, and
-    /// closes the connection with the code 3008 if nothing at all came from it until the
-    /// next time. `None` does neither, which is the default here.
-    /// [`DEFAULT_KEEPALIVE_INTERVAL`] is a good value, and the integrations have it by
-    /// default.
-    ///
-    /// With the `graphql-transport-ws` protocol the server sends a `ping` message, and any
-    /// message of the client is an answer.
-    ///
-    /// With the older `graphql-ws` protocol it sends a `ka` message when the connection is
-    /// accepted, and then twice in each interval: its clients take a connection for a dead
-    /// one without them, some of them after 30 seconds. No client answers to it, so a
-    /// [`WebSocketConnection`] sends a ping frame as well, and
-    /// only such a one is closed.
-    #[must_use]
-    pub fn keepalive_interval<T>(mut self, timer: T, interval: impl Into<Option<Duration>>) -> Self
-    where
-        T: RtTimer,
-    {
-        self.connection
-            .keep_alive_each(Arc::new(timer), interval.into());
         self
     }
 }
@@ -417,19 +319,16 @@ impl<S: Stream> Stream for WebSocket<S> {
 }
 
 impl Connection {
-    fn new(executor: AnyExecutor, protocol: Protocols) -> Self {
+    fn new(executor: AnyExecutor, protocol: Protocols, options: WebSocketOptions) -> Self {
         Self {
             executor,
-            on_connection_init: None,
-            on_ping: None,
+            options,
             is_initialised: false,
             init_fut: None,
             ping_fut: None,
             connection_data: None,
             data: None,
             operations: Operations::new(),
-            max_operations: None,
-            max_operations_size: DEFAULT_MAX_OPERATIONS_SIZE,
             taken: 0,
             max_json_values: MAX_JSON_VALUES,
             protocol,
@@ -584,7 +483,7 @@ impl Connection {
                         "Too many initialisation requests",
                     ));
                 }
-                match self.on_connection_init.take() {
+                match &self.options.settings().on_connection_init {
                     Some(callback) => {
                         self.init_fut = Some(callback(payload.unwrap_or_default()));
                     }
@@ -640,14 +539,14 @@ impl Connection {
                 }
                 let size = size_of_request(&payload);
                 let beside = self.operations.size_beside(&id);
-                if beside > 0 && beside.saturating_add(size.all()) > self.max_operations_size {
+                if beside > 0 && beside.saturating_add(size.all()) > self.max_operations_size() {
                     // The older protocol replaces the one with this id, and nothing comes
                     // after the error.
                     self.operations.remove(&id);
                     return Some(self.too_many_operations(&id, OperationsLimit::Bytes));
                 }
                 self.operations.remove(&id);
-                let max = (self.most_operations(), self.max_operations_size);
+                let max = (self.most_operations(), self.max_operations_size());
                 let room = self.operations.room(size, max.0, max.1);
                 payload.peers = Some(Arc::new(Peers::Connection(room.clone())));
                 let responses = self.executor.execute_stream(payload, Some(data));
@@ -663,7 +562,7 @@ impl Connection {
                 self.close = true;
             }
             // Pong must be sent in response from the receiving party as soon as possible.
-            (_, ClientMessage::Ping { payload }) => match &mut self.on_ping {
+            (_, ClientMessage::Ping { payload }) => match &self.options.settings().on_ping {
                 Some(callback) => {
                     self.ping_fut = Some(callback(self.data.as_deref(), payload));
                 }
@@ -674,7 +573,11 @@ impl Connection {
         None
     }
 
-    fn keep_alive_each(&mut self, timer: Arc<dyn RtTimer>, interval: Option<Duration>) {
+    /// Starts the timers of the options.
+    fn start(&mut self, timer: Arc<dyn RtTimer>) {
+        let settings = self.options.settings();
+        self.init_timer = (settings.connection_init_timeout).map(|timeout| timer.delay(timeout));
+        let interval = settings.keepalive_interval;
         let ticks: u32 = ticks(self.protocol).into();
         self.keepalive_timer = interval.map(|interval| Interval::new(timer, interval / ticks));
     }
@@ -703,15 +606,20 @@ impl Connection {
         }
     }
 
+    fn max_operations_size(&self) -> usize {
+        self.options.settings().max_operations_size
+    }
+
     /// How many operations there are at once.
     fn most_operations(&self) -> usize {
         let marked = self.data.as_ref().and_then(|data| {
             let mode = data.get(&TypeId::of::<LimitMode>())?;
             mode.downcast_ref().copied()
         });
+        let max = self.options.settings().max_operations;
         match marked.unwrap_or_else(|| self.executor.limit_mode()) {
-            LimitMode::Strict => self.max_operations.unwrap_or(DEFAULT_MAX_OPERATIONS),
-            LimitMode::SafeMax => self.max_operations.unwrap_or(0).max(SAFE_MAX_OPERATIONS),
+            LimitMode::Strict => max.unwrap_or(DEFAULT_MAX_OPERATIONS),
+            LimitMode::SafeMax => max.unwrap_or(0).max(SAFE_MAX_OPERATIONS),
         }
     }
 
@@ -720,7 +628,7 @@ impl Connection {
         let (max, what, unit) = match limit {
             OperationsLimit::Count => (self.most_operations(), "operations at once", None),
             OperationsLimit::Bytes => (
-                self.max_operations_size,
+                self.max_operations_size(),
                 "bytes in its operations",
                 Some("BYTES"),
             ),

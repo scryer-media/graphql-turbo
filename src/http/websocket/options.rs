@@ -15,7 +15,8 @@ use crate::{
     Data, Result, Value,
     http::{
         HttpResponse, OriginPolicy, OriginRefused, RequestHead, RequestHeaders, ResponseBody,
-        Shutdown, StatusCode, shutdown::SHUTTING_DOWN,
+        Shutdown, StatusCode,
+        shutdown::{Member, SHUTTING_DOWN},
     },
 };
 
@@ -28,8 +29,8 @@ pub const DEFAULT_WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 /// Most messages of a client fit in here.
 const DEFAULT_READ_BUFFER_SIZE: usize = 4 * 1024;
 
-pub(super) type OnInit = Arc<dyn Fn(Value) -> BoxFuture<'static, Result<Data>> + Send + Sync>;
-pub(super) type OnPing = Arc<
+type OnInit = Arc<dyn Fn(Value) -> BoxFuture<'static, Result<Data>> + Send + Sync>;
+type OnPing = Arc<
     dyn Fn(Option<&Data>, Option<Value>) -> BoxFuture<'static, Result<Option<Value>>> + Send + Sync,
 >;
 
@@ -65,7 +66,7 @@ pub(super) struct Settings {
     max_frame_size: usize,
     read_buffer_size: usize,
     origin_policy: OriginPolicy,
-    pub(super) shutdown: Option<Shutdown>,
+    shutdown: Option<Shutdown>,
 }
 
 impl Default for WebSocketOptions {
@@ -152,9 +153,13 @@ impl WebSocketOptions {
     /// [`DEFAULT_KEEPALIVE_INTERVAL`], and `None` never asks.
     ///
     /// The connection is closed with the code 3008 if nothing at all came from the client
-    /// until the next time. See
-    /// [`WebSocket::keepalive_interval`](crate::http::WebSocket::keepalive_interval) for
-    /// what is sent. A proxy in front of the server closes a connection on which nothing
+    /// until the next time. With the `graphql-transport-ws` protocol the server sends a `ping`
+    /// message, and any message of the client is an answer. With the older `graphql-ws`
+    /// protocol it sends a `ka` message when the connection is accepted, and then twice in each
+    /// interval: its clients take a connection for a dead one without them, some of them after
+    /// 30 seconds. No client answers to it, so a ping frame is sent as well.
+    ///
+    /// A proxy in front of the server closes a connection on which nothing
     /// was sent for some time, and that time has to be longer than this one.
     #[must_use]
     pub fn keepalive_interval(mut self, interval: impl Into<Option<Duration>>) -> Self {
@@ -178,8 +183,10 @@ impl WebSocketOptions {
     }
 
     /// Sets how many operations a connection has at once. The default is
-    /// [`DEFAULT_MAX_OPERATIONS`](crate::http::DEFAULT_MAX_OPERATIONS), and one more is
-    /// answered with an `error` message.
+    /// [`DEFAULT_MAX_OPERATIONS`](crate::http::DEFAULT_MAX_OPERATIONS). One more is
+    /// answered with an `error` message, which has the code
+    /// [`ErrorCode::TooManyOperations`](crate::ErrorCode::TooManyOperations). The connection
+    /// and its other operations stay.
     ///
     /// A connection with [`LimitMode::SafeMax`](crate::LimitMode::SafeMax) has the larger
     /// of this and 10,000. The mode is that in the data of the connection, or else that of
@@ -191,10 +198,17 @@ impl WebSocketOptions {
     }
 
     /// Sets about how many bytes the requests of the operations of a connection hold
-    /// together. The default is [`DEFAULT_MAX_OPERATIONS_SIZE`], and one more is
-    /// answered with an `error` message. See
-    /// [`WebSocket::max_operations_size`](crate::http::WebSocket::max_operations_size) for
-    /// what is counted.
+    /// together. The default is [`DEFAULT_MAX_OPERATIONS_SIZE`].
+    ///
+    /// An operation holds its variables and its document until it ends. For the document
+    /// 40 bytes are counted for each one of the query, which few documents take. One that
+    /// a request names by its hash counts as if its text had been sent. One that several
+    /// operations of the connection share counts once, but there has to be room for all of it
+    /// when an operation starts.
+    ///
+    /// One more is refused as with [`max_operations`](Self::max_operations). An operation
+    /// that is the only one is never refused for its size, as
+    /// [`max_json_size`](crate::http::RequestOptions::max_json_size) limits it already.
     #[must_use]
     pub fn max_operations_size(mut self, max: usize) -> Self {
         self.settings_mut().max_operations_size = max;
@@ -249,21 +263,12 @@ impl WebSocketOptions {
         self
     }
 
-    /// How many bytes one frame of a client may have, for an integration to tell the
-    /// server.
-    #[must_use]
-    pub fn frame_limit(&self) -> usize {
-        self.0.max_frame_size
-    }
-
-    /// How many bytes of a client to read at once, for an integration to tell the server.
-    #[must_use]
-    pub fn read_buffer(&self) -> usize {
-        self.0.read_buffer_size
-    }
-
     /// Decides from an HTTP request whether it may open a connection, and which protocol
     /// it has then. An integration calls this before anything else is done for it.
+    ///
+    /// The connection is one of the [`shutdown`](Self::shutdown) from now on. Its
+    /// [`Shutdown::close`] waits until what this returns is dropped, or until the
+    /// [`WebSocketConnection`](crate::http::WebSocketConnection) made of it has ended.
     ///
     /// # Errors
     ///
@@ -272,15 +277,59 @@ impl WebSocketOptions {
     pub fn accept(
         &self,
         head: &RequestHead<'_, impl RequestHeaders>,
-    ) -> Result<Protocols, WebSocketRefusal> {
+    ) -> Result<AcceptedWebSocket, WebSocketRefusal> {
         self.0
             .origin_policy
             .check(head.headers.iter(), head.authority)
             .map_err(WebSocketRefusal::Origin)?;
-        if (self.0.shutdown.as_ref()).is_some_and(Shutdown::is_closing) {
-            return Err(WebSocketRefusal::ShuttingDown);
-        }
-        Protocols::negotiate(&head.headers).ok_or(WebSocketRefusal::Protocol)
+        let member = match &self.0.shutdown {
+            Some(shutdown) => Some(shutdown.accept().ok_or(WebSocketRefusal::ShuttingDown)?),
+            None => None,
+        };
+        let protocol = Protocols::negotiate(&head.headers).ok_or(WebSocketRefusal::Protocol)?;
+        Ok(AcceptedWebSocket {
+            protocol,
+            options: self.clone(),
+            member,
+        })
+    }
+}
+
+/// A connection that [`WebSocketOptions::accept`] lets in. It has all that was decided for
+/// it, and is what a [`WebSocketConnection`](crate::http::WebSocketConnection) is made of.
+#[must_use = "the connection is only there once it is served"]
+pub struct AcceptedWebSocket {
+    pub(super) protocol: Protocols,
+    pub(super) options: WebSocketOptions,
+    pub(super) member: Option<Member>,
+}
+
+impl AcceptedWebSocket {
+    /// The protocol, which the header `Sec-WebSocket-Protocol` of the response has to name.
+    #[must_use]
+    pub fn protocol(&self) -> Protocols {
+        self.protocol
+    }
+
+    /// How many bytes one frame of the client may have, for an integration to tell the
+    /// server.
+    #[must_use]
+    pub fn max_frame_size(&self) -> usize {
+        self.options.0.max_frame_size
+    }
+
+    /// How many bytes of the client to read at once, for an integration to tell the server.
+    #[must_use]
+    pub fn read_buffer_size(&self) -> usize {
+        self.options.0.read_buffer_size
+    }
+}
+
+impl fmt::Debug for AcceptedWebSocket {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AcceptedWebSocket")
+            .field("protocol", &self.protocol)
+            .finish_non_exhaustive()
     }
 }
 

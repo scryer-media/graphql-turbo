@@ -23,14 +23,14 @@ use futures_util::{
     task::AtomicWaker,
 };
 use graphql_turbo::{
-    Data, EmptyMutation, EmptySubscription, LimitMode, Object, ParseRequestError, Schema,
+    Data, EmptyMutation, EmptySubscription, Executor, LimitMode, Object, ParseRequestError, Schema,
     Subscription, Value,
     http::{
-        DEFAULT_CONNECTION_INIT_TIMEOUT, DEFAULT_KEEPALIVE_INTERVAL, DEFAULT_WRITE_TIMEOUT,
-        HttpResponse, IncomingRequest, MultipartResponseOptions, OriginPolicy, RequestBody,
-        RequestHead, RequestOptions, ResponseBody, RestOfBody, Shutdown, WebSocketConnection,
-        WebSocketOptions, WebSocketProtocols, WebSocketRefusal, WsCloseCode, WsClosed, WsFrame,
-        WsMessage, WsTransport,
+        AcceptedWebSocket, DEFAULT_CONNECTION_INIT_TIMEOUT, DEFAULT_KEEPALIVE_INTERVAL,
+        DEFAULT_WRITE_TIMEOUT, HttpResponse, IncomingRequest, MultipartResponseOptions,
+        OriginPolicy, RequestBody, RequestHead, RequestOptions, ResponseBody, RestOfBody, Shutdown,
+        WebSocketConnection, WebSocketOptions, WebSocketProtocols, WebSocketRefusal, WsCloseCode,
+        WsClosed, WsFrame, WsMessage, WsTransport,
     },
     runtime::{TokioSpawner, TokioTimer},
 };
@@ -227,6 +227,25 @@ impl Client {
     }
 }
 
+/// A connection that was accepted with the default options.
+fn connection(executor: impl Executor, protocol: WebSocketProtocols) -> WebSocketConnection {
+    connection_with(executor, protocol, &WebSocketOptions::default())
+}
+
+fn connection_with(
+    executor: impl Executor,
+    protocol: WebSocketProtocols,
+    options: &WebSocketOptions,
+) -> WebSocketConnection {
+    WebSocketConnection::new(executor, accepted(protocol, options))
+}
+
+fn accepted(protocol: WebSocketProtocols, options: &WebSocketOptions) -> AcceptedWebSocket {
+    let name = protocol.sec_websocket_protocol();
+    let head = head("GET", "", [("sec-websocket-protocol", name)]);
+    options.accept(&head).unwrap()
+}
+
 fn subscribe(protocol: WebSocketProtocols, id: usize, query: &str) -> String {
     let kind = match protocol {
         WebSocketProtocols::GraphQLWS => "subscribe",
@@ -251,9 +270,7 @@ fn parts(message: &str, at: usize) -> [WsFrame; 2] {
 async fn a_message_has_a_limit_in_one_frame_and_in_several() {
     let options = RequestOptions::default().max_json_size(100);
     for protocol in PROTOCOLS {
-        let connect = || {
-            Client::connect(WebSocketConnection::new(schema(), protocol).request_options(&options))
-        };
+        let connect = || Client::connect(connection(schema(), protocol).request_options(&options));
         for (length, is_taken) in [(100, true), (101, false)] {
             let message = padded(length);
             let whole = vec![WsFrame::Message(message.clone().into())];
@@ -282,10 +299,7 @@ async fn a_message_has_a_limit_in_one_frame_and_in_several() {
 
 #[tokio::test(start_paused = true)]
 async fn the_parts_of_one_message_are_not_in_the_next() {
-    let mut client = Client::connect(WebSocketConnection::new(
-        schema(),
-        WebSocketProtocols::GraphQLWS,
-    ));
+    let mut client = Client::connect(connection(schema(), WebSocketProtocols::GraphQLWS));
     for message in [INIT, r#"{"type":"ping"}"#] {
         parts(message, 5)
             .into_iter()
@@ -298,7 +312,7 @@ async fn the_parts_of_one_message_are_not_in_the_next() {
 #[tokio::test(start_paused = true)]
 async fn control_frames_are_answered() {
     for protocol in PROTOCOLS {
-        let mut client = Client::connect(WebSocketConnection::new(schema(), protocol));
+        let mut client = Client::connect(connection(schema(), protocol));
         client.frame(WsFrame::Ping("a".into()));
         assert_eq!(client.next().await, WsMessage::Pong("a".into()));
         client.frame(WsFrame::Close);
@@ -315,7 +329,7 @@ async fn many_messages_at_once_are_read_without_a_pause() {
     let schema = Schema::new(Query, EmptyMutation, Silent(running.clone())).unwrap();
     let options = WebSocketOptions::default().max_operations(OPERATIONS);
     for protocol in PROTOCOLS {
-        let connection = WebSocketConnection::new(schema.clone(), protocol).options(&options);
+        let connection = connection_with(schema.clone(), protocol, &options);
         let mut client = Client::connect(connection);
         let start = Instant::now();
         client.send(INIT);
@@ -342,7 +356,7 @@ async fn nothing_is_read_while_a_message_waits() {
         .keepalive_interval(None)
         .write_timeout(None);
     for protocol in PROTOCOLS {
-        let connection = WebSocketConnection::new(schema(), protocol).options(&options);
+        let connection = connection_with(schema(), protocol, &options);
         let mut client = Client::connect(connection);
         client.gate.shut();
         client.send(INIT);
@@ -377,7 +391,7 @@ async fn nothing_is_read_while_an_answer_of_the_server_waits() {
             .into_iter()
             .flat_map(|it| [(it, false), (it, true)])
         {
-            let connection = WebSocketConnection::new(schema(), protocol).options(&options);
+            let connection = connection_with(schema(), protocol, &options);
             let mut client = Client::connect(connection);
             client.send(INIT);
             assert_eq!(client.text().await, ACK);
@@ -420,7 +434,7 @@ async fn a_connection_ends_when_the_client_takes_no_message() {
     let running = Arc::new(AtomicUsize::new(0));
     let schema = Schema::new(Query, EmptyMutation, Silent(running.clone())).unwrap();
     for protocol in PROTOCOLS {
-        let mut client = Client::connect(WebSocketConnection::new(schema.clone(), protocol));
+        let mut client = Client::connect(connection(schema.clone(), protocol));
         client.send(INIT);
         assert_eq!(client.text().await, ACK);
         client.send(&subscribe(protocol, 1, "subscription { silent }"));
@@ -444,7 +458,7 @@ async fn a_connection_ends_when_a_message_waits_for_too_long() {
             None => options,
         };
         for protocol in PROTOCOLS {
-            let connection = WebSocketConnection::new(schema.clone(), protocol).options(&options);
+            let connection = connection_with(schema.clone(), protocol, &options);
             let mut client = Client::connect(connection);
             client.send(INIT);
             assert_eq!(client.text().await, ACK);
@@ -476,7 +490,7 @@ async fn a_connection_ends_when_a_message_waits_for_too_long() {
 async fn a_client_that_takes_a_message_slowly_stays() {
     let timeout = DEFAULT_WRITE_TIMEOUT;
     for protocol in PROTOCOLS {
-        let mut client = Client::connect(WebSocketConnection::new(schema(), protocol));
+        let mut client = Client::connect(connection(schema(), protocol));
         client.gate.shut();
         client.send(INIT);
         for _ in 0..100 {
@@ -512,7 +526,7 @@ async fn a_client_that_took_a_message_late_is_not_silent() {
     for timeout in [None, Some(interval * 20)] {
         for protocol in PROTOCOLS {
             let options = WebSocketOptions::default().write_timeout(timeout);
-            let connection = WebSocketConnection::new(schema(), protocol).options(&options);
+            let connection = connection_with(schema(), protocol, &options);
             let mut client = Client::connect(connection);
             client.send(INIT);
             assert_eq!(client.text().await, ACK);
@@ -576,9 +590,8 @@ async fn the_limit_of_operations_goes_by_the_mode() {
             if let Some(mode) = connection_mode {
                 data.insert(mode);
             }
-            let connection = WebSocketConnection::new(schema.clone(), protocol)
-                .options(&options)
-                .connection_data(data);
+            let connection =
+                connection_with(schema.clone(), protocol, &options).connection_data(data);
             let mut client = Client::connect(connection);
             client.send(INIT);
             assert_eq!(client.text().await, ACK);
@@ -626,9 +639,7 @@ async fn a_server_that_stops_closes_its_connections() {
             .write_timeout(None)
             .connection_init_timeout(None)
             .shutdown(&shutdown);
-        let connect = || {
-            Client::connect(WebSocketConnection::new(schema.clone(), protocol).options(&options))
-        };
+        let connect = || Client::connect(connection_with(schema.clone(), protocol, &options));
         let mut idle = connect();
         idle.send(INIT);
         assert_eq!(idle.text().await, ACK);
@@ -650,6 +661,7 @@ async fn a_server_that_stops_closes_its_connections() {
         tokio::time::sleep(Duration::from_secs(3_600)).await;
         assert_eq!(running.load(Ordering::SeqCst), 3);
 
+        let late = accepted(protocol, &options);
         let start = Instant::now();
         // Without waiting for it, this starts as well.
         drop(shutdown.close(TIMEOUT));
@@ -657,8 +669,9 @@ async fn a_server_that_stops_closes_its_connections() {
         not_initialised
             .is_closed(WsCloseCode::GoingAway, GOES_AWAY)
             .await;
-        // One that came just before is closed as well.
-        connect().is_closed(WsCloseCode::GoingAway, GOES_AWAY).await;
+        // One that was accepted just before is closed as well.
+        let late = Client::connect(WebSocketConnection::new(schema.clone(), late));
+        late.is_closed(WsCloseCode::GoingAway, GOES_AWAY).await;
 
         runs.send(&subscribe(protocol, 2, "{ value }"));
         let refused = runs.text().await;
@@ -702,8 +715,7 @@ async fn an_operation_ends_before_a_server_that_stops() {
     for protocol in PROTOCOLS {
         let shutdown = Shutdown::default();
         let options = WebSocketOptions::default().shutdown(&shutdown);
-        let mut client =
-            Client::connect(WebSocketConnection::new(schema(), protocol).options(&options));
+        let mut client = Client::connect(connection_with(schema(), protocol, &options));
         client.send(INIT);
         assert_eq!(client.text().await, ACK);
         client.gate.shut();
@@ -734,18 +746,39 @@ fn a_server_that_stops_accepts_no_connection() {
     let options = WebSocketOptions::default().shutdown(&shutdown);
     let headers = [("sec-websocket-protocol", "graphql-transport-ws")];
     let head = head("GET", "", headers);
-    assert_eq!(options.accept(&head), Ok(WebSocketProtocols::GraphQLWS));
+    let accepted = options.accept(&head).unwrap();
+    assert_eq!(accepted.protocol(), WebSocketProtocols::GraphQLWS);
     drop(shutdown.close(Duration::ZERO));
     let refusal = options.accept(&head).unwrap_err();
     assert_eq!(refusal, WebSocketRefusal::ShuttingDown);
     assert_eq!(refusal.status().as_u16(), 503);
 }
 
+/// A connection counts from when it is accepted, also if its server has the socket later.
+#[tokio::test(start_paused = true)]
+async fn a_server_that_stops_waits_for_a_connection_that_was_accepted() {
+    let timeout = Duration::from_secs(10);
+    for protocol in PROTOCOLS {
+        let shutdown = Shutdown::default();
+        let options = WebSocketOptions::default().shutdown(&shutdown);
+        let [served, dropped] = [(); 2].map(|()| accepted(protocol, &options));
+        let mut closed = shutdown.close(timeout);
+        assert!(futures_util::poll!(&mut closed).is_pending());
+        drop(dropped);
+        assert!(futures_util::poll!(&mut closed).is_pending());
+        // It has nothing to do, so it ends as soon as it is served.
+        let client = Client::connect(WebSocketConnection::new(schema(), served));
+        closed.await;
+        let reason = "The server is shutting down";
+        client.is_closed(WsCloseCode::GoingAway, reason).await;
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_client_that_is_gone_without_a_word_is_noticed() {
     let interval = DEFAULT_KEEPALIVE_INTERVAL;
     for protocol in PROTOCOLS {
-        let mut client = Client::connect(WebSocketConnection::new(schema(), protocol));
+        let mut client = Client::connect(connection(schema(), protocol));
         let start = Instant::now();
         client.send(INIT);
         assert_eq!(client.text().await, ACK);
@@ -773,7 +806,7 @@ async fn a_client_that_is_gone_without_a_word_is_noticed() {
 #[tokio::test(start_paused = true)]
 async fn a_client_that_answers_stays() {
     for protocol in PROTOCOLS {
-        let mut client = Client::connect(WebSocketConnection::new(schema(), protocol));
+        let mut client = Client::connect(connection(schema(), protocol));
         client.send(INIT);
         assert_eq!(client.text().await, ACK);
         let mut asked = 0;
@@ -787,7 +820,7 @@ async fn a_client_that_answers_stays() {
         }
 
         let options = WebSocketOptions::default().keepalive_interval(None);
-        let connection = WebSocketConnection::new(schema(), protocol).options(&options);
+        let connection = connection_with(schema(), protocol, &options);
         let mut client = Client::connect(connection);
         client.send(INIT);
         assert_eq!(client.text().await, ACK);
@@ -801,7 +834,7 @@ async fn a_client_that_answers_stays() {
 async fn a_client_has_to_initialise_the_connection() {
     let start = Instant::now();
     let protocol = WebSocketProtocols::GraphQLWS;
-    let client = Client::connect(WebSocketConnection::new(schema(), protocol));
+    let client = Client::connect(connection(schema(), protocol));
     let reason = "Connection initialisation timeout";
     client.is_closed(WsCloseCode::InitTimeout, reason).await;
     assert_eq!(start.elapsed(), DEFAULT_CONNECTION_INIT_TIMEOUT);
@@ -809,14 +842,14 @@ async fn a_client_has_to_initialise_the_connection() {
     let options = WebSocketOptions::default()
         .connection_init_timeout(None)
         .keepalive_interval(None);
-    let connection = WebSocketConnection::new(schema(), protocol).options(&options);
+    let connection = connection_with(schema(), protocol, &options);
     let mut client = Client::connect(connection);
     tokio::time::sleep(DEFAULT_CONNECTION_INIT_TIMEOUT * 100).await;
     client.send(INIT);
     assert_eq!(client.text().await, ACK);
 }
 
-/// The options have the callbacks for all connections, and a connection can have its own.
+/// The options have the callbacks for all connections, and each connection its own data.
 #[tokio::test(start_paused = true)]
 async fn a_connection_has_data_and_callbacks() {
     async fn session(payload: Value) -> graphql_turbo::Result<Data> {
@@ -836,24 +869,17 @@ async fn a_connection_has_data_and_callbacks() {
         let mut data = Data::default();
         data.insert(User(user));
         data.insert(Session("before".to_owned()));
-        WebSocketConnection::new(schema(), WebSocketProtocols::GraphQLWS)
-            .options(&options)
-            .connection_data(data)
+        connection_with(schema(), WebSocketProtocols::GraphQLWS, &options).connection_data(data)
     };
-    let own = connect("c")
-        .on_connection_init(|_| session(Value::from("own")))
-        .on_ping(|_, _| async { Ok(Some(Value::from(2))) });
-    for (connection, payload, who, pong) in [
-        (connect("a"), r#","payload":"b""#, "a b", 1),
-        (connect("b"), "", "b before", 1),
-        (own, "", "c own", 2),
+    for (connection, payload, who) in [
+        (connect("a"), r#","payload":"b""#, "a b"),
+        (connect("b"), "", "b before"),
     ] {
         let mut client = Client::connect(connection);
         client.send(&format!(r#"{{"type":"connection_init"{payload}}}"#));
         assert_eq!(client.text().await, ACK);
         client.send(r#"{"type":"ping","payload":1}"#);
-        let expected = format!(r#"{{"type":"pong","payload":{pong}}}"#);
-        assert_eq!(client.text().await, expected);
+        assert_eq!(client.text().await, r#"{"type":"pong","payload":1}"#);
         client.send(&subscribe(WebSocketProtocols::GraphQLWS, 1, "{ who }"));
         let expected =
             format!(r#"{{"type":"next","id":"1","payload":{{"data":{{"who":"{who}"}}}}}}"#);
@@ -893,6 +919,7 @@ fn the_newer_protocol_is_preferred() {
     ] {
         let head = head("GET", "", [(name, first), (name, second)]);
         let accepted = options.accept(&head);
+        let accepted = accepted.map(|accepted| accepted.protocol());
         assert_eq!(accepted.ok(), protocol, "{first:?} {second:?}");
         if let Err(refusal) = accepted {
             assert_eq!(refusal.status(), 400);

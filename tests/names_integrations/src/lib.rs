@@ -11,7 +11,7 @@
 pub mod axum {
     use graphql_turbo::{
         BoxFuture, Data, Executor, Value,
-        http::{RequestOptions, StatusCode, WebSocketOptions},
+        http::{RequestOptions, WebSocketOptions},
     };
     use graphql_turbo_axum::{
         GraphQL, GraphQLProtocol, GraphQLRequest, GraphQLSubscription, GraphQLWebSocket,
@@ -24,7 +24,7 @@ pub mod axum {
             http::{HeaderMap, request::Parts},
             response::{IntoResponse, Response},
         },
-        rejection::GraphQLRejection,
+        rejection::{GraphQLRejection, WebSocketRejection},
     };
 
     /// What a request hands to the resolvers.
@@ -59,7 +59,7 @@ pub mod axum {
     }
 
     /// Reads the protocol by hand.
-    pub async fn protocol(parts: &mut Parts) -> Result<GraphQLProtocol, StatusCode> {
+    pub async fn protocol(parts: &mut Parts) -> Result<GraphQLProtocol, WebSocketRejection> {
         GraphQLProtocol::from_request_parts(parts, &()).await
     }
 
