@@ -970,10 +970,11 @@ fn resolve_field_until<'a>(
         let told = tells.then(|| told_of(&ctx, planned, way)).flatten();
         let about = About::of(planned, told.as_ref());
         let future = run_on_heap(object, planned, way, &ctx, about);
+        let boxed = size_of_val(&*future) + crate::apart::ON_HEAP;
         let mut future = Until::new(ctx.query_env, future);
         let hooks = resolve_field_with_hooks(&ctx, way.type_name, &planned.unwanted, &mut future);
         let mut result = end_field(std::pin::pin!(hooks).await, &ctx, planned);
-        if let Some(rest) = future.goes_on(&mut result) {
+        if let Some(rest) = future.goes_on(&mut result, boxed) {
             rest.await;
         }
         result

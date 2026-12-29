@@ -44,11 +44,32 @@ pub(super) struct DueGroup<'a> {
     number: u32,
 }
 
-impl DueGroup<'_> {
-    /// About what each takes until it is done. A table that grows has room for twice as many
-    /// as there are in it.
-    pub(super) const MEMORY: usize =
-        2 * (size_of::<Group>() + size_of::<Fragment>() + 2 * size_of::<Place>());
+/// About what an entry of a table takes. One that grows has room for twice as many as there
+/// are in it.
+const fn entry<K, V>() -> usize {
+    2 * size_of::<(K, V)>()
+}
+
+/// What a path takes, without its names.
+const fn segments_of(depth: usize) -> usize {
+    size_of::<PathSegment>()
+        * if depth < 4 {
+            4
+        } else {
+            depth.next_power_of_two()
+        }
+}
+
+/// About what the entries for so many groups and fragments of an object take, with paths of
+/// so many bytes.
+const fn memory_of(groups: usize, fragments: usize, path: usize) -> usize {
+    groups * (entry::<u32, Group>() + path + size_of::<DueGroup<'_>>())
+        + fragments * (entry::<u32, Fragment>() + entry::<Place, u32>() + 2 * path)
+}
+
+/// The same before the path is known.
+pub(super) const fn memory_at_least(groups: usize, fragments: usize) -> usize {
+    memory_of(groups, fragments, segments_of(1))
 }
 
 /// A list that is sent bit by bit, which is to be [completed](Self::complete).
@@ -57,11 +78,6 @@ pub(super) struct DueStream<'a> {
     outbox: &'a Outbox,
     env: &'a QueryEnv,
     number: u32,
-}
-
-impl DueStream<'_> {
-    /// About what each takes until it is done, next to its items.
-    pub(super) const MEMORY: usize = 2 * size_of::<Stream>();
 }
 
 /// What became of some items of a stream.
@@ -199,7 +215,7 @@ struct Stream {
     standing: Standing,
     /// What there is to say of it once the client was told of it.
     items: Vec<(Value, Vec<ServerError>, Held)>,
-    completed: Option<Vec<ServerError>>,
+    completed: Option<(Vec<ServerError>, Held)>,
     children: Vec<Child>,
 }
 
@@ -244,12 +260,16 @@ impl Outbox {
             Ok(data)
         };
         let text = result.as_ref().map_or(0, Value::json_len);
-        let mut held = meter.requested.hold(text + size_of_errors(&errors));
         let mut state = self.lock();
         let at = state.number();
         let Some(group) = state.groups.get_mut(&number) else {
-            return meter.requested.let_go(&mut held);
+            return;
         };
+        // What the object counts for its groups ends with it, and this may wait for others.
+        let entries = memory_of(1, group.fragments.len(), size_of_path(&group.path));
+        let held = meter
+            .requested
+            .hold(text + size_of_errors(&errors) + entries);
         group.result = Some(Finished {
             result,
             errors,
@@ -391,7 +411,10 @@ impl<'a> DueStream<'a> {
         };
         match stream.standing {
             Standing::Waits => {
-                stream.completed = Some(errors);
+                // As for a group.
+                let entry = entry::<u32, Stream>() + size_of_path(&stream.path);
+                let held = self.env.requested().hold(entry + size_of_errors(&errors));
+                stream.completed = Some((errors, held));
                 return;
             }
             Standing::Told(id) => {
@@ -415,26 +438,34 @@ pub(super) const MOST_AT_END: usize = 256;
 ///
 /// All that are open when a limit is reached end with the error, so there is room for that
 /// from now on. It is given back at the end if there is no such error.
+///
+/// Gives how much memory the entries for all of it take.
 pub(super) fn note_told<'l>(
     env: &QueryEnv,
     path: Option<&QueryPathNode<'_>>,
     labels: impl Iterator<Item = Option<&'l str>>,
     groups: &[PlannedGroup],
-) {
+) -> usize {
     const AROUND: usize =
         r#"{"id":"1000000","path":[]},"#.len() + r#"{"id":"1000000"},"#.len() + MOST_AT_END;
     const DATA: usize = r#"{"id":"1000000","data":},"#.len();
     const BELOW: usize = r#""subPath":[],"#.len();
     const LABEL: usize = r#","label":"""#.len();
-    let mut each = 0;
+    let (mut each, mut names, mut depth) = (0, 0, 0);
     if let Some(path) = path {
         path.for_each(|segment| {
+            depth += 1;
             each += match segment {
-                QueryPathSegment::Name(name) => name.len() + 3,
+                QueryPathSegment::Name(name) => {
+                    names += name.len();
+                    name.len() + 3
+                }
                 QueryPathSegment::Index(_) => 2,
             }
         });
     }
+    let mut count = 0;
+    let labels = labels.inspect(|_| count += 1);
     let labels = labels.map(|label| AROUND + each + label.map_or(0, |label| LABEL + label.len()));
     let told: usize = labels.sum();
     let pieces = groups.iter().map(|group| {
@@ -443,6 +474,11 @@ pub(super) fn note_told<'l>(
         DATA + if is_below { BELOW + each } else { 0 }
     });
     env.meter().add_bytes(told + pieces.sum::<usize>());
+    let path = segments_of(depth) + names;
+    if groups.is_empty() {
+        return entry::<u32, Stream>() + path;
+    }
+    memory_of(groups.len(), count, path)
 }
 
 impl Delivery {
@@ -458,6 +494,14 @@ impl Delivery {
 
 fn size_of_errors(errors: &[ServerError]) -> usize {
     errors.iter().map(length_of).sum()
+}
+
+fn size_of_path(path: &[PathSegment]) -> usize {
+    let names = path.iter().map(|segment| match segment {
+        PathSegment::Field(name) => name.len(),
+        PathSegment::Index(_) => 0,
+    });
+    segments_of(path.len()) + names.sum::<usize>()
 }
 
 fn segments(path: Option<&QueryPathNode<'_>>) -> Vec<PathSegment> {
@@ -671,7 +715,8 @@ impl State {
             self.released.push(held);
             self.notes.items(id, items, errors);
         }
-        if let Some(errors) = completed {
+        if let Some((errors, held)) = completed {
+            self.released.push(held);
             self.open -= 1;
             self.notes.completed.push(CompletedPart { id, errors });
             self.remove_stream(number);
@@ -860,7 +905,8 @@ impl State {
                         children.append(&mut stream.children);
                         let items = stream.items.drain(..);
                         self.released.extend(items.map(|(_, _, held)| held));
-                        if stream.completed.is_some() {
+                        if let Some((_, held)) = stream.completed.take() {
+                            self.released.push(held);
                             self.remove_stream(number);
                         }
                     }

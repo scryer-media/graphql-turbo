@@ -529,7 +529,7 @@ pub(crate) type Begin<'b, 'a> = &'b mut (dyn FnMut(usize) -> ServerResult<Child<
 struct Values<'b, 'a> {
     begin: Begin<'b, 'a>,
     all: Resolved<'a>,
-    env: &'b QueryEnv,
+    env: &'a QueryEnv,
 }
 
 /// The values of fields or items, in their order.
@@ -573,7 +573,7 @@ impl<'a> Futures for Values<'_, 'a> {
         let Some((text, stays)) = waited.text(self.env) else {
             return Ok(Some(future));
         };
-        self.all.kept.push((), future.rest(stays));
+        self.all.kept.push(self.env, (), future.rest(stays));
         self.take(at, text)?;
         Ok(None)
     }
@@ -582,7 +582,7 @@ impl<'a> Futures for Values<'_, 'a> {
 /// The values of `len` fields or items of a request, or the first error there is.
 pub(crate) async fn resolve_values<'a>(
     level: SideBySide<'_>,
-    env: &QueryEnv,
+    env: &'a QueryEnv,
     len: usize,
     begin: Begin<'_, 'a>,
 ) -> ServerResult<Resolved<'a>> {

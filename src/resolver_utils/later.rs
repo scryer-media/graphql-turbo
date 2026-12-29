@@ -12,6 +12,7 @@ use std::{
     collections::VecDeque,
     convert::Infallible,
     future::poll_fn,
+    pin::Pin,
     sync::Arc,
     task::{Context, Poll},
 };
@@ -36,9 +37,50 @@ use crate::{
         list::Items,
         outbox::{DueGroup, DueStream, add_groups, add_stream, note_told, within_groups},
         pinned::{Pinned, pin},
-        stage::{Announced, Left, Rest, Rests, Staged, Waited, give, step_aside},
+        stage::{Announced, Left, Rest, Rests, Staged, Waited, give, may_have_text, step_aside},
     },
 };
+
+pin_project_lite::pin_project! {
+    /// A future on the heap, whose memory the request counts.
+    pub(super) struct Counted<'a, F> {
+        #[pin]
+        future: F,
+        _memory: Option<HeldMemory<'a>>,
+    }
+}
+
+impl<'a, F: Future> Counted<'a, F> {
+    /// It counts with `more` that it has elsewhere.
+    pub(super) fn new(env: &'a QueryEnv, more: usize, future: F) -> Self {
+        let memory = env.requested().hold_all(size_of::<Self>() + more);
+        Self {
+            future,
+            _memory: Some(memory),
+        }
+    }
+
+    /// For one that is made before it is known if anything stays. Few requests leave
+    /// anything, and it counts for these only.
+    pub(super) fn if_any_stays(env: &'a QueryEnv, more: usize, future: F) -> Self {
+        if may_have_text(env) {
+            return Self::new(env, more, future);
+        }
+        Self {
+            future,
+            _memory: None,
+        }
+    }
+}
+
+impl<F: Future> Future for Counted<'_, F> {
+    type Output = F::Output;
+
+    #[inline]
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
+        self.project().future.poll(cx)
+    }
+}
 
 /// Something that the [`outbox`](super::outbox) has.
 pub(super) type Told<'a> = Announced<Left<'a>>;
@@ -106,8 +148,8 @@ impl<'a> Later<'a> {
         }
     }
 
-    pub(super) fn add(&mut self, rest: Rest<impl Into<Left<'a>>>) {
-        self.kept.push(rest.any());
+    pub(super) fn add(&mut self, rest: Rest<Left<'a>>) {
+        self.kept.push(rest);
     }
 
     pub(super) fn add_told(&mut self, told: Told<'a>) {
@@ -151,26 +193,29 @@ impl<'a> Later<'a> {
     }
 }
 
-/// What is left of an object that gave its text.
+/// What is left of an object that gave its text. It has `more` memory elsewhere.
 pub(super) fn stay_object<'a, F: Form>(
     ctx: &'a ContextSelectionSet<'a>,
     object: F::Object<'a>,
     groups: &'a [Group],
     kept: Rests<'a>,
+    more: usize,
 ) -> Pinned<dyn Future<Output = ()> + Send + 'a> {
-    pin(async move {
-        let env = ctx.query_env;
+    let env = ctx.query_env;
+    let rest = async move {
         let mut later = Later::new(env, Siblings::Fields);
         kept.into_all().for_each(|((), rest)| later.add(rest));
         if !groups.is_empty() {
             let dues = add_groups(env, ctx.path_node.as_ref(), groups);
             let parts = groups.iter().zip(dues).map(move |(group, due)| {
-                Told::part(pin(resolve_group::<F>(ctx, object, &group.plan, due)))
+                let part = resolve_group::<F>(ctx, object, &group.plan, due);
+                Told::part(env, pin(part))
             });
             later.add_parts(groups.len(), parts);
         }
         later.run().await;
-    })
+    };
+    pin(Counted::new(env, more, rest))
 }
 
 /// A group of fields of an object, with a plan of its own.
@@ -310,17 +355,18 @@ impl<'a> Streamed<'a> {
             return None;
         }
         // As for an object, see `WriteScope::plan_with_room`.
-        if env.requested().holds_enough(&env.limits) {
+        if !env.requested().has_room_for(0, &env.limits) {
             return None;
         }
         *items = all.first(initial);
         let label = label_of(directive);
-        note_told(env, path, [label].into_iter(), &[]);
+        let more = note_told(env, path, [label].into_iter(), &[]);
+        let more = more + size_of::<Self>();
         Some(Box::new(Self {
             all,
             initial,
             label,
-            _memory: env.requested().hold_all(DueStream::MEMORY),
+            _memory: env.requested().hold_all(more),
         }))
     }
 }

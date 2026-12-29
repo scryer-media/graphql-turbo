@@ -64,16 +64,6 @@ impl Requested {
         }
     }
 
-    /// Counts more for an object that is there already.
-    #[cfg(feature = "incremental-delivery")]
-    pub(crate) fn hold_more(&self, held: &mut Held, bytes: usize) {
-        let mut more = self.hold(bytes);
-        let parts = held.0.saturating_add(more.0);
-        more.0 -= parts - held.0;
-        held.0 = parts;
-        self.let_go(&mut more);
-    }
-
     #[inline]
     pub(crate) fn let_go(&self, held: &mut Held) {
         let Held(parts) = std::mem::take(held);
@@ -97,11 +87,12 @@ impl Requested {
         self.held.fetch_sub(parts, Ordering::Relaxed);
     }
 
-    /// Whether they may have so much more, and are not to do with less after that.
+    /// Whether so much more may be left for later. That is less than what waits may have, so
+    /// that there is some for what goes on then.
     #[cfg(feature = "incremental-delivery")]
     pub(crate) fn has_room_for(&self, bytes: usize, limits: &Limits) -> bool {
         let held = (self.held() as usize).saturating_add(bytes.div_ceil(PART));
-        held < limits.held / PART
+        held < limits.held / PART / 4 * 3
     }
 
     /// Whether the objects that wait have as much as they may.

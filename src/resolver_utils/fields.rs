@@ -21,7 +21,7 @@ use crate::resolver_utils::container::OfNames;
 #[cfg(feature = "incremental-delivery")]
 use crate::resolver_utils::{
     later::stay_object,
-    outbox::{DueGroup, note_told},
+    outbox::note_told,
     pinned::Pinned,
     stage::{leave, may_have_text},
 };
@@ -436,7 +436,7 @@ impl<'a> Resolver<'a> {
     fn poll_called(
         &mut self,
         cx: &mut std::task::Context<'_>,
-        scope: &WriteScope<'_>,
+        scope: &WriteScope<'a>,
         kept: &mut Rests<'a>,
     ) -> Poll<ServerResult<Value>> {
         let Self::Called(future, plain) = self else {
@@ -454,10 +454,10 @@ impl<'a> Resolver<'a> {
     }
 
     /// Keeps what is left once its text was taken.
-    fn keep(self, stays: Stays, kept: &mut Rests<'a>) {
+    fn keep(self, env: &'a QueryEnv, stays: Stays, kept: &mut Rests<'a>) {
         // Nothing else has a text.
         if let Self::Whole(future) = self {
-            kept.push((), future.rest(stays));
+            kept.push(env, (), future.rest(stays));
         }
     }
 }
@@ -500,7 +500,7 @@ fn call_plain<'a, F: Form>(
 fn poll_left<'a>(
     mut left: Option<Resolver<'a>>,
     cx: &mut std::task::Context<'_>,
-    env: &QueryEnv,
+    env: &'a QueryEnv,
     out: &mut JsonWriter,
     kept: &mut Rests<'a>,
 ) -> ServerResult<Option<Resolver<'a>>> {
@@ -531,7 +531,7 @@ fn write_value<'a>(value: FieldValue, out: &mut JsonWriter) -> ServerResult<Opti
 fn write_early<'a>(
     left: Option<Resolver<'a>>,
     waited: Waited<FieldValue>,
-    env: &QueryEnv,
+    env: &'a QueryEnv,
     out: &mut JsonWriter,
     kept: &mut Rests<'a>,
 ) -> ServerResult<Option<Resolver<'a>>> {
@@ -540,7 +540,7 @@ fn write_early<'a>(
     };
     out.put(text?.unwrap_or_default());
     if let Some(left) = left {
-        left.keep(stays, kept);
+        left.keep(env, stays, kept);
     }
     Ok(None)
 }
@@ -586,7 +586,7 @@ impl<'a> Came<'a> {
     fn keep(
         self,
         cx: &mut std::task::Context<'_>,
-        scope: &WriteScope<'_>,
+        scope: &WriteScope<'a>,
         kept: &mut Rests<'a>,
     ) -> ServerResult<Result<Value, Resolver<'a>>> {
         let (result, plain) = match self {
@@ -631,13 +631,13 @@ impl<'a> Came<'a> {
 fn keep_early<'a>(
     future: FieldFuture<'a>,
     waited: Waited<FieldValue>,
-    env: &QueryEnv,
+    env: &'a QueryEnv,
     kept: &mut Rests<'a>,
 ) -> ServerResult<Result<Value, Resolver<'a>>> {
     let Some((text, stays)) = waited.text(env) else {
         return Ok(Err(Resolver::Whole(future)));
     };
-    kept.push((), future.rest(stays));
+    kept.push(env, (), future.rest(stays));
     Ok(Ok(text?.unwrap_or_default()))
 }
 
@@ -1043,7 +1043,7 @@ impl<'a> Fields<'a> {
         &mut self,
         at: usize,
         cx: &mut std::task::Context<'_>,
-        scope: &WriteScope<'_>,
+        scope: &WriteScope<'a>,
     ) -> ServerResult<Turn> {
         let LateFields { waits, kept } = &mut self.late;
         let Some(field) = &mut waits[at] else {
@@ -1093,7 +1093,7 @@ impl<'a> Fields<'a> {
         &mut self,
         at: usize,
         waited: Waited<FieldValue>,
-        scope: &WriteScope<'_>,
+        scope: &WriteScope<'a>,
     ) -> ServerResult<Turn> {
         let Some((text, stays)) = waited.text(scope.query_env) else {
             return Ok(Turn::Waits);
@@ -1101,7 +1101,9 @@ impl<'a> Fields<'a> {
         let Some(field) = self.late.waits[at].take() else {
             return Ok(Turn::Not);
         };
-        field.resolver.keep(stays, &mut self.late.kept);
+        field
+            .resolver
+            .keep(scope.query_env, stays, &mut self.late.kept);
         let text = text?.unwrap_or_default();
         if let Some(out) = &mut self.out {
             out.fill(field.hole, text);
@@ -1192,7 +1194,7 @@ impl<'a> Fields<'a> {
             return Ok(false);
         };
         if let Slot::Open(left) = std::mem::replace(&mut self.slots[at], Slot::Written) {
-            left.keep(stays, &mut self.late.kept);
+            left.keep(set.scope.query_env, stays, &mut self.late.kept);
         }
         self.take_in(at, Came::Value(text?.unwrap_or_default()), cx, set)
     }
@@ -1863,19 +1865,17 @@ impl<'a> Open<'a> {
         let Poll::Ready(Ok(value)) = polled else {
             return;
         };
-        let mut kept = std::mem::take(&mut self.fields.late.kept);
+        let kept = std::mem::take(&mut self.fields.late.kept);
         let groups = set.plan.groups();
         if groups.is_empty() && kept.is_empty() {
             return;
         }
         let (env, path) = (set.scope.query_env, set.ctx.path_node.as_ref());
-        note_told(env, path, set.plan.labels(), groups);
-        let size = kept.size();
-        let mut left = stay_object::<F>(set.ctx, set.object, groups, kept);
-        let bytes = size + size_of_val(&*left.as_mut()) + groups.len() * DueGroup::MEMORY;
-        self.level
-            .requested()
-            .hold_more(&mut self.fields.memory, bytes);
+        let more = match groups {
+            [] => 0,
+            _ => note_told(env, path, set.plan.labels(), groups),
+        };
+        let left = stay_object::<F>(set.ctx, set.object, groups, kept, more);
         self.left = Some(Box::new(left));
         leave(set.scope.query_env, std::mem::take(value));
         *polled = Poll::Pending;

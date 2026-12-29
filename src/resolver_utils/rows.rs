@@ -46,9 +46,10 @@ pub(super) type BoxColumn<'a> = Staged<Pin<Box<dyn Future<Output = Column> + Sen
 use {
     crate::{
         PathSegment, Response,
+        budget::HeldMemory,
         parser::__private::plan::Group,
         resolver_utils::{
-            later::{Later, Streamed, Told, resolve_group, response_of, stay_list, tell},
+            later::{Counted, Later, Streamed, Told, resolve_group, response_of, stay_list, tell},
             outbox::{self, DueGroup, DueStream, Settled, note_told, within_groups},
             stage::{give, may_have_text},
         },
@@ -691,7 +692,7 @@ pub(super) fn resolve_list_rows<'a>(
     items: Items<'a>,
     #[cfg(feature = "incremental-delivery")] streamed: Option<Box<Streamed<'a>>>,
 ) -> Pinned<dyn Future<Output = ServerResult<Value>> + Send + 'a> {
-    pin(async move {
+    let list = async move {
         let place = Place {
             base: with_field(ctx, field),
             paths: Paths::Items {
@@ -731,7 +732,10 @@ pub(super) fn resolve_list_rows<'a>(
             rest.await;
         }
         list
-    })
+    };
+    #[cfg(feature = "incremental-delivery")]
+    let list = Counted::if_any_stays(ctx.query_env, 0, list);
+    pin(list)
 }
 
 /// The text of a column that was polled just now.
@@ -754,74 +758,77 @@ fn send_rows<'a>(
     first: usize,
     mut due: DueStream<'a>,
 ) -> Told<'a> {
-    Told::part(pin(async move {
-        // The errors of these are not those of the response.
-        let env = ctx.query_env.part();
-        let ctx = ContextSelectionSet {
-            query_env: &env,
-            ..ctx.clone()
-        };
-        let at: Vec<_> = (first as u32..items.len() as u32).collect();
-        let end = AtomicUsize::new(usize::MAX);
-        let paths = Paths::Items {
-            list: ctx.path_node.as_ref(),
-            len: items.len(),
-            end: Some(&end),
-        };
-        let place = Place {
-            base: with_field(&ctx, field),
-            paths: Paths::Some {
-                of: &paths,
-                at: &at,
-            },
-            is_streamed: false,
-        };
-        let scope = place.scope();
-        let rows = resolve_rows(items, Some(&at), place);
-        let (mut column, rest) = rows.first(&env).await;
-        let mut out = JsonWriter::with_capacity(column.out.len() + 2);
-        out.raw("[");
-        let mut failed = None;
-        let mut sent = 0;
-        for row in 0..at.len() {
-            let mark = out.mark();
-            if row > 0 {
-                out.raw(",");
-            }
-            let wrote = column.write(row, &mut out);
-            if let Err(err) = wrote.and_then(|()| scope.check(&mut out).map_err(|err| *err)) {
-                out.rollback(mark);
-                end.store(first + row, Ordering::Relaxed);
-                failed = Some(err);
-                break;
-            }
-            sent += 1;
-        }
-        out.raw("]");
-        if sent > 0 {
-            let mut response = response_of(&env, scope.finish(out));
-            if response.data != Value::Null {
-                // Others were resolved, but are not there to have one.
-                let depth = place_of(ctx.path_node.as_ref()).len();
-                response.errors.retain(|err| match err.path().get(depth) {
-                    Some(PathSegment::Index(index)) => *index < first + sent,
-                    _ => true,
-                });
-            }
-            let Settled::Sent(sent) = due.settle(response) else {
-                return;
+    Told::part(
+        ctx.query_env,
+        pin(async move {
+            // The errors of these are not those of the response.
+            let env = ctx.query_env.part();
+            let ctx = ContextSelectionSet {
+                query_env: &env,
+                ..ctx.clone()
             };
-            due = sent;
-        }
-        let told = tell(rest, |run| due.within(run)).await;
-        due.complete(match failed {
-            Some(err) => response_of(&env, Err(err)).errors,
-            None => Vec::new(),
-        });
-        if let Some(told) = told {
-            told.run().await;
-        }
-    }))
+            let at: Vec<_> = (first as u32..items.len() as u32).collect();
+            let end = AtomicUsize::new(usize::MAX);
+            let paths = Paths::Items {
+                list: ctx.path_node.as_ref(),
+                len: items.len(),
+                end: Some(&end),
+            };
+            let place = Place {
+                base: with_field(&ctx, field),
+                paths: Paths::Some {
+                    of: &paths,
+                    at: &at,
+                },
+                is_streamed: false,
+            };
+            let scope = place.scope();
+            let rows = resolve_rows(items, Some(&at), place);
+            let (mut column, rest) = rows.first(&env).await;
+            let mut out = JsonWriter::with_capacity(column.out.len() + 2);
+            out.raw("[");
+            let mut failed = None;
+            let mut sent = 0;
+            for row in 0..at.len() {
+                let mark = out.mark();
+                if row > 0 {
+                    out.raw(",");
+                }
+                let wrote = column.write(row, &mut out);
+                if let Err(err) = wrote.and_then(|()| scope.check(&mut out).map_err(|err| *err)) {
+                    out.rollback(mark);
+                    end.store(first + row, Ordering::Relaxed);
+                    failed = Some(err);
+                    break;
+                }
+                sent += 1;
+            }
+            out.raw("]");
+            if sent > 0 {
+                let mut response = response_of(&env, scope.finish(out));
+                if response.data != Value::Null {
+                    // Others were resolved, but are not there to have one.
+                    let depth = place_of(ctx.path_node.as_ref()).len();
+                    response.errors.retain(|err| match err.path().get(depth) {
+                        Some(PathSegment::Index(index)) => *index < first + sent,
+                        _ => true,
+                    });
+                }
+                let Settled::Sent(sent) = due.settle(response) else {
+                    return;
+                };
+                due = sent;
+            }
+            let told = tell(rest, |run| due.within(run)).await;
+            due.complete(match failed {
+                Some(err) => response_of(&env, Err(err)).errors,
+                None => Vec::new(),
+            });
+            if let Some(told) = told {
+                told.run().await;
+            }
+        }),
+    )
 }
 
 /// A path, to find it among others.
@@ -844,7 +851,7 @@ fn stay_cells<'a>(
     kept: Rests<'a, usize>,
     paths: &'a Paths<'a>,
 ) -> BoxFuture<'a, Column> {
-    Box::pin(async move {
+    let rest = async move {
         give(env, column).await;
         let mut later = Later::new(env, Siblings::Items);
         for (row, rest) in kept.into_all() {
@@ -854,7 +861,8 @@ fn stay_cells<'a>(
         }
         later.run().await;
         Column::default()
-    })
+    };
+    Box::pin(Counted::new(env, 0, rest))
 }
 
 /// Gives the text of a list, and goes on with what is left of its columns and with those
@@ -874,17 +882,18 @@ fn stay_rows<'a>(
     }
     let list = std::mem::take(list.as_mut().ok()?);
     let rest = stays.map(|stays| rows.rest(stays));
-    Some(Box::pin(async move {
+    let rest = async move {
         let mut later = Later::new(ctx.query_env, Siblings::Items);
         if let Some(rest) = rest {
-            later.add(rest.any());
+            later.add(rest.any(ctx.query_env));
         }
         let due = stay_list(ctx, list, streamed.as_deref(), &mut later).await;
         if let (Some(streamed), Some(due)) = (streamed, due) {
             later.add_told(send_rows(ctx, field, streamed.all, streamed.initial, due));
         }
         poll_fn(|cx| later.poll(cx)).await;
-    }))
+    };
+    Some(Box::pin(Counted::new(ctx.query_env, 0, rest)))
 }
 
 fn with_field<'a, T>(
@@ -1223,7 +1232,7 @@ impl<'a> Each<'a> for EachValue<'a> {
 /// Resolves values one by one, side by side.
 async fn resolve_each<'r>(
     each: &mut dyn Each<'r>,
-    scope: &WriteScope<'_>,
+    scope: &WriteScope<'r>,
     len: usize,
     kept: &mut Rests<'r, usize>,
 ) -> Column {
@@ -1288,7 +1297,7 @@ struct Waiting<'e, 'r> {
     /// The cells that they go to.
     cells: Vec<u32>,
     column: &'e mut Column,
-    scope: &'e WriteScope<'e>,
+    scope: &'e WriteScope<'r>,
     /// What is left of some, each with its cell.
     kept: &'e mut Rests<'r, usize>,
 }
@@ -1329,7 +1338,11 @@ impl<'r> Futures for Waiting<'_, 'r> {
         let Some((text, stays)) = waited.text(self.scope.query_env) else {
             return Ok(Some(future));
         };
-        self.kept.push(self.cells[at] as usize, future.rest(stays));
+        self.kept.push(
+            self.scope.query_env,
+            self.cells[at] as usize,
+            future.rest(stays),
+        );
         self.take(at, text)?;
         Ok(None)
     }
@@ -1387,10 +1400,14 @@ impl<'r> Each<'r> for EachField<'r> {
             path_node: Some(self.paths.at(at)),
             ..self.base.clone()
         };
-        let future = resolve_field(self.objects[at], self.planned, self.way, ctx).inside();
-        Staged::new(pin(
-            async move { future.await.map(Option::unwrap_or_default) },
-        ))
+        #[cfg_attr(not(feature = "incremental-delivery"), expect(unused_mut))]
+        let mut future = resolve_field(self.objects[at], self.planned, self.way, ctx).inside();
+        #[cfg(feature = "incremental-delivery")]
+        let size = size_of_val(&*future.as_mut());
+        let value = async move { future.await.map(Option::unwrap_or_default) };
+        #[cfg(feature = "incremental-delivery")]
+        let value = Counted::if_any_stays(self.base.query_env, size, value);
+        Staged::new(pin(value))
     }
 }
 
@@ -1434,6 +1451,11 @@ impl<'r> Each<'r> for EachGuard<'r> {
     }
 }
 
+/// What there is for each of the objects while something of them is left: it, its row, its
+/// path, and which one it is.
+#[cfg(feature = "incremental-delivery")]
+const ROW: usize = size_of::<(ObjectRef<'_>, Cell, QueryPathNode<'_>, usize)>();
+
 /// Resolves objects of one type field by field: each field for all of them at
 /// once, and then their text.
 async fn resolve_objects<'a>(
@@ -1461,6 +1483,9 @@ async fn resolve_objects<'a>(
             return column.with_nulls(Some(all), rows.nullable, place);
         }
     };
+    // What is left of their columns takes memory before the groups do.
+    #[cfg(feature = "incremental-delivery")]
+    let of_rows = scope.hold_rows(plan, objects.len(), ROW);
     let way = Way {
         type_name: &plan.type_name,
         hooks: false,
@@ -1523,6 +1548,8 @@ async fn resolve_objects<'a>(
         way,
         objects_at: &objects_at,
         place,
+        #[cfg(feature = "incremental-delivery")]
+        of_rows,
     }
     .write(columns, kept, keys, picks);
     match ended {
@@ -1566,18 +1593,21 @@ fn add_groups<'a>(
         } else {
             let each = left.into_iter().zip(dues).map(move |(object, due)| {
                 let row = rows.row(object);
-                Told::part(pin(async move {
-                    let ctx = place.context(row);
-                    match objects[object] {
-                        ObjectRef::Rust(object) => {
-                            resolve_group::<OfRust>(&ctx, object, plan, due).await;
+                Told::part(
+                    env,
+                    pin(async move {
+                        let ctx = place.context(row);
+                        match objects[object] {
+                            ObjectRef::Rust(object) => {
+                                resolve_group::<OfRust>(&ctx, object, plan, due).await;
+                            }
+                            #[cfg(feature = "dynamic-schema")]
+                            ObjectRef::Named(object) => {
+                                resolve_group::<OfNames>(&ctx, object, plan, due).await;
+                            }
                         }
-                        #[cfg(feature = "dynamic-schema")]
-                        ObjectRef::Named(object) => {
-                            resolve_group::<OfNames>(&ctx, object, plan, due).await;
-                        }
-                    }
-                }))
+                    }),
+                )
             });
             (None, Some(each))
         };
@@ -1596,62 +1626,65 @@ fn resolve_together<'a>(
     place: &'a Place<'a>,
     plan: &'a Plan,
 ) -> Told<'a> {
-    Told::part(pin(async move {
-        let env = place.base.query_env.part();
-        let objects: Vec<_> = left.iter().map(|at| objects[*at]).collect();
-        let at: Vec<_> = left.iter().map(|at| rows.row(*at) as u32).collect();
-        let place = Place {
-            base: ContextBase {
-                query_env: &env,
-                ..place.base.clone()
-            },
-            paths: Paths::Some {
-                of: &place.paths,
-                at: &at,
-            },
-            is_streamed: false,
-        };
-        let all = Rows {
-            some: None,
-            nullable: false,
-        };
-        let column = resolve_objects(&objects, all, None, &place, |_, _, _| Ok(plan));
-        let column: BoxColumn<'_> = Staged::new(Box::pin(column));
-        let (mut texts, rest) = column.first(&env).await;
+    Told::part(
+        place.base.query_env,
+        pin(async move {
+            let env = place.base.query_env.part();
+            let objects: Vec<_> = left.iter().map(|at| objects[*at]).collect();
+            let at: Vec<_> = left.iter().map(|at| rows.row(*at) as u32).collect();
+            let place = Place {
+                base: ContextBase {
+                    query_env: &env,
+                    ..place.base.clone()
+                },
+                paths: Paths::Some {
+                    of: &place.paths,
+                    at: &at,
+                },
+                is_streamed: false,
+            };
+            let all = Rows {
+                some: None,
+                nullable: false,
+            };
+            let column = resolve_objects(&objects, all, None, &place, |_, _, _| Ok(plan));
+            let column: BoxColumn<'_> = Staged::new(Box::pin(column));
+            let (mut texts, rest) = column.first(&env).await;
 
-        let scope = place.scope();
-        let mut uncounted = 0;
-        let values = (0..objects.len()).map(|at| {
-            let mut out = JsonWriter::default();
-            let written = texts.write(at, &mut out);
-            let written = written.and_then(|()| scope.finish(out));
-            let mut value = written.inspect_err(|err| env.note_failure(err))?;
-            uncounted += value.take_uncharged();
-            Ok(value)
-        });
-        let values: Vec<ServerResult<Value>> = values.collect();
-        // The limits are for all of them.
-        let mut whole = Response::new(Value::List(Vec::new()));
-        env.finish(&mut whole, uncounted);
-        if whole.data == Value::Null {
-            for due in dues {
-                due.finish(Response::from_errors(whole.errors.clone()));
+            let scope = place.scope();
+            let mut uncounted = 0;
+            let values = (0..objects.len()).map(|at| {
+                let mut out = JsonWriter::default();
+                let written = texts.write(at, &mut out);
+                let written = written.and_then(|()| scope.finish(out));
+                let mut value = written.inspect_err(|err| env.note_failure(err))?;
+                uncounted += value.take_uncharged();
+                Ok(value)
+            });
+            let values: Vec<ServerResult<Value>> = values.collect();
+            // The limits are for all of them.
+            let mut whole = Response::new(Value::List(Vec::new()));
+            env.finish(&mut whole, uncounted);
+            if whole.data == Value::Null {
+                for due in dues {
+                    due.finish(Response::from_errors(whole.errors.clone()));
+                }
+                return;
             }
-            return;
-        }
-        let told = tell(rest, |run| within_groups(&dues, run)).await;
-        let mut errors = errors_of(&place.paths, whole.errors);
-        for ((value, due), errors) in values.into_iter().zip(dues).zip(&mut errors) {
-            let mut errors = std::mem::take(errors);
-            let value = value.map_err(|err| errors.push(err));
-            let mut response = Response::new(value.unwrap_or_default());
-            response.errors = errors;
-            due.finish(response);
-        }
-        if let Some(told) = told {
-            told.run().await;
-        }
-    }))
+            let told = tell(rest, |run| within_groups(&dues, run)).await;
+            let mut errors = errors_of(&place.paths, whole.errors);
+            for ((value, due), errors) in values.into_iter().zip(dues).zip(&mut errors) {
+                let mut errors = std::mem::take(errors);
+                let value = value.map_err(|err| errors.push(err));
+                let mut response = Response::new(value.unwrap_or_default());
+                response.errors = errors;
+                due.finish(response);
+            }
+            if let Some(told) = told {
+                told.run().await;
+            }
+        }),
+    )
 }
 
 /// The errors that each of some objects has.
@@ -1711,6 +1744,9 @@ struct OfObjects<'a, 'r> {
     way: Way<'a>,
     objects_at: &'a InRows<'r>,
     place: &'a Place<'a>,
+    /// Counted for the objects and their groups until the paths of the objects are looked at.
+    #[cfg(feature = "incremental-delivery")]
+    of_rows: Option<HeldMemory<'a>>,
 }
 
 impl<'a, 'r: 'a> OfObjects<'a, 'r> {
@@ -1758,12 +1794,14 @@ impl<'a, 'r: 'a> OfObjects<'a, 'r> {
 
     #[cold]
     fn go_on(
-        self,
+        #[cfg_attr(not(feature = "incremental-delivery"), expect(unused_mut))] mut self,
         late: Vec<LateField<'a>>,
         mut column: Column,
         kept_columns: Rests<'a>,
     ) -> Pin<Box<dyn Future<Output = Column> + Send + 'a>> {
-        Box::pin(async move {
+        #[cfg(feature = "incremental-delivery")]
+        let env = self.place.base.query_env;
+        let rest = async move {
             let mut kept = Rests::new();
             if !late.is_empty() {
                 self.resolve_late(late, &mut column, &mut kept).await;
@@ -1773,12 +1811,16 @@ impl<'a, 'r: 'a> OfObjects<'a, 'r> {
             if may_have_text(self.place.base.query_env)
                 && !(kept_columns.is_empty() && kept.is_empty() && self.plan.groups().is_empty())
             {
-                return self.stay(column, kept_columns, kept).await;
+                let of_rows = self.of_rows.take();
+                return self.stay(column, kept_columns, kept, of_rows).await;
             }
             #[cfg(not(feature = "incremental-delivery"))]
             drop(kept_columns);
             column
-        })
+        };
+        #[cfg(feature = "incremental-delivery")]
+        let rest = Counted::if_any_stays(env, 0, rest);
+        Box::pin(rest)
     }
 
     /// Resolves such fields. An error in one is the object's.
@@ -1826,6 +1868,7 @@ impl<'a, 'r: 'a> OfObjects<'a, 'r> {
         column: Column,
         kept_columns: Rests<'a>,
         kept: Rests<'a, usize>,
+        of_rows: Option<HeldMemory<'a>>,
     ) -> Column {
         let Self {
             objects,
@@ -1837,13 +1880,15 @@ impl<'a, 'r: 'a> OfObjects<'a, 'r> {
         let env = place.base.query_env;
         let left = (0..objects.len()).filter(|at| !objects_at.is_gone(*at));
         let left: Vec<_> = left.collect();
-        let count = left.len() * plan.groups().len();
-        let _memory = env.requested().hold_all(count * DueGroup::MEMORY);
+        // What has the first of them has room for some more.
+        let mut memory = objects.len().saturating_add(3).saturating_mul(ROW);
         for object in &left {
             place.paths.with(objects_at.rows.row(*object), &mut |path| {
-                note_told(env, Some(&path), plan.labels(), plan.groups());
+                memory += note_told(env, Some(&path), plan.labels(), plan.groups());
             });
         }
+        let _memory = env.requested().hold_all(memory);
+        drop(of_rows);
         give(env, column).await;
         let mut later = Later::new(env, Siblings::Items);
         let (rows, groups) = (objects_at.rows, plan.groups());
@@ -1924,7 +1969,8 @@ impl<'r> Futures for Late<'_, 'r> {
         let Some((text, stays)) = waited.text(self.base.query_env) else {
             return Ok(Some(future));
         };
-        self.kept.push(self.fields[at].at, future.rest(stays));
+        self.kept
+            .push(self.base.query_env, self.fields[at].at, future.rest(stays));
         self.take(at, text)?;
         Ok(None)
     }
@@ -2032,7 +2078,7 @@ impl<'r> Futures for Columns<'r> {
         let Some((text, stays)) = waited.text(self.base.query_env) else {
             return Ok(Some(future));
         };
-        self.kept.push((), future.rest(stays));
+        self.kept.push(self.base.query_env, (), future.rest(stays));
         self.take(at, text)?;
         Ok(None)
     }

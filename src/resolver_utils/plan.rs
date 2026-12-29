@@ -33,13 +33,14 @@ use crate::{
 
 #[cfg(feature = "incremental-delivery")]
 use crate::{
+    budget::HeldMemory,
     parser::{
         __private::plan::{Group, Later, LaterDirective, Origin, Origins},
         types::Directive,
     },
     resolver_utils::{
         deferred::{Asked, From, Known, applied, split},
-        outbox::DueGroup,
+        outbox::memory_at_least,
     },
 };
 
@@ -442,7 +443,7 @@ impl<'a> WriteScope<'a> {
         let Some(later) = &plan.later else {
             return Ok(plan);
         };
-        let bytes = (count * later.groups.len()).saturating_mul(DueGroup::MEMORY);
+        let bytes = count.saturating_mul(memory_at_least(later.groups.len(), later.labels.len()));
         if self.requested().has_room_for(bytes, self.limits()) {
             return Ok(plan);
         }
@@ -450,6 +451,21 @@ impl<'a> WriteScope<'a> {
             self.query_env.prepared.grew(size_of::<Plan>());
             self.build_at_once(selection_set, &plan.type_name, object)
         })
+    }
+
+    /// Counts `count` objects of so many bytes that are resolved together, with their groups,
+    /// whose paths are not known yet.
+    #[cfg(feature = "incremental-delivery")]
+    pub(super) fn hold_rows(
+        &self,
+        plan: &Plan,
+        count: usize,
+        each: usize,
+    ) -> Option<HeldMemory<'a>> {
+        self.query_env.later.as_ref()?;
+        let groups = |later: &Later| memory_at_least(later.groups.len(), later.labels.len());
+        let each = each + plan.later.as_ref().map_or(0, |later| groups(later));
+        Some(self.requested().hold_all(count.saturating_mul(each)))
     }
 
     /// Adds the fields of a selection set, each with the fragments that ask for it.

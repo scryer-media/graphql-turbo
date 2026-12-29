@@ -47,7 +47,7 @@ use crate::{
 use crate::{
     QueryEnv,
     resolver_utils::{
-        later::{Later, Streamed, response_of, stay_list},
+        later::{Counted, Later, Streamed, response_of, stay_list},
         outbox::{DueStream, Settled},
         stage::{Left, Rest, Until, may_have_text},
     },
@@ -203,7 +203,7 @@ impl<'a> ToldItems<'a> {
             let of_schema = ctx.query_env.extensions.create_context();
             let result = self.through_extensions(ctx, path_node, field, &of_schema, &mut work);
             let mut result = self.end(result.await, ctx);
-            if let Some(rest) = work.goes_on(&mut result) {
+            if let Some(rest) = work.goes_on(&mut result, 0) {
                 rest.await;
             }
             result
@@ -638,7 +638,8 @@ impl<'a> ItemTexts<'a> {
         let is_beside = !self.after.is_empty();
         self.add(value?).map_err(|err| *err)?;
         let number = is_beside.then(|| self.passed + self.after.len() - 1);
-        self.kept.push(number, future.rest(stays));
+        self.kept
+            .push(self.scope.query_env, number, future.rest(stays));
         Ok(None)
     }
 
@@ -663,7 +664,9 @@ impl<'a> ItemTexts<'a> {
             items: 0,
         });
         if let Item::Waiting(future) = std::mem::replace(&mut self.after[at], empty) {
-            self.kept.push(Some(self.passed + at), future.rest(stays));
+            let rest = future.rest(stays);
+            self.kept
+                .push(self.scope.query_env, Some(self.passed + at), rest);
         }
     }
 
@@ -881,7 +884,9 @@ fn stay<'a>(
         room: Room::new(1, all.len()),
         ..*texts
     };
-    Some(Box::pin(async move { go_on(value?, next, streamed).await }))
+    let env = texts.ctx.query_env;
+    let rest = async move { go_on(value?, next, streamed).await };
+    Some(Box::pin(Counted::new(env, 0, rest)))
 }
 
 #[cfg(feature = "incremental-delivery")]
