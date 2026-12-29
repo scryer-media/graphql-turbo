@@ -296,6 +296,41 @@ fn the_smallest_query_takes_four_allocations() {
     assert!(bytes <= most, "{bytes} bytes");
 }
 
+/// The text of a list is moved out once all items are in it, and nothing is made in its
+/// place. Each of the ten lists has an item that waits, so none is written at once.
+#[test]
+fn a_list_that_waits_leaves_no_text_behind() {
+    let schema = schema();
+    let run = |lists: usize| {
+        let lists: String = (0..lists)
+            .map(|at| format!("l{at}: shown(first: 1) {{ waits }} "))
+            .collect();
+        let request = || Request::new(format!("{{ {lists}}}"));
+        let execute = |request| {
+            let mut response = pin!(schema.execute(request));
+            let mut cx = std::task::Context::from_waker(Waker::noop());
+            for _ in 0..100 {
+                if let Poll::Ready(response) = response.as_mut().poll(&mut cx) {
+                    assert!(response.is_ok(), "{:?}", response.errors);
+                    return;
+                }
+            }
+            panic!("it still waits");
+        };
+        // Buffers of a thread that were used before are used again.
+        for _ in 0..3 {
+            execute(request());
+        }
+        let request = request();
+        let (allocations, bytes, ()) = count(|| execute(request));
+        println!("{allocations} allocations, {bytes} bytes");
+        allocations
+    };
+    // Without optimizations the future of a list beside others has a box of its own.
+    let boxes = if cfg!(unoptimized) { 9 } else { 0 };
+    assert_eq!((run(1), run(10)), (10, 29 + boxes));
+}
+
 /// Buffers double, so more objects take a few more allocations at most.
 const GROWTH: usize = 12;
 /// For the wakers of 300 more items that wait: at most two for each 64 of them, and the
