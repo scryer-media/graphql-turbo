@@ -20,10 +20,7 @@ use super::{
     exchange::whole,
     multipart_subscribe::{Frame, framed},
 };
-use crate::{
-    AnyExecutor, CacheControl, ErrorCode, Executor, Request, Response, ServerError,
-    parser::types::OperationType,
-};
+use crate::{AnyExecutor, CacheControl, ErrorCode, Executor, Request, Response, ServerError};
 
 /// JSON has no line that begins with this boundary.
 const CONTENT_TYPE_OF_PARTS: &str = "multipart/mixed; boundary=\"-\"";
@@ -35,24 +32,6 @@ static PARTS: Frame = Frame {
     header: Bytes::from_static(b"\r\nContent-Type: application/json; charset=utf-8\r\n\r\n"),
 };
 
-/// Whether the operation is a subscription. The events of one have no form here, and
-/// `execute_stream` would begin with them.
-///
-/// A text without the keyword is not parsed for this. One that cannot be parsed is refused
-/// when it is executed.
-fn is_subscription(request: &mut Request) -> bool {
-    if !request.query.contains("subscription") {
-        return false;
-    }
-    let chosen = request.operation_name.clone();
-    request.parsed_query().is_ok_and(|document| {
-        document.operations.iter().any(|(name, operation)| {
-            operation.node.ty == OperationType::Subscription
-                && (chosen.is_none() || chosen.as_deref() == name.map(|name| name.as_str()))
-        })
-    })
-}
-
 /// Whether there is another response after this one. `None` if it says nothing of parts, and
 /// then it is the only one.
 fn has_next(response: &Response) -> Option<bool> {
@@ -60,14 +39,12 @@ fn has_next(response: &Response) -> Option<bool> {
 }
 
 /// Executes a request up to its first response. One that is the only one is sent as it is to
-/// any other client, and so is what refuses the request, with its status.
+/// any other client, and so is what refuses the request, with its status. A subscription is
+/// refused, as its events have no form here.
 pub(super) async fn answer(
     mut request: Request,
     executor: AnyExecutor,
 ) -> HttpResponse<ResponseBody> {
-    if is_subscription(&mut request) {
-        return whole(executor.execute(request).await.into());
-    }
     let format = request.response_format;
     let condition = std::mem::take(&mut request.condition);
     let mut responses = executor.execute_stream(request.accept_parts(), None);

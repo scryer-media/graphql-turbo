@@ -598,6 +598,24 @@ fn a_part_that_is_too_long_is_refused() {
     assert_eq!(code, "RESPONSE_TOO_LARGE");
 }
 
+/// Each part is within the limit, and the two together are not.
+#[test]
+fn the_parts_share_the_limit_for_a_response() {
+    let schema = Schema::build(Query(Work::new()), EmptyMutation, EmptySubscription)
+        .limit_response_bytes(15_000)
+        .finish()
+        .unwrap();
+    let query = "{ id ... @defer { long } ... @defer { other: long } }";
+    let payloads = Body::of(post(schema.into_any(), ACCEPT, query)).payloads();
+    assert_eq!(payloads.last().unwrap()["hasNext"], false);
+    assert_eq!(all(&payloads, "incremental").len(), 1);
+    let completed = all(&payloads, "completed");
+    assert_eq!(completed.len(), 2);
+    assert_eq!(completed[0].get("errors"), None);
+    let code = &completed[1]["errors"][0]["extensions"]["code"];
+    assert_eq!(code, "RESPONSE_TOO_LARGE");
+}
+
 /// An executor that has nothing to say.
 #[derive(Clone)]
 struct Silent;
