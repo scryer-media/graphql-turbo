@@ -57,6 +57,9 @@ const SAFE_MAX_OPERATIONS: usize = 10_000;
 /// nothing else is set: 64 MiB.
 pub const DEFAULT_MAX_OPERATIONS_SIZE: usize = 64 * 1024 * 1024;
 
+/// What a client is told once the server stops.
+const SHUTTING_DOWN: &str = "The server is shutting down";
+
 /// How long the id of an operation can be. Each message of it has the id again.
 const MAX_ID: usize = 1_024;
 
@@ -630,8 +633,8 @@ impl Connection {
                 }
                 if self.is_closing {
                     self.operations.remove(&id);
-                    let message = "The server is shutting down";
-                    let err = ServerError::coded(ErrorCode::ServerShuttingDown, message, None);
+                    let err =
+                        ServerError::coded(ErrorCode::ServerShuttingDown, SHUTTING_DOWN, None);
                     return Some(ServerMessage::Error(protocol, &id, &[err]).into());
                 }
                 if self.operations.len() >= self.most_operations() && !self.operations.contains(&id)
@@ -767,7 +770,7 @@ impl Connection {
 
     /// Ends the connection as the server stops.
     fn go_away(&mut self) -> WsMessage {
-        self.close(WsCloseCode::GoingAway, "The server is shutting down")
+        self.close(WsCloseCode::GoingAway, SHUTTING_DOWN)
     }
 
     fn close(&mut self, code: WsCloseCode, reason: &str) -> WsMessage {

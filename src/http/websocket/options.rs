@@ -9,7 +9,7 @@ use futures_util::future::BoxFuture;
 
 use super::{
     DEFAULT_CONNECTION_INIT_TIMEOUT, DEFAULT_KEEPALIVE_INTERVAL, DEFAULT_MAX_OPERATIONS_SIZE,
-    Protocols, UnknownWebSocketProtocol, WebSocketShutdown,
+    Protocols, SHUTTING_DOWN, UnknownWebSocketProtocol, WebSocketShutdown,
 };
 use crate::{
     Data, Result, Value,
@@ -325,7 +325,7 @@ impl fmt::Display for WebSocketRefusal {
         match self {
             Self::Origin(refused) => refused.fmt(f),
             Self::Protocol => UnknownWebSocketProtocol.fmt(f),
-            Self::ShuttingDown => f.write_str("The server is shutting down"),
+            Self::ShuttingDown => f.write_str(SHUTTING_DOWN),
         }
     }
 }
