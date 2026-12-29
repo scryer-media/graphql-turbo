@@ -26,11 +26,18 @@ mod shape;
 #[path = "static_schema.rs"]
 mod star_wars;
 
-use std::{future::ready, hint::black_box, time::Instant};
+use std::{
+    future::ready,
+    hint::black_box,
+    pin::{Pin, pin},
+    task::{Context as TaskContext, Poll, Waker},
+    time::Instant,
+};
 
 use futures_util::{FutureExt, Stream, StreamExt, stream};
 use graphql_turbo::{
     connection::{Connection, Edge},
+    http::{WebSocket, WebSocketProtocols, WsMessage},
     *,
 };
 
@@ -1139,6 +1146,26 @@ fn measure(name: &str, times: u32, mut run: impl FnMut()) {
     println!("{name:>13} | {:>8} instructions | {:>7} ns", best.0, best.1);
 }
 
+/// How many responses a connection sends until its only operation is done.
+fn until_complete(mut socket: Pin<&mut impl Stream<Item = WsMessage>>) -> usize {
+    let mut cx = TaskContext::from_waker(Waker::noop());
+    let mut responses = 0;
+    // It may let others go first now and then.
+    for _ in 0..1_000 {
+        match socket.as_mut().poll_next(&mut cx) {
+            Poll::Ready(Some(WsMessage::Text(text))) => {
+                if text.starts_with(r#"{"type":"complete""#) {
+                    return responses;
+                }
+                responses += usize::from(text.starts_with(r#"{"type":"next""#));
+            }
+            Poll::Ready(other) => panic!("{other:?}"),
+            Poll::Pending => {}
+        }
+    }
+    panic!("not complete after {responses} responses");
+}
+
 fn cache() -> DocumentCacheOptions {
     DocumentCacheOptions {
         entries: 16,
@@ -1272,6 +1299,23 @@ fn main() {
             let is_ok = |response: Response| assert!(response.is_ok());
             let responses = responses.map(is_ok).count().now_or_never().unwrap();
             assert_eq!(responses, count);
+        });
+    }
+
+    // The same as messages of a WebSocket connection, which counts what its operations have
+    // together: with what begins it, and the text of each response.
+    for (name, query) in [
+        ("ws-messages", "{ numbers(count: 100) }"),
+        ("ws-rows", "{ rows(count: 100) { text } }"),
+    ] {
+        let start = format!(
+            r#"{{"type":"subscribe","id":"1","payload":{{"query":"subscription {query}"}}}}"#
+        );
+        measure(name, 1000, || {
+            let sent = [r#"{"type":"connection_init"}"#, &*start];
+            let client = stream::iter(sent).chain(stream::pending());
+            let socket = WebSocket::new(messages.clone(), client, WebSocketProtocols::GraphQLWS);
+            assert_eq!(until_complete(pin!(socket)), 100);
         });
     }
 
