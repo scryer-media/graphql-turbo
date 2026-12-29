@@ -701,7 +701,8 @@ macro_rules! limit_table {
                 /// How much memory the objects that wait have before no others are begun next to them, and
                 /// those that go on do with less. An object with twenty fields takes about 2 KiB until all
                 /// of them are there, so this is for as many as may wait and all but the deepest of what
-                /// these are in.
+                /// these are in. Those with something left for `@defer` or `@stream` have as much until it
+                /// is sent, and nothing is left of the next ones then.
                 held: usize = 128 * 1024 * 1024;
             }
             {

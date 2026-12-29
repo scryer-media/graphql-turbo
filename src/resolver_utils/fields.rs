@@ -21,7 +21,7 @@ use crate::resolver_utils::container::OfNames;
 #[cfg(feature = "incremental-delivery")]
 use crate::resolver_utils::{
     later::stay_object,
-    outbox::note_told,
+    outbox::{DueGroup, note_told},
     pinned::Pinned,
     stage::{leave, may_have_text},
 };
@@ -144,7 +144,14 @@ impl<'a> Asked<'a> {
         #[cfg(feature = "incremental-delivery")]
         let plan = match own {
             Some(plan) => plan,
-            None => WriteScope::new(ctx).plan::<F>(&ctx.item.node, object)?,
+            None => {
+                let scope = WriteScope::new(ctx);
+                let plan = scope.plan::<F>(&ctx.item.node, object)?;
+                match plan.later {
+                    None => plan,
+                    Some(_) => scope.plan_with_room(plan, &ctx.item.node, (F::any(object), 1))?,
+                }
+            }
         };
         Ok(Self {
             plan,
@@ -1856,14 +1863,19 @@ impl<'a> Open<'a> {
         let Poll::Ready(Ok(value)) = polled else {
             return;
         };
-        let kept = std::mem::take(&mut self.fields.late.kept);
+        let mut kept = std::mem::take(&mut self.fields.late.kept);
         let groups = set.plan.groups();
         if groups.is_empty() && kept.is_empty() {
             return;
         }
         let (env, path) = (set.scope.query_env, set.ctx.path_node.as_ref());
         note_told(env, path, set.plan.labels(), groups);
-        let left = stay_object::<F>(set.ctx, set.object, groups, kept);
+        let size = kept.size();
+        let mut left = stay_object::<F>(set.ctx, set.object, groups, kept);
+        let bytes = size + size_of_val(&*left.as_mut()) + groups.len() * DueGroup::MEMORY;
+        self.level
+            .requested()
+            .hold_more(&mut self.fields.memory, bytes);
         self.left = Some(Box::new(left));
         leave(set.scope.query_env, std::mem::take(value));
         *polled = Poll::Pending;

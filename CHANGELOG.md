@@ -714,6 +714,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   at once, and their parts come together. `@stream` does nothing for `_entities`.
   The path and the `label` of each part and stream count for `limit_response_bytes`, and a
   label may have 1,024 bytes, or as many as `SchemaBuilder::limit_label_bytes` says.
+  Objects and lists with something left take memory until all of it is sent. While what
+  waits in a request takes 128 MiB, the directives do nothing for the next ones: the client gets
+  their fields and items at once.
 - `QueryPathSegment` implements `PartialEq`, `Eq` and `Hash`.
 - Dynamic schemas: `requires_scopes` of `Object`, `Interface`, `Enum`, `Scalar`, `Field` and
   `InterfaceField`, and `DirectiveDefinition::composable`, which write `@requiresScopes` and

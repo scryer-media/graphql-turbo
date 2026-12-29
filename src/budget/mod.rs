@@ -20,6 +20,8 @@ use std::sync::{
 };
 
 pub(crate) use self::ahead::Ahead;
+#[cfg(feature = "incremental-delivery")]
+pub(crate) use self::held::HeldMemory;
 pub(crate) use self::held::{Held, HeldValues};
 pub(crate) use self::input::{Charged, Values};
 use self::planned::Planned;

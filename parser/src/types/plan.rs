@@ -149,6 +149,38 @@ pub struct Later {
     pub labels: Vec<Option<Arc<str>>>,
     /// Those of the object, in the order of the query.
     pub groups: Vec<Group>,
+    /// See [`Later::at_once`].
+    at_once: OnceLock<Box<Plan>>,
+}
+
+#[cfg(feature = "incremental-delivery")]
+impl Later {
+    /// With the plans of the groups.
+    #[must_use]
+    pub fn new(labels: Vec<Option<Arc<str>>>, groups: Vec<Group>) -> Self {
+        Self {
+            labels,
+            groups,
+            at_once: OnceLock::new(),
+        }
+    }
+
+    /// The plan of the same object with nothing left for later, made with `build` the
+    /// first time.
+    ///
+    /// # Errors
+    ///
+    /// Fails if `build` does, and keeps nothing.
+    pub fn at_once<E>(&self, build: impl FnOnce() -> Result<Plan, E>) -> Result<&Plan, E> {
+        if let Some(plan) = self.at_once.get() {
+            return Ok(plan);
+        }
+        #[cfg_attr(not(feature = "grow-stack"), allow(unused_mut))]
+        let mut plan = build()?;
+        #[cfg(feature = "grow-stack")]
+        plan.find_nests();
+        Ok(self.at_once.get_or_init(|| Box::new(plan)))
+    }
 }
 
 /// The fields of an object that the same fragments with `@defer` ask for. So each field is
@@ -209,12 +241,17 @@ impl Origin {
 
 /// Which fragments with `@defer` selections are from.
 #[cfg(feature = "incremental-delivery")]
-pub struct Origins {
-    /// Those that the object is resolved for. None if it is not for them alone.
-    pub here: Vec<Origin>,
-    /// The selections in order: up to where each piece goes, and what it is from. Without
-    /// a fragment it is from what the object is resolved for.
-    pub pieces: Vec<(usize, Option<Origin>)>,
+pub enum Origins {
+    /// They may be from several.
+    Known {
+        /// Those that the object is resolved for. None if it is not for them alone.
+        here: Vec<Origin>,
+        /// The selections in order: up to where each piece goes, and what it is from.
+        /// Without a fragment it is from what the object is resolved for.
+        pieces: Vec<(usize, Option<Origin>)>,
+    },
+    /// It does not matter, as no fragment in there is left for later.
+    AtOnce,
 }
 
 /// Nothing is known of the plan yet, or a field has to be waited for.
@@ -576,6 +613,13 @@ impl Plans {
             first: OnceLock::new(),
             origins: Some(Arc::new(origins)),
         }
+    }
+
+    /// Without plans, for selections of which no fragment is left for later.
+    #[cfg(feature = "incremental-delivery")]
+    #[must_use]
+    pub fn at_once() -> Self {
+        Self::with_origins(Origins::AtOnce)
     }
 
     /// Which fragments the selections are from, if that is not one.

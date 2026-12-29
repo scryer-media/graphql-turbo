@@ -763,6 +763,7 @@ pub(super) async fn resolve_items<'a>(
     field: &'a Positioned<Field>,
     about: About<'a>,
 ) -> ServerResult<Value> {
+    let mut items_told = None;
     #[cfg(feature = "incremental-delivery")]
     let mut streamed = Streamed::begin(
         ctx.query_env,
@@ -771,7 +772,6 @@ pub(super) async fn resolve_items<'a>(
         &mut items,
     );
     let extensions = &ctx.query_env.extensions;
-    let mut items_told = None;
     // Whether extensions are told of the items, or of what is in them.
     let hooks = extensions.has_resolve_hooks() && {
         let told = about.told.filter(|told| extensions.tells(told.unwanted));

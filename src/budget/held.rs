@@ -23,6 +23,20 @@ pub(super) const PART: usize = 256;
 #[must_use]
 pub(crate) struct Held(u16);
 
+/// The same for many objects at once, or for a list. It is given back when this is dropped.
+#[cfg(feature = "incremental-delivery")]
+pub(crate) struct HeldMemory<'a> {
+    requested: &'a Requested,
+    parts: u32,
+}
+
+#[cfg(feature = "incremental-delivery")]
+impl Drop for HeldMemory<'_> {
+    fn drop(&mut self) {
+        self.requested.held.fetch_sub(self.parts, Ordering::Relaxed);
+    }
+}
+
 impl Requested {
     /// Counts what an object takes to wait, which is there until it is done. That is
     /// before it has it.
@@ -37,6 +51,27 @@ impl Requested {
         let parts = u16::try_from(bytes.div_ceil(PART)).unwrap_or(u16::MAX);
         self.held.fetch_add(parts.into(), Ordering::Relaxed);
         Held(parts)
+    }
+
+    #[cfg(feature = "incremental-delivery")]
+    pub(crate) fn hold_all(&self, bytes: usize) -> HeldMemory<'_> {
+        // This is far more than there can be.
+        let parts = u32::try_from(bytes.div_ceil(PART)).unwrap_or(u32::MAX / 2);
+        self.held.fetch_add(parts, Ordering::Relaxed);
+        HeldMemory {
+            requested: self,
+            parts,
+        }
+    }
+
+    /// Counts more for an object that is there already.
+    #[cfg(feature = "incremental-delivery")]
+    pub(crate) fn hold_more(&self, held: &mut Held, bytes: usize) {
+        let mut more = self.hold(bytes);
+        let parts = held.0.saturating_add(more.0);
+        more.0 -= parts - held.0;
+        held.0 = parts;
+        self.let_go(&mut more);
     }
 
     #[inline]
@@ -60,6 +95,13 @@ impl Requested {
     #[inline]
     pub(super) fn let_go_others(&self, parts: u32) {
         self.held.fetch_sub(parts, Ordering::Relaxed);
+    }
+
+    /// Whether they may have so much more, and are not to do with less after that.
+    #[cfg(feature = "incremental-delivery")]
+    pub(crate) fn has_room_for(&self, bytes: usize, limits: &Limits) -> bool {
+        let held = (self.held() as usize).saturating_add(bytes.div_ceil(PART));
+        held < limits.held / PART
     }
 
     /// Whether the objects that wait have as much as they may.

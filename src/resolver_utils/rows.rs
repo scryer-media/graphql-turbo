@@ -354,7 +354,11 @@ fn resolve_rows<'a>(items: Items<'a>, which: Option<&'a [u32]>, place: Place<'a>
                         picks,
                         &place,
                         |scope, selection_set, object| {
-                            scope.plan_of(selection_set, object.key(), || *object)
+                            let plan = scope.plan_of(selection_set, object.key(), || *object)?;
+                            #[cfg(feature = "incremental-delivery")]
+                            let plan =
+                                scope.plan_with_room(plan, selection_set, (*object, count))?;
+                            Ok(plan)
                         },
                     )
                     .await;
@@ -1833,6 +1837,8 @@ impl<'a, 'r: 'a> OfObjects<'a, 'r> {
         let env = place.base.query_env;
         let left = (0..objects.len()).filter(|at| !objects_at.is_gone(*at));
         let left: Vec<_> = left.collect();
+        let count = left.len() * plan.groups().len();
+        let _memory = env.requested().hold_all(count * DueGroup::MEMORY);
         for object in &left {
             place.paths.with(objects_at.rows.row(*object), &mut |path| {
                 note_told(env, Some(&path), plan.labels(), plan.groups());

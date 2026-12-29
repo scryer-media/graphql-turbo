@@ -20,7 +20,10 @@ use graphql_turbo_value::{Number, Value as Literal};
 
 use crate::{
     ContextSelectionSet, Name, QueryPathNode, Response, ServerResult, Value,
-    budget::side_by_side::{Begins, Futures, Order, Siblings, SideBySide},
+    budget::{
+        HeldMemory,
+        side_by_side::{Begins, Futures, Order, Siblings, SideBySide},
+    },
     context::QueryEnv,
     parser::{
         __private::plan::{Group, LaterDirective, Plan},
@@ -260,6 +263,8 @@ pub(super) struct Streamed<'a> {
     pub(super) all: Items<'a>,
     pub(super) initial: usize,
     pub(super) label: Option<&'a str>,
+    /// Until all of it is sent.
+    _memory: HeldMemory<'a>,
 }
 
 impl<'a> Streamed<'a> {
@@ -273,7 +278,7 @@ impl<'a> Streamed<'a> {
     /// list is on the stack below all that is in it.
     #[inline]
     pub(super) fn begin(
-        env: &QueryEnv,
+        env: &'a QueryEnv,
         path: Option<&QueryPathNode<'_>>,
         field: Option<&'a Field>,
         items: &mut Items<'a>,
@@ -287,7 +292,7 @@ impl<'a> Streamed<'a> {
     #[cold]
     #[inline(never)]
     fn first_of(
-        env: &QueryEnv,
+        env: &'a QueryEnv,
         path: Option<&QueryPathNode<'_>>,
         field: &'a Field,
         items: &mut Items<'a>,
@@ -304,6 +309,10 @@ impl<'a> Streamed<'a> {
         if initial >= all.len() {
             return None;
         }
+        // As for an object, see `WriteScope::plan_with_room`.
+        if env.requested().holds_enough(&env.limits) {
+            return None;
+        }
         *items = all.first(initial);
         let label = label_of(directive);
         note_told(env, path, [label].into_iter(), &[]);
@@ -311,6 +320,7 @@ impl<'a> Streamed<'a> {
             all,
             initial,
             label,
+            _memory: env.requested().hold_all(DueStream::MEMORY),
         }))
     }
 }
@@ -356,4 +366,126 @@ pub(super) async fn stay_list<'a>(
     .await;
     step_aside().await;
     due
+}
+
+#[cfg(all(test, feature = "resolvers"))]
+mod tests {
+    use futures_util::{FutureExt, StreamExt};
+
+    use crate::{delivery::Delivery, *};
+
+    #[derive(Clone, Copy, SimpleObject)]
+    #[graphql(internal, complex)]
+    struct Item {
+        id: usize,
+    }
+
+    #[ComplexObject(internal)]
+    impl Item {
+        async fn waits(&self) -> usize {
+            tokio::task::yield_now().await;
+            self.id
+        }
+
+        #[graphql(batch)]
+        async fn batched(items: &[&Self]) -> Vec<usize> {
+            items.iter().map(|item| item.id).collect()
+        }
+
+        async fn fails(&self) -> Result<usize> {
+            Err("no".into())
+        }
+
+        async fn next(&self) -> Item {
+            Item { id: self.id + 1 }
+        }
+
+        async fn items(&self, count: usize) -> Vec<Item> {
+            (0..count).map(|id| Item { id }).collect()
+        }
+    }
+
+    /// The responses to a query, with so much memory for what waits.
+    async fn run(held: Option<usize>, query: &str) -> Vec<Response> {
+        let mut schema = Schema::build(Item { id: 0 }, EmptyMutation, EmptySubscription);
+        if let Some(held) = held {
+            schema = schema.limit_held(held);
+        }
+        let schema = schema.finish().unwrap();
+        let request = Request::new(query).accept_parts();
+        schema.execute_stream(request).collect().await
+    }
+
+    /// Without memory for more that waits, all of an object is there at once.
+    #[tokio::test]
+    async fn nothing_is_left_for_later_without_memory() {
+        for (query, data) in [
+            ("{ id ... @defer { waits } }", "{id: 0, waits: 0}"),
+            (
+                "{ ... @defer { next { id } } next { waits ... @defer { b: batched } } }",
+                "{next: {id: 1, waits: 1, b: 1}}",
+            ),
+            (
+                "{ ...F @defer ...F } fragment F on Item { id ...G @defer } \
+                 fragment G on Item { id waits }",
+                "{id: 0, waits: 0}",
+            ),
+            (
+                "{ items(count: 2) @stream { id ... @defer { batched } } }",
+                "{items: [{id: 0, batched: 0}, {id: 1, batched: 1}]}",
+            ),
+            (
+                "{ items(count: 2) { batched ... @defer { waits next { ... @defer { id } } } } }",
+                "{items: [{batched: 0, waits: 0, next: {id: 1}}, \
+                 {batched: 1, waits: 1, next: {id: 2}}]}",
+            ),
+        ] {
+            assert!(run(None, query).await.len() > 1, "{query}");
+            let all = run(Some(0), query).await;
+            let [only] = &*all else {
+                panic!("{query}: {} responses", all.len())
+            };
+            assert_eq!(only.errors, [], "{query}");
+            assert_eq!(only.data.to_string(), data, "{query}");
+        }
+        let all = run(Some(0), "{ id ... @defer { fails } }").await;
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].data, Value::Null);
+        assert_eq!(
+            all[0].errors[0].path(),
+            [PathSegment::Field("fails".into())]
+        );
+    }
+
+    /// Objects that are left for later take memory, however many there are in a list of which
+    /// nothing waits. Each has its fields once, in its text or later.
+    #[test]
+    fn a_long_list_leaves_no_more_for_later_than_there_is_memory_for() {
+        const COUNT: usize = 10_000;
+        for (query, is_together) in [
+            (
+                "{ items(count: 10000) { id ... @defer { next { id } } } }",
+                false,
+            ),
+            (
+                "{ items(count: 10000) { id items(count: 1) @stream { next { id } } } }",
+                false,
+            ),
+            // Those with a batch resolver are resolved together, so it is all of them or none.
+            (
+                "{ items(count: 10000) { id batched ... @defer { next { id } } } }",
+                true,
+            ),
+        ] {
+            let all = run(Some(256 * 1024), query).now_or_never();
+            let all = all.expect("nothing waits");
+            let told = |delivery: &Delivery| delivery.pending.len();
+            let told: usize = all.iter().filter_map(Response::delivery).map(told).sum();
+            assert!(told < COUNT / 10, "{query}: {told}");
+            assert_eq!(told == 0, is_together, "{query}");
+            let later = "next: {id: ";
+            let first = all[0].data.to_string().matches(later).count();
+            assert_eq!(first + told, COUNT, "{query}");
+        }
+    }
 }

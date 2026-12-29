@@ -34,10 +34,13 @@ use crate::{
 #[cfg(feature = "incremental-delivery")]
 use crate::{
     parser::{
-        __private::plan::{Group, Later, LaterDirective, Origins},
+        __private::plan::{Group, Later, LaterDirective, Origin, Origins},
         types::Directive,
     },
-    resolver_utils::deferred::{Asked, From, Known, applied, split},
+    resolver_utils::{
+        deferred::{Asked, From, Known, applied, split},
+        outbox::DueGroup,
+    },
 };
 
 /// All selections are from the object itself.
@@ -340,7 +343,11 @@ impl<'a> WriteScope<'a> {
         object: ObjectRef<'_>,
     ) -> ServerResult<Plan> {
         #[cfg(feature = "incremental-delivery")]
-        let origins = selection_set.plans.origins();
+        let origins = match selection_set.plans.origins() {
+            Some(Origins::AtOnce) => return self.build_at_once(selection_set, type_name, object),
+            Some(Origins::Known { here, pieces }) => Some((&**here, &**pieces)),
+            None => None,
+        };
         #[cfg(feature = "incremental-delivery")]
         let is_simple = origins.is_none() && only_fields(selection_set);
         #[cfg(not(feature = "incremental-delivery"))]
@@ -371,7 +378,8 @@ impl<'a> WriteScope<'a> {
         self.select_pieces(selection_set, origins, type_name, &mut selected, spread)?;
         #[cfg(feature = "incremental-delivery")]
         if !selected.known.is_empty() {
-            return self.build_groups(origins, selected, type_name, object);
+            let here = origins.map_or(&[][..], |(here, _)| here);
+            return self.build_groups(here, selected, type_name, object);
         }
         let count = selected.fields.len();
         self.count_planned(Selected::Fields, count.max(1))?;
@@ -387,12 +395,69 @@ impl<'a> WriteScope<'a> {
         ))
     }
 
+    /// The plan of an object with nothing left for later: what fragments with `@defer` ask
+    /// for is a part of it, and so is what they ask for of the objects in it.
+    #[cfg(feature = "incremental-delivery")]
+    fn build_at_once(
+        self,
+        selection_set: &SelectionSet,
+        type_name: &str,
+        object: ObjectRef<'_>,
+    ) -> ServerResult<Plan> {
+        let mut selected = Fields {
+            fields: Vec::with_capacity(room_for(selection_set).max(Fields::FEW)),
+            index: None,
+            known: Known::at_once(),
+        };
+        let spread = &mut UniqueNames::default();
+        self.select(&selection_set.items, type_name, &mut selected, spread, None)?;
+        let count = selected.fields.len();
+        self.count_planned(Selected::Fields, count.max(1))?;
+        let places = Places::for_many(object, selected.fields.iter().map(Picked::name));
+        let mut fields = selected.fields.into_iter().map(|field| {
+            let (mut field, conflict) = field.into_field();
+            let selections = &mut field.node.selection_set.node;
+            if !selections.items.is_empty() {
+                selections.plans = Plans::at_once();
+            }
+            (field, conflict)
+        });
+        let places = places.as_ref();
+        Ok(self.plan_fields((count, &mut fields), places, type_name, object, None))
+    }
+
+    /// The plan for `count` objects like this one, which has something left for later. Each
+    /// that goes on keeps memory until all of it is sent, and cannot wait for room, as what
+    /// it is in waits for its text. So once the request has as much as it may, the client
+    /// gets the fields at once, which it has to be ready for.
+    #[cfg(feature = "incremental-delivery")]
+    #[cold]
+    #[inline(never)]
+    pub(super) fn plan_with_room<'s>(
+        &self,
+        plan: &'s Plan,
+        selection_set: &SelectionSet,
+        (object, count): (ObjectRef<'_>, usize),
+    ) -> ServerResult<&'s Plan> {
+        let Some(later) = &plan.later else {
+            return Ok(plan);
+        };
+        let bytes = (count * later.groups.len()).saturating_mul(DueGroup::MEMORY);
+        if self.requested().has_room_for(bytes, self.limits()) {
+            return Ok(plan);
+        }
+        later.at_once(|| {
+            self.query_env.prepared.grew(size_of::<Plan>());
+            self.build_at_once(selection_set, &plan.type_name, object)
+        })
+    }
+
     /// Adds the fields of a selection set, each with the fragments that ask for it.
     #[cfg(feature = "incremental-delivery")]
     fn select_pieces<'s>(
         self,
         selection_set: &'s SelectionSet,
-        origins: Option<&Origins>,
+        origins: Option<(&[Origin], &[(usize, Option<Origin>)])>,
         type_name: &str,
         selected: &mut Fields<'s>,
         spread: &mut UniqueNames<'a>,
@@ -400,11 +465,11 @@ impl<'a> WriteScope<'a> {
     where
         'a: 's,
     {
-        let Some(origins) = origins else {
+        let Some((_, pieces)) = origins else {
             return self.select(&selection_set.items, type_name, selected, spread, None);
         };
         let mut begin = 0;
-        for (end, origin) in &origins.pieces {
+        for (end, origin) in pieces {
             let piece = selection_set.items.get(begin..*end).unwrap_or_default();
             let from = origin.as_ref().map(|it| selected.known.number_of(it));
             self.select(piece, type_name, selected, spread, from)?;
@@ -418,7 +483,7 @@ impl<'a> WriteScope<'a> {
     #[cfg(feature = "incremental-delivery")]
     fn build_groups(
         self,
-        origins: Option<&Origins>,
+        here: &[Origin],
         selected: Fields<'_>,
         type_name: &str,
         object: ObjectRef<'_>,
@@ -432,7 +497,6 @@ impl<'a> WriteScope<'a> {
         let pieces = fields.iter().map(|field| field.asked.size());
         let prepared = &self.query_env.prepared;
         prepared.grew(pieces.sum::<usize>() + known.size());
-        let here = origins.map_or(&[][..], |origins| &origins.here);
         let here: Vec<_> = here.iter().map(|it| known.number_of(it)).collect();
         let (at_once, sets) = split(fields, here, &known, |field| &field.asked);
 
@@ -455,10 +519,7 @@ impl<'a> WriteScope<'a> {
             let Some((set, fields)) = left.get_mut(at).and_then(Option::take) else {
                 continue;
             };
-            let later = Later {
-                labels: Vec::new(),
-                groups: in_order(std::mem::take(&mut inside[at])),
-            };
+            let later = Later::new(Vec::new(), in_order(std::mem::take(&mut inside[at])));
             let plan = plan(&set, fields, later);
             let fragments = set.iter().map(|number| known.origin(*number).clone());
             let group = Group::new(fragments.collect(), plan);
@@ -466,10 +527,7 @@ impl<'a> WriteScope<'a> {
                 .map_or(&mut top, |around| &mut inside[around])
                 .push((at, group));
         }
-        let later = Later {
-            labels: known.labels(),
-            groups: in_order(top),
-        };
+        let later = Later::new(known.labels(), in_order(top));
         Ok(plan(&sets.here, at_once, later))
     }
 
@@ -654,7 +712,7 @@ impl<'a> WriteScope<'a> {
                     let selections = &*fragment.node.selection_set.node.items;
                     #[cfg(feature = "incremental-delivery")]
                     let (from, is_new) = {
-                        match applied(&found.node.directives, LaterDirective::Defer) {
+                        match selected.known.deferred(&found.node.directives) {
                             None => (from, selected.known.spread(name, from, spread)),
                             // All of it is there at once.
                             Some(_) if spread.contains(name) => (from, false),
@@ -673,7 +731,7 @@ impl<'a> WriteScope<'a> {
                     }
                     #[cfg(feature = "incremental-delivery")]
                     let from = {
-                        match applied(&fragment.node.directives, LaterDirective::Defer) {
+                        match selected.known.deferred(&fragment.node.directives) {
                             None => from,
                             Some(directive) => self.defer(directive, selected, from)?,
                         }

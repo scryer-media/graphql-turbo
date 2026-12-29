@@ -44,12 +44,24 @@ pub(super) struct DueGroup<'a> {
     number: u32,
 }
 
+impl DueGroup<'_> {
+    /// About what each takes until it is done. A table that grows has room for twice as many
+    /// as there are in it.
+    pub(super) const MEMORY: usize =
+        2 * (size_of::<Group>() + size_of::<Fragment>() + 2 * size_of::<Place>());
+}
+
 /// A list that is sent bit by bit, which is to be [completed](Self::complete).
 #[must_use]
 pub(super) struct DueStream<'a> {
     outbox: &'a Outbox,
     env: &'a QueryEnv,
     number: u32,
+}
+
+impl DueStream<'_> {
+    /// About what each takes until it is done, next to its items.
+    pub(super) const MEMORY: usize = 2 * size_of::<Stream>();
 }
 
 /// What became of some items of a stream.

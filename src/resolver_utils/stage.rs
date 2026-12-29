@@ -524,6 +524,20 @@ pub(crate) enum Left<'a> {
     Part(Pinned<dyn Future<Output = ()> + Send + 'a>),
 }
 
+#[cfg(feature = "incremental-delivery")]
+impl Left<'_> {
+    /// How much memory it takes itself.
+    fn size(&mut self) -> usize {
+        match self {
+            Self::Value(future) => size_of_val(&*future.as_mut()),
+            Self::Field(future) => size_of_val(&*future.as_mut()),
+            Self::Entity(future) => size_of_val(&**future),
+            Self::Column(future) => size_of_val(&**future),
+            Self::Part(future) => size_of_val(&*future.as_mut()),
+        }
+    }
+}
+
 impl Future for Left<'_> {
     type Output = ();
 
@@ -618,6 +632,13 @@ impl<'a, K> Rests<'a, K> {
         return self.all.is_none();
         #[cfg(not(feature = "incremental-delivery"))]
         true
+    }
+
+    /// How much memory the futures take.
+    #[cfg(feature = "incremental-delivery")]
+    pub(super) fn size(&mut self) -> usize {
+        let all = self.all.iter_mut().flat_map(|all| &mut all.0);
+        all.map(|(_, rest)| rest.future.size()).sum()
     }
 
     #[cfg(feature = "incremental-delivery")]

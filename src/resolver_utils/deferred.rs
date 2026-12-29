@@ -50,6 +50,8 @@ pub(super) struct Known<'s> {
     /// The fragments without the directive that these spread. What was spread outside of all
     /// of them is not in here.
     spread: HashSet<(&'s str, u32)>,
+    /// Whether none of them is left for later: then there is none in here.
+    at_once: bool,
 }
 
 /// Tells an origin from others.
@@ -61,6 +63,25 @@ pub(super) fn key_of(origin: &Origin) -> (usize, u32) {
 }
 
 impl<'s> Known<'s> {
+    /// For an object of which nothing is left for later.
+    pub(super) fn at_once() -> Self {
+        Self {
+            at_once: true,
+            ..Self::default()
+        }
+    }
+
+    /// The directive that leaves a fragment for later, if one does.
+    pub(super) fn deferred<'d>(
+        &self,
+        directives: &'d [Positioned<Directive>],
+    ) -> Option<&'d Directive> {
+        if self.at_once {
+            return None;
+        }
+        applied(directives, LaterDirective::Defer)
+    }
+
     pub(super) fn is_empty(&self) -> bool {
         self.all.is_empty()
     }
@@ -204,7 +225,7 @@ impl Asked {
         }
         let down = |number: &u32| known.origin(*number).down(1);
         let pieces = self.0.iter();
-        Some(Origins {
+        Some(Origins::Known {
             here: set.iter().map(down).collect(),
             pieces: pieces
                 .map(|(end, from)| (*end, from.as_ref().map(down)))
