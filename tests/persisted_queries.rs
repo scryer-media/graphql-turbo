@@ -959,12 +959,14 @@ impl Never {
     }
 }
 
-/// A store that has one query.
-struct One(&'static str);
+/// A store that has these queries.
+struct Known(Vec<&'static str>);
 
-impl QueryStore for One {
+impl QueryStore for Known {
     fn get<'a>(&'a self, hash: &'a QueryHash) -> BoxFuture<'a, Option<String>> {
-        let found = (*hash == QueryHash::of(self.0)).then(|| self.0.to_string());
+        let mut queries = self.0.iter();
+        let found = queries.find(|query| *hash == QueryHash::of(query));
+        let found = found.map(|query| query.to_string());
         Box::pin(async move { found })
     }
 
@@ -1054,13 +1056,22 @@ async fn refused_for_size(
     rounds
 }
 
-/// It holds its document as if the text had come.
+/// It holds its document as if the text had come. That is known once it is prepared, so a
+/// document needs room for itself also if others have it, and then counts for all of them
+/// once.
 #[tokio::test]
 async fn an_operation_of_a_hash_counts_its_document() {
-    let query = format!("subscription {{ {} }}", "value: never ".repeat(1_000));
-    let query: &'static str = query.leak();
+    let query = |i: usize| -> &'static str {
+        let query = format!(
+            "subscription A{i:02} {{ {} }}",
+            "value: never ".repeat(1_000)
+        );
+        query.leak()
+    };
+    let queries = (0..21).map(query).collect::<Vec<_>>();
+    let query = queries[0];
     let with_text = json!({ "query": query, "extensions": persisted(query) });
-    let only_hash = json!({ "extensions": persisted(query) });
+    let only_hash = |query: &&str| json!({ "extensions": persisted(query) });
     let room_for = |halves: usize| query.len() * 40 * halves / 2;
     let build = |mode| {
         Schema::build(Query, EmptyMutation, Never)
@@ -1070,35 +1081,38 @@ async fn an_operation_of_a_hash_counts_its_document() {
     };
     let allowlist = || {
         let schema = build(PersistedQueries::Allowlist { ad_hoc: true });
-        schema.load_persisted_queries(manifest(&[query])).unwrap();
+        schema.load_persisted_queries(manifest(&queries)).unwrap();
         schema
     };
     let stored = || {
-        build(PersistedQueries::Automatic {
-            store: Some(Arc::new(One(query))),
-        })
+        let store = Some(Arc::new(Known(queries.clone())) as Arc<dyn QueryStore>);
+        build(PersistedQueries::Automatic { store })
     };
-    let mut requests = vec![only_hash; 21];
+    let different = queries.iter().map(only_hash).collect::<Vec<_>>();
+    let mut same = vec![only_hash(&query); 21];
     for protocol in [
         WebSocketProtocols::GraphQLWS,
         WebSocketProtocols::SubscriptionsTransportWS,
     ] {
         // One and a half of them, and three and a half.
-        for (halves, taken) in [(3, 1), (7, 3)] {
-            let expected = [(); 2].map(|()| (taken..21).collect::<Vec<_>>());
-            let max = room_for(halves);
-            let refused = refused_for_size(allowlist(), protocol, max, &requests).await;
-            assert_eq!(refused, expected, "{protocol:?}");
-            let refused = refused_for_size(Around(allowlist()), protocol, max, &requests).await;
-            assert_eq!(refused, expected, "{protocol:?}");
-            let refused = refused_for_size(stored(), protocol, max, &requests).await;
-            assert_eq!(refused, expected, "{protocol:?}");
+        for (halves, taken, taken_of_same) in [(3, 1, 1), (7, 3, 21)] {
+            for (requests, taken) in [(&different, taken), (&same, taken_of_same)] {
+                let expected = [(); 2].map(|()| (taken..21).collect::<Vec<_>>());
+                let max = room_for(halves);
+                let refused = refused_for_size(allowlist(), protocol, max, requests).await;
+                assert_eq!(refused, expected, "{protocol:?}");
+                let around = Around(allowlist());
+                let refused = refused_for_size(around, protocol, max, requests).await;
+                assert_eq!(refused, expected, "{protocol:?}");
+                let refused = refused_for_size(stored(), protocol, max, requests).await;
+                assert_eq!(refused, expected, "{protocol:?}");
+            }
         }
         // The text registers it, and counts once.
-        let hash = std::mem::replace(&mut requests[0], with_text.clone());
-        let refused = refused_for_size(build(automatic()), protocol, room_for(3), &requests).await;
+        let hash = std::mem::replace(&mut same[0], with_text.clone());
+        let refused = refused_for_size(build(automatic()), protocol, room_for(3), &same).await;
         assert_eq!(refused, [(); 2].map(|()| (1..21).collect::<Vec<_>>()));
-        requests[0] = hash;
+        same[0] = hash;
     }
 }
 

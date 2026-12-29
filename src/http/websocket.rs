@@ -341,7 +341,9 @@ impl<S: Stream> WebSocket<S> {
     ///
     /// An operation holds its variables and its document until it ends. For the document
     /// 40 bytes are counted for each one of the query, which few documents take. One that
-    /// a request names by its hash counts as if its text had been sent.
+    /// a request names by its hash counts as if its text had been sent. One that several
+    /// operations of the connection share counts once, but there has to be room for all of it
+    /// when an operation starts.
     ///
     /// One more is refused as with [`max_operations`](Self::max_operations). An operation
     /// that is the only one is never refused for its size, as
@@ -638,7 +640,7 @@ impl Connection {
                 }
                 let size = size_of_request(&payload);
                 let beside = self.operations.size_beside(&id);
-                if beside > 0 && beside.saturating_add(size) > self.max_operations_size {
+                if beside > 0 && beside.saturating_add(size.all()) > self.max_operations_size {
                     // The older protocol replaces the one with this id, and nothing comes
                     // after the error.
                     self.operations.remove(&id);

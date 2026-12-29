@@ -8,6 +8,7 @@
 
 use graphql_turbo_value::{ConstValue, Name, Value};
 
+use super::KnownDocument;
 use crate::{
     Positioned, Request,
     hash::IndexMap,
@@ -180,18 +181,41 @@ pub(crate) fn of_text(query_len: usize) -> usize {
 }
 
 /// What a client makes a request hold as long as it runs, without its files.
-pub(crate) fn request(request: &Request) -> usize {
+#[derive(Clone, Copy)]
+pub(crate) struct RequestSize {
+    /// The document, which others with the same text may hold with it.
+    pub(crate) document: usize,
+    /// What it has for itself.
+    pub(crate) own: usize,
+}
+
+impl RequestSize {
+    pub(crate) fn all(self) -> usize {
+        self.document.saturating_add(self.own)
+    }
+}
+
+pub(crate) fn request(request: &Request) -> RequestSize {
     let variables = request.variables.iter();
     let extensions = request.extensions.iter();
     let name_of_operation = request.operation_name.as_ref().map_or(0, String::capacity);
-    of_text(request.query.capacity())
-        + name_of_operation
+    let own = name_of_operation
         + variables
             .map(|(key, held)| size_of::<(Name, ConstValue)>() + name(key) + const_value(held))
             .sum::<usize>()
         + extensions
             .map(|(key, held)| size_of::<(String, ConstValue)>() + key.len() + const_value(held))
-            .sum::<usize>()
+            .sum::<usize>();
+    let query = &request.query;
+    let document = if query.is_empty() {
+        0
+    } else {
+        // Subscriptions find it by a copy of the text.
+        of_text(query.capacity())
+            .saturating_add(query.len())
+            .saturating_add(size_of::<KnownDocument>() + size_of::<ExecutableDocument>())
+    };
+    RequestSize { document, own }
 }
 
 fn const_value(of: &ConstValue) -> usize {

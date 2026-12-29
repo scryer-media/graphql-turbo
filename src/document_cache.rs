@@ -4,7 +4,7 @@
 use std::{
     ops::Deref,
     sync::{
-        Arc, Mutex, MutexGuard, PoisonError,
+        Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Duration,
@@ -26,14 +26,18 @@ use crate::{
 
 mod conditions;
 mod kept;
+#[cfg(feature = "resolvers")]
+mod live;
 mod size;
 
 use conditions::ConditionIndex;
 
 pub(crate) use kept::DocumentCache;
+#[cfg(feature = "resolvers")]
+pub(crate) use live::LiveDocuments;
 #[cfg(feature = "persisted-queries")]
 pub(crate) use size::of_text as size_of_text;
-pub(crate) use size::request as size_of_request;
+pub(crate) use size::{RequestSize, request as size_of_request};
 
 /// How many ways to run one document are kept. A client picks between a few
 /// with the variables of its `@skip` and `@include`.
@@ -119,6 +123,9 @@ pub(crate) struct KnownDocument {
     account: Mutex<Account>,
     /// From the one used longest ago to the last one.
     prepared: Mutex<Vec<(PreparedKey, Arc<PreparedOperation>)>>,
+    /// Where it is among those of the subscriptions that run, once it was.
+    #[cfg(feature = "resolvers")]
+    live: OnceLock<live::Entry>,
 }
 
 type OperationCosts = PerMode<Option<(ValidationResult, Measured)>>;
@@ -158,6 +165,8 @@ impl KnownDocument {
             base_size: 0,
             account: Mutex::default(),
             prepared: Mutex::default(),
+            #[cfg(feature = "resolvers")]
+            live: OnceLock::new(),
         };
         known.set_passed(mode);
         known
@@ -244,6 +253,11 @@ impl KnownDocument {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn prepared_count(&self) -> usize {
+        lock(&self.prepared).len()
+    }
+
     /// The operation to run, made the first time.
     pub(crate) fn prepare(
         self: Arc<Self>,
@@ -297,8 +311,26 @@ impl KnownDocument {
             operation_name: operation_name.and(operation.name.clone()),
             values,
         };
+        if prepared.is_empty() {
+            // Most documents have one.
+            prepared.reserve_exact(1);
+        }
         prepared.push((key, operation.clone()));
         Ok(operation)
+    }
+
+    /// A document that only the subscriptions that run have, and no table, keeps nothing for
+    /// a next one. So an operation goes with the last of them that has it.
+    #[cfg(feature = "resolvers")]
+    fn let_go_of(&self, done: &Arc<PreparedOperation>) {
+        if self.live.get().is_none() {
+            return;
+        }
+        let mut prepared = lock(&self.prepared);
+        if lock(&self.account).table.is_none() {
+            // The list has it, and the request that is done.
+            prepared.retain(|(_, it)| !Arc::ptr_eq(it, done) || Arc::strong_count(it) > 2);
+        }
     }
 
     /// Lets go of what was used longest ago while all of it is too large, and
@@ -345,6 +377,13 @@ impl Prepared {
             known: None,
         }
     }
+
+    /// The operation, if other requests may have it as well.
+    #[cfg(feature = "resolvers")]
+    pub(crate) fn shared(&self) -> Option<Weak<PreparedOperation>> {
+        self.known.as_ref()?;
+        Some(Arc::downgrade(&self.operation))
+    }
 }
 
 impl Deref for Prepared {
@@ -358,6 +397,8 @@ impl Deref for Prepared {
 impl Drop for Prepared {
     fn drop(&mut self) {
         if let Some(known) = &self.known {
+            #[cfg(feature = "resolvers")]
+            known.let_go_of(&self.operation);
             known.trim();
         }
     }
