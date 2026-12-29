@@ -20,7 +20,7 @@ use crate::parser::__private::plan::{
 use crate::resolver_utils::container::OfNames;
 #[cfg(feature = "incremental-delivery")]
 use crate::resolver_utils::{
-    later::stay_object,
+    later::{note_told, stay_object},
     pinned::Pinned,
     stage::{leave, may_have_text},
 };
@@ -1860,6 +1860,8 @@ impl<'a> Open<'a> {
         if parts.is_empty() && kept.is_empty() {
             return;
         }
+        let labels = parts.iter().map(|part| part.label.as_deref());
+        note_told(set.scope.query_env, set.ctx.path_node.as_ref(), labels);
         let left = stay_object::<F>(set.ctx, set.object, parts, kept);
         self.left = Some(Box::new(left));
         leave(set.scope.query_env, std::mem::take(value));

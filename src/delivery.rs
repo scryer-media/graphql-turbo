@@ -3,7 +3,10 @@
 
 //! What a response says of the parts of an operation that come later.
 
-use std::fmt::{self, Display, Formatter};
+use std::{
+    fmt::{self, Display, Formatter},
+    sync::Arc,
+};
 
 use graphql_turbo_value::json;
 use serde_core::{Serialize, Serializer, ser::SerializeStruct};
@@ -78,7 +81,7 @@ pub struct PendingPart {
     /// Where the object or the list is.
     pub path: Vec<PathSegment>,
     /// The `label` of the directive.
-    pub label: Option<String>,
+    pub label: Option<Arc<str>>,
 }
 
 /// Something that a part has come to.
@@ -227,7 +230,7 @@ impl Serialize for PendingPart {
         out.serialize_field("id", &self.id)?;
         out.serialize_field("path", &self.path)?;
         if let Some(label) = &self.label {
-            out.serialize_field("label", label)?;
+            out.serialize_field("label", &**label)?;
         }
         out.end()
     }

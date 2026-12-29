@@ -675,6 +675,39 @@ fn a_part_or_items_over_a_limit() {
     }
 }
 
+/// The client is told of a part for each object or list, with its path and the label. That is
+/// some of the response, so it is refused before any of it is there.
+#[track_caller]
+fn what_is_told_is_too_long(mut run: Run) {
+    let only = run.next().unwrap();
+    let start = r#"{"errors":[{"message":"The response is too large."#;
+    assert!(only.starts_with(start), "{only}");
+    assert!(!only.contains("pending"), "{only}");
+    run.ends();
+}
+
+#[test]
+fn what_the_client_is_told_counts_for_the_limit() {
+    let label = "l".repeat(1_000);
+    for query in [
+        format!("{{ nodes(count: 200) {{ id ... @defer(label: \"{label}\") {{ slow }} }} }}"),
+        format!("{{ nodes(count: 200) {{ id nums @stream(label: \"{label}\") }} }}"),
+    ] {
+        let of = |max_bytes| {
+            let gates = Gates::default();
+            let schema = Schema::build(Query(gates.clone()), EmptyMutation, EmptySubscription)
+                .limit_response_bytes(max_bytes)
+                .finish()
+                .unwrap();
+            Run::new(&gates, schema.execute_stream(query.as_str()))
+        };
+        what_is_told_is_too_long(of(200_000));
+        let first = of(300_000).next().unwrap();
+        assert_eq!(first.matches(&label).count(), 200);
+        assert!((200_000..300_000).contains(&first.len()), "{}", first.len());
+    }
+}
+
 /// No more parts are begun at once than may wait, and all of them come in the end. As for the
 /// fields of an object, one of the parts is not counted.
 #[test]
@@ -1229,7 +1262,11 @@ mod rows {
     fn a_part_or_rows_over_a_limit() {
         for (query, ids) in [
             ("{ all(count: 100) @stream { inner { id } } }", 1),
-            ("{ rows(count: 60) { id ... @defer { inner { id } } } }", 60),
+            (
+                "{ rows(count: 8) { id ... @defer { a: inner { ...F } b: inner { ...F } } } } \
+                 fragment F on Row { a: id b: id c: id d: id e: id f: id g: id h: id i: id }",
+                8,
+            ),
         ] {
             let gates = Gates::default();
             let query_object = Query(gates.clone(), Calls::default());
@@ -1238,6 +1275,26 @@ mod rows {
                 .finish()
                 .unwrap();
             is_refused(Run::new(&gates, schema.execute_stream(query)), ids);
+        }
+    }
+
+    #[test]
+    fn what_the_client_is_told_of_rows_counts_for_the_limit() {
+        let label = "l".repeat(1_000);
+        for query in [
+            format!(
+                "{{ all(count: 200) {{ total: id ... @defer(label: \"{label}\") {{ slow }} inner {{ id }} }} }}"
+            ),
+            format!("{{ all(count: 200) {{ kids @stream(label: \"{label}\") {{ id }} }} }}"),
+        ] {
+            let gates = Gates::default();
+            let query_object = Query(gates.clone(), Calls::default());
+            let schema = Schema::build(query_object, EmptyMutation, EmptySubscription)
+                .limit_response_bytes(200_000)
+                .finish()
+                .unwrap();
+            let run = Run::new(&gates, schema.execute_stream(query.as_str()));
+            what_is_told_is_too_long(run);
         }
     }
 
@@ -1757,5 +1814,32 @@ fn entities_with_parts() {
             r#"{"incremental":[{"id":"0","data":{"slow":"slow1"}}],"completed":[{"id":"0"}],"hasNext":false}"#,
         );
         run.ends();
+    }
+}
+
+#[tokio::test]
+async fn a_label_has_a_length() {
+    let of = |len: usize, mode| {
+        let label = "l".repeat(len);
+        let query = format!("{{ ... @defer(label: \"{label}\") {{ nodes(count: 1) {{ id }} }} }}");
+        Request::new(query).limit_mode(mode)
+    };
+    for (max_bytes, longest) in [(None, 1_024), (Some(4), 4)] {
+        let gates = Gates::default();
+        let mut schema = Schema::build(Query(gates), EmptyMutation, EmptySubscription);
+        if let Some(max_bytes) = max_bytes {
+            schema = schema.limit_label_bytes(max_bytes);
+        }
+        let schema = schema.finish().unwrap();
+        let strict = schema.execute(of(longest, LimitMode::Strict)).await;
+        assert!(strict.is_ok(), "{:?}", strict.errors);
+        for (mode, is_ok) in [(LimitMode::Strict, false), (LimitMode::SafeMax, true)] {
+            let response = schema.execute(of(longest + 1, mode)).await;
+            assert_eq!(response.is_ok(), is_ok, "{max_bytes:?} {mode:?}");
+            for error in response.errors {
+                assert_eq!(error.code, Some(ErrorCode::BadUserInput));
+                assert_eq!(error.message, "The label is too long.");
+            }
+        }
     }
 }

@@ -696,6 +696,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   two directives with the feature only.
   A field with `#[graphql(batch)]` in a deferred part is resolved for all objects of a list
   at once, and their parts come together. `@stream` does nothing for `_entities`.
+  The path and the `label` of each part and stream count for `limit_response_bytes`, and a
+  label may have 1,024 bytes, or as many as `SchemaBuilder::limit_label_bytes` says.
 - `QueryPathSegment` implements `PartialEq`, `Eq` and `Hash`.
 - Dynamic schemas: `requires_scopes` of `Object`, `Interface`, `Enum`, `Scalar`, `Field` and
   `InterfaceField`, and `DirectiveDefinition::composable`, which write `@requiresScopes` and

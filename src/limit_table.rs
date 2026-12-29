@@ -12,7 +12,8 @@
 ///   [`LimitKind`](crate::LimitKind), and the codes of the errors about it: the first is the
 ///   one of the report. A `number` can be up to `most`, or `finish` refuses the schema, and
 ///   is no more than `cut`. An `optional` one is a number or none.
-/// - `of_a_value` is for a single value. A scalar refuses it, so there is no report.
+/// - `of_a_value` is for a single value. A scalar refuses it, or the check of the document, so
+///   there is no report.
 /// - `not_reported` only says how a request is worked on.
 macro_rules! limit_table {
     ($then:path) => {
@@ -652,6 +653,38 @@ macro_rules! limit_table {
                 /// # });
                 /// ```
                 fn limit_decoded_bytes(max_bytes);
+            }
+            {
+                [#[cfg(feature = "incremental-delivery")]]
+                /// How many bytes the `label` of a `@defer` or `@stream` may have.
+                //
+                // In `SafeMax`: each copy of it counts for `response_bytes`.
+                label_bytes = 1024, safe u32::MAX;
+                /// Set how many bytes the `label` of a `@defer` or `@stream` may have, default is
+                /// 1,024.
+                ///
+                /// The label is sent with the path of each object or list that has something
+                /// left. These count for
+                /// [`limit_response_bytes`](Self::limit_response_bytes).
+                ///
+                /// ```
+                /// use graphql_turbo::*;
+                /// # struct Query;
+                /// # #[Object]
+                /// # impl Query {
+                /// #     async fn value(&self) -> i32 { 1 }
+                /// # }
+                ///
+                /// # tokio::runtime::Runtime::new().unwrap().block_on(async {
+                /// let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+                ///     .limit_label_bytes(4)
+                ///     .finish()
+                ///     .unwrap();
+                /// let response = schema.execute(r#"{ ... @defer(label: "later") { value } }"#).await;
+                /// assert_eq!(response.errors[0].code, Some(ErrorCode::BadUserInput));
+                /// # });
+                /// ```
+                fn limit_label_bytes(max_bytes);
             }
             not_reported
             {

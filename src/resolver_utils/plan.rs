@@ -579,7 +579,7 @@ impl<'a> WriteScope<'a> {
                                 selection_set: fragment.node.selection_set.clone(),
                             };
                             selected.later.push(Deferred {
-                                label: label_of(directive).map(str::to_owned),
+                                label: label_of(directive).map(Arc::from),
                                 fragment: Cow::Owned(Positioned::new(fragment, found.pos)),
                             });
                         }
@@ -603,7 +603,7 @@ impl<'a> WriteScope<'a> {
                     {
                         if self.applies(fragment.node.type_condition.as_ref(), type_name) {
                             selected.later.push(Deferred {
-                                label: label_of(directive).map(str::to_owned),
+                                label: label_of(directive).map(Arc::from),
                                 fragment: Cow::Borrowed(fragment),
                             });
                         }
@@ -669,7 +669,7 @@ struct Fields<'s> {
 /// A fragment that is deferred, as if it was in the place that spreads it.
 #[cfg(feature = "incremental-delivery")]
 struct Deferred<'s> {
-    label: Option<String>,
+    label: Option<Arc<str>>,
     fragment: Cow<'s, Positioned<InlineFragment>>,
 }
 

@@ -762,7 +762,12 @@ pub(super) async fn resolve_items<'a>(
     about: About<'a>,
 ) -> ServerResult<Value> {
     #[cfg(feature = "incremental-delivery")]
-    let mut streamed = Streamed::begin(ctx.query_env, about.streamed, &mut items);
+    let mut streamed = Streamed::begin(
+        ctx.query_env,
+        ctx.path_node.as_ref(),
+        about.streamed,
+        &mut items,
+    );
     let extensions = &ctx.query_env.extensions;
     let mut items_told = None;
     // Whether extensions are told of the items, or of what is in them.
