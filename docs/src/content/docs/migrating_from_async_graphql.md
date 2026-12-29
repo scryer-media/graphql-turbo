@@ -3350,7 +3350,7 @@ Now:
 # extern crate graphql_turbo_axum;
 # extern crate axum;
 # extern crate tokio;
-use axum::{Router, response::{Html, IntoResponse}, routing::get};
+use axum::{Router, response::{Html, IntoResponse}, routing::get, serve::ListenerExt};
 use graphql_turbo::{*, http::GraphiQLSource};
 use graphql_turbo_axum::GraphQL;
 
@@ -3365,7 +3365,9 @@ async fn graphiql() -> impl IntoResponse {
 # async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
 let schema = Schema::build(Query, EmptyMutation, EmptySubscription).finish()?;
 let app = Router::new().route("/graphql", get(graphiql).post_service(GraphQL::new(schema)));
-let listener = tokio::net::TcpListener::bind("0.0.0.0:8000").await?;
+let listener = tokio::net::TcpListener::bind("0.0.0.0:8000").await?.tap_io(|connection| {
+    let _ = connection.set_nodelay(true);
+});
 axum::serve(listener, app).await?;
 # Ok(())
 # }

@@ -69,7 +69,7 @@ use std::error::Error;
 
 use graphql_turbo::{http::GraphiQLSource, EmptyMutation, EmptySubscription, Object, Schema};
 use graphql_turbo_axum::GraphQL;
-use axum::{Router, response::{Html, IntoResponse}, routing::get};
+use axum::{Router, response::{Html, IntoResponse}, routing::get, serve::ListenerExt};
 use tokio::net::TcpListener;
 
 struct Query;
@@ -93,7 +93,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
     // start the http server
     let app = Router::new().route("/", get(graphiql).post_service(GraphQL::new(schema)));
     println!("GraphiQL: http://localhost:8000");
-    axum::serve(TcpListener::bind("0.0.0.0:8000").await?, app).await?;
+    let listener = TcpListener::bind("0.0.0.0:8000").await?.tap_io(|connection| {
+        let _ = connection.set_nodelay(true);
+    });
+    axum::serve(listener, app).await?;
     Ok(())
 }
 ```
@@ -107,7 +110,7 @@ use std::error::Error;
 
 use graphql_turbo::{Value, dynamic::*, http::GraphiQLSource};
 use graphql_turbo_axum::GraphQL;
-use axum::{Router, response::{Html, IntoResponse}, routing::get};
+use axum::{Router, response::{Html, IntoResponse}, routing::get, serve::ListenerExt};
 use tokio::net::TcpListener;
 
 async fn graphiql() -> impl IntoResponse {
@@ -128,7 +131,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
     // start the http server
     let app = Router::new().route("/", get(graphiql).post_service(GraphQL::new(schema)));
     println!("GraphiQL: http://localhost:8000");
-    axum::serve(TcpListener::bind("0.0.0.0:8000").await?, app).await?;
+    let listener = TcpListener::bind("0.0.0.0:8000").await?.tap_io(|connection| {
+        let _ = connection.set_nodelay(true);
+    });
+    axum::serve(listener, app).await?;
     Ok(())
 }
 ```

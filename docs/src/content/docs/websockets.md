@@ -80,7 +80,7 @@ A server that stops gracefully waits for its requests over HTTP, and a subscript
 # struct Query { a: i32 }
 use std::time::Duration;
 
-use axum::Router;
+use axum::{Router, serve::ListenerExt};
 use graphql_turbo::http::{RequestOptions, Shutdown, WebSocketOptions};
 use graphql_turbo_axum::{GraphQL, GraphQLSubscription};
 
@@ -97,7 +97,9 @@ let app = Router::new()
     .route_service("/", requests)
     .route_service("/ws", subscriptions);
 
-let listener = tokio::net::TcpListener::bind("127.0.0.1:8000").await?;
+let listener = tokio::net::TcpListener::bind("127.0.0.1:8000").await?.tap_io(|connection| {
+    let _ = connection.set_nodelay(true);
+});
 axum::serve(listener, app)
     .with_graceful_shutdown(async move {
         stop.await;
