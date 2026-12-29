@@ -697,7 +697,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   response, and `Logger` and `Tracing` tell the errors of all. Introspection and
   `Schema::sdl` list the two directives, and the SDL for federation leaves them out. The
   limits of a response are for all parts of an answer together, and the part that goes
-  beyond one is completed with the error. A
+  beyond one is completed with the error alone. While a part is open, 256 bytes of
+  `limit_response_bytes` are kept for that. A
   subscription can only have them with an `if` that is false when it runs. The rules of the
   draft are checked: neither directive at the root of a mutation or a subscription, a
   `label` that is a string and there once in the document, `@stream` only on lists, and a

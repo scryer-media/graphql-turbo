@@ -62,6 +62,21 @@ impl Counters {
         }
     }
 
+    /// Notes less of the response, of which some was noted ahead. What is over a limit stays
+    /// so: whatever was to be told of that is told.
+    #[cfg(feature = "incremental-delivery")]
+    pub(crate) fn give_back(&self, count: usize, limits: &Limits) {
+        if !self.is_over(limits) {
+            self.bytes.fetch_sub(count, Ordering::Relaxed);
+        }
+    }
+
+    /// Notes an error, and gives how many there were before it.
+    pub(crate) fn note_error(&self, error: &ServerError) -> u32 {
+        self.add_bytes(length_of(error));
+        self.errors.fetch_add(1, Ordering::Relaxed)
+    }
+
     pub(crate) fn bytes_left(&self, limits: &Limits) -> usize {
         let limit = limits.response_bytes;
         limit.saturating_sub(self.bytes.load(Ordering::Relaxed))
@@ -223,8 +238,7 @@ impl Answer {
 
     /// The `counters` may be those of a batch.
     pub(crate) fn add_error(&self, counters: &Counters, limits: &Limits, error: ServerError) {
-        counters.add_bytes(length_of(&error));
-        if (counters.errors.fetch_add(1, Ordering::Relaxed) as usize) < limits.execution_errors {
+        if (counters.note_error(&error) as usize) < limits.execution_errors {
             let errors = self.errors.get_or_init(Default::default);
             errors.lock().unwrap().push(error);
         }
@@ -256,7 +270,10 @@ impl Answer {
             // The error may be there already, from where the work ended.
             response.errors.retain(|other| other.code != err.code);
             error_order::sort_errors(&mut response.errors, operation);
-            response.errors.truncate(FEW_ERRORS);
+            // There may be many parts that end like this.
+            response
+                .errors
+                .truncate(if self.is_part() { 0 } else { FEW_ERRORS });
             response.errors.insert(0, err);
             // The stream goes on after an event.
             if is_event {

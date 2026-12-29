@@ -778,6 +778,119 @@ fn parts_wait_for_their_turn() {
     }
 }
 
+/// The parts are resolved side by side, so what they load is loaded at once.
+#[cfg(all(feature = "dataloader", feature = "tokio"))]
+#[tokio::test]
+async fn parts_load_together() {
+    use dataloader::{DataLoader, Loader};
+    use runtime::{TokioSpawner, TokioTimer};
+
+    #[derive(Clone, Default)]
+    struct Names(Arc<Mutex<Vec<Vec<i32>>>>);
+
+    impl Loader<i32> for Names {
+        type Value = String;
+        type Error = std::convert::Infallible;
+
+        async fn load(&self, keys: &[i32]) -> Result<Vec<Option<String>>, Self::Error> {
+            let mut sorted = keys.to_vec();
+            sorted.sort_unstable();
+            self.0.lock().unwrap().push(sorted);
+            Ok(keys.iter().map(|key| Some(format!("n{key}"))).collect())
+        }
+    }
+
+    struct Person(i32);
+
+    #[Object]
+    impl Person {
+        async fn name(&self, ctx: &Context<'_>) -> Option<String> {
+            let names = ctx.data_unchecked::<DataLoader<Names>>();
+            names.load_one(self.0).await.unwrap()
+        }
+    }
+
+    struct People;
+
+    #[Object]
+    impl People {
+        async fn people(&self) -> Vec<Person> {
+            (1..=5).map(Person).collect()
+        }
+    }
+
+    let names = Names::default();
+    let schema = Schema::build(People, EmptyMutation, EmptySubscription)
+        .data(DataLoader::new(
+            names.clone(),
+            TokioSpawner::current(),
+            TokioTimer::default(),
+        ))
+        .finish()
+        .unwrap();
+    for query in [
+        "{ people { __typename ... @defer { name } } }",
+        "{ people @stream { name } }",
+    ] {
+        let all = schema.execute_stream(Request::new(query).accept_parts());
+        let all: String = all.map(|it| text(&it)).collect().await;
+        for id in 1..=5 {
+            assert!(all.contains(&format!(r#"{{"name":"n{id}"}}"#)), "{all}");
+        }
+        let loads = std::mem::take(&mut *names.0.lock().unwrap());
+        assert_eq!(loads, [[1, 2, 3, 4, 5]], "{query}");
+    }
+}
+
+/// A panic goes to whoever polls the answer, as it does without parts. What was there is
+/// dropped, and the schema goes on.
+#[test]
+fn a_resolver_that_panics_in_a_part() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    struct Held(Arc<()>);
+
+    #[Object]
+    impl Held {
+        async fn id(&self) -> i32 {
+            1
+        }
+
+        async fn waits(&self) -> i32 {
+            std::future::pending().await
+        }
+
+        async fn panics(&self) -> i32 {
+            panic!("it panics")
+        }
+    }
+
+    struct Root(Arc<()>);
+
+    #[Object]
+    impl Root {
+        async fn held(&self) -> Vec<Held> {
+            vec![Held(self.0.clone()), Held(self.0.clone())]
+        }
+    }
+
+    let held = Arc::new(());
+    let schema = Schema::new(Root(held.clone()), EmptyMutation, EmptySubscription).unwrap();
+    let first = Arc::strong_count(&held);
+    for query in [
+        "{ held { id ... @defer { waits } ... @defer { panics } } }",
+        "{ held @stream(initialCount: 1) { id ... @defer { waits panics } } }",
+        "{ held { id ... @defer { id ... @defer { panics } } } }",
+    ] {
+        let mut all = Box::pin(schema.execute_stream(Request::new(query).accept_parts()));
+        let run = catch_unwind(AssertUnwindSafe(|| while now(all.next()).is_some() {}));
+        assert!(run.is_err(), "{query}");
+        drop(all);
+        assert_eq!(Arc::strong_count(&held), first, "{query}");
+        assert!(now(schema.execute("{ held { id } }")).is_ok());
+    }
+}
+
 /// Whoever goes away after the first payload leaves nothing behind.
 #[test]
 fn all_is_dropped_with_the_stream() {
@@ -1544,18 +1657,20 @@ mod rows {
 
     #[test]
     fn a_part_or_rows_over_a_limit() {
-        for (query, ids) in [
-            ("{ all(count: 100) @stream { inner { id } } }", 1),
+        // Room for the parts to end is taken from the limit as well.
+        for (query, ids, max_bytes) in [
+            ("{ all(count: 100) @stream { inner { id } } }", 1, 1000),
             (
                 "{ rows(count: 8) { id ... @defer { a: inner { ...F } b: inner { ...F } } } } \
                  fragment F on Row { a: id b: id c: id d: id e: id f: id g: id h: id i: id }",
                 8,
+                3300,
             ),
         ] {
             let gates = Gates::default();
             let query_object = Query(gates.clone(), Calls::default());
             let schema = Schema::build(query_object, EmptyMutation, EmptySubscription)
-                .limit_response_bytes(1000)
+                .limit_response_bytes(max_bytes)
                 .finish()
                 .unwrap();
             is_refused(

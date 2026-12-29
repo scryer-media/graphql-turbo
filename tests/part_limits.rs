@@ -36,6 +36,10 @@ impl Item {
         vec!["x".repeat(TEXT); items.len()]
     }
 
+    async fn fails(&self) -> Result<i32> {
+        Err("no".repeat(TEXT / 2).into())
+    }
+
     async fn broken(&self) -> Option<Result<i32>> {
         Some(Err("no".into()))
     }
@@ -98,28 +102,27 @@ fn in_parts(counts: &[usize], fields: &str) -> [String; 3] {
     ]
 }
 
-/// One part does not use the limit up. Of two that do so together, one ends with the error
-/// beside those it has.
-async fn together(schema: &Schema, fields: &str, code: ErrorCode) {
-    for (at, query) in in_parts(&[600], fields).into_iter().enumerate() {
+/// One part does not use the limit up. Of two that do so together, one ends with the error,
+/// which is the only one it has.
+async fn together(schema: &Schema, count: usize, fields: &str, code: ErrorCode) {
+    for (at, query) in in_parts(&[count], fields).into_iter().enumerate() {
         let [ends, _] = codes(schema, format!("{{ {query} }}").into()).await;
         assert_eq!(ends, [], "{at}");
     }
-    for (at, query) in in_parts(&[600, 600], fields).into_iter().enumerate() {
+    for (at, query) in in_parts(&[count; 2], fields).into_iter().enumerate() {
         let [ends, _] = codes(schema, format!("{{ {query} }}").into()).await;
-        assert_eq!(ends[0], Some(code), "{at}");
-        let mut codes = ends.iter().flatten();
-        assert!(codes.all(|end| *end == code), "{at}: {ends:?}");
+        assert!(!ends.is_empty(), "{at}");
+        assert!(ends.iter().all(|end| *end == Some(code)), "{at}: {ends:?}");
         // Those that were sent before that stay as they are.
-        assert!(ends.len() < 1200, "{at}");
+        assert!(ends.len() < 2 * count, "{at}");
     }
 }
 
 #[tokio::test]
 async fn parts_are_as_long_as_one_response_together() {
-    let schema = build().limit_response_bytes(1000 * TEXT).finish().unwrap();
-    together(&schema, "text", ErrorCode::ResponseTooLarge).await;
-    together(&schema, "batched", ErrorCode::ResponseTooLarge).await;
+    let schema = build().limit_response_bytes(1150 * TEXT).finish().unwrap();
+    together(&schema, 600, "text", ErrorCode::ResponseTooLarge).await;
+    together(&schema, 600, "batched", ErrorCode::ResponseTooLarge).await;
 }
 
 /// What the first response has counts as well.
@@ -139,7 +142,7 @@ async fn a_part_is_as_long_as_the_first_response_leaves_it() {
 #[tokio::test]
 async fn parts_have_as_many_errors_as_one_response_together() {
     let schema = build().limit_execution_errors(1000).finish().unwrap();
-    together(&schema, "broken", ErrorCode::TooManyExecutionErrors).await;
+    together(&schema, 600, "broken", ErrorCode::TooManyExecutionErrors).await;
 }
 
 #[tokio::test]
@@ -147,8 +150,14 @@ async fn parts_look_at_as_many_selections_as_one_response_together() {
     let fields = (0..1000).map(|at| format!("f{at}: __typename "));
     let fields = format!("looks {{ {} }}", fields.collect::<String>());
     // About 2^20 of them do not count.
-    let schema = build().limit_response_bytes(100_000).finish().unwrap();
-    together(&schema, &fields, ErrorCode::TooManyLookaheadSelections).await;
+    let schema = build().limit_response_bytes(800_000).finish().unwrap();
+    together(
+        &schema,
+        1000,
+        &fields,
+        ErrorCode::TooManyLookaheadSelections,
+    )
+    .await;
 }
 
 /// Resolvers that wait hold their arguments, in whichever part they are.
@@ -166,5 +175,75 @@ async fn parts_hold_as_many_values_as_one_response_together() {
         let [ends, fields] = codes(&schema, request(&query)).await;
         assert_eq!(ends, []);
         assert_eq!(fields, [Some(ErrorCode::TooManyInputValues); 2], "{query}");
+    }
+}
+
+/// All of an answer is within the limit, also with what the parts that are refused end with.
+/// Only what is around each response, and not around a part, comes on top.
+#[tokio::test]
+async fn an_answer_in_parts_is_not_longer_than_the_limit() {
+    const AROUND: usize = r#"{"pending":[],"incremental":[],"completed":[],"hasNext":false}"#.len();
+    const LIMIT: usize = 5_000_000;
+    let run = async |builder: SchemaBuilder<_, _, _>, query: &str| {
+        let schema: Schema = builder.finish().unwrap();
+        let all = schema.execute_stream(Request::new(query).accept_parts());
+        let all: Vec<_> = all.collect().await;
+        let sizes = all.iter().map(|it| serde_json::to_vec(it).unwrap().len());
+        let sent = sizes.sum::<usize>();
+        let parts = all.iter().filter_map(Response::delivery);
+        let ends = parts.flat_map(|it| &it.completed);
+        let codes = ends.flat_map(|it| &it.errors).filter_map(|err| err.code);
+        (sent, all.len() * AROUND, codes.collect::<Vec<_>>())
+    };
+    for (fields, code) in [
+        ("text", ErrorCode::ResponseTooLarge),
+        ("batched", ErrorCode::ResponseTooLarge),
+        // Each of these ends its part with an error of its own.
+        ("fails", ErrorCode::ResponseTooLarge),
+        ("batched fails", ErrorCode::ResponseTooLarge),
+        ("broken", ErrorCode::TooManyExecutionErrors),
+    ] {
+        let query = format!("{{ items(count: 10000) {{ __typename ... @defer {{ {fields} }} }} }}");
+        let builder = build().limit_response_bytes(LIMIT);
+        let builder = match code {
+            ErrorCode::TooManyExecutionErrors => builder.limit_execution_errors(10),
+            _ => builder.limit_execution_errors(100_000),
+        };
+        let (sent, around, codes) = run(builder, &query).await;
+        assert!(codes.len() > 1000, "{fields}: {}", codes.len());
+        assert_eq!(codes[0], code, "{fields}");
+        assert!(sent <= LIMIT + around, "{fields}: {sent}");
+    }
+
+    // There is no room for the parts to end, so there are none.
+    let query = "{ items(count: 10000) { __typename ... @defer { text } } }";
+    let (sent, ..) = run(build().limit_response_bytes(1_000_000), query).await;
+    assert!(sent < 1000, "{sent}");
+
+    // What a part does not need to end is there for the next ones.
+    let query = "{ items(count: 10000) @stream { __typename ... @defer { id } } }";
+    let (_, _, codes) = run(build().limit_response_bytes(LIMIT), query).await;
+    assert_eq!(codes, []);
+}
+
+/// An error that ends a part is one of the errors of the answer.
+#[tokio::test]
+async fn errors_that_end_parts_have_a_limit() {
+    let schema = build().limit_execution_errors(10).finish().unwrap();
+    for (query, sent) in [
+        (
+            "{ items(count: 50) { __typename ... @defer { fails } } }",
+            10,
+        ),
+        (
+            "{ items(count: 50) { __typename ... @defer { batched fails } } }",
+            0,
+        ),
+    ] {
+        let [ends, _] = codes(&schema, query.into()).await;
+        assert_eq!(ends.len(), 50);
+        assert_eq!(ends.iter().filter(|end| end.is_none()).count(), sent);
+        let code = Some(ErrorCode::TooManyExecutionErrors);
+        assert!(ends[sent..].iter().all(|end| *end == code), "{ends:?}");
     }
 }

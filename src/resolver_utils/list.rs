@@ -1083,6 +1083,7 @@ impl<'a> Streaming<'a> {
         later: &mut Later<'a>,
         cx: &mut Context<'_>,
     ) -> Settled<'d> {
+        const AROUND: usize = r#"{"id":"1000000","items":},"#.len();
         let texts = &mut self.items.texts;
         if texts.in_text == 0 {
             return Settled::Sent(due);
@@ -1090,6 +1091,7 @@ impl<'a> Streaming<'a> {
         let mut out = std::mem::replace(&mut texts.out, opened());
         out.raw("]");
         texts.in_text = 0;
+        env.meter().add_bytes(AROUND);
         let response = response_of(env, Ok(out.finish()));
         let Settled::Sent(due) = due.settle(PartContent::items, response) else {
             return Settled::Refused;
