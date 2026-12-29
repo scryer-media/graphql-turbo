@@ -16,7 +16,11 @@ use std::{
 use bytes::Bytes;
 use futures_util::task::AtomicWaker;
 
-use super::{AcceptedWebSocket, Connection, Received, WsMessage, WsPart, read};
+use super::{
+    AcceptedWebSocket, WsMessage, WsPart,
+    connection::Connection,
+    message::{Received, read},
+};
 use crate::{
     Data, Executor,
     http::{
