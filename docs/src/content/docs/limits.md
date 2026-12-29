@@ -119,7 +119,7 @@ These are for [`@defer` and `@stream`](query_and_mutation.md#parts-that-come-lat
 Two more bounds have no setting. They refuse nothing, and the client gets the same data without an error, only earlier:
 
 - **Memory.** What is left for later is held until it is sent. While what waits in a request takes 96 MiB, which is three quarters of the 128 MiB of `limit_waiting`, nothing more is left for later. The next objects have the fields of their fragments with `@defer` at once, and the next lists all of their items. The client is not told of a part for them. The parts that it was told of before still come, and once enough of them are sent the directives work again.
-- **Parts in each other.** A part can have further parts in it, to a depth of 16, with fragments and lists taken together. What is deeper comes with the part that it is in, and the client is not told of it apart. An object whose own fragments with `@defer` would go beyond 16 has all of its fields at once, those of the outer fragments too.
+- **Parts in each other.** A part can have further parts in it, to a depth of 16, with fragments and lists taken together. What is deeper comes with the last part that it is in, and the client is not told of it apart. So 17 fragments with `@defer` in each other give 16 parts, and the last of them has the fields of two. It makes no difference whether they are in one object or in objects in each other.
 
 ## What a request uses
 

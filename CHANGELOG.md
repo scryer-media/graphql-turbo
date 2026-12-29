@@ -738,9 +738,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   gets their fields and items at once, as if the directives were not there. Those that it was
   told of before still come later, and once some of them are sent the directives work again.
   Parts can be 16 deep in each other, fragments with `@defer` and lists with `@stream` taken
-  together. What is deeper is not left for later: it comes with the part that it is in, and
-  the client is not told of it apart. An object whose own fragments with `@defer` would go
-  beyond 16 has all of its fields at once. Neither bound is an error, and the data is the same.
+  together. What is deeper is not left for later: it comes with the last part that it is in,
+  and the client is not told of it apart. Neither bound is an error, and the data is the same.
 - `QueryPathSegment` implements `PartialEq`, `Eq` and `Hash`.
 - Dynamic schemas: `requires_scopes` of `Object`, `Interface`, `Enum`, `Scalar`, `Field` and
   `InterfaceField`, and `DirectiveDefinition::composable`, which write `@requiresScopes` and

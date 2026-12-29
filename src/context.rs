@@ -223,10 +223,10 @@ impl QueryEnv {
         Self(self.0.clone(), Some(Arc::new(self.answer().part())))
     }
 
-    /// See [`Answer::has_room_for_parts`].
+    /// See [`Answer::room_for_parts`].
     #[cfg(feature = "incremental-delivery")]
-    pub(crate) fn has_room_for_parts(&self, parts: usize) -> bool {
-        self.answer().has_room_for_parts(parts)
+    pub(crate) fn room_for_parts(&self) -> usize {
+        self.answer().room_for_parts()
     }
 
     /// For the first event, and the few after one with an error.

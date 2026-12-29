@@ -438,8 +438,8 @@ fn parts_in_too_many_others() {
     for (times, inside, data) in [
         (
             15,
-            "child { id ... @defer { slow ... @defer { other } } }",
-            r#""child":{"id":10,"slow":"slow10","other":"other10"}"#,
+            "id ... @defer { child { slow ... @defer { other } } }",
+            r#""child":{"slow":"slow10","other":"other10"}"#,
         ),
         (16, "nums @stream", r#""nums":[0,1]"#),
     ] {
@@ -451,17 +451,81 @@ fn parts_in_too_many_others() {
             run.gates.open("slow10");
             run.gates.open("other10");
             let all: Vec<_> = std::iter::from_fn(|| run.next()).collect();
-            assert_eq!(all.len(), times + 1);
-            let id = times - 1;
+            assert_eq!(all.len(), 17);
             assert_eq!(
-                all[times],
+                all[16],
                 format!(
-                    r#"{{"incremental":[{{"id":"{id}","data":{{{data}}}}}],"completed":[{{"id":"{id}"}}],"hasNext":false}}"#
+                    r#"{{"incremental":[{{"id":"15","data":{{{data}}}}}],"completed":[{{"id":"15"}}],"hasNext":false}}"#
                 )
             );
             run.ends();
         });
     }
+}
+
+/// The same within one object, however many of the others are around that.
+#[test]
+fn fragments_in_too_many_others() {
+    for (around, depth) in [
+        (0, 15),
+        (0, 16),
+        (0, 17),
+        (0, 20),
+        (1, 16),
+        (8, 8),
+        (8, 9),
+        (8, 20),
+    ] {
+        let mut query = String::new();
+        for at in (1..=depth).rev() {
+            query = format!("... @defer {{ b{at}: id {query} }}");
+        }
+        query = format!("b0: id {query}");
+        for at in 0..around {
+            query = format!("a{at}: id ... @defer {{ child {{ {query} }} }}");
+        }
+        each(&format!("{{ node(id: 1) {{ {query} }} }}"), |mut run| {
+            let all: Vec<_> = std::iter::from_fn(|| run.next()).collect();
+            // Each that is not deeper than 16 comes by itself, and the last has the others.
+            let parts = (around + depth).min(16);
+            assert_eq!(all.len(), parts + 1, "{around} {depth}: {all:#?}");
+            for (number, text) in all.iter().enumerate().skip(around + 1) {
+                let at = number - around;
+                let last = if number == parts { depth } else { at };
+                let fields: Vec<_> = (at..=last).map(|at| format!("\"b{at}\":")).collect();
+                for at in 0..=depth {
+                    let field = format!("\"b{at}\":");
+                    assert_eq!(text.contains(&field), fields.contains(&field), "{text}");
+                }
+            }
+            assert!(all[parts].contains(r#""hasNext":false"#));
+            run.ends();
+        });
+    }
+}
+
+/// What such a fragment asks of an object that is there already is of the one around it.
+#[test]
+fn a_fragment_in_too_many_others_adds_to_an_object() {
+    let mut query = "... @defer(label: \"deep\") { other child { slow } }".to_owned();
+    for at in (1..=16).rev() {
+        query = format!("... @defer {{ b{at}: id {query} }}");
+    }
+    each(
+        &format!("{{ node(id: 1) {{ child {{ id }} {query} }} }}"),
+        |mut run| {
+            for _ in 0..16 {
+                run.next().unwrap();
+            }
+            run.gates.open("slow10");
+            run.waits();
+            run.gates.open("other1");
+            run.sends(
+                r#"{"incremental":[{"id":"15","subPath":["child"],"data":{"slow":"slow10"}},{"id":"15","data":{"b16":1,"other":"other1"}}],"completed":[{"id":"15"}],"hasNext":false}"#,
+            );
+            run.ends();
+        },
+    );
 }
 
 /// Each field is resolved once, and sent with the first fragment that has all of its own.
