@@ -4,6 +4,7 @@
 //! What a request has used up of what a schema lets it use.
 
 mod ahead;
+pub(crate) mod connection;
 mod held;
 pub(crate) mod input;
 mod planned;
@@ -13,7 +14,10 @@ pub(crate) mod turns;
 mod validation;
 pub(crate) mod weight;
 
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::{
+    Arc,
+    atomic::{AtomicU32, AtomicUsize, Ordering},
+};
 
 pub(crate) use self::ahead::Ahead;
 pub(crate) use self::held::Held;
@@ -25,7 +29,33 @@ pub(crate) use self::response::{
 };
 pub(crate) use self::validation::{Stepped, Steps, Walked};
 pub(crate) use self::weight::{SMALL_ROOM, literal_weight, room_weight, text_weight, weight};
-use crate::{ErrorCode, LimitMode, ServerResult, validation::Limits};
+use crate::{ErrorCode, LimitMode, ServerResult, http::Room, validation::Limits};
+
+/// What a request counts with, if it is not alone. No request is of both.
+pub(crate) enum Peers {
+    /// The other requests of its batch.
+    Batch(Batch),
+    /// The other operations of its WebSocket connection.
+    Connection(Arc<Room>),
+}
+
+impl Peers {
+    #[inline]
+    pub(crate) fn batch(&self) -> Option<&Batch> {
+        match self {
+            Self::Batch(batch) => Some(batch),
+            Self::Connection(_) => None,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn room(&self) -> Option<&Room> {
+        match self {
+            Self::Batch(_) => None,
+            Self::Connection(room) => Some(room),
+        }
+    }
+}
 
 /// What the requests of a batch count together: what each has of its own if it is not in
 /// one, and what only a batch counts.
@@ -67,7 +97,8 @@ pub(crate) struct Counters {
 #[derive(Debug, Default)]
 pub(crate) struct Requested {
     /// How many fields and items wait for something, see
-    /// [`SideBySide`](side_by_side::SideBySide).
+    /// [`SideBySide`](side_by_side::SideBySide). While an operation of a WebSocket connection
+    /// runs, those of the others are among them, see [`connection`].
     pending: AtomicU32,
     /// What the objects among them take, see [`Self::hold`].
     held: AtomicU32,

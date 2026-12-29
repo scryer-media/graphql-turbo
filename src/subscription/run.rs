@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
-use std::{ops::Deref, sync::atomic::AtomicU64};
+use std::{ops::Deref, pin::pin, sync::atomic::AtomicU64};
 
 use futures_util::{
     future::Either,
@@ -19,7 +19,7 @@ use crate::{
     merged_fields::{difference, differing_root},
     parser::types::{Field, Selection, SelectionSet},
     resolver_utils::{Told, pin, resolve_event_with_hooks},
-    response_stream::{ResponseStream, send},
+    response_stream::{ResponseStream, has_sent, send},
 };
 
 impl<'a, K: EventKind> Start<'a, K> {
@@ -125,6 +125,7 @@ fn run_field<'a, K: EventKind>(
                 }
             }
         };
+        let of_connection = env.room().is_some();
         let mut env = env.clone();
         let told = told_of(&ctx, root_name(schema_env));
         loop {
@@ -134,8 +135,13 @@ fn run_field<'a, K: EventKind>(
                 };
                 env.start_event();
                 let (ctx, env) = (&ctx, &env);
+                let field = MessageField { ctx, env, told };
                 // In memory that the thread uses again, for the time of one response.
-                let respond = pin(MessageField { ctx, env, told }.respond::<K>(value));
+                let respond = if of_connection {
+                    pin(count_for_connection(env, pin(field.respond::<K>(value))))
+                } else {
+                    pin(field.respond::<K>(value))
+                };
                 (is_last, respond)
             };
             respond.await;
@@ -144,6 +150,14 @@ fn run_field<'a, K: EventKind>(
             }
         }
     }
+}
+
+/// Runs what makes the response to an event of a WebSocket connection, and sends it.
+async fn count_for_connection(env: &QueryEnv, respond: impl Future<Output = ()>) {
+    let mut answering = env.answering();
+    let respond = pin!(respond);
+    // It is still there while the response is on its way, but has nothing any more.
+    answering.run_until(respond, has_sent).await;
 }
 
 /// A field of the operation, or what several with one name in the response make
@@ -349,7 +363,7 @@ impl MessageField<'_> {
             field: &field.node,
         };
         let mut resolve =
-            std::pin::pin!(async { K::resolve(message, ctx, field, &self.told).await.map(Some) });
+            pin!(async { K::resolve(message, ctx, field, &self.told).await.map(Some) });
         let ctx_field = self.env.create_context(
             self.ctx.schema_env,
             self.ctx.path_node,
