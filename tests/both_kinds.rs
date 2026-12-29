@@ -1649,3 +1649,1545 @@ mod guarded {
         }
     }
 }
+
+/// What validators say of a value, and that nothing says one that is secret.
+mod values {
+    use graphql_turbo::{
+        CustomValidator, EmptyMutation, EmptySubscription, Enum, InputObject, Object, Schema,
+        Variables,
+        validators::{
+            chars_max_length, chars_min_length, max_items, max_length, maximum, min_items,
+            min_length, minimum, multiple_of,
+        },
+        value,
+    };
+
+    use super::*;
+
+    /// A number that has to be even, with a code of its own.
+    #[derive(Clone, Copy)]
+    struct IsEven;
+
+    impl CustomValidator<i32> for IsEven {
+        fn check(&self, value: &i32) -> Result<(), InputValueError<i32>> {
+            match value % 2 {
+                0 => Ok(()),
+                _ => Err(InputValueError::custom("it is odd").with_extension("code", 99)),
+            }
+        }
+    }
+
+    #[derive(Clone, Copy, Enum, Eq, PartialEq)]
+    enum Color {
+        Red,
+    }
+
+    #[derive(InputObject)]
+    #[allow(dead_code)]
+    struct Login {
+        #[graphql(default = "me", validator(min_length = 2))]
+        name: String,
+        #[graphql(secret, validator(max_length = 4))]
+        password: String,
+        #[graphql(secret, default = 1234, validator(maximum = 9999))]
+        pin: i32,
+        #[graphql(secret)]
+        color: Option<Color>,
+    }
+
+    #[derive(InputObject)]
+    #[allow(dead_code)]
+    struct Card {
+        #[graphql(validator(maximum = 9999))]
+        pin: i32,
+        #[graphql(validator(list, minimum = 5))]
+        digits: Option<Vec<i32>>,
+    }
+
+    struct Query;
+
+    #[Object]
+    impl Query {
+        #[allow(clippy::too_many_arguments, unused_variables)]
+        async fn check(
+            &self,
+            #[graphql(validator(minimum = -5, maximum = 10))] n: Option<i64>,
+            #[graphql(validator(maximum = 1))] float: Option<f64>,
+            #[graphql(validator(multiple_of = 3))] three: Option<i32>,
+            #[graphql(validator(custom = "IsEven"))] even: Option<i32>,
+            #[graphql(validator(min_length = 2, max_length = 4))] bytes: Option<String>,
+            #[graphql(validator(chars_min_length = 2, chars_max_length = 4))] chars: Option<String>,
+            #[graphql(validator(min_items = 1, max_items = 2, list, maximum = 9))] items: Option<
+                Vec<i32>,
+            >,
+            #[graphql(secret, validator(maximum = 10))] number: Option<i32>,
+            #[graphql(secret, validator(max_items = 2, list, maximum = 10))] pins: Option<Vec<i32>>,
+            #[graphql(secret, default = 7, validator(maximum = 10))] with_default: i32,
+            #[graphql(secret)] color: Option<Color>,
+            login: Option<Login>,
+            #[graphql(secret)] card: Option<Card>,
+        ) -> bool {
+            true
+        }
+    }
+
+    fn of_names() -> dynamic::Schema {
+        let named = TypeRef::named;
+        let list = TypeRef::named_nn_list;
+        let check = Field::new("check", TypeRef::named_nn("Boolean"), |_| {
+            FieldFuture::from_value(Some(true.into()))
+        })
+        .argument(
+            InputValue::new("n", named("Int"))
+                .validator(|n: &i64| maximum(n, 10))
+                .validator(|n: &i64| minimum(n, -5)),
+        )
+        .argument(InputValue::new("float", named("Float")).validator(|n: &f64| maximum(n, 1)))
+        .argument(InputValue::new("three", named("Int")).validator(|n: &i32| multiple_of(n, 3)))
+        .argument(InputValue::new("even", named("Int")).validator(IsEven))
+        .argument(
+            InputValue::new("bytes", named("String"))
+                .validator(|text: &String| max_length(text, 4))
+                .validator(|text: &String| min_length(text, 2)),
+        )
+        .argument(
+            InputValue::new("chars", named("String"))
+                .validator(|text: &String| chars_max_length(text, 4))
+                .validator(|text: &String| chars_min_length(text, 2)),
+        )
+        .argument(
+            InputValue::new("items", list("Int"))
+                .validator(|items: &Vec<i32>| max_items(items, 2))
+                .validator(|items: &Vec<i32>| min_items(items, 1))
+                .item_validator(|item: &i32| maximum(item, 9)),
+        )
+        .argument(
+            InputValue::new("number", named("Int"))
+                .secret()
+                .validator(|n: &i32| maximum(n, 10)),
+        )
+        .argument(
+            InputValue::new("pins", list("Int"))
+                .secret()
+                .validator(|pins: &Vec<i32>| max_items(pins, 2))
+                .item_validator(|pin: &i32| maximum(pin, 10)),
+        )
+        .argument(
+            InputValue::new("withDefault", TypeRef::named_nn("Int"))
+                .secret()
+                .default_value(7)
+                .validator(|n: &i32| maximum(n, 10)),
+        )
+        .argument(InputValue::new("color", named("Color")).secret())
+        .argument(InputValue::new("login", named("Login")))
+        .argument(InputValue::new("card", named("Card")).secret());
+        let login = InputObject::new("Login")
+            .field(
+                InputValue::new("name", TypeRef::named_nn("String"))
+                    .default_value("me")
+                    .validator(|name: &String| min_length(name, 2)),
+            )
+            .field(
+                InputValue::new("password", TypeRef::named_nn("String"))
+                    .secret()
+                    .validator(|password: &String| max_length(password, 4)),
+            )
+            .field(
+                InputValue::new("pin", TypeRef::named_nn("Int"))
+                    .secret()
+                    .default_value(1234)
+                    .validator(|pin: &i32| maximum(pin, 9999)),
+            )
+            .field(InputValue::new("color", named("Color")).secret());
+        let card = InputObject::new("Card")
+            .field(
+                InputValue::new("pin", TypeRef::named_nn("Int"))
+                    .validator(|pin: &i32| maximum(pin, 9999)),
+            )
+            .field(
+                InputValue::new("digits", list("Int"))
+                    .item_validator(|digit: &i32| minimum(digit, 5)),
+            );
+        dynamic::Schema::build("Query", None, None)
+            .register(dynamic::Object::new("Query").field(check))
+            .register(login)
+            .register(card)
+            .register(dynamic::Enum::new("Color").item("RED"))
+            .finish()
+            .unwrap()
+    }
+
+    fn schemas() -> [(&'static str, AnyExecutor); 2] {
+        let of_types = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+        [
+            ("types", of_types.into_any()),
+            ("names", of_names().into_any()),
+        ]
+    }
+
+    #[tokio::test]
+    async fn an_error_has_the_code_and_what_is_wrong() {
+        for (argument, message, extensions) in [
+            (
+                "n: 11",
+                r#"Failed to parse "Int": the value is 11, must be less than or equal to 10"#,
+                value!({ "code": "VALUE_TOO_LARGE", "actual": 11, "limit": 10 }),
+            ),
+            (
+                "n: -6",
+                r#"Failed to parse "Int": the value is -6, must be greater than or equal to -5"#,
+                value!({ "code": "VALUE_TOO_SMALL", "actual": -6, "limit": -5 }),
+            ),
+            (
+                "float: 1.5",
+                r#"Failed to parse "Float": the value is 1.5, must be less than or equal to 1"#,
+                value!({ "code": "VALUE_TOO_LARGE", "actual": 1.5, "limit": 1 }),
+            ),
+            (
+                "three: 4",
+                r#"Failed to parse "Int": the value is 4, must be a multiple of 3"#,
+                value!({ "code": "VALUE_NOT_MULTIPLE", "actual": 4, "limit": 3 }),
+            ),
+            (
+                "even: 3",
+                r#"Failed to parse "Int": it is odd"#,
+                value!({ "code": 99 }),
+            ),
+            (
+                r#"bytes: "ééé""#,
+                r#"Failed to parse "String": the string length is 6, must be less than or equal to 4"#,
+                value!({ "code": "VALUE_TOO_LONG", "actual": 6, "limit": 4, "unit": "BYTES" }),
+            ),
+            (
+                r#"chars: "é""#,
+                r#"Failed to parse "String": the chars length is 1, must be greater than or equal to 2"#,
+                value!({ "code": "VALUE_TOO_SHORT", "actual": 1, "limit": 2, "unit": "CHARACTERS" }),
+            ),
+            (
+                "items: []",
+                r#"Failed to parse "[Int!]": the value length is 0, must be greater than or equal to 1"#,
+                value!({ "code": "TOO_FEW_ITEMS", "actual": 0, "limit": 1 }),
+            ),
+            (
+                r#"login: { name: "x", password: "long enough" }"#,
+                // The first of its fields that is wrong.
+                r#"Failed to parse "String": the string length is 1, must be greater than or equal to 2 (occurred while parsing "Login")"#,
+                value!({
+                    "code": "VALUE_TOO_SHORT", "actual": 1, "limit": 2, "path": ["name"],
+                    "unit": "BYTES",
+                }),
+            ),
+            (
+                "number: 43214",
+                r#"Failed to parse "Int": the value is <secret>, must be less than or equal to 10"#,
+                value!({ "code": "VALUE_TOO_LARGE", "limit": 10 }),
+            ),
+            (
+                "withDefault: 43214",
+                r#"Failed to parse "Int": the value is <secret>, must be less than or equal to 10"#,
+                value!({ "code": "VALUE_TOO_LARGE", "limit": 10 }),
+            ),
+            (
+                "pins: [1, 43214]",
+                r#"Failed to parse "Int": the value is <secret>, must be less than or equal to 10"#,
+                value!({ "code": "VALUE_TOO_LARGE", "index": 1, "limit": 10, "path": [1] }),
+            ),
+            (
+                "pins: [1, 2, 3]",
+                r#"Failed to parse "[Int!]": the value length is <secret>, must be less than or equal to 2"#,
+                value!({ "code": "TOO_MANY_ITEMS", "limit": 2 }),
+            ),
+            (
+                r#"login: { password: "43214" }"#,
+                r#"Failed to parse "String": the string length is <secret>, must be less than or equal to 4 (occurred while parsing "Login")"#,
+                value!({
+                    "code": "VALUE_TOO_LONG", "limit": 4, "path": ["password"], "unit": "BYTES",
+                }),
+            ),
+            // All that is in a secret one is secret.
+            (
+                "card: { pin: 43214 }",
+                r#"Failed to parse "Int": the value is <secret>, must be less than or equal to 9999 (occurred while parsing "Card")"#,
+                value!({ "code": "VALUE_TOO_LARGE", "limit": 9999, "path": ["pin"] }),
+            ),
+            (
+                "card: { pin: 1, digits: [5, 6, 1] }",
+                r#"Failed to parse "Int": the value is <secret>, must be greater than or equal to 5 (occurred while parsing "Card")"#,
+                value!({ "code": "VALUE_TOO_SMALL", "index": 2, "limit": 5, "path": ["digits", 2] }),
+            ),
+            (
+                "color: X43214",
+                r#"Invalid value for argument "color", enumeration type "Color" does not contain the value "<secret>""#,
+                value!({ "code": "BAD_USER_INPUT" }),
+            ),
+            (
+                r#"login: { password: "x", color: X43214 }"#,
+                r#"Invalid value for argument "login.color", enumeration type "Color" does not contain the value "<secret>""#,
+                value!({ "code": "BAD_USER_INPUT" }),
+            ),
+        ] {
+            for (kind, schema) in schemas() {
+                let query = format!("{{ check({argument}) }}");
+                let errors = schema.execute(Request::new(query)).await.errors;
+                assert_eq!(errors.len(), 1, "{kind}: {argument}: {errors:?}");
+                assert_eq!(errors[0].message, message, "{kind}: {argument}");
+                let found = graphql_turbo::to_value(errors[0].sent_extensions()).unwrap();
+                assert_eq!(found, extensions, "{kind}: {argument}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_value_at_the_limit_and_null_are_right() {
+        for (kind, schema) in schemas() {
+            for arguments in [
+                r#"n: -5, float: 1, three: 3, even: 2, bytes: "éé", chars: "éééé", items: [1, 9]"#,
+                "n: null, float: null, items: null, number: null, pins: null, login: null",
+                r#"login: { password: "1234" }, card: { pin: 9999, digits: null }, color: RED"#,
+            ] {
+                let query = format!("{{ check({arguments}) }}");
+                let response = schema.execute(Request::new(query)).await;
+                assert_eq!(response.errors, [], "{kind}: {arguments}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_secret_of_a_variable_is_not_in_the_error() {
+        for (query, variables, said) in [
+            (
+                "query($n: Int) { check(number: $n) }",
+                value!({ "n": "43214" }),
+                "Invalid value for variable",
+            ),
+            (
+                "query($n: Int) { check(number: $n) }",
+                value!({ "n": 43214 }),
+                "the value is <secret>",
+            ),
+            (
+                "query($card: Card) { check(card: $card) }",
+                value!({ "card": { "pin": "43214" } }),
+                "Invalid value for variable",
+            ),
+            (
+                "query($login: Login) { check(login: $login) }",
+                value!({ "login": { "password": "x", "pin": "43214" } }),
+                "Invalid value for variable",
+            ),
+            (
+                "query($color: Color) { ...F } fragment F on Query { check(color: $color) }",
+                value!({ "color": "X43214" }),
+                "Invalid value for variable",
+            ),
+        ] {
+            let [types, names] = schemas().map(|(_, schema)| schema);
+            let request =
+                || Request::new(query).variables(Variables::from_value(variables.clone()));
+            let types = serde_json::to_string(&types.execute(request()).await).unwrap();
+            let names = serde_json::to_string(&names.execute(request()).await).unwrap();
+            assert!(!types.contains("43214"), "{types}");
+            assert!(types.contains(said), "{types}");
+            assert_eq!(names, types, "{query}");
+        }
+    }
+}
+
+/// Which types there are, for whom, and what a value of several of them has.
+mod shapes {
+    use graphql_turbo::{
+        EmptySubscription, GuardExt, InputObject, Interface, Object, Schema, SimpleObject, Union,
+    };
+
+    use super::*;
+
+    #[derive(SimpleObject)]
+    #[graphql(getters)]
+    struct Cat {
+        id: i32,
+        lives: i32,
+    }
+
+    #[derive(SimpleObject)]
+    #[graphql(visible = "is_admin", getters)]
+    struct Spy {
+        id: i32,
+    }
+
+    #[derive(Interface)]
+    #[graphql(field(name = "id", ty = "&i32"))]
+    enum Being {
+        Cat(Cat),
+        Spy(Spy),
+    }
+
+    #[derive(Interface)]
+    #[graphql(field(name = "lives", ty = "&i32"))]
+    enum Living {
+        Cat(Cat),
+    }
+
+    #[derive(Union)]
+    enum Either {
+        Cat(Cat),
+        Spy(Spy),
+    }
+
+    /// Only a field that is hidden has these.
+    #[derive(InputObject)]
+    struct OnlyIn {
+        n: i32,
+    }
+
+    #[derive(SimpleObject)]
+    struct OnlyOut {
+        n: i32,
+    }
+
+    fn cat(id: i32) -> Cat {
+        Cat { id, lives: 9 }
+    }
+
+    struct Member;
+
+    fn members_only(ctx: &Context<'_>) -> Result<()> {
+        match ctx.data_opt::<Member>() {
+            Some(_) => Ok(()),
+            None => Err("members only".into()),
+        }
+    }
+
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn beings(&self) -> Vec<Being> {
+            vec![cat(1).into(), Spy { id: 2 }.into()]
+        }
+
+        async fn living(&self) -> Living {
+            cat(3).into()
+        }
+
+        async fn either(&self) -> Vec<Either> {
+            vec![Spy { id: 4 }.into(), cat(5).into()]
+        }
+
+        #[graphql(visible = "is_admin")]
+        async fn hidden(&self, of: Option<OnlyIn>) -> OnlyOut {
+            OnlyOut {
+                n: of.map_or(0, |of| of.n),
+            }
+        }
+
+        #[graphql(guard = "admins_only.and(members_only)")]
+        async fn both(&self) -> Option<i32> {
+            Some(1)
+        }
+
+        #[graphql(guard = "admins_only.or(members_only)")]
+        async fn one(&self) -> Option<i32> {
+            Some(1)
+        }
+    }
+
+    struct Mutation;
+
+    #[Object(visible = "is_admin")]
+    impl Mutation {
+        async fn act(&self) -> i32 {
+            1
+        }
+    }
+
+    fn of_names() -> dynamic::Schema {
+        let sure = || TypeRef::named_nn(TypeRef::INT);
+        let known = |name: &str, n: i32| {
+            Field::new(name, TypeRef::named_nn(TypeRef::INT), move |_| {
+                FieldFuture::from_value(Some(n.into()))
+            })
+        };
+        let id = || {
+            Field::new("id", TypeRef::named_nn(TypeRef::INT), |ctx| {
+                let id = ctx.parent_value.try_downcast_ref::<i32>().copied();
+                FieldFuture::new(async move { id.map(|id| Some(Value::from(id))) })
+            })
+        };
+        fn of(ty: &'static str, id: i32) -> FieldValue<'static> {
+            FieldValue::owned_any(id).with_type(ty)
+        }
+        let guarded = |name: &str| {
+            Field::new(name, TypeRef::named(TypeRef::INT), |_| {
+                FieldFuture::from_value(Some(1.into()))
+            })
+        };
+        let query = dynamic::Object::new("Query")
+            .field(Field::new(
+                "beings",
+                TypeRef::named_nn_list_nn("Being"),
+                |_| FieldFuture::Value(Some(FieldValue::list([of("Cat", 1), of("Spy", 2)]))),
+            ))
+            .field(Field::new("living", TypeRef::named_nn("Living"), |_| {
+                FieldFuture::Value(Some(of("Cat", 3)))
+            }))
+            .field(Field::new(
+                "either",
+                TypeRef::named_nn_list_nn("Either"),
+                |_| FieldFuture::Value(Some(FieldValue::list([of("Spy", 4), of("Cat", 5)]))),
+            ))
+            .field(
+                Field::new("hidden", TypeRef::named_nn("OnlyOut"), |_| {
+                    FieldFuture::Value(Some(FieldValue::owned_any(())))
+                })
+                .argument(InputValue::new("of", TypeRef::named("OnlyIn")))
+                .visible(is_admin),
+            )
+            .field(guarded("both").guard(admins_only.and(members_only)))
+            .field(guarded("one").guard(admins_only.or(members_only)));
+        dynamic::Schema::build("Query", Some("Mutation"), None)
+            .register(query)
+            .register(
+                dynamic::Object::new("Mutation")
+                    .visible(is_admin)
+                    .field(known("act", 1)),
+            )
+            .register(
+                dynamic::Object::new("Cat")
+                    .implement("Being")
+                    .implement("Living")
+                    .field(id())
+                    .field(known("lives", 9)),
+            )
+            .register(
+                dynamic::Object::new("Spy")
+                    .visible(is_admin)
+                    .implement("Being")
+                    .field(id()),
+            )
+            .register(dynamic::Interface::new("Being").field(InterfaceField::new("id", sure())))
+            .register(dynamic::Interface::new("Living").field(InterfaceField::new("lives", sure())))
+            .register(
+                dynamic::Union::new("Either")
+                    .possible_type("Cat")
+                    .possible_type("Spy"),
+            )
+            .register(
+                dynamic::InputObject::new("OnlyIn")
+                    .description("Only a field that is hidden has these.")
+                    .field(InputValue::new("n", sure())),
+            )
+            .register(dynamic::Object::new("OnlyOut").field(known("n", 0)))
+            .finish()
+            .unwrap()
+    }
+
+    fn schemas() -> [(&'static str, AnyExecutor); 2] {
+        let of_types = Schema::new(Query, Mutation, EmptySubscription).unwrap();
+        assert_eq!(of_types.sdl(), of_names().sdl());
+        [
+            ("types", of_types.into_any()),
+            ("names", of_names().into_any()),
+        ]
+    }
+
+    async fn check(request: impl Fn() -> Request, expected: &str) {
+        for (kind, schema) in schemas() {
+            let query = request().query.clone();
+            let response = schema.execute(request()).await;
+            let written = serde_json::to_string(&response).unwrap();
+            assert_eq!(written, expected, "{kind}: {query}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_value_is_of_all_its_types() {
+        for (query, expected) in [
+            (
+                "{ beings { id ... on Living { lives } ... on Cat { cat: id } } }",
+                r#"{"data":{"beings":[{"id":1,"lives":9,"cat":1},{"id":2}]}}"#,
+            ),
+            (
+                "{ living { __typename lives ... on Being { id } ... on Cat { cat: id } } }",
+                r#"{"data":{"living":{"__typename":"Cat","lives":9,"id":3,"cat":3}}}"#,
+            ),
+            (
+                "{ either { ... on Being { id } ...L __typename } } fragment L on Living { lives }",
+                r#"{"data":{"either":[{"id":4,"__typename":"Spy"},{"id":5,"lives":9,"__typename":"Cat"}]}}"#,
+            ),
+        ] {
+            check(|| Request::new(query), expected).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn skip_and_include_are_for_fields_and_fragments() {
+        const QUERY: &str = "query($yes: Boolean! = true, $no: Boolean! = false) {
+            living {
+                a: lives @skip(if: $yes) b: lives @include(if: $yes)
+                c: lives @skip(if: $no) @include(if: $no)
+                ... @include(if: $no) { d: lives }
+                ... on Cat @skip(if: $no) { e: lives }
+                ...F @include(if: $yes) ...F @skip(if: $yes)
+            }
+        } fragment F on Living { f: lives g: lives @include(if: $no) }";
+        check(
+            || Request::new(QUERY),
+            r#"{"data":{"living":{"b":9,"e":9,"f":9}}}"#,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn guards_are_put_together() {
+        let refused = |field: &str, message: &str| {
+            let null = format!(r#"{{"{field}":null}}"#);
+            failed(message, 3, &format!("{field:?}"), "", &null)
+        };
+        let ask = |field: &'static str, admin: bool, member: bool| {
+            move || {
+                let mut request = Request::new(format!("{{ {field} }}"));
+                if admin {
+                    request = request.data(Admin);
+                }
+                if member {
+                    request = request.data(Member);
+                }
+                request
+            }
+        };
+        const BOTH: &str = r#"{"data":{"both":1}}"#;
+        const ONE: &str = r#"{"data":{"one":1}}"#;
+        check(ask("both", true, true), BOTH).await;
+        check(ask("both", true, false), &refused("both", "members only")).await;
+        check(ask("both", false, true), &refused("both", "admins only")).await;
+        check(ask("one", true, false), ONE).await;
+        check(ask("one", false, true), ONE).await;
+        check(ask("one", false, false), &refused("one", "members only")).await;
+    }
+
+    #[tokio::test]
+    async fn what_is_hidden_is_nowhere() {
+        const QUERY: &str = r#"{
+            __schema { queryType { name } mutationType { name } types { name } }
+            being: __type(name: "Being") { possibleTypes { name } }
+            either: __type(name: "Either") { possibleTypes { name } }
+            only: __type(name: "OnlyOut") { name }
+            input: __type(name: "OnlyIn") { name }
+        }"#;
+        for is_admin in [false, true] {
+            for (kind, schema) in schemas() {
+                let request = match is_admin {
+                    true => Request::new(QUERY).data(Admin),
+                    false => Request::new(QUERY),
+                };
+                let response = schema.execute(request).await;
+                assert_eq!(response.errors, [], "{kind}");
+                let data = serde_json::to_value(&response.data).unwrap();
+                let names = |types: &serde_json::Value| -> Vec<String> {
+                    let types = types.as_array().unwrap().iter();
+                    let names = types.map(|ty| ty["name"].as_str().unwrap().to_owned());
+                    names.filter(|name| !name.starts_with("__")).collect()
+                };
+                assert_eq!(data["__schema"]["queryType"]["name"], "Query", "{kind}");
+                let mutation = &data["__schema"]["mutationType"];
+                let types = names(&data["__schema"]["types"]);
+                if is_admin {
+                    assert_eq!(mutation["name"], "Mutation", "{kind}");
+                    assert_eq!(
+                        names(&data["being"]["possibleTypes"]),
+                        ["Cat", "Spy"],
+                        "{kind}"
+                    );
+                    assert_eq!(
+                        names(&data["either"]["possibleTypes"]),
+                        ["Cat", "Spy"],
+                        "{kind}"
+                    );
+                    assert_eq!(data["only"]["name"], "OnlyOut", "{kind}");
+                    assert_eq!(data["input"]["name"], "OnlyIn", "{kind}");
+                    assert_eq!(
+                        types,
+                        [
+                            "Being", "Boolean", "Cat", "Either", "Int", "Living", "Mutation",
+                            "OnlyIn", "OnlyOut", "Query", "Spy", "String",
+                        ],
+                        "{kind}"
+                    );
+                } else {
+                    assert!(mutation.is_null(), "{kind}");
+                    assert_eq!(names(&data["being"]["possibleTypes"]), ["Cat"], "{kind}");
+                    assert_eq!(names(&data["either"]["possibleTypes"]), ["Cat"], "{kind}");
+                    assert!(data["only"].is_null(), "{kind}");
+                    assert!(data["input"].is_null(), "{kind}");
+                    assert_eq!(
+                        types,
+                        [
+                            "Being", "Boolean", "Cat", "Either", "Int", "Living", "Query", "String"
+                        ],
+                        "{kind}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// The hooks of an extension, in the order in which they are called.
+mod hooks {
+    use graphql_turbo::{
+        Data, EmptyMutation, ErrorCode, Object, Response, Schema, Subscription, ValidationResult,
+        Variables,
+        extensions::{
+            NextExecute, NextParseQuery, NextPrepareRequest, NextRequest, NextValidation,
+        },
+        parser::types::ExecutableDocument,
+    };
+
+    use super::*;
+
+    /// Notes the hooks, gives the resolvers a number, and refuses the second item of a list.
+    #[derive(Clone, Default)]
+    struct Hooks(Arc<Mutex<Vec<&'static str>>>);
+
+    impl Hooks {
+        fn note(&self, hook: &'static str) {
+            self.0.lock().unwrap().push(hook);
+        }
+    }
+
+    impl ExtensionFactory for Hooks {
+        fn create(&self) -> Arc<dyn Extension> {
+            Arc::new(self.clone())
+        }
+    }
+
+    impl Extension for Hooks {
+        fn request<'a>(
+            &'a self,
+            ctx: &'a ExtensionContext<'_>,
+            next: NextRequest<'a>,
+        ) -> BoxFuture<'a, Response> {
+            Box::pin(async move {
+                self.note("request");
+                let response = next.run(ctx).await;
+                self.note("request is done");
+                response
+            })
+        }
+
+        fn prepare_request<'a>(
+            &'a self,
+            ctx: &'a ExtensionContext<'_>,
+            request: Request,
+            next: NextPrepareRequest<'a>,
+        ) -> BoxFuture<'a, ServerResult<Request>> {
+            self.note("prepare");
+            Box::pin(next.run(ctx, request))
+        }
+
+        fn parse_query<'a>(
+            &'a self,
+            ctx: &'a ExtensionContext<'_>,
+            query: &'a str,
+            variables: &'a Variables,
+            next: NextParseQuery<'a>,
+        ) -> BoxFuture<'a, ServerResult<Arc<ExecutableDocument>>> {
+            self.note("parse");
+            Box::pin(next.run(ctx, query, variables))
+        }
+
+        fn validation<'a>(
+            &'a self,
+            ctx: &'a ExtensionContext<'_>,
+            next: NextValidation<'a>,
+        ) -> BoxFuture<'a, Result<ValidationResult, Vec<graphql_turbo::ServerError>>> {
+            self.note("validation");
+            Box::pin(next.run(ctx))
+        }
+
+        fn execute<'a>(
+            &'a self,
+            ctx: &'a ExtensionContext<'_>,
+            operation_name: Option<&'a str>,
+            next: NextExecute<'a>,
+        ) -> BoxFuture<'a, Response> {
+            Box::pin(async move {
+                self.note("execute");
+                let mut data = Data::default();
+                data.insert(5_i32);
+                let response = next.run_with_data(ctx, operation_name, data).await;
+                self.note("execute is done");
+                response
+            })
+        }
+
+        fn resolve<'a>(
+            &'a self,
+            ctx: &'a ExtensionContext<'_>,
+            info: ResolveInfo<'a>,
+            next: NextResolve<'a>,
+        ) -> BoxFuture<'a, ServerResult<Option<Value>>> {
+            Box::pin(async move {
+                if let QueryPathSegment::Index(1) = info.path_node.segment {
+                    let pos = info.field.name.pos;
+                    return Err(graphql_turbo::ServerError::new("not this one", Some(pos)));
+                }
+                self.note("resolve");
+                next.run(ctx, info).await
+            })
+        }
+    }
+
+    #[derive(Debug, PartialEq)]
+    struct Broken(u8);
+
+    impl std::fmt::Display for Broken {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "broken {}", self.0)
+        }
+    }
+
+    fn broken() -> Error {
+        Error::new_with_source(Broken(7))
+    }
+
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn given(&self, ctx: &Context<'_>) -> Result<i32> {
+            ctx.data::<i32>().copied()
+        }
+
+        async fn numbers(&self) -> Vec<Option<i32>> {
+            vec![Some(1), Some(2), Some(3)]
+        }
+
+        async fn needed(&self) -> Option<Vec<i32>> {
+            Some(vec![1, 2, 3])
+        }
+
+        async fn breaks(&self) -> Result<Option<i32>> {
+            Err(broken())
+        }
+    }
+
+    struct Events;
+
+    #[Subscription(name = "Subscription")]
+    impl Events {
+        async fn ticks(&self) -> impl Stream<Item = i32> + use<> {
+            stream::iter([1, 2])
+        }
+    }
+
+    fn of_names() -> dynamic::SchemaBuilder {
+        let numbers = |name: &str, ty| {
+            Field::new(name, ty, |_| {
+                FieldFuture::from_value(Some(Value::List(vec![1.into(), 2.into(), 3.into()])))
+            })
+        };
+        let query = dynamic::Object::new("Query")
+            .field(Field::new("given", TypeRef::named_nn("Int"), |ctx| {
+                FieldFuture::new(async move { ctx.data::<i32>().map(|n| Some(Value::from(*n))) })
+            }))
+            .field(numbers("numbers", TypeRef::named_list_nn("Int")))
+            .field(numbers("needed", TypeRef::named_nn_list("Int")))
+            .field(Field::new("breaks", TypeRef::named("Int"), |_| {
+                FieldFuture::new(async { Err::<Option<Value>, _>(broken()) })
+            }));
+        let ticks = SubscriptionField::new("ticks", TypeRef::named_nn("Int"), |_| {
+            SubscriptionFieldFuture::new(async {
+                Ok(stream::iter([1, 2]).map(|n| Ok(Value::from(n))))
+            })
+        });
+        dynamic::Schema::build("Query", None, Some("Subscription"))
+            .register(query)
+            .register(dynamic::Subscription::new("Subscription").field(ticks))
+    }
+
+    fn schemas(hooks: &Hooks) -> [(&'static str, AnyExecutor); 2] {
+        let of_types = Schema::build(Query, EmptyMutation, Events).extension(hooks.clone());
+        let of_names = of_names().extension(hooks.clone());
+        [
+            ("types", of_types.finish().unwrap().into_any()),
+            ("names", of_names.finish().unwrap().into_any()),
+        ]
+    }
+
+    #[tokio::test]
+    async fn are_called_in_the_same_order() {
+        let hooks = Hooks::default();
+        for (kind, schema) in schemas(&hooks) {
+            let response = schema.execute(Request::new("{ given }")).await;
+            let written = serde_json::to_string(&response).unwrap();
+            // The data of the hook is there for the resolver.
+            assert_eq!(written, r#"{"data":{"given":5}}"#, "{kind}");
+            assert_eq!(
+                std::mem::take(&mut *hooks.0.lock().unwrap()),
+                [
+                    "request",
+                    "prepare",
+                    "parse",
+                    "validation",
+                    "execute",
+                    "resolve",
+                    "execute is done",
+                    "request is done",
+                ],
+                "{kind}"
+            );
+
+            let events = schema.execute_stream(Request::new("subscription { ticks }"), None);
+            assert_eq!(events.count().await, 2, "{kind}");
+            assert_eq!(
+                std::mem::take(&mut *hooks.0.lock().unwrap()),
+                [
+                    "prepare",
+                    "parse",
+                    "validation",
+                    "execute",
+                    "resolve",
+                    "execute is done",
+                    "execute",
+                    "resolve",
+                    "execute is done",
+                ],
+                "{kind}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_error_at_an_item_is_that_of_the_item() {
+        for (kind, schema) in schemas(&Hooks::default()) {
+            for (query, path, data) in [
+                ("{ numbers }", r#""numbers",1"#, r#"{"numbers":[1,null,3]}"#),
+                ("{ needed }", r#""needed",1"#, r#"{"needed":null}"#),
+            ] {
+                let response = schema.execute(Request::new(query)).await;
+                let written = serde_json::to_string(&response).unwrap();
+                let expected = failed("not this one", 3, path, "", data);
+                assert_eq!(written, expected, "{kind}: {query}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn an_error_keeps_what_it_was_made_of() {
+        for (kind, schema) in schemas(&Hooks::default()) {
+            let response = schema.execute(Request::new("{ breaks }")).await;
+            assert_eq!(response.errors.len(), 1, "{kind}");
+            let error = &response.errors[0];
+            assert_eq!(error.source::<Broken>(), Some(&Broken(7)), "{kind}");
+            assert_eq!(error.code, None::<ErrorCode>, "{kind}");
+        }
+    }
+}
+
+/// The marks of a subgraph on each kind of type, and strings that have to be escaped.
+mod marks {
+    use graphql_turbo::{
+        EmptyMutation, Enum, InputObject, Interface, Object, Scalar, ScalarType, Schema,
+        SimpleObject, Subscription, Union,
+    };
+
+    use super::*;
+
+    #[derive(Clone, Copy, Enum, Eq, PartialEq)]
+    #[graphql(inaccessible, tag = "kinds")]
+    enum Kind {
+        #[graphql(inaccessible, tag = "first")]
+        First,
+        Second,
+    }
+
+    #[derive(InputObject)]
+    #[graphql(inaccessible, tag = "ins")]
+    #[allow(dead_code)]
+    struct In {
+        #[graphql(inaccessible, tag = "in")]
+        kind: Kind,
+    }
+
+    struct Any(Value);
+
+    /// The scalar of federation is `_Any`, and this one is not.
+    #[Scalar(inaccessible, tag = "any")]
+    impl ScalarType for Any {
+        fn parse(value: Value) -> InputValueResult<Self> {
+            Ok(Self(value))
+        }
+
+        fn to_value(&self) -> Value {
+            self.0.clone()
+        }
+    }
+
+    #[derive(SimpleObject)]
+    #[graphql(getters)]
+    struct Parcel {
+        weight: i32,
+        cost: i32,
+        owner: i32,
+    }
+
+    #[derive(Interface)]
+    #[graphql(
+        inaccessible,
+        field(name = "weight", ty = "&i32", external),
+        field(name = "cost", ty = "&i32", requires = "weight"),
+        field(name = "owner", ty = "&i32", provides = "id", override_from = "Users")
+    )]
+    enum Shipped {
+        Parcel(Parcel),
+    }
+
+    #[derive(Union)]
+    #[graphql(inaccessible, tag = "either")]
+    enum Either {
+        Parcel(Parcel),
+    }
+
+    #[derive(SimpleObject)]
+    #[graphql(interface_object)]
+    struct Media {
+        id: i32,
+    }
+
+    struct Query;
+
+    #[Object]
+    impl Query {
+        /// Says """hello""" and C:\new.
+        #[graphql(tag = "a\\b\"c", deprecation = "Not \"good\".")]
+        async fn any(&self, _of: Option<In>) -> Option<Any> {
+            None
+        }
+
+        async fn shipped(&self) -> Option<Shipped> {
+            None
+        }
+
+        async fn either(&self) -> Option<Either> {
+            None
+        }
+
+        #[graphql(entity)]
+        async fn media(&self, id: i32) -> Option<Media> {
+            (id == 1).then_some(Media { id })
+        }
+    }
+
+    struct Events;
+
+    #[Subscription(name = "Subscription")]
+    impl Events {
+        async fn events(
+            &self,
+            #[graphql(inaccessible)] from: i32,
+            #[graphql(tag = "internal")] to: i32,
+        ) -> impl Stream<Item = i32> + use<> {
+            stream::iter(from..to)
+        }
+    }
+
+    fn of_names() -> dynamic::Schema {
+        let sure = |name: &str| TypeRef::named_nn(name);
+        let none = |name: &str, ty: &str| {
+            Field::new(name, TypeRef::named(ty), |_| FieldFuture::from_value(None))
+        };
+        let int = |name: &str| {
+            Field::new(name, TypeRef::named_nn("Int"), |_| {
+                FieldFuture::from_value(None)
+            })
+        };
+        let id = Field::new("id", TypeRef::named_nn("Int"), |ctx| {
+            let id = ctx.parent_value.downcast_ref::<i32>().copied();
+            FieldFuture::from_value(id.map(Value::from))
+        });
+        let query = dynamic::Object::new("Query")
+            .field(
+                none("any", "Any")
+                    .description("Says \"\"\"hello\"\"\" and C:\\new.")
+                    .tags(["a\\b\"c"])
+                    .deprecation(Some("Not \"good\"."))
+                    .argument(InputValue::new("of", TypeRef::named("In"))),
+            )
+            .field(none("shipped", "Shipped"))
+            .field(none("either", "Either"));
+        let shipped = dynamic::Interface::new("Shipped")
+            .inaccessible()
+            .field(InterfaceField::new("weight", sure("Int")).external())
+            .field(InterfaceField::new("cost", sure("Int")).requires("weight"))
+            .field(
+                InterfaceField::new("owner", sure("Int"))
+                    .provides("id")
+                    .override_from("Users"),
+            );
+        let events = SubscriptionField::new("events", sure("Int"), |_| {
+            SubscriptionFieldFuture::new(async { Ok(stream::empty::<Result<Value>>()) })
+        })
+        .argument(InputValue::new("from", sure("Int")).inaccessible())
+        .argument(InputValue::new("to", sure("Int")).tags(["internal"]));
+        dynamic::Schema::build("Query", None, Some("Subscription"))
+            .register(query)
+            .register(
+                dynamic::Enum::new("Kind")
+                    .inaccessible()
+                    .tags(["kinds"])
+                    .item(EnumItem::new("FIRST").inaccessible().tags(["first"]))
+                    .item("SECOND"),
+            )
+            .register(
+                dynamic::InputObject::new("In")
+                    .inaccessible()
+                    .tags(["ins"])
+                    .field(
+                        InputValue::new("kind", sure("Kind"))
+                            .inaccessible()
+                            .tags(["in"]),
+                    ),
+            )
+            .register(
+                dynamic::Scalar::new("Any")
+                    .description("The scalar of federation is `_Any`, and this one is not.")
+                    .inaccessible()
+                    .tags(["any"]),
+            )
+            .register(
+                dynamic::Object::new("Parcel")
+                    .implement("Shipped")
+                    .field(int("weight"))
+                    .field(int("cost"))
+                    .field(int("owner")),
+            )
+            .register(shipped)
+            .register(
+                dynamic::Union::new("Either")
+                    .inaccessible()
+                    .tags(["either"])
+                    .possible_type("Parcel"),
+            )
+            .register(
+                dynamic::Object::new("Media")
+                    .interface_object()
+                    .key("id")
+                    .field(id),
+            )
+            .register(dynamic::Subscription::new("Subscription").field(events))
+            .entity_resolver(|ctx| {
+                FieldFuture::new(async move {
+                    let mut found = Vec::new();
+                    for of in ctx.args.try_get("representations")?.list()?.iter() {
+                        found.push(match of.object()?.try_get("id")?.i64()? {
+                            1 => FieldValue::owned_any(1_i32).with_type("Media"),
+                            _ => FieldValue::NULL,
+                        });
+                    }
+                    Ok(Some(FieldValue::list(found)))
+                })
+            })
+            .enable_subscription_in_federation()
+            .finish()
+            .unwrap()
+    }
+
+    fn of_types() -> Schema<Query, EmptyMutation, Events> {
+        Schema::build(Query, EmptyMutation, Events)
+            .enable_subscription_in_federation()
+            .finish()
+            .unwrap()
+    }
+
+    #[test]
+    fn are_in_the_sdl() {
+        let options = || SDLExportOptions::new().federation();
+        let types = of_types().sdl_with_options(options());
+        for part in [
+            r#"enum Kind @inaccessible @tag(name: "kinds") {"#,
+            r#"FIRST @inaccessible @tag(name: "first")"#,
+            r#"input In @inaccessible @tag(name: "ins") {"#,
+            r#"kind: Kind! @inaccessible @tag(name: "in")"#,
+            r#"scalar Any @inaccessible @tag(name: "any")"#,
+            "interface Shipped @inaccessible {",
+            "weight: Int! @external",
+            r#"cost: Int! @requires(fields: "weight")"#,
+            r#"owner: Int! @provides(fields: "id") @override(from: "Users")"#,
+            r#"union Either @inaccessible @tag(name: "either") = Parcel"#,
+            r#"type Media @key(fields: "id") @interfaceObject {"#,
+            r#"Says \"""hello\""" and C:\new."#,
+            r#"@tag(name: "a\\b\"c")"#,
+            r#"@deprecated(reason: "Not \"good\".")"#,
+            r#"events(from: Int! @inaccessible, to: Int! @tag(name: "internal")): Int!"#,
+        ] {
+            assert!(types.contains(part), "{part}\n\n{types}");
+        }
+        assert_eq!(of_names().sdl_with_options(options()), types);
+        graphql_turbo::parser::parse_schema(&types).unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_entity_that_is_not_there_is_null() {
+        const QUERY: &str = r#"{
+            _entities(representations: [
+                { __typename: "Media", id: 2 }, { __typename: "Media", id: 1 }
+            ]) { __typename ... on Media { id } }
+            union: __type(name: "_Entity") { possibleTypes { name } }
+            service: __type(name: "_Service") { fields { name type { kind ofType { name } } } }
+        }"#;
+        for (kind, schema) in [
+            ("types", of_types().into_any()),
+            ("names", of_names().into_any()),
+        ] {
+            let response = schema.execute(Request::new(QUERY)).await;
+            assert_eq!(
+                serde_json::to_string(&response).unwrap(),
+                r#"{"data":{"_entities":[null,{"__typename":"Media","id":1}],"union":{"possibleTypes":[{"name":"Media"}]},"service":{"fields":[{"name":"sdl","type":{"kind":"NON_NULL","ofType":{"name":"String"}}}]}}}"#,
+                "{kind}"
+            );
+        }
+    }
+}
+
+/// Defaults, arguments of a subscription, patterns, the type of an implementing field and
+/// what is said of caching if a field says nothing.
+mod others {
+    use graphql_turbo::{
+        CacheControl, EmptyMutation, EmptySubscription, InputObject, Interface, Object, Schema,
+        SimpleObject, Subscription, validators::minimum,
+    };
+
+    use super::*;
+
+    fn trim(text: &mut String) {
+        *text = text.trim().to_owned();
+    }
+
+    fn trim_value(value: &mut Value) {
+        if let Value::String(text) = value {
+            trim(text);
+        }
+    }
+
+    #[derive(InputObject)]
+    struct Texts {
+        #[graphql(default = " a ", process_with = "trim", validator(max_length = 3))]
+        a: String,
+        #[graphql(process_with = "trim", validator(max_length = 1))]
+        b: String,
+        #[graphql(default_with = "vec![1, 2]")]
+        numbers: Vec<i32>,
+    }
+
+    #[derive(SimpleObject)]
+    #[graphql(getters)]
+    struct Leaf {
+        id: i32,
+    }
+
+    #[derive(Interface)]
+    #[graphql(field(name = "id", ty = "&i32"))]
+    enum Node {
+        Leaf(Leaf),
+    }
+
+    struct Tree;
+
+    #[Object]
+    impl Tree {
+        /// The interface has a `Node`, and this is the object.
+        async fn child(&self) -> Leaf {
+            Leaf { id: 1 }
+        }
+    }
+
+    impl From<Leaf> for Option<Node> {
+        fn from(leaf: Leaf) -> Self {
+            Some(Node::Leaf(leaf))
+        }
+    }
+
+    #[derive(Interface)]
+    #[graphql(field(name = "child", ty = "Option<Node>"))]
+    enum Parent {
+        Tree(Tree),
+    }
+
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn texts(&self, of: Texts) -> String {
+            format!("{}|{}|{:?}", of.a, of.b, of.numbers)
+        }
+
+        async fn text(
+            &self,
+            #[graphql(default = " a ", process_with = "trim")] of: String,
+        ) -> String {
+            of
+        }
+
+        async fn parent(&self) -> Parent {
+            Tree.into()
+        }
+
+        async fn number(&self) -> i32 {
+            1
+        }
+
+        #[graphql(cache_control(max_age = 60))]
+        async fn sixty(&self) -> i32 {
+            60
+        }
+    }
+
+    struct Events;
+
+    #[Subscription(name = "Subscription")]
+    impl Events {
+        async fn count(
+            &self,
+            #[graphql(validator(minimum = 1, maximum = 3))] to: i32,
+        ) -> impl Stream<Item = i32> + use<> {
+            stream::iter(0..to)
+        }
+    }
+
+    fn of_names() -> dynamic::SchemaBuilder {
+        let sure = |name: &str| TypeRef::named_nn(name);
+        let number = |name: &str, n: i32| {
+            Field::new(name, TypeRef::named_nn("Int"), move |_| {
+                FieldFuture::from_value(Some(n.into()))
+            })
+        };
+        let texts = Field::new("texts", sure("String"), |ctx| {
+            FieldFuture::new(async move {
+                let of = ctx.args.try_get("of")?.object()?;
+                let numbers = of.try_get("numbers")?.list()?;
+                let numbers = numbers
+                    .iter()
+                    .map(|n| n.i64())
+                    .collect::<Result<Vec<_>>>()?;
+                let (a, b) = (of.try_get("a")?.string()?, of.try_get("b")?.string()?);
+                Ok(Some(Value::from(format!("{a}|{b}|{numbers:?}"))))
+            })
+        })
+        .argument(InputValue::new("of", sure("Texts")));
+        let text = Field::new("text", sure("String"), |ctx| {
+            FieldFuture::new(async move { Ok(Some(ctx.args.try_get("of")?.as_value().clone())) })
+        })
+        .argument(
+            InputValue::new("of", sure("String"))
+                .default_value(" a ")
+                .process_with(trim_value),
+        );
+        let count = SubscriptionField::new("count", sure("Int"), |ctx| {
+            SubscriptionFieldFuture::new(async move {
+                let to = ctx.args.try_get("to")?.i64()?;
+                Ok(stream::iter(0..to).map(|n| Ok(Value::from(n))))
+            })
+        })
+        .argument(
+            InputValue::new("to", sure("Int"))
+                .validator(|to: &i32| maximum(to, 3))
+                .validator(|to: &i32| minimum(to, 1)),
+        );
+        let trimmed = |name: &str, len: usize| {
+            InputValue::new(name, TypeRef::named_nn("String"))
+                .process_with(trim_value)
+                .validator(move |text: &String| max_length(text, len))
+        };
+        dynamic::Schema::build("Query", None, Some("Subscription"))
+            .register(
+                dynamic::Object::new("Query")
+                    .field(texts)
+                    .field(text)
+                    .field(Field::new("parent", sure("Parent"), |_| {
+                        FieldFuture::Value(Some(FieldValue::owned_any(()).with_type("Tree")))
+                    }))
+                    .field(number("number", 1))
+                    .field(number("sixty", 60).cache_control(CacheControl {
+                        public: true,
+                        max_age: 60,
+                    })),
+            )
+            .register(
+                dynamic::InputObject::new("Texts")
+                    .field(trimmed("a", 3).default_value(" a "))
+                    .field(trimmed("b", 1))
+                    .field(
+                        InputValue::new("numbers", TypeRef::named_nn_list_nn("Int"))
+                            .default_value(Value::List(vec![1.into(), 2.into()])),
+                    ),
+            )
+            .register(dynamic::Interface::new("Node").field(InterfaceField::new("id", sure("Int"))))
+            .register(
+                dynamic::Interface::new("Parent")
+                    .field(InterfaceField::new("child", TypeRef::named("Node"))),
+            )
+            .register(
+                dynamic::Object::new("Leaf")
+                    .implement("Node")
+                    .field(number("id", 1)),
+            )
+            .register(
+                dynamic::Object::new("Tree").implement("Parent").field(
+                    Field::new("child", sure("Leaf"), |_| {
+                        FieldFuture::Value(Some(FieldValue::owned_any(())))
+                    })
+                    .description("The interface has a `Node`, and this is the object."),
+                ),
+            )
+            .register(dynamic::Subscription::new("Subscription").field(count))
+    }
+
+    fn schemas() -> [(&'static str, AnyExecutor); 2] {
+        let of_types = Schema::new(Query, EmptyMutation, Events).unwrap();
+        let of_names = of_names().finish().unwrap();
+        assert_eq!(of_types.sdl(), of_names.sdl());
+        [
+            ("types", of_types.into_any()),
+            ("names", of_names.into_any()),
+        ]
+    }
+
+    #[tokio::test]
+    async fn a_field_may_have_a_narrower_type_than_that_of_the_interface() {
+        const QUERY: &str = "{ parent { child { __typename id } ... on Tree { leaf: child { ... on Node { id } } } } }";
+        for (kind, schema) in schemas() {
+            let response = schema.execute(Request::new(QUERY)).await;
+            assert_eq!(
+                serde_json::to_string(&response).unwrap(),
+                r#"{"data":{"parent":{"child":{"__typename":"Leaf","id":1},"leaf":{"id":1}}}}"#,
+                "{kind}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn arguments_of_a_subscription_are_checked() {
+        for (query, expected) in [
+            (
+                "subscription { count(to: 2) }",
+                vec![r#"{"data":{"count":0}}"#, r#"{"data":{"count":1}}"#],
+            ),
+            (
+                "subscription { count(to: 4) }",
+                vec![
+                    r#"{"errors":[{"message":"Failed to parse \"Int\": the value is 4, must be less than or equal to 3","locations":[{"line":1,"column":26}],"path":["count"],"extensions":{"code":"VALUE_TOO_LARGE","actual":4,"limit":3}}]}"#,
+                ],
+            ),
+        ] {
+            for (kind, schema) in schemas() {
+                let events = schema.execute_stream(Request::new(query), None);
+                let events: Vec<_> = events
+                    .map(|event| serde_json::to_string(&event).unwrap())
+                    .collect()
+                    .await;
+                assert_eq!(events, expected, "{kind}: {query}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_schema_may_have_a_default_for_caching() {
+        for (default, query, expected) in [
+            (None, "{ number }", Some("no-store")),
+            (None, "{ sixty }", Some("max-age=60")),
+            (None, "{ sixty number }", Some("no-store")),
+            (Some(0), "{ number }", Some("no-store")),
+            (Some(45), "{ number }", Some("max-age=45")),
+            (Some(45), "{ sixty }", Some("max-age=60")),
+            (Some(45), "{ sixty number }", Some("max-age=45")),
+        ] {
+            let mut of_types = Schema::build(Query, EmptyMutation, Events);
+            let mut of_names = of_names();
+            if let Some(seconds) = default {
+                of_types = of_types.default_max_age(seconds);
+                of_names = of_names.default_max_age(seconds);
+            }
+            for (kind, schema) in [
+                ("types", of_types.finish().unwrap().into_any()),
+                ("names", of_names.finish().unwrap().into_any()),
+            ] {
+                let response = schema.execute(Request::new(query)).await;
+                let written = response.cache_control_header();
+                assert_eq!(written.as_deref(), expected, "{kind}: {default:?} {query}");
+            }
+        }
+    }
+
+    #[cfg(feature = "regex")]
+    #[tokio::test]
+    async fn a_text_that_does_not_match_is_refused() {
+        use graphql_turbo::validators::{Pattern, regex};
+
+        struct Query;
+
+        #[Object]
+        impl Query {
+            async fn number(
+                &self,
+                #[graphql(validator(regex = "^[0-9]+$"))] of: Option<String>,
+            ) -> Option<String> {
+                of
+            }
+
+            async fn numbers(
+                &self,
+                #[graphql(validator(list, regex = "^[0-9]+$"))] of: Vec<String>,
+            ) -> i32 {
+                of.len().try_into().unwrap()
+            }
+        }
+
+        let digits = || Pattern::compile("^[0-9]+$").unwrap();
+        let (one, each) = (digits(), digits());
+        let number = Field::new("number", TypeRef::named("String"), |ctx| {
+            FieldFuture::new(async move { Ok(ctx.args.get("of").map(|of| of.as_value().clone())) })
+        })
+        .argument(
+            InputValue::new("of", TypeRef::named("String"))
+                .validator(move |of: &String| regex(of, &one)),
+        );
+        let numbers = Field::new("numbers", TypeRef::named_nn("Int"), |ctx| {
+            FieldFuture::new(
+                async move { Ok(Some(Value::from(ctx.args.try_get("of")?.list()?.len()))) },
+            )
+        })
+        .argument(
+            InputValue::new("of", TypeRef::named_nn_list_nn("String"))
+                .item_validator(move |of: &String| regex(of, &each)),
+        );
+        let of_names = dynamic::Schema::build("Query", None, None)
+            .register(dynamic::Object::new("Query").field(number).field(numbers))
+            .finish()
+            .unwrap();
+        let of_types = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+        for (kind, schema) in [
+            ("types", of_types.into_any()),
+            ("names", of_names.into_any()),
+        ] {
+            for (query, expected) in [
+                (
+                    r#"{ number(of: "12") numbers(of: ["1", "2"]) }"#,
+                    r#"{"data":{"number":"12","numbers":2}}"#,
+                ),
+                (
+                    r#"{ number(of: "1a") }"#,
+                    r#"{"errors":[{"message":"Failed to parse \"String\": value doesn't match expected format '^[0-9]+$'","locations":[{"line":1,"column":14}],"path":["number"],"extensions":{"code":"VALUE_PATTERN_MISMATCH","pattern":"^[0-9]+$"}}],"data":{"number":null}}"#,
+                ),
+                (
+                    r#"{ numbers(of: ["1", "a"]) }"#,
+                    r#"{"errors":[{"message":"Failed to parse \"String\": value doesn't match expected format '^[0-9]+$'","locations":[{"line":1,"column":15}],"path":["numbers"],"extensions":{"code":"VALUE_PATTERN_MISMATCH","index":1,"path":[1],"pattern":"^[0-9]+$"}}],"data":null}"#,
+                ),
+            ] {
+                let response = schema.execute(Request::new(query)).await;
+                let written = serde_json::to_string(&response).unwrap();
+                assert_eq!(written, expected, "{kind}: {query}");
+            }
+        }
+    }
+}
