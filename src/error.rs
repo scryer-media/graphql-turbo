@@ -737,7 +737,7 @@ impl InputErrorParts {
         expected_type(&type_name, actual)
     }
 
-    #[cfg(any(feature = "regex", feature = "dynamic-schema"))]
+    #[cfg(feature = "regex")]
     pub(crate) fn custom(
         type_name: &dyn Fn() -> Cow<'static, str>,
         msg: &dyn Display,
