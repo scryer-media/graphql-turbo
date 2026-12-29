@@ -859,6 +859,32 @@ fn a_subscription_has_no_parts() {
     }
 }
 
+/// What another operation of the document leaves for later, or a fragment that is not
+/// spread this time, is nothing to it.
+#[test]
+fn a_subscription_beside_what_comes_later() {
+    let schema = Schema::new(Query(Gates::default()), EmptyMutation, Events).unwrap();
+    let beside = "query Q { node(id: 1) { ...F } } fragment F on Node { ... @defer { id } } \
+                  subscription S { event { count } }";
+    let skipped = "subscription S($on: Boolean!, $later: Boolean!) \
+                   { event { count ...F @include(if: $on) } } \
+                   fragment F on Event { ... @defer(if: $later) { list } }";
+    // The second time the document is known.
+    for query in [beside, beside, skipped, skipped] {
+        let request = Request::new(query)
+            .operation_name("S")
+            .variables(Variables::from_value(
+                value!({ "on": false, "later": true }),
+            ));
+        let all: Vec<_> = now(schema.execute_stream(request).collect());
+        let all: Vec<_> = all.iter().map(text).collect();
+        assert!(
+            all[0].starts_with(r#"{"data":{"event":{"count":"#),
+            "{all:?}"
+        );
+    }
+}
+
 /// Those that cannot be turned off are refused before anything runs, in both modes.
 #[test]
 fn operations_that_cannot_have_parts() {

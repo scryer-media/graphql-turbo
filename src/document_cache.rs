@@ -489,11 +489,7 @@ impl PreparedOperation {
         let variables = DefinitionIndex::new(&operation.node.variable_definitions);
         size += variables.size();
         #[cfg(feature = "incremental-delivery")]
-        let has_later = may_have_later
-            && (has_later(&operation.node.selection_set.node)
-                || fragments
-                    .values()
-                    .any(|fragment| has_later(&fragment.node.selection_set.node)));
+        let has_later = may_have_later && has_later(&operation.node.selection_set.node, &fragments);
         Ok(Self {
             #[cfg(feature = "incremental-delivery")]
             in_one: has_later.then(OnceLock::new),
@@ -631,18 +627,33 @@ fn without_later(selection_set: &SelectionSet, size: &mut usize) -> Option<Selec
     })
 }
 
-/// Whether something in it is deferred or streamed.
+/// Whether something that an operation leads to is deferred or streamed. It does not lead to
+/// the fragments that only others spread.
 #[cfg(feature = "incremental-delivery")]
-fn has_later(selection_set: &SelectionSet) -> bool {
-    selection_set.items.iter().any(|selection| {
-        let mut directives = selection.node.directives().iter();
-        directives.any(|it| is_later(&it.node))
-            || match &selection.node {
-                Selection::Field(field) => has_later(&field.node.selection_set.node),
-                Selection::FragmentSpread(_) => false,
-                Selection::InlineFragment(fragment) => has_later(&fragment.node.selection_set.node),
+fn has_later(
+    operation: &SelectionSet,
+    fragments: &IndexMap<Name, Positioned<FragmentDefinition>>,
+) -> bool {
+    let mut seen = HashSet::default();
+    let mut next = vec![operation];
+    while let Some(selection_set) = next.pop() {
+        for selection in &selection_set.items {
+            let mut directives = selection.node.directives().iter();
+            if directives.any(|directive| is_later(&directive.node)) {
+                return true;
             }
-    })
+            next.extend(match &selection.node {
+                Selection::Field(field) => Some(&field.node.selection_set.node),
+                Selection::InlineFragment(fragment) => Some(&fragment.node.selection_set.node),
+                Selection::FragmentSpread(spread) => {
+                    let name = &spread.node.fragment_name.node;
+                    let fragment = fragments.get(name).filter(|_| seen.insert(name));
+                    fragment.map(|fragment| &fragment.node.selection_set.node)
+                }
+            });
+        }
+    }
+    false
 }
 
 /// Whether something in it can be skipped.
