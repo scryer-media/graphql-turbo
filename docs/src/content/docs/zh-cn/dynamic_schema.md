@@ -88,6 +88,43 @@ Resolver 返回 `FieldValue`：
 
 `ctx.args` 包含参数，其中已经填入默认值。`ResolverContext` 也是 [`Context`](context.md)，所以可以使用 `ctx.data` 和 `ctx.look_ahead`。
 
+## 守卫
+
+`Field` 或 `SubscriptionField` 的[守卫](field_guard.md)用 `guard` 设置。`Object` 或 `Subscription` 的守卫适用于它的每个字段，自带守卫的字段除外。查询对象的守卫也适用于实体 Resolver。
+
+```rust
+# extern crate graphql_turbo;
+use graphql_turbo::{Context, Request, Result, Value, dynamic::*, value};
+
+struct Admin;
+
+fn admins_only(ctx: &Context<'_>) -> Result<()> {
+    match ctx.data_opt::<Admin>() {
+        Some(_) => Ok(()),
+        None => Err("Admins only.".into()),
+    }
+}
+
+# #[tokio::main]
+# async fn main() {
+let query = Object::new("Query")
+    .guard(admins_only)
+    .field(Field::new("users", TypeRef::named(TypeRef::INT), |_| {
+        FieldFuture::from_value(Some(Value::from(3)))
+    }));
+let schema = Schema::build("Query", None, None)
+    .register(query)
+    .finish()
+    .unwrap();
+
+let response = schema.execute("{ users }").await;
+assert_eq!(response.errors[0].message, "Admins only.");
+
+let response = schema.execute(Request::new("{ users }").data(Admin)).await;
+assert_eq!(response.data, value!({ "users": 3 }));
+# }
+```
+
 ## 相同之处
 
 [扩展](extensions.md)、[限制](limits.md)、[持久化查询](persisted_queries.md)、[上传](query_and_mutation.md#文件上传)和各个集成对动态模式的用法与其他模式相同。`Schema::execute` 接受请求，`Request::root_value` 为操作类型的字段提供父值。

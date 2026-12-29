@@ -18,7 +18,7 @@ use crate::{
 
 type AskGuard = dyn for<'a> Fn(&'a Context<'a>) -> BoxFuture<'a, Result<()>> + Send + Sync;
 
-/// The guards of a field.
+/// The guards of a field, or those of an object for its fields.
 #[derive(Clone, Default)]
 pub(crate) struct Guards(Vec<Arc<AskGuard>>);
 
@@ -35,12 +35,26 @@ impl Guards {
         self.0.is_empty()
     }
 
+    /// Those of a field, or those of its object if it has none.
+    pub(crate) fn or<'a>(&'a self, of_object: &'a Self) -> &'a Self {
+        match self.is_empty() {
+            true => of_object,
+            false => self,
+        }
+    }
+
     /// Fails if one of them does not agree.
     pub(crate) async fn check(&self, ctx: &Context<'_>) -> Result<()> {
         for ask in &self.0 {
             ask(ctx).await?;
         }
         Ok(())
+    }
+}
+
+impl Debug for Guards {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Guards").finish_non_exhaustive()
     }
 }
 

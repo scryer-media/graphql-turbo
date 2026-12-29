@@ -498,10 +498,10 @@ mod of_names {
                 .field(object("hidden", sure("Hidden"), || {
                     FieldValue::owned_any(())
                 })),
-            // An object made at run time has no guard for all of its fields.
             Object::new("Vault")
-                .field(field("gold", int(), 5).guard(admins_only))
-                .field(field("silver", sure("Int"), 6).guard(admins_only)),
+                .guard(admins_only)
+                .field(field("gold", int(), 5))
+                .field(field("silver", sure("Int"), 6)),
             Object::new("Cached")
                 .cache_control(cache(30, true))
                 .field(field("long", sure("Int"), 1))
@@ -1163,5 +1163,340 @@ mod subgraph {
             of_types.sdl_with_options(options()),
             of_names().sdl_with_options(options())
         );
+    }
+}
+
+/// The guard of an object is that of its fields, whatever kind of field it is.
+mod guarded {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use graphql_turbo::{Interface, Object, Schema, SimpleObject, Subscription, Union};
+
+    use super::*;
+
+    /// How often a resolver ran for a request.
+    #[derive(Clone, Default)]
+    struct Ran(Arc<AtomicUsize>);
+
+    fn ran(ctx: &Context<'_>) -> i32 {
+        ctx.data_unchecked::<Ran>().0.fetch_add(1, Ordering::SeqCst);
+        1
+    }
+
+    fn anyone(_: &Context<'_>) -> Result<()> {
+        Ok(())
+    }
+
+    #[derive(SimpleObject)]
+    #[graphql(getters)]
+    struct Leaf {
+        id: i32,
+    }
+
+    #[derive(Interface)]
+    #[graphql(field(name = "id", ty = "&i32"))]
+    enum Node {
+        Leaf(Leaf),
+    }
+
+    #[derive(Union)]
+    enum Thing {
+        Leaf(Leaf),
+    }
+
+    #[derive(Clone)]
+    struct Row;
+
+    #[Object(guard = "Admins")]
+    impl Row {
+        fn cell(&self, ctx: &Context<'_>) -> Option<i32> {
+            Some(ran(ctx))
+        }
+
+        async fn late(&self, ctx: &Context<'_>) -> Option<i32> {
+            yield_now().await;
+            Some(ran(ctx))
+        }
+    }
+
+    struct Query;
+
+    #[Object(guard = "Admins")]
+    impl Query {
+        fn now(&self, ctx: &Context<'_>) -> Option<i32> {
+            Some(ran(ctx))
+        }
+
+        async fn waits(&self, ctx: &Context<'_>) -> Option<i32> {
+            yield_now().await;
+            Some(ran(ctx))
+        }
+
+        async fn argument(&self, ctx: &Context<'_>, of: i32) -> Option<i32> {
+            Some(ran(ctx) * of)
+        }
+
+        async fn list(&self, ctx: &Context<'_>) -> Option<Vec<i32>> {
+            Some(vec![ran(ctx)])
+        }
+
+        async fn object(&self, ctx: &Context<'_>) -> Option<Leaf> {
+            Some(Leaf { id: ran(ctx) })
+        }
+
+        async fn interface(&self, ctx: &Context<'_>) -> Option<Node> {
+            Some(Leaf { id: ran(ctx) }.into())
+        }
+
+        async fn union(&self, ctx: &Context<'_>) -> Option<Thing> {
+            Some(Leaf { id: ran(ctx) }.into())
+        }
+
+        #[graphql(guard = "anyone")]
+        async fn open(&self, ctx: &Context<'_>) -> Option<i32> {
+            Some(ran(ctx))
+        }
+
+        #[graphql(guard = "anyone")]
+        async fn rows(&self) -> Vec<Row> {
+            vec![Row; 2]
+        }
+
+        #[graphql(entity)]
+        async fn find_leaf(&self, ctx: &Context<'_>, id: i32) -> Leaf {
+            Leaf { id: ran(ctx) * id }
+        }
+    }
+
+    struct Mutation;
+
+    #[Object(guard = "Admins")]
+    impl Mutation {
+        async fn change(&self, ctx: &Context<'_>) -> Option<i32> {
+            Some(ran(ctx))
+        }
+    }
+
+    struct Events;
+
+    #[Subscription(guard = "Admins", name = "Subscription")]
+    impl Events {
+        async fn ticks(&self, ctx: &Context<'_>) -> impl Stream<Item = i32> + use<> {
+            stream::iter([ran(ctx)])
+        }
+
+        #[graphql(guard = "anyone")]
+        async fn open(&self, ctx: &Context<'_>) -> impl Stream<Item = i32> + use<> {
+            stream::iter([ran(ctx)])
+        }
+    }
+
+    fn of_names() -> dynamic::Schema {
+        fn leaf(ctx: &Context<'_>) -> FieldValue<'static> {
+            FieldValue::owned_any(ran(ctx))
+        }
+        let int = || TypeRef::named(TypeRef::INT);
+        let sure = || TypeRef::named_nn(TypeRef::INT);
+        let now = |name: &str| {
+            Field::new(name, int(), |ctx| {
+                FieldFuture::from_value(Some(ran(&ctx).into()))
+            })
+        };
+        let waits = |name: &str| {
+            Field::new(name, int(), |ctx| {
+                FieldFuture::new(async move {
+                    yield_now().await;
+                    Ok(Some(Value::from(ran(&ctx))))
+                })
+            })
+        };
+        let typed = |name: &str, ty: &str| {
+            Field::new(name, TypeRef::named(ty), |ctx| {
+                FieldFuture::Value(Some(leaf(&ctx).with_type("Leaf")))
+            })
+        };
+        let query = dynamic::Object::new("Query")
+            .guard(admins_only)
+            .field(now("now"))
+            .field(waits("waits"))
+            .field(
+                Field::new("argument", int(), |ctx| {
+                    let of = ctx.args.get("of").unwrap().i64().unwrap();
+                    FieldFuture::from_value(Some((i64::from(ran(&ctx)) * of).into()))
+                })
+                .argument(InputValue::new("of", sure())),
+            )
+            .field(Field::new(
+                "list",
+                TypeRef::named_nn_list(TypeRef::INT),
+                |ctx| FieldFuture::from_value(Some(Value::List(vec![ran(&ctx).into()]))),
+            ))
+            .field(Field::new("object", TypeRef::named("Leaf"), |ctx| {
+                FieldFuture::Value(Some(leaf(&ctx)))
+            }))
+            .field(typed("interface", "Node"))
+            .field(typed("union", "Thing"))
+            .field(now("open").guard(anyone))
+            .field(
+                Field::new("rows", TypeRef::named_nn_list_nn("Row"), |_| {
+                    let rows = [FieldValue::owned_any(()), FieldValue::owned_any(())];
+                    FieldFuture::Value(Some(FieldValue::list(rows)))
+                })
+                .guard(anyone),
+            );
+        let ticks = |name: &str| {
+            SubscriptionField::new(name, sure(), |ctx| {
+                SubscriptionFieldFuture::new(async move {
+                    Ok(stream::iter([Ok(Value::from(ran(&ctx)))]))
+                })
+            })
+        };
+        dynamic::Schema::build("Query", Some("Mutation"), Some("Subscription"))
+            .register(query)
+            .register(
+                dynamic::Object::new("Row")
+                    .guard(admins_only)
+                    .field(now("cell"))
+                    .field(waits("late")),
+            )
+            .register(
+                dynamic::Object::new("Leaf")
+                    .key("id")
+                    .implement("Node")
+                    .field(Field::new("id", sure(), |ctx| {
+                        let id = *ctx.parent_value.try_downcast_ref::<i32>().unwrap();
+                        FieldFuture::from_value(Some(id.into()))
+                    })),
+            )
+            .register(dynamic::Interface::new("Node").field(InterfaceField::new("id", sure())))
+            .register(dynamic::Union::new("Thing").possible_type("Leaf"))
+            .register(
+                dynamic::Object::new("Mutation")
+                    .guard(admins_only)
+                    .field(now("change")),
+            )
+            .register(
+                dynamic::Subscription::new("Subscription")
+                    .guard(admins_only)
+                    .field(ticks("ticks"))
+                    .field(ticks("open").guard(anyone)),
+            )
+            .entity_resolver(|ctx| {
+                FieldFuture::Value(Some(FieldValue::list([leaf(&ctx).with_type("Leaf")])))
+            })
+            .finish()
+            .unwrap()
+    }
+
+    fn schemas() -> [(&'static str, AnyExecutor); 2] {
+        let of_types = Schema::new(Query, Mutation, Events).unwrap();
+        [
+            ("types", of_types.into_any()),
+            ("names", of_names().into_any()),
+        ]
+    }
+
+    /// The messages of the errors, the data and how many resolvers ran.
+    async fn run(schema: &AnyExecutor, query: &str, admin: bool) -> (Vec<String>, String, usize) {
+        let ran = Ran::default();
+        let mut request = Request::new(query).data(ran.clone());
+        if admin {
+            request = request.data(Admin);
+        }
+        let mut events = schema.execute_stream(request, None);
+        let response = events.next().await.unwrap();
+        let errors = response.errors.iter().map(|err| err.message.clone());
+        let data = serde_json::to_string(&response.data).unwrap();
+        (errors.collect(), data, ran.0.load(Ordering::SeqCst))
+    }
+
+    #[tokio::test]
+    async fn no_field_runs_if_the_guard_refuses() {
+        for (query, refused, agreed) in [
+            ("{ now }", r#"{"now":null}"#, r#"{"now":1}"#),
+            ("{ waits }", r#"{"waits":null}"#, r#"{"waits":1}"#),
+            (
+                "{ argument(of: 3) }",
+                r#"{"argument":null}"#,
+                r#"{"argument":3}"#,
+            ),
+            ("{ list }", r#"{"list":null}"#, r#"{"list":[1]}"#),
+            (
+                "{ object { id } }",
+                r#"{"object":null}"#,
+                r#"{"object":{"id":1}}"#,
+            ),
+            (
+                "{ interface { id } }",
+                r#"{"interface":null}"#,
+                r#"{"interface":{"id":1}}"#,
+            ),
+            (
+                "{ union { ... on Leaf { id } } }",
+                r#"{"union":null}"#,
+                r#"{"union":{"id":1}}"#,
+            ),
+            (
+                "mutation { change }",
+                r#"{"change":null}"#,
+                r#"{"change":1}"#,
+            ),
+            ("subscription { ticks }", "null", r#"{"ticks":1}"#),
+        ] {
+            for (kind, schema) in schemas() {
+                let refused = (vec!["admins only".to_owned()], refused.to_owned(), 0);
+                assert_eq!(run(&schema, query, false).await, refused, "{kind}: {query}");
+                let agreed = (Vec::new(), agreed.to_owned(), 1);
+                assert_eq!(run(&schema, query, true).await, agreed, "{kind}: {query}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn each_object_of_a_list_is_guarded() {
+        for field in ["cell", "late"] {
+            let query = format!("{{ rows {{ {field} }} }}");
+            let rows =
+                |value| format!(r#"{{"rows":[{{"{field}":{value}}},{{"{field}":{value}}}]}}"#);
+            for (kind, schema) in schemas() {
+                let refused = (vec!["admins only".to_owned(); 2], rows("null"), 0);
+                assert_eq!(
+                    run(&schema, &query, false).await,
+                    refused,
+                    "{kind}: {query}"
+                );
+                let agreed = (Vec::new(), rows("1"), 2);
+                assert_eq!(run(&schema, &query, true).await, agreed, "{kind}: {query}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_field_with_its_own_guard_has_that_one_instead() {
+        for query in ["{ open }", "subscription { open }"] {
+            for (kind, schema) in schemas() {
+                let agreed = (Vec::new(), r#"{"open":1}"#.to_owned(), 1);
+                assert_eq!(run(&schema, query, false).await, agreed, "{kind}: {query}");
+            }
+        }
+    }
+
+    /// Entities are found one by one in a schema of Rust types, and all at once in one made
+    /// at run time.
+    #[tokio::test]
+    async fn no_entity_is_found_if_the_guard_of_the_query_refuses() {
+        const QUERY: &str = r#"{
+            _entities(representations: [{ __typename: "Leaf", id: 1 }]) { ... on Leaf { id } }
+        }"#;
+        for (kind, schema) in schemas() {
+            let (errors, _, count) = run(&schema, QUERY, false).await;
+            assert_eq!(
+                (errors, count),
+                (vec!["admins only".to_owned()], 0),
+                "{kind}"
+            );
+            let found = (Vec::new(), r#"{"_entities":[{"id":1}]}"#.to_owned(), 1);
+            assert_eq!(run(&schema, QUERY, true).await, found, "{kind}");
+        }
     }
 }
