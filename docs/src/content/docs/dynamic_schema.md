@@ -125,6 +125,19 @@ assert_eq!(response.data, value!({ "users": 3 }));
 # }
 ```
 
+## Validators
+
+`InputValue::validator` and `InputObject::validator` [check a value](input_value_validators.md) before the resolver runs. They take the functions of `graphql_turbo::validators`, or one of your own. `InputValue::item_validator` is for each item of a list, as `list` in the attribute is:
+
+```rust
+# extern crate graphql_turbo;
+use graphql_turbo::{dynamic::*, validators::{max_items, maximum}};
+
+let ids = InputValue::new("ids", TypeRef::named_nn_list_nn(TypeRef::INT))
+    .validator(|ids: &Vec<i32>| max_items(ids, 10))
+    .item_validator(|id: &i32| maximum(id, 100));
+```
+
 ## What is the same
 
 [Extensions](extensions.md), [limits](limits.md), [persisted queries](persisted_queries.md), [uploads](query_and_mutation.md#file-uploads) and the integrations take a dynamic schema like any other. `Schema::execute` takes a request, and `Request::root_value` gives the fields of the operation type a parent.

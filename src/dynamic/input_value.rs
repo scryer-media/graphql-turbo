@@ -116,6 +116,37 @@ impl InputValue {
         self
     }
 
+    /// Check each item of a list before the resolver gets it, as `list` does for the
+    /// validators of the macros. It is not called for an item that is null, and the error
+    /// has the `index` of the item.
+    ///
+    /// ```
+    /// use graphql_turbo::{Value, dynamic::*, validators::maximum};
+    ///
+    /// # tokio::runtime::Runtime::new().unwrap().block_on(async move {
+    /// let ids = InputValue::new("ids", TypeRef::named_nn_list_nn(TypeRef::INT))
+    ///     .item_validator(|id: &i32| maximum(id, 100));
+    /// let items = Field::new("items", TypeRef::named(TypeRef::INT), |_| {
+    ///     FieldFuture::from_value(None)
+    /// });
+    /// let schema = Schema::build("Query", None, None)
+    ///     .register(Object::new("Query").field(items.argument(ids)))
+    ///     .finish()?;
+    /// let response = schema.execute("{ items(ids: [1, 101]) }").await;
+    /// let index = response.errors[0].extensions().get("index");
+    /// assert_eq!(index, Some(&Value::from(1)));
+    /// # Ok::<_, SchemaError>(())
+    /// # }).unwrap();
+    /// ```
+    #[inline]
+    pub fn item_validator<T: InputType>(
+        mut self,
+        validator: impl CustomValidator<T> + Send + Sync + 'static,
+    ) -> Self {
+        self.steps.validate_items(validator);
+        self
+    }
+
     /// Its texts are moved, but for what a request reads: its name and its default value.
     pub(crate) fn move_meta_input_value(&mut self) -> MetaInputValue {
         let shown = (

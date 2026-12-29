@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 
 use futures_util::{Stream, StreamExt, stream};
 use graphql_turbo::{
-    AnyExecutor, Context, CustomDirective, EmptyMutation, Error, ErrorExtensions, Executor, Guard,
+    AnyExecutor, Context, CustomDirective, Error, ErrorExtensions, Executor, Guard,
     InputValueError, InputValueResult, Name, QueryPathNode, QueryPathSegment, Request, ResolveFut,
     Result, SDLExportOptions, ServerResult, Value,
     dynamic::{
@@ -20,11 +20,21 @@ use graphql_turbo::{
     extensions::{
         BoxFuture, Extension, ExtensionContext, ExtensionFactory, NextResolve, ResolveInfo,
     },
-    validators::{max_items, max_length},
+    validators::{max_items, max_length, maximum},
 };
 use tokio::task::yield_now;
 
 struct Admin;
+
+/// What the mutations of a request add to.
+#[derive(Clone, Default)]
+struct Sum(Arc<Mutex<i32>>);
+
+fn add(ctx: &Context<'_>, n: i32) -> i32 {
+    let mut sum = ctx.data_unchecked::<Sum>().0.lock().unwrap();
+    *sum += n;
+    *sum
+}
 
 fn is_admin(ctx: &Context<'_>) -> bool {
     ctx.data_opt::<Admin>().is_some()
@@ -59,8 +69,8 @@ fn trim(text: &mut String) {
 /// The types of the schema that is made by the compiler.
 mod of_types {
     use graphql_turbo::{
-        EmptyMutation, Enum, InputObject, Interface, Object, OneofObject, Scalar, ScalarType,
-        Schema, SchemaBuilder, SimpleObject, Subscription,
+        Enum, InputObject, Interface, Object, OneofObject, Scalar, ScalarType, Schema,
+        SchemaBuilder, SimpleObject, Subscription,
     };
 
     use super::*;
@@ -89,6 +99,12 @@ mod of_types {
             true => Err("ends before it begins"),
             false => Ok(()),
         }
+    }
+
+    #[derive(InputObject)]
+    pub struct Line {
+        #[graphql(validator(list, max_length = 2))]
+        words: Vec<String>,
     }
 
     #[derive(OneofObject)]
@@ -245,6 +261,17 @@ mod of_types {
             of.len() as i32
         }
 
+        async fn levels(
+            &self,
+            #[graphql(validator(max_items = 3, list, maximum = 9))] of: Vec<Option<i32>>,
+        ) -> i32 {
+            of.len() as i32
+        }
+
+        async fn lines(&self, of: Vec<Line>) -> i32 {
+            of.iter().map(|line| line.words.len() as i32).sum()
+        }
+
         async fn text(
             &self,
             #[graphql(process_with = "trim", validator(max_length = 3))] of: String,
@@ -286,6 +313,16 @@ mod of_types {
         }
     }
 
+    pub struct Mutation;
+
+    #[Object]
+    impl Mutation {
+        async fn add(&self, ctx: &Context<'_>, n: i32) -> Option<i32> {
+            yield_now().await;
+            Some(super::add(ctx, n))
+        }
+    }
+
     pub struct Events;
 
     #[Subscription(name = "Subscription")]
@@ -295,8 +332,8 @@ mod of_types {
         }
     }
 
-    pub fn build() -> SchemaBuilder<Query, EmptyMutation, Events> {
-        Schema::build(Query, EmptyMutation, Events)
+    pub fn build() -> SchemaBuilder<Query, Mutation, Events> {
+        Schema::build(Query, Mutation, Events)
     }
 }
 
@@ -417,6 +454,29 @@ mod of_names {
                 },
             ))
             .field(echo(
+                "levels",
+                sure("Int"),
+                of(TypeRef::named_list_nn("Int"))
+                    .validator(|of: &Vec<Option<i32>>| max_items(of, 3))
+                    .item_validator(|of: &i32| maximum(of, 9)),
+                |of| match of {
+                    Value::List(items) => items.len().into(),
+                    _ => Value::Null,
+                },
+            ))
+            .field(
+                Field::new("lines", sure("Int"), |ctx| {
+                    let lines = ctx.args.get("of").unwrap().list().unwrap();
+                    let words = lines.iter().map(|line| {
+                        let line = line.object().unwrap();
+                        let words = line.get("words").unwrap();
+                        words.list().unwrap().len()
+                    });
+                    FieldFuture::from_value(Some(words.sum::<usize>().into()))
+                })
+                .argument(of(TypeRef::named_nn_list_nn("Line"))),
+            )
+            .field(echo(
                 "text",
                 sure("String"),
                 of(sure("String"))
@@ -527,6 +587,20 @@ mod of_names {
                     false => Ok(()),
                 }
             });
+        let line = InputObject::new("Line").field(
+            InputValue::new("words", TypeRef::named_nn_list_nn("String"))
+                .item_validator(|word: &String| max_length(word, 2)),
+        );
+        let mutation = Object::new("Mutation").field(
+            Field::new("add", int(), |ctx| {
+                FieldFuture::new(async move {
+                    yield_now().await;
+                    let n = ctx.args.try_get("n")?.i64()? as i32;
+                    Ok(Some(Value::from(add(&ctx, n))))
+                })
+            })
+            .argument(InputValue::new("n", sure("Int"))),
+        );
         let by = InputObject::new("By")
             .oneof()
             .field(InputValue::new("id", int()))
@@ -547,12 +621,14 @@ mod of_names {
                 })))
             })
         });
-        let mut builder = Schema::build("Query", None, Some("Subscription"));
+        let mut builder = Schema::build("Query", Some("Mutation"), Some("Subscription"));
         for object in objects() {
             builder = builder.register(object);
         }
         builder
             .register(query())
+            .register(mutation)
+            .register(line)
             .register(range)
             .register(by)
             .register(role)
@@ -760,6 +836,77 @@ async fn values_are_changed_and_checked() {
         )
         .await;
     }
+}
+
+#[tokio::test]
+async fn an_error_of_an_item_says_which() {
+    check(
+        r#"{ levels(of: [1, null, 9]) lines(of: [{ words: ["a", "bc"] }, { words: "d" }]) }"#,
+        r#"{"data":{"levels":3,"lines":3}}"#,
+    )
+    .await;
+    const LARGE: &str =
+        r#"Failed to parse \"Int\": the value is 10, must be less than or equal to 9"#;
+    const LONG: &str = r#"Failed to parse \"String\": the string length is 3, must be less than or equal to 2 (occurred while parsing \"Line\") (occurred while parsing \"[Line!]\")"#;
+    for (field, column, message, more) in [
+        (
+            "levels(of: [1, null, 10])",
+            14,
+            LARGE,
+            r#""code":"VALUE_TOO_LARGE","actual":10,"index":2,"limit":9,"path":[2]"#,
+        ),
+        // One value stands for a list of it.
+        (
+            "levels(of: 10)",
+            14,
+            LARGE,
+            r#""code":"VALUE_TOO_LARGE","actual":10,"index":0,"limit":9,"path":[0]"#,
+        ),
+        // The list is checked first.
+        (
+            "levels(of: [10, 1, 1, 1])",
+            14,
+            r#"Failed to parse \"[Int]\": the value length is 4, must be less than or equal to 3"#,
+            r#""code":"TOO_MANY_ITEMS","actual":4,"limit":3"#,
+        ),
+        (
+            r#"lines(of: [{ words: [] }, { words: ["a", "bcd"] }])"#,
+            13,
+            LONG,
+            r#""code":"VALUE_TOO_LONG","actual":3,"index":1,"limit":2,"path":[1,"words",1],"unit":"BYTES""#,
+        ),
+    ] {
+        let name = field.split('(').next().unwrap();
+        let more = format!(r#","extensions":{{{more}}}"#);
+        check(
+            &format!("{{ {field} }}"),
+            &failed(message, column, &format!("{name:?}"), &more, "null"),
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn directives_are_around_a_mutation() {
+    let run = async |query: &str, expected: &str| {
+        answers(|| Request::new(query).data(Sum::default()), expected).await;
+    };
+    run(
+        "mutation { a: add(n: 1) @times(by: 3) b: add(n: 3) @plus(n: 10) @times(by: 2) }",
+        r#"{"data":{"a":3,"b":28}}"#,
+    )
+    .await;
+    // What is refused does not run, and those after it do.
+    run(
+        "mutation { a: add(n: 1) @times(by: 3) b: add(n: 2) @refuse c: add(n: 3) }",
+        &failed("refused", 39, r#""b""#, "", r#"{"a":3,"b":null,"c":4}"#),
+    )
+    .await;
+    run(
+        "mutation($off: Boolean = true) { a: add(n: 1) @skip(if: $off) b: add(n: 2) }",
+        r#"{"data":{"b":2}}"#,
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -1033,7 +1180,9 @@ async fn an_extension_is_told_the_same_of_each_field() {
 
 /// What a subgraph says to its gateway.
 mod subgraph {
-    use graphql_turbo::{EmptySubscription, Interface, Object, Schema, SimpleObject};
+    use graphql_turbo::{
+        EmptyMutation, EmptySubscription, Interface, Object, Schema, SimpleObject,
+    };
 
     use super::*;
 

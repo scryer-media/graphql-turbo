@@ -10,7 +10,10 @@ use std::borrow::Cow;
 
 use graphql_turbo_value::Value as WrittenValue;
 
-use super::{InputObject, InputValue, Type, TypeRef, Types, checks::Steps};
+use super::{
+    InputObject, InputValue, Type, TypeRef, Types,
+    checks::{Part, Steps},
+};
 use crate::{
     Context, Name, Number, Positioned, ServerResult, Value,
     budget::{Charged, Values},
@@ -211,8 +214,9 @@ impl Reader<'_> {
         if definition.steps.is_empty() && read.is_ok() {
             return read;
         }
-        take_steps(&definition.steps, value, read, &|| {
-            name_without(&definition.ty)
+        take_steps(&definition.steps, value, read, &|part| match part {
+            Part::Whole => name_without(&definition.ty),
+            Part::Item => name_of_item(&definition.ty),
         })
         .map_err(|error| hide_if_secret(definition, error))
     }
@@ -403,7 +407,7 @@ impl Reader<'_> {
         if object.steps.is_empty() {
             return made;
         }
-        take_steps(&object.steps, value, made, &|| {
+        take_steps(&object.steps, value, made, &|_| {
             object.name.to_string().into()
         })
     }
@@ -554,6 +558,15 @@ fn name_without(ty: &TypeRef) -> Cow<'static, str> {
     }
 }
 
+/// The same for the items of a list. A type that is no list is that of its one item.
+fn name_of_item(ty: &TypeRef) -> Cow<'static, str> {
+    match ty {
+        TypeRef::NonNull(ty) => name_of_item(ty),
+        TypeRef::List(item) => name_without(item),
+        TypeRef::Named(_) => name_without(ty),
+    }
+}
+
 /// For a value that is null and is of a type that cannot be.
 #[cold]
 #[inline(never)]
@@ -592,13 +605,11 @@ fn take_steps(
     steps: &Steps,
     value: &mut Supplied<'_>,
     read: Read,
-    type_name: &dyn Fn() -> Cow<'static, str>,
+    type_name: &dyn Fn(Part) -> Cow<'static, str>,
 ) -> Read {
     let mut made = read?;
     if !steps.is_empty() {
-        steps
-            .run(value, &mut made)
-            .map_err(|error| error.of_type(&type_name()))?;
+        steps.run(value, &mut made, type_name)?;
     }
     Ok(made)
 }

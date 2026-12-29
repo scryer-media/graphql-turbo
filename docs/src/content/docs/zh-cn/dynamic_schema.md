@@ -125,6 +125,19 @@ assert_eq!(response.data, value!({ "users": 3 }));
 # }
 ```
 
+## 校验器
+
+`InputValue::validator` 和 `InputObject::validator` 在 Resolver 运行之前[校验值](input_value_validators.md)。它们接受 `graphql_turbo::validators` 中的函数或你自己的函数。`InputValue::item_validator` 作用于列表的每个成员，与属性中的 `list` 相同：
+
+```rust
+# extern crate graphql_turbo;
+use graphql_turbo::{dynamic::*, validators::{max_items, maximum}};
+
+let ids = InputValue::new("ids", TypeRef::named_nn_list_nn(TypeRef::INT))
+    .validator(|ids: &Vec<i32>| max_items(ids, 10))
+    .item_validator(|id: &i32| maximum(id, 100));
+```
+
 ## 相同之处
 
 [扩展](extensions.md)、[限制](limits.md)、[持久化查询](persisted_queries.md)、[上传](query_and_mutation.md#文件上传)和各个集成对动态模式的用法与其他模式相同。`Schema::execute` 接受请求，`Request::root_value` 为操作类型的字段提供父值。

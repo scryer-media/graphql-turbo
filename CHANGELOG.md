@@ -740,6 +740,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Dynamic schemas: `Object::guard` and `Subscription::guard`, for each field that has no
   guard of its own, as `guard` on `#[Object]` and `#[Subscription]`. That of the query object
   is asked before the entity resolver as well.
+- Dynamic schemas: `InputValue::item_validator`, for each item of a list, as `list` does in
+  `validator(...)`. The error has the `index` and the `path` of the item.
 - `ServerError::path_text` has the path of an error as text, as in `users.0.name`.
 - The feature `grow-stack`, off by default, for requests that are nested deeper than the
   stack of a thread has room for. With it `limit_recursive_depth` can be up to 256 and
