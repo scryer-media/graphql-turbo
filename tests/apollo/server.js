@@ -124,6 +124,11 @@ export class Server {
     return Number(await this.#ask("/requests"));
   }
 
+  /** How many requests with GraphQL it has not begun to answer. */
+  async busy() {
+    return Number(await this.#ask("/busy"));
+  }
+
   /** Waits until `done` gives something else than `undefined`, for a bounded number of turns. */
   async until(what, done) {
     for (let turn = 0; turn < TURNS; turn++) {
@@ -156,12 +161,15 @@ export class Server {
    * A client, and the requests it has made. `keepBodies` keeps the text of each answer
    * too, for which the answer is read to its end whatever the client does: `received` has
    * what is there so far. `through` can give the client another body to read. `headers` are
-   * sent with each request.
+   * sent with each request. `change` can give other options for `fetch` than the link did.
+   * `url` is another way to the server.
    */
   client({
+    url = this.url(),
     path = "/graphql",
     keepBodies = false,
     through = (body) => body,
+    change = (options) => options,
     headers,
     before = [],
     link = (options) => new HttpLink(options),
@@ -169,9 +177,10 @@ export class Server {
   } = {}) {
     const requests = [];
     const last = link({
-      uri: this.url() + path,
+      uri: url + path,
       headers,
-      fetch: async (url, options) => {
+      fetch: async (url, given) => {
+        const options = await change(given);
         const request = {
           method: options.method,
           accept: new Headers(options.headers).get("accept"),

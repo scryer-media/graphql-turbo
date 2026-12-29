@@ -155,6 +155,8 @@ curl localhost:8000 \
 
 默认情况下，multipart 请求需要非空的 `x-graphql-turbo-preflight` 或 `apollo-require-preflight` 请求头。配置见 [HTTP 请求检查](http_requests.md#接受哪些请求)。
 
+`apollo-upload-client` 包以这种方式为 Apollo Client 发送文件。请为它的 link 设置这个请求头：`new UploadHttpLink({ headers: { "apollo-require-preflight": "true" } })`。这个 link 只能读取一个响应，因此不要在经过它的变更中使用 `@defer`。
+
 `http::MultipartOptions` 用于设置这类请求的限制。默认情况下，单个文件最大 256 MiB，每个请求最多 64 个文件，所有文件合计最大 1 GiB。没有启用 `tempfile` 特性时，文件保存在内存中，总大小最大 64 MiB。设为 `None` 可以取消其中的限制。其他限制见[限制](limits.md)。超过限制的请求会被拒绝；服务器无法保存文件时，状态码为 500，代码为 `UPLOAD_STORAGE_FAILED`。`MultipartOptions` 是 `http::RequestOptions` 的一部分，设置方法见 [axum](integrations_to_axum.md) 和 [actix-web](integrations_to_actix_web.md) 两页。
 
 ## Lint

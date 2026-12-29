@@ -7,14 +7,14 @@ use futures_util::{Stream, StreamExt, stream};
 use graphql_turbo::{
     Context, Enum, Executor, ID, InputObject, InputValueError, InputValueResult, Interface, Json,
     MaybeUndefined, Object, OneofObject, Result, Scalar, ScalarType, Schema, SchemaError,
-    Subscription, Union, Value,
+    Subscription, Union, Upload, Value,
     connection::{Connection, Edge},
     persisted_queries::PersistedQueries,
 };
 
 use super::{
-    Gates, IN_PAGES, LIMIT, STRICT_COMPLEXITY, STRICT_DEPTH, STRICT_INPUT_VALUES, Schemas, Store,
-    is_time, long, node_of_name, numbers, repeated,
+    Gates, IN_PAGES, LIMIT, Received, STRICT_COMPLEXITY, STRICT_DEPTH, STRICT_INPUT_VALUES,
+    Schemas, Store, is_time, long, node_of_name, numbers, repeated,
 };
 
 struct Node(i32);
@@ -261,10 +261,66 @@ impl Query {
     }
 }
 
+/// A file that came.
+#[Object]
+impl Received {
+    /// Which one of the request it is.
+    async fn file(&self) -> usize {
+        self.file
+    }
+
+    async fn name(&self) -> &str {
+        &self.value.filename
+    }
+
+    async fn content_type(&self) -> Option<&str> {
+        self.value.content_type.as_deref()
+    }
+
+    #[graphql(name = "content")]
+    async fn hexadecimal(&self) -> Result<String> {
+        self.content().await
+    }
+
+    /// Is there once the gate `{gate}-{file}` is open.
+    async fn slow(&self, ctx: &Context<'_>, gate: String) -> Result<String> {
+        let id = i32::try_from(self.file)?;
+        ctx.data::<Gates>()?.wait(&gate, id).await?;
+        self.content().await
+    }
+}
+
+#[derive(InputObject)]
+struct Attachment {
+    note: String,
+    file: Upload,
+    #[graphql(default)]
+    more: Vec<Upload>,
+}
+
 struct Mutation;
 
 #[Object]
 impl Mutation {
+    async fn upload(&self, ctx: &Context<'_>, file: Upload) -> Result<Received> {
+        Received::new(file, ctx)
+    }
+
+    async fn uploads(&self, ctx: &Context<'_>, files: Vec<Upload>) -> Result<Vec<Received>> {
+        let files = files.into_iter();
+        files.map(|file| Received::new(file, ctx)).collect()
+    }
+
+    /// The file and then the others.
+    async fn attach(&self, ctx: &Context<'_>, attachment: Attachment) -> Result<Vec<Received>> {
+        let Attachment { note, file, more } = attachment;
+        if note.is_empty() {
+            return Err("there is no note".into());
+        }
+        let files = std::iter::once(file).chain(more);
+        files.map(|file| Received::new(file, ctx)).collect()
+    }
+
     async fn change(&self, id: i32) -> Node {
         Node(id)
     }

@@ -155,6 +155,8 @@ The `null` in `operations` reserves a slot for the upload. The `map` entry conne
 
 By default, a multipart request needs a nonempty `x-graphql-turbo-preflight` or `apollo-require-preflight` header. See [HTTP request checks](http_requests.md#which-requests-are-accepted) for the configuration.
 
+The package `apollo-upload-client` sends files this way for Apollo Client. Give its link the header: `new UploadHttpLink({ headers: { "apollo-require-preflight": "true" } })`. This link reads one response only, so do not use `@defer` in a mutation that goes through it.
+
 `http::MultipartOptions` has the limits of such a request. A file has at most 256 MiB, a request at most 64 files, and all of them together at most 1 GiB. Without the feature `tempfile`, files are kept in memory, and have at most 64 MiB together. `None` removes one of these limits. [Limits](limits.md) has the others. A request that passes a limit is refused, and one whose files the server cannot store has the status 500 and the code `UPLOAD_STORAGE_FAILED`. `MultipartOptions` is a part of `http::RequestOptions`, which the pages of [axum](integrations_to_axum.md) and [actix-web](integrations_to_actix_web.md) show how to set.
 
 ## Lints

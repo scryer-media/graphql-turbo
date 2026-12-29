@@ -6,17 +6,19 @@
 //!
 //! It listens on a free port of this machine only, and prints the port. It has each schema
 //! below a path of its own, with `POST /open/{gate}` and `GET /running/{gate}` for what the
-//! resolvers wait for, and `GET /requests` for the number of requests that came.
+//! resolvers wait for, `GET /requests` for the number of requests that came, and `GET /busy`
+//! for the number of those that it has not begun to answer.
 
 use std::{error::Error, net::Ipv4Addr};
 
 use axum::{
     Router,
-    extract::{Path, State},
+    extract::{Path, Request, State},
+    middleware::{self, Next},
     routing::{any_service, get, post},
 };
 use graphql_turbo_axum::GraphQL;
-use schema::{Gates, Place, Requests};
+use schema::{Busy, Gates, Place, Requests};
 use tokio::net::TcpListener;
 
 #[path = "../../../tests/apollo/schema/mod.rs"]
@@ -34,6 +36,10 @@ async fn requests(State(requests): State<Requests>) -> String {
     requests.count().to_string()
 }
 
+async fn busy(State(busy): State<Busy>) -> String {
+    busy.count().to_string()
+}
+
 fn router(place: Place) -> Router {
     let mut router = Router::new();
     for (path, executor, options) in place.routes() {
@@ -46,12 +52,23 @@ fn router(place: Place) -> Router {
         });
         router = router.route(path, any_service(graphql));
     }
+    let working = place.busy.clone();
     router
+        .route_layer(middleware::from_fn(move |request: Request, next: Next| {
+            let working = working.enter();
+            async move {
+                let response = next.run(request).await;
+                drop(working);
+                response
+            }
+        }))
         .route("/open/{gate}", post(open))
         .route("/running/{gate}", get(running))
         .with_state(place.gates)
         .route("/requests", get(requests))
         .with_state(place.requests)
+        .route("/busy", get(busy))
+        .with_state(place.busy)
 }
 
 #[tokio::main(flavor = "current_thread")]

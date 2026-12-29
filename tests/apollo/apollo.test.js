@@ -2,7 +2,7 @@
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
 // Whether Apollo Client and the servers of the integrations understand each other: queries,
-// mutations and subscriptions over HTTP, and the answers in parts of `@defer` and `@stream`.
+// mutations, subscriptions and files over HTTP, and the answers in parts of `@defer` and `@stream`.
 //
 // To run it, from anywhere in the repository, with Node 24 or later:
 //
@@ -32,6 +32,7 @@ import { http2, http2Parts } from "./cases/http2.js";
 import { order } from "./cases/order.js";
 import { subscriptions } from "./cases/subscriptions.js";
 import { text } from "./cases/text.js";
+import { uploadBytes, uploads, uploadsInParts } from "./cases/uploads.js";
 import { startClock, stopClock } from "./clock.js";
 import { Program, Server, build } from "./server.js";
 
@@ -43,8 +44,11 @@ const SERVERS = [
   ["graphql-turbo-actix-web", "apollo-actix-web"],
 ];
 
-const ALWAYS = [subscriptions];
-const INCREMENTAL = [forms, order, errors, text, clientBehaviour, incrementalKeepalive];
+const ALWAYS = [subscriptions, uploads];
+const INCREMENTAL = [
+  ...[forms, order, errors, text, clientBehaviour],
+  ...[incrementalKeepalive, uploadsInParts],
+];
 
 /** Has the cases hold for both schemas of a program. */
 function serve(name, [integration, example], options, args, cases, transport) {
@@ -69,8 +73,8 @@ function serve(name, [integration, example], options, args, cases, transport) {
 for (const [integration, example] of SERVERS) {
   const without = { incremental: false };
   const program = [integration, example];
-  serve(integration, program, {}, [], [...ALWAYS, ...INCREMENTAL]);
-  serve(`${integration} without parts`, program, without, [], [...ALWAYS, withoutParts]);
+  serve(integration, program, {}, [], [...ALWAYS, uploadBytes, ...INCREMENTAL]);
+  serve(`${integration} without parts`, program, without, [], [...ALWAYS, uploadBytes, withoutParts]);
   // actix-web looks at a stream of HTTP/2 only when it sends something.
   const unseen = integration === "graphql-turbo-actix-web" && "actix-web does not see it yet";
   const both = [...ALWAYS, http2, ...INCREMENTAL, http2Parts, ...(unseen ? [withHalfClosed] : [])];

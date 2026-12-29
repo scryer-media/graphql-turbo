@@ -22,10 +22,10 @@ use std::{
     time::Duration,
 };
 
-use futures_util::{Stream, stream};
+use futures_util::{AsyncReadExt, Stream, stream};
 use graphql_turbo::{
-    AnyExecutor, LimitMode, Result,
-    http::{MultipartResponseOptions, RequestOptions},
+    AnyExecutor, Context, LimitMode, Result, Upload, UploadValue,
+    http::{MultipartOptions, MultipartResponseOptions, RequestOptions},
 };
 use tokio::sync::watch;
 
@@ -129,6 +129,59 @@ impl Store {
     }
 }
 
+/// What the largest file for `/small-uploads` has, and how many files a request to it has.
+const SMALL_FILE: usize = 1_000;
+const FEW_FILES: usize = 2;
+
+/// A file that came, and which one of the request it is.
+struct Received {
+    file: usize,
+    value: UploadValue,
+}
+
+impl Received {
+    fn new(upload: Upload, ctx: &Context<'_>) -> Result<Self> {
+        let value = upload.value(ctx)?;
+        Ok(Self {
+            file: upload.0,
+            value,
+        })
+    }
+
+    /// All bytes, as hexadecimal digits.
+    async fn content(&self) -> Result<String> {
+        let mut bytes = Vec::new();
+        let mut reader = std::pin::pin!(self.value.clone().into_async_read());
+        reader.read_to_end(&mut bytes).await?;
+        Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+    }
+}
+
+/// How many requests with GraphQL a server works on that it has not begun to answer.
+#[derive(Clone, Default)]
+pub struct Busy(Arc<AtomicUsize>);
+
+/// One request that a server works on, until this is dropped.
+pub struct Working(Busy);
+
+impl Busy {
+    pub fn enter(&self) -> Working {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        Working(self.clone())
+    }
+
+    pub fn count(&self) -> usize {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
+impl Drop for Working {
+    fn drop(&mut self) {
+        let Self(busy) = self;
+        busy.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 /// How many requests with GraphQL came.
 #[derive(Clone, Default)]
 pub struct Requests(Arc<AtomicUsize>);
@@ -149,6 +202,7 @@ pub struct Place {
     pub path: &'static str,
     pub gates: Gates,
     pub requests: Requests,
+    pub busy: Busy,
     schemas: Schemas,
 }
 
@@ -164,7 +218,7 @@ struct Schemas {
 
 impl Place {
     /// The paths with GraphQL, and what is there.
-    pub fn routes(&self) -> [(&'static str, AnyExecutor, RequestOptions); 6] {
+    pub fn routes(&self) -> [(&'static str, AnyExecutor, RequestOptions); 7] {
         let options = RequestOptions::default;
         let parts = |parts| options().multipart_response(parts);
         let times = MultipartResponseOptions::default;
@@ -178,6 +232,15 @@ impl Place {
             ("/limited", limited.clone(), options()),
             ("/strict", strict.clone(), options()),
             ("/batches-of-3", usual.clone(), options().max_batch_size(3)),
+            (
+                "/small-uploads",
+                usual.clone(),
+                options().multipart(
+                    MultipartOptions::default()
+                        .max_file_size(SMALL_FILE)
+                        .max_num_files(FEW_FILES),
+                ),
+            ),
             (
                 "/keepalive",
                 usual.clone(),
@@ -205,6 +268,7 @@ pub fn places() -> Result<[Place; 2], Box<dyn Error>> {
         path,
         gates,
         requests: Requests::default(),
+        busy: Busy::default(),
         schemas,
     };
     let (one, other) = (Gates::default(), Gates::default());

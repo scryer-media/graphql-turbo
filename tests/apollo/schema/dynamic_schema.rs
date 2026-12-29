@@ -5,7 +5,7 @@
 
 use futures_util::{StreamExt, stream};
 use graphql_turbo::{
-    Executor, Result, SchemaError, Value,
+    Executor, Result, SchemaError, Upload, Value,
     dynamic::{
         Enum, Field, FieldFuture, FieldValue, InputObject, InputValue, Interface, InterfaceField,
         Object, ObjectAccessor, ResolverContext, Scalar, Schema, Subscription, SubscriptionField,
@@ -15,8 +15,8 @@ use graphql_turbo::{
 };
 
 use super::{
-    Gates, IN_PAGES, LIMIT, STRICT_COMPLEXITY, STRICT_DEPTH, STRICT_INPUT_VALUES, Schemas, Store,
-    is_time, long, node_of_name, numbers, repeated,
+    Gates, IN_PAGES, LIMIT, Received, STRICT_COMPLEXITY, STRICT_DEPTH, STRICT_INPUT_VALUES,
+    Schemas, Store, is_time, long, node_of_name, numbers, repeated,
 };
 
 fn id_of(ctx: &ResolverContext<'_>) -> Result<i32> {
@@ -367,6 +367,80 @@ fn entities(ctx: ResolverContext<'_>) -> FieldFuture<'_> {
     })
 }
 
+fn received<'a>(ctx: &ResolverContext<'a>) -> Result<&'a Received> {
+    ctx.parent_value.try_downcast_ref()
+}
+
+fn received_type() -> Object {
+    let string = || TypeRef::named_nn(TypeRef::STRING);
+    let content = Field::new("content", string(), |ctx| {
+        FieldFuture::new(async move { Ok(Some(Value::from(received(&ctx)?.content().await?))) })
+    });
+    let slow = Field::new("slow", string(), |ctx| {
+        FieldFuture::new(async move {
+            let (received, gate) = (received(&ctx)?, text(&ctx, "gate")?);
+            let id = i32::try_from(received.file)?;
+            ctx.data::<Gates>()?.wait(&gate, id).await?;
+            Ok(Some(Value::from(received.content().await?)))
+        })
+    });
+    Object::new("Received")
+        .field(scalar("file", TypeRef::named_nn(TypeRef::INT), |ctx| {
+            Ok(received(ctx)?.file.into())
+        }))
+        .field(scalar("name", string(), |ctx| {
+            Ok(received(ctx)?.value.filename.clone().into())
+        }))
+        .field(scalar(
+            "contentType",
+            TypeRef::named(TypeRef::STRING),
+            |ctx| Ok(received(ctx)?.value.content_type.clone().into()),
+        ))
+        .field(content)
+        .field(slow.argument(argument("gate", TypeRef::STRING)))
+}
+
+fn file(upload: Upload, ctx: &ResolverContext<'_>) -> Result<FieldValue<'static>> {
+    Ok(FieldValue::owned_any(Received::new(upload, ctx)?))
+}
+
+fn uploading() -> [Field; 3] {
+    let files = || TypeRef::named_nn_list_nn("Received");
+    let upload = objects("upload", TypeRef::named_nn("Received"), |ctx| {
+        file(ctx.args.try_get("file")?.upload()?, ctx)
+    });
+    let uploads = objects("uploads", files(), |ctx| {
+        let uploads = ctx.args.try_get("files")?.list()?;
+        let uploads = uploads.iter().map(|upload| file(upload.upload()?, ctx));
+        Ok(FieldValue::list(uploads.collect::<Result<Vec<_>>>()?))
+    });
+    let attach = objects("attach", files(), |ctx| {
+        let attachment = ctx.args.try_get("attachment")?.object()?;
+        if attachment.try_get("note")?.string()?.is_empty() {
+            return Err("there is no note".into());
+        }
+        let mut files = vec![file(attachment.try_get("file")?.upload()?, ctx)?];
+        for upload in attachment.try_get("more")?.list()?.iter() {
+            files.push(file(upload.upload()?, ctx)?);
+        }
+        Ok(FieldValue::list(files))
+    });
+    let list = TypeRef::named_nn_list_nn(TypeRef::UPLOAD);
+    [
+        upload.argument(argument("file", TypeRef::UPLOAD)),
+        uploads.argument(InputValue::new("files", list)),
+        attach.argument(argument("attachment", "Attachment")),
+    ]
+}
+
+fn attachment() -> InputObject {
+    let list = TypeRef::named_nn_list_nn(TypeRef::UPLOAD);
+    InputObject::new("Attachment")
+        .field(argument("note", TypeRef::STRING))
+        .field(argument("file", TypeRef::UPLOAD))
+        .field(InputValue::new("more", list).default_value(Value::List(Vec::new())))
+}
+
 fn mutation() -> Object {
     let rename = Field::new("rename", TypeRef::named_nn("Node"), |ctx| {
         FieldFuture::new(async move {
@@ -377,7 +451,9 @@ fn mutation() -> Object {
             Ok(Some(FieldValue::owned_any(id)))
         })
     });
-    Object::new("Mutation").field(by_id("change")).field(
+    let mutation = Object::new("Mutation").field(by_id("change"));
+    let mutation = uploading().into_iter().fold(mutation, Object::field);
+    mutation.field(
         rename
             .argument(argument("id", TypeRef::INT))
             .argument(argument("name", TypeRef::STRING))
@@ -454,6 +530,9 @@ pub fn schemas(gates: &Gates) -> Result<Schemas, SchemaError> {
             .field(InputValue::new("name", TypeRef::named(TypeRef::STRING)));
         let [connection, edge, info] = page_types();
         Schema::build("Query", Some("Mutation"), Some("Events"))
+            .enable_uploading()
+            .register(received_type())
+            .register(attachment())
             .register(connection)
             .register(edge)
             .register(info)

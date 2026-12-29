@@ -9,9 +9,9 @@
 
 use std::{error::Error, net::Ipv4Addr};
 
-use actix_web::{App, HttpServer, web};
+use actix_web::{App, HttpServer, dev::Service, web};
 use graphql_turbo_actix_web::GraphQL;
-use schema::{Gates, Place, Requests};
+use schema::{Busy, Gates, Place, Requests};
 
 #[path = "../../../tests/apollo/schema/mod.rs"]
 mod schema;
@@ -29,6 +29,10 @@ async fn requests(requests: web::Data<Requests>) -> String {
     requests.count().to_string()
 }
 
+async fn busy(busy: web::Data<Busy>) -> String {
+    busy.count().to_string()
+}
+
 fn scope(place: Place) -> actix_web::Scope {
     let mut scope = web::scope(place.path);
     for (path, executor, options) in place.routes() {
@@ -39,14 +43,26 @@ fn scope(place: Place) -> actix_web::Scope {
             let limits = request.headers().get("x-limits");
             data.insert(schema::limit_mode(limits.map(|value| value.as_bytes())));
         });
-        scope = scope.route(path, web::to(graphql));
+        let busy = place.busy.clone();
+        let resource = web::resource(path).route(web::to(graphql));
+        scope = scope.service(resource.wrap_fn(move |request, service| {
+            let working = busy.enter();
+            let response = service.call(request);
+            async move {
+                let response = response.await;
+                drop(working);
+                response
+            }
+        }));
     }
     scope
         .app_data(web::Data::new(place.gates))
         .app_data(web::Data::new(place.requests))
+        .app_data(web::Data::new(place.busy))
         .route("/open/{gate}", web::post().to(open))
         .route("/running/{gate}", web::get().to(running))
         .route("/requests", web::get().to(requests))
+        .route("/busy", web::get().to(busy))
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
