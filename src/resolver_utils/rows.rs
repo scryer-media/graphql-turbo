@@ -47,10 +47,10 @@ use {
     crate::{
         PathSegment, Response,
         delivery::PartContent,
-        parser::__private::plan::{Part, StreamPlan},
+        parser::__private::plan::Part,
         resolver_utils::{
             later::{Due, Later, Settled, Streamed, Told, resolve_part, response_of, stay_list},
-            stage::{Rest, give, may_have_text},
+            stage::{give, may_have_text},
         },
     },
     futures_util::future::BoxFuture,
@@ -155,12 +155,25 @@ struct InRows<'a> {
     all: OnceLock<Vec<QueryPathNode<'a>>>,
     /// Which objects have an error, once there is one and all of them are done.
     #[cfg(feature = "incremental-delivery")]
-    failed: OnceLock<Vec<bool>>,
+    failed: OnceLock<Box<[bool]>>,
 }
 
-#[cfg(feature = "incremental-delivery")]
 impl InRows<'_> {
+    /// Ends the column that has the text of the objects.
+    // Apart, like `Written::write_all`.
+    #[inline(never)]
+    fn end(&self, column: &mut Column, place: &Place<'_>) {
+        // Whether it is too long is asked before anything else is done.
+        let _ = place.scope().check_kept(&mut column.out);
+        #[cfg(feature = "incremental-delivery")]
+        if may_have_text(place.base.query_env) {
+            self.note_failed(&column.cells);
+        }
+        column.make_nulls(self.rows.nullable, place);
+    }
+
     /// Notes which of the objects have an error, if any has.
+    #[cfg(feature = "incremental-delivery")]
     #[cold]
     #[inline(never)]
     fn note_failed(&self, cells: &Cells) {
@@ -205,9 +218,9 @@ struct Place<'a> {
     base: ContextBase<'a, &'a Positioned<Field>>,
     /// The path of the field in each row.
     paths: Paths<'a>,
-    /// How the value of each row is sent, if that is a list.
+    /// Whether the value of each row is a list with a `@stream`.
     #[cfg(feature = "incremental-delivery")]
-    streamed: Option<&'a StreamPlan>,
+    is_streamed: bool,
 }
 
 impl<'a> Place<'a> {
@@ -216,7 +229,7 @@ impl<'a> Place<'a> {
         About {
             told: None,
             #[cfg(feature = "incremental-delivery")]
-            streamed: self.streamed,
+            streamed: self.is_streamed.then_some(&self.base.item.node),
         }
     }
 
@@ -588,6 +601,13 @@ pub(crate) struct Column {
 impl Column {
     /// Says which value each row has, and makes errors `null` if they may be.
     fn with_nulls(mut self, picks: Option<Vec<u32>>, nullable: bool, place: &Place<'_>) -> Self {
+        self.make_nulls(nullable, place);
+        self.picks = picks;
+        self
+    }
+
+    #[inline(never)]
+    fn make_nulls(&mut self, nullable: bool, place: &Place<'_>) {
         if nullable && let Some(cells) = &mut self.cells.any {
             for cell in cells {
                 if let Cell::Error(_) = cell
@@ -600,8 +620,6 @@ impl Column {
                 }
             }
         }
-        self.picks = picks;
-        self
     }
 
     /// The cell of a row, or [`NONE`].
@@ -642,6 +660,7 @@ impl Column {
     }
 
     /// The column as a list, one item for each of the `rows`.
+    #[inline(never)]
     fn into_list(mut self, rows: usize, scope: &WriteScope<'_>) -> ServerResult<Value> {
         // Every text has a comma before it. So if each row has the next one,
         // the list is there already but for its brackets.
@@ -682,7 +701,7 @@ pub(super) fn resolve_list_rows<'a>(
                 end: None,
             },
             #[cfg(feature = "incremental-delivery")]
-            streamed: None,
+            is_streamed: false,
         };
         let scope = place.scope();
         let mut rows = resolve_rows(items, None, place);
@@ -701,20 +720,17 @@ pub(super) fn resolve_list_rows<'a>(
                 scope.check_over().map_err(|err| *err)?;
             }
             column.map(ServerResult::Ok)
-        });
-        #[cfg(not(feature = "incremental-delivery"))]
-        return column.await?.into_list(items.len(), &scope);
+        })
+        .await?;
+        #[cfg_attr(not(feature = "incremental-delivery"), expect(unused_mut))]
+        let mut list = column.into_list(items.len(), &scope);
         #[cfg(feature = "incremental-delivery")]
+        if may_have_text(ctx.query_env)
+            && let Some(rest) = stay_rows(ctx, field, &mut list, (rows, stays), streamed)
         {
-            let mut list = column.await?.into_list(items.len(), &scope);
-            if may_have_text(ctx.query_env)
-                && let rest = stays.map(|stays| rows.rest(stays))
-                && let Some(rest) = stay_rows(ctx, field, &mut list, rest, streamed)
-            {
-                rest.await;
-            }
-            list
+            rest.await;
         }
+        list
     })
 }
 
@@ -758,7 +774,7 @@ fn send_rows<'a>(
                 of: &paths,
                 at: &at,
             },
-            streamed: None,
+            is_streamed: false,
         };
         let scope = place.scope();
         let rows = resolve_rows(items, Some(&at), place);
@@ -849,13 +865,14 @@ fn stay_rows<'a>(
     ctx: &'a ContextSelectionSet<'a>,
     field: &'a Positioned<Field>,
     list: &mut ServerResult<Value>,
-    rest: Option<Rest<BoxFuture<'a, Column>>>,
+    (rows, stays): (BoxColumn<'a>, Option<Stays>),
     streamed: Option<Box<Streamed<'a>>>,
 ) -> Option<BoxFuture<'a, ()>> {
-    if rest.is_none() && streamed.is_none() {
+    if stays.is_none() && streamed.is_none() {
         return None;
     }
     let list = std::mem::take(list.as_mut().ok()?);
+    let rest = stays.map(|stays| rows.rest(stays));
     Some(Box::pin(async move {
         let mut later = Later::new(ctx.query_env);
         if let Some(rest) = rest {
@@ -867,39 +884,6 @@ fn stay_rows<'a>(
         }
         poll_fn(|cx| later.poll(cx)).await;
     }))
-}
-
-/// Gives the column of some objects, and goes on with their parts, and with what is left of
-/// their columns and of the fields that were late.
-#[cfg(feature = "incremental-delivery")]
-#[cold]
-#[inline(never)]
-fn stay_objects<'a, 'r: 'a>(
-    objects: &'a [ObjectRef<'a>],
-    objects_at: &'a InRows<'r>,
-    place: &'a Place<'a>,
-    parts: &'a [Part],
-    column: Column,
-    kept_columns: Rests<'a>,
-    kept: Rests<'a, usize>,
-) -> BoxFuture<'a, Column> {
-    Box::pin(async move {
-        give(place.base.query_env, column).await;
-        let mut later = Later::new(place.base.query_env);
-        let left = (0..objects.len()).filter(|at| !objects_at.is_gone(*at));
-        let left = left.collect();
-        add_parts(objects, left, objects_at.rows, place, parts, &mut later);
-        kept_columns
-            .into_all()
-            .for_each(|((), rest)| later.add(rest));
-        for (at, rest) in kept.into_all() {
-            if !objects_at.is_gone(at) {
-                later.add(rest);
-            }
-        }
-        later.run().await;
-        Column::default()
-    })
 }
 
 fn with_field<'a, T>(
@@ -1099,7 +1083,7 @@ async fn call_batch<'a>(batch: Batch<'a>, some: Option<&[u32]>, ctx: &'a Context
         base: ctx.clone(),
         paths,
         #[cfg(feature = "incremental-delivery")]
-        streamed: planned.streamed.as_deref(),
+        is_streamed: planned.is_streamed,
     };
     resolve_rows(values, which, place).inside().await
 }
@@ -1208,7 +1192,7 @@ impl<'a> Each<'a> for EachValue<'a> {
         }
         // Its text is not all of it.
         #[cfg(feature = "incremental-delivery")]
-        if self.place.streamed.is_some() {
+        if self.place.is_streamed {
             return Wrote::Waits;
         }
         let scope = self.place.scope();
@@ -1504,116 +1488,46 @@ async fn resolve_objects<'a>(
     if scope.add_bytes(keys).is_err() {
         return Column::default();
     }
-    let mut columns = Columns {
-        objects,
-        distinct: distinct.as_ref(),
-        way,
-        base: &place.base,
-        objects_at: &objects_at,
-        fields: &others,
-        columns: others.iter().map(|_| Column::default()).collect(),
-        kept: Rests::new(),
-    };
     let order = if serial {
         Order::InTurn
     } else {
         Order::Together
     };
-    // Each may be the future of a resolver, for one of a lot of lists.
-    let level = SideBySide::new(scope.requested(), Siblings::Fields, order);
-    let Ok(()) = resolve_all(level, scope.limits(), others.len(), &mut columns).await;
-    let (mut columns, kept_columns) = columns.into_parts();
-    // Nothing waits for these any more, unless something is left of a column and has them.
-    #[cfg_attr(
-        not(feature = "incremental-delivery"),
-        expect(unused_variables, reason = "nothing is left")
-    )]
-    let kept_columns = if kept_columns.is_empty() {
-        drop(kept_columns);
-        objects_at.all = OnceLock::new();
-        Rests::new()
-    } else {
-        kept_columns
+    // What the columns are made of is gone after this, and so is its place in the future.
+    let (columns, mut kept) = {
+        let mut columns = Columns {
+            objects,
+            distinct: distinct.as_ref(),
+            way,
+            base: &place.base,
+            objects_at: &objects_at,
+            fields: &others,
+            columns: others.iter().map(|_| Column::default()).collect(),
+            kept: Rests::new(),
+        };
+        // Each may be the future of a resolver, for one of a lot of lists.
+        let level = SideBySide::new(scope.requested(), Siblings::Fields, order);
+        let Ok(()) = resolve_all(level, scope.limits(), others.len(), &mut columns).await;
+        (columns.columns, columns.kept)
     };
-
-    let written = Written {
+    // Nothing waits for these any more, unless something is left of a column and has them.
+    if kept.is_empty() {
+        drop(kept);
+        objects_at.all = OnceLock::new();
+        kept = Rests::new();
+    }
+    let ended = OfObjects {
         objects,
         plan,
-        serial,
-        scope: &scope,
-    };
-    let mut out = JsonWriter::default();
-    out.add_charged(keys);
-    let mut room = Room::new(0, objects.len());
-    let mut cells = Cells::with_capacity(objects.len());
-    let mut late = Vec::new();
-    for at in 0..objects.len() {
-        if room.make(&mut out, at, &scope).is_err() {
-            return Column::default();
-        }
-        let from = out.apart();
-        let late_before = late.len();
-        let mut wait = |planned, hole| late.push(LateField { at, planned, hole });
-        cells.push(match written.write(at, &mut columns, &mut out, &mut wait) {
-            Ok(()) => Cell::text(from, out.mark()),
-            Err(err) => {
-                // The places of its late fields go with its text. The next
-                // object may get places with the same numbers.
-                out.rollback_apart(from);
-                late.truncate(late_before);
-                let (planned, err) = *err;
-                // One of the whole column has no path yet.
-                let ctx = field_context(&place.base, objects_at.at(at), planned);
-                Cell::Error(Box::new(ctx.complete_error_path(err)))
-            }
-        });
-        if scope.check(&mut out).is_err() {
-            return Column::default();
-        }
+        way,
+        objects_at: &objects_at,
+        place,
     }
-    note_size(plan, out.len() / objects.len() + 1);
-    let mut kept = Rests::new();
-    if !late.is_empty() {
-        resolve_late(
-            objects,
-            way,
-            &place.base,
-            &objects_at,
-            late,
-            &mut out,
-            &mut cells,
-            &mut kept,
-        )
-        .await;
+    .write(columns, kept, keys, picks);
+    match ended {
+        Ok(column) => column,
+        Err(rest) => rest.await,
     }
-    // Whether it is too long is asked before anything else is done.
-    let _ = scope.check_kept(&mut out);
-    let column = Column {
-        out,
-        cells,
-        ..Column::default()
-    };
-    #[cfg(feature = "incremental-delivery")]
-    if may_have_text(place.base.query_env) {
-        objects_at.note_failed(&column.cells);
-    }
-    let column = column.with_nulls(picks, rows.nullable, place);
-    #[cfg(feature = "incremental-delivery")]
-    if may_have_text(place.base.query_env)
-        && !(kept_columns.is_empty() && kept.is_empty() && plan.later.is_empty())
-    {
-        return stay_objects(
-            objects,
-            &objects_at,
-            place,
-            &plan.later,
-            column,
-            kept_columns,
-            kept,
-        )
-        .await;
-    }
-    column
 }
 
 /// Tells the client of the parts of some of the objects, and adds what resolves them. A
@@ -1697,7 +1611,7 @@ fn send_part<'a>(
                 of: &place.paths,
                 at: &at,
             },
-            streamed: None,
+            is_streamed: false,
         };
         let all = Rows {
             some: None,
@@ -1797,28 +1711,100 @@ fn field_context<'a>(
     }
 }
 
-/// Resolves such fields. An error in one is the object's.
-#[cold]
-fn resolve_late<'e, 'r: 'e>(
-    objects: &'r [ObjectRef<'r>],
-    way: Way<'r>,
-    base: &'r ContextBase<'r, &'r Positioned<Field>>,
-    objects_at: &'r dyn ObjectPaths,
-    late: Vec<LateField<'r>>,
-    out: &'e mut JsonWriter,
-    cells: &'e mut Cells,
-    kept: &'e mut Rests<'r, usize>,
-) -> Pin<Box<dyn Future<Output = ()> + Send + 'e>> {
-    Box::pin(async move {
+/// Objects whose columns are there.
+struct OfObjects<'a, 'r> {
+    objects: &'a [ObjectRef<'a>],
+    plan: &'a Plan,
+    way: Way<'a>,
+    objects_at: &'a InRows<'r>,
+    place: &'a Place<'a>,
+}
+
+impl<'a, 'r: 'a> OfObjects<'a, 'r> {
+    /// Writes the objects. That is all for most. For others there is a future: it resolves
+    /// the fields that are late, and if something is left of a field, or if the objects have
+    /// parts, it gives the column and goes on with those.
+    // Apart, as the frame of `resolve_objects` is on the stack below all that is in them.
+    #[inline(never)]
+    fn write(
+        self,
+        mut columns: Vec<Column>,
+        kept_columns: Rests<'a>,
+        keys: usize,
+        picks: Option<Vec<u32>>,
+    ) -> Result<Column, Pin<Box<dyn Future<Output = Column> + Send + 'a>>> {
+        let scope = self.place.scope();
+        let written = Written {
+            objects: self.objects,
+            plan: self.plan,
+            serial: self.objects.first().is_some_and(|first| first.is_serial()),
+            scope: &scope,
+        };
+        let mut out = JsonWriter::default();
+        out.add_charged(keys);
+        let mut cells = Cells::with_capacity(self.objects.len());
+        let mut late = Vec::new();
+        let texts = (&mut out, &mut cells, &mut late);
+        let (base, objects_at) = (&self.place.base, self.objects_at);
+        if written
+            .write_all(&mut columns, base, objects_at, texts)
+            .is_err()
+        {
+            return Ok(Column::default());
+        }
+        let mut column = Column { out, cells, picks };
+        let is_done = late.is_empty() && kept_columns.is_empty();
+        #[cfg(feature = "incremental-delivery")]
+        let is_done = is_done && (self.plan.later.is_empty() || !may_have_text(base.query_env));
+        if is_done {
+            objects_at.end(&mut column, self.place);
+            return Ok(column);
+        }
+        Err(self.go_on(late, column, kept_columns))
+    }
+
+    #[cold]
+    fn go_on(
+        self,
+        late: Vec<LateField<'a>>,
+        mut column: Column,
+        kept_columns: Rests<'a>,
+    ) -> Pin<Box<dyn Future<Output = Column> + Send + 'a>> {
+        Box::pin(async move {
+            let mut kept = Rests::new();
+            if !late.is_empty() {
+                self.resolve_late(late, &mut column, &mut kept).await;
+            }
+            self.objects_at.end(&mut column, self.place);
+            #[cfg(feature = "incremental-delivery")]
+            if may_have_text(self.place.base.query_env)
+                && !(kept_columns.is_empty() && kept.is_empty() && self.plan.later.is_empty())
+            {
+                return self.stay(column, kept_columns, kept).await;
+            }
+            #[cfg(not(feature = "incremental-delivery"))]
+            drop(kept_columns);
+            column
+        })
+    }
+
+    /// Resolves such fields. An error in one is the object's.
+    async fn resolve_late(
+        &self,
+        late: Vec<LateField<'a>>,
+        column: &mut Column,
+        kept: &mut Rests<'a, usize>,
+    ) {
+        let base = &self.place.base;
         let scope = WriteScope::new(base);
         let len = late.len();
         let mut fields = Late {
-            objects,
-            way,
+            objects: self.objects,
+            way: self.way,
             base,
-            objects_at,
+            objects_at: self.objects_at,
             fields: late,
-            out,
+            out: &mut column.out,
             errors: Vec::new(),
             kept,
         };
@@ -1832,12 +1818,52 @@ fn resolve_late<'e, 'r: 'e>(
         } = fields;
         errors.sort_unstable_by_key(|(at, _)| *at);
         for (at, err) in errors {
-            let cell = &mut cells.any()[fields[at].at];
+            let cell = &mut column.cells.any()[fields[at].at];
             if !matches!(cell, Cell::Error(_)) {
                 *cell = Cell::Error(err);
             }
         }
-    })
+    }
+
+    /// Gives the column, and goes on with the parts of the objects, and with what is left of
+    /// their columns and of the fields that were late.
+    #[cfg(feature = "incremental-delivery")]
+    async fn stay(
+        &self,
+        column: Column,
+        kept_columns: Rests<'a>,
+        kept: Rests<'a, usize>,
+    ) -> Column {
+        let Self {
+            objects,
+            plan,
+            objects_at,
+            place,
+            ..
+        } = *self;
+        give(place.base.query_env, column).await;
+        let mut later = Later::new(place.base.query_env);
+        let left = (0..objects.len()).filter(|at| !objects_at.is_gone(*at));
+        let left = left.collect();
+        add_parts(
+            objects,
+            left,
+            objects_at.rows,
+            place,
+            &plan.later,
+            &mut later,
+        );
+        kept_columns
+            .into_all()
+            .for_each(|((), rest)| later.add(rest));
+        for (at, rest) in kept.into_all() {
+            if !objects_at.is_gone(at) {
+                later.add(rest);
+            }
+        }
+        later.run().await;
+        Column::default()
+    }
 }
 
 /// Such fields while they are resolved.
@@ -1934,14 +1960,6 @@ struct Columns<'r> {
     kept: Rests<'r>,
 }
 
-impl<'r> Columns<'r> {
-    /// Without what the columns were made of, which nothing has borrowed after this if
-    /// nothing is left.
-    fn into_parts(self) -> (Vec<Column>, Rests<'r>) {
-        (self.columns, self.kept)
-    }
-}
-
 impl<'r> Futures for Columns<'r> {
     type Future = BoxColumn<'r>;
     type Value = Column;
@@ -2026,14 +2044,49 @@ impl<'r> Futures for Columns<'r> {
 }
 
 /// The objects that are written one after the other, and what is the same for them.
-struct Written<'r, 'o> {
+struct Written<'r, 'o, 's> {
     objects: &'r [ObjectRef<'o>],
     plan: &'r Plan,
     serial: bool,
-    scope: &'r WriteScope<'r>,
+    scope: &'s WriteScope<'s>,
 }
 
-impl<'r> Written<'r, '_> {
+impl<'r> Written<'r, '_, '_> {
+    /// Writes each of the objects. Fails once the response is refused.
+    // Apart, as the frame of `resolve_objects` is on the stack below all that is in them.
+    #[inline(never)]
+    fn write_all(
+        &self,
+        columns: &mut [Column],
+        base: &ContextBase<'_, &Positioned<Field>>,
+        objects_at: &InRows<'_>,
+        (out, cells, late): (&mut JsonWriter, &mut Cells, &mut Vec<LateField<'r>>),
+    ) -> Result<(), Over> {
+        let mut room = Room::new(0, self.objects.len());
+        for at in 0..self.objects.len() {
+            room.make(out, at, self.scope).map_err(|_| Over)?;
+            let from = out.apart();
+            let late_before = late.len();
+            let mut wait = |planned, hole| late.push(LateField { at, planned, hole });
+            cells.push(match self.write(at, columns, out, &mut wait) {
+                Ok(()) => Cell::text(from, out.mark()),
+                Err(err) => {
+                    // The places of its late fields go with its text. The next
+                    // object may get places with the same numbers.
+                    out.rollback_apart(from);
+                    late.truncate(late_before);
+                    let (planned, err) = *err;
+                    // One of the whole column has no path yet.
+                    let ctx = field_context(base, objects_at.at(at), planned);
+                    Cell::Error(Box::new(ctx.complete_error_path(err)))
+                }
+            });
+            self.scope.check(out).map_err(|_| Over)?;
+        }
+        note_size(self.plan, out.len() / self.objects.len() + 1);
+        Ok(())
+    }
+
     /// Writes one of the objects. An error comes with the field it is in.
     fn write(
         &self,

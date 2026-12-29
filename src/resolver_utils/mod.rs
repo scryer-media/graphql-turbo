@@ -36,7 +36,7 @@ pub(crate) use r#enum::enum_name_value;
 pub use r#enum::{EnumType, enum_value, parse_enum};
 pub(crate) use fields::{Root, resolve_object};
 #[cfg(feature = "incremental-delivery")]
-pub(crate) use later::{count_of, initial_count};
+pub(crate) use later::{InitialCount, count_of, initial_count};
 pub(crate) use layout::{HeldObject, Shown};
 #[cfg(feature = "resolvers")]
 pub(crate) use list::{About, Told};

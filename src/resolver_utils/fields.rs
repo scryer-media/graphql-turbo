@@ -1788,9 +1788,10 @@ fn start_late<'a, F: Form>(
 struct Open<'a> {
     /// Dropped before the level.
     fields: Fields<'a>,
-    /// All there is to do once the object gave its text.
+    /// All there is to do once the object gave its text. Few have it, and there may be very
+    /// many that wait, so it takes one pointer.
     #[cfg(feature = "incremental-delivery")]
-    left: Option<Pinned<dyn Future<Output = ()> + Send + 'a>>,
+    left: Option<Box<Pinned<dyn Future<Output = ()> + Send + 'a>>>,
     level: SideBySide<'a>,
 }
 
@@ -1839,7 +1840,7 @@ impl<'a> Open<'a> {
         contexts: &'a [Context<'a>],
     ) -> Poll<ServerResult<Value>> {
         if let Some(left) = &mut self.left {
-            return left.as_mut().poll(cx).map(|()| Ok(Value::Null));
+            return left.as_mut().as_mut().poll(cx).map(|()| Ok(Value::Null));
         }
         let mut polled = self.fields.poll(cx, &mut self.level, set, contexts);
         self.stay(&mut polled, set);
@@ -1859,7 +1860,8 @@ impl<'a> Open<'a> {
         if parts.is_empty() && kept.is_empty() {
             return;
         }
-        self.left = Some(stay_object::<F>(set.ctx, set.object, parts, kept));
+        let left = stay_object::<F>(set.ctx, set.object, parts, kept);
+        self.left = Some(Box::new(left));
         leave(set.scope.query_env, std::mem::take(value));
         *polled = Poll::Pending;
     }

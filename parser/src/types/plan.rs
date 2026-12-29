@@ -17,8 +17,6 @@ use std::{
 use graphql_turbo_value::__private::Key;
 
 use super::Field;
-#[cfg(feature = "incremental-delivery")]
-use crate::Name;
 use crate::Positioned;
 
 /// The plans of one selection set: one per type of object it was run on.
@@ -138,24 +136,6 @@ impl LaterDirective {
             Self::Stream => "stream",
         }
     }
-}
-
-/// How the list of a field is sent item by item.
-#[cfg(feature = "incremental-delivery")]
-pub struct StreamPlan {
-    /// What the query calls it.
-    pub label: Option<String>,
-    /// How many items come first.
-    pub initial: InitialCount,
-}
-
-/// How many items of a list come first.
-#[cfg(feature = "incremental-delivery")]
-pub enum InitialCount {
-    /// As many as the query says.
-    Literal(usize),
-    /// What a variable says, which another request may have another value for.
-    Variable(Name),
 }
 
 /// Nothing is known of the plan yet, or a field has to be waited for.
@@ -288,9 +268,9 @@ pub struct PlannedField {
     /// Which extensions of the schema do not want to be told of the field. Half of
     /// the bits say which were asked.
     pub unwanted: AtomicU64,
-    /// Boxed, as few fields have one.
+    /// Whether it has a [`LaterDirective::Stream`], which says how its list is sent.
     #[cfg(feature = "incremental-delivery")]
-    pub streamed: Option<Box<StreamPlan>>,
+    pub is_streamed: bool,
 }
 
 // Each object goes over these. With one word more it takes longer for every field.

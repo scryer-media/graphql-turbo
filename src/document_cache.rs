@@ -28,8 +28,8 @@ use crate::{
 
 #[cfg(feature = "incremental-delivery")]
 use crate::{
-    parser::__private::plan::{InitialCount, LaterDirective},
-    resolver_utils::{count_of, initial_count},
+    parser::__private::plan::LaterDirective,
+    resolver_utils::{InitialCount, count_of, initial_count},
 };
 
 mod conditions;
@@ -725,7 +725,7 @@ impl HasLater {
         match initial_count(&stream.node) {
             Some(InitialCount::Literal(_)) => {}
             Some(InitialCount::Variable(name)) => {
-                self.counts.push(Positioned::new(name, stream.pos));
+                self.counts.push(Positioned::new(name.clone(), stream.pos));
             }
             None => self.no_count = self.no_count.or(Some(stream.pos)),
         }

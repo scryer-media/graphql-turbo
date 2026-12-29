@@ -39,7 +39,7 @@ use crate::{
         __private::plan::{LaterDirective, Part},
         types::InlineFragment,
     },
-    resolver_utils::later::{applied, label_of, stream_plan},
+    resolver_utils::later::{applied, label_of},
 };
 
 /// An object with fewer fields gains nothing from writing them together.
@@ -363,8 +363,10 @@ impl<'a> WriteScope<'a> {
             // The fields that every query has come as one, whatever resolves them. The
             // specification leaves it to the server whether a list is streamed.
             #[cfg(feature = "incremental-delivery")]
-            if !matches!(planned.source, Source::OfQuery(_)) {
-                planned.streamed = stream_plan(&planned.field.node).map(Box::new);
+            {
+                let stream = applied(&planned.field.node.directives, LaterDirective::Stream);
+                planned.is_streamed =
+                    stream.is_some() && !matches!(planned.source, Source::OfQuery(_));
             }
             planned.moves = fields.last().map_or(&[][..], |last| &last.parts) != &*planned.parts;
             fields.push(planned);
@@ -812,7 +814,7 @@ fn plan_field(
         settled: Settled::default(),
         unwanted: AtomicU64::new(0),
         #[cfg(feature = "incremental-delivery")]
-        streamed: None,
+        is_streamed: false,
         field,
     };
     let field = &planned.field.node;

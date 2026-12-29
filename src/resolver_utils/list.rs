@@ -45,7 +45,6 @@ use crate::{
 use crate::{
     QueryEnv,
     delivery::PartContent,
-    parser::__private::plan::StreamPlan,
     resolver_utils::{
         later::{Due, Later, Settled, Streamed, response_of, stay_list},
         stage::{Until, may_have_text},
@@ -106,9 +105,9 @@ pub(crate) struct Told<'a> {
 pub(crate) struct About<'a> {
     /// What extensions are told of the items in it, if one wants to be.
     pub(super) told: Option<&'a Told<'a>>,
-    /// How it is sent if it is a list. The lists in it are sent with their items.
+    /// The field if its list has a `@stream`. The lists in it are sent with their items.
     #[cfg(feature = "incremental-delivery")]
-    pub(super) streamed: Option<&'a StreamPlan>,
+    pub(super) streamed: Option<&'a Field>,
 }
 
 impl<'a> About<'a> {
@@ -126,7 +125,7 @@ impl<'a> About<'a> {
         Self {
             told,
             #[cfg(feature = "incremental-delivery")]
-            streamed: planned.streamed.as_deref(),
+            streamed: planned.is_streamed.then_some(&planned.field.node),
         }
     }
 

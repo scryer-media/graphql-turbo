@@ -19,13 +19,13 @@ use std::{
 use graphql_turbo_value::{Number, Value as Literal};
 
 use crate::{
-    ContextSelectionSet, PathSegment, Positioned, QueryPathNode, QueryPathSegment, Response,
+    ContextSelectionSet, Name, PathSegment, Positioned, QueryPathNode, QueryPathSegment, Response,
     ServerError, ServerResult, Value,
     budget::side_by_side::{Begins, Futures, Order, Siblings, SideBySide},
     context::QueryEnv,
     delivery::{CompletedPart, DeliveredPart, Delivery, PartContent, PartId, PendingPart},
     parser::{
-        __private::plan::{InitialCount, LaterDirective, Part, Plan, StreamPlan},
+        __private::plan::{LaterDirective, Part, Plan},
         types::{Directive, Field},
     },
     resolver_utils::{
@@ -399,55 +399,53 @@ impl<'a> Streamed<'a> {
     #[inline]
     pub(super) fn begin(
         env: &QueryEnv,
-        plan: Option<&'a StreamPlan>,
+        field: Option<&'a Field>,
         items: &mut Items<'a>,
     ) -> Option<Box<Self>> {
         if env.later.is_none() {
             return None;
         }
-        Self::first_of(env, plan?, items)
+        Self::first_of(env, field?, items)
     }
 
     #[cold]
     #[inline(never)]
-    fn first_of(env: &QueryEnv, plan: &'a StreamPlan, items: &mut Items<'a>) -> Option<Box<Self>> {
-        let initial = match &plan.initial {
-            InitialCount::Literal(initial) => *initial,
-            // The request was refused already if it is no number.
-            InitialCount::Variable(name) => {
-                env.prepared.count_of(&env.variables, name).unwrap_or(0)
-            }
+    fn first_of(env: &QueryEnv, field: &'a Field, items: &mut Items<'a>) -> Option<Box<Self>> {
+        let directive = applied(&field.directives, LaterDirective::Stream)?;
+        let initial = match initial_count(directive) {
+            Some(InitialCount::Literal(initial)) => Some(initial),
+            Some(InitialCount::Variable(name)) => env.prepared.count_of(&env.variables, name),
+            None => None,
         };
+        // The request was refused already if it is no number.
+        let initial = initial.unwrap_or(0);
         let all = *items;
         if initial >= all.len() {
             return None;
         }
         *items = all.first(initial);
-        let label = plan.label.as_deref();
         Some(Box::new(Self {
             all,
             initial,
-            label,
+            label: label_of(directive),
         }))
     }
 }
 
-/// What `@stream` says about the list of a field.
-pub(super) fn stream_plan(field: &Field) -> Option<StreamPlan> {
-    let directive = applied(&field.directives, LaterDirective::Stream)?;
-    Some(StreamPlan {
-        label: label_of(directive).map(str::to_owned),
-        // The request was refused already if it is no number.
-        initial: initial_count(directive).unwrap_or(InitialCount::Literal(0)),
-    })
+/// How many items of a list come first.
+pub(crate) enum InitialCount<'a> {
+    /// As many as the query says.
+    Literal(usize),
+    /// What a variable says, which another request may have another value for.
+    Variable(&'a Name),
 }
 
 /// How many items of a stream come first. `None` if what it says is no number of items.
-pub(crate) fn initial_count(directive: &Directive) -> Option<InitialCount> {
+pub(crate) fn initial_count(directive: &Directive) -> Option<InitialCount<'_>> {
     match directive.get_argument("initialCount").map(|it| &it.node) {
         None => Some(InitialCount::Literal(0)),
         Some(Literal::Number(number)) => count_of(number).map(InitialCount::Literal),
-        Some(Literal::Variable(name)) => Some(InitialCount::Variable(name.clone())),
+        Some(Literal::Variable(name)) => Some(InitialCount::Variable(name)),
         Some(_) => None,
     }
 }
