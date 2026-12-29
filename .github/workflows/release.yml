@@ -3,9 +3,9 @@ name: release
 # There are two ways to start a release. Both run the same checks, and both need
 # `ci-complete` to have passed on the commit.
 #
-# - Run this workflow on main with the version to release. It publishes the
-#   crates and creates the tag v<version> and the GitHub release. With dry_run,
-#   which is the default, it stops after the checks.
+# - Run this workflow on main. It releases the version that Cargo.toml has:
+#   it publishes the crates and creates the tag v<version> and the GitHub
+#   release. With dry_run, which is the default, it stops after the checks.
 # - Push a signed tag v<version> on a commit of main, as
 #   `cargo xtask release tag` does.
 #
@@ -18,10 +18,6 @@ on:
       - "v*"
   workflow_dispatch:
     inputs:
-      version:
-        description: "Version to release, exactly as in Cargo.toml"
-        required: true
-        type: string
       dry_run:
         description: "Run the checks only; publish nothing"
         required: true
@@ -57,26 +53,22 @@ jobs:
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
-      - name: The manifests have the version being released
+      # The version is the one that Cargo.toml has. Nobody types it.
+      - name: The version being released is that of the manifests
         id: version
-        env:
-          INPUT_VERSION: ${{ inputs.version }}
         run: |
+          version="$(cargo xtask release version)"
           if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
             if [ "$GITHUB_REF" != refs/heads/main ]; then
               echo "::error::a release is made from main, not from $GITHUB_REF"
               exit 1
             fi
-            version="$INPUT_VERSION"
-          else
-            version="${GITHUB_REF_NAME#v}"
-          fi
-          manifest="$(cargo xtask release version)"
-          if [ "$version" != "$manifest" ]; then
-            echo "::error::the manifests have $manifest, not $version"
+          elif [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::the manifests have $version, which is not what $GITHUB_REF_NAME names"
             exit 1
           fi
-          echo "version=$manifest" >> "$GITHUB_OUTPUT"
+          echo "releasing $version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: The pushed tag is signed and on main
         if: github.event_name == 'push'
         env:
