@@ -364,7 +364,8 @@ pub(super) fn within_groups<T>(groups: &[DueGroup<'_>], run: impl FnOnce() -> T)
 }
 
 impl DueGroup<'_> {
-    fn is_wanted(&self) -> bool {
+    /// If any fragment that asks for it can still come to the client.
+    pub(super) fn is_wanted(&self) -> bool {
         let state = self.outbox.lock();
         let group = state.groups.get(&self.number);
         group.is_some_and(|group| group.wanted > 0)

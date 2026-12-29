@@ -1688,9 +1688,12 @@ where
         return None;
     }
     let told = tell(rest, |run| within_groups(&dues, run)).await;
-    let mut errors = errors_of(&place.paths, whole.errors);
-    for ((value, due), errors) in values.into_iter().zip(dues).zip(&mut errors) {
-        let mut errors = std::mem::take(errors);
+    let ErrorsOf { each, mut others } = errors_of(&place.paths, whole.errors);
+    for ((value, due), mut errors) in values.into_iter().zip(dues).zip(each) {
+        // They go to the client with the first that it gets anything of.
+        if !others.is_empty() && due.is_wanted() {
+            errors.append(&mut others);
+        }
         let value = value.map_err(|err| errors.push(err));
         let mut response = Response::new(value.unwrap_or_default());
         response.errors = errors;
@@ -1699,12 +1702,20 @@ where
     told
 }
 
-/// The errors that each of some objects has.
+/// The errors of some objects that were resolved together.
 #[cfg(feature = "incremental-delivery")]
-fn errors_of(paths: &Paths<'_>, errors: Vec<ServerError>) -> Vec<Vec<ServerError>> {
+struct ErrorsOf {
+    each: Vec<Vec<ServerError>>,
+    /// A resolver can add an error with no path, or with any other.
+    others: Vec<ServerError>,
+}
+
+#[cfg(feature = "incremental-delivery")]
+fn errors_of(paths: &Paths<'_>, errors: Vec<ServerError>) -> ErrorsOf {
     let mut each: Vec<_> = (0..paths.len()).map(|_| Vec::new()).collect();
+    let mut others = Vec::new();
     if errors.is_empty() {
-        return each;
+        return ErrorsOf { each, others };
     }
     let mut places = HashMap::with_capacity_and_hasher(paths.len(), Default::default());
     let mut depth = 0;
@@ -1718,12 +1729,13 @@ fn errors_of(paths: &Paths<'_>, errors: Vec<ServerError>) -> Vec<Vec<ServerError
             PathSegment::Field(name) => QueryPathSegment::Name(name),
             PathSegment::Index(index) => QueryPathSegment::Index(*index),
         });
-        let row = places.get(&place.collect::<Vec<_>>()).copied();
-        if let Some(errors) = each.get_mut(row.unwrap_or_default()) {
-            errors.push(err);
+        let row = places.get(&place.collect::<Vec<_>>());
+        match row.and_then(|row| each.get_mut(*row)) {
+            Some(errors) => errors.push(err),
+            None => others.push(err),
         }
     }
-    each
+    ErrorsOf { each, others }
 }
 
 /// A field that could not be written with the others after all, most often

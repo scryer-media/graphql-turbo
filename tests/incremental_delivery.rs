@@ -2174,6 +2174,14 @@ mod rows {
                 .await;
             rows.iter().map(|row| row.id * 100).collect()
         }
+        /// Has an error that is of no row.
+        #[graphql(batch)]
+        async fn noted(rows: &[&Self], ctx: &Context<'_>) -> Vec<i32> {
+            let gates = rows[0].gates.clone();
+            gates.pass("noted".to_string()).await;
+            ctx.add_error(ServerError::new("note", None));
+            rows.iter().map(|row| row.id).collect()
+        }
         #[graphql(batch)]
         async fn inner(rows: &[&Self]) -> Vec<Option<Row>> {
             called(rows, "inner");
@@ -2425,6 +2433,27 @@ mod rows {
         run.ends();
         assert_eq!(run.gates.calls(), ["slow10", "slow30"]);
         were(&calls, &["inner 1 2 3", "odd 1 3"]);
+    }
+
+    /// The client has it, though it has nothing of the first row.
+    #[test]
+    fn an_error_of_no_row() {
+        let (mut run, _) = of(
+            "{ rows(count: 1) { kids { id ... @defer { a: strict noted } ... @defer { b: strict noted } } } }",
+        );
+        run.next().unwrap();
+        let refused = run.next().unwrap();
+        assert_eq!(
+            refused.matches(r#""message":"even""#).count(),
+            2,
+            "{refused}"
+        );
+        run.waits();
+        run.gates.open("noted");
+        let rest = run.rest();
+        assert_eq!(rest.matches(r#""message":"note""#).count(), 1, "{rest}");
+        assert!(rest.contains(r#""noted":11"#), "{rest}");
+        assert!(!rest.contains(r#""noted":10"#), "{rest}");
     }
 
     /// With the whole list there is nothing to come.
