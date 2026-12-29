@@ -3,6 +3,9 @@
 
 #![cfg(feature = "resolvers")]
 
+#[path = "support/own_sdl.rs"]
+mod own_sdl;
+
 use futures_util::stream::{Stream, StreamExt};
 use graphql_turbo::*;
 
@@ -849,7 +852,7 @@ async fn members_that_are_used_elsewhere() {
         .register_output_type::<Late>()
         .finish()
         .unwrap();
-    let sdl = schema.sdl();
+    let sdl = own_sdl::own_sdl(schema.sdl());
     assert_eq!(
         sdl.trim(),
         r#"type Kept {

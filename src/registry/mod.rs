@@ -680,7 +680,7 @@ impl Registry {
     #[cfg(feature = "incremental-delivery")]
     fn add_incremental_directives(&mut self) {
         type Argument = (&'static str, &'static str, Option<&'static str>);
-        let mut add = |name, locations, arguments: &[Argument]| {
+        let mut add = |name, description, locations, arguments: &[Argument]| {
             let mut args = IndexMap::default();
             for (name, ty, default) in arguments {
                 add_input_value(&mut args, name, Text::Borrowed(ty))
@@ -688,7 +688,7 @@ impl Registry {
             }
             self.add_directive(MetaDirective {
                 name: Text::Borrowed(name),
-                description: None,
+                description: Some(Text::Borrowed(description)),
                 locations,
                 args,
                 is_repeatable: false,
@@ -704,6 +704,7 @@ impl Registry {
         ];
         add(
             LaterDirective::Defer.name(),
+            "Allows the executor to send this fragment after the first response.",
             vec![
                 __DirectiveLocation::FRAGMENT_SPREAD,
                 __DirectiveLocation::INLINE_FRAGMENT,
@@ -712,6 +713,7 @@ impl Registry {
         );
         add(
             LaterDirective::Stream.name(),
+            "Allows the executor to send the items of this list after the first response.",
             vec![__DirectiveLocation::FIELD],
             &arguments,
         );

@@ -600,7 +600,8 @@ fn directives() -> Json {
     };
     let selections = ["FIELD", "FRAGMENT_SPREAD", "INLINE_FRAGMENT"];
     let boolean = || non_null(scalar("Boolean"));
-    json!([
+    #[cfg_attr(not(feature = "incremental-delivery"), expect(unused_mut))]
+    let mut all = vec![
         directive(
             "deprecated",
             Some("Marks an element of a GraphQL schema as no longer supported."),
@@ -610,7 +611,7 @@ fn directives() -> Json {
                 "ARGUMENT_DEFINITION",
                 "INPUT_FIELD_DEFINITION",
                 "ENUM_VALUE",
-                "DIRECTIVE_DEFINITION"
+                "DIRECTIVE_DEFINITION",
             ],
             vec![input(
                 "reason",
@@ -622,7 +623,7 @@ fn directives() -> Json {
         directive(
             "include",
             Some(
-                "Directs the executor to include this field or fragment only when the `if` argument is true."
+                "Directs the executor to include this field or fragment only when the `if` argument is true.",
             ),
             false,
             &selections,
@@ -631,7 +632,7 @@ fn directives() -> Json {
         directive(
             "oneOf",
             Some(
-                "Indicates that an Input Object is a OneOf Input Object (and thus requires exactly one of its field be provided)"
+                "Indicates that an Input Object is a OneOf Input Object (and thus requires exactly one of its field be provided)",
             ),
             false,
             &["INPUT_OBJECT"],
@@ -640,7 +641,7 @@ fn directives() -> Json {
         directive(
             "skip",
             Some(
-                "Directs the executor to skip this field or fragment when the `if` argument is true."
+                "Directs the executor to skip this field or fragment when the `if` argument is true.",
             ),
             false,
             &selections,
@@ -649,7 +650,7 @@ fn directives() -> Json {
         directive(
             "specifiedBy",
             Some(
-                "Provides a scalar specification URL for specifying the behavior of custom scalar types."
+                "Provides a scalar specification URL for specifying the behavior of custom scalar types.",
             ),
             false,
             &["SCALAR"],
@@ -678,9 +679,36 @@ fn directives() -> Json {
                 &["FIELD"],
                 vec![input("level", None, non_null(scalar("Int")), Some("1"))],
             ),
-            "use @tagged"
+            "use @tagged",
         ),
-    ])
+    ];
+    #[cfg(feature = "incremental-delivery")]
+    {
+        let arguments = || {
+            vec![
+                input("if", None, boolean(), Some("true")),
+                input("label", None, scalar("String"), None),
+            ]
+        };
+        let defer = directive(
+            "defer",
+            Some("Allows the executor to send this fragment after the first response."),
+            false,
+            &["FRAGMENT_SPREAD", "INLINE_FRAGMENT"],
+            arguments(),
+        );
+        let number = input("initialCount", None, non_null(scalar("Int")), Some("0"));
+        let stream = directive(
+            "stream",
+            Some("Allows the executor to send the items of this list after the first response."),
+            false,
+            &["FIELD"],
+            arguments().into_iter().chain([number]).collect(),
+        );
+        all.insert(0, defer);
+        all.insert(6, stream);
+    }
+    Json::Array(all)
 }
 
 /// The type as it is written in a schema.
@@ -766,6 +794,21 @@ async fn deprecated_is_left_out() {
     }"#;
     let response = schema().execute(query).await;
     let name = |name: &str| json!({ "name": name });
+    #[cfg_attr(not(feature = "incremental-delivery"), expect(unused_mut))]
+    let mut directives = vec![
+        json!({ "args": [name("reason")] }),
+        json!({ "args": [name("if")] }),
+        json!({ "args": [] }),
+        json!({ "args": [name("if")] }),
+        json!({ "args": [name("url")] }),
+        json!({ "args": [name("name")] }),
+    ];
+    #[cfg(feature = "incremental-delivery")]
+    {
+        let later = [name("if"), name("label"), name("initialCount")];
+        directives.insert(0, json!({ "args": later[..2] }));
+        directives.insert(6, json!({ "args": later }));
+    }
     assert_eq!(
         serde_json::to_value(&response).unwrap(),
         json!({ "data": {
@@ -774,14 +817,7 @@ async fn deprecated_is_left_out() {
             "order": { "enumValues": [name("ASCENDING")] },
             "query": { "fields": [{ "args": [name("by")] }, { "args": [name("page")] }] },
             "none": null,
-            "__schema": { "directives": [
-                { "args": [name("reason")] },
-                { "args": [name("if")] },
-                { "args": [] },
-                { "args": [name("if")] },
-                { "args": [name("url")] },
-                { "args": [name("name")] },
-            ] },
+            "__schema": { "directives": directives },
         } })
     );
 }

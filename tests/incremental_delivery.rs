@@ -5,6 +5,8 @@
 //! stream is only asked again when it was woken, and no resolver is called twice.
 #![cfg(feature = "incremental-delivery")]
 
+mod own_sdl;
+
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     future::poll_fn,
@@ -1148,6 +1150,48 @@ fn mappers_and_extensions() {
         ]
     );
     assert_eq!(*notes.lock().unwrap(), ["{node: {id: 1}}"]);
+}
+
+/// A client and its tools learn of the directives from the schema.
+#[test]
+fn introspection_has_the_directives() {
+    let query = "{ __schema { directives { name locations args { name defaultValue } } } }";
+    let data = now(schema().execute(query)).into_result().unwrap().data;
+    let all = data.to_string();
+    for directive in [
+        "{name: \"defer\", locations: [\"FRAGMENT_SPREAD\", \"INLINE_FRAGMENT\"], \
+         args: [{name: \"if\", defaultValue: \"true\"}, {name: \"label\", defaultValue: null}]}",
+        "{name: \"stream\", locations: [\"FIELD\"], \
+         args: [{name: \"if\", defaultValue: \"true\"}, {name: \"label\", defaultValue: null}, \
+         {name: \"initialCount\", defaultValue: \"0\"}]}",
+    ] {
+        assert_eq!(all.matches(directive).count(), 1, "{all}");
+    }
+}
+
+#[test]
+fn the_sdl_has_the_directives() {
+    let sdl = schema().sdl();
+    for directive in own_sdl::DIRECTIVES {
+        assert_eq!(sdl.matches(directive).count(), 1, "{sdl}");
+    }
+    let sdl = own_sdl::own_sdl(sdl);
+    assert!(!sdl.contains("directive @"), "{sdl}");
+}
+
+/// A gateway has them itself, and may refuse a subgraph that defines them.
+#[test]
+fn the_sdl_for_federation_has_none_of_them() {
+    let sdl = schema().sdl_with_options(SDLExportOptions::new().federation());
+    assert!(!sdl.contains("directive @"), "{sdl}");
+    let schema = Schema::build(Query(Gates::default()), EmptyMutation, EmptySubscription)
+        .enable_federation()
+        .finish()
+        .unwrap();
+    let data = now(schema.execute("{ _service { sdl } }")).into_result();
+    let sdl = data.unwrap().data.to_string();
+    assert!(sdl.contains("type Node"), "{sdl}");
+    assert!(!sdl.contains("directive @"), "{sdl}");
 }
 
 /// An operation is executed once and has one end, however many responses it has.

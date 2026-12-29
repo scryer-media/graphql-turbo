@@ -2,6 +2,10 @@
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
 #[cfg(feature = "dynamic-schema")]
+#[path = "support/own_sdl.rs"]
+mod own_sdl;
+
+#[cfg(feature = "dynamic-schema")]
 mod tests {
     use graphql_turbo::{
         Context, Request, Value,
@@ -169,7 +173,7 @@ mod tests {
     #[test]
     fn test_schema_sdl() {
         let schema = schema().unwrap();
-        let sdl = schema.sdl();
+        let sdl = crate::own_sdl::own_sdl(schema.sdl());
 
         let expected = include_str!("schemas/test_dynamic_schema.graphql");
 
