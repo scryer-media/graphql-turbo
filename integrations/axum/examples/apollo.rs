@@ -7,7 +7,8 @@
 //! It listens on a free port of this machine only, and prints the port. It has each schema
 //! below a path of its own, with `POST /open/{gate}` and `GET /running/{gate}` for what the
 //! resolvers wait for, `GET /requests` for the number of requests that came, and `GET /busy`
-//! for the number of those that it has not begun to answer.
+//! for the number of those that it has not begun to answer. `POST /stop` ends the WebSockets
+//! of two of the paths.
 
 use std::{error::Error, net::Ipv4Addr};
 
@@ -17,7 +18,7 @@ use axum::{
     middleware::{self, Next},
     routing::{any_service, get, post},
 };
-use graphql_turbo_axum::GraphQL;
+use graphql_turbo_axum::{GraphQL, GraphQLSubscription};
 use schema::{Busy, Gates, Place, Requests};
 use tokio::net::TcpListener;
 
@@ -40,6 +41,10 @@ async fn busy(State(busy): State<Busy>) -> String {
     busy.count().to_string()
 }
 
+async fn stop(State(place): State<Place>) {
+    place.stop();
+}
+
 fn router(place: Place) -> Router {
     let mut router = Router::new();
     for (path, executor, options) in place.routes() {
@@ -53,15 +58,22 @@ fn router(place: Place) -> Router {
         router = router.route(path, any_service(graphql));
     }
     let working = place.busy.clone();
-    router
-        .route_layer(middleware::from_fn(move |request: Request, next: Next| {
+    let mut router =
+        router.route_layer(middleware::from_fn(move |request: Request, next: Next| {
             let working = working.enter();
             async move {
                 let response = next.run(request).await;
                 drop(working);
                 response
             }
-        }))
+        }));
+    for (path, executor, options) in place.web_sockets() {
+        let subscriptions = GraphQLSubscription::new(executor).options(options);
+        router = router.route(path, any_service(subscriptions));
+    }
+    router
+        .route("/stop", post(stop))
+        .with_state(place.clone())
         .route("/open/{gate}", post(open))
         .route("/running/{gate}", get(running))
         .with_state(place.gates)

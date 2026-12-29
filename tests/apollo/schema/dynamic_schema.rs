@@ -16,7 +16,7 @@ use graphql_turbo::{
 
 use super::{
     Gates, IN_PAGES, LIMIT, Received, STRICT_COMPLEXITY, STRICT_DEPTH, STRICT_INPUT_VALUES,
-    Schemas, Store, is_time, long, node_of_name, numbers, repeated,
+    Schemas, Store, Who, is_time, long, node_of_name, numbers, repeated,
 };
 
 fn id_of(ctx: &ResolverContext<'_>) -> Result<i32> {
@@ -177,6 +177,9 @@ fn query() -> Object {
             .argument(argument("everything", "Everything")),
         )
         .field(same("time", "Time", "time"))
+        .field(scalar("who", TypeRef::named(TypeRef::STRING), |ctx| {
+            Ok(ctx.data_opt::<Who>().map(|Who(name)| name.clone()).into())
+        }))
         .field(same("echo", "JSON", "value"))
         .field(
             scalar("sum", TypeRef::named_nn(TypeRef::INT), |ctx| {

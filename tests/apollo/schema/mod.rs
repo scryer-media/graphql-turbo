@@ -24,8 +24,11 @@ use std::{
 
 use futures_util::{AsyncReadExt, Stream, stream};
 use graphql_turbo::{
-    AnyExecutor, Context, LimitMode, Result, Upload, UploadValue,
-    http::{MultipartOptions, MultipartResponseOptions, RequestOptions},
+    AnyExecutor, Context, Data, LimitMode, Result, Upload, UploadValue, Value,
+    http::{
+        MultipartOptions, MultipartResponseOptions, RequestOptions, WebSocketOptions,
+        WebSocketShutdown,
+    },
 };
 use tokio::sync::watch;
 
@@ -133,6 +136,27 @@ impl Store {
 const SMALL_FILE: usize = 1_000;
 const FEW_FILES: usize = 2;
 
+/// The limits of `/ws-strict`: how long a message is, and how many operations run at once.
+const SMALL_MESSAGE: usize = 1_000;
+const FEW_OPERATIONS: usize = 3;
+
+/// Who the client of a WebSocket says that it is.
+struct Who(String);
+
+/// Takes the `name` in the payload of a client, and none that says `refuse`.
+fn who(payload: &Value) -> Result<Data> {
+    let mut data = Data::default();
+    if let Value::Object(payload) = payload {
+        if payload.contains_key("refuse") {
+            return Err("this client is refused".into());
+        }
+        if let Some(Value::String(name)) = payload.get("name") {
+            data.insert(Who(name.clone()));
+        }
+    }
+    Ok(data)
+}
+
 /// A file that came, and which one of the request it is.
 struct Received {
     file: usize,
@@ -204,6 +228,10 @@ pub struct Place {
     pub requests: Requests,
     pub busy: Busy,
     schemas: Schemas,
+    /// Ends the WebSockets of `/ws-stops` once their operations are done.
+    stops: WebSocketShutdown,
+    /// Ends those of `/ws-ends` at once.
+    ends: WebSocketShutdown,
 }
 
 /// The schemas of one kind.
@@ -255,6 +283,39 @@ impl Place {
     }
 }
 
+impl Place {
+    /// The paths with WebSockets.
+    pub fn web_sockets(&self) -> [(&'static str, AnyExecutor, WebSocketOptions); 5] {
+        let options = || {
+            WebSocketOptions::default().on_connection_init(|payload| async move { who(&payload) })
+        };
+        let usual = || self.schemas.usual.clone();
+        [
+            ("/ws", usual(), options()),
+            (
+                "/ws-strict",
+                usual(),
+                options()
+                    .max_frame_size(SMALL_MESSAGE)
+                    .max_operations(FEW_OPERATIONS),
+            ),
+            (
+                "/ws-keepalive",
+                usual(),
+                options().keepalive_interval(Duration::from_millis(50)),
+            ),
+            ("/ws-stops", usual(), options().shutdown(&self.stops)),
+            ("/ws-ends", usual(), options().shutdown(&self.ends)),
+        ]
+    }
+
+    /// Stops the WebSockets of `/ws-stops` and `/ws-ends`, as a server does that ends.
+    pub fn stop(&self) {
+        drop(self.stops.close(Duration::from_secs(3_600)));
+        drop(self.ends.close(Duration::ZERO));
+    }
+}
+
 /// The limits for a request with this in its header `x-limits`.
 pub fn limit_mode(header: Option<&[u8]>) -> LimitMode {
     match header {
@@ -269,6 +330,8 @@ pub fn places() -> Result<[Place; 2], Box<dyn Error>> {
         gates,
         requests: Requests::default(),
         busy: Busy::default(),
+        stops: WebSocketShutdown::default(),
+        ends: WebSocketShutdown::default(),
         schemas,
     };
     let (one, other) = (Gates::default(), Gates::default());

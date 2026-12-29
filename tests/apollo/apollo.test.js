@@ -2,7 +2,7 @@
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
 // Whether Apollo Client and the servers of the integrations understand each other: queries,
-// mutations, subscriptions and files over HTTP, and the answers in parts of `@defer` and `@stream`.
+// mutations, subscriptions and files over HTTP, all but files over WebSockets, and the answers in parts of `@defer` and `@stream`.
 //
 // To run it, from anywhere in the repository, with Node 24 or later:
 //
@@ -33,6 +33,7 @@ import { order } from "./cases/order.js";
 import { subscriptions } from "./cases/subscriptions.js";
 import { text } from "./cases/text.js";
 import { uploadBytes, uploads, uploadsInParts } from "./cases/uploads.js";
+import { webSockets, webSocketsWhole } from "./cases/websockets.js";
 import { startClock, stopClock } from "./clock.js";
 import { Program, Server, build } from "./server.js";
 
@@ -45,6 +46,8 @@ const SERVERS = [
 ];
 
 const ALWAYS = [subscriptions, uploads];
+// Not again over HTTP/2.
+const HTTP1 = [uploadBytes, webSockets];
 const INCREMENTAL = [
   ...[forms, order, errors, text, clientBehaviour],
   ...[incrementalKeepalive, uploadsInParts],
@@ -73,8 +76,8 @@ function serve(name, [integration, example], options, args, cases, transport) {
 for (const [integration, example] of SERVERS) {
   const without = { incremental: false };
   const program = [integration, example];
-  serve(integration, program, {}, [], [...ALWAYS, uploadBytes, ...INCREMENTAL]);
-  serve(`${integration} without parts`, program, without, [], [...ALWAYS, uploadBytes, withoutParts]);
+  serve(integration, program, {}, [], [...ALWAYS, ...HTTP1, ...INCREMENTAL, webSocketsWhole]);
+  serve(`${integration} without parts`, program, without, [], [...ALWAYS, ...HTTP1, withoutParts]);
   // actix-web looks at a stream of HTTP/2 only when it sends something.
   const unseen = integration === "graphql-turbo-actix-web" && "actix-web does not see it yet";
   const both = [...ALWAYS, http2, ...INCREMENTAL, http2Parts, ...(unseen ? [withHalfClosed] : [])];

@@ -54,6 +54,12 @@ With `graphql-transport-ws` the server sends a `ping` message, which clients of 
 
 A proxy or a load balancer in front of the server closes a connection on which nothing was sent for some time. Set that time in it to more than the interval, or set a shorter interval.
 
+When a network fails, a WebSocket client sees an error and not a close code. The library graphql-ws tries again by itself only after a close code, so a client that should come back after both, with Apollo Client as well, sets `shouldRetry`:
+
+```js
+new GraphQLWsLink(createClient({ url, shouldRetry: () => true }));
+```
+
 ## Clients that take nothing
 
 A client can also stay connected and take nothing of what it is sent. The connection ends when a message has waited for 30 seconds without the client taking any of it, and all of its operations end with it. A slow client that takes some of the message now and then stays, however long the whole message needs. When such a client stops, it is noticed after 60 seconds at most. `write_timeout` sets another time, and `None` turns this off.

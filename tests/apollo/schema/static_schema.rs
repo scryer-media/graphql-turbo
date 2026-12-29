@@ -14,7 +14,7 @@ use graphql_turbo::{
 
 use super::{
     Gates, IN_PAGES, LIMIT, Received, STRICT_COMPLEXITY, STRICT_DEPTH, STRICT_INPUT_VALUES,
-    Schemas, Store, is_time, long, node_of_name, numbers, repeated,
+    Schemas, Store, Who, is_time, long, node_of_name, numbers, repeated,
 };
 
 struct Node(i32);
@@ -222,6 +222,11 @@ impl Query {
 
     async fn sum(&self, values: Vec<i32>) -> i32 {
         values.iter().fold(0, |sum, n| sum.wrapping_add(*n))
+    }
+
+    /// The name that the client of a WebSocket gave.
+    async fn who(&self, ctx: &Context<'_>) -> Option<String> {
+        ctx.data_opt::<Who>().map(|Who(name)| name.clone())
     }
 
     /// One more each time that it is asked for.

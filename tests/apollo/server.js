@@ -10,6 +10,8 @@ import { createInterface } from "node:readline";
 
 import { ApolloClient, HttpLink, InMemoryCache } from "@apollo/client";
 import { GraphQL17Alpha9Handler } from "@apollo/client/incremental";
+import { GraphQLWsLink } from "@apollo/client/link/subscriptions";
+import { createClient } from "graphql-ws";
 
 import { bounded } from "./clock.js";
 import { Connection } from "./http2.js";
@@ -20,6 +22,9 @@ const REPOSITORY = new URL("../..", import.meta.url);
 // time: the server has one thread, so with each answer it has also had a turn to do the
 // thing that is waited for.
 const TURNS = 5_000;
+// The same for the end of a WebSocket. A client knows of it only when the connection ends,
+// and actix-web keeps that for up to a second for a client that may still send.
+export const TURNS_TO_END = 100_000;
 
 /**
  * Builds an example, with `@defer` and `@stream` or without, and gives the path of the
@@ -30,6 +35,7 @@ export async function build(integration, example, { incremental = true } = {}) {
     "cargo",
     [
       ...["build", "--locked", "-p", integration, "--example", example],
+      ...["--features", `${integration}/ws`],
       ...(incremental ? ["--features", `${integration}/incremental-delivery`] : []),
       "--message-format=json-render-diagnostics",
     ],
@@ -94,6 +100,7 @@ export class Program {
  */
 export class Server {
   observed = [];
+  transports = [];
 
   constructor(url, { http2 = false, unseen = false } = {}) {
     this.url = url;
@@ -130,8 +137,8 @@ export class Server {
   }
 
   /** Waits until `done` gives something else than `undefined`, for a bounded number of turns. */
-  async until(what, done) {
-    for (let turn = 0; turn < TURNS; turn++) {
+  async until(what, done, turns = TURNS) {
+    for (let turn = 0; turn < turns; turn++) {
       const found = await done();
       if (found !== undefined) return found;
       await this.running("nothing");
@@ -146,13 +153,13 @@ export class Server {
   }
 
   /** What a promise of the client gives. */
-  async settled(promise) {
+  async settled(promise, turns) {
     let outcome;
     promise.then(
       (value) => (outcome = { value }),
       (error) => (outcome = { error }),
     );
-    const { value, error } = await this.until("answer to the client", async () => outcome);
+    const { value, error } = await this.until("answer to the client", async () => outcome, turns);
     if (error) throw error;
     return value;
   }
@@ -230,10 +237,59 @@ export class Server {
     return this.results(client.subscribe({ query, errorPolicy: "all", ...options }));
   }
 
+  /**
+   * As `client`, but all operations go through a WebSocket, as the package `graphql-ws`
+   * has it. `sockets` are those that it has opened, one after the other. The options are
+   * those of `createClient`, and it tries again without waiting.
+   */
+  socketClient({ path = "/ws", url = this.url() + path, socket = WebSocket, ...options } = {}) {
+    const sockets = [];
+    const transport = createClient({
+      url,
+      webSocketImpl: recorded(socket, sockets),
+      retryWait: async () => {},
+      ...options,
+    });
+    this.transports.push(transport);
+    const client = new ApolloClient({
+      cache: new InMemoryCache(),
+      link: new GraphQLWsLink(transport),
+      incrementalHandler: new GraphQL17Alpha9Handler(),
+    });
+    return { client, sockets };
+  }
+
+  /** Ends the WebSockets of two paths, as a server does that stops. */
+  async stopSockets() {
+    await this.#ask("/stop", { method: "POST" });
+  }
+
   /** Ends what a test has begun. */
   leave() {
     for (const results of this.observed.splice(0)) results.stop();
+    for (const transport of this.transports.splice(0)) transport.terminate();
   }
+}
+
+/** A WebSocket that keeps the messages, and adds itself to `sockets`. */
+function recorded(Socket, sockets) {
+  return class extends Socket {
+    sent = [];
+    received = [];
+    closed;
+
+    constructor(...options) {
+      super(...options);
+      sockets.push(this);
+      this.addEventListener("message", ({ data }) => this.received.push(JSON.parse(data)));
+      this.addEventListener("close", ({ code }) => (this.closed = code));
+    }
+
+    send(text) {
+      this.sent.push(JSON.parse(text));
+      super.send(text);
+    }
+  };
 }
 
 /** Reads a body to its end. */

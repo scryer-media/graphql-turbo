@@ -51,6 +51,7 @@ tokio = { version = "1", features = ["io-util", "test-util", "time"] }
 # What `cargo xtask apollo` has Apollo Client talk to.
 [[example]]
 name = "apollo-actix-web"
+required-features = ["ws"]
 
 [[test]]
 name = "incremental"

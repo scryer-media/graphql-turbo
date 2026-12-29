@@ -57,8 +57,13 @@ export class Proxy {
     return { line, headers, body };
   }
 
+  /** Ends the connections that there are, as a network does that fails. */
+  cut() {
+    for (const socket of this.#sockets) socket.destroy();
+  }
+
   close() {
     this.listener.close();
-    for (const socket of this.#sockets) socket.destroy();
+    this.cut();
   }
 }

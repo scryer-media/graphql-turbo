@@ -10,7 +10,7 @@
 use std::{error::Error, net::Ipv4Addr};
 
 use actix_web::{App, HttpServer, dev::Service, web};
-use graphql_turbo_actix_web::GraphQL;
+use graphql_turbo_actix_web::{GraphQL, GraphQLSubscription};
 use schema::{Busy, Gates, Place, Requests};
 
 #[path = "../../../tests/apollo/schema/mod.rs"]
@@ -31,6 +31,11 @@ async fn requests(requests: web::Data<Requests>) -> String {
 
 async fn busy(busy: web::Data<Busy>) -> String {
     busy.count().to_string()
+}
+
+async fn stop(place: web::Data<Place>) -> &'static str {
+    place.stop();
+    ""
 }
 
 fn scope(place: Place) -> actix_web::Scope {
@@ -55,7 +60,13 @@ fn scope(place: Place) -> actix_web::Scope {
             }
         }));
     }
+    for (path, executor, options) in place.web_sockets() {
+        let subscriptions = GraphQLSubscription::new(executor).options(options);
+        scope = scope.route(path, web::get().to(subscriptions));
+    }
     scope
+        .app_data(web::Data::new(place.clone()))
+        .route("/stop", web::post().to(stop))
         .app_data(web::Data::new(place.gates))
         .app_data(web::Data::new(place.requests))
         .app_data(web::Data::new(place.busy))
