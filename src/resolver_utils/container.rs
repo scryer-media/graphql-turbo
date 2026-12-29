@@ -12,7 +12,7 @@ use std::{
 
 #[cfg(feature = "dynamic-schema")]
 use crate::dynamic::NamedObject;
-use crate::parser::__private::plan::{PlannedField, QueryField, Source};
+use crate::parser::__private::plan::{Asked, Guards, PlannedField, QueryField, Source};
 use crate::{
     Context, ContextBase, ContextSelectionSet, ErrorCode, Name, Positioned, ServerError,
     ServerResult, Value,
@@ -52,13 +52,13 @@ pub trait ContainerType: Send + Sync {
         View::null()
     }
 
-    /// Calls a field's resolver. The executor asks the field's guard before.
+    /// Calls a field's resolver. The executor asks the guards of the field before.
     #[doc(hidden)]
     fn call<'a>(&'a self, _slot: u16, _ctx: &'a Context<'a>) -> Call<'a> {
         Call::none()
     }
 
-    /// Asks the guard of a field.
+    /// Asks the guard of the field at a slot, or that of the object at [`OBJECT_GUARD`].
     #[doc(hidden)]
     fn guard<'a>(&'a self, _slot: u16, ctx: &'a Context<'a>) -> Call<'a> {
         Call::refuse(ctx)
@@ -94,14 +94,15 @@ pub trait ContainerType: Send + Sync {
         Call::none()
     }
 
-    /// Finds the GraphQL entity with the given name from its keys.
+    /// Finds the GraphQL entity with the given name from its keys. The other says whether
+    /// the guard of the object is for this resolver, which has not run before that is asked.
     #[doc(hidden)]
     fn find_entity<'a>(
         &'a self,
         _ctx: &'a Context<'a>,
         _typename: &str,
         _params: &'a IndexMap<Name, Value>,
-    ) -> Option<Call<'a>> {
+    ) -> Option<(Call<'a>, bool)> {
         None
     }
 }
@@ -149,7 +150,7 @@ impl<T: ContainerType + ?Sized> ContainerType for &T {
         ctx: &'a Context<'a>,
         typename: &str,
         params: &'a IndexMap<Name, Value>,
-    ) -> Option<Call<'a>> {
+    ) -> Option<(Call<'a>, bool)> {
         T::find_entity(self, ctx, typename, params)
     }
 }
@@ -502,7 +503,7 @@ impl<'a> ObjectRef<'a> {
         ctx: &'a Context<'a>,
         typename: &str,
         params: &'a IndexMap<Name, Value>,
-    ) -> Option<Call<'a>> {
+    ) -> Option<(Call<'a>, bool)> {
         self.as_dyn()?.find_entity(ctx, typename, params)
     }
 
@@ -516,6 +517,10 @@ impl<'a> ObjectRef<'a> {
         }
     }
 }
+
+/// Where [`ContainerType::guard`] has the guard of the object. No field has this slot. The
+/// code that the macros generate has the same number.
+pub(crate) const OBJECT_GUARD: u16 = u16::MAX;
 
 /// The fields of an object type, by how their values are had. The slots count
 /// through `held`, `calls` and `batches`, and go on with those of `complex`.
@@ -538,7 +543,16 @@ pub struct ObjectTable {
     pub now: u16,
     /// The fields [`ContainerType::batch`] knows.
     pub batches: &'static [&'static str],
-    /// The slots of the fields with a guard.
+    /// Whether the object has a guard, which is for each of its fields and for those of
+    /// `complex`. It is asked before that of a field.
+    ///
+    /// In the table of a `ComplexObject` it is the guard of that impl. Its slot is the one
+    /// after the last field, as the object before it may have another at [`OBJECT_GUARD`].
+    pub object_guard: Asked,
+    /// The slots of the fields that `object_guard` is not for. Those of `flattened` go on
+    /// after the last field here.
+    pub skips: &'static [u16],
+    /// The slots of the fields with a guard of their own.
     pub guards: &'static [u16],
     /// Those of `batches` whose guard does not look at the object, so that it is asked
     /// once for all objects. The others are asked for each.
@@ -581,6 +595,8 @@ impl ObjectTable {
         calls: &[],
         now: 0,
         batches: &[],
+        object_guard: Asked::No,
+        skips: &[],
         guards: &[],
         guards_once: &[],
         parts: 0,
@@ -642,8 +658,42 @@ impl ObjectTable {
         all.map(|(slot, (name, found))| (name, (found, slot)))
     }
 
-    fn has_guard(&self, slot: usize) -> bool {
-        self.guards.iter().any(|it| usize::from(*it) == slot)
+    /// The guards that the object has for all of its fields, for the field at a slot of `of`,
+    /// which is this table or `complex`.
+    fn inherited(&self, of: &Self) -> Guards {
+        Guards {
+            object: self.object_guard,
+            complex: match std::ptr::eq(self, of) {
+                true => Asked::No,
+                false => of.object_guard,
+            },
+            field: Asked::No,
+        }
+    }
+
+    /// What is asked before the field at a slot of `of`.
+    fn guards(&self, of: &Self, slot: usize) -> Guards {
+        let has = |slots: &[u16]| slots.iter().any(|it| usize::from(*it) == slot);
+        let mut guards = match has(of.skips) {
+            true => Guards::NONE,
+            false => self.inherited(of),
+        };
+        if has(of.guards_once) {
+            guards.field = Asked::Once;
+        } else if has(of.guards) {
+            guards.field = Asked::Each;
+        }
+        guards
+    }
+
+    /// What is asked before the resolver that [`ContainerType::flattened`] knows by this
+    /// number. It asks the guard of that itself.
+    fn guards_of_flattened(&self, number: u16) -> Guards {
+        let (of, number) = match (number.checked_sub(self.flattened), self.complex) {
+            (Some(number), Some(complex)) => (complex, number),
+            _ => (self, number),
+        };
+        self.guards(of, of.len() + usize::from(number))
     }
 }
 
@@ -664,9 +714,7 @@ pub(super) struct Place {
     pub table: usize,
     pub found: Found,
     pub slot: u16,
-    pub guard: bool,
-    /// Whether the guard gives one answer for all objects.
-    pub guard_once: bool,
+    pub guards: Guards,
 }
 
 /// Whether an object has a field.
@@ -728,15 +776,21 @@ impl<'a> Places<'a> {
     }
 
     fn add_table(&mut self, table: &ObjectTable, of: &ObjectTable, from: usize, parts: &[u16]) {
-        let mut guarded = vec![Guarded::No; of.len()];
-        for (slots, guard) in [(of.guards, Guarded::Each), (of.guards_once, Guarded::Once)] {
+        // As `ObjectTable::guards` says of one.
+        let mut all = vec![table.inherited(of); of.len()];
+        for slot in of.skips {
+            if let Some(it) = all.get_mut(usize::from(*slot)) {
+                *it = Guards::NONE;
+            }
+        }
+        for (slots, asked) in [(of.guards, Asked::Each), (of.guards_once, Asked::Once)] {
             for slot in slots {
-                if let Some(it) = guarded.get_mut(usize::from(*slot)) {
-                    *it = guard;
+                if let Some(it) = all.get_mut(usize::from(*slot)) {
+                    it.field = asked;
                 }
             }
         }
-        for ((name, (found, slot)), guarded) in of.all().zip(guarded) {
+        for ((name, (found, slot)), guards) in of.all().zip(all) {
             let Ok(slot) = u16::try_from(from + slot) else {
                 break;
             };
@@ -746,8 +800,7 @@ impl<'a> Places<'a> {
                     table: table.address(),
                     found,
                     slot,
-                    guard: guarded != Guarded::No,
-                    guard_once: guarded == Guarded::Once,
+                    guards,
                 });
             }
         }
@@ -761,14 +814,6 @@ impl<'a> Places<'a> {
             _ => Located::Nowhere,
         }
     }
-}
-
-/// Whether a field has a guard, see [`Place`].
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Guarded {
-    No,
-    Each,
-    Once,
 }
 
 /// Looks for a field in an object and its parts.
@@ -790,14 +835,13 @@ fn locate_in(
 ) -> Option<Place> {
     #[cfg(feature = "dynamic-schema")]
     if let ObjectRef::Named(object) = object {
-        let (slot, guard) = object.find(name)?;
+        let (slot, guards) = object.find(name)?;
         return Some(Place {
             parts: Vec::new(),
             table: object.key(),
             found: Found::Call,
             slot,
-            guard,
-            guard_once: false,
+            guards,
         });
     }
     let table = object.table();
@@ -807,8 +851,7 @@ fn locate_in(
             table: table.address(),
             found,
             slot: u16::try_from(from + slot).ok()?,
-            guard: of.has_guard(slot),
-            guard_once: of.guards_once.iter().any(|it| usize::from(*it) == slot),
+            guards: table.guards(of, slot),
         })
     };
     if let Some(found) = table.find(name) {
@@ -1059,7 +1102,7 @@ async fn call_field<'a>(
     let Some(part) = any_part_of(object, planned) else {
         return run_named(object, ctx, told).await.map(Called::Done);
     };
-    let returned = call_slot(part, found, slot, planned.guard, planned.takes, ctx).await?;
+    let returned = call_slot(part, found, slot, planned.guards, planned.takes, ctx).await?;
     Ok(Called::Returned(returned, matches!(found, Found::Batch)))
 }
 
@@ -1075,19 +1118,19 @@ fn query_field_on_heap<'a>(
     Box::pin(resolve_query_field(object, ctx, field, told))
 }
 
-/// Calls what gives the field at a slot. Every guard of a field that is not resolved
+/// Calls what gives the field at a slot. All guards of a field that is not resolved
 /// for many objects at once is asked here, before anything else is done. `takes` is whether
 /// there may be arguments to read.
 async fn call_slot<'a>(
     object: ObjectRef<'a>,
     found: Found,
     slot: u16,
-    guard: bool,
+    guards: Guards,
     takes: bool,
     ctx: &'a Context<'a>,
 ) -> ServerResult<Returned<'a>> {
-    if guard {
-        ask_guard(object, slot, takes, ctx).wait(ctx).await?;
+    if !guards.is_none() {
+        ask_guards(object, slot, guards, takes, ctx).await?;
     }
     let call = || match found {
         Found::Held => Call::none(),
@@ -1102,19 +1145,37 @@ async fn call_slot<'a>(
     call.wait(ctx).await
 }
 
-/// Asks the guard of a field. `takes` is as in [`call_slot`].
-pub(super) fn ask_guard<'a>(
+/// Asks these guards of a field, one after the other: this is the one place that does, for
+/// every field of an object. The first that refuses is the error, and the next ones are not
+/// asked. `takes` is as in [`call_slot`].
+pub(super) async fn ask_guards<'a>(
     object: ObjectRef<'a>,
     slot: u16,
+    guards: Guards,
     takes: bool,
     ctx: &'a Context<'a>,
-) -> Call<'a> {
-    let ask = || object.guard(slot, ctx);
-    if takes {
-        Call::guard_holding(ctx, ask)
-    } else {
-        ask()
+) -> ServerResult<()> {
+    let table = object.table();
+    // The guard of the impl is after its last field, see `ObjectTable::object_guard`.
+    let of_complex = table.len() + table.complex.map_or(0, ObjectTable::len);
+    let of_complex = u16::try_from(of_complex).unwrap_or(OBJECT_GUARD);
+    for (asked, slot) in [
+        (guards.object, OBJECT_GUARD),
+        (guards.complex, of_complex),
+        (guards.field, slot),
+    ] {
+        if asked == Asked::No {
+            continue;
+        }
+        let ask = || object.guard(slot, ctx);
+        let call = if takes {
+            Call::guard_holding(ctx, ask)
+        } else {
+            ask()
+        };
+        call.wait(ctx).await?;
     }
+    Ok(())
 }
 
 /// Resolves what a resolver returned.
@@ -1182,7 +1243,8 @@ fn run_named<'a>(
                     Ok(None) | Err(_) => return Ok(None),
                 }
             }
-            let returned = call_slot(part, place.found, place.slot, place.guard, true, ctx).await?;
+            let returned =
+                call_slot(part, place.found, place.slot, place.guards, true, ctx).await?;
             let batch = matches!(place.found, Found::Batch);
             return resolve_called!(returned, batch, ctx, told).map(Some);
         }
@@ -1199,6 +1261,9 @@ fn run_named<'a>(
             }
         }
         for number in 0..table.all_flattened() {
+            // The slot is for the guard of a field, which is not asked here.
+            let guards = table.guards_of_flattened(number);
+            ask_guards(object, OBJECT_GUARD, guards, false, ctx).await?;
             let returned = object.flattened(number, ctx).wait(ctx).await?;
             let view = returned.as_view();
             if let Some(part) = view.as_object()
@@ -1219,16 +1284,22 @@ pub(crate) fn resolve_entity<'a>(
     params: &'a IndexMap<Name, Value>,
 ) -> BoxFieldResult<'a> {
     Box::pin(async move {
-        let mut found = true;
+        let mut found = None;
         let call = Call::holding(ctx, || {
-            object
-                .find_entity(ctx, typename, params)
-                .unwrap_or_else(|| {
-                    found = false;
-                    Call::none()
-                })
+            let entity = object.find_entity(ctx, typename, params);
+            entity.map_or_else(Call::none, |(call, guarded)| {
+                found = Some(guarded);
+                call
+            })
         });
-        if found {
+        if let Some(guarded) = found {
+            if guarded {
+                let guards = Guards {
+                    object: object.table().object_guard,
+                    ..Guards::NONE
+                };
+                ask_guards(object, OBJECT_GUARD, guards, false, ctx).await?;
+            }
             let returned = call.wait(ctx).await?;
             return finish(returned, ctx, None).await.map(Some);
         }
@@ -1418,11 +1489,18 @@ mod tests {
             names(own.chain(["shared".to_owned(), kind.to_owned()]).collect())
         };
         let each = u16::try_from(count + 2).unwrap();
+        let object_guard = match name {
+            "whole" | "deep" => Asked::Once,
+            "complex" => Asked::Each,
+            _ => Asked::No,
+        };
         Box::leak(Box::new(ObjectTable {
             held: of("held"),
             calls: of("call"),
             now: 2,
             batches: of("batch"),
+            object_guard,
+            skips: Vec::leak(vec![0, 2 * each]),
             guards: Vec::leak(vec![1, each, 2 * each, 2 * each + 1]),
             guards_once: Vec::leak(vec![2 * each + 1]),
             ..table
@@ -1457,17 +1535,16 @@ mod tests {
     }
 
     /// What there is to say of a field.
-    fn told(located: Located) -> Option<(Vec<u16>, usize, u16, u8, bool, bool)> {
+    fn told(located: Located) -> Option<(Vec<u16>, usize, u16, u8, Guards)> {
         match located {
             Located::Here(place) => Some((
                 place.parts,
                 place.table,
                 place.slot,
                 place.found as u8,
-                place.guard,
-                place.guard_once,
+                place.guards,
             )),
-            Located::Later => Some((Vec::new(), 0, 0, 0, false, false)),
+            Located::Later => Some((Vec::new(), 0, 0, 0, Guards::NONE)),
             Located::Nowhere => None,
         }
     }
@@ -1494,6 +1571,57 @@ mod tests {
             }
             // Three kinds for each owner that is there, and the four names they all have.
             assert_eq!(found, if has_last { 5 } else { 4 } * 3 * count + 4);
+        }
+    }
+
+    #[test]
+    fn the_guards_of_an_object_come_before_that_of_a_field() {
+        let whole = wide(1, true);
+        let view = object(&whole);
+        let whole = view.into_object().unwrap().unwrap();
+        let (no, once, each) = (Asked::No, Asked::Once, Asked::Each);
+        for (name, object, complex, field) in [
+            ("whole_held0", no, no, no),
+            ("whole_call0", once, no, each),
+            ("whole_batch0", no, no, each),
+            ("a_call0", no, no, each),
+            ("deep_call0", once, no, each),
+            ("complex_held0", no, no, no),
+            ("complex_call0", once, each, each),
+            ("complex_batch0", no, no, each),
+            ("batch", once, no, no),
+        ] {
+            let Located::Here(place) = locate(whole, name) else {
+                panic!("{name} is not there");
+            };
+            let expected = Guards {
+                object,
+                complex,
+                field,
+            };
+            assert_eq!(place.guards, expected, "{name}");
+        }
+        let table = ObjectTable {
+            flattened: 2,
+            object_guard: once,
+            skips: &[1],
+            complex: Some(&ObjectTable {
+                calls: &["a"],
+                flattened: 2,
+                object_guard: Asked::Each,
+                skips: &[1],
+                ..ObjectTable::EMPTY
+            }),
+            ..ObjectTable::EMPTY
+        };
+        let of = |object, complex| Guards {
+            object,
+            complex,
+            field: no,
+        };
+        let all = [of(once, no), Guards::NONE, Guards::NONE, of(once, each)];
+        for (number, expected) in (0..).zip(all) {
+            assert_eq!(table.guards_of_flattened(number), expected, "{number}");
         }
     }
 

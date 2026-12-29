@@ -18,7 +18,7 @@ use crate::{
     entry::{Field, FieldCode, Object},
     resolver::register_flattened,
     static_desc::{self, FieldTable},
-    table::{Held, ObjectImpl, Table, held_entries, object_name, where_self},
+    table::{FieldGuard, Held, ObjectImpl, Table, held_entries, object_name, where_self},
     utils::{
         GeneratorResult, Named, Names, description_if_any, gen_complexity, gen_directive_calls,
         get_crate_path, get_rustdoc, type_name_of,
@@ -95,6 +95,7 @@ fn expand(
     };
     let mut getters = Vec::new();
     let mut table = Table::new(&crate_name, mode);
+    table.guard_object(object_args.guard.as_ref());
     let mut schema_fields = Vec::new();
     let mut empty_description = false;
 
@@ -251,7 +252,10 @@ fn expand(
             });
         }
 
-        let guard = field.guard.as_ref().or(object_args.guard.as_ref());
+        let guards = FieldGuard {
+            guard: field.guard.as_ref(),
+            skip_object_guard: field.skip_object_guard,
+        };
 
         let with_function = derived.as_ref().and_then(|x| x.with.as_ref());
 
@@ -301,7 +305,7 @@ fn expand(
                 } else {
                     block
                 };
-                table.make(field_name, value, guard);
+                table.make(field_name, value, guards);
             } else {
                 let held = Held {
                     field: base_ident.clone(),
@@ -310,14 +314,10 @@ fn expand(
                     description: described.unwrap_or_default(),
                     extra,
                 };
-                table.hold(held, guard);
+                table.hold(held, guards);
             }
         } else {
-            let part = quote!(&self.#base_ident);
-            match guard {
-                Some(guard) => table.guarded_part(part, guard),
-                None => table.part(part),
-            }
+            table.part(quote!(&self.#base_ident), guards);
         }
     }
 

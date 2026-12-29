@@ -364,6 +364,7 @@ fn arguments_of_an_entity_resolver() {
     };
     let all = "#[graphql(key, name = \"c\", validator(maximum = 1), process_with = f, secret)]";
     assert_eq!(entity(", guard = A", all), [""; 0]);
+    assert_eq!(entity(", skip_object_guard", all), [""; 0]);
     for (more, name) in [
         ("skip", "skip"),
         ("name = \"b\"", "name"),

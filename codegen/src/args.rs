@@ -195,6 +195,7 @@ attributes! {
         inaccessible: bool,
         override_from: Option<String>,
         guard: Option<Expr>,
+        skip_object_guard: bool,
         visible: Option<Visible>,
         process_with: Option<Expr>,
         // for InputObject
@@ -384,6 +385,7 @@ attributes! {
         inaccessible: bool,
         override_from: Option<String>,
         guard: Option<Expr>,
+        skip_object_guard: bool,
         visible: Option<Visible>,
         complexity: Option<Expr>,
         flatten: bool,
@@ -809,6 +811,7 @@ attributes! {
         name: Option<String>,
         deprecation: Deprecation,
         guard: Option<Expr>,
+        skip_object_guard: bool,
         visible: Option<Visible>,
         complexity: Option<Expr>,
     }

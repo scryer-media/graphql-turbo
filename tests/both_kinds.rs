@@ -1315,7 +1315,8 @@ mod subgraph {
     }
 }
 
-/// The guard of an object is that of its fields, whatever kind of field it is.
+/// The guard of an object is for its fields, whatever kind of field it is, and also if they
+/// have one of their own.
 mod guarded {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -1327,13 +1328,24 @@ mod guarded {
     #[derive(Clone, Default)]
     struct Ran(Arc<AtomicUsize>);
 
+    /// How often the guard of a field was asked.
+    #[derive(Clone, Default)]
+    struct Asked(Arc<AtomicUsize>);
+
     fn ran(ctx: &Context<'_>) -> i32 {
         ctx.data_unchecked::<Ran>().0.fetch_add(1, Ordering::SeqCst);
         1
     }
 
-    fn anyone(_: &Context<'_>) -> Result<()> {
+    fn anyone(ctx: &Context<'_>) -> Result<()> {
+        let asked = ctx.data_unchecked::<Asked>();
+        asked.0.fetch_add(1, Ordering::SeqCst);
         Ok(())
+    }
+
+    fn nobody(ctx: &Context<'_>) -> Result<()> {
+        anyone(ctx)?;
+        Err("nobody".into())
     }
 
     #[derive(SimpleObject)]
@@ -1366,12 +1378,80 @@ mod guarded {
             yield_now().await;
             Some(ran(ctx))
         }
+
+        #[graphql(guard = "anyone")]
+        fn cell_too(&self, ctx: &Context<'_>) -> Option<i32> {
+            Some(ran(ctx))
+        }
+
+        #[graphql(guard = "anyone")]
+        async fn late_too(&self, ctx: &Context<'_>) -> Option<i32> {
+            yield_now().await;
+            Some(ran(ctx))
+        }
+    }
+
+    /// The same fields as those of the query, each with a guard of its own.
+    struct Too;
+
+    #[Object(guard = "Admins")]
+    impl Too {
+        #[graphql(guard = "anyone")]
+        fn now(&self, ctx: &Context<'_>) -> Option<i32> {
+            Some(ran(ctx))
+        }
+
+        #[graphql(guard = "anyone")]
+        async fn waits(&self, ctx: &Context<'_>) -> Option<i32> {
+            yield_now().await;
+            Some(ran(ctx))
+        }
+
+        #[graphql(guard = "anyone")]
+        async fn argument(&self, ctx: &Context<'_>, of: i32) -> Option<i32> {
+            Some(ran(ctx) * of)
+        }
+
+        #[graphql(guard = "anyone")]
+        async fn list(&self, ctx: &Context<'_>) -> Option<Vec<i32>> {
+            Some(vec![ran(ctx)])
+        }
+
+        #[graphql(guard = "anyone")]
+        async fn object(&self, ctx: &Context<'_>) -> Option<Leaf> {
+            Some(Leaf { id: ran(ctx) })
+        }
+
+        #[graphql(guard = "anyone")]
+        async fn interface(&self, ctx: &Context<'_>) -> Option<Node> {
+            Some(Leaf { id: ran(ctx) }.into())
+        }
+
+        #[graphql(guard = "anyone")]
+        async fn union(&self, ctx: &Context<'_>) -> Option<Thing> {
+            Some(Leaf { id: ran(ctx) }.into())
+        }
+
+        #[graphql(guard = "nobody")]
+        async fn never(&self, ctx: &Context<'_>) -> Option<i32> {
+            Some(ran(ctx))
+        }
     }
 
     struct Query;
 
     #[Object(guard = "Admins")]
     impl Query {
+        #[graphql(skip_object_guard)]
+        async fn too(&self) -> Too {
+            Too
+        }
+
+        #[graphql(skip_object_guard)]
+        async fn free(&self, ctx: &Context<'_>) -> Option<i32> {
+            Some(ran(ctx))
+        }
+
         fn now(&self, ctx: &Context<'_>) -> Option<i32> {
             Some(ran(ctx))
         }
@@ -1401,12 +1481,12 @@ mod guarded {
             Some(Leaf { id: ran(ctx) }.into())
         }
 
-        #[graphql(guard = "anyone")]
+        #[graphql(skip_object_guard, guard = "anyone")]
         async fn open(&self, ctx: &Context<'_>) -> Option<i32> {
             Some(ran(ctx))
         }
 
-        #[graphql(guard = "anyone")]
+        #[graphql(skip_object_guard)]
         async fn rows(&self) -> Vec<Row> {
             vec![Row; 2]
         }
@@ -1424,6 +1504,16 @@ mod guarded {
         async fn change(&self, ctx: &Context<'_>) -> Option<i32> {
             Some(ran(ctx))
         }
+
+        #[graphql(guard = "anyone")]
+        async fn change_too(&self, ctx: &Context<'_>) -> Option<i32> {
+            Some(ran(ctx))
+        }
+
+        #[graphql(skip_object_guard)]
+        async fn free(&self, ctx: &Context<'_>) -> Option<i32> {
+            Some(ran(ctx))
+        }
     }
 
     struct Events;
@@ -1435,7 +1525,17 @@ mod guarded {
         }
 
         #[graphql(guard = "anyone")]
+        async fn ticks_too(&self, ctx: &Context<'_>) -> impl Stream<Item = i32> + use<> {
+            stream::iter([ran(ctx)])
+        }
+
+        #[graphql(skip_object_guard, guard = "anyone")]
         async fn open(&self, ctx: &Context<'_>) -> impl Stream<Item = i32> + use<> {
+            stream::iter([ran(ctx)])
+        }
+
+        #[graphql(skip_object_guard)]
+        async fn free(&self, ctx: &Context<'_>) -> impl Stream<Item = i32> + use<> {
             stream::iter([ran(ctx)])
         }
     }
@@ -1464,34 +1564,45 @@ mod guarded {
                 FieldFuture::Value(Some(leaf(&ctx).with_type("Leaf")))
             })
         };
-        let query = dynamic::Object::new("Query")
-            .guard(admins_only)
-            .field(now("now"))
-            .field(waits("waits"))
-            .field(
+        let fields = || {
+            [
+                now("now"),
+                waits("waits"),
                 Field::new("argument", int(), |ctx| {
                     let of = ctx.args.get("of").unwrap().i64().unwrap();
                     FieldFuture::from_value(Some((i64::from(ran(&ctx)) * of).into()))
                 })
                 .argument(InputValue::new("of", sure())),
+                Field::new("list", TypeRef::named_nn_list(TypeRef::INT), |ctx| {
+                    FieldFuture::from_value(Some(Value::List(vec![ran(&ctx).into()])))
+                }),
+                Field::new("object", TypeRef::named("Leaf"), |ctx| {
+                    FieldFuture::Value(Some(leaf(&ctx)))
+                }),
+                typed("interface", "Node"),
+                typed("union", "Thing"),
+            ]
+        };
+        let object = |name: &str| dynamic::Object::new(name).guard(admins_only);
+        let too = (fields().into_iter())
+            .fold(object("Too"), |too, field| too.field(field.guard(anyone)))
+            .field(now("never").guard(nobody));
+        let query = (fields().into_iter())
+            .fold(object("Query"), dynamic::Object::field)
+            .field(
+                Field::new("too", TypeRef::named_nn("Too"), |_| {
+                    FieldFuture::Value(Some(FieldValue::owned_any(())))
+                })
+                .skip_object_guard(),
             )
-            .field(Field::new(
-                "list",
-                TypeRef::named_nn_list(TypeRef::INT),
-                |ctx| FieldFuture::from_value(Some(Value::List(vec![ran(&ctx).into()]))),
-            ))
-            .field(Field::new("object", TypeRef::named("Leaf"), |ctx| {
-                FieldFuture::Value(Some(leaf(&ctx)))
-            }))
-            .field(typed("interface", "Node"))
-            .field(typed("union", "Thing"))
-            .field(now("open").guard(anyone))
+            .field(now("free").skip_object_guard())
+            .field(now("open").guard(anyone).skip_object_guard())
             .field(
                 Field::new("rows", TypeRef::named_nn_list_nn("Row"), |_| {
                     let rows = [FieldValue::owned_any(()), FieldValue::owned_any(())];
                     FieldFuture::Value(Some(FieldValue::list(rows)))
                 })
-                .guard(anyone),
+                .skip_object_guard(),
             );
         let ticks = |name: &str| {
             SubscriptionField::new(name, sure(), |ctx| {
@@ -1502,11 +1613,13 @@ mod guarded {
         };
         dynamic::Schema::build("Query", Some("Mutation"), Some("Subscription"))
             .register(query)
+            .register(too)
             .register(
-                dynamic::Object::new("Row")
-                    .guard(admins_only)
+                object("Row")
                     .field(now("cell"))
-                    .field(waits("late")),
+                    .field(waits("late"))
+                    .field(now("cellToo").guard(anyone))
+                    .field(waits("lateToo").guard(anyone)),
             )
             .register(
                 dynamic::Object::new("Leaf")
@@ -1520,15 +1633,18 @@ mod guarded {
             .register(dynamic::Interface::new("Node").field(InterfaceField::new("id", sure())))
             .register(dynamic::Union::new("Thing").possible_type("Leaf"))
             .register(
-                dynamic::Object::new("Mutation")
-                    .guard(admins_only)
-                    .field(now("change")),
+                object("Mutation")
+                    .field(now("change"))
+                    .field(now("changeToo").guard(anyone))
+                    .field(now("free").skip_object_guard()),
             )
             .register(
                 dynamic::Subscription::new("Subscription")
                     .guard(admins_only)
                     .field(ticks("ticks"))
-                    .field(ticks("open").guard(anyone)),
+                    .field(ticks("ticksToo").guard(anyone))
+                    .field(ticks("open").guard(anyone).skip_object_guard())
+                    .field(ticks("free").skip_object_guard()),
             )
             .entity_resolver(|ctx| {
                 FieldFuture::Value(Some(FieldValue::list([leaf(&ctx).with_type("Leaf")])))
@@ -1547,8 +1663,18 @@ mod guarded {
 
     /// The messages of the errors, the data and how many resolvers ran.
     async fn run(schema: &AnyExecutor, query: &str, admin: bool) -> (Vec<String>, String, usize) {
-        let ran = Ran::default();
-        let mut request = Request::new(query).data(ran.clone());
+        let (errors, data, ran, _) = run_and_count(schema, query, admin).await;
+        (errors, data, ran)
+    }
+
+    /// The same, and how often the guards of fields were asked.
+    async fn run_and_count(
+        schema: &AnyExecutor,
+        query: &str,
+        admin: bool,
+    ) -> (Vec<String>, String, usize, usize) {
+        let (ran, asked) = (Ran::default(), Asked::default());
+        let mut request = Request::new(query).data(ran.clone()).data(asked.clone());
         if admin {
             request = request.data(Admin);
         }
@@ -1556,7 +1682,12 @@ mod guarded {
         let response = events.next().await.unwrap();
         let errors = response.errors.iter().map(|err| err.message.clone());
         let data = serde_json::to_string(&response.data).unwrap();
-        (errors.collect(), data, ran.0.load(Ordering::SeqCst))
+        (
+            errors.collect(),
+            data,
+            ran.0.load(Ordering::SeqCst),
+            asked.0.load(Ordering::SeqCst),
+        )
     }
 
     #[tokio::test]
@@ -1603,7 +1734,7 @@ mod guarded {
 
     #[tokio::test]
     async fn each_object_of_a_list_is_guarded() {
-        for field in ["cell", "late"] {
+        for field in ["cell", "late", "cellToo", "lateToo"] {
             let query = format!("{{ rows {{ {field} }} }}");
             let rows =
                 |value| format!(r#"{{"rows":[{{"{field}":{value}}},{{"{field}":{value}}}]}}"#);
@@ -1620,12 +1751,88 @@ mod guarded {
         }
     }
 
+    /// The guard of the field lets anyone through, and that of the object does not. It
+    /// refuses first, so the other one is not asked.
     #[tokio::test]
-    async fn a_field_with_its_own_guard_has_that_one_instead() {
-        for query in ["{ open }", "subscription { open }"] {
+    async fn the_guard_of_a_field_does_not_replace_that_of_its_object() {
+        for (query, refused, agreed) in [
+            (
+                "{ too { now } }",
+                r#"{"too":{"now":null}}"#,
+                r#"{"too":{"now":1}}"#,
+            ),
+            (
+                "{ too { waits } }",
+                r#"{"too":{"waits":null}}"#,
+                r#"{"too":{"waits":1}}"#,
+            ),
+            (
+                "{ too { argument(of: 3) } }",
+                r#"{"too":{"argument":null}}"#,
+                r#"{"too":{"argument":3}}"#,
+            ),
+            (
+                "{ too { list } }",
+                r#"{"too":{"list":null}}"#,
+                r#"{"too":{"list":[1]}}"#,
+            ),
+            (
+                "{ too { object { id } } }",
+                r#"{"too":{"object":null}}"#,
+                r#"{"too":{"object":{"id":1}}}"#,
+            ),
+            (
+                "{ too { interface { id } } }",
+                r#"{"too":{"interface":null}}"#,
+                r#"{"too":{"interface":{"id":1}}}"#,
+            ),
+            (
+                "{ too { union { ... on Leaf { id } } } }",
+                r#"{"too":{"union":null}}"#,
+                r#"{"too":{"union":{"id":1}}}"#,
+            ),
+            (
+                "mutation { changeToo }",
+                r#"{"changeToo":null}"#,
+                r#"{"changeToo":1}"#,
+            ),
+            ("subscription { ticksToo }", "null", r#"{"ticksToo":1}"#),
+        ] {
             for (kind, schema) in schemas() {
-                let agreed = (Vec::new(), r#"{"open":1}"#.to_owned(), 1);
-                assert_eq!(run(&schema, query, false).await, agreed, "{kind}: {query}");
+                let refused = (vec!["admins only".to_owned()], refused.to_owned(), 0, 0);
+                let found = run_and_count(&schema, query, false).await;
+                assert_eq!(found, refused, "{kind}: {query}");
+                let agreed = (Vec::new(), agreed.to_owned(), 1, 1);
+                let found = run_and_count(&schema, query, true).await;
+                assert_eq!(found, agreed, "{kind}: {query}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn the_error_is_that_of_the_first_guard_that_refuses() {
+        for (admin, message, asked) in [(false, "admins only", 0), (true, "nobody", 1)] {
+            for (kind, schema) in schemas() {
+                let found = run_and_count(&schema, "{ too { never } }", admin).await;
+                let data = r#"{"too":{"never":null}}"#.to_owned();
+                assert_eq!(found, (vec![message.to_owned()], data, 0, asked), "{kind}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_field_can_skip_the_guard_of_its_object() {
+        for (query, data, asked) in [
+            ("{ free }", r#"{"free":1}"#, 0),
+            ("{ open }", r#"{"open":1}"#, 1),
+            ("mutation { free }", r#"{"free":1}"#, 0),
+            ("subscription { free }", r#"{"free":1}"#, 0),
+            ("subscription { open }", r#"{"open":1}"#, 1),
+        ] {
+            for (kind, schema) in schemas() {
+                let agreed = (Vec::new(), data.to_owned(), 1, asked);
+                let found = run_and_count(&schema, query, false).await;
+                assert_eq!(found, agreed, "{kind}: {query}");
             }
         }
     }

@@ -27,7 +27,7 @@ mod text;
 mod value;
 
 #[cfg(feature = "dynamic-schema")]
-pub(crate) use container::finish;
+pub(crate) use container::{OBJECT_GUARD, finish};
 pub(crate) use container::{resolve_entity, resolve_event_with_hooks, resolve_output};
 pub(crate) use r#enum::enum_name_value;
 pub use r#enum::{EnumType, enum_value, parse_enum};
@@ -92,6 +92,7 @@ pub(crate) mod macros {
     };
     pub use crate::{
         error::InputErrorParts,
+        parser::__private::plan::Asked,
         schema_only::{pending, schema_only, schema_only_error, schema_only_input},
         subscription::{
             NotStarted, Subscribed, SubscriptionTable, subscribe, subscribe_guarded, try_subscribe,

@@ -39,7 +39,6 @@ mod settings;
 #[cfg(feature = "resolvers")]
 pub(crate) use facade::executor_methods;
 pub(crate) use facade::shared_methods;
-#[cfg(feature = "dynamic-schema")]
 pub(crate) use run::no_object;
 pub(crate) use settings::{Finished, Settings, shared_setters};
 

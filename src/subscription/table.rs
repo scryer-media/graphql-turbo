@@ -11,6 +11,18 @@
 pub struct SubscriptionTable {
     /// A name that is empty is of a field that is not compiled in.
     names: &'static [&'static str],
+    /// Whether the type has a guard, which is for its own fields.
+    #[cfg_attr(
+        not(feature = "resolvers"),
+        allow(dead_code, reason = "nobody asks it")
+    )]
+    guarded: bool,
+    /// The slots of the own fields that this guard is not for.
+    #[cfg_attr(
+        not(feature = "resolvers"),
+        allow(dead_code, reason = "nobody asks it")
+    )]
+    skips: &'static [u16],
     members: &'static [SubscriptionTable],
 }
 
@@ -19,6 +31,19 @@ impl SubscriptionTable {
     pub const fn new(names: &'static [&'static str]) -> Self {
         Self {
             names,
+            guarded: false,
+            skips: &[],
+            members: &[],
+        }
+    }
+
+    /// Those of a type with a guard, which is not for the fields at the slots in `skips`.
+    #[must_use]
+    pub const fn guarded(names: &'static [&'static str], skips: &'static [u16]) -> Self {
+        Self {
+            names,
+            guarded: true,
+            skips,
             members: &[],
         }
     }
@@ -28,6 +53,8 @@ impl SubscriptionTable {
     pub const fn merged(members: &'static [Self]) -> Self {
         Self {
             names: &[],
+            guarded: false,
+            skips: &[],
             members,
         }
     }
@@ -50,6 +77,17 @@ impl SubscriptionTable {
 
     fn len(&self) -> usize {
         self.names.len() + self.members.iter().map(Self::len).sum::<usize>()
+    }
+
+    /// Whether the guard of the type that has the field at this slot is for it.
+    #[cfg(feature = "resolvers")]
+    pub(crate) fn is_guarded(&self, slot: u16) -> bool {
+        if usize::from(slot) < self.names.len() {
+            return self.guarded && !self.skips.contains(&slot);
+        }
+        let (member, slot) = self.member(slot);
+        let member = self.members.get(member);
+        member.is_some_and(|member| member.is_guarded(slot))
     }
 
     /// The slot of the field with this name.
@@ -92,6 +130,19 @@ mod tests {
         }
         assert_eq!(ALL.slot("e"), None);
         assert_eq!(NONE.slot("a"), None);
+    }
+
+    #[test]
+    fn the_guard_of_a_member_is_for_its_fields() {
+        const GUARDED: SubscriptionTable = SubscriptionTable::guarded(&["a", "b"], &[1]);
+        const MERGED: SubscriptionTable =
+            SubscriptionTable::merged(&[ONE, SubscriptionTable::merged(&[NONE, GUARDED]), TWO]);
+        let guarded: Vec<_> = (0..7).map(|slot| MERGED.is_guarded(slot)).collect();
+        assert_eq!(guarded, [false, true, false, false, false, false, false]);
+        assert!(!MERGED.is_guarded(u16::MAX));
+        assert!(GUARDED.is_guarded(0));
+        assert!(!GUARDED.is_guarded(1));
+        assert!(!TWO.is_guarded(0));
     }
 
     #[test]

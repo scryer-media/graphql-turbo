@@ -195,11 +195,8 @@ pub struct PlannedField {
     pub moves: bool,
     /// Stands for the table the slot in `source` counts in.
     pub table: usize,
-    /// Whether the field has a guard.
-    pub guard: bool,
-    /// Whether the guard does not look at the object. Then a [`Source::Batch`] asks it
-    /// once for all objects, and otherwise for each.
-    pub guard_once: bool,
+    /// The guards that are asked before the field.
+    pub guards: Guards,
     /// Whether the field may be `null`: then it is when there is an error in
     /// it, and otherwise the object it is in fails with it.
     pub nullable: bool,
@@ -321,8 +318,69 @@ impl PlannedField {
     #[must_use]
     pub fn is_plain(&self) -> bool {
         matches!(self.source, Source::Call(_) | Source::Ready(_))
-            && !self.guard
+            && self.guards.is_none()
             && self.field.node.directives.is_empty()
+    }
+}
+
+/// Whether a guard is asked.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Asked {
+    /// There is none.
+    #[default]
+    No,
+    /// It does not look at the object. A [`Source::Batch`] asks it once for all objects.
+    Once,
+    /// It may look at the object, so it is asked for each.
+    Each,
+}
+
+/// The guards that are asked before a field, one after the other in this order. All of
+/// them have to agree, and the first that does not is the last one that is asked.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Guards {
+    /// That of the object, which is for all of its fields.
+    pub object: Asked,
+    /// That of the `ComplexObject` impl that has the field, for all fields in it.
+    pub complex: Asked,
+    /// That of the field itself.
+    pub field: Asked,
+}
+
+impl Guards {
+    /// Of a field that nothing guards.
+    pub const NONE: Self = Self {
+        object: Asked::No,
+        complex: Asked::No,
+        field: Asked::No,
+    };
+
+    #[inline]
+    #[must_use]
+    /// Whether nothing guards the field.
+    pub const fn is_none(self) -> bool {
+        matches!(self, Self::NONE)
+    }
+
+    /// Those that can be asked once for many objects, and those that are asked for each of
+    /// them after that. The order stays as it is: what comes after one that is asked for
+    /// each is as well, whether or not it looks at the object.
+    #[must_use]
+    pub fn split(self) -> (Self, Self) {
+        let (mut once, mut each) = (self, Self::NONE);
+        if self.object == Asked::Each {
+            return (Self::NONE, self);
+        }
+        if self.complex == Asked::Each {
+            each.complex = self.complex;
+            each.field = self.field;
+            once.complex = Asked::No;
+            once.field = Asked::No;
+        } else if self.field == Asked::Each {
+            each.field = self.field;
+            once.field = Asked::No;
+        }
+        (once, each)
     }
 }
 
@@ -528,14 +586,33 @@ mod tests {
             parts: Box::default(),
             moves: false,
             table: 0,
-            guard: false,
-            guard_once: false,
+            guards: Guards::NONE,
             nullable: false,
             takes: false,
             types,
             settled: Settled::default(),
             unwanted: AtomicU64::new(0),
             field: field.clone(),
+        }
+    }
+
+    #[test]
+    fn a_guard_stays_behind_one_that_is_asked_for_each_object() {
+        use Asked::{Each, No, Once};
+        let of = |object, complex, field| Guards {
+            object,
+            complex,
+            field,
+        };
+        for (guards, once, each) in [
+            (Guards::NONE, Guards::NONE, Guards::NONE),
+            (of(Once, Once, Once), of(Once, Once, Once), Guards::NONE),
+            (of(Once, No, Each), of(Once, No, No), of(No, No, Each)),
+            (of(Each, No, Once), Guards::NONE, of(Each, No, Once)),
+            (of(Once, Each, Once), of(Once, No, No), of(No, Each, Once)),
+            (of(No, No, Once), of(No, No, Once), Guards::NONE),
+        ] {
+            assert_eq!(guards.split(), (once, each), "{guards:?}");
         }
     }
 

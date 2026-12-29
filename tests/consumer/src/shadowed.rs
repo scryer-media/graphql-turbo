@@ -244,6 +244,7 @@ pub mod shadow {
         }
 
         /// 3
+        #[graphql(skip_object_guard)]
         fn now(&self) -> ::gql::Result<Kind> {
             ::std::result::Result::Ok(Kind::A)
         }
@@ -321,7 +322,7 @@ pub mod shadow {
         }
 
         /// 2
-        #[graphql(guard = "Pass")]
+        #[graphql(guard = "Pass", skip_object_guard)]
         async fn text<'a>(
             &self,
             #[graphql(validator(

@@ -15,6 +15,7 @@ use futures_util::future::BoxFuture;
 use crate::{
     Context, CustomValidator, Guard, InputType, PathSegment, Result, Value,
     error::InputErrorParts,
+    parser::__private::plan::Asked,
     resolver_utils::{Source, Supplied, from_read},
 };
 
@@ -37,11 +38,11 @@ impl Guards {
         self.0.is_empty()
     }
 
-    /// Those of a field, or those of its object if it has none.
-    pub(crate) fn or<'a>(&'a self, of_object: &'a Self) -> &'a Self {
+    /// How they are asked. One of them may look at the object.
+    pub(crate) fn asked(&self) -> Asked {
         match self.is_empty() {
-            true => of_object,
-            false => self,
+            true => Asked::No,
+            false => Asked::Each,
         }
     }
 

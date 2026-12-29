@@ -5,7 +5,7 @@ use std::borrow::Cow;
 
 #[cfg(not(feature = "resolvers"))]
 use crate::resolver_utils::Subscribed;
-use crate::{Context, registry, registry::Registry};
+use crate::{Context, registry, registry::Registry, resolver_utils::Call};
 
 #[cfg(feature = "resolvers")]
 mod run;
@@ -66,6 +66,13 @@ pub trait SubscriptionType: Send + Sync {
     #[doc(hidden)]
     const FIELDS: SubscriptionTable = SubscriptionTable::new(Self::NAMES);
 
+    /// Asks the guard of the type that has the field with this slot of
+    /// [`FIELDS`](Self::FIELDS), if they say that there is one for it.
+    #[doc(hidden)]
+    fn guard<'a>(&'a self, _slot: u16, ctx: &'a Context<'a>) -> Call<'a> {
+        Call::refuse(ctx)
+    }
+
     /// Subscribes to the field with this slot of [`FIELDS`](Self::FIELDS).
     #[doc(hidden)]
     fn subscribe<'a>(&'a self, _slot: u16, _ctx: &'a Context<'a>) -> Subscribed<'a> {
@@ -91,6 +98,10 @@ impl<T: SubscriptionType> SubscriptionType for &T {
     }
 
     const FIELDS: SubscriptionTable = T::FIELDS;
+
+    fn guard<'a>(&'a self, slot: u16, ctx: &'a Context<'a>) -> Call<'a> {
+        T::guard(self, slot, ctx)
+    }
 
     fn subscribe<'a>(&'a self, slot: u16, ctx: &'a Context<'a>) -> Subscribed<'a> {
         T::subscribe(self, slot, ctx)

@@ -24,7 +24,7 @@ use crate::{
     item::Docs,
     output_type::OutputType,
     static_desc::{self, Column},
-    table::{Arg, Method, Table},
+    table::{Arg, FieldGuard, Method, Table},
     utils::{
         GeneratorResult, InputArg, Named, Names, Text, allow_async, converted_number, default_text,
         extract_input_args, gen_complexity, gen_directive_calls, generate_default, get_cfg_attrs,
@@ -164,8 +164,6 @@ pub struct Resolvers<'a> {
     pub self_type: Option<&'a Type>,
     pub rename_fields: Option<RenameRule>,
     pub rename_args: Option<RenameRule>,
-    /// The guard of fields that have none.
-    pub guard: Option<&'a Expr>,
     /// Whether it is a `ComplexObject`, whose fields go to a list.
     pub complex: bool,
     pub names: Names,
@@ -262,7 +260,7 @@ impl Resolvers<'_> {
                 args: Vec::new(),
                 cfg: get_cfg_attrs(&method.attrs),
             },
-            field.guard.as_ref().or(self.guard),
+            field.guards(),
         );
         self.fields.push(Read::Flattened(Box::new(ty.value_type())));
         Ok(())
@@ -383,15 +381,22 @@ impl Resolvers<'_> {
             args,
             cfg: cfg.to_vec(),
         };
-        let guard = field.guard.as_ref().or(self.guard);
+        let guards = field.guards();
         match field.batch {
-            true => self.table.batch(name.to_owned(), resolver, guard),
-            false => self.table.call(name.to_owned(), resolver, guard),
+            true => self.table.batch(name.to_owned(), resolver, guards),
+            false => self.table.call(name.to_owned(), resolver, guards),
         }
     }
 }
 
 impl ObjectField {
+    fn guards(&self) -> FieldGuard<'_> {
+        FieldGuard {
+            guard: self.guard.as_ref(),
+            skip_object_guard: self.skip_object_guard,
+        }
+    }
+
     fn entry<'a>(&'a self, name: &'a str) -> Field<'a> {
         Field {
             name,

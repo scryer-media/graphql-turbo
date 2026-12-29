@@ -77,13 +77,14 @@ pub fn generate(
         self_type: self_type.as_ref(),
         rename_fields: object_args.rename_fields,
         rename_args: object_args.rename_args,
-        guard: object_args.guard.as_ref(),
         complex: false,
         names: Names::of(Named::Field),
         table: Table::new(&crate_name, mode),
         fields: Vec::new(),
         entries,
     };
+
+    resolvers.table.guard_object(object_args.guard.as_ref());
 
     add_derived(&crate_name, &mut item_impl.items)?;
 
@@ -196,18 +197,19 @@ pub fn generate(
                                     ::std::result::Result::Ok(value) => value,
                                     ::std::result::Result::Err(#mutable_err __err) => {
                                         #hide
-                                        return ::std::option::Option::Some(#crate_name::__private::Call::fail(__err));
+                                        return ::std::option::Option::Some((#crate_name::__private::Call::fail(__err), false));
                                     }
                                 };
                             }
                         },
                         &|err| {
                             code! {[crate_name, err]
-                                return ::std::option::Option::Some(
+                                return ::std::option::Option::Some((
                                     #crate_name::__private::Call::fail(
                                         #err.into_server_error(__ctx.item.pos),
                                     ),
-                                );
+                                    false,
+                                ));
                             }
                         },
                     ));
@@ -236,17 +238,19 @@ pub fn generate(
                 .guarded_call(
                     &crate_name,
                     code!([field_ident; use_keys] self.#field_ident(__ctx, #(#use_keys),*)),
-                    method_args.guard.as_ref().or(object_args.guard.as_ref()),
+                    method_args.guard.as_ref(),
                 );
 
+                // Whether the library asks the guard of the object before.
+                let guarded = object_args.guard.is_some() && !method_args.skip_object_guard;
                 find_entities.push((
                     args.len(),
-                    code! {[entity_type, crate_name, call; cfg_attrs, key_names, getters]
+                    code! {[entity_type, crate_name, call, guarded; cfg_attrs, key_names, getters]
                         #(#cfg_attrs)*
                         if __typename == <#entity_type as #crate_name::OutputType>::type_name() {
                             if #crate_name::__private::has_keys(__params, &[ #(#key_names),* ]) {
                                 #(#getters)*
-                                return ::std::option::Option::Some(#call);
+                                return ::std::option::Option::Some((#call, #guarded));
                             }
                         }
                     },
@@ -309,7 +313,7 @@ pub fn generate(
                 __ctx: &'__gql #crate_name::Context<'__gql>,
                 __typename: &::std::primitive::str,
                 __params: &'__gql #crate_name::hash::IndexMap<#crate_name::Name, #crate_name::Value>,
-            ) -> ::std::option::Option<#crate_name::__private::Call<'__gql>> {
+            ) -> ::std::option::Option<(#crate_name::__private::Call<'__gql>, ::std::primitive::bool)> {
                 #(#find_entities_iter)*
                 ::std::option::Option::None
             }

@@ -376,6 +376,7 @@ pub struct Field {
     pub(crate) parts: FieldParts,
     pub(crate) resolver_fn: BoxResolverFn,
     pub(crate) guards: Guards,
+    pub(crate) skip_object_guard: bool,
     pub(crate) complexity: Option<BoxComplexityFn>,
     pub(crate) cache_control: CacheControl,
 }
@@ -404,6 +405,7 @@ impl Field {
             parts: FieldParts::new(name.into(), ty.into()),
             resolver_fn: Box::new(resolver_fn),
             guards: Guards::default(),
+            skip_object_guard: false,
             complexity: None,
             cache_control: CacheControl::default(),
         }

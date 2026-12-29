@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A field with its own guard now also needs its object's guard to pass. The
+  guard of the object is asked first, then that of the field. The error is that of the first
+  one that refuses, and the other one is not asked. The guard of a field took the place of
+  that of the object before. Add `skip_object_guard` to the field to keep the old behaviour:
+  `#[graphql(guard = "...", skip_object_guard)]`, or `Field::skip_object_guard` and
+  `SubscriptionField::skip_object_guard` in a dynamic schema. This is for the fields of
+  `Object`, `SimpleObject`, `ComplexObject` and `Subscription`, for flattened objects and for
+  entity resolvers. What is visible does not change.
+- The guard of a struct with `SimpleObject` is also for the fields of its
+  `#[ComplexObject]`, which had only that of the impl and their own. It is asked before
+  these. `skip_object_guard` on a field leaves out both the guard of the struct and that of
+  the impl.
+- The guard of a whole type cannot use the arguments of a field, as it is
+  asked before they are read. Give such a guard to the fields that have the argument.
 - `http::parse_query_string` takes the `RequestOptions` as its second argument.
 - The text of `ParseRequestError::Io`, which is also the message for the client, is "The body of
   the request did not come whole". The `io::Error` is the `source` of the error.
@@ -664,7 +678,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Introspection leaves out the fields, arguments and input fields whose type is hidden,
   also in directives. The hidden type could be read through them.
 - A guard of a `batch` field that mentions `self` is asked for each object, and the
-  resolver gets those that it lets through. It was asked for the first object only, whose
+  resolver gets those that it lets through. So are the guards after it. It was asked for the first object only, whose
   answer was that of all. A guard that does not mention `self` is asked once, as before,
   and its error is at the path of each object.
 - An `Arc` that is in a list more than once has the path of each place, and its errors
@@ -788,8 +802,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Dynamic schemas: `requires_scopes` of `Object`, `Interface`, `Enum`, `Scalar`, `Field` and
   `InterfaceField`, and `DirectiveDefinition::composable`, which write `@requiresScopes` and
   `@composeDirective` for Apollo Federation as the attributes of the macros do.
-- Dynamic schemas: `Object::guard` and `Subscription::guard`, for each field that has no
-  guard of its own, as `guard` on `#[Object]` and `#[Subscription]`. That of the query object
+- `skip_object_guard` for a field that does not need the guard of its object: an attribute of
+  a field or a resolver, and a method of `Field` and `SubscriptionField` in a dynamic schema.
+- Dynamic schemas: `Object::guard` and `Subscription::guard`, for each field of the type, as
+  `guard` on `#[Object]` and `#[Subscription]`. That of the query object
   is asked before the entity resolver as well.
 - Dynamic schemas: `InputValue::item_validator`, for each item of a list, as `list` does in
   `validator(...)`. The error has the `index` and the `path` of the item.

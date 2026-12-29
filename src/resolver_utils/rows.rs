@@ -11,7 +11,7 @@ use std::{
 use graphql_turbo_value::__private::Mark;
 
 use crate::hash::HashMap;
-use crate::parser::__private::plan::{Plan, PlannedField, Source};
+use crate::parser::__private::plan::{Guards, Plan, PlannedField, Source};
 use crate::{
     Context, ContextBase, ContextSelectionSet, ErrorCode, JsonWriter, Positioned, QueryPathNode,
     QueryPathSegment, ServerError, ServerResult, Value,
@@ -22,7 +22,7 @@ use crate::{
     parser::{types::Field, with_stack},
     resolver_utils::{
         WriteScope,
-        container::{FieldFuture, ObjectRef, OfRust, Way, any_part_of, ask_guard, resolve_field},
+        container::{FieldFuture, ObjectRef, OfRust, Way, any_part_of, ask_guards, resolve_field},
         fields::{begin_field, end_object, note_size, write_held, write_quick},
         list::Items,
         output::{Call, Kind, View},
@@ -625,12 +625,13 @@ struct Batch<'a> {
     paths: Paths<'a>,
 }
 
-/// Asks the guard of a field for each object, and calls its resolver once with those
+/// Asks the guards of a field for each object, and calls its resolver once with those
 /// that it let through. The resolver is not given the others, and not called if there
 /// are none. Each of these has the error of the guard at its own path.
 ///
 /// A guard whose expression does not mention `self` says the same for all objects. It is
-/// asked once, with the path of the first one, and each object has its error.
+/// asked once, with the path of the first one, and each object has its error. One that comes
+/// after a guard that is asked for each object is so as well, see [`Guards::split`].
 async fn resolve_batch<'a>(batch: Batch<'a>, ctx: &'a Context<'a>) -> Column {
     let Batch {
         slot,
@@ -646,18 +647,19 @@ async fn resolve_batch<'a>(batch: Batch<'a>, ctx: &'a Context<'a>) -> Column {
     if scope.is_over() {
         return Column::default();
     }
-    if !planned.guard {
-        return call_batch(batch, None, ctx).await;
+    let (once, guards) = planned.guards.split();
+    if !once.is_none()
+        && let Err(err) = ask_guards(*first, slot, once, planned.takes, ctx).await
+    {
+        return all_failed(ctx, planned.nullable, without_path(err), paths);
     }
-    if planned.guard_once {
-        return match ask_guard(*first, slot, planned.takes, ctx).wait(ctx).await {
-            Ok(_) => call_batch(batch, None, ctx).await,
-            Err(err) => all_failed(ctx, planned.nullable, without_path(err), paths),
-        };
+    if guards.is_none() {
+        return call_batch(batch, None, ctx).await;
     }
     let mut asked = EachGuard {
         objects,
         slot,
+        guards,
         takes: planned.takes,
         base: ctx,
         paths,
@@ -1034,10 +1036,11 @@ impl<'r> Each<'r> for EachField<'r> {
     }
 }
 
-/// The guard of a field, asked for each object on its own.
+/// The guards of a field, asked for each object on its own.
 struct EachGuard<'r> {
     objects: &'r [ObjectRef<'r>],
     slot: u16,
+    guards: Guards,
     /// See [`PlannedField::takes`].
     takes: bool,
     base: &'r Context<'r>,
@@ -1049,7 +1052,7 @@ impl<'r> Each<'r> for EachGuard<'r> {
         Wrote::Waits
     }
 
-    /// There is only a value if the guard let the object through.
+    /// There is only a value if the guards let the object through.
     fn keep(
         &self,
         _value: Value,
@@ -1060,14 +1063,15 @@ impl<'r> Each<'r> for EachGuard<'r> {
     }
 
     fn start(&self, at: usize) -> BoxValue<'r> {
-        let (object, slot, takes) = (self.objects[at], self.slot, self.takes);
+        let (object, slot) = (self.objects[at], self.slot);
+        let (guards, takes) = (self.guards, self.takes);
         let ctx = ContextBase {
             path_node: Some(self.paths.at(at)),
             ..self.base.clone()
         };
         pin(async move {
-            match ask_guard(object, slot, takes, &ctx).wait(&ctx).await {
-                Ok(_) => Ok(Value::Null),
+            match ask_guards(object, slot, guards, takes, &ctx).await {
+                Ok(()) => Ok(Value::Null),
                 Err(err) => Err(ctx.complete_error_path(err)),
             }
         })

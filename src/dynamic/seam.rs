@@ -27,10 +27,11 @@ use crate::{
     Any, Context, Error, ErrorCode, JsonWriter, Name, Number, Result, SchemaEnv, Value,
     hash::IndexMap,
     int_width::InputRules,
+    parser::__private::plan::{Asked, Guards},
     registry::{MetaType, Text},
     resolver_utils::{
-        Call, Fallible, INT_TOO_WIDE, Leaf, List, Outcome, Output, Returned, ToKeep, View, Wait,
-        pin_waiter,
+        Call, Fallible, INT_TOO_WIDE, Leaf, List, OBJECT_GUARD, Outcome, Output, Returned, ToKeep,
+        View, Wait, pin_waiter,
     },
 };
 
@@ -99,17 +100,28 @@ impl<'a> NamedObject<'a> {
         &self.object.name
     }
 
-    /// The slot of a field, and whether it has a guard.
-    pub(crate) fn find(self, name: &str) -> Option<(u16, bool)> {
+    /// The slot of a field, and the guards that are asked before it.
+    pub(crate) fn find(self, name: &str) -> Option<(u16, Guards)> {
         let (slot, _, field) = self.object.fields.get_full(name)?;
         // A schema with more fields does not finish.
-        let guards = field.guards.or(&self.object.guards);
-        Some((u16::try_from(slot).ok()?, !guards.is_empty()))
+        let guards = Guards {
+            object: match field.skip_object_guard {
+                true => Asked::No,
+                false => self.object.guards.asked(),
+            },
+            field: field.guards.asked(),
+            ..Guards::NONE
+        };
+        Some((u16::try_from(slot).ok()?, guards))
     }
 
+    /// Asks the guards of a field, or those of the object at [`OBJECT_GUARD`].
     pub(crate) fn guard(self, slot: u16, ctx: &'a Context<'a>) -> Call<'a> {
+        if slot == OBJECT_GUARD {
+            return Call::check(self.object.guards.check(ctx));
+        }
         match self.object.fields.get_index(slot.into()) {
-            Some((_, field)) => Call::check(field.guards.or(&self.object.guards).check(ctx)),
+            Some((_, field)) => Call::check(field.guards.check(ctx)),
             None => Call::refuse(ctx),
         }
     }
@@ -126,8 +138,7 @@ impl<'a> NamedObject<'a> {
 
     /// Asks the guards of the query object, which are for its entities as well.
     pub(crate) fn guard_entities(self, ctx: &'a Context<'a>) -> Option<Call<'a>> {
-        let guards = &self.object.guards;
-        (!guards.is_empty()).then(|| Call::check(guards.check(ctx)))
+        (!self.object.guards.is_empty()).then(|| self.guard(OBJECT_GUARD, ctx))
     }
 
     /// Asks the one resolver of a schema for all entities of a request.

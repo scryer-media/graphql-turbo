@@ -207,9 +207,20 @@ macro_rules! impl_guard {
     () => {
         /// Add a guard, which is asked before the arguments are read and the
         /// resolver runs. With more than one, all of them have to agree.
+        ///
+        /// The guards of the type that has the field are asked before, and have to agree
+        /// as well. [`skip_object_guard`](Self::skip_object_guard) leaves them out.
         #[inline]
         pub fn guard(mut self, guard: impl $crate::Guard + Send + Sync + 'static) -> Self {
             self.guards.push(guard);
+            self
+        }
+
+        /// Do not ask the guards of the type that has the field before this one. Those of
+        /// the field itself are asked. Without any, everyone may have the field.
+        #[inline]
+        pub fn skip_object_guard(mut self) -> Self {
+            self.skip_object_guard = true;
             self
         }
     };
@@ -220,7 +231,8 @@ macro_rules! impl_guard_of_fields {
         /// Add a guard for the fields, which is asked before the arguments of one are
         /// read and its resolver runs. With more than one, all of them have to agree.
         ///
-        /// A field with a guard of its own has that one instead.
+        /// The guards of a field itself are asked after these, and have to agree as well.
+        /// `skip_object_guard` on a field leaves these out for it.
         #[inline]
         pub fn guard(mut self, guard: impl $crate::Guard + Send + Sync + 'static) -> Self {
             self.guards.push(guard);

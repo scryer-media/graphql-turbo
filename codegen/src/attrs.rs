@@ -97,6 +97,10 @@ fn elsewhere(name: &str) -> Option<&'static str> {
             "It is for an argument, or for a field of an input object"
         }
         "guard" => "It is for a resolver, or for a field of a struct with `SimpleObject`",
+        "skip_object_guard" => {
+            "It is for a field whose object has a guard: a resolver, or a field of a struct with \
+             `SimpleObject`"
+        }
         "batch" => "It is for a method of an `#[Object]` or a `#[ComplexObject]`",
         _ => return None,
     })

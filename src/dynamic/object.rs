@@ -71,7 +71,7 @@ pub struct Object {
     pub(crate) directives: Vec<Directive>,
     cache_control: CacheControl,
     requires_scopes: Vec<Text>,
-    /// Those of the fields that have none, and of the resolver of the entities.
+    /// Those that are for each of the fields, and for the resolver of the entities.
     pub(super) guards: Guards,
 }
 

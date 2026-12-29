@@ -17,7 +17,7 @@ use crate::{
     output_type::OutputType,
     resolver::{Arguments, output_type, register_args},
     schema_only, static_desc,
-    table::{Sent, check, located, name_of, read_args, sent_pair_alone},
+    table::{Sent, ask, check, located, name_of, read_args, sent_pair_alone},
     utils::{
         GeneratorResult, Named, Names, allow_async, allow_signatures, description_if_any,
         extract_input_args, gen_complexity, gen_directive_calls, get_cfg_attrs, get_crate_path,
@@ -64,6 +64,8 @@ pub fn generate(
 
     let mut subscribes = Vec::new();
     let mut slots = Vec::new();
+    // Those of them that the guard of the type is not for.
+    let mut skips = Vec::new();
     let mut schema_fields = Vec::new();
     let mut sent = Sent::default();
     // The table's fields, `None` once something needs code.
@@ -219,7 +221,7 @@ pub fn generate(
             } else {
                 sent_pair_alone(&crate_name, at)
             };
-            let subscribe = match field.guard.as_ref().or(subscription_args.guard.as_ref()) {
+            let subscribe = match &field.guard {
                 Some(guard) => {
                     // Who is refused is not told what is wrong with the arguments, but for
                     // those that the guard asks for.
@@ -269,6 +271,9 @@ pub fn generate(
                     #subscribe
                 }
             });
+            if field.skip_object_guard {
+                skips.push(Literal::usize_unsuffixed(slots.len()));
+            }
             slots.push(name_of(&field_name, &cfg_attrs));
 
             remove_graphql_attrs(&mut method.attrs);
@@ -287,8 +292,26 @@ pub fn generate(
 
     let subscribe = (mode == Mode::Full).then(|| {
         let sent = sent.prove(&crate_name);
-        code! {[crate_name, sent; slots, subscribes]
+        // The library asks it before anything here is called.
+        let guard = subscription_args.guard.as_ref().map(|guard| {
+            let ask = ask(&crate_name, guard);
+            code! {[crate_name, ask; skips]
+                const FIELDS: #crate_name::__private::SubscriptionTable =
+                    #crate_name::__private::SubscriptionTable::guarded(Self::NAMES, &[#(#skips),*]);
+
+                fn guard<'__gql>(
+                    &'__gql self,
+                    _: ::std::primitive::u16,
+                    __ctx: &'__gql #crate_name::Context<'__gql>,
+                ) -> #crate_name::__private::Call<'__gql> {
+                    #ask
+                }
+            }
+        });
+        code! {[crate_name, sent, guard; slots, subscribes]
             const NAMES: &'static [&'static ::std::primitive::str] = &[#(#slots),*];
+
+            #guard
 
             fn subscribe<'__gql>(
                 &'__gql self,

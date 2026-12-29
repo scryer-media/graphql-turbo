@@ -12,7 +12,7 @@ use crate::{
     code::code,
     entry::Object,
     static_desc,
-    table::{ObjectImpl, Table, object_name},
+    table::{FieldGuard, ObjectImpl, Table, object_name},
     utils::{
         GeneratorResult, Named, description_if_any, gen_directive_calls, get_crate_path, member,
         type_name_of,
@@ -66,7 +66,7 @@ pub fn generate(object_args: &args::MergedObject, mode: Mode) -> GeneratorResult
     let mut table = Table::new(&crate_name, mode);
     for (number, field) in s.fields.iter().enumerate().rev() {
         let member = member(&field.ident, number);
-        table.part(quote!(&self.#member));
+        table.part(quote!(&self.#member), FieldGuard::default());
     }
     let name = object_name(&crate_name, object_args.name_type, &type_name);
     let impls = ObjectImpl {
