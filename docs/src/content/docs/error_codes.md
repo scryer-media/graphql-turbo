@@ -97,7 +97,7 @@ All but `TOO_MANY_FRAGMENT_VISITS` have the `limit` in their extensions. [Limits
 | `PREFLIGHT_REQUIRED` | 400 | Any web page could have made a browser send the request. |
 | `PAYLOAD_TOO_LARGE` | 413 | The JSON or a file is too large. |
 | `TOO_MANY_JSON_VALUES` | 413 | The JSON has more values than `max_json_values` allows. |
-| `SERVER_SHUTTING_DOWN` | 503 | The server [stops](websockets.md#when-the-server-stops), and the operation came over a WebSocket or from a client that takes the responses in parts. The last part of a subscription has it as well, with the status 200. |
+| `SERVER_SHUTTING_DOWN` | 503 | The server [stops](websockets.md#when-the-server-stops), and the operation came over a WebSocket or from a client that takes the events of a subscription in parts. The last part of a subscription, or of a query with `@defer` or `@stream`, has it as well, with the status 200. |
 
 ## Uploads
 

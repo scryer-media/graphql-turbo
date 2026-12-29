@@ -7,16 +7,16 @@
 
 use std::{future::Future, time::Duration};
 
-use axum::{Router, extract::WebSocketUpgrade, http::Request, routing::any, serve::Listener};
+use axum::{
+    Router,
+    http::{Request, request::Parts},
+    routing::any,
+    serve::Listener,
+};
 use bytes::{Buf, Bytes, BytesMut};
 use futures_util::{Stream, StreamExt, stream};
-use graphql_turbo::{
-    EmptyMutation, Object, Schema, Subscription,
-    http::{ALL_WEBSOCKET_PROTOCOLS, RequestOptions},
-};
-use graphql_turbo_axum::{
-    GraphQL, GraphQLOptions, GraphQLProtocol, GraphQLSubscription, GraphQLWebSocket,
-};
+use graphql_turbo::{EmptyMutation, Object, Schema, Subscription, http::RequestOptions};
+use graphql_turbo_axum::{GraphQL, GraphQLOptions, GraphQLSubscription};
 use h2::{Reason, RecvStream, SendStream, client::SendRequest, ext::Protocol};
 use tokio::{
     io::{DuplexStream, duplex},
@@ -26,7 +26,7 @@ use tokio::{
 /// The most bytes of a message.
 const MOST: usize = 4 * 1024;
 
-/// The service of this crate, and a handler that has axum accept the socket.
+/// The service of this crate, and a handler that starts the connection with it.
 const PATHS: [&str; 2] = ["/ws", "/own"];
 
 struct Query;
@@ -97,21 +97,11 @@ async fn soon<T>(what: &str, future: impl Future<Output = T>) -> T {
 async fn connect() -> (SendRequest<Bytes>, mpsc::UnboundedReceiver<()>) {
     let (dropped, ended) = mpsc::unbounded_channel();
     let schema = Schema::new(Query, EmptyMutation, Events(dropped)).unwrap();
-    let own = schema.clone();
-    let handler = move |protocol: GraphQLProtocol, upgrade: WebSocketUpgrade| {
-        let options = RequestOptions::default().max_json_size(MOST);
-        async move {
-            upgrade
-                .protocols(ALL_WEBSOCKET_PROTOCOLS)
-                .on_upgrade(move |socket| {
-                    GraphQLWebSocket::new(socket, own, protocol)
-                        .request_options(&options)
-                        .serve()
-                })
-        }
-    };
+    let subscriptions = GraphQLSubscription::new(schema.clone());
+    let own = subscriptions.clone();
+    let handler = move |parts: Parts| async move { own.start(parts).await };
     let app = Router::new()
-        .route_service("/ws", GraphQLSubscription::new(schema.clone()))
+        .route_service("/ws", subscriptions)
         .route("/own", any(handler))
         .route_service("/graphql", GraphQL::new(schema))
         .layer(GraphQLOptions(

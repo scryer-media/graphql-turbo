@@ -838,7 +838,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   has the events of a subscription in that form. A part is resolved once the one before it is taken. Such a
   response has `Cache-Control: no-store`, and only the headers that were set up to its first
   part. `MultipartResponseOptions` holds for these as well: the client passes over a part
-  with `{}`. All other clients, `deferSpec=20220824` among them, and batches have one
+  with `{}`. So does `RequestOptions::shutdown`: the last part of a server that stops has the
+  error `SERVER_SHUTTING_DOWN` for each part that is missing, and a new request is answered in
+  one response. All other clients, `deferSpec=20220824` among them, and batches have one
   response.
   `graphql-turbo-axum` and `graphql-turbo-actix-web` have a feature `incremental-delivery`
   that turns on the one of `graphql-turbo`.

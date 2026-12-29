@@ -28,7 +28,7 @@ use crate::{
 };
 
 /// How long the id of an operation can be. Each message of it has the id again.
-const MAX_ID: usize = 1_024;
+pub(super) const MAX_ID: usize = 1_024;
 
 /// How many messages a connection takes before it asks its operations again. A client
 /// that sends without a pause would keep them from running otherwise.

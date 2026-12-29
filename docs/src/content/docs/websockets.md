@@ -109,11 +109,19 @@ axum::serve(listener, app)
 
 From the call of `close` on, no new connection is accepted, which has the status 503, and no new operation, which has the code `SERVER_SHUTTING_DOWN`. The operations that run go on. A connection is closed with the code 1001 when it has none, and after the 10 seconds in any case. `close` is ready when all connections have ended.
 
-The same holds for a client that takes responses in parts. A new request of it has the status 503 and the same code, and is not executed. After the 10 seconds, a subscription that still runs gets a last part, and the body ends with its last boundary:
+The same holds for a client that takes the events of a subscription in parts. A new request of it has the status 503 and the same code, and is not executed. After the 10 seconds, a subscription that still runs gets a last part, and the body ends with its last boundary:
 
 ```json
 {"payload":null,"errors":[{"message":"The server is shutting down","extensions":{"code":"SERVER_SHUTTING_DOWN"}}]}
 ```
+
+With the feature `incremental-delivery`, the rest of a query with `@defer` or `@stream` has the same time. After it, the last part names everything that is missing, each with this error, and the body ends as it should:
+
+```json
+{"completed":[{"id":"0","errors":[{"message":"The server is shutting down","extensions":{"code":"SERVER_SHUTTING_DOWN"}}]}],"hasNext":false}
+```
+
+A new query of such a client is still answered, in one response with nothing left for later.
 
 The operation of a client that takes nothing ends as well, and `close` does not wait for that client. The server itself may: axum waits until each connection is closed, so put a time limit on the whole if it has to stop. A request whose response comes whole is answered as always while the server stops.
 
@@ -205,7 +213,7 @@ A client that takes nothing for the `write_timeout` gets no code: no close frame
 
 A connection behaves the same with axum and actix-web. Only `WebSocketOptions::read_buffer_size` is for axum alone, as the WebSocket library of actix-web has no such setting. It is 4 KiB: how much of a client is read at once, and what each open connection keeps for that. It is no limit for a message.
 
-With axum, a WebSocket can also be a stream of an HTTP/2 connection, beside other requests on it. Turn on the feature `http2` of `axum`, and `axum::serve` tells the clients that they can do this. The request has the method `CONNECT` then, so a route needs `route_service`, and not `get`. actix-web takes a WebSocket over HTTP/1.1 only.
+With axum, a WebSocket can also be a stream of an HTTP/2 connection, beside other requests on it. Turn on the feature `http2` of `axum`, and `axum::serve` tells the clients that they can do this. The request has the method `CONNECT` then, so a route needs `route_service`, or `any` for a handler of your own, and not `get`. actix-web takes a WebSocket over HTTP/1.1 only.
 
 When a client takes nothing for the `write_timeout`, axum closes its TCP connection. actix-web only looks at a connection again when the client takes something, so there the operations end and the TCP connection stays until the client or the system ends it, with at most about 512 KiB that wait.
 

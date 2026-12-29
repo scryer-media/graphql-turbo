@@ -109,11 +109,19 @@ axum::serve(listener, app)
 
 调用 `close` 之后，不再接受新的连接（状态 503），也不再接受新的操作（错误码 `SERVER_SHUTTING_DOWN`）。正在运行的操作继续运行。连接没有操作时以代码 1001 关闭，10 秒后则无论如何都会关闭。所有连接都结束后，`close` 完成。
 
-分部分接收响应的客户端也是如此。它的新请求得到状态 503 和相同的错误码，并且不会执行。10 秒后，仍在运行的订阅会收到最后一个部分，正文以最后的边界结束：
+分部分接收订阅事件的客户端也是如此。它的新请求得到状态 503 和相同的错误码，并且不会执行。10 秒后，仍在运行的订阅会收到最后一个部分，正文以最后的边界结束：
 
 ```json
 {"payload":null,"errors":[{"message":"The server is shutting down","extensions":{"code":"SERVER_SHUTTING_DOWN"}}]}
 ```
+
+启用特性 `incremental-delivery` 后，带有 `@defer` 或 `@stream` 的查询的其余内容也有同样的时间。之后，最后一个部分列出所有缺少的内容，每一项都带有此错误，正文正常结束：
+
+```json
+{"completed":[{"id":"0","errors":[{"message":"The server is shutting down","extensions":{"code":"SERVER_SHUTTING_DOWN"}}]}],"hasNext":false}
+```
+
+这类客户端的新查询仍会得到回答：全部内容在一个响应中，不留下任何后续内容。
 
 客户端不接收任何内容时，其操作同样会结束，`close` 也不会等待该客户端。但服务器本身可能会等待：axum 会等到每个连接都关闭，因此如果它必须停止，请为整个过程设置时间限制。服务器停止期间，一次发送完整响应的请求照常得到回答。
 
@@ -205,7 +213,7 @@ let subscriptions = GraphQLSubscription::new(schema).options(options);
 
 使用 axum 和 actix-web 时，连接的行为相同。只有 `WebSocketOptions::read_buffer_size` 仅用于 axum，因为 actix-web 的 WebSocket 库没有这项设置。它是 4 KiB：一次从客户端读取多少，也是每个打开的连接为此保留的内存。它不限制消息的长度。
 
-使用 axum 时，WebSocket 也可以是 HTTP/2 连接中的一个流，与该连接上的其他请求并存。启用 `axum` 的特性 `http2` 后，`axum::serve` 会告诉客户端可以这样做。这时请求的方法是 `CONNECT`，因此路由需要使用 `route_service`，而不是 `get`。actix-web 只接受通过 HTTP/1.1 建立的 WebSocket。
+使用 axum 时，WebSocket 也可以是 HTTP/2 连接中的一个流，与该连接上的其他请求并存。启用 `axum` 的特性 `http2` 后，`axum::serve` 会告诉客户端可以这样做。这时请求的方法是 `CONNECT`，因此路由需要使用 `route_service`，自己的处理函数则使用 `any`，而不是 `get`。actix-web 只接受通过 HTTP/1.1 建立的 WebSocket。
 
 如果客户端在 `write_timeout` 内没有接收任何内容，axum 会关闭它的 TCP 连接。actix-web 只有在客户端接收内容时才会再次查看连接，因此在那里操作会结束，而 TCP 连接会保留到客户端或系统结束它为止，其中最多约有 512 KiB 在等待。
 

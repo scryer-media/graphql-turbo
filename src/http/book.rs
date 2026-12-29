@@ -26,6 +26,7 @@ fn of_requests() -> Vec<(&'static str, Stated)> {
         conditional_get: _,
         credential_headers: _,
         etag_seed: _,
+        shutdown: _,
     } = RequestOptions::default();
     vec![
         ("max_json_size", Bytes(max_json_size)),

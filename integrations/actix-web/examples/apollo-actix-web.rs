@@ -38,6 +38,11 @@ async fn stop(place: web::Data<Place>) -> &'static str {
     ""
 }
 
+async fn stop_parts(place: web::Data<Place>) -> &'static str {
+    place.stop_parts();
+    ""
+}
+
 fn scope(place: Place) -> actix_web::Scope {
     let mut scope = web::scope(place.path);
     for (path, executor, options) in place.routes() {
@@ -67,6 +72,7 @@ fn scope(place: Place) -> actix_web::Scope {
     scope
         .app_data(web::Data::new(place.clone()))
         .route("/stop", web::post().to(stop))
+        .route("/stop-parts", web::post().to(stop_parts))
         .app_data(web::Data::new(place.gates))
         .app_data(web::Data::new(place.requests))
         .app_data(web::Data::new(place.busy))

@@ -204,10 +204,11 @@ macro_rules! rows {
             $(#[$value_setter_doc:meta])*
             fn $value_setter:ident($value_arg:ident);
         })*
-        not_reported $({
+        setting $({
             $(#[$own_doc:meta])*
             $own:ident: $own_type:ty = $own_default:expr;
-            $($(#[$own_setter_doc:meta])* fn $own_setter:ident($own_arg:ident);)?
+            $(#[$own_setter_doc:meta])*
+            fn $own_setter:ident($own_arg:ident);
         })*
         of_a_directive $({
             [$(#[$part_cfg:meta])*]
@@ -216,6 +217,7 @@ macro_rules! rows {
             $(#[$part_setter_doc:meta])*
             fn $part_setter:ident($part_arg:ident);
         })*
+        fixed $($fixed:tt)*
     ) => {
         fn rows() -> Vec<Row> {
             let both = [Limits::DEFAULT, Limits::SAFE_MAX];
@@ -233,11 +235,11 @@ macro_rules! rows {
                         vec![ErrorCode::BadUserInput],
                     ),
                 )*
-                $($(row(
+                $(row(
                     stringify!($own_setter),
                     both.map(|of| Some(of.$own)),
                     vec![],
-                ),)?)*
+                ),)*
                 $(
                     $(#[$part_cfg])*
                     row(

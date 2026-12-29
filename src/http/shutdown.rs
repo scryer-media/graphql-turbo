@@ -77,8 +77,8 @@ impl Shutdown {
     /// that it returns is awaited or not.
     ///
     /// - A request for a WebSocket is refused with the status 503. So is one whose client
-    ///   takes the responses as the parts of a `multipart/mixed` body, unless it is a `GET`,
-    ///   which has one response.
+    ///   takes the events of a subscription as the parts of a `multipart/mixed` body, unless it
+    ///   is a `GET`, which has one response.
     /// - An operation that a client starts on a WebSocket is refused with an `error` message.
     ///   The code of both is
     ///   [`SERVER_SHUTTING_DOWN`](crate::ErrorCode::ServerShuttingDown).
@@ -86,6 +86,9 @@ impl Shutdown {
     ///   has none, and after this time in any case, which ends those that are left. A
     ///   subscription often runs until then. Over HTTP its last part has the error
     ///   `SERVER_SHUTTING_DOWN`, and the body ends as it should.
+    /// - With the feature `incremental-delivery`, what `@defer` and `@stream` left for later
+    ///   has the same time. The last part then has this error for each that is missing. A new
+    ///   query is answered in one response.
     /// - A request whose response comes whole is answered as before, and the server waits for
     ///   it itself.
     ///

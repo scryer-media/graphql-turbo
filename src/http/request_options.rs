@@ -84,8 +84,8 @@ impl RequestOptions {
         }
     }
 
-    /// Let the server end the subscriptions that a client takes in parts when it stops, with
-    /// [`Shutdown::close`]. Without this, a server that waits for its requests waits until
+    /// Let the server end the subscriptions that a client takes in parts when it stops, and
+    /// what `@defer` and `@stream` left for later, with [`Shutdown::close`]. Without this, a server that waits for its requests waits until
     /// the last of these clients is gone.
     ///
     /// The client gets a last part with the error

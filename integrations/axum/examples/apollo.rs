@@ -8,7 +8,7 @@
 //! below a path of its own, with `POST /open/{gate}` and `GET /running/{gate}` for what the
 //! resolvers wait for, `GET /requests` for the number of requests that came, and `GET /busy`
 //! for the number of those that it has not begun to answer. `POST /stop` ends the WebSockets
-//! of two of the paths.
+//! of two of the paths, and `POST /stop-parts` the answers in parts of another one.
 
 use std::{error::Error, net::Ipv4Addr};
 
@@ -45,6 +45,10 @@ async fn stop(State(place): State<Place>) {
     place.stop();
 }
 
+async fn stop_parts(State(place): State<Place>) {
+    place.stop_parts();
+}
+
 fn router(place: Place) -> Router {
     let mut router = Router::new();
     for (path, executor, options) in place.routes() {
@@ -73,6 +77,7 @@ fn router(place: Place) -> Router {
     }
     router
         .route("/stop", post(stop))
+        .route("/stop-parts", post(stop_parts))
         .with_state(place.clone())
         .route("/open/{gate}", post(open))
         .route("/running/{gate}", get(running))

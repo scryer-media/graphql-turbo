@@ -18,6 +18,10 @@ pub struct MultipartOptions {
     pub(crate) max_file_size: Option<usize>,
     pub(crate) max_num_files: Option<usize>,
     pub(crate) max_upload_size: Option<usize>,
+    #[cfg_attr(
+        feature = "tempfile",
+        allow(dead_code, reason = "the files are on the disk with the feature")
+    )]
     pub(crate) max_upload_memory: Option<usize>,
     pub(crate) max_num_parts: usize,
     pub(crate) max_header_size: usize,

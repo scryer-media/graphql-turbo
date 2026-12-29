@@ -572,15 +572,11 @@ pub async fn test_query_with_defer_over_websocket() {
     let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let query = "{ value ... @defer { other @stream } }";
     for (protocol, start, next) in [
-        (WebSocketProtocols::GraphQLWS, "subscribe", "next"),
-        (
-            WebSocketProtocols::SubscriptionsTransportWS,
-            "start",
-            "data",
-        ),
+        (WebSocketProtocols::GraphqlTransportWs, "subscribe", "next"),
+        (WebSocketProtocols::GraphqlWs, "start", "data"),
     ] {
         let (mut tx, rx) = mpsc::unbounded();
-        let mut stream = http::WebSocket::new(schema.clone(), rx, protocol);
+        let mut stream = Socket::new(schema.clone(), rx, protocol);
         tx.send(r#"{"type":"connection_init"}"#.to_owned())
             .await
             .unwrap();

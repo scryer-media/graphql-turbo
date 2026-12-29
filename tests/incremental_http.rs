@@ -23,7 +23,7 @@ use graphql_turbo::{
     AnyExecutor, Context, Data, EmptyMutation, EmptySubscription, Executor, Object, Request,
     Response, Schema, Subscription,
     http::{HttpResponse, IncomingRequest, RequestHead, RequestOptions, ResponseBody},
-    runtime::{FutureObj, Spawn, SpawnError, Timer},
+    runtime::{FutureObj, Runtime, Spawn, SpawnError, Timer},
 };
 use serde_json::{Value as Json, json};
 use tokio::sync::Semaphore;
@@ -166,31 +166,36 @@ async fn ask(
     etag: Option<&str>,
     body: String,
 ) -> HttpResponse<ResponseBody> {
-    let head = RequestHead {
-        method,
-        query,
-        authority: None,
-        headers: [
-            ("accept", accept),
-            ("content-type", "application/json"),
-            ("if-none-match", etag.unwrap_or("\"none\"")),
-        ],
-    };
     let options = RequestOptions::default().conditional_get(true);
+    ask_with(options, executor, (method, query), accept, etag, body).await
+}
+
+async fn ask_with(
+    options: RequestOptions,
+    executor: AnyExecutor,
+    (method, query): (&str, &str),
+    accept: &str,
+    etag: Option<&str>,
+    body: String,
+) -> HttpResponse<ResponseBody> {
+    let headers = [
+        ("accept", accept),
+        ("content-type", "application/json"),
+        ("if-none-match", etag.unwrap_or("\"none\"")),
+    ];
+    let head = RequestHead::new(method, query, headers);
     let body = || stream::iter([Ok(body.into())]).boxed();
-    let exchange = match IncomingRequest::new(&head, options, body) {
-        Ok(request) => request.exchange().await,
+    let runtime = Runtime::new(Never, Never);
+    let response = match IncomingRequest::new(&head, options, &runtime, body) {
+        Ok(request) => {
+            let set_data = |data: &mut Data| {
+                data.insert("me".to_owned());
+            };
+            request.respond(executor, set_data).await
+        }
         Err(refusal) => Err(refusal),
     };
-    match exchange {
-        Ok(mut exchange) => {
-            exchange.data_mut().for_each(|data: &mut Data| {
-                data.insert("me".to_owned());
-            });
-            exchange.execute(executor, Never, Never).await
-        }
-        Err(refusal) => refusal.to_http(),
-    }
+    response.unwrap_or_else(|refusal| refusal.to_http())
 }
 
 /// [`ask`], if the head does not wait.
@@ -746,29 +751,32 @@ mod timers {
     use std::time::Duration;
 
     use bytes::Bytes;
-    use graphql_turbo::{
-        http::{DEFAULT_KEEPALIVE_INTERVAL, DEFAULT_WRITE_TIMEOUT, MultipartResponseOptions},
-        runtime::{TokioSpawner, TokioTimer},
+    use graphql_turbo::http::{
+        DEFAULT_KEEPALIVE_INTERVAL, DEFAULT_WRITE_TIMEOUT, MultipartResponseOptions, Shutdown,
     };
 
     use super::*;
 
     const HEADER: &str = "\r\nContent-Type: application/json; charset=utf-8\r\n\r\n";
 
-    async fn body(work: &Work, options: MultipartResponseOptions) -> BoxStream<'static, Bytes> {
-        let head = RequestHead {
-            method: "POST",
-            query: "",
-            authority: None,
-            headers: [("accept", ACCEPT), ("content-type", "application/json")],
-        };
-        let query = json!({ "query": "{ id ... @defer { slow } }" }).to_string();
+    async fn respond(
+        work: &Work,
+        options: RequestOptions,
+        accept: &str,
+        query: &str,
+    ) -> HttpResponse<ResponseBody> {
+        let headers = [("accept", accept), ("content-type", "application/json")];
+        let head = RequestHead::new("POST", "", headers);
+        let query = json!({ "query": query }).to_string();
         let body = || stream::iter([Ok(query.into())]).boxed();
+        let request = IncomingRequest::new(&head, options, &Runtime::tokio(), body);
+        let response = request.ok().unwrap().respond(schema(work), |_| {}).await;
+        response.ok().unwrap()
+    }
+
+    async fn body(work: &Work, options: MultipartResponseOptions) -> BoxStream<'static, Bytes> {
         let options = RequestOptions::default().multipart_response(options);
-        let request = IncomingRequest::new(&head, options, body).ok().unwrap();
-        let exchange = request.exchange().await.ok().unwrap();
-        let (spawner, timer) = (TokioSpawner::default(), TokioTimer::default());
-        let response = exchange.execute(schema(work), spawner, timer).await;
+        let response = respond(work, options, ACCEPT, "{ id ... @defer { slow } }").await;
         match response.into_body() {
             ResponseBody::Stream(pieces) => pieces,
             ResponseBody::Full(body) => panic!("{}", String::from_utf8_lossy(&body)),
@@ -814,5 +822,124 @@ mod timers {
         tokio::time::sleep(DEFAULT_WRITE_TIMEOUT * 2 + Duration::from_millis(1)).await;
         assert_eq!(Arc::strong_count(&work.alive), 1);
         assert_eq!(pieces.next().await, None);
+    }
+
+    const TIMEOUT: Duration = Duration::from_secs(10);
+
+    /// Like a subscription, as the server would wait for the end of the body.
+    #[tokio::test(start_paused = true)]
+    async fn a_server_that_stops_ends_what_is_left() {
+        let query = r#"{
+            id
+            done: node { ... @defer(label: "done") { id } }
+            node { ... @defer(label: "a") { slow } ... @defer(label: "b") { other: slow } }
+        }"#;
+        for write_timeout in [None, Some(DEFAULT_WRITE_TIMEOUT)] {
+            let (work, shutdown) = (Work::new(), Shutdown::default());
+            let parts = MultipartResponseOptions::default()
+                .keepalive_interval(None)
+                .write_timeout(write_timeout);
+            let options = RequestOptions::default()
+                .multipart_response(parts)
+                .shutdown(&shutdown);
+            let mut body = Body::of(respond(&work, options, ACCEPT, query).await);
+            let first = body.part();
+            let labels: Vec<_> = all(&[first], "pending");
+            let labels: Vec<_> = labels.iter().map(|part| part["label"].clone()).collect();
+            assert_eq!(labels, ["done", "a", "b"]);
+            assert_eq!(all(&[body.part()], "completed"), [json!({ "id": "0" })]);
+            assert!(body.piece().is_none());
+            assert!(Arc::strong_count(&work.alive) > 1);
+
+            let start = tokio::time::Instant::now();
+            let (piece, ()) = tokio::join!(body.0.next(), shutdown.close(TIMEOUT));
+            assert_eq!(start.elapsed(), TIMEOUT);
+            assert_eq!(Arc::strong_count(&work.alive), 1);
+            let (rest, is_over) = body.sent();
+            assert!(is_over);
+            let last = String::from_utf8(piece.unwrap().to_vec()).unwrap() + &rest;
+            let last = last.strip_suffix("\r\n-----\r\n").unwrap();
+            let error = json!({
+                "message": "The server is shutting down",
+                "extensions": { "code": "SERVER_SHUTTING_DOWN" },
+            });
+            assert_eq!(
+                payload(last.strip_prefix("\r\n").unwrap()),
+                json!({
+                    "completed": [
+                        { "id": "1", "errors": [error] },
+                        { "id": "2", "errors": [error] },
+                    ],
+                    "hasNext": false,
+                })
+            );
+        }
+    }
+
+    /// The server waits for the head of a response itself. What comes after it is cut.
+    #[tokio::test(start_paused = true)]
+    async fn a_server_that_stops_before_the_first_part() {
+        for (query, deferred) in [
+            ("{ slow }", false),
+            ("{ slow ... @defer { later: slow } }", true),
+        ] {
+            let (work, shutdown) = (Work::new(), Shutdown::default());
+            let options = RequestOptions::default().shutdown(&shutdown);
+            let stop = async {
+                shutdown.close(TIMEOUT).await;
+                // Nothing waits for the operation, and its resolver goes on.
+                work.gate.add_permits(1);
+            };
+            let response = respond(&work, options, ACCEPT, query);
+            let (response, ()) = tokio::join!(response, stop);
+            if deferred {
+                let payloads = Body::of(response).payloads();
+                assert_eq!(payloads.len(), 2);
+                assert_eq!(payloads[0]["data"], json!({ "slow": "slow" }));
+                let code = &payloads[1]["completed"][0]["errors"][0]["extensions"]["code"];
+                assert_eq!(code, "SERVER_SHUTTING_DOWN");
+                assert_eq!(payloads[1]["hasNext"], false);
+                assert_eq!(work.calls("slow"), 1);
+            } else {
+                assert_eq!(whole(response), json!({ "data": { "slow": "slow" } }));
+            }
+        }
+    }
+
+    /// There is one response, which the server waits for itself.
+    #[tokio::test(start_paused = true)]
+    async fn a_server_that_stops_leaves_nothing_for_later() {
+        let (work, shutdown) = (Work::new(), Shutdown::default());
+        let options = RequestOptions::default().shutdown(&shutdown);
+        shutdown.close(TIMEOUT).await;
+        let both = format!("{ACCEPT_EVENTS}, {ACCEPT}");
+        for accept in [ACCEPT, &both] {
+            let query = "{ id ... @defer { other: id } }";
+            let response = respond(&work, options.clone(), accept, query).await;
+            assert_eq!(response.status(), 200);
+            assert_eq!(whole(response), json!({ "data": { "id": 1, "other": 1 } }));
+
+            let query = "subscription { numbers }";
+            let response = respond(&work, options.clone(), accept, query).await;
+            assert_eq!(response.status(), 503, "{accept}");
+            let code = &whole(response)["errors"][0]["extensions"]["code"];
+            assert_eq!(code, "SERVER_SHUTTING_DOWN");
+        }
+    }
+
+    /// Its events have the last part of any subscription.
+    #[tokio::test(start_paused = true)]
+    async fn a_server_that_stops_ends_the_events_of_a_client_with_both_forms() {
+        let (work, shutdown) = (Work::new(), Shutdown::default());
+        let options = RequestOptions::default().shutdown(&shutdown);
+        let accept = format!("{ACCEPT}, {ACCEPT_EVENTS}");
+        let response = respond(&work, options, &accept, "subscription { never }").await;
+        shutdown.close(TIMEOUT).await;
+        // The task ends the operation, and the body has what is left.
+        let events = events(response);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0]["payload"], Json::Null);
+        let code = &events[0]["errors"][0]["extensions"]["code"];
+        assert_eq!(code, "SERVER_SHUTTING_DOWN");
     }
 }

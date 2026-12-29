@@ -264,6 +264,11 @@ export class Server {
     await this.#ask("/stop", { method: "POST" });
   }
 
+  /** Ends the answers in parts of `/parts-end`, as a server does that stops. */
+  async stopParts() {
+    await this.#ask("/stop-parts", { method: "POST" });
+  }
+
   /** Ends what a test has begun. */
   leave() {
     for (const results of this.observed.splice(0)) results.stop();

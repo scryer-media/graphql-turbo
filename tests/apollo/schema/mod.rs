@@ -28,8 +28,7 @@ use graphql_turbo::{
     Value,
     extensions::{Extension, ExtensionContext, ExtensionFactory, NextExecute},
     http::{
-        MultipartOptions, MultipartResponseOptions, RequestOptions, WebSocketOptions,
-        WebSocketShutdown,
+        MultipartOptions, MultipartResponseOptions, RequestOptions, Shutdown, WebSocketOptions,
     },
 };
 use tokio::sync::watch;
@@ -254,9 +253,11 @@ pub struct Place {
     pub busy: Busy,
     schemas: Schemas,
     /// Ends the WebSockets of `/ws-stops` once their operations are done.
-    stops: WebSocketShutdown,
+    stops: Shutdown,
     /// Ends those of `/ws-ends` at once.
-    ends: WebSocketShutdown,
+    ends: Shutdown,
+    /// Ends the operations of `/parts-end` at once.
+    parts_end: Shutdown,
 }
 
 /// The schemas of one kind.
@@ -273,7 +274,7 @@ struct Schemas {
 
 impl Place {
     /// The paths with GraphQL, and what is there.
-    pub fn routes(&self) -> [(&'static str, AnyExecutor, RequestOptions); 8] {
+    pub fn routes(&self) -> [(&'static str, AnyExecutor, RequestOptions); 9] {
         let options = RequestOptions::default;
         let parts = |parts| options().multipart_response(parts);
         let times = MultipartResponseOptions::default;
@@ -307,6 +308,11 @@ impl Place {
                 "/write-timeout",
                 usual.clone(),
                 parts(times().write_timeout(Duration::from_millis(100))),
+            ),
+            (
+                "/parts-end",
+                usual.clone(),
+                options().shutdown(&self.parts_end),
             ),
         ]
     }
@@ -343,6 +349,11 @@ impl Place {
         drop(self.stops.close(Duration::from_secs(3_600)));
         drop(self.ends.close(Duration::ZERO));
     }
+
+    /// Stops the operations of `/parts-end` whose clients take the responses in parts.
+    pub fn stop_parts(&self) {
+        drop(self.parts_end.close(Duration::ZERO));
+    }
 }
 
 /// The limits for a request with this in its header `x-limits`.
@@ -359,8 +370,9 @@ pub fn places() -> Result<[Place; 2], Box<dyn Error>> {
         gates,
         requests: Requests::default(),
         busy: Busy::default(),
-        stops: WebSocketShutdown::default(),
-        ends: WebSocketShutdown::default(),
+        stops: Shutdown::default(),
+        ends: Shutdown::default(),
+        parts_end: Shutdown::default(),
         schemas,
     };
     let (one, other) = (Gates::default(), Gates::default());

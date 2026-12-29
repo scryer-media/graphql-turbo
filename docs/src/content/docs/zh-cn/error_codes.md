@@ -97,7 +97,7 @@ assert_eq!(ErrorCode::from_wire("QUERY_TOO_DEEP"), Some(ErrorCode::QueryTooDeep)
 | `PREFLIGHT_REQUIRED` | 400 | 任何网页都可能让浏览器发送了这个请求。 |
 | `PAYLOAD_TOO_LARGE` | 413 | JSON 或某个文件太大。 |
 | `TOO_MANY_JSON_VALUES` | 413 | JSON 中的值多于 `max_json_values` 所允许的数量。 |
-| `SERVER_SHUTTING_DOWN` | 503 | 服务器正在[停止](websockets.md#服务器停止时)，而操作来自 WebSocket 或分部分接收响应的客户端。订阅的最后一个部分也有此错误码，状态为 200。 |
+| `SERVER_SHUTTING_DOWN` | 503 | 服务器正在[停止](websockets.md#服务器停止时)，而操作来自 WebSocket 或分部分接收订阅事件的客户端。订阅的最后一个部分，以及带有 `@defer` 或 `@stream` 的查询的最后一个部分也有此错误码，状态为 200。 |
 
 ## 上传
 

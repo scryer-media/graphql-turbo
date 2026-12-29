@@ -30,7 +30,7 @@ import { clientBehaviour } from "./cases/client.js";
 import { errors } from "./cases/errors.js";
 import { exchange } from "./cases/exchange.js";
 import { forms } from "./cases/forms.js";
-import { incrementalKeepalive, withHalfClosed, withoutParts } from "./cases/keepalive.js";
+import { incrementalKeepalive, stopped, withHalfClosed, withoutParts } from "./cases/keepalive.js";
 import { http2, http2Parts } from "./cases/http2.js";
 import { limits } from "./cases/limits.js";
 import { order } from "./cases/order.js";
@@ -55,7 +55,7 @@ const ALWAYS = [subscriptions, uploads];
 const HTTP1 = [uploadBytes, webSockets, exchange, limits, values];
 const INCREMENTAL = [
   ...[forms, order, errors, text, clientBehaviour],
-  ...[incrementalKeepalive, uploadsInParts],
+  ...[incrementalKeepalive, uploadsInParts, stopped],
 ];
 
 /** Has the cases hold for both schemas of a program. */
