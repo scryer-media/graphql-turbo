@@ -475,10 +475,12 @@ macro_rules! limit_table {
                 /// takes for input objects, by the size of their Rust type.
                 ///
                 /// What a request brings itself comes on top of the limit: one value for each byte
-                /// of the text of its query, and the values of its variables, once. A value takes a
-                /// byte of the query at least, so a request may read what is written there once,
-                /// however low the limit is. The length is known, while the values would have to be
-                /// counted. A request with only the hash of its query brings no text.
+                /// of the text of its query, and the values of its variables, once. A value that is
+                /// written in the query takes a byte at least, so there are never more of them than
+                /// that. The length is known, while the values would have to be counted. What is not
+                /// written there is of the limit, such as the defaults of an input object and the
+                /// memory that a large one takes. A request with only the hash of its query brings no
+                /// text.
                 ///
                 /// The check of the variables and the validation count what they go through, each
                 /// for itself and up to the same number; the validation counts

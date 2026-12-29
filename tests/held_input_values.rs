@@ -34,10 +34,21 @@ impl Calls {
     }
 }
 
+/// Each has a hundred numbers, although nothing is written of them.
+#[derive(InputObject)]
+struct Large {
+    #[graphql(default_with = "[0; 100].to_vec()")]
+    numbers: Vec<i32>,
+}
+
 struct Node;
 
 #[Object]
 impl Node {
+    async fn large(&self, of: Vec<Large>) -> usize {
+        of.iter().map(|it| it.numbers.len()).sum()
+    }
+
     async fn plus(&self, by: i32) -> i32 {
         by
     }
@@ -187,6 +198,34 @@ async fn what_a_request_brings_comes_on_top_of_the_limit() {
     for (values, code) in [(most, None), (most + 1, refused)] {
         let request = Request::new(TWO_LISTS);
         assert_eq!(hold_two(&schema, request, values).await, code, "{values}");
+    }
+}
+
+/// A resolver that does not wait gives its values back before the next one is called.
+#[tokio::test]
+async fn resolvers_that_do_not_wait_have_the_same_room_in_turn() {
+    let schema = build().limit_input_values(LOW).finish().unwrap();
+    let refused = Some(ErrorCode::TooManyInputValues);
+    for (field, code) in [("sum", None), ("sumLater", refused)] {
+        let query = format!(
+            "query($of: [Int!]!) {{ nodes(n: 1) {{ a: {field}(of: $of) b: {field}(of: $of) }} }}"
+        );
+        assert_eq!(
+            hold_two(&schema, Request::new(query), 101).await,
+            code,
+            "{field}"
+        );
+    }
+}
+
+/// The query says nothing of the defaults that are filled in.
+#[tokio::test]
+async fn what_is_not_written_in_the_query_is_of_the_limit() {
+    let query = "{ nodes(n: 1) { large(of: [{} {} {} {}]) } }";
+    let refused = Some(ErrorCode::TooManyInputValues);
+    for (limit, expected) in [(LOW, refused), (1_000, None)] {
+        let schema = build().limit_input_values(limit).finish().unwrap();
+        assert_eq!(code(&schema.execute(query).await), expected, "{limit}");
     }
 }
 
