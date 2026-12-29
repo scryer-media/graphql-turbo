@@ -3,14 +3,7 @@
 
 use time::Date;
 
-use crate::{
-    DateError, InputValueResult, ScalarType, Value,
-    resolver_utils::{Returned, View},
-    types::{
-        ShortScalar,
-        native::{native_scalar, parse_as},
-    },
-};
+use crate::{DateError, types::native::converted_scalar};
 
 impl TryFrom<Date> for crate::Date {
     type Error = DateError;
@@ -33,43 +26,7 @@ impl TryFrom<crate::Date> for Date {
     }
 }
 
-/// The date itself, or an error if it has no year of four digits.
-fn view(date: Date) -> View<'static> {
-    match crate::Date::try_from(date) {
-        Ok(date) => View::short(ShortScalar::Date(date)),
-        Err(err) => View::error(crate::Error::from(err)),
-    }
-}
-
-native_scalar!(Date as crate::Date);
-
-impl ScalarType for Date {
-    const LOOKS: bool = true;
-
-    fn parse(value: Value) -> InputValueResult<Self> {
-        Self::parse_ref(&value)
-    }
-
-    fn parse_ref(value: &Value) -> InputValueResult<Self> {
-        parse_as::<crate::Date, _>(value)
-    }
-
-    fn to_value(&self) -> Value {
-        self.try_to_value(None).unwrap_or_default()
-    }
-
-    fn try_to_value(&self, _name: Option<&str>) -> crate::Result<Value> {
-        Ok(crate::Date::try_from(*self)?.into())
-    }
-
-    fn scalar_view(&self) -> View<'_> {
-        view(*self)
-    }
-
-    fn into_scalar_returned<'a>(self, _name: Option<&str>) -> Returned<'a> {
-        Returned::view(view(self))
-    }
-}
+converted_scalar!(Date as Date);
 
 #[cfg(test)]
 mod tests {

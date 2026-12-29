@@ -1,16 +1,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
-#[cfg(feature = "chrono")]
-use chrono::{Datelike, FixedOffset, NaiveDate, NaiveTime, Timelike};
-
 /// The longest text there is, with its quotes: that of the longest `Duration`,
 /// `"P213503982334600DT23H59M59.999999999S"`.
 const MAX: usize = 39;
 
 /// Writes dates and other short scalars as a JSON string. Responses have many of
-/// them, and `chrono` takes several times as long, since it can write them in any
-/// format.
+/// them, and a crate that can write them in any format takes several times as long.
 pub(crate) struct ShortText {
     text: [u8; MAX],
     len: usize,
@@ -46,14 +42,6 @@ impl ShortText {
         self.as_str()?.strip_prefix('"')?.strip_suffix('"')
     }
 
-    #[cfg(feature = "chrono")]
-    pub(crate) fn date(&mut self, date: NaiveDate) {
-        match u32::try_from(date.year()) {
-            Ok(year) => self.year_month_day(year, date.month(), date.day()),
-            Err(_) => self.ok = false,
-        }
-    }
-
     pub(crate) fn year_month_day(&mut self, year: u32, month: u32, day: u32) {
         if year >= 10_000 {
             self.ok = false;
@@ -62,11 +50,6 @@ impl ShortText {
         let ([a, b], [c, d]) = (digits(year / 100), digits(year % 100));
         let ([e, f], [g, h]) = (digits(month), digits(day));
         self.put([a, b, c, d, b'-', e, f, b'-', g, h]);
-    }
-
-    #[cfg(feature = "chrono")]
-    pub(crate) fn time(&mut self, time: NaiveTime) {
-        self.hour_minute_second(time.hour(), time.minute(), time.second(), time.nanosecond());
     }
 
     pub(crate) fn hour_minute_second(&mut self, hour: u32, minute: u32, second: u32, nanos: u32) {
@@ -96,9 +79,15 @@ impl ShortText {
         }
     }
 
-    #[cfg(feature = "chrono")]
-    pub(crate) fn offset(&mut self, offset: FixedOffset) {
-        self.offset_seconds(offset.local_minus_utc());
+    /// A point and six digits, or nine if the last three are not all zero.
+    #[cfg(feature = "time")]
+    pub(crate) fn long_fraction(&mut self, nanos: u32) {
+        self.push(b'.');
+        self.thousands(nanos / 1_000_000);
+        self.thousands(nanos / 1000 % 1000);
+        if !nanos.is_multiple_of(1000) {
+            self.thousands(nanos % 1000);
+        }
     }
 
     /// The offset from UTC, of whole minutes.
@@ -114,21 +103,6 @@ impl ShortText {
             self.number(value / 10);
         }
         self.push(b'0' + (value % 10) as u8);
-    }
-
-    /// A point and the digits up to the last that is not zero, one at least.
-    #[cfg(feature = "time")]
-    pub(crate) fn shortest_fraction(&mut self, nanos: u32) {
-        self.push(b'.');
-        let (mut rest, mut unit) = (nanos, 100_000_000);
-        loop {
-            self.push(b'0' + (rest / unit % 10) as u8);
-            rest %= unit;
-            if rest == 0 {
-                break;
-            }
-            unit /= 10;
-        }
     }
 
     fn thousands(&mut self, value: u32) {

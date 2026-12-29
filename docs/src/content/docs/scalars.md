@@ -24,7 +24,7 @@ Use the tables below to check the JSON representation and accepted input format 
 | `Char` | `"ä"` | Text of one Unicode character. | — |
 | `IpAddr` | `"127.0.0.1"`, `"::1"` | An address of IPv4 or IPv6. | [en.wikipedia.org](https://en.wikipedia.org/wiki/IP_address) |
 
-A time has none, three, six or nine digits after the point in a response, and an offset of zero is `Z`.
+A response has one text for a `DateTime`, a `LocalTime` and a `LocalDateTime`, whatever the type in Rust. Within what their pages allow, the library always writes the digits after the point in groups of three, none, three, six or nine, and an offset of zero as `Z`. An argument may have any number of digits up to nine, and `+00:00`.
 
 ## With a feature of the crate
 
@@ -33,11 +33,10 @@ A time has none, three, six or nine digits after the point in a response, and an
 | `BigInt` | `"12345678901234567890"` | Text of an integer. An argument may be a number if it fits in 64 bits. At most 4,096 digits: `limit_big_number_digits`. | — | `big-numbers` |
 | `BigDecimal` | `"19.90"` | Text of a decimal number, with the zeros at its end. An argument may have an exponent, or be an integer that fits in 64 bits. The same limit. | — | `big-numbers` |
 | `Decimal` | `"19.90"` | Text of a decimal number of up to 28 digits. An argument may be a number. | — | `decimal` |
-| `NaiveDateTime` | `"2024-02-29T12:30:00.500"` | A date and a time without an offset. | — | `chrono` |
-| `LocalDateTime` | `"2024-02-29T12:30:00.5"` | A date and a time without an offset. The point and a digit after it have to be there. | — | `time` |
-| `ZonedDateTime` | `"2024-02-29T12:30:00+01:00[Europe/Vienna]"` | A date and a time with an offset and a time zone. | [datatracker.ietf.org](https://datatracker.ietf.org/doc/html/rfc8536) | `jiff` |
+| `LocalDateTime` | `"2024-02-29T12:30:00.500"` | A `DateTime` without the offset, with the same limits. | [scalars.graphql.org](https://scalars.graphql.org/chillicream/local-date-time.html) | `time`, `jiff`, `chrono` |
+| `ZonedDateTime` | `"2024-02-29T12:30:00+01:00[Europe/Vienna]"` | A date and a time with an offset and a time zone. The digits after the point end with the last that is not zero. | [datatracker.ietf.org](https://datatracker.ietf.org/doc/html/rfc8536) | `jiff` |
 | `Span` | `"P1Y2M10DT2H30M"` | ISO 8601, with years and months, and `-` in front if it is negative. | [scalars.graphql.org](https://scalars.graphql.org/chillicream/duration.html) | `jiff` |
-| `TimeZone` | `"Europe/Vienna"` | The name of a time zone of the IANA. | [iana.org](http://www.iana.org/time-zones) | `chrono-tz` |
+| `TimeZone` | `"Europe/Vienna"` | The name of a time zone of the IANA. | [iana.org](http://www.iana.org/time-zones) | `jiff`, `chrono-tz` |
 | `Url` | `"https://example.com/"` | An absolute URL. The answer has the normal form of it. | [url.spec.whatwg.org](https://url.spec.whatwg.org/) | `url` |
 | `StringNumber` | `"100"` | Text of a number of the Rust type in it. | — | `string_number` |
 | `Upload` | `null` | A file of a multipart request, which has `null` in its place in the variables. Only for arguments. | [github.com](https://github.com/jaydenseric/graphql-multipart-request-spec) | `multipart` |
@@ -50,16 +49,41 @@ Several types are one scalar. Those of another crate need the feature with its n
 
 | Scalar | Type of this crate or `std` | Types of other crates |
 | --- | --- | --- |
-| `DateTime` | `DateTime` | `chrono::DateTime<Utc>`, `<Local>`, `<FixedOffset>`; `time::OffsetDateTime`; `jiff::Timestamp` |
-| `Date` | `Date` | `chrono::NaiveDate`; `time::Date`; `jiff::civil::Date` |
-| `LocalTime` | `LocalTime` | `chrono::NaiveTime`; `jiff::civil::Time` |
-| `Duration` | `Duration`, `std::time::Duration` | `chrono::Duration` (`chrono-duration`); `jiff::SignedDuration` |
+| `DateTime` | `DateTime` | [Those of `time`, `jiff` and `chrono`](#dates-and-times-of-other-crates) |
+| `Date` | `Date` | [Those of `time`, `jiff` and `chrono`](#dates-and-times-of-other-crates) |
+| `LocalTime` | `LocalTime` | [Those of `time`, `jiff` and `chrono`](#dates-and-times-of-other-crates) |
+| `Duration` | `Duration`, `std::time::Duration` | [Those of `time`, `jiff` and `chrono`](#dates-and-times-of-other-crates) |
 | `UUID` | `Uuid` | `uuid::Uuid` |
 | `Bytes` | `Bytes` | `bytes::Bytes` |
 | `JSON` | `Json<T>` | `serde_json::Value` |
 | `JSONObject` | `HashMap<K, V>`, `BTreeMap<K, V>` |  |
 
 A `SecretString` or `SecretBox<T>` of `secrecy` is the scalar of what is in it. See [custom scalars](custom_scalars.md) for examples, and for scalars of your own.
+
+## Dates and times of other crates
+
+The features `time` and `jiff` are for these crates, of the versions 0.3 and 1. The types of a row are one scalar with one text, so a type can take the place of another without a change for clients, and a schema can have several:
+
+| Value | `time` | `jiff` | `chrono` | Scalar | In a response |
+| --- | --- | --- | --- | --- | --- |
+| An instant | `UtcDateTime`, `Timestamp` | `Timestamp` | `DateTime<Utc>` | `DateTime` | `"2024-02-29T11:30:00Z"` |
+| An instant with its offset | `OffsetDateTime` | — | `DateTime<FixedOffset>`, `DateTime<Local>` | `DateTime` | `"2024-02-29T12:30:00+01:00"` |
+| A day | `Date` | `civil::Date` | `NaiveDate` | `Date` | `"2024-02-29"` |
+| A time of day | `Time` | `civil::Time` | `NaiveTime` | `LocalTime` | `"12:30:00.500"` |
+| Both, without an offset | `PrimitiveDateTime` | `civil::DateTime` | `NaiveDateTime` | `LocalDateTime` | `"2024-02-29T12:30:00"` |
+| A length of time | `Duration` | `SignedDuration` | `Duration`, with `chrono-duration` | `Duration` | `"PT1H30M"` |
+| One in years and months too | — | `Span` | — | `Span` | `"P1Y2M"` |
+| A time zone | — | `tz::TimeZone` | `chrono_tz::Tz`, with `chrono-tz` | `TimeZone` | `"Europe/Vienna"` |
+| An instant in a time zone | — | `ZonedDateTime` | — | `ZonedDateTime` | `"2024-02-29T12:30:00+01:00[Europe/Vienna]"` |
+
+New types are added for `time` and `jiff` only. The features `chrono`, `chrono-duration`, `chrono-local` and `chrono-tz` stay and keep working, for crates that are no longer maintained.
+
+The crates do not hold the same values:
+
+- A value that the scalar has no text for is an error at its field: a year before 0 or after 9999, a negative `Duration`, a leap second of `chrono`, and a `TimeZone` of `jiff` that has no name.
+- The scalar has offsets of whole minutes. The seconds of an offset are left out, and the instant stays the same.
+- A `Timestamp` of `jiff` ends at `9999-12-30T22:00:00.999999999Z`. An argument after that is refused.
+- `jiff` finds a time zone whatever the case of its name is, and `chrono-tz` only by its exact name. The names need a database of time zones, which the default features of `jiff` have and the feature of this crate does not turn on.
 
 ## A value that is refused
 

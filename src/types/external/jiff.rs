@@ -2,8 +2,8 @@
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
 use jiff::{
-    SignedDuration, Span, Timestamp, Zoned,
-    civil::{Date, Time},
+    SignedDuration, Span, Timestamp, ZonedDateTime,
+    civil::{Date, DateTime, Time},
     fmt::temporal::SpanParser,
     tz::{Offset, TimeZone},
 };
@@ -13,16 +13,16 @@ use crate::{
     LocalTime, LocalTimeError, Scalar, ScalarType, Value,
     resolver_utils::{Returned, View},
     types::{
-        duration::signed_duration,
-        native::{InlineText, ShortScalar, checked_short, native_scalar, parse_as, returned_short},
+        LocalDateTime, LocalDateTimeError,
+        native::{InlineText, ShortScalar, converted_scalar},
     },
 };
 
-/// The `printf`-style format string for serializing [`Date`].
-const DATE_FORMAT: &str = "%Y-%m-%d";
-
-/// The `printf`-style format string for serializing [`Time`].
-const TIME_FORMAT: &str = "%H:%M:%S%.f";
+converted_scalar!(Date as Date);
+converted_scalar!(Time as LocalTime);
+converted_scalar!(DateTime as LocalDateTime);
+converted_scalar!(Timestamp as DateTime);
+converted_scalar!(SignedDuration as Duration);
 
 impl TryFrom<Date> for crate::Date {
     type Error = DateError;
@@ -42,34 +42,6 @@ impl TryFrom<crate::Date> for Date {
         let year = i16::try_from(value.year()).map_err(|_| DateError::OutOfRange)?;
         Self::new(year, part(value.month())?, part(value.day())?).map_err(|_| DateError::OutOfRange)
     }
-}
-
-native_scalar!(Date as crate::Date);
-
-impl ScalarType for Date {
-    const LOOKS: bool = true;
-
-    fn parse(value: Value) -> InputValueResult<Self> {
-        Self::parse_ref(&value)
-    }
-
-    fn parse_ref(value: &Value) -> InputValueResult<Self> {
-        parse_as::<crate::Date, _>(value)
-    }
-
-    fn write_json(&self, out: &mut JsonWriter) {
-        match crate::Date::try_from(*self) {
-            Ok(_) => out.display(self.strftime(DATE_FORMAT)),
-            Err(_) => out.null(),
-        }
-    }
-
-    checked_short!(
-        JiffDate(Date),
-        DateError,
-        |value| crate::Date::try_from(value).map(|_| value),
-        |value| value.strftime(DATE_FORMAT).to_string()
-    );
 }
 
 impl TryFrom<Time> for LocalTime {
@@ -100,28 +72,23 @@ impl TryFrom<LocalTime> for Time {
     }
 }
 
-native_scalar!(Time as LocalTime);
+impl TryFrom<DateTime> for LocalDateTime {
+    type Error = LocalDateTimeError;
 
-impl ScalarType for Time {
-    const LOOKS: bool = true;
-
-    fn parse(value: Value) -> InputValueResult<Self> {
-        Self::parse_ref(&value)
+    fn try_from(value: DateTime) -> Result<Self, Self::Error> {
+        Self::of(value.date(), value.time())
     }
+}
 
-    fn parse_ref(value: &Value) -> InputValueResult<Self> {
-        parse_as::<LocalTime, _>(value)
+impl TryFrom<LocalDateTime> for DateTime {
+    type Error = LocalDateTimeError;
+
+    fn try_from(value: LocalDateTime) -> Result<Self, Self::Error> {
+        Ok(Self::from_parts(
+            value.date.try_into()?,
+            value.time.try_into()?,
+        ))
     }
-
-    fn to_value(&self) -> Value {
-        Value::String(self.strftime(TIME_FORMAT).to_string())
-    }
-
-    fn write_json(&self, out: &mut JsonWriter) {
-        out.display(self.strftime(TIME_FORMAT));
-    }
-
-    returned_short!(JiffTime, |value| value);
 }
 
 impl TryFrom<Timestamp> for crate::DateTime {
@@ -140,10 +107,10 @@ fn with_offset(value: Timestamp, offset: i32) -> Result<crate::DateTime, DateTim
     crate::DateTime::new(seconds, nanos, offset)
 }
 
-impl TryFrom<&Zoned> for crate::DateTime {
+impl TryFrom<&ZonedDateTime> for crate::DateTime {
     type Error = DateTimeError;
 
-    fn try_from(value: &Zoned) -> Result<Self, Self::Error> {
+    fn try_from(value: &ZonedDateTime) -> Result<Self, Self::Error> {
         with_offset(value.timestamp(), value.offset().seconds())
     }
 }
@@ -160,42 +127,14 @@ impl TryFrom<crate::DateTime> for Timestamp {
 }
 
 /// In a time zone that has the offset at all times.
-impl TryFrom<crate::DateTime> for Zoned {
+impl TryFrom<crate::DateTime> for ZonedDateTime {
     type Error = DateTimeError;
 
     fn try_from(value: crate::DateTime) -> Result<Self, Self::Error> {
         let offset =
             Offset::from_seconds(value.offset_seconds()).map_err(|_| DateTimeError::Offset)?;
-        Ok(Timestamp::try_from(value)?.to_zoned(TimeZone::fixed(offset)))
+        Ok(Timestamp::try_from(value)?.to_zoned_datetime(TimeZone::fixed(offset)))
     }
-}
-
-native_scalar!(Timestamp as crate::DateTime);
-
-impl ScalarType for Timestamp {
-    const LOOKS: bool = true;
-
-    fn parse(value: Value) -> InputValueResult<Self> {
-        Self::parse_ref(&value)
-    }
-
-    fn parse_ref(value: &Value) -> InputValueResult<Self> {
-        parse_as::<crate::DateTime, _>(value)
-    }
-
-    fn write_json(&self, out: &mut JsonWriter) {
-        match crate::DateTime::try_from(*self) {
-            Ok(_) => out.display(self),
-            Err(_) => out.null(),
-        }
-    }
-
-    checked_short!(
-        JiffTimestamp(Timestamp),
-        DateTimeError,
-        |value| crate::DateTime::try_from(value).map(|_| value),
-        Timestamp::to_string
-    );
 }
 
 #[Scalar(
@@ -203,7 +142,7 @@ impl ScalarType for Timestamp {
     name = "ZonedDateTime",
     specified_by_url = "https://datatracker.ietf.org/doc/html/rfc8536"
 )]
-impl ScalarType for Zoned {
+impl ScalarType for ZonedDateTime {
     const LOOKS: bool = true;
 
     fn parse(value: Value) -> InputValueResult<Self> {
@@ -255,8 +194,6 @@ impl TryFrom<crate::Duration> for SignedDuration {
     }
 }
 
-signed_duration!(SignedDuration);
-
 /// Reads ISO 8601, and not the other text that `jiff` has for a span.
 static SPAN: SpanParser = SpanParser::new();
 
@@ -302,7 +239,7 @@ impl ScalarType for Span {
 #[cfg(test)]
 mod tests {
     use jiff::{
-        Span, Timestamp, ToSpan, Zoned,
+        Span, Timestamp, ToSpan, ZonedDateTime,
         civil::{Date, Time},
     };
 
@@ -327,7 +264,7 @@ mod tests {
         file.extend(b"UTC\0");
         let name = "a \"zone\"";
         let zone = jiff::tz::TimeZone::tzif(name, &file).unwrap();
-        let value = Timestamp::UNIX_EPOCH.to_zoned(zone);
+        let value = Timestamp::UNIX_EPOCH.to_zoned_datetime(zone);
         written(&value, &format!("1970-01-01T00:00:00+00:00[{name}]"));
     }
 
@@ -442,13 +379,13 @@ mod tests {
         let cases = [
             (
                 "2022-01-12T04:00:19.12345+00:00[UTC]"
-                    .parse::<Zoned>()
+                    .parse::<ZonedDateTime>()
                     .unwrap(),
                 "2022-01-12T04:00:19.12345+00:00[UTC]",
             ),
             (
                 "2022-01-12T04:00:19.12345-05:00[America/New_York]"
-                    .parse::<Zoned>()
+                    .parse::<ZonedDateTime>()
                     .unwrap(),
                 "2022-01-12T04:00:19.12345-05:00[America/New_York]",
             ),
@@ -461,7 +398,10 @@ mod tests {
             if let Value::String(s) = value {
                 assert_eq!(s, expected);
             } else {
-                panic!("Unexpected Value type when formatting Zoned: {:?}", value);
+                panic!(
+                    "Unexpected Value type when formatting ZonedDateTime: {:?}",
+                    value
+                );
             }
         }
     }
@@ -472,20 +412,20 @@ mod tests {
             (
                 "2022-01-12T04:00:19.12345+00:00[UTC]",
                 "2022-01-12T04:00:19.12345+00:00[UTC]"
-                    .parse::<Zoned>()
+                    .parse::<ZonedDateTime>()
                     .unwrap(),
             ),
             (
                 "2022-01-12T04:00:19.12345-05:00[America/New_York]",
                 "2022-01-12T04:00:19.12345-05:00[America/New_York]"
-                    .parse::<Zoned>()
+                    .parse::<ZonedDateTime>()
                     .unwrap(),
             ),
         ];
 
         for (value, expected) in cases {
             let value = Value::String(value.to_string());
-            let parsed = <Zoned as ScalarType>::parse(value).unwrap();
+            let parsed = <ZonedDateTime as ScalarType>::parse(value).unwrap();
             assert_eq!(parsed, expected);
         }
     }
@@ -495,7 +435,7 @@ mod tests {
         let cases = [
             (
                 "2022-01-12T04:00:19.12345Z".parse::<Timestamp>().unwrap(),
-                "2022-01-12T04:00:19.12345Z",
+                "2022-01-12T04:00:19.123450Z",
             ),
             (
                 "2022-01-12T07:30:19Z".parse::<Timestamp>().unwrap(),
@@ -557,7 +497,7 @@ mod tests {
     #[test]
     fn test_time_to_value() {
         let cases = [
-            ("04:00:19.12345".parse::<Time>().unwrap(), "04:00:19.12345"),
+            ("04:00:19.12345".parse::<Time>().unwrap(), "04:00:19.123450"),
             ("07:30:19".parse::<Time>().unwrap(), "07:30:19"),
         ];
         for (value, expected) in cases {

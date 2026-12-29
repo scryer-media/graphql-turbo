@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
-#![cfg(feature = "chrono")]
+#![cfg(feature = "resolvers")]
 #![allow(clippy::diverging_sub_expression)]
 
-use chrono::{DateTime, Utc};
 use futures_util::stream::Stream;
 use graphql_turbo::*;
 
@@ -147,19 +146,19 @@ pub async fn test_override_description() {
     #[derive(SimpleObject)]
     struct Query {
         value: i32,
-        value2: DateTime<Utc>,
+        value2: DateTime,
     }
 
     let schema = Schema::build(
         Query {
             value: 100,
-            value2: Utc::now(),
+            value2: DateTime::from_unix(0, 0).unwrap(),
         },
         EmptyMutation,
         EmptySubscription,
     )
     .override_output_type_description::<Query>("Hehe")
-    .override_output_type_description::<DateTime<Utc>>("DT")
+    .override_output_type_description::<DateTime>("DT")
     .finish()
     .unwrap();
 

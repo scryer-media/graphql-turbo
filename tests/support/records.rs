@@ -6,11 +6,11 @@
 
 use std::fmt;
 
-use chrono::{DateTime, Utc};
 use graphql_turbo::{
     connection::{Connection, Edge, query},
     *,
 };
+use jiff::Timestamp;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Role {
@@ -78,7 +78,7 @@ pub struct Record0x0 {
     /// Value 7 of the record.
     pub value_7: f64,
     /// Value 8 of the record.
-    pub value_8: DateTime<Utc>,
+    pub value_8: Timestamp,
     pub kind: Option<Kind0>,
 }
 
@@ -103,7 +103,7 @@ pub struct Record0x1 {
     #[graphql(guard = "RoleGuard::new(Role::Admin)")]
     pub value_7: f64,
     /// Value 8 of the record.
-    pub value_8: DateTime<Utc>,
+    pub value_8: Timestamp,
     pub children: Vec<Record0x0>,
 }
 
@@ -127,7 +127,7 @@ pub struct Record0x2 {
     /// Value 7 of the record.
     pub value_7: f64,
     /// Value 8 of the record.
-    pub value_8: DateTime<Utc>,
+    pub value_8: Timestamp,
     pub children: Vec<Record0x1>,
 }
 
@@ -388,7 +388,7 @@ pub struct Filter0 {
     /// Value 7 of the filter.
     pub value_7: f64,
     /// Value 8 of the filter.
-    pub value_8: DateTime<Utc>,
+    pub value_8: Timestamp,
     pub kind: Option<Kind0>,
 }
 

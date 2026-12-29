@@ -23,6 +23,12 @@ pub(crate) trait NativeScalar: ScalarType + InputType + OutputType + 'static {
     /// What is said to be expected, for a value that cannot be read.
     const EXPECTED: &'static str;
 
+    /// Which Rust type the scalar is known by. Another type of the same name may only be
+    /// in the schema with it if it says the same.
+    fn known_as() -> &'static str {
+        type_name::<Self>()
+    }
+
     /// Counts what is made of the value beyond what it has itself, before it is made.
     #[cfg(feature = "resolvers")]
     #[inline]
@@ -36,16 +42,26 @@ pub(crate) fn meta_type<N: NativeScalar>() -> MetaType {
         .description(Some(Cow::Borrowed(N::DESCRIPTION)))
         .check(scalar_check::<N>())
         .specified_by_url(N::SPECIFIED_BY_URL.map(Cow::Borrowed))
-        .rust_typename(type_name::<N>())
+        .rust_typename(N::known_as())
         .build()
 }
 
 pub(crate) fn create_input<N: NativeScalar>(registry: &mut Registry) -> Text {
-    registry.create_input_type::<N, _>(MetaTypeId::Scalar, |_| meta_type::<N>())
+    create::<N>(registry)
 }
 
 pub(crate) fn create_output<N: NativeScalar>(registry: &mut Registry) -> Text {
-    registry.create_output_type::<N, _>(MetaTypeId::Scalar, |_| meta_type::<N>())
+    create::<N>(registry)
+}
+
+fn create<N: NativeScalar>(registry: &mut Registry) -> Text {
+    registry.create_named(
+        &mut |_| meta_type::<N>(),
+        MetaTypeId::Scalar,
+        N::known_as(),
+        <N as InputType>::type_name,
+        <N as InputType>::qualified_type_name,
+    )
 }
 
 /// Reads a scalar that is text, as `N` does, and makes a `T` of it.
@@ -65,7 +81,12 @@ where
 }
 
 /// Reads a scalar as `N` and makes the type of another crate of it.
-#[cfg(any(feature = "chrono", feature = "jiff", feature = "time"))]
+#[cfg(any(
+    feature = "chrono",
+    feature = "chrono-duration",
+    feature = "jiff",
+    feature = "time"
+))]
 pub(crate) fn parse_as<N, T>(value: &Value) -> InputValueResult<T>
 where
     N: NativeScalar + std::str::FromStr,
@@ -238,24 +259,8 @@ pub(crate) enum ShortScalar {
     LocalTime(crate::LocalTime),
     Uuid(crate::Uuid),
     Duration(crate::Duration),
-    #[cfg(feature = "chrono")]
-    ChronoDateTime(chrono::DateTime<chrono::FixedOffset>),
-    #[cfg(feature = "chrono")]
-    NaiveDate(chrono::NaiveDate),
-    #[cfg(feature = "chrono")]
-    NaiveTime(chrono::NaiveTime),
-    #[cfg(feature = "chrono")]
-    NaiveDateTime(chrono::NaiveDateTime),
-    #[cfg(feature = "time")]
-    OffsetDateTime(time::OffsetDateTime),
-    #[cfg(feature = "time")]
-    PrimitiveDateTime(time::PrimitiveDateTime),
-    #[cfg(feature = "jiff")]
-    JiffDate(jiff::civil::Date),
-    #[cfg(feature = "jiff")]
-    JiffTime(jiff::civil::Time),
-    #[cfg(feature = "jiff")]
-    JiffTimestamp(jiff::Timestamp),
+    #[cfg(any(feature = "chrono", feature = "jiff", feature = "time"))]
+    LocalDateTime(crate::types::LocalDateTime),
     #[cfg(feature = "jiff")]
     Text(InlineText),
 }
@@ -328,24 +333,8 @@ impl ShortScalar {
             Self::LocalTime(value) => value,
             Self::Uuid(value) => value,
             Self::Duration(value) => value,
-            #[cfg(feature = "chrono")]
-            Self::ChronoDateTime(value) => value,
-            #[cfg(feature = "chrono")]
-            Self::NaiveDate(value) => value,
-            #[cfg(feature = "chrono")]
-            Self::NaiveTime(value) => value,
-            #[cfg(feature = "chrono")]
-            Self::NaiveDateTime(value) => value,
-            #[cfg(feature = "time")]
-            Self::OffsetDateTime(value) => value,
-            #[cfg(feature = "time")]
-            Self::PrimitiveDateTime(value) => value,
-            #[cfg(feature = "jiff")]
-            Self::JiffDate(value) => value,
-            #[cfg(feature = "jiff")]
-            Self::JiffTime(value) => value,
-            #[cfg(feature = "jiff")]
-            Self::JiffTimestamp(value) => value,
+            #[cfg(any(feature = "chrono", feature = "jiff", feature = "time"))]
+            Self::LocalDateTime(value) => value,
             #[cfg(feature = "jiff")]
             Self::Text(text) => text,
         }
@@ -369,48 +358,105 @@ macro_rules! returned_short {
 }
 pub(crate) use returned_short;
 
-/// The same for a type with values that the scalar does not have, which are an
-/// error at their field. The function makes what the `ShortScalar` holds, or
-/// says why not. `text` is what is written for all others.
-#[cfg(any(feature = "chrono", feature = "jiff"))]
-macro_rules! checked_short {
-    ($kind:ident($value:ty), $err:ty, $checked:expr, $text:expr) => {
-        fn to_value(&self) -> $crate::Value {
-            self.try_to_value(None).unwrap_or_default()
-        }
+/// Makes a `Copy` type of another crate the scalar `$native`, with a `TryFrom` each way.
+/// It is read and written as the type of this crate is, so there is one text for the
+/// scalar whatever the type in Rust. A value that the scalar does not have is an error at
+/// its field. `$convert` is for a type that is not written with its `TryFrom`.
+#[cfg(any(
+    feature = "chrono",
+    feature = "chrono-duration",
+    feature = "jiff",
+    feature = "time"
+))]
+macro_rules! converted_scalar {
+    ($ty:ty as $native:ident) => {
+        $crate::types::native::converted_scalar!($ty as $native, TryInto::try_into);
+    };
+    ($ty:ty as $native:ident, $convert:expr) => {
+        $crate::types::native::native_scalar!($ty as $crate::types::$native);
 
-        fn try_to_value(&self, _name: Option<&str>) -> $crate::Result<$crate::Value> {
-            let checked: fn(Self) -> Result<$value, $err> = $checked;
-            let text: fn(&$value) -> String = $text;
-            Ok($crate::Value::String(text(&checked(*self)?)))
-        }
+        impl $crate::ScalarType for $ty {
+            const LOOKS: bool = true;
 
-        fn scalar_view(&self) -> $crate::resolver_utils::View<'_> {
-            let checked: fn(Self) -> Result<$value, $err> = $checked;
-            match checked(*self) {
-                Ok(value) => $crate::resolver_utils::View::short(
-                    $crate::types::native::ShortScalar::$kind(value),
-                ),
-                Err(err) => $crate::resolver_utils::View::error($crate::Error::from(err)),
+            fn parse(value: $crate::Value) -> $crate::InputValueResult<Self> {
+                Self::parse_ref(&value)
             }
-        }
 
-        fn into_scalar_returned<'a>(
-            self,
-            _name: Option<&str>,
-        ) -> $crate::resolver_utils::Returned<'a> {
-            let checked: fn(Self) -> Result<$value, $err> = $checked;
-            $crate::resolver_utils::Returned::view(match checked(self) {
-                Ok(value) => $crate::resolver_utils::View::short(
-                    $crate::types::native::ShortScalar::$kind(value),
-                ),
-                Err(err) => $crate::resolver_utils::View::error($crate::Error::from(err)),
-            })
+            fn parse_ref(value: &$crate::Value) -> $crate::InputValueResult<Self> {
+                $crate::types::native::parse_as::<$crate::types::$native, _>(value)
+            }
+
+            fn to_value(&self) -> $crate::Value {
+                self.try_to_value(None).unwrap_or_default()
+            }
+
+            fn try_to_value(&self, _name: Option<&str>) -> $crate::Result<$crate::Value> {
+                let convert: $crate::types::native::Convert<Self, $crate::types::$native> =
+                    $convert;
+                Ok(convert(*self)?.into())
+            }
+
+            fn write_json(&self, out: &mut $crate::JsonWriter) {
+                if !self.try_write_json(out) {
+                    out.null();
+                }
+            }
+
+            fn try_write_json(&self, out: &mut $crate::JsonWriter) -> bool {
+                let convert: $crate::types::native::Convert<Self, $crate::types::$native> =
+                    $convert;
+                match convert(*self) {
+                    Ok(value) => {
+                        value.write_json(out);
+                        true
+                    }
+                    Err(_) => false,
+                }
+            }
+
+            fn scalar_view(&self) -> $crate::resolver_utils::View<'_> {
+                let convert: $crate::types::native::Convert<Self, $crate::types::$native> =
+                    $convert;
+                match convert(*self) {
+                    Ok(value) => $crate::resolver_utils::View::short(
+                        $crate::types::ShortScalar::$native(value),
+                    ),
+                    Err(err) => $crate::resolver_utils::View::error($crate::Error::from(err)),
+                }
+            }
+
+            fn into_scalar_returned<'a>(
+                self,
+                _name: Option<&str>,
+            ) -> $crate::resolver_utils::Returned<'a> {
+                let convert: $crate::types::native::Convert<Self, $crate::types::$native> =
+                    $convert;
+                $crate::resolver_utils::Returned::view(match convert(self) {
+                    Ok(value) => $crate::resolver_utils::View::short(
+                        $crate::types::ShortScalar::$native(value),
+                    ),
+                    Err(err) => $crate::resolver_utils::View::error($crate::Error::from(err)),
+                })
+            }
         }
     };
 }
-#[cfg(any(feature = "chrono", feature = "jiff"))]
-pub(crate) use checked_short;
+#[cfg(any(
+    feature = "chrono",
+    feature = "chrono-duration",
+    feature = "jiff",
+    feature = "time"
+))]
+pub(crate) use converted_scalar;
+
+/// How a type of another crate becomes the scalar `N`.
+#[cfg(any(
+    feature = "chrono",
+    feature = "chrono-duration",
+    feature = "jiff",
+    feature = "time"
+))]
+pub(crate) type Convert<T, N> = fn(T) -> Result<N, <N as std::str::FromStr>::Err>;
 
 /// All of a scalar with a `parse`, and with a `text` that makes a `ShortText`.
 macro_rules! short_scalar {
