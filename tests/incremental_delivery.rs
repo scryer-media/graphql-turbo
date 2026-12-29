@@ -490,6 +490,22 @@ fn an_item_that_fails_without_waiting() {
     run.ends();
 }
 
+/// Those before it are sent, however long they take, and none after it goes on.
+#[test]
+fn an_item_that_fails_before_the_ones_before_it() {
+    let mut run = of_rust("{ nodes(count: 4) @stream { slow strict } }");
+    run.sends(r#"{"data":{"nodes":[]},"pending":[{"id":"0","path":["nodes"]}],"hasNext":true}"#);
+    // The second one has failed now.
+    run.waits();
+    run.gates.open("slow3");
+    run.waits();
+    run.gates.open("slow1");
+    run.sends(
+        r#"{"incremental":[{"id":"0","items":[{"slow":"slow1","strict":1}]}],"completed":[{"id":"0","errors":[{"message":"strict","locations":[{"line":1,"column":34}],"path":["nodes",1,"strict"]}]}],"hasNext":false}"#,
+    );
+    run.ends();
+}
+
 #[test]
 fn a_list_of_numbers_in_two_steps() {
     each("{ nums(count: 3) @stream(initialCount: 2) }", |mut run| {
@@ -546,11 +562,11 @@ fn items_of_a_stream_have_parts() {
         assert_eq!(run.gates.calls(), ["other1", "other2", "other3", "slow1"]);
         run.gates.open("other2");
         run.sends(
-            r#"{"pending":[{"id":"2","path":["nodes",2]},{"id":"3","path":["nodes",1]}],"incremental":[{"id":"0","items":[{"other":"other2"},{"other":"other3"}]}],"completed":[{"id":"0"}],"hasNext":true}"#,
+            r#"{"pending":[{"id":"2","path":["nodes",1]},{"id":"3","path":["nodes",2]}],"incremental":[{"id":"0","items":[{"other":"other2"},{"other":"other3"}]}],"completed":[{"id":"0"}],"hasNext":true}"#,
         );
         run.waits();
-        // Numbered in the order in which their texts were there.
-        for (id, node, has_next) in [(3, 2, true), (1, 1, true), (2, 3, false)] {
+        // Numbered in the order of the list, whichever text was there first.
+        for (id, node, has_next) in [(2, 2, true), (1, 1, true), (3, 3, false)] {
             run.gates.open(&format!("slow{node}"));
             run.sends(&format!(
                 r#"{{"incremental":[{{"id":"{id}","data":{{"slow":"slow{node}"}}}}],"completed":[{{"id":"{id}"}}],"hasNext":{has_next}}}"#
