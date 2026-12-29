@@ -20,8 +20,8 @@ use pin_project_lite::pin_project;
 use serde_core::de::{Error as _, IgnoredAny, MapAccess, Visitor};
 
 use crate::{
-    AnyExecutor, Data, Error, ErrorCode, Executor, LimitMode, Request, Response, Result,
-    ServerError, Value,
+    AnyExecutor, Data, ErrorCode, Executor, LimitMode, Request, Response, Result, ServerError,
+    Value,
     budget::Peers,
     document_cache::size_of_request,
     error_code::wire_names,
@@ -56,6 +56,9 @@ const SAFE_MAX_OPERATIONS: usize = 10_000;
 /// About how many bytes the requests of the operations of a connection hold together if
 /// nothing else is set: 64 MiB.
 pub const DEFAULT_MAX_OPERATIONS_SIZE: usize = 64 * 1024 * 1024;
+
+/// What a client is told once the server stops.
+const SHUTTING_DOWN: &str = "The server is shutting down";
 
 /// How long the id of an operation can be. Each message of it has the id again.
 const MAX_ID: usize = 1_024;
@@ -290,7 +293,7 @@ impl<S: Stream> WebSocket<S> {
     ///
     /// The function should return the data to be sent in the [`Pong` message](https://github.com/enisdenjo/graphql-ws/blob/master/PROTOCOL.md#pong).
     ///
-    /// NOTE: Only used for the `graphql-ws` protocol.
+    /// Both protocols can send one. An error ends the connection.
     #[must_use]
     pub fn on_ping<F, R>(mut self, callback: F) -> Self
     where
@@ -630,8 +633,8 @@ impl Connection {
                 }
                 if self.is_closing {
                     self.operations.remove(&id);
-                    let message = "The server is shutting down";
-                    let err = ServerError::coded(ErrorCode::ServerShuttingDown, message, None);
+                    let err =
+                        ServerError::coded(ErrorCode::ServerShuttingDown, SHUTTING_DOWN, None);
                     return Some(ServerMessage::Error(protocol, &id, &[err]).into());
                 }
                 if self.operations.len() >= self.most_operations() && !self.operations.contains(&id)
@@ -772,7 +775,7 @@ impl Connection {
 
     /// Ends the connection as the server stops.
     fn go_away(&mut self) -> WsMessage {
-        self.close(WsCloseCode::GoingAway, "The server is shutting down")
+        self.close(WsCloseCode::GoingAway, SHUTTING_DOWN)
     }
 
     fn close(&mut self, code: WsCloseCode, reason: &str) -> WsMessage {
@@ -831,20 +834,28 @@ impl Protocols {
 }
 
 impl std::str::FromStr for Protocols {
-    type Err = Error;
+    type Err = UnknownWebSocketProtocol;
 
     fn from_str(protocol: &str) -> Result<Self, Self::Err> {
-        let known = Self::PREFERRED
-            .into_iter()
-            .find(|known| known.is_named(protocol));
-        known.ok_or_else(|| {
-            Error::coded(
-                ErrorCode::BadRequest,
-                format!("Unsupported Sec-WebSocket-Protocol: {protocol}"),
-            )
-        })
+        let mut known = Self::PREFERRED.into_iter();
+        let known = known.find(|known| known.is_named(protocol));
+        known.ok_or(UnknownWebSocketProtocol)
     }
 }
+
+/// The text is the name of no protocol of
+/// [`ALL_WEBSOCKET_PROTOCOLS`](crate::http::ALL_WEBSOCKET_PROTOCOLS). It is not in here, as a
+/// client may have chosen it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UnknownWebSocketProtocol;
+
+impl fmt::Display for UnknownWebSocketProtocol {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("`Sec-WebSocket-Protocol` has to be `graphql-transport-ws` or `graphql-ws`")
+    }
+}
+
+impl std::error::Error for UnknownWebSocketProtocol {}
 
 /// A websocket message received from the client
 #[allow(clippy::large_enum_variant)] // Request is at fault

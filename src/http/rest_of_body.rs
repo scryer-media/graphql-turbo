@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use futures_util::{StreamExt, future::select, task::noop_waker_ref};
+use futures_util::{StreamExt, future::select, stream::Fuse, task::noop_waker_ref};
 
 use super::{MultipartOptions, RequestBody, RequestOptions};
 use crate::runtime::{Spawn, Timer};
@@ -27,7 +27,8 @@ const PIECES_AT_ONCE: usize = 64;
 /// Most clients read the answer only once they have sent their whole body. A server that
 /// closes the connection before that takes the answer away from them.
 pub struct RestOfBody {
-    body: RequestBody,
+    /// Can be asked again after its end, which may be before the request is refused.
+    body: Fuse<RequestBody>,
     /// How many bytes are read at most.
     left: usize,
 }
@@ -48,7 +49,7 @@ impl RestOfBody {
     }
 
     /// The rest of this body, if the client still has some of it to send.
-    pub(super) fn of(body: RequestBody, limit: usize) -> Option<Self> {
+    pub(super) fn of(body: Fuse<RequestBody>, limit: usize) -> Option<Self> {
         let mut rest = Self { body, left: limit };
         let mut cx = Context::from_waker(noop_waker_ref());
         // The answer waits for this. A body that came whole is one piece, and its end.

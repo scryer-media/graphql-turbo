@@ -39,10 +39,6 @@ impl Interval {
         self.delay = None;
     }
 
-    pub(super) const fn is_running(&self) -> bool {
-        self.delay.is_some()
-    }
-
     /// Starts it if it does not run, and again each time it is ready. Nothing is lost if
     /// this is not asked for a while: it is ready then the next time.
     pub(super) fn poll(&mut self, cx: &mut Context<'_>) -> Poll<()> {

@@ -5,7 +5,7 @@
 //! have something to say.
 
 use std::{
-    collections::{VecDeque, hash_map::Entry},
+    collections::{BTreeMap, VecDeque, hash_map::Entry},
     sync::{
         Arc, Mutex, MutexGuard, PoisonError, Weak,
         atomic::{AtomicBool, Ordering},
@@ -37,9 +37,12 @@ pub(super) struct Operations {
     /// What they have together while they run.
     connection: Arc<Connection>,
     queue: Arc<Queue>,
-    /// Those that were in the queue while another one had to be done first. For the queue
-    /// they are in it.
-    held_back: VecDeque<u64>,
+    /// Those that were in the queue while another one had to be done first, by their place.
+    /// For the queue they are in it. One that ends is taken out, so there are never more of
+    /// these than operations.
+    held_back: BTreeMap<u64, u64>,
+    /// The next place among them, which is never used again either.
+    next_place: u64,
 }
 
 /// What the operations of a connection hold.
@@ -190,6 +193,8 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 struct Operation {
     room: Arc<Room>,
+    /// Its last place among those that were held back.
+    place: Option<u64>,
     id: Arc<str>,
     stream: BoxStream<'static, Response>,
     signal: Arc<Signal>,
@@ -253,7 +258,8 @@ impl Operations {
             held: Arc::default(),
             connection: Arc::default(),
             queue: Arc::default(),
-            held_back: VecDeque::new(),
+            held_back: BTreeMap::new(),
+            next_place: 0,
         }
     }
 
@@ -321,6 +327,7 @@ impl Operations {
         let operation = Operation {
             id: id.clone(),
             room,
+            place: None,
             stream,
             waker: signal.clone().into(),
             signal,
@@ -338,6 +345,9 @@ impl Operations {
             return false;
         };
         operation.room.end();
+        if let Some(place) = operation.place {
+            self.held_back.remove(&place);
+        }
         drop(operation);
         // A connection may live long after it had many.
         if self.running.capacity() > KEPT && self.running.len() < self.running.capacity() / 8 {
@@ -368,7 +378,7 @@ impl Operations {
             };
             let held_back = std::mem::take(&mut self.held_back);
             let (mut first, others): (VecDeque<_>, VecDeque<_>) =
-                held_back.into_iter().partition(has_begun);
+                held_back.into_values().partition(has_begun);
             first.extend(others);
             first.append(&mut queued.numbers);
             queued.numbers = first;
@@ -384,7 +394,9 @@ impl Operations {
                 continue;
             };
             if operation.room.running.is_held_back() {
-                self.held_back.push_back(number);
+                operation.place = Some(self.next_place);
+                self.held_back.insert(self.next_place, number);
+                self.next_place += 1;
                 continue;
             }
             // Before the stream is asked: what wakes it from now on is news, and what
@@ -852,5 +864,61 @@ mod tests {
         drop(operations);
         assert_eq!(connection.now(), (0, 0, false));
         assert_eq!(connection.held(), 0);
+    }
+
+    /// While one operation has to be done first, those that end meanwhile leave nothing
+    /// behind, and the others keep their order.
+    #[test]
+    fn what_ended_is_not_held_back() {
+        let limits = Limits {
+            response_bytes: 1_000,
+            ..Limits::default()
+        };
+        // Has as many bytes as all may have, and waits.
+        let long = |room: Arc<Room>| {
+            stream::once(async move {
+                let (counters, requested) = (Counters::default(), Requested::default());
+                let meter = Meter::new(&counters, &requested);
+                let asked = Fixed {
+                    meter,
+                    limits: &limits,
+                    is_sent: Arc::default(),
+                };
+                let mut answering = Answering::new(Some(room.operation()));
+                let answer = pin!(async {
+                    meter.add_bytes(1_000);
+                    std::future::pending::<()>().await;
+                });
+                answering.run(&asked, answer).await;
+                Response::default()
+            })
+            .boxed()
+        };
+        let cx = Context::from_waker(Waker::noop());
+        let mut operations = Operations::new();
+        let room = operations.room(sized(1), 10, usize::MAX);
+        operations.insert("long".to_string(), room.clone(), long(room));
+        assert!(operations.poll(&cx).is_pending());
+        assert!(operations.connection.is_full());
+
+        let ready = || stream::iter([Response::default()]).boxed();
+        for id in ["1", "2", "3", "4"] {
+            start(&mut operations, id, 0, ready());
+        }
+        for _ in 0..if cfg!(miri) { 40 } else { 10_000 } {
+            start(&mut operations, "again", 0, ready());
+            assert!(operations.poll(&cx).is_pending());
+            assert_eq!(operations.held_back.len(), operations.len() - 1);
+            assert!(operations.remove("again"));
+            assert_eq!(operations.held_back.len(), operations.len() - 1);
+        }
+        assert!(operations.remove("2"));
+        assert!(operations.remove("long"));
+        let answers = [(); 3].map(|()| match operations.poll(&cx) {
+            Poll::Ready((id, Some(_))) => id.to_string(),
+            _ => String::new(),
+        });
+        assert_eq!(answers, ["1", "3", "4"]);
+        assert_eq!(operations.held_back.len(), 0);
     }
 }

@@ -10,6 +10,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - `http::parse_query_string` takes the `RequestOptions` as its second argument.
+- The text of `ParseRequestError::Io`, which is also the message for the client, is "The body of
+  the request did not come whole". The `io::Error` is the `source` of the error.
+- The error of `http::WebSocketProtocols::from_str` is `http::UnknownWebSocketProtocol`, which
+  names the protocols there are and does not repeat the text. It was an `Error` with the code
+  `BAD_REQUEST`.
 - `Request::limit_mode` and `BatchRequest::limit_mode` put the `LimitMode` into the data of
   the request, and are no setting beside it. If a request has both, the last one counts;
   the method used to go before the data.
@@ -95,6 +100,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   request. The check of the variables and the validation count for themselves, each up to
   the same number. `LimitUsage::used` and the report of `LimitReport` have the most that
   were held at once.
+- What a request may hold beyond `limit_input_values` is one value for each item of its
+  document, as `limit_document_items` counts them, and those of its variables once. It was
+  one for each byte of the query, so spaces and comments allowed more values, and a request
+  with only the hash of its query was allowed fewer. A document that was given to
+  `Request::set_parsed_query`, or that an extension gives, is counted for this. The requests
+  of a batch may hold what all of them bring, once: it was three times that, and the check
+  of their variables and their validation counted together. A text in the query brings one value,
+  and counts for one more for each 64 bytes: one of more than about 16 MB is refused with
+  the default limit, but not in a variable. With a very low limit, an input object that is
+  written in the query may be refused as well: raise the limit, or send it in a variable.
 - `limit_recursive_depth` counts fields only: one in a fragment is as deep as with the
   fragment written out. The default is still 32. Fragments counted as a level each, so a
   client with a fragment for each of its components was refused with far fewer fields.
@@ -401,6 +416,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- axum: what waits to be written on one WebSocket connection has a fixed limit, of one frame
+  of 16 KiB and the answer to one ping. While the answer to a ping frame waits, nothing more
+  is read from the client, and `WebSocketOptions::write_timeout` is for these answers as it
+  is for messages, with and without a `keepalive_interval`. This is also so for a
+  `GraphQLWebSocket` that is served on the socket of axum. A handler that reads the socket
+  itself or leaves the ping frames out sets `WebSocketUpgrade::max_write_buffer_size`.
+- `http::WebSocketConnection` calls `WsTransport::poll_flush` after each `WsFrame::Alive`,
+  before it reads the next frame. An integration of a server that answers ping frames itself
+  returns `Alive` for each of them.
+- With `write_timeout(None)` a WebSocket client that took a message slowly counts as one that
+  is there, as it does with a timeout. It could be closed with the code 3008 before it had
+  any time to answer.
+- An operation that a WebSocket client ends while it waits for the answers of another one, by
+  `limit_response_bytes`, leaves nothing behind in the connection.
+- `http::IncomingRequest` does not poll a body again after its end, which it could do when it
+  refused a request.
 - axum: a client that still sends the body of a request when it is refused gets the answer,
   for example status 413 for a body that is too long, or 415 for a wrong content type. With
   HTTP/1 the connection was closed at once, so the client could see a broken connection
@@ -448,7 +479,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A row of a list that waits takes a third less memory: 10,000 rows, each with one field
   that waits, took 882 bytes for each row, and take 607.
 - With an extension that is told of the fields and of the items of lists, a row that waits
-  takes less memory.
+  takes less memory: the same rows take 2,133 bytes each in a release build.
 - The memory that objects take while they wait is counted for the request. While they have
   128 MiB, no further item of a list or field of an object is begun next to one that
   waits, and those that go on take as little as they can. The response is the same.

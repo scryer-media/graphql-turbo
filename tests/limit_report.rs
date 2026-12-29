@@ -137,9 +137,9 @@ async fn the_whole_report() {
             "RESPONSE_BYTES": pair(14),
         })
     };
-    // The list has 1,001 values. It is read twice and sent once, with 66 bytes of text. The
+    // The list has 1,001 values. It is read twice and sent once, with the 7 items of the document. The
     // response is `{"a":1000,"b":1000}`.
-    let of = [2, 1, 2, 0, 0, 2, 7, 0, 0, 0, 0, 0, 935, 0, 19].map(Some);
+    let of = [2, 1, 2, 0, 0, 2, 7, 0, 0, 0, 0, 0, 994, 0, 19].map(Some);
     for schema in both!(.limit_aliases(10).limit_depth(1).extension(LimitReport::always())) {
         let limits = [
             None,
@@ -168,7 +168,7 @@ async fn the_whole_report() {
     }
     for schema in both!(
         .limit_aliases(1)
-        .limit_input_values(934)
+        .limit_input_values(993)
         .limit_mode(SafeMax)
         .extension(LimitReport::always())
     ) {
@@ -194,8 +194,8 @@ async fn the_whole_report() {
             {
                 "limit": "INPUT_VALUES",
                 "code": "TOO_MANY_INPUT_VALUES",
-                "configured": 934,
-                "used": 935,
+                "configured": 993,
+                "used": 994,
             },
         ]);
         let expected = json!({

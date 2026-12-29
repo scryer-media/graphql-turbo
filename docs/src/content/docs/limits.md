@@ -24,7 +24,7 @@ These are methods of `SchemaBuilder`, for static and dynamic schemas alike:
 | `limit_introspection_depth` | 2 | none | `INTROSPECTION_TOO_DEEP` | Nested occurrences of `fields`, `interfaces`, `possibleTypes` and `inputFields` in an introspection query. |
 | `limit_field_comparisons` | 1,000,000 | 10,000,000 | `TOO_MANY_FIELD_COMPARISONS` | Fields compared during validation because they share a response name, the values of their arguments, and the fragments that lead to them. A field that is selected on an interface counts one for each further object that [calculates its complexity](depth_and_complexity.md#the-complexity-of-a-field). If these are too many, the code is `TOO_MANY_COMPLEXITY_CALCULATIONS`. |
 | `limit_validation_errors` | 100 | 100,000 | `TOO_MANY_VALIDATION_ERRORS` | The validation errors in a response. |
-| `limit_input_values` | 250,000 | 10,000,000 | `TOO_MANY_INPUT_VALUES` | The input values that the resolvers of the operation, or of the batch, hold at once, beyond as many as it has itself. A variable is read wherever it is used, and an argument for each object whose field has it. Once a resolver is done, what its arguments took is there for others again. The check of the variables and the validation count for themselves, each up to the same number. A list that is made around a single value counts as well, and so does the default of a field that an input object leaves out. An input object counts for each 64 bytes that its Rust type takes in a list, in a `Box` or as an argument. A `BigDecimal` with an exponent counts as the digits that it stands for. |
+| `limit_input_values` | 250,000 | 10,000,000 | `TOO_MANY_INPUT_VALUES` | The input values that the resolvers of the operation, or of the batch, hold at once, beyond [what it brings itself](#input-values). A variable is read wherever it is used, and an argument for each object whose field has it. Once a resolver is done, what its arguments took is there for others again. The check of the variables and the validation count for themselves, each up to the same number. A list that is made around a single value counts as well, and so does the default of a field that an input object leaves out. An input object counts for each 64 bytes that its Rust type takes in a list, in a `Box` or as an argument. A `BigDecimal` with an exponent counts as the digits that it stands for. |
 | `limit_execution_errors` | 10,000 | 500,000 | `TOO_MANY_EXECUTION_ERRORS` | The errors of fields in a response, or in the responses of a batch together. |
 | `limit_response_bytes` | 64 MiB | 256 MiB | `RESPONSE_TOO_LARGE` | The length of a response with its errors, or of the responses of a batch together. A selection that a resolver [looks at](context.md#selection--lookahead) counts a byte too, after the first 1,048,576 of a request. If the response has room but these do not, the code is `TOO_MANY_LOOKAHEAD_SELECTIONS`. The unfinished responses of a WebSocket connection [share it](websockets.md#limits), without being refused for that. |
 | `limit_waiting` | 2,048 | 2,048 | none | The fields and items of a request, or of a batch, that wait at once. This never refuses a request. While so many wait, it holds back the next field of an object or item of a list, and the response is the same. So it does while the objects among them take 128 MiB. It also bounds [the batches of a `DataLoader`](dataloader.md#when-it-loads). The operations of a WebSocket connection [share it](websockets.md#limits). |
@@ -33,6 +33,28 @@ These are methods of `SchemaBuilder`, for static and dynamic schemas alike:
 | `limit_label_bytes` | 1,024 | none | `BAD_USER_INPUT` | The bytes of the `label` of one `@defer` or `@stream`, with the feature `incremental-delivery`. It is sent for each object or list with something left, and those count for `limit_response_bytes`. |
 
 The defaults are chosen to keep what the library holds for one request near 256 MiB. What your resolvers return or hold themselves comes on top. For larger exports or longer lists of input, raise the limit that the request reaches, and test how much memory it takes.
+
+### Input values
+
+A request may hold more input values than `limit_input_values` says, by what it brings itself: one for each item of its document, as `limit_document_items` counts them, and the values of its variables, once. These items are there already: they were counted when the document was parsed.
+
+Take a limit of 10 and this query, with a list of 100 numbers for `$n`:
+
+```graphql
+query($n: [Int!]!) { a: count(numbers: $n) b: count(numbers: $n) }
+```
+
+The document has 7 items: the operation, its variable, the list in the type of that, two fields and two arguments. The list counts for 101, one for itself and one for each number. So the resolvers may hold 10 + 7 + 101 = 118 values at once. If `count` waits, the first one holds 101 values, and the second is refused, as both would have 202. If it returns at once, both have their turn.
+
+Some of what is read is of the limit in any case:
+
+- Spaces and comments are no items, so a longer text of the query brings nothing.
+- A text in the query is one item, however long it is, and counts for one value more for each 64 bytes. In a variable, all of it is what the request brings.
+- An input object counts for the names of its fields, for the defaults that are filled in, and for the memory that a large one takes.
+
+A request that has only the [hash of its query](persisted_queries.md) brings the items of that document, and so does one whose document was set with `Request::set_parsed_query` or comes from an extension. In a batch, what the requests bring is added up, once for each of them: together they may hold the limit and that.
+
+### Depth
 
 `limit_recursive_depth` and `limit_nested_selections` are for what a request takes of the stack. Unlike the other limits, a schema cannot be built if one of them is larger than it can be: `finish` returns `SchemaError::LimitTooLarge`.
 
@@ -72,7 +94,7 @@ Set depth and complexity limits to match the cost of your fields. If you control
 
 A schema holds each request to its limits, which is `LimitMode::Strict`. With `LimitMode::SafeMax` a request is held to the safe maximum of each limit instead, or to what the setter says if that is more. This is for development, or for requests of people that you trust with more.
 
-The safe maximum is not the same as no limit. It is meant to be as far as one request can go without ending the process: no panic and no stack overflow. Such a request takes much more memory than one within the defaults; how much is being measured again. It can also take long, and many of them at once can take more memory than there is. A setter that says more than the safe maximum is not lowered, and what it allows is yours to test. `limit_recursive_depth` and `limit_nested_selections` can only say more [with `grow-stack`](#deeper-requests).
+The safe maximum is not the same as no limit. It is meant to be as far as one request can go without ending the process: no panic and no stack overflow. Such a request takes much more memory than one within the defaults. It can also take long, and many of them at once can take more memory than there is. A setter that says more than the safe maximum is not lowered, and what it allows is yours to test. `limit_recursive_depth` and `limit_nested_selections` can only say more [with `grow-stack`](#deeper-requests).
 
 A request has the mode that the first of these says:
 

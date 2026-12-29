@@ -107,8 +107,10 @@ pub struct Request {
 #[derive(Debug)]
 pub(crate) struct ParsedAhead {
     pub(crate) document: Arc<ExecutableDocument>,
-    /// How many items the parser counted in it, if it was one of ours that did.
-    pub(crate) items: Option<usize>,
+    /// How many items it has.
+    pub(crate) items: usize,
+    /// Whether it was given to the request, which is not held to `limit_document_items` then.
+    pub(crate) is_from_server: bool,
 }
 
 impl Serialize for Request {
@@ -336,7 +338,8 @@ impl Request {
                 let (document, items) = parse_document(&self.query, limits, None)?;
                 Box::new(ParsedAhead {
                     document: Arc::new(document),
-                    items: Some(items),
+                    items,
+                    is_from_server: false,
                 })
             }
         };
@@ -349,12 +352,15 @@ impl Request {
     /// parsed ahead of time. It can reduce performance overhead of parsing
     /// the query again.
     ///
-    /// How many items it has is not counted again, so what parses it has to have a limit
-    /// for them.
+    /// It may have more items than
+    /// [`limit_document_items`](crate::SchemaBuilder::limit_document_items) allows, so what
+    /// parses it has to have a limit for them. They are counted here, once, as
+    /// [`limit_input_values`](crate::SchemaBuilder::limit_input_values) goes by them.
     pub fn set_parsed_query(&mut self, doc: ExecutableDocument) {
         self.parsed_query = Some(Box::new(ParsedAhead {
+            items: doc.count_items(),
             document: Arc::new(doc),
-            items: None,
+            is_from_server: true,
         }));
     }
 

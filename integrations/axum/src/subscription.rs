@@ -230,6 +230,15 @@ async fn upgrade(
 /// place for a frame of 16 MiB as soon as a client says that it sends one, and each
 /// connection keeps 128 KiB to read into.
 ///
+/// The socket has to come with the ping frames of the client, as that of axum does. Then an
+/// answer to one is out before more is read, and
+/// [`write_timeout`](WebSocketOptions::write_timeout) is for these answers too. If your
+/// handler reads the socket itself, or leaves the ping frames out of the stream, nothing here
+/// knows of the answers, and they pile up in the socket when the client does not take them.
+/// Set `max_write_buffer_size` of the `WebSocketUpgrade` then, which has no limit by default.
+/// It has to be more than its `write_buffer_size` and the longest message that is sent
+/// together, as the socket refuses a message that has no place.
+///
 /// A socket of axum keeps its buffers until it is closed: as much as the longest frame of
 /// the client and the longest message that was sent. That of a [`GraphQLSubscription`] gives
 /// them back.
@@ -348,7 +357,7 @@ where
             Some(Ok(message @ (Message::Text(_) | Message::Binary(_)))) => {
                 Some(WsFrame::Message(message.into_data()))
             }
-            // These are answered already.
+            // These have an answer already, which the connection flushes before it reads on.
             Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Close(_))) => {
                 Some(WsFrame::Alive)
             }

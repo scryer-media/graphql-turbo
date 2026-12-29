@@ -49,6 +49,11 @@ use tungstenite::{
 /// How long a frame is of a message that is sent in several.
 const FRAME: usize = 16 * 1024;
 
+/// How many bytes wait at most to be written: a frame and the answer to a ping, with the
+/// heads of both. A new frame is handed over when all before it is out, so one always has
+/// place.
+const MAX_WAITING: usize = FRAME + 256;
+
 /// Accepts the WebSocket of a request, with the protocol that was negotiated. The socket is
 /// there once the client has the response.
 pub(crate) async fn accept(
@@ -108,6 +113,7 @@ impl Socket {
             .read_buffer_size(options.read_buffer())
             // A frame goes out at once, and not together with the next one.
             .write_buffer_size(0)
+            .max_write_buffer_size(MAX_WAITING)
             .max_frame_size(Some(max_frame_size))
             // The connection is what refuses a message, so that the client gets the reason.
             // This one only counts whole frames, so it needs room for one more.
@@ -124,6 +130,17 @@ impl Socket {
             next: None,
             rest: Bytes::new(),
         }
+    }
+
+    /// The frame to send next, if there is one.
+    fn next_frame(&mut self) -> Option<Message> {
+        if self.next.is_some() || self.rest.is_empty() {
+            return self.next.take();
+        }
+        let part = self.rest.split_to(FRAME.min(self.rest.len()));
+        let is_last = self.rest.is_empty();
+        let frame = Frame::message(part, OpCode::Data(Data::Continue), is_last);
+        Some(Message::Frame(frame))
     }
 
     /// Gives back the buffer that a long frame was read into, after a whole message.
@@ -151,7 +168,7 @@ impl WsTransport for Socket {
                 self.shrink(cx);
                 Some(WsFrame::Message(message.into_data()))
             }
-            // These are answered already.
+            // These have an answer already, which the connection flushes before it reads on.
             Ok(Message::Ping(_) | Message::Pong(_) | Message::Close(_) | Message::Frame(_)) => {
                 Some(WsFrame::Alive)
             }
@@ -164,6 +181,9 @@ impl WsTransport for Socket {
     }
 
     fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), WsClosed>> {
+        if self.next.is_none() && self.rest.is_empty() {
+            return Poll::Ready(Ok(()));
+        }
         self.poll_flush(cx)
     }
 
@@ -185,23 +205,12 @@ impl WsTransport for Socket {
         Ok(())
     }
 
-    /// Hands over one frame after the other, each when the one before it is out. So no more
-    /// than a frame is ever copied into the buffer that is kept.
+    /// Hands over one frame after the other, each when all before it is out. So no more
+    /// than a frame is ever copied into the buffer that is kept, and there is always place
+    /// for it.
     fn poll_flush(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), WsClosed>> {
         loop {
-            let stream = &mut self.stream.with(cx);
-            let sent = match self.next.take() {
-                // It is taken in any case, also if the client has no room for it now.
-                Some(message) => match self.context.write(stream, message) {
-                    Err(Error::Io(error)) if error.kind() == io::ErrorKind::WouldBlock => {
-                        self.context.flush(stream)
-                    }
-                    Ok(()) => self.context.flush(stream),
-                    Err(error) => Err(error),
-                },
-                None => self.context.flush(stream),
-            };
-            match sent {
+            match self.context.flush(&mut self.stream.with(cx)) {
                 Ok(()) => {}
                 Err(Error::Io(error)) if error.kind() == io::ErrorKind::WouldBlock => {
                     return Poll::Pending;
@@ -210,13 +219,15 @@ impl WsTransport for Socket {
                 Err(Error::ConnectionClosed) => return Poll::Ready(Ok(())),
                 Err(_) => return Poll::Ready(Err(WsClosed)),
             }
-            if self.rest.is_empty() {
+            let Some(message) = self.next_frame() else {
                 return Poll::Ready(Ok(()));
+            };
+            match self.context.write(&mut self.stream.with(cx), message) {
+                Ok(()) => {}
+                // It is taken in any case, also if the client has no room for it now.
+                Err(Error::Io(error)) if error.kind() == io::ErrorKind::WouldBlock => {}
+                Err(_) => return Poll::Ready(Err(WsClosed)),
             }
-            let part = self.rest.split_to(FRAME.min(self.rest.len()));
-            let is_last = self.rest.is_empty();
-            let frame = Frame::message(part, OpCode::Data(Data::Continue), is_last);
-            self.next = Some(Message::Frame(frame));
         }
     }
 }

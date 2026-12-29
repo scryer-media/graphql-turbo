@@ -44,7 +44,7 @@ WebSocket 可以传输[订阅](subscription.md)、查询和变更。请在 [axum
 
 `on_connection_init` 接收客户端的初始化数据。Resolver 通过 `Context::data` 读取回调返回的连接数据。初始化失败时连接结束。服务端不会在每次事件到来时重新检查令牌。如果访问权限取决于该令牌，请在令牌到期时结束 Resolver 返回的流。
 
-`graphql-transport-ws` 的客户端发送 `ping` 时会调用 `on_ping`，它返回的是 `pong` 的内容。
+无论使用哪种协议，客户端发送 `ping` 消息时都会调用 `on_ping`，它返回的是 `pong` 的内容。如果它返回错误，连接会结束。
 
 ## 已经离开的客户端
 
@@ -57,6 +57,8 @@ WebSocket 可以传输[订阅](subscription.md)、查询和变更。请在 [axum
 ## 不接收内容的客户端
 
 客户端也可能保持连接，却不接收发送给它的内容。如果一条消息等待了 30 秒，而客户端没有接收其中任何内容，连接就会结束，其所有操作也随之结束。不时接收一部分的慢客户端会保留，无论整条消息需要多长时间。这样的客户端停止接收后，最多 60 秒就会被发现。`write_timeout` 设置其他时间，`None` 关闭这项检查。
+
+这也适用于对 ping 帧的回答。只要有一个回答还在等待，服务端就不再读取该客户端的任何内容，因此只发送而不接收的客户端占用的内存不会多于什么都不做的客户端。
 
 ## 服务器停止时
 
@@ -168,7 +170,7 @@ let subscriptions = GraphQLSubscription::new(schema).options(options);
 | --- | --- | --- |
 | 1001 | 1001 | [服务器停止](#服务器停止时)。 |
 | 1009 | 1009 | 消息的字节或值超过了允许的数量，或者帧的字节超过了限制。 |
-| 1002 | — | `on_ping` 返回了错误。 |
+| 1002 | `connection_error` | `on_ping` 返回了错误。 |
 | 3008 | 3008 | 在 `keepalive_interval` 内没有从客户端收到任何内容。 |
 | 4400 | 1002 | 消息不是协议中的消息，或者其中的 `id` 太长。 |
 | 4401 | 1011 | 在连接被接受之前收到了操作。 |
@@ -185,7 +187,7 @@ let subscriptions = GraphQLSubscription::new(schema).options(options);
 
 使用 axum 和 actix-web 时，连接的行为相同。只有 `WebSocketOptions::read_buffer_size` 仅用于 axum，因为 actix-web 的 WebSocket 库没有这项设置。它是 4 KiB：一次从客户端读取多少，也是每个打开的连接为此保留的内存。它不限制消息的长度。
 
-在自己的处理函数中使用 axum 的 `GraphQLWebSocket` 时，这些设置在 `WebSocketUpgrade` 上：`max_frame_size`（在那里是 16 MiB）、`max_message_size` 和 `read_buffer_size`（128 KiB）。
+在自己的处理函数中使用 axum 的 `GraphQLWebSocket` 时，这些设置在 `WebSocketUpgrade` 上：`max_frame_size`（在那里是 16 MiB）、`max_message_size` 和 `read_buffer_size`（128 KiB）。如果处理函数自己读取套接字，或者传入的流中去掉了 ping 帧，还要设置 `max_write_buffer_size`。它在那里没有限制，客户端不接收时，对 ping 帧的回答会在这个缓冲区中等待。它必须大于 `write_buffer_size`（128 KiB）与所发送的最长消息之和。
 
 如果客户端在 `write_timeout` 内没有接收任何内容，axum 会关闭它的 TCP 连接。actix-web 只有在客户端接收内容时才会再次查看连接，因此在那里操作会结束，而 TCP 连接会保留到客户端或系统结束它为止，其中最多约有 512 KiB 在等待。
 

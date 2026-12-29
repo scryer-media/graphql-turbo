@@ -218,6 +218,8 @@ fn a_row_that_waits_takes_little_memory() {
 }
 
 /// The same rows when an extension is told of each of them, and of the fields in them.
+/// With optimizations a row takes more than without: what may be in a field then has its room
+/// in the future of the field, and not on the heap once it is there.
 #[test]
 fn a_row_that_an_extension_is_told_of_takes_little_memory() {
     const ROWS: usize = 10_000;
@@ -228,7 +230,8 @@ fn a_row_that_an_extension_is_told_of_takes_little_memory() {
         .unwrap();
     let (_, peak) = peak_of(&schema, "{ rows(len: 10000, turns: ONE) { b } }");
     println!("{} bytes for each row", peak / ROWS);
-    assert!(peak <= 2240 * ROWS, "{} bytes", peak / ROWS);
+    let most = if cfg!(debug_assertions) { 2112 } else { 2176 };
+    assert!(peak <= most * ROWS, "{} bytes", peak / ROWS);
 }
 
 /// A row that waits once is resolved in two turns, whether or not extensions are told.

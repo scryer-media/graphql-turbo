@@ -130,8 +130,9 @@ macro_rules! both {
     };
 }
 
-/// What the text of the request for [`LimitKind::InputValues`] counts without its spaces.
-const TEXT: usize = 2_447;
+/// How many items the request for [`LimitKind::InputValues`] has without those that fill it
+/// up: the operation, its variable, the list of its type, 101 fields and 101 arguments.
+const ITEMS: usize = 205;
 
 /// A request that uses as much of a limit.
 fn uses(kind: LimitKind, count: usize) -> Request {
@@ -177,14 +178,15 @@ fn uses(kind: LimitKind, count: usize) -> Request {
             let unknown = (0..count).map(|at| format!("n{at} "));
             format!("{{ {}}}", unknown.collect::<String>())
         }
-        // A list that is read 101 times and is once in the request, whose text is not
+        // A list that is read 101 times and is once in the request, whose items are not
         // counted either.
         LimitKind::InputValues => {
             let uses = (0..101).map(|at| format!("a{at:03}: count(numbers: $n) "));
-            let numbers = (count + TEXT).div_ceil(100);
-            let pad = " ".repeat(numbers * 100 - TEXT - count);
-            let query = format!("query($n: [Int!]!) {{ {}}}{pad}", uses.collect::<String>());
-            let variables = value!({ "n": (vec![1; numbers]) });
+            // The list is one of them.
+            let values = (count + ITEMS).div_ceil(100);
+            let fill = "__typename ".repeat(values * 100 - ITEMS - count);
+            let query = format!("query($n: [Int!]!) {{ {}{fill}}}", uses.collect::<String>());
+            let variables = value!({ "n": (vec![1; values - 1]) });
             return Request::new(query).variables(Variables::from_value(variables));
         }
         LimitKind::ExecutionErrors => format!("{{ rows(count: {count}) {{ fails }} }}"),

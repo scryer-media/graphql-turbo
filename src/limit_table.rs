@@ -455,8 +455,8 @@ macro_rules! limit_table {
             {
                 /// The values that the arguments of a request take at once, of `limit_input_values`.
                 InputValues = "INPUT_VALUES" => TooManyInputValues;
-                // How many input values the resolvers of a request hold at once at most, without
-                // its own, unless the schema says otherwise. One takes up to 64 bytes while a field runs, and 4
+                // How many input values the resolvers of a request hold at once at most, beyond
+                // what it brings itself, unless the schema says otherwise. One takes up to 64 bytes while a field runs, and 4
                 // in a list of `i32`. What is read into a Rust type that takes more counts
                 // for each 64 bytes of it. A list of 1,000 ids to filter by for each of 250
                 // objects is as many.
@@ -470,10 +470,16 @@ macro_rules! limit_table {
                 /// This is for memory. The value of a variable is read wherever the variable is
                 /// used, and each argument for each object whose field has it, so the resolvers
                 /// that wait at the same time can have a lot more than the request has. Once a
-                /// resolver is done, what its arguments took is there for others again. As many
-                /// values as the request has itself come on top of the limit. Text
-                /// counts for each 64 bytes, and so does the memory that a list or an argument
+                /// resolver is done, what its arguments took is there for others again.
+                /// Text counts for each 64 bytes, and so does the memory that a list or an argument
                 /// takes for input objects, by the size of their Rust type.
+                ///
+                /// What a request brings itself comes on top of the limit: one value for each item of its
+                /// document, as [`limit_document_items`](Self::limit_document_items) counts them, and the
+                /// values of its variables, once. Spaces, comments and the length of a text in the query
+                /// bring nothing. Nor does what the query does not say, such as the defaults of an input
+                /// object and the memory that a large one takes: these are of the limit.
+                ///
                 /// The check of the variables and the validation count what they go through, each
                 /// for itself and up to the same number; the validation counts
                 /// an input object for each 4 fields of its type as well. A single value for a list
@@ -482,7 +488,7 @@ macro_rules! limit_table {
                 /// A field whose arguments take more has an error with the code
                 /// [`ErrorCode::TooManyInputValues`](crate::ErrorCode::TooManyInputValues), and
                 /// the request is refused if its validation does. The requests of a batch
-                /// count together.
+                /// count together in each of these, and may have the limit once and what each of them brings.
                 ///
                 /// ```
                 /// use graphql_turbo::*;
@@ -497,16 +503,17 @@ macro_rules! limit_table {
                 ///
                 /// # tokio::runtime::Runtime::new().unwrap().block_on(async {
                 /// let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
-                ///     .limit_input_values(500)
+                ///     .limit_input_values(10)
                 ///     .finish()
                 ///     .unwrap();
                 /// let response = {
                 ///     let query = "query($n: [Int!]!) { a: count(numbers: $n) b: count(numbers: $n) }";
-                ///     let variables = Variables::from_value(value!({ "n": (vec![1; 600]) }));
+                ///     let variables = Variables::from_value(value!({ "n": (vec![1; 100]) }));
                 ///     schema.execute(Request::new(query).variables(variables))
                 /// }.await;
-                /// // Each resolver waits with its 600 values, and those of the request itself come on
-                /// // top of the limit: the second field is one too many.
+                /// // The document has 7 items, and the list counts for 101 with its numbers. So the
+                /// // resolvers may hold 10 + 7 + 101 = 118 values. Each of them waits with 101, and the
+                /// // second one is too many.
                 /// assert_eq!(response.errors[0].code, Some(ErrorCode::TooManyInputValues));
                 /// # });
                 /// ```
