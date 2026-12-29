@@ -67,7 +67,7 @@ All methods are converted to camelCase.
 | tag          | Arbitrary string metadata that will be propagated to the supergraph when using Apollo Federation. This attribute is repeatable                  | string      | Y        |
 | secret       | Mark this field as a secret, it will not output the actual value in the log.                                                                    | bool        | Y        |
 | key          | Is entity key(for Federation)                                                                                                                   | bool        | Y        |
-| process_with | Invokes specified function for a value of the request, not for a default. Its signature must be `fn(&mut T)`.                                   | code path   | Y        |
+| process_with | Invokes specified function for a value of the request, also for `null`, and not for a default. Its signature must be `fn(&mut T)`.                                   | code path   | Y        |
 | directives   | Directives                                                                                                                                      | expr        | Y        |
 
 # Derived argument attributes
