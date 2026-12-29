@@ -347,6 +347,44 @@ struct ItemTexts<'a> {
 }
 
 impl<'a> ItemTexts<'a> {
+    fn new(
+        all: Items<'a>,
+        ctx: &'a ContextSelectionSet<'a>,
+        field: &'a Positioned<Field>,
+        told: Option<&'a ToldItems<'a>>,
+        hooks: bool,
+        begun: FirstItems,
+    ) -> Self {
+        Self {
+            all,
+            ctx,
+            field,
+            told,
+            hooks,
+            scope: WriteScope::new(ctx),
+            first: begun.items,
+            next: begun.items,
+            out: begun.out,
+            in_text: begun.items,
+            room: Room::new(1, all.len()),
+            after: VecDeque::new(),
+            passed: 0,
+            beside: None,
+            runs: 0,
+            kept: Rests::new(),
+        }
+    }
+
+    /// Goes on until each item is in the text, or what is there of it.
+    fn poll(&mut self, level: &mut SideBySide<'_>, cx: &mut Context<'_>) -> Poll<ServerResult<()>> {
+        let limits = self.scope.limits();
+        let polled = level.poll(cx, limits, self)?;
+        if polled.is_pending() {
+            self.check_kept()?;
+        }
+        polled.map(Ok)
+    }
+
     /// Writes the comma before an item. The text does not tell whether there is
     /// one before it: a long one is kept beside.
     fn separate(&mut self) {
@@ -790,92 +828,121 @@ pub(super) async fn resolve_items<'a>(
     field: &'a Positioned<Field>,
     told: Option<&'a Told<'a>>,
 ) -> ServerResult<Value> {
-    let mut items_told = None;
     #[cfg(feature = "incremental-delivery")]
-    let mut streamed = Streamed::begin(ctx, field, told, items);
-    #[cfg(feature = "incremental-delivery")]
-    let items = Streamed::first_of(streamed.as_deref(), items);
-    let extensions = &ctx.query_env.extensions;
-    // Whether extensions are told of the items, or of what is in them.
-    let hooks = extensions.has_resolve_hooks() && {
-        let told = told.filter(|told| told.is_for(extensions));
-        items_told = told.map(|told| Box::new(ToldItems::of(*told)));
-        items_told.is_some() || !field.node.selection_set.node.items.is_empty()
-    };
+    if may_have_text(ctx.query_env) {
+        return resolve_in_parts(items, begun, ctx, field, told).await;
+    }
+    let (items_told, hooks) = told_items(ctx, field, told);
     let scope = WriteScope::new(ctx);
-    if begun.is_none() && !hooks {
-        #[cfg(feature = "incremental-delivery")]
-        let all = Streamed::all_of(streamed.as_deref(), items);
-        #[cfg(not(feature = "incremental-delivery"))]
-        let all = items;
-        if may_batch(all, &scope, field) {
-            return resolve_list_rows(
-                ctx,
-                field,
-                items,
-                #[cfg(feature = "incremental-delivery")]
-                streamed.take(),
-            )
-            .await;
-        }
+    if begun.is_none() && !hooks && may_batch(items, &scope, field) {
+        return resolve_list_rows(
+            ctx,
+            field,
+            items,
+            #[cfg(feature = "incremental-delivery")]
+            None,
+        )
+        .await;
     }
     let begun = match begun {
         Some(begun) => begun,
-        None => {
-            let mut out = JsonWriter::with_capacity(0);
-            let mut first = 0;
-            // Its text is not all of it.
-            #[cfg(feature = "incremental-delivery")]
-            let hooks = hooks || streamed.is_some();
-            if hooks {
-                out.raw("[");
-            } else {
-                let at = ctx.path_node.as_ref();
-                match begin_items(items, &scope, at, field, &mut out) {
-                    Ok(Some(index)) => first = index,
-                    Ok(None) => return scope.finish(out),
-                    Err(err) => return Err(*err),
-                }
-            }
-            FirstItems { out, items: first }
-        }
+        None => match begin_list(items, &scope, ctx, field, hooks)? {
+            Begins::Waits(begun) => begun,
+            Begins::Whole(out) => return scope.finish(out),
+        },
     };
-    let requested = scope.requested();
     // Dropped after the items.
-    let mut level = SideBySide::new(requested, Siblings::Items, Order::Together);
-    let mut texts = ItemTexts {
-        all: items,
-        ctx,
-        field,
-        told: items_told.as_deref(),
-        hooks,
-        scope,
-        first: begun.items,
-        next: begun.items,
-        out: begun.out,
-        in_text: begun.items,
-        room: Room::new(1, items.len()),
-        after: VecDeque::new(),
-        passed: 0,
-        beside: None,
-        runs: 0,
-        kept: Rests::new(),
-    };
-    poll_fn(|cx| {
-        let polled = level.poll(cx, scope.limits(), &mut texts)?;
-        if polled.is_pending() {
-            texts.check_kept()?;
-        }
-        polled.map(ServerResult::Ok)
-    })
-    .await?;
-    #[cfg(feature = "incremental-delivery")]
-    if may_have_text(ctx.query_env)
-        && let Some(rest) = stay(&mut texts, &mut streamed)
-    {
-        return rest.await;
-    }
+    let mut level = SideBySide::new(scope.requested(), Siblings::Items, Order::Together);
+    let mut texts = ItemTexts::new(items, ctx, field, items_told.as_deref(), hooks, begun);
+    poll_fn(|cx| texts.poll(&mut level, cx)).await?;
     close(scope, texts.out)
+}
+
+/// [`resolve_items`] for a request that has something left for later. This has more to keep
+/// while it waits. It is on the heap, or the future of each list of any request would have
+/// room for it.
+#[cfg(feature = "incremental-delivery")]
+#[cold]
+#[inline(never)]
+fn resolve_in_parts<'a>(
+    items: Items<'a>,
+    begun: Option<FirstItems>,
+    ctx: &'a ContextSelectionSet<'a>,
+    field: &'a Positioned<Field>,
+    told: Option<&'a Told<'a>>,
+) -> BoxFuture<'a, ServerResult<Value>> {
+    let list = async move {
+        let (items_told, hooks) = told_items(ctx, field, told);
+        let mut streamed = Streamed::begin(ctx, field, told, items);
+        let all = items;
+        let items = Streamed::first_of(streamed.as_deref(), all);
+        let scope = WriteScope::new(ctx);
+        if begun.is_none() && !hooks && may_batch(all, &scope, field) {
+            return resolve_list_rows(ctx, field, items, streamed.take()).await;
+        }
+        let begun = match begun {
+            Some(begun) => begun,
+            // The text of a stream is not all of it.
+            None => match begin_list(items, &scope, ctx, field, hooks || streamed.is_some())? {
+                Begins::Waits(begun) => begun,
+                Begins::Whole(out) => return scope.finish(out),
+            },
+        };
+        // Dropped after the items.
+        let mut level = SideBySide::new(scope.requested(), Siblings::Items, Order::Together);
+        let mut texts = ItemTexts::new(items, ctx, field, items_told.as_deref(), hooks, begun);
+        poll_fn(|cx| texts.poll(&mut level, cx)).await?;
+        if let Some(rest) = stay(&mut texts, &mut streamed) {
+            return rest.await;
+        }
+        close(scope, texts.out)
+    };
+    Box::pin(Counted::new(ctx.query_env, 0, list))
+}
+
+/// What extensions are told of the items of a list, and whether they are told of these or
+/// of what is in them.
+fn told_items<'a>(
+    ctx: &ContextSelectionSet<'_>,
+    field: &Positioned<Field>,
+    told: Option<&Told<'a>>,
+) -> (Option<Box<ToldItems<'a>>>, bool) {
+    let extensions = &ctx.query_env.extensions;
+    if !extensions.has_resolve_hooks() {
+        return (None, false);
+    }
+    let told = told.filter(|told| told.is_for(extensions));
+    let told = told.map(|told| Box::new(ToldItems::of(*told)));
+    let hooks = told.is_some() || !field.node.selection_set.node.items.is_empty();
+    (told, hooks)
+}
+
+/// How a list begins.
+enum Begins {
+    /// Some of its items are not there.
+    Waits(FirstItems),
+    /// This is the text of all of it.
+    Whole(JsonWriter),
+}
+
+/// Writes the items of a list up to the first that has to wait, or none if each `is_apart`.
+fn begin_list(
+    items: Items<'_>,
+    scope: &WriteScope<'_>,
+    ctx: &ContextSelectionSet<'_>,
+    field: &Positioned<Field>,
+    is_apart: bool,
+) -> ServerResult<Begins> {
+    let mut out = JsonWriter::with_capacity(0);
+    if is_apart {
+        out.raw("[");
+        return Ok(Begins::Waits(FirstItems { out, items: 0 }));
+    }
+    match begin_items(items, scope, ctx.path_node.as_ref(), field, &mut out) {
+        Ok(Some(items)) => Ok(Begins::Waits(FirstItems { out, items })),
+        Ok(None) => Ok(Begins::Whole(out)),
+        Err(err) => Err(*err),
+    }
 }
 
 /// The text of a list, once all its items are in it.
@@ -1275,5 +1342,31 @@ fn resolve_told_item<'a>(
     async move {
         let work = pin!(async { resolve_inside!(here: &item, &ctx, field, Some(&told.of_item)) });
         told.around(&ctx, field, work).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn size_of_future<'a, F: Future>(
+        _: impl Fn(
+            Items<'a>,
+            Option<FirstItems>,
+            &'a ContextSelectionSet<'a>,
+            &'a Positioned<Field>,
+            Option<&'a Told<'a>>,
+        ) -> F,
+    ) -> usize {
+        size_of::<F>()
+    }
+
+    /// Each list of any request has this future, and some are in one of a field on the heap.
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn a_list_has_no_room_for_what_only_a_stream_needs() {
+        let own = size_of::<ItemTexts<'_>>() + size_of::<SideBySide<'_>>();
+        let beside = size_of_future(resolve_items) - own;
+        assert!(beside <= 160, "{beside} bytes");
     }
 }

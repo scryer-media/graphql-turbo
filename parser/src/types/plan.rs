@@ -25,17 +25,50 @@ use crate::Positioned;
 #[derive(Default)]
 pub struct Plans {
     first: OnceLock<Box<Node>>,
-    /// Which fragments the selections are from, if not all are from one. This is a part of
-    /// what is asked for, so a copy has it too.
-    #[cfg(feature = "incremental-delivery")]
-    origins: Option<Arc<Origins>>,
 }
 
 struct Node {
     /// [`Plan::table`], to pass by the others without a look at them.
     table: usize,
-    plan: Made,
+    entry: Entry,
     next: OnceLock<Box<Node>>,
+}
+
+// Each field and each fragment of a query has one of these, with a plan or without.
+const _: () = assert!(size_of::<Plans>() == size_of::<OnceLock<Box<Node>>>());
+
+enum Entry {
+    Plan(Made),
+    /// Which fragments the selections are from, if not all are from one. This is before the
+    /// plans, as few selections have it and each field of a query has a place for plans. It
+    /// is a part of what is asked for, so a copy has it too.
+    #[cfg(feature = "incremental-delivery")]
+    Origins(Arc<Origins>),
+}
+
+impl Node {
+    fn new(table: usize, entry: Entry) -> Box<Self> {
+        Box::new(Self {
+            table,
+            entry,
+            next: OnceLock::new(),
+        })
+    }
+
+    #[inline]
+    fn plan(&self) -> Option<&Made> {
+        match &self.entry {
+            Entry::Plan(plan) => Some(plan),
+            #[cfg(feature = "incremental-delivery")]
+            Entry::Origins(_) => None,
+        }
+    }
+
+    #[cfg(feature = "incremental-delivery")]
+    fn of_origins(origins: Arc<Origins>) -> Box<Self> {
+        // No table is there.
+        Self::new(0, Entry::Origins(origins))
+    }
 }
 
 /// A plan, and who has it.
@@ -419,13 +452,7 @@ pub struct PlannedField {
 
 // Each object goes over these. With one word more it takes longer for every field.
 #[cfg(target_pointer_width = "64")]
-const _: () = assert!(size_of::<PlannedField>() <= 216 + STREAMED);
-#[cfg(target_pointer_width = "64")]
-const STREAMED: usize = if cfg!(feature = "incremental-delivery") {
-    8
-} else {
-    0
-};
+const _: () = assert!(size_of::<PlannedField>() <= 216);
 
 #[cfg(feature = "grow-stack")]
 impl Made {
@@ -719,7 +746,7 @@ impl QueryField {
 }
 
 impl Plans {
-    /// How many bytes each plan takes here beside itself.
+    /// How many bytes each plan takes here beside itself, and so do the origins.
     pub const PLACE: usize = size_of::<Node>();
 
     /// Without plans, for selections that are not all from one fragment.
@@ -727,8 +754,7 @@ impl Plans {
     #[must_use]
     pub fn with_origins(origins: Origins) -> Self {
         Self {
-            first: OnceLock::new(),
-            origins: Some(Arc::new(origins)),
+            first: OnceLock::from(Node::of_origins(Arc::new(origins))),
         }
     }
 
@@ -743,12 +769,22 @@ impl Plans {
     #[cfg(feature = "incremental-delivery")]
     #[must_use]
     pub fn origins(&self) -> Option<&Origins> {
-        self.origins.as_deref()
+        self.shared_origins().map(|origins| &**origins)
+    }
+
+    #[cfg(feature = "incremental-delivery")]
+    fn shared_origins(&self) -> Option<&Arc<Origins>> {
+        match &self.first.get()?.entry {
+            Entry::Origins(origins) => Some(origins),
+            Entry::Plan(_) => None,
+        }
     }
 
     fn iter(&self) -> impl Iterator<Item = &Plan> {
         let first = self.first.get();
-        std::iter::successors(first, |node| node.next.get()).map(|node| &*node.plan)
+        std::iter::successors(first, |node| node.next.get())
+            .filter_map(|node| node.plan())
+            .map(|plan| &**plan)
     }
 
     /// The plan made for a table.
@@ -758,8 +794,10 @@ impl Plans {
         let mut slot = &self.first;
         loop {
             let node = slot.get()?;
-            if node.table == table {
-                return Some(&node.plan);
+            if node.table == table
+                && let Some(plan) = node.plan()
+            {
+                return Some(plan);
             }
             slot = &node.next;
         }
@@ -782,8 +820,10 @@ impl Plans {
         loop {
             if let Some(node) = slot.get() {
                 // Two Rust types may share a name, but then not their table.
-                if node.table == table {
-                    return Ok(&node.plan);
+                if node.table == table
+                    && let Some(plan) = node.plan()
+                {
+                    return Ok(plan);
                 }
                 slot = &node.next;
                 continue;
@@ -792,11 +832,7 @@ impl Plans {
                 let plan = build()?;
                 #[cfg(feature = "grow-stack")]
                 let plan = plan.with_nests();
-                made = Some(Box::new(Node {
-                    table,
-                    plan,
-                    next: OnceLock::new(),
-                }));
+                made = Some(Node::new(table, Entry::Plan(plan)));
             }
             // Another request may have been faster, with this type or another
             // one: then go on from what it put here.
@@ -809,11 +845,13 @@ impl Plans {
 
 impl Clone for Plans {
     fn clone(&self) -> Self {
-        Self {
-            first: OnceLock::new(),
-            #[cfg(feature = "incremental-delivery")]
-            origins: self.origins.clone(),
+        #[cfg(feature = "incremental-delivery")]
+        if let Some(origins) = self.shared_origins() {
+            return Self {
+                first: OnceLock::from(Node::of_origins(origins.clone())),
+            };
         }
+        Self::default()
     }
 }
 
@@ -1045,5 +1083,26 @@ mod tests {
             threads.into_iter().map(|t| t.join().unwrap()).collect()
         });
         assert!(seen.windows(2).all(|pair| pair[0] == pair[1]));
+    }
+
+    /// They come before the plans, which are found all the same, and a copy has only them.
+    #[test]
+    #[cfg(feature = "incremental-delivery")]
+    fn origins_are_kept_beside_the_plans() {
+        let plans = Plans::at_once();
+        assert!(plans.of_table(0).is_none());
+        for table in 0..3 {
+            let built = plans.get_or_build(table, || plan("A", table).map(Made::Here));
+            assert_eq!(built.map(|plan| plan.table), Ok(table));
+        }
+        let found = [0, 1, 2, 3].map(|table| plans.of_table(table).map(|plan| plan.table));
+        assert_eq!(found, [Some(0), Some(1), Some(2), None]);
+        assert_eq!(plans.iter().count(), 3);
+        assert!(matches!(plans.origins(), Some(Origins::AtOnce)));
+
+        let copy = plans.clone();
+        assert!(matches!(copy.origins(), Some(Origins::AtOnce)));
+        assert_eq!(copy.iter().count(), 0);
+        assert!(Plans::default().origins().is_none());
     }
 }

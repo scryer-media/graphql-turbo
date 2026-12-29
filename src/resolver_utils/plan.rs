@@ -443,6 +443,7 @@ impl<'a> WriteScope<'a> {
             let selections = &mut field.node.selection_set.node;
             if !selections.items.is_empty() {
                 selections.plans = Plans::at_once();
+                self.query_env.prepared.grew(Plans::PLACE);
             }
             planner.add(places.as_ref(), field, conflict);
         }
@@ -548,7 +549,8 @@ impl<'a> WriteScope<'a> {
         self.count_planned(Selected::Fields, at_once.count().max(1))?;
         let pieces = fields.iter().map(|field| field.asked.size());
         let prepared = &self.query_env.prepared;
-        prepared.grew(pieces.sum::<usize>() + known.size());
+        let places = fields.len() * Plans::PLACE;
+        prepared.grew(pieces.sum::<usize>() + known.size() + places);
         let mut here: Vec<_> = here.iter().map(|it| known.number_of(it)).collect();
         here.sort_unstable();
         let asked = fields.iter().map(|field| &field.asked);
