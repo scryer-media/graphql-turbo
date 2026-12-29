@@ -388,6 +388,71 @@ fn a_list_and_parts_in_parts() {
     assert_eq!(work.calls("slow"), 4);
 }
 
+/// An item is there before anything of a list in it. The client is told of that list with the
+/// item at the latest.
+#[test]
+fn items_of_a_list_in_an_item_come_after_it() {
+    // The items of the outer list wait.
+    let work = Work::new();
+    let query = "{ nodes @stream { slow nodes @stream(initialCount: 2) { id } } }";
+    let mut body = Body::of(post(schema(&work), ACCEPT, query));
+    assert_eq!(
+        body.part(),
+        json!({
+            "data": { "nodes": [] },
+            "pending": [{ "id": "0", "path": ["nodes"] }],
+            "hasNext": true,
+        })
+    );
+    for (at, id) in ["1", "2", "3"].into_iter().enumerate() {
+        assert_eq!(body.piece(), None);
+        work.gate.add_permits(1);
+        let is_last = at == 2;
+        let completed = if is_last { vec!["0", id] } else { vec![id] };
+        let completed = completed.iter().map(|id| json!({ "id": id }));
+        assert_eq!(
+            body.part(),
+            json!({
+                "pending": [{ "id": id, "path": ["nodes", at, "nodes"] }],
+                "incremental": [
+                    { "id": "0", "items": [{ "slow": "slow", "nodes": [{ "id": 1 }, { "id": 1 }] }] },
+                    { "id": id, "items": [{ "id": 1 }] },
+                ],
+                "completed": completed.collect::<Vec<_>>(),
+                "hasNext": !is_last,
+            })
+        );
+    }
+    let (rest, is_over) = body.sent();
+    assert_eq!((rest.as_str(), is_over), ("--\r\n", true));
+
+    // The items of the inner lists wait.
+    let work = Work::new();
+    let query = "{ nodes @stream { id nodes @stream { slow } } }";
+    let mut body = Body::of(post(schema(&work), ACCEPT, query));
+    assert_eq!(body.part()["data"], json!({ "nodes": [] }));
+    let item = json!({ "id": 1, "nodes": [] });
+    assert_eq!(
+        body.part(),
+        json!({
+            "pending": [
+                { "id": "1", "path": ["nodes", 0, "nodes"] },
+                { "id": "2", "path": ["nodes", 1, "nodes"] },
+                { "id": "3", "path": ["nodes", 2, "nodes"] },
+            ],
+            "incremental": [{ "id": "0", "items": [&item, &item, &item] }],
+            "completed": [{ "id": "0" }],
+            "hasNext": true,
+        })
+    );
+    assert_eq!(body.piece(), None);
+    work.gate.add_permits(9);
+    let (rest, is_over) = body.sent();
+    assert!(is_over);
+    assert_eq!(rest.matches(r#"{"slow":"slow"}"#).count(), 9, "{rest}");
+    assert!(!rest.contains("pending"), "{rest}");
+}
+
 /// Everything else has all of the answer in one response.
 #[test]
 fn who_asks_for_no_parts_gets_none() {

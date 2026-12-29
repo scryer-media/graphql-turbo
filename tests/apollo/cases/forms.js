@@ -499,7 +499,12 @@ export function forms(server) {
     put("nodes", all[0].data.nodes);
     for (const { pending = [], incremental = [] } of all) {
       for (const { id, path } of pending) paths[id] = path.join(".");
-      for (const { id, items } of incremental) put(paths[id], items);
+      for (const { id, items } of incremental) {
+        // An item is there before anything of the list in it.
+        const [, parent] = paths[id].match(/^nodes\.(\d+)\.children$/) ?? [];
+        assert.ok(parent === undefined || Number(parent) < lists.nodes.length, paths[id]);
+        put(paths[id], items);
+      }
     }
     assert.deepEqual(lists, {
       nodes: ["1", "2"],
