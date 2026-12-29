@@ -25,7 +25,7 @@ A browser sends the cookies of a user with a connection that a page of any other
 | `OriginPolicy::listed(["https://example.com"])` | Pages of these origins only, by scheme, host and port. |
 | `OriginPolicy::any()` | All pages. For a server that does not go by cookies. |
 
-Set a list if your pages are on another host or port than the server, or if a proxy in front of it changes `Host`. `X-Forwarded-Host` and headers like it do not count. `GraphQLProtocol` of the axum integration, for a handler of your own, has the same check.
+Set a list if your pages are on another host or port than the server, or if a proxy in front of it changes `Host`. `X-Forwarded-Host` and headers like it do not count.
 
 ## The life of a connection
 
@@ -199,10 +199,8 @@ A client that takes nothing for the `write_timeout` gets no code: no close frame
 
 A connection behaves the same with axum and actix-web. Only `WebSocketOptions::read_buffer_size` is for axum alone, as the WebSocket library of actix-web has no such setting. It is 4 KiB: how much of a client is read at once, and what each open connection keeps for that. It is no limit for a message.
 
-In a handler of your own with `GraphQLWebSocket` for axum, `WebSocketUpgrade` has these settings, and those of the `WebSocketOptions` do nothing: `max_frame_size`, which is 16 MiB there, `max_message_size` and `read_buffer_size`, which is 128 KiB. If the handler reads the socket itself, or leaves the ping frames out of the stream that it passes on, set `max_write_buffer_size` too. It has no limit there, and the answers to ping frames wait in that buffer when the client does not take them. It has to be more than `write_buffer_size`, which is 128 KiB, and the longest message that is sent together.
-
 When a client takes nothing for the `write_timeout`, axum closes its TCP connection. actix-web only looks at a connection again when the client takes something, so there the operations end and the TCP connection stays until the client or the system ends it, with at most about 512 KiB that wait.
 
-A message of more than 16 KiB goes out in several frames. So a connection of a `GraphQLSubscription` keeps little of a long message, in either direction: less than 64 KiB once it is out. `GraphQLWebSocket` for axum is served on a socket of axum, which keeps its buffers until it ends: as much as the longest frame that the client sent and the longest message that it got, which can be [`limit_response_bytes`](limits.md#the-schema). Use `GraphQLSubscription` if many clients stay connected.
+A message of more than 16 KiB goes out in several frames. So a connection of a `GraphQLSubscription` keeps little of a long message, in either direction: less than 64 KiB once it is out.
 
 For a server without an integration, see [a server of your own](http_requests.md#a-server-of-your-own).

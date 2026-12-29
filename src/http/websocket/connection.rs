@@ -54,9 +54,6 @@ pub(super) struct Connection {
     keepalive_timer: Option<Interval>,
     /// How often the timer was ready since something came from the client.
     pub(super) silent: u8,
-    /// Whether the messages are frames. Then the client can be asked with one, and each of
-    /// its frames says that it is there.
-    pub(super) has_frames: bool,
     /// Whether the next message is the first one that keeps the connection
     /// alive.
     keepalive_due: bool,
@@ -106,7 +103,6 @@ impl Connection {
             protocol,
             keepalive_timer: None,
             silent: 0,
-            has_frames: false,
             keepalive_due: false,
             is_closing: false,
         }
@@ -226,12 +222,8 @@ impl Connection {
         // After the messages, so that an answer which came in time counts.
         if let Some(keepalive_timer) = &mut self.keepalive_timer
             && keepalive_timer.poll(cx).is_ready()
-            && let Some(message) = self.keep_alive(is_read)
         {
-            if self.keepalive_due {
-                cx.waker().wake_by_ref();
-            }
-            return Poll::Ready(Some(message));
+            return Poll::Ready(Some(self.keep_alive(is_read)));
         }
 
         self.taken = 0;
@@ -352,7 +344,7 @@ impl Connection {
                 }
                 None => return Some(ServerMessage::Pong(None).into()),
             },
-            (_, ClientMessage::Pong { .. }) => {}
+            (_, ClientMessage::Pong) => {}
         }
         None
     }
@@ -370,24 +362,20 @@ impl Connection {
 
     /// What there is to do each time the timer is ready. `is_read` says whether an answer
     /// of the client would have been seen.
-    fn keep_alive(&mut self, is_read: bool) -> Option<WsMessage> {
-        let has_answers = self.has_frames || self.protocol == Protocols::GraphqlTransportWs;
+    fn keep_alive(&mut self, is_read: bool) -> WsMessage {
         if !is_read {
             self.silent = 0;
         }
-        if has_answers && self.silent >= ticks(self.protocol) {
-            return Some(self.close(WsCloseCode::Timeout, "timeout"));
+        if self.silent >= ticks(self.protocol) {
+            return self.close(WsCloseCode::Timeout, "timeout");
         }
         self.silent += 1;
         match self.protocol {
-            Protocols::GraphqlTransportWs => Some(ServerMessage::Ping.into()),
+            Protocols::GraphqlTransportWs => ServerMessage::Ping.into(),
             Protocols::GraphqlWs => {
                 // There is nothing to keep alive before the connection is accepted.
                 self.keepalive_due = self.data().is_some();
-                if self.has_frames {
-                    return Some(WsMessage::Ping);
-                }
-                std::mem::take(&mut self.keepalive_due).then(|| ServerMessage::KeepAlive.into())
+                WsMessage::Ping
             }
         }
     }

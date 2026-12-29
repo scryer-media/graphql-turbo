@@ -27,6 +27,12 @@ use serde_json::json;
 #[allow(dead_code)]
 mod counting;
 
+#[path = "support/socket.rs"]
+#[allow(dead_code)]
+mod socket;
+
+use socket::Socket;
+
 struct Query;
 
 #[Object]
@@ -173,7 +179,7 @@ async fn socket(
         json!({ "type": start, "id": "1", "payload": request }).to_string(),
     ];
     let messages = stream::iter(messages).chain(stream::pending());
-    let mut socket = http::WebSocket::new(executor, messages, protocol);
+    let mut socket = Socket::new(executor, messages, protocol);
     loop {
         let Some(WsMessage::Text(text)) = socket.next().await else {
             panic!("the connection was closed");
@@ -1007,7 +1013,7 @@ async fn refused_for_size(
 ) -> [Vec<usize>; 2] {
     let (sender, messages) = futures_channel::mpsc::unbounded::<String>();
     let send = |message: serde_json::Value| sender.unbounded_send(message.to_string()).unwrap();
-    let mut socket = http::WebSocket::new(executor, messages, protocol)
+    let mut socket = Socket::new(executor, messages, protocol)
         .options(&WebSocketOptions::default().max_operations_size(max));
     let (start, stop) = match protocol {
         WebSocketProtocols::GraphqlTransportWs => ("subscribe", "complete"),

@@ -71,9 +71,9 @@ The function is called for each request of a batch. It cannot wait. To look up a
 
 ## Services and handlers
 
-`GraphQL` and `GraphQLSubscription` are services. A handler of your own does the same with the extractors `GraphQLRequest`, `GraphQLBatchRequest` and `GraphQLProtocol`, and can do more. [Quickstart](quickstart.md) has one. Prefer the services where they are enough: axum compiles a handler anew for its types, in the crate of your server.
+`GraphQL` and `GraphQLSubscription` are services. A handler of your own does the same with the extractors `GraphQLRequest` and `GraphQLBatchRequest`, and can do more. [Quickstart](quickstart.md) has one. Prefer the services where they are enough: axum compiles a handler anew for its types, in the crate of your server.
 
-A handler that only has data of its own for a WebSocket, like a session that it waited for, starts the connection of a `GraphQLSubscription`:
+A handler that only has data of its own for a WebSocket, like a session that it waited for, starts the connection of a `GraphQLSubscription`. It has the checks and the options of the service:
 
 ```rust
 # extern crate graphql_turbo;
@@ -93,8 +93,6 @@ async fn subscribe(
     Ok(subscriptions.start_with_data(parts, data).await)
 }
 ```
-
-With `GraphQLProtocol` and `GraphQLWebSocket` a handler upgrades the connection itself. The extractor has the checks of `GraphQLSubscription`, and takes the `WebSocketOptions` from a layer `axum::Extension(options)`. A handler that makes the options for each request calls `GraphQLProtocol::accept` with them.
 
 ## Options
 

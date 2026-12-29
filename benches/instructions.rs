@@ -30,7 +30,7 @@ use std::{
     cell::Cell,
     future::ready,
     hint::black_box,
-    pin::{Pin, pin},
+    pin::pin,
     task::{Context as TaskContext, Poll, Waker},
     time::{Duration, Instant},
 };
@@ -44,8 +44,8 @@ use futures_util::{
 use graphql_turbo::{
     connection::{Connection, Edge},
     http::{
-        AcceptedWebSocket, RequestHead, WebSocket, WebSocketConnection, WebSocketOptions,
-        WebSocketProtocols, WsClosed, WsFrame, WsMessage, WsTransport,
+        AcceptedWebSocket, RequestHead, WebSocketConnection, WebSocketOptions, WsClosed, WsFrame,
+        WsMessage, WsTransport,
     },
     runtime::{Runtime, Timer},
     *,
@@ -1217,26 +1217,6 @@ fn accepted() -> AcceptedWebSocket {
     WebSocketOptions::default().accept(&head).unwrap()
 }
 
-/// How many responses a connection sends until its only operation is done.
-fn until_complete(mut socket: Pin<&mut impl Stream<Item = WsMessage>>) -> usize {
-    let mut cx = TaskContext::from_waker(Waker::noop());
-    let mut responses = 0;
-    // It may let others go first now and then.
-    for _ in 0..1_000 {
-        match socket.as_mut().poll_next(&mut cx) {
-            Poll::Ready(Some(WsMessage::Text(text))) => {
-                if text.starts_with(r#"{"type":"complete""#) {
-                    return responses;
-                }
-                responses += usize::from(text.starts_with(r#"{"type":"next""#));
-            }
-            Poll::Ready(other) => panic!("{other:?}"),
-            Poll::Pending => {}
-        }
-    }
-    panic!("not complete after {responses} responses");
-}
-
 fn cache() -> DocumentCacheOptions {
     DocumentCacheOptions {
         entries: 16,
@@ -1374,31 +1354,12 @@ fn main() {
     }
 
     // The same as messages of a WebSocket connection, which counts what its operations have
-    // together: with what begins it, and the text of each response.
+    // together: with what begins it, and the text of each response. It is served as an
+    // integration does it, on a socket in memory.
+    let runtime = Runtime::new(Still, Still);
     for (name, query) in [
         ("ws-messages", "{ numbers(count: 100) }"),
         ("ws-rows", "{ rows(count: 100) { text } }"),
-    ] {
-        let start = format!(
-            r#"{{"type":"subscribe","id":"1","payload":{{"query":"subscription {query}"}}}}"#
-        );
-        measure(name, 1000, || {
-            let sent = [r#"{"type":"connection_init"}"#, &*start];
-            let client = stream::iter(sent).chain(stream::pending());
-            let socket = WebSocket::new(
-                messages.clone(),
-                client,
-                WebSocketProtocols::GraphqlTransportWs,
-            );
-            assert_eq!(until_complete(pin!(socket)), 100);
-        });
-    }
-
-    // The same again as an integration does it, with the socket of a server.
-    let runtime = Runtime::new(Still, Still);
-    for (name, query) in [
-        ("served", "{ numbers(count: 100) }"),
-        ("served-rows", "{ rows(count: 100) { text } }"),
     ] {
         let start = format!(
             r#"{{"type":"subscribe","id":"1","payload":{{"query":"subscription {query}"}}}}"#

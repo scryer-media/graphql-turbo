@@ -7,23 +7,16 @@
 
 use std::time::Duration;
 
-use axum::{
-    Extension, Router,
-    extract::{FromRequestParts, WebSocketUpgrade},
-    http::Request,
-    response::IntoResponse,
-    routing::get,
-    serve::Listener,
-};
-use futures_util::{Stream, StreamExt, stream};
+use axum::{Router, extract::State, http::request::Parts, routing::get, serve::Listener};
+use futures_util::{FutureExt, Stream, StreamExt, stream};
 use graphql_turbo::{
-    EmptyMutation, EmptySubscription, Object, Schema, Subscription,
+    Data, EmptyMutation, EmptySubscription, Object, Schema, Subscription,
     http::{
         DEFAULT_KEEPALIVE_INTERVAL, DEFAULT_WRITE_TIMEOUT, RequestOptions, Shutdown,
         WebSocketOptions,
     },
 };
-use graphql_turbo_axum::{GraphQLOptions, GraphQLProtocol, GraphQLSubscription, GraphQLWebSocket};
+use graphql_turbo_axum::{GraphQLOptions, GraphQLSubscription};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt, DuplexStream, duplex},
     sync::mpsc,
@@ -230,29 +223,6 @@ async fn a_frame_and_a_message_have_a_limit() {
     assert_eq!(sent[..4], [0x88, 2 + 24, 0x03, 0xf1]);
 }
 
-/// The error of a socket of axum is known by its type, which has to be the one of the version
-/// that axum has.
-#[tokio::test]
-async fn a_socket_of_axum_has_a_limit_too() {
-    let handler = |upgrade: WebSocketUpgrade, protocol: GraphQLProtocol| async move {
-        upgrade
-            .protocols(["graphql-transport-ws"])
-            .max_frame_size(1024)
-            .on_upgrade(move |socket| {
-                let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
-                GraphQLWebSocket::new(socket, schema, protocol).serve()
-            })
-    };
-    let (server, received) = mpsc::unbounded_channel();
-    let app = Router::new().route("/ws", get(handler));
-    tokio::spawn(async move { axum::serve(InMemory(received), app).await.unwrap() });
-    let mut client = connect(&server).await;
-    send(&mut client, &" ".repeat(1025)).await;
-    let mut sent = Vec::new();
-    client.read_to_end(&mut sent).await.unwrap();
-    assert_eq!(sent[..4], [0x88, 2 + 24, 0x03, 0xf1]);
-}
-
 /// What follows a long frame is not lost, however the client cuts it up and wherever a
 /// message ends. That holds for messages that are read together with a long one.
 #[tokio::test]
@@ -431,24 +401,6 @@ fn ping() -> Vec<u8> {
     [&[0x89, 0x80 | 125, 0, 0, 0, 0], &[b'x'; 125][..]].concat()
 }
 
-/// The socket of this crate and the one of axum, with these options.
-fn both_sockets(options: &WebSocketOptions) -> [mpsc::UnboundedSender<DuplexStream>; 2] {
-    let handler = move |upgrade: WebSocketUpgrade, protocol: GraphQLProtocol| async move {
-        upgrade
-            .protocols(["graphql-transport-ws"])
-            .on_upgrade(move |socket| {
-                let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
-                GraphQLWebSocket::new(socket, schema, protocol).serve()
-            })
-    };
-    let (streams, received) = mpsc::unbounded_channel();
-    let app = Router::new()
-        .route("/ws", get(handler))
-        .layer(Extension(options.clone()));
-    tokio::spawn(async move { axum::serve(InMemory(received), app).await.unwrap() });
-    [serve(service().options(options.clone()), 1024), streams]
-}
-
 /// The answers to its pings wait in the server, which reads no more then.
 #[tokio::test(start_paused = true)]
 async fn a_client_that_only_sends_pings_takes_little_and_is_let_go() {
@@ -460,20 +412,19 @@ async fn a_client_that_only_sends_pings_takes_little_and_is_let_go() {
         let options = WebSocketOptions::default()
             .keepalive_interval(keepalive)
             .write_timeout(timeout);
-        for server in both_sockets(&options) {
-            let mut client = connect_over(&server, ROOM).await;
-            let start = Instant::now();
-            let ping = ping();
-            let mut sent = 0;
-            // The server ends the connection, and nothing can be written then.
-            while client.write_all(&ping).await.is_ok() {
-                sent += ping.len();
-                assert!(sent < PINGS * ping.len(), "the server reads without an end");
-            }
-            // Some is on its way in each direction.
-            assert!(sent <= 2 * ROOM + HELD, "{sent} bytes were taken");
-            assert!((timeout..=timeout * 2).contains(&start.elapsed()));
+        let server = serve(service().options(options), 1024);
+        let mut client = connect_over(&server, ROOM).await;
+        let start = Instant::now();
+        let ping = ping();
+        let mut sent = 0;
+        // The server ends the connection, and nothing can be written then.
+        while client.write_all(&ping).await.is_ok() {
+            sent += ping.len();
+            assert!(sent < PINGS * ping.len(), "the server reads without an end");
         }
+        // Some is on its way in each direction.
+        assert!(sent <= 2 * ROOM + HELD, "{sent} bytes were taken");
+        assert!((timeout..=timeout * 2).contains(&start.elapsed()));
     }
 }
 
@@ -486,43 +437,42 @@ async fn a_client_that_takes_the_answers_to_its_pings_slowly_stays() {
         let options = WebSocketOptions::default()
             .keepalive_interval(keepalive)
             .write_timeout(timeout);
-        for server in both_sockets(&options) {
-            let client = connect_over(&server, ROOM).await;
-            let (mut reader, mut writer) = tokio::io::split(client);
-            let writes = tokio::spawn(async move {
-                for _ in 0..PINGS {
-                    writer.write_all(&ping()).await.unwrap();
-                }
-                writer
-            });
-            let pong = [&[0x8a, 125], &[b'x'; 125][..]].concat();
-            let ask = br#"{"type":"ping"}"#;
-            let ask = [&[0x81, ask.len() as u8], &ask[..]].concat();
-            let mut answers = 0;
-            let mut part = vec![0; ROOM];
-            let mut received = Vec::new();
-            while answers < PINGS {
-                tokio::time::sleep(timeout * 9 / 10).await;
-                let length = reader.read(&mut part).await.unwrap();
-                assert!(length > 0, "the connection ended after {answers} answers");
-                received.extend_from_slice(&part[..length]);
-                loop {
-                    if received.starts_with(&pong) {
-                        received.drain(..pong.len());
-                        answers += 1;
-                    } else if received.starts_with(&ask) {
-                        // The server asks whether the client is there.
-                        received.drain(..ask.len());
-                    } else {
-                        break;
-                    }
+        let server = serve(service().options(options), 1024);
+        let client = connect_over(&server, ROOM).await;
+        let (mut reader, mut writer) = tokio::io::split(client);
+        let writes = tokio::spawn(async move {
+            for _ in 0..PINGS {
+                writer.write_all(&ping()).await.unwrap();
+            }
+            writer
+        });
+        let pong = [&[0x8a, 125], &[b'x'; 125][..]].concat();
+        let ask = br#"{"type":"ping"}"#;
+        let ask = [&[0x81, ask.len() as u8], &ask[..]].concat();
+        let mut answers = 0;
+        let mut part = vec![0; ROOM];
+        let mut received = Vec::new();
+        while answers < PINGS {
+            tokio::time::sleep(timeout * 9 / 10).await;
+            let length = reader.read(&mut part).await.unwrap();
+            assert!(length > 0, "the connection ended after {answers} answers");
+            received.extend_from_slice(&part[..length]);
+            loop {
+                if received.starts_with(&pong) {
+                    received.drain(..pong.len());
+                    answers += 1;
+                } else if received.starts_with(&ask) {
+                    // The server asks whether the client is there.
+                    received.drain(..ask.len());
+                } else {
+                    break;
                 }
             }
-            assert_eq!(received, b"");
-            let mut client = reader.unsplit(writes.await.unwrap());
-            send(&mut client, r#"{"type":"ping"}"#).await;
-            assert_eq!(receive(&mut client).await, r#"{"type":"pong"}"#);
         }
+        assert_eq!(received, b"");
+        let mut client = reader.unsplit(writes.await.unwrap());
+        send(&mut client, r#"{"type":"ping"}"#).await;
+        assert_eq!(receive(&mut client).await, r#"{"type":"pong"}"#);
     }
 }
 
@@ -633,29 +583,39 @@ async fn a_server_that_stops_waits_for_a_connection_that_was_accepted() {
     assert_eq!(start.elapsed(), TIMEOUT);
 }
 
-/// A handler that upgrades the connection itself has the checks and the options as well.
+/// A handler that starts the connection itself has the checks of the options as well.
 #[tokio::test]
 async fn a_handler_refuses_what_the_options_do() {
     let shutdown = Shutdown::default();
-    let options = WebSocketOptions::default().shutdown(&shutdown);
-    let extract = async |origin: &str, protocol: &str| {
-        let request = Request::builder()
-            .header("host", "api.example")
-            .header("origin", origin)
-            .header("sec-websocket-protocol", protocol)
-            .extension(options.clone());
-        let mut parts = request.body(()).unwrap().into_parts().0;
-        let protocol = GraphQLProtocol::from_request_parts(&mut parts, &()).await;
-        protocol.map_err(|refused| refused.into_response().status().as_u16())
+    let service = service().options(WebSocketOptions::default().shutdown(&shutdown));
+    let handler = |State(service): State<GraphQLSubscription>, parts: Parts| async move {
+        service.start_with_data(parts, Data::default()).await
+    };
+    let app = Router::new().route("/ws", get(handler)).with_state(service);
+    let (server, received) = mpsc::unbounded_channel();
+    tokio::spawn(async move { axum::serve(InMemory(received), app).await.unwrap() });
+    let ask = async |origin: &str, protocol: &str| {
+        let (mut client, stream) = duplex(1024);
+        server.send(stream).unwrap();
+        let request = REQUEST
+            .replace(
+                "host: localhost",
+                &format!("host: api.example\r\norigin: {origin}"),
+            )
+            .replace("graphql-transport-ws", protocol);
+        client.write_all(request.as_bytes()).await.unwrap();
+        let mut status = [0; 12];
+        client.read_exact(&mut status).await.unwrap();
+        (client, String::from_utf8(status[9..].to_vec()).unwrap())
     };
     let own = "https://api.example";
-    let accepted = extract(own, "graphql-ws").await.unwrap();
-    let refused = extract("https://app.example", "graphql-ws").await;
-    assert_eq!(refused.unwrap_err(), 403);
-    assert_eq!(extract(own, "other").await.unwrap_err(), 400);
+    let (accepted, status) = ask(own, "graphql-ws").await;
+    assert_eq!(status, "101");
+    assert_eq!(ask("https://app.example", "graphql-ws").await.1, "403");
+    assert_eq!(ask(own, "other").await.1, "400");
     let mut closed = shutdown.close(Duration::from_secs(10));
-    assert!(futures_util::poll!(&mut closed).is_pending());
-    assert_eq!(extract(own, "graphql-ws").await.unwrap_err(), 503);
+    assert!((&mut closed).now_or_never().is_none());
+    assert_eq!(ask(own, "graphql-ws").await.1, "503");
     drop(accepted);
     closed.await;
 }

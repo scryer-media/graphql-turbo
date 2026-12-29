@@ -128,3 +128,59 @@ assert_eq!(body, br#"{"data":{"add":3}}"#);
 ```
 
 For WebSockets, implement `http::WsTransport` for the socket of the server: the next frame, whether there is place for a message, and to send one. `WebSocketOptions::accept` checks the request and chooses the protocol, and `WebSocketConnection::serve` does the rest, with all limits, timers and close codes. The documentation of `WsTransport` has the steps and an example.
+
+If the server has a stream of messages and something that sends one, `http::MessageTransport` is a `WsTransport` of the two. Here they are channels:
+
+```rust
+# extern crate graphql_turbo;
+# extern crate tokio;
+use graphql_turbo::{
+    futures_util::{StreamExt, stream},
+    http::{
+        AcceptedWebSocket, MessageTransport, RequestHead, WebSocketConnection, WebSocketOptions,
+        WsClosed, WsFrame, WsMessage,
+    },
+    runtime::Runtime,
+    *,
+};
+use tokio::sync::mpsc;
+
+async fn serve(
+    schema: impl Executor,
+    accepted: AcceptedWebSocket,
+    mut from_client: mpsc::Receiver<String>,
+    to_client: mpsc::Sender<WsMessage>,
+) {
+    let texts = stream::poll_fn(move |cx| from_client.poll_recv(cx));
+    let frames = texts.map(|text| WsFrame::Message(text.into()));
+    let socket = MessageTransport::new(frames, to_client, |to_client, message| async move {
+        to_client.send(message).await.map_err(|_| WsClosed)?;
+        Ok(to_client)
+    });
+    WebSocketConnection::new(schema, accepted)
+        .serve(socket, &Runtime::tokio())
+        .await;
+}
+
+# struct Query;
+# #[Object]
+# impl Query { async fn value(&self) -> i32 { 1 } }
+# #[tokio::main]
+# async fn main() {
+# let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+// What the server does with a request to upgrade.
+let head = RequestHead::new("GET", "", [("sec-websocket-protocol", "graphql-transport-ws")]);
+let accepted = WebSocketOptions::default().accept(&head).unwrap();
+let (client, from_client) = mpsc::channel(1);
+let (to_client, mut received) = mpsc::channel(1);
+tokio::spawn(serve(schema, accepted, from_client, to_client));
+
+client.send(r#"{"type":"connection_init"}"#.to_string()).await.unwrap();
+let answer = received.recv().await.unwrap();
+assert_eq!(answer.into_text().unwrap(), r#"{"type":"connection_ack"}"#);
+# }
+```
+
+The server gets each kind of `WsMessage`: a text, a ping, a pong, and a close frame, which is the last one. Tell the connection of the ping frames of the client with `WsFrame::Ping`, and of all else that shows that the client is there with `WsFrame::Alive`.
+
+A message counts as sent when the function returns. So `write_timeout` bounds how long the client may take nothing only if that is when the client took it, or if little waits after it: give a channel room for one message. A long message is not sent in parts. Implement `WsTransport` for a server that can send a message in several frames.

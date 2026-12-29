@@ -68,9 +68,10 @@ pub use request_options::{RequestOptions, RequestSource, check_request};
 pub use rest_of_body::RefusedBody;
 pub use shutdown::{Shutdown, ShutdownDone};
 pub use websocket::{
-    ALL_WEBSOCKET_PROTOCOLS, AcceptedWebSocket, ClientMessage, DEFAULT_CONNECTION_INIT_TIMEOUT,
+    ALL_WEBSOCKET_PROTOCOLS, AcceptedWebSocket, DEFAULT_CONNECTION_INIT_TIMEOUT,
     DEFAULT_KEEPALIVE_INTERVAL, DEFAULT_MAX_FRAME_SIZE, DEFAULT_MAX_OPERATIONS,
-    DEFAULT_MAX_OPERATIONS_SIZE, DEFAULT_WRITE_TIMEOUT, Protocols as WebSocketProtocols,
-    ServeWebSocket, UnknownWebSocketProtocol, WebSocket, WebSocketConnection, WebSocketOptions,
-    WebSocketRefusal, WsCloseCode, WsClosed, WsFrame, WsMessage, WsPart, WsTransport,
+    DEFAULT_MAX_OPERATIONS_SIZE, DEFAULT_WRITE_TIMEOUT, MessageTransport,
+    Protocols as WebSocketProtocols, ServeWebSocket, UnknownWebSocketProtocol, WebSocketConnection,
+    WebSocketOptions, WebSocketRefusal, WsCloseCode, WsClosed, WsFrame, WsMessage, WsPart,
+    WsTransport,
 };

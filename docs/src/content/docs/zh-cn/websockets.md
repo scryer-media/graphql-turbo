@@ -25,7 +25,7 @@ WebSocket 可以传输[订阅](subscription.md)、查询和变更。请在 [axum
 | `OriginPolicy::listed(["https://example.com"])` | 只接受这些来源的页面，比较协议、主机和端口。 |
 | `OriginPolicy::any()` | 所有页面。用于不依赖 Cookie 的服务端。 |
 
-如果你的页面与服务端的主机或端口不同，或者前面的代理会更改 `Host`，请设置列表。`X-Forwarded-Host` 之类的请求头不起作用。axum 集成的 `GraphQLProtocol` 用于自己的处理函数，它执行同样的检查。
+如果你的页面与服务端的主机或端口不同，或者前面的代理会更改 `Host`，请设置列表。`X-Forwarded-Host` 之类的请求头不起作用。
 
 ## 连接的过程
 
@@ -199,10 +199,8 @@ let subscriptions = GraphQLSubscription::new(schema).options(options);
 
 使用 axum 和 actix-web 时，连接的行为相同。只有 `WebSocketOptions::read_buffer_size` 仅用于 axum，因为 actix-web 的 WebSocket 库没有这项设置。它是 4 KiB：一次从客户端读取多少，也是每个打开的连接为此保留的内存。它不限制消息的长度。
 
-在自己的处理函数中使用 axum 的 `GraphQLWebSocket` 时，这些设置在 `WebSocketUpgrade` 上，`WebSocketOptions` 中的不起作用：`max_frame_size`（在那里是 16 MiB）、`max_message_size` 和 `read_buffer_size`（128 KiB）。如果处理函数自己读取套接字，或者传入的流中去掉了 ping 帧，还要设置 `max_write_buffer_size`。它在那里没有限制，客户端不接收时，对 ping 帧的回答会在这个缓冲区中等待。它必须大于 `write_buffer_size`（128 KiB）与所发送的最长消息之和。
-
 如果客户端在 `write_timeout` 内没有接收任何内容，axum 会关闭它的 TCP 连接。actix-web 只有在客户端接收内容时才会再次查看连接，因此在那里操作会结束，而 TCP 连接会保留到客户端或系统结束它为止，其中最多约有 512 KiB 在等待。
 
-超过 16 KiB 的消息用多个帧发送。因此，`GraphQLSubscription` 的连接在长消息（无论哪个方向）发送完之后只保留很少的内存：少于 64 KiB。axum 的 `GraphQLWebSocket` 使用 axum 的套接字，它会一直保留缓冲区直到连接结束：大小为客户端发送过的最长的帧，加上它收到过的最长的消息，后者最多为 [`limit_response_bytes`](limits.md#模式)。如果有许多客户端保持连接，请使用 `GraphQLSubscription`。
+超过 16 KiB 的消息用多个帧发送。因此，`GraphQLSubscription` 的连接在长消息（无论哪个方向）发送完之后只保留很少的内存：少于 64 KiB。
 
 没有集成的服务器见[自己的服务器](http_requests.md#自己的服务器)。

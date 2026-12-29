@@ -98,6 +98,9 @@ pub struct WsClosed;
 /// some of a message wakes the task now and then, and one that takes nothing never does. So
 /// a long message comes as several [`WsMessage::Part`]s, each of which is a frame.
 ///
+/// If the server has a stream of messages and something that sends one, a
+/// [`MessageTransport`](crate::http::MessageTransport) is made of the two.
+///
 /// For requests over HTTP see [`IncomingRequest`](crate::http::IncomingRequest).
 ///
 /// A socket that keeps what is sent, and has what the client says from the start:
@@ -286,10 +289,8 @@ impl WebSocketConnection {
             options,
             member,
         } = accepted;
-        let mut connection = Connection::new(executor.into_any(), protocol, options);
-        connection.has_frames = true;
         Self {
-            connection,
+            connection: Connection::new(executor.into_any(), protocol, options),
             parts: Vec::new(),
             max_message_size: RequestOptions::default().max_json_size,
             outgoing: Outgoing::default(),

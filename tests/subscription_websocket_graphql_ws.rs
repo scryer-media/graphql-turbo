@@ -21,6 +21,12 @@ use graphql_turbo::{
     *,
 };
 
+#[path = "support/socket.rs"]
+#[allow(dead_code)]
+mod socket;
+
+use socket::Socket;
+
 #[tokio::test]
 pub async fn test_subscription_ws_transport() {
     struct Query;
@@ -43,7 +49,7 @@ pub async fn test_subscription_ws_transport() {
 
     let schema = Schema::new(Query, EmptyMutation, Subscription).unwrap();
     let (mut tx, rx) = mpsc::unbounded();
-    let mut stream = http::WebSocket::new(schema, rx, WebSocketProtocols::GraphqlTransportWs);
+    let mut stream = Socket::new(schema, rx, WebSocketProtocols::GraphqlTransportWs);
 
     tx.send(
         serde_json::to_string(&value!({
@@ -130,8 +136,8 @@ pub async fn test_subscription_ws_transport_with_token() {
 
     let schema = Schema::new(Query, EmptyMutation, Subscription).unwrap();
     let (mut tx, rx) = mpsc::unbounded();
-    let mut stream =
-        http::WebSocket::new(schema.clone(), rx, WebSocketProtocols::GraphqlTransportWs).options(
+    let mut stream = Socket::new(schema.clone(), rx, WebSocketProtocols::GraphqlTransportWs)
+        .options(
             &http::WebSocketOptions::default().on_connection_init(|value| async {
                 #[derive(serde::Deserialize)]
                 struct Payload {
@@ -197,8 +203,8 @@ pub async fn test_subscription_ws_transport_with_token() {
     let (mut tx, rx) = mpsc::unbounded();
     let mut data = Data::default();
     data.insert(Token("123456".to_string()));
-    let mut stream = http::WebSocket::new(schema, rx, WebSocketProtocols::GraphqlTransportWs)
-        .connection_data(data);
+    let mut stream =
+        Socket::new(schema, rx, WebSocketProtocols::GraphqlTransportWs).connection_data(data);
 
     tx.send(
         serde_json::to_string(&value!({
@@ -269,7 +275,7 @@ async fn what_the_client_says_is_who_it_is() {
     data.insert(1_u8);
     data.insert(1_u16);
     let (tx, rx) = mpsc::unbounded();
-    let mut socket = http::WebSocket::new(schema, rx, WebSocketProtocols::GraphqlTransportWs)
+    let mut socket = Socket::new(schema, rx, WebSocketProtocols::GraphqlTransportWs)
         .connection_data(data)
         .options(
             &http::WebSocketOptions::default().on_connection_init(|_| async {
@@ -326,7 +332,7 @@ pub async fn test_subscription_ws_transport_error() {
 
     let schema = Schema::new(Query, EmptyMutation, Subscription).unwrap();
     let (mut tx, rx) = mpsc::unbounded();
-    let mut stream = http::WebSocket::new(schema, rx, WebSocketProtocols::GraphqlTransportWs);
+    let mut stream = Socket::new(schema, rx, WebSocketProtocols::GraphqlTransportWs);
 
     tx.send(
         serde_json::to_string(&value!({
@@ -407,11 +413,10 @@ pub async fn test_subscription_init_error() {
 
     let schema = Schema::new(Query, EmptyMutation, Subscription).unwrap();
     let (mut tx, rx) = mpsc::unbounded();
-    let mut stream = http::WebSocket::new(schema, rx, WebSocketProtocols::GraphqlTransportWs)
-        .options(
-            &http::WebSocketOptions::default()
-                .on_connection_init(|_| async move { Err("Error!".into()) }),
-        );
+    let mut stream = Socket::new(schema, rx, WebSocketProtocols::GraphqlTransportWs).options(
+        &http::WebSocketOptions::default()
+            .on_connection_init(|_| async move { Err("Error!".into()) }),
+    );
 
     tx.send(
         serde_json::to_string(&value!({
@@ -450,7 +455,7 @@ pub async fn test_subscription_too_many_initialisation_requests_error() {
 
     let schema = Schema::new(Query, EmptyMutation, Subscription).unwrap();
     let (mut tx, rx) = mpsc::unbounded();
-    let mut stream = http::WebSocket::new(schema, rx, WebSocketProtocols::GraphqlTransportWs);
+    let mut stream = Socket::new(schema, rx, WebSocketProtocols::GraphqlTransportWs);
 
     tx.send(
         serde_json::to_string(&value!({
@@ -499,7 +504,7 @@ pub async fn test_query_over_websocket() {
 
     let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let (mut tx, rx) = mpsc::unbounded();
-    let mut stream = http::WebSocket::new(schema, rx, WebSocketProtocols::GraphqlTransportWs);
+    let mut stream = Socket::new(schema, rx, WebSocketProtocols::GraphqlTransportWs);
 
     tx.send(
         serde_json::to_string(&value!({
@@ -561,7 +566,7 @@ pub async fn test_start_before_connection_init() {
 
     let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let (mut tx, rx) = mpsc::unbounded();
-    let mut stream = http::WebSocket::new(schema, rx, WebSocketProtocols::GraphqlTransportWs);
+    let mut stream = Socket::new(schema, rx, WebSocketProtocols::GraphqlTransportWs);
 
     tx.send(
         serde_json::to_string(&value!({
@@ -637,7 +642,7 @@ pub async fn test_stream_drop() {
         .finish()
         .unwrap();
     let (mut tx, rx) = mpsc::unbounded();
-    let mut stream = http::WebSocket::new(schema, rx, WebSocketProtocols::GraphqlTransportWs);
+    let mut stream = Socket::new(schema, rx, WebSocketProtocols::GraphqlTransportWs);
 
     tx.send(
         serde_json::to_string(&value!({
@@ -736,7 +741,7 @@ pub async fn test_ping_pong() {
 
     let schema = Schema::new(Query, EmptyMutation, Subscription).unwrap();
     let (mut tx, rx) = mpsc::unbounded();
-    let mut stream = http::WebSocket::new(schema, rx, WebSocketProtocols::GraphqlTransportWs);
+    let mut stream = Socket::new(schema, rx, WebSocketProtocols::GraphqlTransportWs);
 
     tx.send(
         serde_json::to_string(&value!({
@@ -816,7 +821,7 @@ pub async fn test_connection_terminate() {
 
     let schema = Schema::new(Query, EmptyMutation, Subscription).unwrap();
     let (mut tx, rx) = mpsc::unbounded();
-    let mut stream = http::WebSocket::new(schema, rx, WebSocketProtocols::GraphqlTransportWs);
+    let mut stream = Socket::new(schema, rx, WebSocketProtocols::GraphqlTransportWs);
 
     tx.send(
         serde_json::to_string(&value!({
@@ -877,7 +882,7 @@ pub async fn a_client_that_does_not_answer_a_ping_is_closed() {
 
     let schema = Schema::new(Query, EmptyMutation, Subscription).unwrap();
     let (mut tx, rx) = mpsc::unbounded();
-    let mut stream = http::WebSocket::new(schema, rx, WebSocketProtocols::GraphqlTransportWs)
+    let mut stream = Socket::new(schema, rx, WebSocketProtocols::GraphqlTransportWs)
         .options(&http::WebSocketOptions::default().keepalive_interval(Duration::from_secs(3)))
         .start_timers(&Runtime::tokio());
 
@@ -943,7 +948,7 @@ pub async fn each_message_of_the_client_counts_as_an_answer() {
 
     let schema = Schema::new(Query, EmptyMutation, Subscription).unwrap();
     let (mut tx, rx) = mpsc::unbounded();
-    let mut stream = http::WebSocket::new(schema, rx, WebSocketProtocols::GraphqlTransportWs)
+    let mut stream = Socket::new(schema, rx, WebSocketProtocols::GraphqlTransportWs)
         .options(&http::WebSocketOptions::default().keepalive_interval(Duration::from_secs(3)))
         .start_timers(&Runtime::tokio());
 
@@ -1030,13 +1035,12 @@ pub async fn test_on_ping() {
 
     let schema = Schema::new(Query, EmptyMutation, Subscription).unwrap();
     let (mut tx, rx) = mpsc::unbounded();
-    let mut stream = http::WebSocket::new(schema, rx, WebSocketProtocols::GraphqlTransportWs)
-        .options(
-            &http::WebSocketOptions::default().on_ping(|_, payload| async move {
-                assert_eq!(payload, Some(value!({"a": 1, "b": "abc"})));
-                Ok(Some(value!({ "a": "abc", "b": 1 })))
-            }),
-        );
+    let mut stream = Socket::new(schema, rx, WebSocketProtocols::GraphqlTransportWs).options(
+        &http::WebSocketOptions::default().on_ping(|_, payload| async move {
+            assert_eq!(payload, Some(value!({"a": 1, "b": "abc"})));
+            Ok(Some(value!({ "a": "abc", "b": 1 })))
+        }),
+    );
 
     tx.send(
         serde_json::to_string(&value!({
@@ -1111,12 +1115,10 @@ impl Subscription {
     }
 }
 
-type Socket = http::WebSocket<mpsc::UnboundedReceiver<String>>;
-
 fn connect(protocol: WebSocketProtocols) -> (mpsc::UnboundedSender<String>, Socket) {
     let (tx, rx) = mpsc::unbounded();
     let schema = Schema::new(Query, EmptyMutation, Subscription).unwrap();
-    (tx, http::WebSocket::new(schema, rx, protocol))
+    (tx, Socket::new(schema, rx, protocol))
 }
 
 fn text(message: &str) -> Option<WsMessage> {
@@ -1366,7 +1368,7 @@ async fn a_connection_has_so_many_operations_at_once() {
             let max = set.unwrap_or(200);
             let schema = Schema::new(Query, EmptyMutation, Subscription).unwrap();
             let (tx, rx) = mpsc::unbounded();
-            let mut stream = http::WebSocket::new(schema, rx, protocol);
+            let mut stream = Socket::new(schema, rx, protocol);
             if let Some(set) = set {
                 stream = stream.options(&http::WebSocketOptions::default().max_operations(set));
             }
@@ -1437,7 +1439,7 @@ async fn the_operations_of_a_connection_have_a_size_together() {
                 .unwrap();
         };
         send(value!({ "type": "connection_init" }));
-        let stream = http::WebSocket::new(schema, rx, WebSocketProtocols::GraphqlTransportWs);
+        let stream = Socket::new(schema, rx, WebSocketProtocols::GraphqlTransportWs);
         (send, stream)
     };
     let subscribe = |id: i32, values: usize| {
@@ -1518,7 +1520,7 @@ async fn a_connection_can_have_any_number_of_operations_one_after_the_other() {
     let schema = Schema::new(AnyQuery, EmptyMutation, EmptySubscription).unwrap();
     let (tx, rx) = mpsc::unbounded();
     let protocol = WebSocketProtocols::GraphqlTransportWs;
-    let mut stream = http::WebSocket::new(schema, rx, protocol)
+    let mut stream = Socket::new(schema, rx, protocol)
         .options(&http::WebSocketOptions::default().max_operations(2));
     let send = |message: Value| {
         tx.unbounded_send(serde_json::to_string(&message).unwrap())
@@ -1560,7 +1562,7 @@ async fn operations_take_turns() {
 
     let schema = Schema::new(Query, EmptyMutation, Subscription).unwrap();
     let (tx, rx) = mpsc::unbounded();
-    let mut stream = http::WebSocket::new(schema, rx, WebSocketProtocols::GraphqlTransportWs);
+    let mut stream = Socket::new(schema, rx, WebSocketProtocols::GraphqlTransportWs);
     let send = |message: Value| {
         tx.unbounded_send(serde_json::to_string(&message).unwrap())
             .unwrap();
@@ -1610,7 +1612,7 @@ async fn never_pauses(message: &'static str) {
         .chain(std::iter::repeat_n(message, 10_000))
         .inspect(move |_| *counted.lock().unwrap() += 1);
     let messages = futures_util::stream::iter(messages);
-    let mut stream = http::WebSocket::new(schema, messages, WebSocketProtocols::GraphqlTransportWs);
+    let mut stream = Socket::new(schema, messages, WebSocketProtocols::GraphqlTransportWs);
 
     for (kind, most) in [("connection_ack", 1), ("next", 200), ("complete", 400)] {
         while !stream
@@ -1637,7 +1639,7 @@ async fn an_id_has_a_length_limit() {
             .map(|message| serde_json::to_string(&message).unwrap());
         let messages = futures_util::stream::iter(messages);
         let protocol = WebSocketProtocols::GraphqlTransportWs;
-        let mut stream = http::WebSocket::new(schema.clone(), messages, protocol);
+        let mut stream = Socket::new(schema.clone(), messages, protocol);
         stream.next().await.unwrap();
         match (stream.next().await, code) {
             (Some(WsMessage::Close(closed, _)), Some(code)) => assert_eq!(closed.code(), code),
@@ -1685,7 +1687,7 @@ async fn a_client_that_went_silent_is_closed() {
     ] {
         let schema = Schema::new(Query, EmptyMutation, Subscription).unwrap();
         let (tx, rx) = mpsc::unbounded();
-        let mut socket = http::WebSocket::new(schema, rx, WebSocketProtocols::GraphqlTransportWs)
+        let mut socket = Socket::new(schema, rx, WebSocketProtocols::GraphqlTransportWs)
             .options(&http::WebSocketOptions::default().keepalive_interval(Duration::from_secs(3)))
             .start_timers(&Runtime::tokio());
         tx.unbounded_send(r#"{"type":"connection_init"}"#.to_string())

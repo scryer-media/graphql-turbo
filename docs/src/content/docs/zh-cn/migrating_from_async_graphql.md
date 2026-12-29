@@ -149,7 +149,8 @@ futures-util = { version = "0.3", features = ["sink", "async-await-macro"] }
 | ``missing field `code` in initializer`` | [带错误码的错误](#带错误码的错误) |
 | ``attempted to take value of method `extensions` on type `ServerError` ``，或 `locations`、`path`、`source`，`Error` 也一样 | [带错误码的错误](#带错误码的错误) |
 | `.layer(..)` 处的 ``type annotations needed`` | [一次真实迁移中遇到的问题](#一次真实迁移中遇到的问题) |
-| `GraphQL`、`GraphQLSubscription` 或 `GraphQLWebSocket` 处的 ``struct takes 0 generic arguments but 1 generic argument was supplied`` | [请求的选项](#请求的选项) |
+| `GraphQL` 或 `GraphQLSubscription` 处的 ``struct takes 0 generic arguments but 1 generic argument was supplied`` | [请求的选项](#请求的选项) |
+| ``unresolved imports `graphql_turbo_axum::GraphQLProtocol`, `graphql_turbo_axum::GraphQLWebSocket` ``，或 `http::WebSocket` 和 `http::ClientMessage` | [提供 WebSocket 的唯一方式](#提供-websocket-的唯一方式) |
 | ``no method named `with_data` found for struct `GraphQLSubscription` `` | [一次真实迁移中遇到的问题](#一次真实迁移中遇到的问题) |
 | 解析函数中的 ``implementation of `FnOnce` is not general enough`` | [由借用数据的 future 组成的流](query_and_mutation.md#由借用数据的-future-组成的流)。async-graphql 有同样的限制 |
 | ``expected `DocumentCacheOptions`, found `NonZero<usize>` `` | [文档缓存](#文档缓存) |
@@ -2688,7 +2689,7 @@ let app = App::new().app_data(options);
 
 actix-web 的 WebSocket 使用 `tokio` 的通道代替 `async-channel`，你的代码不受影响。
 
-**不带 schema 类型的处理器。** `GraphQL` 和 `GraphQLSubscription`，以及 axum 集成的 `GraphQLWebSocket`，不再有类型参数。代码中写出这些类型的地方请去掉参数：
+**不带 schema 类型的处理器。** `GraphQL` 和 `GraphQLSubscription` 不再有类型参数。代码中写出这些类型的地方请去掉参数：
 
 以前：
 
@@ -2715,17 +2716,87 @@ fn endpoint(schema: AppSchema) -> GraphQL {
 }
 ```
 
-用于自己编写的集成的 **自己的集成中的 WebSocket。** 为服务器的套接字实现 `http::WsTransport`，并用 `http::WebSocketConnection` 提供服务。它包含以前每个集成都要自己编写的限制、计时器和关闭代码。`http::IncomingRequest` 对 HTTP 请求做同样的事。见[自己的服务器](http_requests.md#自己的服务器)。
+**自己的集成中的 WebSocket。** 为服务器的套接字实现 `http::WsTransport`，并用 `http::WebSocketConnection` 提供服务。它包含以前每个集成都要自己编写的限制、计时器和关闭代码。`http::IncomingRequest` 对 HTTP 请求做同样的事。见[自己的服务器](http_requests.md#自己的服务器)。
 
-`http::WebSocket` 只带流的类型：用 `WebSocket<S>` 代替 `WebSocket<S, E, OnInit, OnPing>`。`http::ClientMessage` 没有实现 `Deserialize`：用 `ClientMessage::from_bytes` 读取。axum 的 `GraphQLWebSocket` 的流和 sink 必须是 `Send + 'static`。 `WsMessage::Close` 包含 `WsCloseCode` 而不是数字，其 `code()` 是这个数字。`into_text` 和 `into_close` 返回 `Option`，代替 `unwrap_text` 和 `unwrap_close`。`keepalive_timeout` 改为 `keepalive_interval`。
+`WsMessage::Close` 包含 `WsCloseCode` 而不是数字，其 `code()` 是这个数字。`into_text` 和 `into_close` 返回 `Option`，代替 `unwrap_text` 和 `unwrap_close`。
 
 **WebSocket 协议的名称。** `http::WebSocketProtocols` 的变体按请求头 `Sec-WebSocket-Protocol` 中的名称命名：`GraphQLWS` 改为 `GraphqlTransportWs`，`SubscriptionsTransportWS` 改为 `GraphqlWs`。编译器会为 `GraphQLWS` 建议 `GraphqlWs`，但那是另一个协议。
 
 **你自己的处理函数中的 `multipart/mixed`。** `http::create_multipart_mixed_stream` 已移除。`http::IncomingRequest` 返回的 `http::Exchange` 会判断客户端是否需要分段，并以分段响应。`http::is_accept_multipart_mixed(accept)` 改为 `http::accepts_multipart_mixed([accept])`。
 
+### 提供 WebSocket 的唯一方式
+
+两个集成都由 `GraphQLSubscription` 提供连接，其他服务器使用 `http::WebSocketConnection`。以前为了传入自己的数据而自己升级连接的处理函数，现在用 `GraphQLSubscription::start_with_data` 启动连接。
+
+| 以前 | 现在 |
+| --- | --- |
+| `async-graphql-axum` 的 `GraphQLProtocol` | 没有替代。`GraphQLSubscription` 自己根据请求头选择协议 |
+| 处理函数中的 `GraphQLWebSocket::new(stream, schema, protocol).serve()` | `subscriptions.start(parts)`，其中 `subscriptions` 是路由器状态中的 `GraphQLSubscription`，`parts` 是提取器 `http::request::Parts` |
+| `GraphQLWebSocket::with_data` | `subscriptions.start_with_data(parts, data)`；如果不需要等待，使用 `GraphQLSubscription::request_data` |
+| `GraphQLWebSocket::on_connection_init`、`on_ping` 和 `keepalive_timeout` | `http::WebSocketOptions` 的 `on_connection_init`、`on_ping` 和 `keepalive_interval`，由 `GraphQLSubscription::options` 接收 |
+| 用于 sink 和流的 `GraphQLWebSocket::new_with_pair` | `http::MessageTransport`，由 `http::WebSocketConnection` 提供服务 |
+| 用于消息流的 `http::WebSocket::new` 和 `from_message_stream` | 在 `http::WsTransport` 上提供服务的 `http::WebSocketConnection`。`http::MessageTransport` 可以由流和发送消息的方法创建它 |
+| `http::ClientMessage` | 没有替代。`http::WebSocketConnection` 直接接收原始消息 |
+| 处理函数中的 `WebSocketUpgrade::max_message_size` 等设置 | `RequestOptions` 的 `max_json_size`，以及 `WebSocketOptions` 的 `max_frame_size` 和 `read_buffer_size` |
+
+以前：
+
+```rust,ignore
+async fn subscribe(
+    State(schema): State<AppSchema>,
+    headers: HeaderMap,
+    protocol: GraphQLProtocol,
+    upgrade: WebSocketUpgrade,
+) -> Response {
+    let mut data = Data::default();
+    data.insert(session(&headers).await);
+    upgrade
+        .protocols(ALL_WEBSOCKET_PROTOCOLS)
+        .on_upgrade(move |stream| {
+            GraphQLWebSocket::new(stream, schema, protocol)
+                .with_data(data)
+                .serve()
+        })
+}
+
+let app = Router::new().route("/ws", get(subscribe)).with_state(schema);
+```
+
+现在：
+
+```rust
+# extern crate graphql_turbo;
+# extern crate graphql_turbo_axum;
+# extern crate axum;
+# use graphql_turbo::*;
+use axum::{
+    Router, extract::State,
+    http::{HeaderMap, request::Parts},
+    response::Response, routing::get,
+};
+use graphql_turbo_axum::GraphQLSubscription;
+
+# struct Session;
+# async fn session(_: &HeaderMap) -> Session { Session }
+async fn subscribe(State(subscriptions): State<GraphQLSubscription>, parts: Parts) -> Response {
+    let mut data = Data::default();
+    data.insert(session(&parts.headers).await);
+    subscriptions.start_with_data(parts, data).await
+}
+
+# fn app(schema: impl Executor) -> Router {
+let app = Router::new()
+    .route("/ws", get(subscribe))
+    .with_state(GraphQLSubscription::new(schema));
+# app
+# }
+```
+
+与 actix-web 一起使用时，`GraphQLSubscription::start_with_data` 接收请求、载荷和数据。
+
 ### 一次真实迁移中遇到的问题
 
-**不用处理函数传递 HTTP 请求中的数据。** 只为传递请求头或扩展而编写的处理函数仍然有效。`GraphQL::request_data` 也能做到，而 `GraphQLSubscription` 有 `request_data`，以及 `GraphQLWebSocket` 的回调和超时设置。使用服务时需要编译的内容更少，因为 axum 会为处理函数的类型再次编译它。参见[关于 axum 的一章](integrations_to_axum.md#服务和处理函数)。
+**不用处理函数传递 HTTP 请求中的数据。** 只为传递请求头或扩展而编写的查询处理函数仍然有效。`GraphQL::request_data` 也能做到，对于连接则使用 `GraphQLSubscription::request_data`。使用服务时需要编译的内容更少，因为 axum 会为处理函数的类型再次编译它。参见[关于 axum 的一章](integrations_to_axum.md#服务和处理函数)。
 
 以前（现在仍然可用）：
 
@@ -3082,7 +3153,7 @@ axum 的 `DefaultBodyLimit` 对处理函数和提取器不起作用。如果你�
 - 被拒绝的操作以一条 `error` 消息结束，不再是一条 `next` 和一条 `complete`。
 - 如果客户端在 30 秒内没有接收消息的任何内容，连接会结束，其所有操作也随之结束。用 `WebSocketOptions::write_timeout` 更改，`None` 关闭这项检查。以前服务端会无限期地等待。
 - 一个连接最多同时有 200 个操作，用 `max_operations` 更改；使用 `LimitMode::SafeMax` 时为 10,000 个。超出的操作以一条代码为 `TOO_MANY_OPERATIONS` 的 `error` 消息结束。
-- 这些操作的请求合计最多占用约 64 MiB，用 `max_operations_size` 更改。超出的操作以同样的方式结束，其错误的 `unit` 为 `BYTES`。查询的每个字节按 40 字节计算，因为它的文档会保留到操作结束。
+- 这些操作的请求合计最多占用约 64 MiB，用 `max_operations_size` 更改。超出的操作以同样的方式结束，代码为 `OPERATIONS_TOO_LARGE`。查询的每个字节按 40 字节计算，因为它的文档会保留到操作结束。
 - 使用 `GraphQLSubscription` 时，一条消息最多为 `RequestOptions` 的 `max_json_size`，即 16 MiB。在 axum 中原来是 64 MiB。用一个帧发送的消息最多 1 MiB，在 axum 中原来是 16 MiB。[`WebSocketOptions::max_frame_size`](websockets.md#消息的大小) 可以提高它。
 - 主机或端口与请求不同的网页以状态 403 被拒绝。如果[你的页面在别处](websockets.md#其他网站的页面)，请设置 `WebSocketOptions::origin_policy`。以前没有检查。
 - 服务端[每 30 秒](websockets.md#已经离开的客户端)询问一次客户端是否还在，没有回答时关闭连接。按照协议，`graphql-transport-ws` 的客户端必须用 `pong` 回答 `ping`。`keepalive_interval(None)` 关闭这项检查。以前 actix-web 每 5 秒发送一个 ping 帧，并等待回答 10 秒。使用较旧的协议 `graphql-ws` 时，服务端还会发送 `ka` 消息。
@@ -3096,20 +3167,15 @@ GraphQLWebSocket::new(stream, schema, protocol).serve()
 ```rust
 # extern crate graphql_turbo;
 # extern crate graphql_turbo_axum;
-# extern crate axum;
 # use std::time::Duration;
-# use axum::{Extension, Router, extract::ws::WebSocket};
 # use graphql_turbo::Executor;
 use graphql_turbo::http::WebSocketOptions;
-use graphql_turbo_axum::{GraphQLProtocol, GraphQLWebSocket};
+use graphql_turbo_axum::GraphQLSubscription;
 
-async fn serve(stream: WebSocket, schema: impl Executor, protocol: GraphQLProtocol) {
-    GraphQLWebSocket::new(stream, schema, protocol).serve().await
-}
-
+# fn subscriptions(schema: impl Executor) -> GraphQLSubscription {
 let options = WebSocketOptions::default().connection_init_timeout(Duration::from_secs(10));
-// 这一层之前的路由中的提取器 `GraphQLProtocol` 会取得它们。
-let app: Router = Router::new().layer(Extension(options));
+GraphQLSubscription::new(schema).options(options)
+# }
 ```
 
 ## 解析器

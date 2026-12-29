@@ -8,7 +8,6 @@
 use std::sync::LazyLock;
 
 use futures_util::{Stream, StreamExt, stream};
-use library::http::{WebSocket, WebSocketProtocols, WsMessage};
 
 use super::*;
 
@@ -414,22 +413,6 @@ pub async fn collect(events: impl Stream<Item = Response>) -> (usize, Vec<u8>) {
         size += last.len();
     }
     (size, last)
-}
-
-/// Sends these messages and waits for the end of the operation in them.
-pub async fn socket(schema: &Heavy, messages: Vec<Vec<u8>>) -> (usize, Vec<u8>) {
-    let messages = stream::iter(messages).chain(stream::pending());
-    let socket = WebSocket::new(schema.clone(), messages, WebSocketProtocols::GraphqlTransportWs);
-    let mut socket = Box::pin(socket);
-    let (mut size, mut last) = (0, String::new());
-    while let Some(WsMessage::Text(text)) = socket.next().await {
-        if text.contains("\"complete\"") {
-            break;
-        }
-        size += text.len();
-        last = text;
-    }
-    (size, last.into_bytes())
 }
 
 /// Some of the same made at run time.

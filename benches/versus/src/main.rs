@@ -68,6 +68,19 @@ mod turbo {
     }
 
     pub mod heavy {
+        use std::{
+            sync::{Arc, Mutex},
+            task::{Context as Task, Poll},
+        };
+
+        use library::{
+            http::{
+                RequestHead, WebSocketConnection, WebSocketOptions, WsClosed, WsFrame, WsMessage,
+                WsTransport,
+            },
+            runtime::Runtime,
+        };
+
         include!("heavy_schema.rs");
 
         fn options() -> library::http::RequestOptions {
@@ -85,6 +98,66 @@ mod turbo {
 
         pub fn write_batch(response: BatchResponse) -> Vec<u8> {
             response.into_json_text()
+        }
+
+        /// Sends these messages and waits for the end of the operation in them.
+        pub async fn socket(schema: &Heavy, messages: Vec<Vec<u8>>) -> (usize, Vec<u8>) {
+            let protocol = ("sec-websocket-protocol", "graphql-transport-ws");
+            let head = RequestHead::new("GET", "", [protocol]);
+            let options = WebSocketOptions::default()
+                .connection_init_timeout(None)
+                .keepalive_interval(None)
+                .write_timeout(None);
+            let received = Arc::default();
+            let client = Client {
+                messages: messages.into_iter(),
+                received: Arc::clone(&received),
+            };
+            let here = crate::Here::default;
+            WebSocketConnection::new(schema.clone(), options.accept(&head).unwrap())
+                .serve(client, &Runtime::new(here(), here()))
+                .await;
+            let (size, last) = std::mem::take(&mut *received.lock().unwrap());
+            (size, last.into_bytes())
+        }
+
+        /// The socket of a client that takes everything, and goes once its operation is done.
+        struct Client {
+            messages: std::vec::IntoIter<Vec<u8>>,
+            /// How much came, and the last message.
+            received: Arc<Mutex<(usize, String)>>,
+        }
+
+        impl WsTransport for Client {
+            fn poll_next(&mut self, _: &mut Task<'_>) -> Poll<Option<WsFrame>> {
+                match self.messages.next() {
+                    Some(message) => Poll::Ready(Some(WsFrame::Message(message.into()))),
+                    None => Poll::Pending,
+                }
+            }
+
+            fn poll_ready(&mut self, _: &mut Task<'_>) -> Poll<Result<(), WsClosed>> {
+                Poll::Ready(Ok(()))
+            }
+
+            fn start_send(&mut self, message: WsMessage) -> Result<(), WsClosed> {
+                let text = message.into_text().ok_or(WsClosed)?;
+                if text.contains("\"complete\"") {
+                    return Err(WsClosed);
+                }
+                let mut received = self.received.lock().unwrap();
+                *received = (received.0 + text.len(), text);
+                Ok(())
+            }
+
+            fn poll_flush(&mut self, _: &mut Task<'_>) -> Poll<Result<(), WsClosed>> {
+                Poll::Ready(Ok(()))
+            }
+
+            /// It counts whole messages.
+            fn takes_parts(&self) -> bool {
+                false
+            }
         }
     }
 
@@ -159,6 +232,23 @@ mod upstream {
 
         pub fn write_batch(response: BatchResponse) -> Vec<u8> {
             serde_json::to_vec(&response).unwrap()
+        }
+
+        /// Sends these messages and waits for the end of the operation in them.
+        pub async fn socket(schema: &Heavy, messages: Vec<Vec<u8>>) -> (usize, Vec<u8>) {
+            let messages = stream::iter(messages).chain(stream::pending());
+            let protocol = library::http::WebSocketProtocols::GraphQLWS;
+            let socket = library::http::WebSocket::new(schema.clone(), messages, protocol);
+            let mut socket = Box::pin(socket);
+            let (mut size, mut last) = (0, String::new());
+            while let Some(library::http::WsMessage::Text(text)) = socket.next().await {
+                if text.contains("\"complete\"") {
+                    break;
+                }
+                size += text.len();
+                last = text;
+            }
+            (size, last.into_bytes())
         }
     }
 

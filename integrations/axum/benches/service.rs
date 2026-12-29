@@ -21,29 +21,30 @@ mod counting;
 
 use std::{
     hint::black_box,
-    pin::Pin,
     task::{Context, Poll},
 };
 
 use axum::{
-    Error,
     body::Body,
-    extract::{FromRequestParts, ws::Message},
     http::{
         HeaderName, HeaderValue, Method, Request as HttpRequest, Response as HttpResponse, Uri,
         header,
     },
 };
 use bytes::Bytes;
-use futures_util::{FutureExt, Sink, Stream, stream};
+use futures_util::{FutureExt, Stream, stream};
 use graphql_turbo::{
     EmptyMutation, EmptySubscription, Object, Request, Schema, SimpleObject, Subscription,
     Variables,
-    http::RequestOptions,
+    http::{
+        AcceptedWebSocket, RequestHead, RequestOptions, WebSocketConnection, WebSocketOptions,
+        WsClosed, WsFrame, WsMessage, WsTransport,
+    },
     persisted_queries::{PersistedQueries, QueryHash},
+    runtime::Runtime,
     value,
 };
-use graphql_turbo_axum::{GraphQL, GraphQLProtocol, GraphQLWebSocket};
+use graphql_turbo_axum::GraphQL;
 use http_body_util::BodyExt;
 use tower_service::Service;
 
@@ -182,42 +183,32 @@ fn measure<T>(name: &str, mut prepare: impl FnMut() -> T, mut run: impl FnMut(T)
 
 const EVENTS: usize = 1_000;
 
-/// A client that subscribes, takes [`EVENTS`] and goes.
+/// The socket of a client that subscribes, takes [`EVENTS`] and goes.
 struct Client {
     messages: std::array::IntoIter<&'static str, 2>,
     events: usize,
 }
 
-impl Stream for Client {
-    type Item = Result<Message, Error>;
-
-    fn poll_next(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+impl WsTransport for Client {
+    fn poll_next(&mut self, _: &mut Context<'_>) -> Poll<Option<WsFrame>> {
         match self.messages.next() {
-            Some(message) => Poll::Ready(Some(Ok(Message::Text(message.into())))),
+            Some(message) => Poll::Ready(Some(WsFrame::Message(message.into()))),
             None if self.events >= EVENTS => Poll::Ready(None),
             None => Poll::Pending,
         }
     }
-}
 
-impl Sink<Message> for Client {
-    type Error = Error;
-
-    fn poll_ready(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), Error>> {
+    fn poll_ready(&mut self, _: &mut Context<'_>) -> Poll<Result<(), WsClosed>> {
         Poll::Ready(Ok(()))
     }
 
-    fn start_send(mut self: Pin<&mut Self>, message: Message) -> Result<(), Error> {
+    fn start_send(&mut self, message: WsMessage) -> Result<(), WsClosed> {
         black_box(message);
         self.events += 1;
         Ok(())
     }
 
-    fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), Error>> {
-        Poll::Ready(Ok(()))
-    }
-
-    fn poll_close(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), Error>> {
+    fn poll_flush(&mut self, _: &mut Context<'_>) -> Poll<Result<(), WsClosed>> {
         Poll::Ready(Ok(()))
     }
 }
@@ -226,11 +217,10 @@ fn variables(first: i32) -> Variables {
     Variables::from_value(value!({ "first": first }))
 }
 
-fn protocol() -> GraphQLProtocol {
-    let request = HttpRequest::builder().header("sec-websocket-protocol", "graphql-transport-ws");
-    let mut parts = request.body(()).unwrap().into_parts().0;
-    let protocol = GraphQLProtocol::from_request_parts(&mut parts, &()).now_or_never();
-    protocol.unwrap().unwrap()
+fn accepted() -> AcceptedWebSocket {
+    let protocol = ("sec-websocket-protocol", "graphql-transport-ws");
+    let head = RequestHead::new("GET", "", [protocol]);
+    WebSocketOptions::default().accept(&head).unwrap()
 }
 
 #[cfg(feature = "tracing")]
@@ -445,11 +435,12 @@ fn main() {
             messages: messages.into_iter(),
             events,
         };
-        (client, protocol())
+        (client, accepted())
     };
-    measure("1000 events", client, |(client, protocol)| {
-        let connection = GraphQLWebSocket::new(client, schema.clone(), protocol);
-        connection.serve().now_or_never().unwrap();
+    let runtime = Runtime::tokio();
+    measure("1000 events", client, |(client, accepted)| {
+        let connection = WebSocketConnection::new(schema.clone(), accepted);
+        connection.serve(client, &runtime).now_or_never().unwrap();
     });
     #[cfg(feature = "tracing")]
     traced::run();

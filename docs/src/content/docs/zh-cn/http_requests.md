@@ -128,3 +128,59 @@ assert_eq!(body, br#"{"data":{"add":3}}"#);
 ```
 
 对于 WebSocket，请为服务器的套接字实现 `http::WsTransport`：下一个帧、是否有空间放一条消息，以及发送消息。`WebSocketOptions::accept` 检查请求并选择协议，`WebSocketConnection::serve` 完成其余的工作，包括所有限制、计时器和关闭代码。`WsTransport` 的文档中有步骤和示例。
+
+如果服务器提供消息的流和发送一条消息的方法，`http::MessageTransport` 可以把两者变成 `WsTransport`。这里使用的是通道：
+
+```rust
+# extern crate graphql_turbo;
+# extern crate tokio;
+use graphql_turbo::{
+    futures_util::{StreamExt, stream},
+    http::{
+        AcceptedWebSocket, MessageTransport, RequestHead, WebSocketConnection, WebSocketOptions,
+        WsClosed, WsFrame, WsMessage,
+    },
+    runtime::Runtime,
+    *,
+};
+use tokio::sync::mpsc;
+
+async fn serve(
+    schema: impl Executor,
+    accepted: AcceptedWebSocket,
+    mut from_client: mpsc::Receiver<String>,
+    to_client: mpsc::Sender<WsMessage>,
+) {
+    let texts = stream::poll_fn(move |cx| from_client.poll_recv(cx));
+    let frames = texts.map(|text| WsFrame::Message(text.into()));
+    let socket = MessageTransport::new(frames, to_client, |to_client, message| async move {
+        to_client.send(message).await.map_err(|_| WsClosed)?;
+        Ok(to_client)
+    });
+    WebSocketConnection::new(schema, accepted)
+        .serve(socket, &Runtime::tokio())
+        .await;
+}
+
+# struct Query;
+# #[Object]
+# impl Query { async fn value(&self) -> i32 { 1 } }
+# #[tokio::main]
+# async fn main() {
+# let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+// 服务器对升级请求所做的处理。
+let head = RequestHead::new("GET", "", [("sec-websocket-protocol", "graphql-transport-ws")]);
+let accepted = WebSocketOptions::default().accept(&head).unwrap();
+let (client, from_client) = mpsc::channel(1);
+let (to_client, mut received) = mpsc::channel(1);
+tokio::spawn(serve(schema, accepted, from_client, to_client));
+
+client.send(r#"{"type":"connection_init"}"#.to_string()).await.unwrap();
+let answer = received.recv().await.unwrap();
+assert_eq!(answer.into_text().unwrap(), r#"{"type":"connection_ack"}"#);
+# }
+```
+
+服务器会得到每一种 `WsMessage`：文本、ping、pong 和关闭帧，关闭帧是最后一个。请用 `WsFrame::Ping` 把客户端的 ping 帧告诉连接，用 `WsFrame::Alive` 告诉它其他表明客户端还在的情况。
+
+函数返回时，消息就算已经发送。因此，只有当函数在客户端接收消息之后才返回，或者之后等待的内容很少时，`write_timeout` 才能限制客户端多久可以不接收任何内容：请让通道只容纳一条消息。长消息不会分成多个部分发送。如果服务器可以用多个帧发送一条消息，请实现 `WsTransport`。

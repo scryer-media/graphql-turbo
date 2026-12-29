@@ -89,7 +89,7 @@ pub(crate) async fn accept(
 }
 
 /// Whether a frame or a message has more bytes than the connection was accepted with.
-pub(crate) fn is_too_large(error: &Error) -> bool {
+fn is_too_large(error: &Error) -> bool {
     matches!(error, Error::Capacity(CapacityError::MessageTooLong { .. }))
 }
 

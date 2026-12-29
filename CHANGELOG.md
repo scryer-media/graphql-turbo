@@ -162,16 +162,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with `WebSocketOptions::origin_policy(OriginPolicy::listed(["https://example.com"])?)`,
   or `OriginPolicy::any()` for a server that does not go by cookies. Clients that send no
   `Origin` are accepted as before.
-- axum: the extractor `GraphQLProtocol` checks a request like `GraphQLSubscription` does. It
-  refuses a web page of another origin with status 403, and a server that stops with 503. It
-  takes the `WebSocketOptions` from a layer `axum::Extension(options)`, and a handler can call
-  `GraphQLProtocol::accept(&parts, &options)` in place of it. The `GraphQLWebSocket` made of
-  it has these options. So `GraphQLWebSocket::options`, `on_connection_init` and `on_ping`
-  are removed: set the callbacks in the options, where they are `Fn` and not `FnOnce`. The
-  rejection is a `rejection::WebSocketRejection` in place of a `StatusCode`, and
-  `GraphQLProtocol` is not `Copy`, `Clone` or `PartialEq`.
-- axum: `GraphQLSubscription::start` and `start_with_data` open a connection in a handler,
-  with data that the handler has, as in actix-web.
+- axum: `GraphQLProtocol` and `GraphQLWebSocket` are removed, and `GraphQLSubscription` is
+  the one way to serve a WebSocket. A handler that made a `GraphQLWebSocket` to give it data
+  has a `GraphQLSubscription` in the state of the router and the extractor
+  `http::request::Parts`, and returns the new
+  `subscriptions.start_with_data(parts, data).await`, or `start(parts)` without data. What
+  was set on the `GraphQLWebSocket` is set with `GraphQLSubscription::options`, where the
+  callbacks are `Fn` and not `FnOnce`. For a sink and a stream, as `new_with_pair` took them,
+  use `http::MessageTransport`. The feature `ws` no longer turns on `sink` of `futures-util`:
+  a crate that uses that has to turn it on.
+- `http::WebSocket`, a stream of what to send for a stream of messages, is removed, and
+  `http::ClientMessage` with it. Use `http::WebSocketConnection` with a `http::WsTransport`,
+  which has the limits, the timers and the timeout for a client that takes nothing.
+  `http::MessageTransport` is a `WsTransport` of a stream of messages and a function that
+  sends one.
 - `http::WebSocketOptions::accept` returns an `AcceptedWebSocket`, and
   `WebSocketConnection::new(executor, accepted)` takes it. It has the `protocol()`, the
   `max_frame_size()` and the `read_buffer_size()` to tell the server, which were
@@ -180,10 +184,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `http::WsMessage` has the variant `Part`: a `WsTransport` gets a text message of more than
   `http::MAX_PIECE_SIZE`, 16 KiB, as several frames, and sends each as it is. One whose
   library only sends whole messages says so with `WsTransport::takes_parts`.
-- `http::WebSocket::options` takes the `WebSocketOptions` in place of `on_connection_init`,
-  `on_ping`, `max_operations`, `max_operations_size`, `connection_init_timeout` and
-  `keepalive_interval`. `start_timers(&runtime)` starts the last two. The callbacks are `Fn` and
-  not `FnOnce`.
 - axum, actix-web: a WebSocket message that a client sends as one frame has at most 1 MiB,
   and the connection ends for a larger one. With axum it could have 16 MiB. A message of
   several frames can have `max_json_size`, which is 16 MiB. If your clients send longer
@@ -215,8 +215,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - What an integration runs its tasks and its times on is one value, `runtime::Runtime`, which
   is `Runtime::tokio()` or `Runtime::new(spawner, timer)`. `http::IncomingRequest::new` takes
   it after the options, and `http::Exchange::execute` takes only the executor.
-  `http::WebSocketConnection::serve` and `http::WebSocket::start_timers` take it in place of a
-  timer.
+  `http::WebSocketConnection::serve` takes it in place of a timer.
 - `http::RequestHead` is made with `RequestHead::new(method, query, headers)`, and has
   `authority` and `version` to set the rest. Its fields are private.
 - The variants of `http::WebSocketProtocols` have the names of the protocols in the header
@@ -246,8 +245,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - axum: a connection of `GraphQLSubscription` gives back what a long message took. It kept
   as much as the longest frame of the client and the longest response until it ended. One
   that got a response of 15 MiB keeps 24 KiB of it in place of 15 MiB. The crate accepts
-  the WebSocket itself for this. A `GraphQLWebSocket` is served on a socket of axum, which
-  keeps its buffers as before.
+  the WebSocket itself for this.
 - `http::Shutdown` ends the WebSocket connections and the subscriptions over HTTP of a
   server that stops. The operations that run have some time to end, and no new connection or
   operation is accepted. Then a WebSocket is closed with the code 1001, and a `multipart/mixed`
@@ -472,9 +470,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - axum: what waits to be written on one WebSocket connection has a fixed limit, of one frame
   of 16 KiB and the answer to one ping. While the answer to a ping frame waits, nothing more
   is read from the client, and `WebSocketOptions::write_timeout` is for these answers as it
-  is for messages, with and without a `keepalive_interval`. This is also so for a
-  `GraphQLWebSocket` that is served on the socket of axum. A handler that reads the socket
-  itself or leaves the ping frames out sets `WebSocketUpgrade::max_write_buffer_size`.
+  is for messages, with and without a `keepalive_interval`.
 - `http::WebSocketConnection` calls `WsTransport::poll_flush` after each `WsFrame::Alive`,
   before it reads the next frame. An integration of a server that answers ping frames itself
   returns `Alive` for each of them.
@@ -629,8 +625,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - axum: an open WebSocket on which nothing happens takes 6 KB. It took 133 KB, nearly all
   of it for what is read of the client at once, which is 4 KiB now and was 128 KiB. An
   event for one subscription on each of 1,000 connections takes 11,200 instructions, from
-  27,000. `WebSocketOptions::read_buffer_size` sets another size. A handler of your own
-  with `GraphQLWebSocket` sets `WebSocketUpgrade::read_buffer_size`.
+  27,000. `WebSocketOptions::read_buffer_size` sets another size.
 - actix-web: a client that sends many messages over a WebSocket at once does not wait up
   to 5 seconds for the server to read on.
 - actix-web: a message over a WebSocket that comes in one frame has the limit
@@ -803,6 +798,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `http::accepts_multipart_mixed`, which takes every value of `Accept`.
 - `http::WsTransport`, `WebSocketConnection` and `IncomingRequest`, for an integration of
   another server: it converts frames, requests and responses, and all else is in this crate.
+- `http::MessageTransport`, a `WsTransport` for a server whose socket is a stream of messages
+  and a function that sends one.
 - `GraphQL::options` of the actix-web integration, as for axum.
 - `runtime::TokioSpawner` has a default, which spawns on the runtime that it is called in.
 - `http::OriginPolicy` and `WebSocketOptions::origin_policy`, for which web pages may

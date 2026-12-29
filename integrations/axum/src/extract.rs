@@ -48,8 +48,6 @@ pub mod rejection {
 
     use axum::response::{IntoResponse, Response};
     use graphql_turbo::http::RequestRefusal;
-    #[cfg(feature = "ws")]
-    use graphql_turbo::http::WebSocketRefusal;
 
     /// Rejection used for [`GraphQLRequest`](crate::GraphQLRequest). It answers with a
     /// GraphQL response that has the error.
@@ -77,29 +75,6 @@ pub mod rejection {
     impl From<RequestRefusal> for GraphQLRejection {
         fn from(refusal: RequestRefusal) -> Self {
             GraphQLRejection(refusal)
-        }
-    }
-
-    /// Rejection used for [`GraphQLProtocol`](crate::GraphQLProtocol). Its response says in
-    /// words why there is no connection.
-    #[cfg(feature = "ws")]
-    #[derive(Debug)]
-    pub struct WebSocketRejection(pub WebSocketRefusal);
-
-    #[cfg(feature = "ws")]
-    impl Display for WebSocketRejection {
-        fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-            self.0.fmt(f)
-        }
-    }
-
-    #[cfg(feature = "ws")]
-    impl std::error::Error for WebSocketRejection {}
-
-    #[cfg(feature = "ws")]
-    impl IntoResponse for WebSocketRejection {
-        fn into_response(self) -> Response {
-            self.0.to_http().map(crate::response::body)
         }
     }
 }

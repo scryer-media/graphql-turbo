@@ -10,6 +10,12 @@
 #[path = "support/counting.rs"]
 mod counting;
 
+#[path = "support/socket.rs"]
+#[allow(dead_code)]
+mod socket;
+
+use socket::Socket;
+
 use std::{
     future::{Future, poll_fn},
     panic::{AssertUnwindSafe, catch_unwind},
@@ -31,7 +37,7 @@ use graphql_turbo::{
         ResolveInfo,
     },
     futures_util::future::BoxFuture,
-    http::{WebSocket, WebSocketProtocols},
+    http::WebSocketProtocols,
     *,
 };
 
@@ -454,7 +460,7 @@ fn a_connection_that_is_dropped() {
     let polls = sweep("a connection", |polls| {
         let messages = stream::iter(START).chain(stream::pending());
         // An ack, 3 + 3 + 1 responses, and the end of each.
-        let messages = WebSocket::new(
+        let messages = Socket::new(
             schema.clone(),
             messages,
             WebSocketProtocols::GraphqlTransportWs,
@@ -551,7 +557,7 @@ fn a_panic_is_that_of_one_request() {
                 .chain(stream::iter([message]))
                 .chain(stream::pending());
             panics(|| {
-                let connection = WebSocket::new(
+                let connection = Socket::new(
                     schema.clone(),
                     messages,
                     WebSocketProtocols::GraphqlTransportWs,

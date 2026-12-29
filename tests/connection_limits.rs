@@ -20,9 +20,15 @@ use std::{
 use futures_channel::mpsc::{UnboundedSender, unbounded};
 use futures_util::{Stream, StreamExt, stream, stream::BoxStream};
 use graphql_turbo::{
-    http::{WebSocket, WebSocketOptions, WebSocketProtocols, WsMessage},
+    http::{WebSocketOptions, WebSocketProtocols, WsMessage},
     *,
 };
+
+#[path = "support/socket.rs"]
+#[allow(dead_code)]
+mod socket;
+
+use socket::Socket;
 
 /// Fields wait at a gate, which has a number, until it is open.
 #[derive(Clone, Default)]
@@ -156,7 +162,7 @@ fn connect(protocol: WebSocketProtocols) -> Connection {
         .finish()
         .unwrap();
     let (send, receive) = unbounded::<String>();
-    let socket = WebSocket::new(schema, receive, protocol)
+    let socket = Socket::new(schema, receive, protocol)
         .options(&WebSocketOptions::default().max_operations(10));
     let mut connection = Connection {
         protocol,

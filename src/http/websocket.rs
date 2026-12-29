@@ -15,19 +15,18 @@ mod limits;
 mod message;
 mod options;
 mod serve;
-mod stream;
+mod transport;
 
 use limits::ConnectionLimits;
 
 pub use close::WsCloseCode;
 pub use limits::{DEFAULT_MAX_OPERATIONS, DEFAULT_MAX_OPERATIONS_SIZE};
-pub use message::ClientMessage;
 pub use options::{
     AcceptedWebSocket, DEFAULT_MAX_FRAME_SIZE, DEFAULT_WRITE_TIMEOUT, WebSocketOptions,
     WebSocketRefusal,
 };
 pub use serve::{ServeWebSocket, WebSocketConnection, WsClosed, WsFrame, WsTransport};
-pub use stream::WebSocket;
+pub use transport::MessageTransport;
 
 /// How long a server should wait for the message that initialises a connection.
 /// The integrations do so by default.
@@ -58,7 +57,7 @@ pub enum WsMessage {
 
     /// A part of a text message that has more than [`MAX_PIECE_SIZE`](crate::http::MAX_PIECE_SIZE)
     /// bytes, as one frame. The next message is the next part, until the last one. A character
-    /// can be in two of them. Only a [`WebSocketConnection`] has it.
+    /// can be in two of them.
     Part {
         /// What the frame has.
         bytes: Bytes,
@@ -69,12 +68,10 @@ pub enum WsMessage {
     /// A close message with the close frame.
     Close(WsCloseCode, String),
 
-    /// A ping frame without a payload. Only a
-    /// [`WebSocketConnection`] has it.
+    /// A ping frame without a payload.
     Ping,
 
-    /// The answer to [`WsFrame::Ping`], with its payload. Only a
-    /// [`WebSocketConnection`] has it.
+    /// The answer to [`WsFrame::Ping`], with its payload.
     Pong(Bytes),
 }
 

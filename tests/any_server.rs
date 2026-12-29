@@ -7,18 +7,19 @@
 //! What all integrations have in common, with a server that is only in memory.
 
 use std::{
+    pin::{Pin, pin},
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
-    task::{Context, Poll},
+    task::{Context, Poll, Waker, ready},
     time::Duration,
 };
 
 use bytes::Bytes;
 use futures_channel::mpsc;
 use futures_util::{
-    FutureExt, Stream, StreamExt,
+    FutureExt, Sink, SinkExt, Stream, StreamExt,
     stream::{self, BoxStream},
     task::AtomicWaker,
 };
@@ -27,7 +28,7 @@ use graphql_turbo::{
     Subscription, Value,
     http::{
         AcceptedWebSocket, DEFAULT_CONNECTION_INIT_TIMEOUT, DEFAULT_KEEPALIVE_INTERVAL,
-        DEFAULT_WRITE_TIMEOUT, HttpResponse, IncomingRequest, MAX_PIECE_SIZE,
+        DEFAULT_WRITE_TIMEOUT, HttpResponse, IncomingRequest, MAX_PIECE_SIZE, MessageTransport,
         MultipartResponseOptions, OriginPolicy, RefusedBody, RequestBody, RequestHead,
         RequestOptions, ResponseBody, Shutdown, Version, WebSocketConnection, WebSocketOptions,
         WebSocketProtocols, WebSocketRefusal, WsCloseCode, WsClosed, WsFrame, WsMessage, WsPart,
@@ -1494,4 +1495,133 @@ async fn only_the_rest_of_a_refused_body_is_read() {
     let body = || panic!("the body is read");
     let request = IncomingRequest::new(&get, RequestOptions::default(), &never, body);
     assert!(request.is_ok());
+}
+
+/// Is busy every other time it is asked, and fails after `limit` messages.
+struct SlowSink {
+    sent: Arc<Mutex<Vec<String>>>,
+    limit: usize,
+    is_busy: bool,
+    is_flushed: bool,
+}
+
+impl SlowSink {
+    fn poll(&mut self) -> Poll<Result<(), ()>> {
+        self.is_busy = !self.is_busy;
+        if self.is_busy {
+            Poll::Pending
+        } else {
+            Poll::Ready(Ok(()))
+        }
+    }
+}
+
+impl Sink<WsMessage> for SlowSink {
+    type Error = ();
+
+    fn poll_ready(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), ()>> {
+        assert!(self.is_flushed);
+        if self.sent.lock().unwrap().len() == self.limit {
+            return Poll::Ready(Err(()));
+        }
+        self.poll()
+    }
+
+    fn start_send(mut self: Pin<&mut Self>, message: WsMessage) -> Result<(), ()> {
+        self.is_flushed = false;
+        let text = message.into_text().unwrap();
+        self.sent.lock().unwrap().push(text);
+        Ok(())
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), ()>> {
+        ready!(self.poll())?;
+        self.is_flushed = true;
+        Poll::Ready(Ok(()))
+    }
+
+    fn poll_close(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), ()>> {
+        Poll::Ready(Ok(()))
+    }
+}
+
+/// What a client gets for a query over a stream and a sink, and whether the connection
+/// ended then.
+fn answers(limit: usize) -> (Vec<String>, bool) {
+    let subscribe = r#"{"type":"subscribe","id":"1","payload":{"query":"{ value }"}}"#;
+    let frames = [
+        WsFrame::Alive,
+        WsFrame::Message(r#"{"type":"connection_init"}"#.into()),
+        WsFrame::Message(subscribe.into()),
+    ];
+    let sink = SlowSink {
+        sent: Arc::default(),
+        limit,
+        is_busy: false,
+        is_flushed: true,
+    };
+    let sent = sink.sent.clone();
+    let transport = MessageTransport::new(
+        stream::iter(frames).chain(stream::pending()),
+        sink,
+        |mut sink, message| async move {
+            sink.send(message).await.map_err(|()| WsClosed)?;
+            Ok(sink)
+        },
+    );
+    let connection = connection(schema(), WebSocketProtocols::GraphqlTransportWs);
+    let mut serve = pin!(connection.serve(transport, &Runtime::tokio()));
+    let mut cx = Context::from_waker(Waker::noop());
+    let ended = (0..100).any(|_| serve.as_mut().poll(&mut cx).is_ready());
+    let sent = sent.lock().unwrap().clone();
+    (sent, ended)
+}
+
+#[tokio::test]
+async fn test_waits_for_a_slow_client() {
+    let expected = [
+        r#"{"type":"connection_ack"}"#,
+        r#"{"type":"next","id":"1","payload":{"data":{"value":1}}}"#,
+        r#"{"type":"complete","id":"1"}"#,
+    ];
+    assert_eq!(
+        answers(usize::MAX),
+        (expected.map(String::from).to_vec(), false)
+    );
+}
+
+#[tokio::test]
+async fn test_ends_when_the_client_is_gone() {
+    let (sent, ended) = answers(1);
+    assert_eq!(sent, [r#"{"type":"connection_ack"}"#]);
+    assert!(ended);
+}
+
+/// The answer to a ping goes out as a message does, and a client that does not take it is
+/// let go.
+#[tokio::test(start_paused = true)]
+async fn a_stream_and_a_sink_have_the_write_timeout() {
+    let timeout = Duration::from_secs(5);
+    let options = WebSocketOptions::default()
+        .keepalive_interval(None)
+        .write_timeout(timeout);
+    let protocol = WebSocketProtocols::GraphqlTransportWs;
+    let frames = stream::iter([WsFrame::Ping("1".into()), WsFrame::Ping("2".into())]);
+    let (sent, mut received) = mpsc::unbounded();
+    let transport = MessageTransport::new(
+        frames.chain(stream::pending()),
+        sent,
+        |sent, message| async move {
+            sent.unbounded_send(message).map_err(|_| WsClosed)?;
+            std::future::pending::<()>().await;
+            Ok(sent)
+        },
+    );
+    let start = Instant::now();
+    connection_with(schema(), protocol, &options)
+        .serve(transport, &Runtime::tokio())
+        .await;
+    assert!((timeout..=timeout * 2).contains(&start.elapsed()));
+    assert_eq!(received.next().await, Some(WsMessage::Pong("1".into())));
+    assert_eq!(received.next().await, None);
 }

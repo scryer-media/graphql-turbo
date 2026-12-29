@@ -149,7 +149,8 @@ They are in the order in which a build shows them: first what Cargo and the impo
 | ``missing field `code` in initializer`` | [Errors with a code](#errors-with-a-code) |
 | ``attempted to take value of method `extensions` on type `ServerError` ``, or `locations`, `path`, `source`, and also on `Error` | [Errors with a code](#errors-with-a-code) |
 | ``type annotations needed`` at `.layer(..)` | [What a real port ran into](#what-a-real-port-ran-into) |
-| ``struct takes 0 generic arguments but 1 generic argument was supplied`` at `GraphQL`, `GraphQLSubscription` or `GraphQLWebSocket` | [The options of requests](#the-options-of-requests) |
+| ``struct takes 0 generic arguments but 1 generic argument was supplied`` at `GraphQL` or `GraphQLSubscription` | [The options of requests](#the-options-of-requests) |
+| ``unresolved imports `graphql_turbo_axum::GraphQLProtocol`, `graphql_turbo_axum::GraphQLWebSocket` ``, or `http::WebSocket` and `http::ClientMessage` | [One way to serve a WebSocket](#one-way-to-serve-a-websocket) |
 | ``no method named `with_data` found for struct `GraphQLSubscription` `` | [What a real port ran into](#what-a-real-port-ran-into) |
 | ``implementation of `FnOnce` is not general enough`` in a resolver | [Streams of futures that borrow](query_and_mutation.md#streams-of-futures-that-borrow). async-graphql has the same limit |
 | ``expected `DocumentCacheOptions`, found `NonZero<usize>` `` | [The document cache](#the-document-cache) |
@@ -2688,7 +2689,7 @@ let app = App::new().app_data(options);
 
 The WebSockets of actix-web use a channel of `tokio` in place of `async-channel`, which changes nothing in your code.
 
-**A handler without the type of the schema.** `GraphQL` and `GraphQLSubscription`, and `GraphQLWebSocket` of the axum integration, have no type parameters. Leave them out where your code names one of these types:
+**A handler without the type of the schema.** `GraphQL` and `GraphQLSubscription` have no type parameters. Leave them out where your code names one of these types:
 
 Before:
 
@@ -2717,15 +2718,85 @@ fn endpoint(schema: AppSchema) -> GraphQL {
 
 **A WebSocket for an integration of your own.** Implement `http::WsTransport` for the socket of the server, and serve it with `http::WebSocketConnection`, which has the limits, the timers and the close codes that an integration had to write itself. `http::IncomingRequest` does the same for a request over HTTP. See [a server of your own](http_requests.md#a-server-of-your-own).
 
-`http::WebSocket` is still there for a stream of messages, and only has the type of its stream: `WebSocket<S>` in place of `WebSocket<S, E, OnInit, OnPing>`. `http::ClientMessage` does not implement `Deserialize`: read one with `ClientMessage::from_bytes`. `WsMessage::Close` has a `WsCloseCode` in place of a number, whose `code()` is the number, and `into_text` and `into_close` return an `Option` in place of `unwrap_text` and `unwrap_close`. `keepalive_timeout` is `keepalive_interval`. The stream and the sink of `GraphQLWebSocket` in axum have to be `Send + 'static`.
+`WsMessage::Close` has a `WsCloseCode` in place of a number, whose `code()` is the number, and `into_text` and `into_close` return an `Option` in place of `unwrap_text` and `unwrap_close`.
 
 **The names of the WebSocket protocols.** The variants of `http::WebSocketProtocols` are named as in the header `Sec-WebSocket-Protocol`: `GraphQLWS` is `GraphqlTransportWs`, and `SubscriptionsTransportWS` is `GraphqlWs`. The compiler suggests `GraphqlWs` for `GraphQLWS`, and that is the other protocol.
 
 **`multipart/mixed` in a handler of your own.** `http::create_multipart_mixed_stream` is gone. `http::Exchange`, which `http::IncomingRequest` returns, decides whether the client wants parts and answers with them. `http::is_accept_multipart_mixed(accept)` is `http::accepts_multipart_mixed([accept])`.
 
+### One way to serve a WebSocket
+
+A connection is served by `GraphQLSubscription` in both integrations, and by `http::WebSocketConnection` with another server. A handler that upgraded the connection to give it data of its own starts it with `GraphQLSubscription::start_with_data`.
+
+| Before | Now |
+| --- | --- |
+| `GraphQLProtocol` of `async-graphql-axum` | Nothing. `GraphQLSubscription` chooses the protocol from the headers itself |
+| `GraphQLWebSocket::new(stream, schema, protocol).serve()` in a handler | `subscriptions.start(parts)`, where `subscriptions` is a `GraphQLSubscription` in the state of the router and `parts` the extractor `http::request::Parts` |
+| `GraphQLWebSocket::with_data` | `subscriptions.start_with_data(parts, data)`, or `GraphQLSubscription::request_data` if nothing has to be waited for |
+| `GraphQLWebSocket::on_connection_init`, `on_ping` and `keepalive_timeout` | `on_connection_init`, `on_ping` and `keepalive_interval` of `http::WebSocketOptions`, which `GraphQLSubscription::options` takes |
+| `GraphQLWebSocket::new_with_pair`, for a sink and a stream | `http::MessageTransport`, served with `http::WebSocketConnection` |
+| `http::WebSocket::new` and `from_message_stream`, for a stream of messages | `http::WebSocketConnection`, served on a `http::WsTransport`. `http::MessageTransport` makes one of a stream and something that sends |
+| `http::ClientMessage` | Nothing. `http::WebSocketConnection` takes the messages as they came |
+| `WebSocketUpgrade::max_message_size` and its other settings in the handler | `max_json_size` of the `RequestOptions`, and `max_frame_size` and `read_buffer_size` of the `WebSocketOptions` |
+
+Before:
+
+```rust,ignore
+async fn subscribe(
+    State(schema): State<AppSchema>,
+    headers: HeaderMap,
+    protocol: GraphQLProtocol,
+    upgrade: WebSocketUpgrade,
+) -> Response {
+    let mut data = Data::default();
+    data.insert(session(&headers).await);
+    upgrade
+        .protocols(ALL_WEBSOCKET_PROTOCOLS)
+        .on_upgrade(move |stream| {
+            GraphQLWebSocket::new(stream, schema, protocol)
+                .with_data(data)
+                .serve()
+        })
+}
+
+let app = Router::new().route("/ws", get(subscribe)).with_state(schema);
+```
+
+Now:
+
+```rust
+# extern crate graphql_turbo;
+# extern crate graphql_turbo_axum;
+# extern crate axum;
+# use graphql_turbo::*;
+use axum::{
+    Router, extract::State,
+    http::{HeaderMap, request::Parts},
+    response::Response, routing::get,
+};
+use graphql_turbo_axum::GraphQLSubscription;
+
+# struct Session;
+# async fn session(_: &HeaderMap) -> Session { Session }
+async fn subscribe(State(subscriptions): State<GraphQLSubscription>, parts: Parts) -> Response {
+    let mut data = Data::default();
+    data.insert(session(&parts.headers).await);
+    subscriptions.start_with_data(parts, data).await
+}
+
+# fn app(schema: impl Executor) -> Router {
+let app = Router::new()
+    .route("/ws", get(subscribe))
+    .with_state(GraphQLSubscription::new(schema));
+# app
+# }
+```
+
+With actix-web, `GraphQLSubscription::start_with_data` takes the request, the payload and the data.
+
 ### What a real port ran into
 
-**Data of the HTTP request without a handler.** A handler whose only purpose is to pass a header or an extension on still works. `GraphQL::request_data` does that too, and `GraphQLSubscription` has `request_data` and the callbacks and timeouts of `GraphQLWebSocket`. The services take less to compile, since axum compiles a handler again for its types. See [the chapter on axum](integrations_to_axum.md#services-and-handlers).
+**Data of the HTTP request without a handler.** A handler of a query whose only purpose is to pass a header or an extension on still works. `GraphQL::request_data` does that too, and so does `GraphQLSubscription::request_data` for a connection. The services take less to compile, since axum compiles a handler again for its types. See [the chapter on axum](integrations_to_axum.md#services-and-handlers).
 
 Before, and still possible:
 
@@ -3082,7 +3153,7 @@ With the protocol `graphql-transport-ws`:
 - An operation that is refused ends with one `error` message, and no longer with a `next` and a `complete`.
 - A client that takes nothing of a message for 30 seconds is let go, with all of its operations. `WebSocketOptions::write_timeout` changes this, and `None` turns it off. The server used to wait without an end.
 - A connection has at most 200 operations at once, set with `max_operations`, and 10,000 with `LimitMode::SafeMax`. One more ends with an `error` message with the code `TOO_MANY_OPERATIONS`.
-- The requests of these operations hold at most about 64 MiB together, set with `max_operations_size`. One more ends in the same way, and its error has the `unit` `BYTES`. For a query, 40 bytes are counted for each of its bytes, as its document stays until the operation ends.
+- The requests of these operations hold at most about 64 MiB together, set with `max_operations_size`. One more ends in the same way, with the code `OPERATIONS_TOO_LARGE`. For a query, 40 bytes are counted for each of its bytes, as its document stays until the operation ends.
 - With `GraphQLSubscription`, a message has at most `max_json_size` of the `RequestOptions`, which is 16 MiB. In axum it was 64 MiB. A message that is sent as one frame has at most 1 MiB, where axum had 16 MiB. [`WebSocketOptions::max_frame_size`](websockets.md#the-size-of-a-message) raises this.
 - A web page of another host or port than that of the request is refused with status 403. Set `WebSocketOptions::origin_policy` if [your pages are elsewhere](websockets.md#pages-of-other-sites). There was no check.
 - The server asks a client [every 30 seconds](websockets.md#clients-that-are-gone) whether it is there, and closes the connection if no answer comes. A client of `graphql-transport-ws` has to answer `ping` with `pong`, as its protocol says. `keepalive_interval(None)` turns this off. actix-web sent a ping frame every 5 seconds and waited 10 seconds for the answer. With the older protocol `graphql-ws` the server also sends `ka` messages.
@@ -3096,20 +3167,15 @@ GraphQLWebSocket::new(stream, schema, protocol).serve()
 ```rust
 # extern crate graphql_turbo;
 # extern crate graphql_turbo_axum;
-# extern crate axum;
 # use std::time::Duration;
-# use axum::{Extension, Router, extract::ws::WebSocket};
 # use graphql_turbo::Executor;
 use graphql_turbo::http::WebSocketOptions;
-use graphql_turbo_axum::{GraphQLProtocol, GraphQLWebSocket};
+use graphql_turbo_axum::GraphQLSubscription;
 
-async fn serve(stream: WebSocket, schema: impl Executor, protocol: GraphQLProtocol) {
-    GraphQLWebSocket::new(stream, schema, protocol).serve().await
-}
-
+# fn subscriptions(schema: impl Executor) -> GraphQLSubscription {
 let options = WebSocketOptions::default().connection_init_timeout(Duration::from_secs(10));
-// `GraphQLProtocol` finds them, as an extractor of the routes before this layer.
-let app: Router = Router::new().layer(Extension(options));
+GraphQLSubscription::new(schema).options(options)
+# }
 ```
 
 ## The parser

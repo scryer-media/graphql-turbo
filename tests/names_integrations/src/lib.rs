@@ -10,21 +10,18 @@
 /// With `axum`.
 pub mod axum {
     use graphql_turbo::{
-        BoxFuture, Data, Executor, Value,
+        Data, Executor, Value,
         http::{RequestOptions, WebSocketOptions},
     };
     use graphql_turbo_axum::{
-        GraphQL, GraphQLProtocol, GraphQLRequest, GraphQLSubscription, GraphQLWebSocket,
+        GraphQL, GraphQLRequest, GraphQLSubscription,
         axum::{
             Router,
-            extract::{
-                FromRequest, FromRequestParts, Request,
-                ws::{WebSocket, WebSocketUpgrade},
-            },
+            extract::{FromRequest, Request},
             http::{HeaderMap, request::Parts},
             response::{IntoResponse, Response},
         },
-        rejection::{GraphQLRejection, WebSocketRejection},
+        rejection::GraphQLRejection,
     };
 
     /// What a request hands to the resolvers.
@@ -58,27 +55,9 @@ pub mod axum {
             .map_err(IntoResponse::into_response)
     }
 
-    /// Reads the protocol by hand.
-    pub async fn protocol(parts: &mut Parts) -> Result<GraphQLProtocol, WebSocketRejection> {
-        GraphQLProtocol::from_request_parts(parts, &()).await
-    }
-
-    /// Serves a connection by hand.
-    pub fn upgrade(
-        upgrade: WebSocketUpgrade,
-        protocol: GraphQLProtocol,
-        executor: impl Executor,
-    ) -> Response {
-        upgrade.on_upgrade(move |socket| serve(socket, executor, protocol))
-    }
-
-    /// The task of a connection.
-    pub fn serve(
-        socket: WebSocket,
-        executor: impl Executor,
-        protocol: GraphQLProtocol,
-    ) -> BoxFuture<'static, ()> {
-        GraphQLWebSocket::new(socket, executor, protocol).serve()
+    /// Starts a connection by hand.
+    pub async fn start(subscription: &GraphQLSubscription, parts: Parts) -> Response {
+        subscription.start_with_data(parts, Data::default()).await
     }
 }
 

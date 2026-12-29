@@ -71,9 +71,9 @@ let app: Router = Router::new()
 
 ## 服务和处理函数
 
-`GraphQL` 和 `GraphQLSubscription` 是服务。你自己的处理函数可以用提取器 `GraphQLRequest`、`GraphQLBatchRequest` 和 `GraphQLProtocol` 做同样的事，还可以做更多。[快速开始](quickstart.md)中有一个例子。如果服务已经够用，请优先使用服务：axum 会针对处理函数的类型重新编译它，而且是在你的服务端的 crate 中。
+`GraphQL` 和 `GraphQLSubscription` 是服务。你自己的处理函数可以用提取器 `GraphQLRequest` 和 `GraphQLBatchRequest` 做同样的事，还可以做更多。[快速开始](quickstart.md)中有一个例子。如果服务已经够用，请优先使用服务：axum 会针对处理函数的类型重新编译它，而且是在你的服务端的 crate 中。
 
-如果处理函数只是有自己的数据要交给 WebSocket，例如它等待得到的会话，可以由它启动 `GraphQLSubscription` 的连接：
+如果处理函数只是有自己的数据要交给 WebSocket，例如它等待得到的会话，可以由它启动 `GraphQLSubscription` 的连接，检查和选项与服务相同：
 
 ```rust
 # extern crate graphql_turbo;
@@ -93,8 +93,6 @@ async fn subscribe(
     Ok(subscriptions.start_with_data(parts, data).await)
 }
 ```
-
-使用 `GraphQLProtocol` 和 `GraphQLWebSocket` 时，处理函数自己升级连接。这个提取器执行与 `GraphQLSubscription` 相同的检查，并从层 `axum::Extension(options)` 取得 `WebSocketOptions`。如果处理函数为每个请求创建选项，则用它们调用 `GraphQLProtocol::accept`。
 
 ## 选项
 

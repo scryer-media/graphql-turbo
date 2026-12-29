@@ -31,27 +31,21 @@ pub(super) enum Received {
     Close,
 }
 
-impl From<json::Result<ClientMessage>> for Received {
-    fn from(message: json::Result<ClientMessage>) -> Self {
-        match message {
-            Ok(message) => Self::Message(message),
-            Err(err) => Self::Invalid(err),
-        }
-    }
-}
-
 /// `max_values` is how many values it may have.
 pub(super) fn read(message: &[u8], max_values: usize) -> Received {
     match Limited::from_slice(message, max_values) {
-        Ok(message) => ClientMessage::parse(message).into(),
+        Ok(message) => match ClientMessage::parse(message) {
+            Ok(message) => Received::Message(message),
+            Err(err) => Received::Invalid(err),
+        },
         Err(Refused::TooManyValues) => Received::TooManyValues,
         Err(Refused::Json(err)) => Received::Invalid(err),
     }
 }
 
-/// A websocket message received from the client
-#[allow(clippy::large_enum_variant)] // Request is at fault
-pub enum ClientMessage {
+/// A message of the client.
+#[allow(clippy::large_enum_variant, reason = "most of them have a request")]
+pub(super) enum ClientMessage {
     /// A new connection
     ConnectionInit {
         /// Optional init payload from the client
@@ -61,16 +55,14 @@ pub enum ClientMessage {
     Start {
         /// Message ID
         id: String,
-        /// The GraphQL Request - this can be modified by protocol implementors
-        /// to add files uploads.
+        /// The GraphQL request
         payload: Request,
     },
     /// The start of an operation in the `graphql-transport-ws` protocol
     Subscribe {
         /// Message ID
         id: String,
-        /// The GraphQL Request - this can be modified by protocol implementors
-        /// to add files uploads.
+        /// The GraphQL request
         payload: Request,
     },
     /// The end of an operation in the `graphql-ws` protocol
@@ -95,12 +87,10 @@ pub enum ClientMessage {
     },
     /// The response to the Ping message.
     ///
+    /// Nothing needs its payload.
+    ///
     /// Reference: <https://github.com/enisdenjo/graphql-ws/blob/master/PROTOCOL.md#pong>
-    Pong {
-        /// Additional details about the pong. Always `None` in a message that was
-        /// read, as nothing needs them.
-        payload: Option<Value>,
-    },
+    Pong,
 }
 
 /// Reads a message, whose type says what its payload is.
@@ -207,7 +197,7 @@ impl<'de> Visitor<'de> for Message {
             MessageType::Complete => ClientMessage::Complete { id: id()? },
             MessageType::ConnectionTerminate => ClientMessage::ConnectionTerminate,
             MessageType::Ping => ClientMessage::Ping { payload: value },
-            MessageType::Pong => ClientMessage::Pong { payload: None },
+            MessageType::Pong => ClientMessage::Pong,
         }))
     }
 }
@@ -234,14 +224,6 @@ wire_names! {
 }
 
 impl ClientMessage {
-    /// Creates a ClientMessage from an array of bytes
-    pub fn from_bytes<T>(message: T) -> json::Result<Self>
-    where
-        T: AsRef<[u8]>,
-    {
-        Self::parse(Limited::with_any_values(message.as_ref())?)
-    }
-
     fn parse(message: Limited<'_>) -> json::Result<Self> {
         let mut ty = None;
         loop {
@@ -339,7 +321,7 @@ impl From<ServerMessage<'_>> for WsMessage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::value;
+    use crate::{Variables, value};
 
     #[test]
     fn server_messages() {
@@ -380,6 +362,248 @@ mod tests {
             ),
         ] {
             assert_eq!(WsMessage::from(message), WsMessage::Text(json.to_string()));
+        }
+    }
+
+    fn from_bytes(text: impl AsRef<[u8]>) -> json::Result<ClientMessage> {
+        ClientMessage::parse(Limited::with_any_values(text.as_ref())?)
+    }
+
+    fn request_of(text: &str) -> Option<(String, Request)> {
+        match from_bytes(text) {
+            Ok(ClientMessage::Start { id, payload } | ClientMessage::Subscribe { id, payload }) => {
+                Some((id, payload))
+            }
+            Ok(_) => panic!("another message"),
+            Err(_) => None,
+        }
+    }
+
+    /// The message with its members in each order.
+    fn orders(ty: &str, payload: &str) -> Vec<String> {
+        let members = [
+            format!(r#""type":{ty}"#),
+            r#""id":"\u0031""#.to_string(),
+            format!(r#""payload":{payload}"#),
+        ];
+        let mut texts = Vec::new();
+        for [a, b, c] in [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ] {
+            texts.push(format!(
+                r#"{{{},"more":[{{}}],{},{}}}"#,
+                members[a], members[b], members[c]
+            ));
+        }
+        texts
+    }
+
+    #[test]
+    fn a_request_is_read_in_any_order() {
+        let payload = r#"{"query":"{ a }","operationName":"\u0061","variables":{"n":18446744073709551615,"f":1.5,"l":[null,-1]},"other":1,"extensions":{"x":{"y":true}}}"#;
+        for ty in [r#""start""#, r#""subscribe""#, r#""subscr\u0069be""#] {
+            for text in orders(ty, payload) {
+                let (id, request) = request_of(&text).unwrap_or_else(|| panic!("{text}"));
+                assert_eq!(id, "1");
+                assert_eq!(request.query, "{ a }");
+                assert_eq!(request.operation_name.as_deref(), Some("a"));
+                assert_eq!(
+                    crate::to_value(&request.variables).unwrap(),
+                    value!({ "n": 18446744073709551615u64, "f": 1.5, "l": [null, -1] })
+                );
+                assert_eq!(request.extensions["x"], value!({ "y": true }));
+            }
+        }
+    }
+
+    #[test]
+    fn what_is_no_request_is_refused_in_any_order() {
+        let deep = format!(
+            r#"{{"query":"{{a}}","variables":{{"a":{}{}}}}}"#,
+            "[".repeat(5000),
+            "]".repeat(5000)
+        );
+        for payload in [
+            "null",
+            "1",
+            "[]",
+            "{}",
+            r#""{ a }""#,
+            r#"{"query":1}"#,
+            r#"{"query":null}"#,
+            r#"{"query":"{ a }","variables":1}"#,
+            r#"{"query":"{ a }","query":"{ b }"}"#,
+            r#"{"query":"{ a }","variables":{"n":1e999}}"#,
+            &deep,
+        ] {
+            let read: Vec<_> = orders(r#""subscribe""#, payload)
+                .iter()
+                .map(|text| request_of(text).is_none())
+                .collect();
+            assert_eq!(read, [true; 6], "{}", &payload[..payload.len().min(60)]);
+        }
+        for ty in ["null", "1", "[]", r#""other""#, r#""Start""#, r#""""#] {
+            for text in orders(ty, r#"{"query":"{ a }"}"#) {
+                assert!(from_bytes(&text).is_err(), "{text}");
+            }
+        }
+    }
+
+    #[test]
+    fn others_have_what_they_need() {
+        for (text, is_read) in [
+            (r#"{"type":"connection_init"}"#, true),
+            (r#"{"payload":null,"type":"connection_init"}"#, true),
+            (r#"{"type":"connection_init","payload":[1]}"#, true),
+            (r#"{"type":"ping","id":1}"#, true),
+            (r#"{"type":"pong","payload":{"a":1}}"#, true),
+            (r#"{"type":"connection_terminate","payload":{}}"#, true),
+            (r#"{"type":"complete","id":"1"}"#, true),
+            (r#"{"id":"1","type":"stop"}"#, true),
+            (r#"{"payload":{"a":1e999},"type":"pong"}"#, true),
+            (r#"{"type":"pong","id":"x","payload":{"a":121e999}}"#, true),
+            (r#"{"payload":{"a":121e999},"id":"x","type":"pong"}"#, true),
+            (r#"{"type":"stop","payload":1e999,"id":"1"}"#, true),
+            (r#"{"payload":[1e999],"type":"ping"}"#, false),
+            (r#"{"type":"ping","payload":[1e999]}"#, false),
+            (r#"{"payload":[],"type":"pong","payload":[]}"#, false),
+            (r#"{"payload":[],"type":"ping","payload":[]}"#, false),
+            (r#"{"type":"complete","id":1}"#, false),
+            (r#"{"type":"complete","id":null}"#, false),
+            (r#"{"type":"complete"}"#, false),
+            (r#"{"type":"complete","id":"1"} x"#, false),
+            (r#"{"id":"1"}"#, false),
+            (r#"["complete","1"]"#, false),
+            ("", false),
+        ] {
+            assert_eq!(from_bytes(text).is_ok(), is_read, "{text}");
+        }
+    }
+
+    #[test]
+    fn test_errors_do_not_quote_values() {
+        let err = from_bytes("{\n\"type\": }").err().unwrap();
+        assert_eq!(err.to_string(), "invalid JSON at line 2 column 9");
+
+        let err = from_bytes(r#"{"type":"hunter2"}"#).err().unwrap();
+        assert!(!err.to_string().contains("hunter2"), "{err}");
+        assert_eq!(err.kind(), json::ErrorKind::Structure);
+    }
+
+    #[test]
+    fn a_client_message_is_read_in_any_order() {
+        let query = r#"{"query":"{ value }","variables":{"a":[1,18446744073709551615,0.5]}}"#;
+        for ty in ["subscribe", "start"] {
+            for text in [
+                format!(r#"{{"id":"1","type":"{ty}","payload":{query}}}"#),
+                format!(r#"{{"type":"{ty}","more":[{{"type":1}}],"payload":{query},"id":"1"}}"#),
+                format!(r#"{{"payload":{query},"id":"1","type":"{ty}"}}"#),
+            ] {
+                let (id, payload) = match from_bytes(&text) {
+                    Ok(ClientMessage::Start { id, payload }) if ty == "start" => (id, payload),
+                    Ok(ClientMessage::Subscribe { id, payload }) if ty != "start" => (id, payload),
+                    _ => panic!("{text}"),
+                };
+                assert_eq!(id, "1");
+                assert_eq!(payload.query, "{ value }");
+                assert_eq!(
+                    payload.variables,
+                    Variables::from_value(value!({ "a": [1, (u64::MAX), 0.5] }))
+                );
+            }
+        }
+
+        let answer = |text: &str| match from_bytes(text) {
+            Ok(ClientMessage::ConnectionInit { payload }) => ("init", payload),
+            Ok(ClientMessage::Ping { payload }) => ("ping", payload),
+            Ok(ClientMessage::Pong) => ("pong", None),
+            Ok(ClientMessage::ConnectionTerminate) => ("terminate", None),
+            Ok(ClientMessage::Stop { id }) => ("stop", Some(id.into())),
+            Ok(ClientMessage::Complete { id }) => ("complete", Some(id.into())),
+            _ => ("refused", None),
+        };
+        for (text, expected) in [
+            (r#"{"type":"connection_init"}"#, ("init", None)),
+            (
+                r#"{"type":"connection_init","payload":null}"#,
+                ("init", None),
+            ),
+            (
+                r#"{"payload":{"a":1},"type":"connection_init"}"#,
+                ("init", Some(value!({ "a": 1 }))),
+            ),
+            (
+                r#"{"type":"ping","payload":[true],"id":1}"#,
+                ("ping", Some(value!([true]))),
+            ),
+            // Nothing reads the payload of these.
+            (r#"{"type":"pong","payload":{}}"#, ("pong", None)),
+            (r#"{"payload":{},"type":"pong"}"#, ("pong", None)),
+            (
+                r#"{"type":"pong","payload":1,"payload":1}"#,
+                ("refused", None),
+            ),
+            (
+                r#"{"type":"connection_terminate","payload":1}"#,
+                ("terminate", None),
+            ),
+            (r#"{"type":"stop","id":"a"}"#, ("stop", Some(value!("a")))),
+            (
+                r#"{"id":"\u0062","type":"complete"}"#,
+                ("complete", Some(value!("b"))),
+            ),
+            // There is no such message, or something is missing or not what it has to be.
+            ("{}", ("refused", None)),
+            ("[]", ("refused", None)),
+            (r#"["ping",null]"#, ("refused", None)),
+            (r#"{"type":null}"#, ("refused", None)),
+            (r#"{"type":"Ping"}"#, ("refused", None)),
+            (r#"{"type":"ping","type":"ping"}"#, ("refused", None)),
+            (
+                r#"{"type":"ping","payload":1,"payload":1}"#,
+                ("refused", None),
+            ),
+            (r#"{"type":"stop","id":"a","id":"a"}"#, ("refused", None)),
+            (r#"{"type":"stop"}"#, ("refused", None)),
+            (r#"{"type":"stop","id":1}"#, ("refused", None)),
+            (r#"{"type":"start","id":"a"}"#, ("refused", None)),
+            (
+                r#"{"type":"start","payload":{"query":"{a}"}}"#,
+                ("refused", None),
+            ),
+            (
+                r#"{"type":"start","id":"a","payload":null}"#,
+                ("refused", None),
+            ),
+            (
+                r#"{"id":"a","payload":{"query":1},"type":"start"}"#,
+                ("refused", None),
+            ),
+            (
+                r#"{"id":"a","payload":{},"type":"start"}"#,
+                ("refused", None),
+            ),
+        ] {
+            assert_eq!(answer(text), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn what_the_payload_of_a_message_says_is_not_quoted() {
+        for text in [
+            r#"{"payload":{"query":["hunter2"]},"id":"a","type":"start"}"#,
+            r#"{"payload":"hunter2","id":"a","type":"start"}"#,
+            r#"{"type":"start","payload":"hunter2","id":"a"}"#,
+            r#"{"type":"stop","id":["hunter2"]}"#,
+        ] {
+            let err = from_bytes(text).err().unwrap();
+            assert!(!err.to_string().contains("hunter2"), "{err}");
+            assert_eq!(err.kind(), json::ErrorKind::Structure);
         }
     }
 }
