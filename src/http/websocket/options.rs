@@ -126,7 +126,7 @@ impl WebSocketOptions {
     ///
     /// The function should return the data to be sent in the [`Pong` message](https://github.com/enisdenjo/graphql-ws/blob/master/PROTOCOL.md#pong).
     ///
-    /// NOTE: Only used for the `graphql-transport-ws` protocol.
+    /// Both protocols can send one. An error ends the connection.
     #[must_use]
     pub fn on_ping<F, R>(mut self, callback: F) -> Self
     where

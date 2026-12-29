@@ -44,7 +44,7 @@ WebSocket 可以传输[订阅](subscription.md)、查询和变更。请在 [axum
 
 `on_connection_init` 接收客户端的初始化数据。Resolver 通过 `Context::data` 读取回调返回的连接数据。初始化失败时连接结束。服务端不会在每次事件到来时重新检查令牌。如果访问权限取决于该令牌，请在令牌到期时结束 Resolver 返回的流。
 
-`graphql-transport-ws` 的客户端发送 `ping` 时会调用 `on_ping`，它返回的是 `pong` 的内容。
+无论使用哪种协议，客户端发送 `ping` 消息时都会调用 `on_ping`，它返回的是 `pong` 的内容。如果它返回错误，连接会结束。
 
 ## 已经离开的客户端
 
@@ -170,7 +170,7 @@ let subscriptions = GraphQLSubscription::new(schema).options(options);
 | --- | --- | --- |
 | 1001 | 1001 | [服务器停止](#服务器停止时)。 |
 | 1009 | 1009 | 消息的字节或值超过了允许的数量，或者帧的字节超过了限制。 |
-| 1002 | — | `on_ping` 返回了错误。 |
+| 1002 | `connection_error` | `on_ping` 返回了错误。 |
 | 3008 | 3008 | 在 `keepalive_interval` 内没有从客户端收到任何内容。 |
 | 4400 | 1002 | 消息不是协议中的消息，或者其中的 `id` 太长。 |
 | 4401 | 1011 | 在连接被接受之前收到了操作。 |

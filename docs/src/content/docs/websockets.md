@@ -44,7 +44,7 @@ Wait for `connection_ack` before subscribing. The server sends a `next` message 
 
 `on_connection_init` receives the client's initialization payload. Resolvers can read the returned connection data through `Context::data`. An initialization error ends the connection. The server does not recheck the token on each event. If access depends on that token, end the resolver's stream when the token expires.
 
-`on_ping` is called when a client of `graphql-transport-ws` sends a `ping`, and what it returns is the payload of the `pong`.
+`on_ping` is called when a client sends a `ping` message, with either protocol, and what it returns is the payload of the `pong`. If it returns an error, the connection ends.
 
 ## Clients that are gone
 
@@ -170,7 +170,7 @@ A client sends a message as one frame or as several. **A message that is sent as
 | --- | --- | --- |
 | 1001 | 1001 | [The server stops](#when-the-server-stops). |
 | 1009 | 1009 | A message has more bytes or more values than allowed, or a frame has more bytes. |
-| 1002 | — | `on_ping` returned an error. |
+| 1002 | `connection_error` | `on_ping` returned an error. |
 | 3008 | 3008 | Nothing came from the client for the `keepalive_interval`. |
 | 4400 | 1002 | The message is not one of the protocol, or the `id` in it is too long. |
 | 4401 | 1011 | An operation came before the connection was accepted. |
