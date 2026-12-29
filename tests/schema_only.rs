@@ -6,6 +6,8 @@
 //! The files `schemas/schema_only*.graphql` are what both have to write.
 #![allow(unused)]
 
+mod own_sdl;
+
 use futures_util::stream::{self, Stream};
 use graphql_turbo::*;
 
@@ -395,7 +397,10 @@ fn schema() -> Schema<Query, Mutation, Subscriptions> {
 
 #[test]
 fn the_same_schema() {
-    assert_eq!(schema().sdl(), include_str!("schemas/schema_only.graphql"));
+    assert_eq!(
+        own_sdl::own_sdl(schema().sdl()),
+        include_str!("schemas/schema_only.graphql")
+    );
     assert_eq!(
         schema().sdl_with_options(SDLExportOptions::new().federation()),
         include_str!("schemas/schema_only_federation.graphql")

@@ -43,7 +43,7 @@ impl Subscription {
 }
 
 /// Requests, each with the code and the path of its only error.
-const REQUESTS: [(&str, Option<&str>, Option<&str>); 6] = [
+const REQUESTS: &[(&str, Option<&str>, Option<&str>)] = &[
     ("{ mail(of: \"ann@example.com\") }", None, None),
     (
         "{ mail(of: \"ann@example.com\") ",
@@ -56,6 +56,8 @@ const REQUESTS: [(&str, Option<&str>, Option<&str>); 6] = [
         None,
     ),
     ("{ fails }", None, Some("fails")),
+    #[cfg(feature = "incremental-delivery")]
+    ("{ __typename ... @defer { fails } }", None, Some("fails")),
     ("subscription { ticks }", None, Some("ticks")),
     (
         "subscription { tocks }",
@@ -72,25 +74,34 @@ fn run(extension: impl ExtensionFactory) {
         .unwrap();
     for (query, code, path) in REQUESTS {
         if query.starts_with("subscription") {
-            let responses = schema.execute_stream(query).collect::<Vec<_>>();
+            let responses = schema.execute_stream(*query).collect::<Vec<_>>();
             let responses = responses.now_or_never().unwrap();
             assert!(responses.last().unwrap().is_err(), "{query}");
-        } else {
-            let response = schema.execute(query).now_or_never().unwrap();
-            assert_eq!(response.is_err(), code.is_some() || path.is_some());
+            continue;
         }
+        #[cfg(feature = "incremental-delivery")]
+        if query.contains("@defer") {
+            let request = Request::new(*query).accept_parts();
+            let responses = schema.execute_stream(request).collect::<Vec<_>>();
+            let responses = responses.now_or_never().unwrap();
+            let is_err: Vec<_> = responses.iter().map(Response::is_err).collect();
+            assert_eq!(is_err, [false, true]);
+            continue;
+        }
+        let response = schema.execute(*query).now_or_never().unwrap();
+        assert_eq!(response.is_err(), code.is_some() || path.is_some());
     }
 }
 
 /// The code and the path of each error, as `code=.. path=..`.
 fn expected() -> Vec<String> {
-    let of = |(_, code, path): (&str, Option<&str>, Option<&str>)| {
+    let of = |(_, code, path): &(&str, Option<&str>, Option<&str>)| {
         let code = code.map(|code| format!("code={code}"));
         let path = path.map(|path| format!("path={path}"));
         let told = code.into_iter().chain(path).collect::<Vec<_>>();
         (!told.is_empty()).then(|| told.join(" "))
     };
-    REQUESTS.into_iter().filter_map(of).collect()
+    REQUESTS.iter().filter_map(of).collect()
 }
 
 struct Logged(Mutex<Vec<String>>);

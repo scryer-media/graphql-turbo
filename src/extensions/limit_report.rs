@@ -30,6 +30,9 @@ pub enum ReportLimits {
 /// maximum that is larger. A request that is refused before it runs has no report, but an
 /// error with the limit.
 ///
+/// With the feature `incremental-delivery`, an operation with `@defer` or `@stream` has its
+/// report in the first response, with what that one used. The later ones have none.
+///
 /// The numbers tell a client how far it can go, so this is for development, or for requests
 /// of people who may know them.
 ///
@@ -141,6 +144,11 @@ impl Extension for LimitReportExtension {
     }
 
     fn limits_used(&self, _: &ExtensionContext<'_>, usage: &LimitUsage<'_>) {
+        self.put(Some(report(usage)));
+    }
+
+    #[cfg(feature = "incremental-delivery")]
+    fn first_limits_used(&self, _: &ExtensionContext<'_>, usage: &LimitUsage<'_>) {
         self.put(Some(report(usage)));
     }
 }

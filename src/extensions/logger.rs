@@ -127,7 +127,7 @@ impl LoggerExtension {
     }
 
     fn tell_errors(self, response: &Response) {
-        for err in &response.errors {
+        for err in response.all_errors() {
             let mut line = String::new();
             if let Some(code) = err.code {
                 line.push_str(" code=");

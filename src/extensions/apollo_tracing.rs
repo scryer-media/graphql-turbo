@@ -56,6 +56,9 @@ fn nanoseconds(time: Duration) -> u64 {
 ///
 /// It has the first 10,000 resolvers of each response. The rest run without being
 /// measured, as each one takes about 3 KB until the response is written.
+///
+/// With the feature `incremental-delivery`, an operation with `@defer` or `@stream` has the
+/// resolvers of its first response there. Those of the later ones are not measured.
 #[cfg_attr(docsrs, doc(cfg(feature = "apollo_tracing")))]
 pub struct ApolloTracing;
 
@@ -108,6 +111,8 @@ impl Extension for ApolloTracingExtension {
 
             let mut inner = self.inner.lock().await;
             let (end_time, duration) = (Utc::now(), inner.start.elapsed());
+            // Nor is what is resolved after the response, for `@defer` and `@stream`.
+            inner.started = MAX_RESOLVERS;
             // A subscription has the same extension for the next response.
             let mut resolves = std::mem::take(&mut inner.resolves);
             resolves.sort_by_key(|resolve| resolve.start_offset);
@@ -229,5 +234,21 @@ mod tests {
         let each: Vec<_> = events.iter().map(resolvers).collect();
         assert_eq!(each.len(), 3);
         assert!(each.iter().all(|count| *count == each[0]), "{each:?}");
+    }
+
+    #[cfg(feature = "incremental-delivery")]
+    #[tokio::test]
+    async fn the_first_response_has_what_it_resolved() {
+        let schema = Schema::build(Query, EmptyMutation, Events)
+            .extension(ApolloTracing)
+            .finish()
+            .unwrap();
+        let query = "{ items(count: 10) { __typename ... @defer { id } } }";
+        let request = crate::Request::new(query).accept_parts();
+        let all: Vec<_> = schema.execute_stream(request).collect().await;
+        let whole = schema.execute("{ items(count: 10) { __typename } }").await;
+        assert_eq!(resolvers(&all[0]), resolvers(&whole));
+        assert!(all.len() > 1);
+        assert!(all[1..].iter().all(|later| later.extensions.is_empty()));
     }
 }

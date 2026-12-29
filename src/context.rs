@@ -322,22 +322,49 @@ impl QueryEnv {
         let (counters, is_event) = (self.counters(), self.1.is_some());
         self.answer()
             .finish(response, uncounted, counters, limits, operation, is_event);
-        if let Some(seldom) = &self.seldom
-            && let Some(used) = &seldom.limits_used
-        {
+        // More comes after it, so whoever runs the operation knows when to tell.
+        #[cfg(feature = "incremental-delivery")]
+        if self.later.is_some() {
+            return;
+        }
+        if let Some(used) = self.limits_used() {
             self.tell_limits_used(used);
+        }
+    }
+
+    #[inline]
+    fn limits_used(&self) -> Option<&LimitsUsed> {
+        self.seldom.as_deref()?.limits_used.as_deref()
+    }
+
+    /// For an operation that may have more than one response: told what the first one used,
+    /// if there are others, or else what the operation did.
+    #[cfg(feature = "incremental-delivery")]
+    pub(crate) fn tell_used(&self, more_comes: bool) {
+        match self.limits_used() {
+            Some(used) if more_comes => {
+                let extensions = &self.extensions;
+                self.with_limits_used(used, |used| extensions.first_limits_used(used));
+            }
+            Some(used) => self.tell_limits_used(used),
+            None => {}
         }
     }
 
     #[cold]
     #[inline(never)]
     fn tell_limits_used(&self, used: &LimitsUsed) {
+        self.with_limits_used(used, |used| self.extensions.limits_used(used));
+    }
+
+    /// Adds what the answer used to what is known since before it ran.
+    fn with_limits_used(&self, used: &LimitsUsed, tell: impl FnOnce(&LimitsUsed)) {
         let meter = self.meter();
         let values = self.values(&self.limits);
         let batch = self.0.peers.as_deref().and_then(Peers::batch);
         let batch = batch.map(Batch::document_totals);
         let (selections, items) = batch.unwrap_or_default();
-        self.extensions.limits_used(&LimitsUsed {
+        tell(&LimitsUsed {
             mode: used.mode,
             is_shared: batch.is_some(),
             costs: ValidationResult {
