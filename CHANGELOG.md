@@ -29,8 +29,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   still in the order in which it has them.
 - `process_with` is only called for a value that the request has, on an argument as on a field
   of an input object, and in a dynamic schema as in one of Rust types. The default of an
-  argument was processed too, and so was the `None` of one that is left out. Write a default
-  as the resolver is to have it. Validators still check defaults.
+  argument was processed too, and so was the `None` of one that is left out, also in an input
+  object. Write a default as the resolver is to have it. Validators still check defaults. A
+  `null` that the request has is a value: a function for an `Option` gets `None`, as before, and
+  one of `dynamic::InputValue::process_with` is now called with `Value::Null`, which it was not.
 - `http::parse_query_string` takes the `RequestOptions` as its second argument.
 - The text of `ParseRequestError::Io`, which is also the message for the client, is "The body of
   the request did not come whole". The `io::Error` is the `source` of the error.

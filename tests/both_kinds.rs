@@ -3111,7 +3111,7 @@ mod others {
         *text = text.trim().to_owned();
     }
 
-    /// Has something for `None`, which shows that it is not called without a value.
+    /// Has something for `None`, which shows whether it is called.
     fn trim_or_fill(text: &mut Option<String>) {
         trim(text.get_or_insert_with(|| "called".to_owned()));
     }
@@ -3120,6 +3120,19 @@ mod others {
         if let Value::String(text) = value {
             trim(text);
         }
+    }
+
+    fn trim_or_fill_value(value: &mut Value) {
+        if let Value::Null = value {
+            *value = "called".into();
+        }
+        trim_value(value);
+    }
+
+    #[derive(InputObject)]
+    struct Within {
+        #[graphql(process_with = "trim_or_fill")]
+        text: Option<String>,
     }
 
     #[derive(InputObject)]
@@ -3186,6 +3199,10 @@ mod others {
             #[graphql(process_with = "trim_or_fill")] of: Option<String>,
         ) -> Option<String> {
             of
+        }
+
+        async fn within(&self, of: Within) -> Option<String> {
+            of.text
         }
 
         async fn long(
@@ -3255,10 +3272,20 @@ mod others {
                 .default_value(" a ")
                 .process_with(trim_value),
         );
+        let maybe_text = |name: &str| {
+            InputValue::new(name, TypeRef::named("String")).process_with(trim_or_fill_value)
+        };
         let maybe = Field::new("maybe", TypeRef::named("String"), |ctx| {
             FieldFuture::new(async move { Ok(ctx.args.get("of").map(|of| of.as_value().clone())) })
         })
-        .argument(InputValue::new("of", TypeRef::named("String")).process_with(trim_value));
+        .argument(maybe_text("of"));
+        let within = Field::new("within", TypeRef::named("String"), |ctx| {
+            FieldFuture::new(async move {
+                let of = ctx.args.try_get("of")?.object()?;
+                Ok(of.get("text").map(|text| text.as_value().clone()))
+            })
+        })
+        .argument(InputValue::new("of", sure("Within")));
         let long = Field::new("long", sure("String"), |ctx| {
             FieldFuture::new(async move { Ok(Some(ctx.args.try_get("of")?.as_value().clone())) })
         })
@@ -3290,6 +3317,7 @@ mod others {
                     .field(texts)
                     .field(text)
                     .field(maybe)
+                    .field(within)
                     .field(long)
                     .field(Field::new("parent", sure("Parent"), |_| {
                         FieldFuture::Value(Some(FieldValue::owned_any(()).with_type("Tree")))
@@ -3304,6 +3332,7 @@ mod others {
                         max_age: 30,
                     })),
             )
+            .register(dynamic::InputObject::new("Within").field(maybe_text("text")))
             .register(
                 dynamic::InputObject::new("Texts")
                     .field(trimmed("a", 3).default_value(" a "))
@@ -3361,6 +3390,25 @@ mod others {
             ),
             (r#"{ maybe(of: " d ") }"#, r#"{"data":{"maybe":"d"}}"#),
             ("{ maybe }", r#"{"data":{"maybe":null}}"#),
+            // The request has null then, which is not the same as nothing.
+            ("{ maybe(of: null) }", r#"{"data":{"maybe":"called"}}"#),
+            (
+                "query($of: String = null) { maybe(of: $of) }",
+                r#"{"data":{"maybe":"called"}}"#,
+            ),
+            (
+                "query($of: String) { maybe(of: $of) }",
+                r#"{"data":{"maybe":null}}"#,
+            ),
+            ("{ within(of: {}) }", r#"{"data":{"within":null}}"#),
+            (
+                "{ within(of: { text: null }) }",
+                r#"{"data":{"within":"called"}}"#,
+            ),
+            (
+                r#"{ within(of: { text: " f " }) }"#,
+                r#"{"data":{"within":"f"}}"#,
+            ),
             // It is checked as the author of the schema wrote it.
             (
                 "{ long }",

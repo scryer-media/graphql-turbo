@@ -151,8 +151,9 @@ impl Steps {
         self.0.is_empty()
     }
 
-    /// Takes the steps for a value that is not null. It is `made` if there is one, and else
-    /// as it was given. One that is changed is copied for it.
+    /// Takes the steps for a value. It is `made` if there is one, and else as it was given.
+    /// One that is changed is copied for it. Null is a value that a request can have, so it is
+    /// processed, and there is nothing in it to check.
     pub(crate) fn run(
         &self,
         value: &mut Supplied<'_>,
@@ -166,13 +167,13 @@ impl Steps {
                 None => value.get(),
             };
             match step {
-                _ if matches!(current, Value::Null) => {}
                 Step::Process(process) => {
                     if let Taken::Checks = taken {
                         continue;
                     }
                     process(made.get_or_insert_with(|| value.take().unwrap_or_default()));
                 }
+                Step::Validate(_) | Step::ValidateItems(_) if matches!(current, Value::Null) => {}
                 Step::Validate(check) => {
                     check(current).map_err(|error| error.of_type(&type_name(Part::Whole)))?;
                 }
