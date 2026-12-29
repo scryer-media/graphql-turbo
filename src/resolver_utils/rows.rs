@@ -49,7 +49,10 @@ use {
         delivery::PartContent,
         parser::__private::plan::Part,
         resolver_utils::{
-            later::{Due, Later, Settled, Streamed, Told, resolve_part, response_of, stay_list},
+            later::{
+                Due, Later, Settled, Streamed, Told, note_told, resolve_part, response_of,
+                stay_list,
+            },
             stage::{give, may_have_text},
         },
     },
@@ -804,7 +807,7 @@ fn send_rows<'a>(
                     _ => true,
                 });
             }
-            let Settled::Sent(sent) = due.settle(PartContent::Items, response) else {
+            let Settled::Sent(sent) = due.settle(PartContent::items, response) else {
                 return;
             };
             due = sent;
@@ -1545,7 +1548,7 @@ fn add_parts<'a>(
     for object in &left {
         place.paths.with(rows.row(*object), &mut |path| {
             for (part, dues) in parts.iter().zip(&mut dues) {
-                dues.push(outbox.announce(Some(&path), part.label.as_deref()));
+                dues.push(outbox.announce(Some(&path), part.label.clone()));
             }
         });
     }
@@ -1837,10 +1840,17 @@ impl<'a, 'r: 'a> OfObjects<'a, 'r> {
             place,
             ..
         } = *self;
-        give(place.base.query_env, column).await;
-        let mut later = Later::new(place.base.query_env);
+        let env = place.base.query_env;
         let left = (0..objects.len()).filter(|at| !objects_at.is_gone(*at));
-        let left = left.collect();
+        let left: Vec<_> = left.collect();
+        for object in &left {
+            place.paths.with(objects_at.rows.row(*object), &mut |path| {
+                let labels = plan.later.iter().map(|part| part.label.as_deref());
+                note_told(env, Some(&path), labels);
+            });
+        }
+        give(env, column).await;
+        let mut later = Later::new(env);
         add_parts(
             objects,
             left,

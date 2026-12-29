@@ -3,7 +3,10 @@
 
 //! What a response says of the parts of an operation that come later.
 
-use std::fmt::{self, Display, Formatter};
+use std::{
+    fmt::{self, Display, Formatter},
+    sync::Arc,
+};
 
 use graphql_turbo_value::json;
 use serde_core::{Serialize, Serializer, ser::SerializeStruct};
@@ -35,18 +38,19 @@ use crate::{PathSegment, ServerError, Value};
 ///
 /// # tokio::runtime::Runtime::new().unwrap().block_on(async {
 /// let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
-/// let responses = schema.execute_stream("{ name ... @defer { works } }");
+/// let request = Request::new("{ name ... @defer { works } }").accept_parts();
+/// let responses = schema.execute_stream(request);
 /// let responses = responses.collect::<Vec<_>>().await;
 ///
 /// assert_eq!(responses[0].data, value!({ "name": "Ada" }));
-/// let first = responses[0].delivery.as_ref().unwrap();
+/// let first = responses[0].delivery().unwrap();
 /// assert!(first.has_next);
 ///
-/// let last = responses[1].delivery.as_ref().unwrap();
+/// let last = responses[1].delivery().unwrap();
 /// assert_eq!(last.incremental[0].id, first.pending[0].id);
 /// assert_eq!(
 ///     last.incremental[0].content,
-///     PartContent::Data(value!({ "works": 3 }))
+///     PartContent::data(value!({ "works": 3 }))
 /// );
 /// assert!(!last.has_next);
 /// # });
@@ -66,7 +70,22 @@ pub struct Delivery {
 
 /// Names a part within the responses to one operation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct PartId(pub(crate) u32);
+pub struct PartId(u32);
+
+impl PartId {
+    /// The part with this number. The parts of an operation are numbered from zero, in the
+    /// order in which the client is told of them.
+    #[must_use]
+    pub const fn new(number: u32) -> Self {
+        Self(number)
+    }
+
+    /// Its number. A client gets it as text.
+    #[must_use]
+    pub const fn number(self) -> u32 {
+        self.0
+    }
+}
 
 /// A part that comes later: the fields of a fragment with `@defer`, or what is left of a
 /// list with `@stream`.
@@ -78,7 +97,7 @@ pub struct PendingPart {
     /// Where the object or the list is.
     pub path: Vec<PathSegment>,
     /// The `label` of the directive.
-    pub label: Option<String>,
+    pub label: Option<Arc<str>>,
 }
 
 /// Something that a part has come to.
@@ -94,12 +113,21 @@ pub struct DeliveredPart {
 }
 
 /// What to add to the data that a client has.
+#[non_exhaustive]
 #[derive(Clone, Debug, PartialEq)]
 pub enum PartContent {
     /// Fields for the object at the path of the part.
-    Data(Value),
-    /// A list of items to put at the end of the list at the path of the part.
-    Items(Value),
+    #[non_exhaustive]
+    Data {
+        /// An object with the fields.
+        value: Value,
+    },
+    /// Items to put at the end of the list at the path of the part.
+    #[non_exhaustive]
+    Items {
+        /// A list of them.
+        items: Value,
+    },
 }
 
 /// A part of which nothing more comes.
@@ -118,7 +146,13 @@ impl Delivery {
         self.pending.is_empty() && self.incremental.is_empty() && self.completed.is_empty()
     }
 
-    /// All errors in it, which are those of fields.
+    /// All errors in it.
+    pub(crate) fn errors(&self) -> impl Iterator<Item = &ServerError> {
+        let delivered = self.incremental.iter().flat_map(|part| &part.errors);
+        delivered.chain(self.completed.iter().flat_map(|part| &part.errors))
+    }
+
+    /// The lists of the errors in it, to change or to take them.
     pub(crate) fn error_lists(&mut self) -> impl Iterator<Item = &mut Vec<ServerError>> {
         let delivered = self.incremental.iter_mut().map(|part| &mut part.errors);
         delivered.chain(self.completed.iter_mut().map(|part| &mut part.errors))
@@ -205,6 +239,16 @@ fn write_errors(out: &mut Vec<u8>, errors: &[ServerError]) {
 }
 
 impl PendingPart {
+    /// One without a label.
+    #[must_use]
+    pub const fn new(id: PartId, path: Vec<PathSegment>) -> Self {
+        Self {
+            id,
+            path,
+            label: None,
+        }
+    }
+
     fn write_json(&self, out: &mut Vec<u8>) {
         begin(out, self.id);
         out.extend_from_slice(b",\"path\":");
@@ -227,23 +271,45 @@ impl Serialize for PendingPart {
         out.serialize_field("id", &self.id)?;
         out.serialize_field("path", &self.path)?;
         if let Some(label) = &self.label {
-            out.serialize_field("label", label)?;
+            out.serialize_field("label", &**label)?;
         }
         out.end()
     }
 }
 
 impl PartContent {
+    /// Fields for the object at the path of a part.
+    #[must_use]
+    pub const fn data(value: Value) -> Self {
+        Self::Data { value }
+    }
+
+    /// Items to put at the end of the list at the path of a part.
+    #[must_use]
+    pub const fn items(items: Value) -> Self {
+        Self::Items { items }
+    }
+
     /// The name that it has in a response, and its value.
     const fn member(&self) -> (&'static str, &Value) {
         match self {
-            Self::Data(value) => ("data", value),
-            Self::Items(value) => ("items", value),
+            Self::Data { value } => ("data", value),
+            Self::Items { items } => ("items", items),
         }
     }
 }
 
 impl DeliveredPart {
+    /// One without errors.
+    #[must_use]
+    pub const fn new(id: PartId, content: PartContent) -> Self {
+        Self {
+            id,
+            content,
+            errors: Vec::new(),
+        }
+    }
+
     fn write_json(&self, out: &mut Vec<u8>) {
         begin(out, self.id);
         let (name, value) = self.content.member();
@@ -271,6 +337,15 @@ impl Serialize for DeliveredPart {
 }
 
 impl CompletedPart {
+    /// One that was completed without errors.
+    #[must_use]
+    pub const fn new(id: PartId) -> Self {
+        Self {
+            id,
+            errors: Vec::new(),
+        }
+    }
+
     fn write_json(&self, out: &mut Vec<u8>) {
         begin(out, self.id);
         write_errors(out, &self.errors);

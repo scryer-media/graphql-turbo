@@ -101,7 +101,7 @@ pub struct Plan {
 #[cfg(feature = "incremental-delivery")]
 pub struct Part {
     /// What the query calls it.
-    pub label: Option<String>,
+    pub label: Option<Arc<str>>,
     /// Its fields, without those that the object has anyway.
     pub plan: Plan,
 }

@@ -17,7 +17,10 @@ use std::{
 };
 
 use futures_util::{FutureExt, Stream, StreamExt};
-use graphql_turbo::*;
+use graphql_turbo::{
+    delivery::{CompletedPart, DeliveredPart, Delivery, PartContent, PartId},
+    *,
+};
 
 #[derive(Default)]
 struct State {
@@ -207,7 +210,10 @@ impl Run {
 fn of_rust(query: &str) -> Run {
     let gates = Gates::default();
     let schema = Schema::new(Query(gates.clone()), EmptyMutation, EmptySubscription).unwrap();
-    Run::new(&gates, schema.execute_stream(query))
+    Run::new(
+        &gates,
+        schema.execute_stream(Request::new(query).accept_parts()),
+    )
 }
 
 #[cfg(feature = "dynamic-schema")]
@@ -277,7 +283,10 @@ fn of_names(query: &str) -> Run {
         .register(query_object)
         .finish()
         .unwrap();
-    Run::new(&gates, schema.execute_stream(query))
+    Run::new(
+        &gates,
+        schema.execute_stream(Request::new(query).accept_parts()),
+    )
 }
 
 /// A schema of Rust types and one made at run time do the same.
@@ -671,7 +680,49 @@ fn a_part_or_items_over_a_limit() {
             .limit_response_bytes(1000)
             .finish()
             .unwrap();
-        is_refused(Run::new(&gates, schema.execute_stream(query)), 1);
+        is_refused(
+            Run::new(
+                &gates,
+                schema.execute_stream(Request::new(query).accept_parts()),
+            ),
+            1,
+        );
+    }
+}
+
+/// The client is told of a part for each object or list, with its path and the label. That is
+/// some of the response, so it is refused before any of it is there.
+#[track_caller]
+fn what_is_told_is_too_long(mut run: Run) {
+    let only = run.next().unwrap();
+    let start = r#"{"errors":[{"message":"The response is too large."#;
+    assert!(only.starts_with(start), "{only}");
+    assert!(!only.contains("pending"), "{only}");
+    run.ends();
+}
+
+#[test]
+fn what_the_client_is_told_counts_for_the_limit() {
+    let label = "l".repeat(1_000);
+    for query in [
+        format!("{{ nodes(count: 200) {{ id ... @defer(label: \"{label}\") {{ slow }} }} }}"),
+        format!("{{ nodes(count: 200) {{ id nums @stream(label: \"{label}\") }} }}"),
+    ] {
+        let of = |max_bytes| {
+            let gates = Gates::default();
+            let schema = Schema::build(Query(gates.clone()), EmptyMutation, EmptySubscription)
+                .limit_response_bytes(max_bytes)
+                .finish()
+                .unwrap();
+            Run::new(
+                &gates,
+                schema.execute_stream(Request::new(query.as_str()).accept_parts()),
+            )
+        };
+        what_is_told_is_too_long(of(200_000));
+        let first = of(300_000).next().unwrap();
+        assert_eq!(first.matches(&label).count(), 200);
+        assert!((200_000..300_000).contains(&first.len()), "{}", first.len());
     }
 }
 
@@ -688,7 +739,10 @@ fn parts_wait_for_their_turn() {
             .limit_waiting(2)
             .finish()
             .unwrap();
-        let mut run = Run::new(&gates, schema.execute_stream(query));
+        let mut run = Run::new(
+            &gates,
+            schema.execute_stream(Request::new(query).accept_parts()),
+        );
         run.next().unwrap();
         let mut all = String::new();
         for id in 1..=6 {
@@ -757,7 +811,7 @@ fn one_response_with_all_of_it() {
     // The second time it is known already, and the way to run it in parts is another one.
     for _ in 0..2 {
         assert_eq!(text(&now(schema.execute(EVERYTHING))), whole);
-        let request = Request::new(EVERYTHING).single_response();
+        let request = Request::new(EVERYTHING);
         let all: Vec<_> = now(schema.execute_stream(request).collect());
         assert_eq!(all.iter().map(text).collect::<Vec<_>>(), [whole]);
 
@@ -770,10 +824,12 @@ fn one_response_with_all_of_it() {
             [whole, r#"{"data":{"nums":[0]}}"#]
         );
 
-        let all: Vec<_> = now(schema.execute_stream(EVERYTHING).collect());
+        let all: Vec<_> = now(schema
+            .execute_stream(Request::new(EVERYTHING).accept_parts())
+            .collect());
         assert!(all.len() > 1);
         assert!(text(&all[0]).starts_with(r#"{"data":{"nums":[0],"nodes":[]},"pending":[{"#));
-        assert!(!all.last().unwrap().delivery.as_ref().unwrap().has_next);
+        assert!(!all.last().unwrap().delivery().unwrap().has_next);
     }
 }
 
@@ -785,7 +841,7 @@ fn conditions() {
     let literal = |value| format!("{{ nums(count: 1) @stream(if: {value}) }}");
     let schema = schema();
     let first = |request: Request| {
-        let all: Vec<_> = now(schema.execute_stream(request).collect());
+        let all: Vec<_> = now(schema.execute_stream(request.accept_parts()).collect());
         text(&all[0])
     };
     assert!(first(literal("true").into()).starts_with(in_parts));
@@ -838,19 +894,19 @@ fn a_subscription_has_no_parts() {
     let schema = Schema::new(Query(Gates::default()), EmptyMutation, Events).unwrap();
     let query = "subscription($on: Boolean!) \
                  { event { ... @defer(if: $on) { count } list @stream(if: $on) } }";
-    let run = |on: bool, single: bool| {
+    let run = |on: bool, parts: bool| {
         let mut request =
             Request::new(query).variables(Variables::from_value(value!({ "on": on })));
-        request.single_response = single;
+        request.accept_parts = parts;
         let all: Vec<_> = now(schema.execute_stream(request).collect());
         all.iter().map(text).collect::<Vec<_>>()
     };
-    for single in [false, true] {
-        let refused = run(true, single);
+    for parts in [false, true] {
+        let refused = run(true, parts);
         assert_eq!(refused.len(), 1);
         assert!(refused[0].contains("A subscription cannot have `@defer` or `@stream`."));
         assert_eq!(
-            run(false, single),
+            run(false, parts),
             [
                 r#"{"data":{"event":{"count":0,"list":[0]}}}"#,
                 r#"{"data":{"event":{"count":1,"list":[1]}}}"#
@@ -924,7 +980,9 @@ fn operations_that_cannot_have_parts() {
                 r#"\"@defer\" is not allowed at the root"#,
             ),
         ] {
-            let all: Vec<_> = now(schema.execute_stream(query).collect());
+            let all: Vec<_> = now(schema
+                .execute_stream(Request::new(query).accept_parts())
+                .collect());
             assert_eq!(all.len(), 1, "{query}");
             let error = text(&all[0]);
             assert!(error.contains(message), "{error}");
@@ -937,7 +995,9 @@ fn operations_that_cannot_have_parts() {
 fn the_rules_for_labels_and_lists() {
     let schema = schema();
     let error = |query: &str| {
-        let all: Vec<_> = now(schema.execute_stream(query).collect());
+        let all: Vec<_> = now(schema
+            .execute_stream(Request::new(query).accept_parts())
+            .collect());
         assert_eq!(all.len(), 1, "{query}");
         text(&all[0])
     };
@@ -970,7 +1030,10 @@ fn the_rules_for_labels_and_lists() {
     // One field in a fragment that is spread twice is no other field.
     let query = "{ ...F ...F } fragment F on Query { nums(count: 1) @stream }";
     assert_eq!(
-        now(schema.execute_stream(query).collect::<Vec<_>>()).len(),
+        now(schema
+            .execute_stream(Request::new(query).accept_parts())
+            .collect::<Vec<_>>())
+        .len(),
         2
     );
 }
@@ -980,7 +1043,9 @@ fn number_of_a_stream_from_a_variable() {
     let schema = schema();
     let first = |variables| {
         let query = "query($n: Int) { nums(count: 2) @stream(initialCount: $n) }";
-        let request = Request::new(query).variables(Variables::from_value(variables));
+        let request = Request::new(query)
+            .variables(Variables::from_value(variables))
+            .accept_parts();
         let all: Vec<_> = now(schema.execute_stream(request).collect());
         text(&all[0])
     };
@@ -1009,12 +1074,15 @@ fn a_number_of_a_stream_that_is_wrong() {
             let request =
                 || Request::new(query).variables(Variables::from_value(value!({ "n": -1 })));
             let mut all: Vec<_> = now(schema.execute_stream(request()).collect());
+            all.extend(now(schema
+                .execute_stream(request().accept_parts())
+                .collect::<Vec<_>>()));
             all.push(now(schema.execute(request())));
             match now(schema.execute_batch(BatchRequest::Batch(vec![request()]))) {
                 BatchResponse::Batch(batch) => all.extend(batch),
                 BatchResponse::Single(_) => panic!("a batch has the responses of a batch"),
             }
-            assert_eq!(all.len(), 3);
+            assert_eq!(all.len(), 4);
             for response in &all {
                 assert!(text(response).starts_with(refused), "{}", text(response));
             }
@@ -1069,7 +1137,9 @@ fn mappers_and_extensions() {
         .finish()
         .unwrap();
     let query = "{ node(id: 1) { id ... @defer { fail } } }";
-    let all: Vec<_> = now(schema.execute_stream(query).collect());
+    let all: Vec<_> = now(schema
+        .execute_stream(Request::new(query).accept_parts())
+        .collect());
     assert_eq!(
         all.iter().map(text).collect::<Vec<_>>(),
         [
@@ -1080,11 +1150,43 @@ fn mappers_and_extensions() {
     assert_eq!(*notes.lock().unwrap(), ["{node: {id: 1}}"]);
 }
 
+/// A response is only fine if the parts in it are.
+#[test]
+fn errors_of_a_response_with_parts() {
+    let error = |message: &str| ServerError::new(message, None);
+    let mut delivery = Delivery::default();
+    delivery.incremental.push(DeliveredPart::new(
+        PartId::new(0),
+        PartContent::items(value!([1])),
+    ));
+    delivery.completed.push(CompletedPart::new(PartId::new(0)));
+    let later = |delivery: &Delivery| Response::delivered(delivery.clone());
+    assert!(later(&delivery).is_ok());
+    assert!(later(&delivery).into_result().is_ok());
+    assert_eq!(
+        text(&later(&delivery)),
+        r#"{"incremental":[{"id":"0","items":[1]}],"completed":[{"id":"0"}],"hasNext":false}"#
+    );
+
+    delivery.incremental[0].errors.push(error("item"));
+    delivery.completed[0].errors.push(error("end"));
+    let mut response = later(&delivery);
+    assert!(response.is_err());
+    response.errors.push(error("own"));
+    let messages = |errors: Vec<ServerError>| -> Vec<_> {
+        errors.into_iter().map(|error| error.message).collect()
+    };
+    let all = messages(response.all_errors().cloned().collect());
+    assert_eq!(all, ["own", "item", "end"]);
+    assert_eq!(messages(response.into_result().unwrap_err()), all);
+}
+
 /// Each way to write a response has the same text.
 #[cfg(feature = "serde_json")]
 #[test]
 fn a_response_as_json() {
-    let all: Vec<_> = now(schema().execute_stream(EVERYTHING).collect());
+    let request = Request::new(EVERYTHING).accept_parts();
+    let all: Vec<_> = now(schema().execute_stream(request).collect());
     assert!(all.len() > 1);
     for response in all {
         let expected = text(&response);
@@ -1222,14 +1324,24 @@ mod rows {
         let (gates, calls) = (Gates::default(), Calls::default());
         let query_object = Query(gates.clone(), calls.clone());
         let schema = Schema::new(query_object, EmptyMutation, EmptySubscription).unwrap();
-        (Run::new(&gates, schema.execute_stream(query)), calls)
+        (
+            Run::new(
+                &gates,
+                schema.execute_stream(Request::new(query).accept_parts()),
+            ),
+            calls,
+        )
     }
 
     #[test]
     fn a_part_or_rows_over_a_limit() {
         for (query, ids) in [
             ("{ all(count: 100) @stream { inner { id } } }", 1),
-            ("{ rows(count: 60) { id ... @defer { inner { id } } } }", 60),
+            (
+                "{ rows(count: 8) { id ... @defer { a: inner { ...F } b: inner { ...F } } } } \
+                 fragment F on Row { a: id b: id c: id d: id e: id f: id g: id h: id i: id }",
+                8,
+            ),
         ] {
             let gates = Gates::default();
             let query_object = Query(gates.clone(), Calls::default());
@@ -1237,7 +1349,36 @@ mod rows {
                 .limit_response_bytes(1000)
                 .finish()
                 .unwrap();
-            is_refused(Run::new(&gates, schema.execute_stream(query)), ids);
+            is_refused(
+                Run::new(
+                    &gates,
+                    schema.execute_stream(Request::new(query).accept_parts()),
+                ),
+                ids,
+            );
+        }
+    }
+
+    #[test]
+    fn what_the_client_is_told_of_rows_counts_for_the_limit() {
+        let label = "l".repeat(1_000);
+        for query in [
+            format!(
+                "{{ all(count: 200) {{ total: id ... @defer(label: \"{label}\") {{ slow }} inner {{ id }} }} }}"
+            ),
+            format!("{{ all(count: 200) {{ kids @stream(label: \"{label}\") {{ id }} }} }}"),
+        ] {
+            let gates = Gates::default();
+            let query_object = Query(gates.clone(), Calls::default());
+            let schema = Schema::build(query_object, EmptyMutation, EmptySubscription)
+                .limit_response_bytes(200_000)
+                .finish()
+                .unwrap();
+            let run = Run::new(
+                &gates,
+                schema.execute_stream(Request::new(query.as_str()).accept_parts()),
+            );
+            what_is_told_is_too_long(run);
         }
     }
 
@@ -1566,7 +1707,13 @@ fn hooked(hook: Hook, query: &str) -> (Run, Arc<Mutex<Vec<String>>>) {
         })
         .finish()
         .unwrap();
-    (Run::new(&gates, schema.execute_stream(query)), seen)
+    (
+        Run::new(
+            &gates,
+            schema.execute_stream(Request::new(query).accept_parts()),
+        ),
+        seen,
+    )
 }
 
 /// Extensions have the value of a field as soon as it is there, and those of its parts
@@ -1659,7 +1806,10 @@ fn directives_of_the_schema() {
             .directive(applies)
             .finish()
             .unwrap();
-        Run::new(&gates, schema.execute_stream(query))
+        Run::new(
+            &gates,
+            schema.execute_stream(Request::new(query).accept_parts()),
+        )
     };
     let mut run = of("{ node(id: 1) @applies(fails: false) { id ... @defer { slow } } }");
     run.sends(
@@ -1687,7 +1837,9 @@ fn introspection_in_parts() {
     let schema = schema();
     let query = r#"{ __schema { queryType { name ... @defer { kind } } } }"#;
     for _ in 0..2 {
-        let all: Vec<_> = now(schema.execute_stream(query).collect());
+        let all: Vec<_> = now(schema
+            .execute_stream(Request::new(query).accept_parts())
+            .collect());
         assert_eq!(
             all.iter().map(text).collect::<Vec<_>>(),
             [
@@ -1742,7 +1894,10 @@ fn entities_with_parts() {
         let query = format!(
             r#"{{ _entities(representations: [{{__typename: "Film", id: 1}}, {{__typename: "Film", id: 2}}]) {directive} {{ ... on Film {{ id ... @defer {{ slow }} }} }} }}"#
         );
-        let mut run = Run::new(&gates, schema.execute_stream(query));
+        let mut run = Run::new(
+            &gates,
+            schema.execute_stream(Request::new(query).accept_parts()),
+        );
         run.sends(
             r#"{"data":{"_entities":[{"id":1},{"id":2}]},"pending":[{"id":"0","path":["_entities",0]},{"id":"1","path":["_entities",1]}],"hasNext":true}"#,
         );
@@ -1757,5 +1912,32 @@ fn entities_with_parts() {
             r#"{"incremental":[{"id":"0","data":{"slow":"slow1"}}],"completed":[{"id":"0"}],"hasNext":false}"#,
         );
         run.ends();
+    }
+}
+
+#[tokio::test]
+async fn a_label_has_a_length() {
+    let of = |len: usize, mode| {
+        let label = "l".repeat(len);
+        let query = format!("{{ ... @defer(label: \"{label}\") {{ nodes(count: 1) {{ id }} }} }}");
+        Request::new(query).limit_mode(mode)
+    };
+    for (max_bytes, longest) in [(None, 1_024), (Some(4), 4)] {
+        let gates = Gates::default();
+        let mut schema = Schema::build(Query(gates), EmptyMutation, EmptySubscription);
+        if let Some(max_bytes) = max_bytes {
+            schema = schema.limit_label_bytes(max_bytes);
+        }
+        let schema = schema.finish().unwrap();
+        let strict = schema.execute(of(longest, LimitMode::Strict)).await;
+        assert!(strict.is_ok(), "{:?}", strict.errors);
+        for (mode, is_ok) in [(LimitMode::Strict, false), (LimitMode::SafeMax, true)] {
+            let response = schema.execute(of(longest + 1, mode)).await;
+            assert_eq!(response.is_ok(), is_ok, "{max_bytes:?} {mode:?}");
+            for error in response.errors {
+                assert_eq!(error.code, Some(ErrorCode::BadUserInput));
+                assert_eq!(error.message, "The label is too long.");
+            }
+        }
     }
 }

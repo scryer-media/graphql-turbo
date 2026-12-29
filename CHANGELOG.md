@@ -682,12 +682,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - The feature `incremental-delivery`, off by default: `@defer` and `@stream` for queries and
-  mutations, after a draft of the specification. `Schema::execute_stream` gives a response
-  for what is there first, and more for the rest. `Response::delivery` says which parts
-  come later, what came of them and whether there is another response. `Schema::execute`,
-  `execute_batch`, the responses over HTTP and WebSockets and a request with
-  `Request::single_response` have all of the answer in one response, as if the directives
-  were not there. A
+  mutations, after a draft of the specification. For a request with
+  `Request::accept_parts`, `Schema::execute_stream` gives a response for what is there
+  first, and more for the rest. `Response::delivery` says which parts come later, what came
+  of them and whether there is another response. Every other request has all of the answer in
+  one response, as if the directives were not there: that is so for `Schema::execute`,
+  `execute_batch` and the responses over HTTP and WebSockets. `Response::is_ok` is false if a
+  part in the response has an error, and `Response::into_result` gives the errors of the
+  response and then those of its parts, as `Response::all_errors` does. A
   subscription can only have them with an `if` that is false when it runs. The rules of the
   draft are checked: neither directive at the root of a mutation or a subscription, a
   `label` that is a string and there once in the document, `@stream` only on lists, and a
@@ -696,6 +698,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   two directives with the feature only.
   A field with `#[graphql(batch)]` in a deferred part is resolved for all objects of a list
   at once, and their parts come together. `@stream` does nothing for `_entities`.
+  The path and the `label` of each part and stream count for `limit_response_bytes`, and a
+  label may have 1,024 bytes, or as many as `SchemaBuilder::limit_label_bytes` says.
 - `QueryPathSegment` implements `PartialEq`, `Eq` and `Hash`.
 - Dynamic schemas: `requires_scopes` of `Object`, `Interface`, `Enum`, `Scalar`, `Field` and
   `InterfaceField`, and `DirectiveDefinition::composable`, which write `@requiresScopes` and

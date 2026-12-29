@@ -9,14 +9,14 @@ use graphql_turbo_value::Value;
 
 use crate::hash::HashSet;
 use crate::{
-    Positioned,
+    ErrorCode, Positioned,
     model::__DirectiveLocation,
     parser::{
         __private::plan::LaterDirective,
         types::{Directive, ExecutableDocument, OperationType, Selection, SelectionSet},
     },
     registry::MetaTypeName,
-    validation::visitor::{Visitor, VisitorContext},
+    validation::visitor::{RuleError, Visitor, VisitorContext},
 };
 
 fn is_later(directive: &Directive) -> bool {
@@ -174,6 +174,11 @@ impl<'a> Visitor<'a> for IncrementalDirectives<'a> {
                     vec![label.pos],
                     format!("The label of \"@{name}\" must not be a variable."),
                 ),
+                Value::String(text) if text.len() > ctx.limits.input.label_bytes as usize => ctx
+                    .append_errors([RuleError {
+                        code: ErrorCode::BadUserInput,
+                        ..RuleError::new(vec![label.pos], "The label is too long.")
+                    }]),
                 Value::String(text) if !self.labels.insert(text) => {
                     ctx.report_error(vec![label.pos], "The label is there more than once.")
                 }

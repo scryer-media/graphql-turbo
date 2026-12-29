@@ -12,7 +12,7 @@ use std::{
     collections::VecDeque,
     convert::Infallible,
     future::poll_fn,
-    sync::{Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
     task::{Context, Poll},
 };
 
@@ -84,7 +84,7 @@ impl Outbox {
     pub(super) fn announce(
         &self,
         path: Option<&QueryPathNode<'_>>,
-        label: Option<&str>,
+        label: Option<Arc<str>>,
     ) -> Due<'_> {
         let mut segments = Vec::new();
         if let Some(path) = path {
@@ -96,13 +96,13 @@ impl Outbox {
             });
         }
         let mut state = self.lock();
-        let id = PartId(state.next_id);
+        let id = PartId::new(state.next_id);
         state.next_id += 1;
         state.open += 1;
         state.notes.pending.push(PendingPart {
             id,
             path: segments,
-            label: label.map(str::to_owned),
+            label,
         });
         Due { outbox: self, id }
     }
@@ -169,7 +169,7 @@ impl<'a> Due<'a> {
 
     /// The same for something of which this is all.
     pub(super) fn settle_all(self, response: Response) {
-        if let Settled::Sent(due) = self.settle(PartContent::Data, response) {
+        if let Settled::Sent(due) = self.settle(PartContent::data, response) {
             due.complete(Vec::new());
         }
     }
@@ -179,6 +179,31 @@ impl<'a> Due<'a> {
         state.open -= 1;
         let id = self.id;
         state.notes.completed.push(CompletedPart { id, errors });
+    }
+}
+
+/// Notes what the client is to be told of the parts with these labels, or of the stream, of
+/// what is at `path`. That is done before its text is there, as a response with too much in
+/// it is refused before the client is told of anything.
+pub(super) fn note_told<'l>(
+    env: &QueryEnv,
+    path: Option<&QueryPathNode<'_>>,
+    labels: impl IntoIterator<Item = Option<&'l str>>,
+) {
+    const AROUND: usize = r#"{"id":"0","path":[]},"#.len();
+    const LABEL: usize = r#","label":"""#.len();
+    let mut each = AROUND;
+    if let Some(path) = path {
+        path.for_each(|segment| {
+            each += match segment {
+                QueryPathSegment::Name(name) => name.len() + 3,
+                QueryPathSegment::Index(_) => 2,
+            }
+        });
+    }
+    for label in labels {
+        env.meter()
+            .add_bytes(each + label.map_or(0, |label| LABEL + label.len()));
     }
 }
 
@@ -306,7 +331,7 @@ pub(super) fn stay_object<'a, F: Form>(
         if let Some(outbox) = env.later.as_ref().filter(|_| !parts.is_empty()) {
             let dues = parts
                 .iter()
-                .map(|part| outbox.announce(ctx.path_node.as_ref(), part.label.as_deref()));
+                .map(|part| outbox.announce(ctx.path_node.as_ref(), part.label.clone()));
             let dues: Vec<_> = dues.collect();
             let parts = parts.iter().zip(dues).map(move |(part, due)| {
                 Told::part(pin(resolve_part::<F>(ctx, object, &part.plan, due)))
@@ -399,18 +424,24 @@ impl<'a> Streamed<'a> {
     #[inline]
     pub(super) fn begin(
         env: &QueryEnv,
+        path: Option<&QueryPathNode<'_>>,
         field: Option<&'a Field>,
         items: &mut Items<'a>,
     ) -> Option<Box<Self>> {
         if env.later.is_none() {
             return None;
         }
-        Self::first_of(env, field?, items)
+        Self::first_of(env, path, field?, items)
     }
 
     #[cold]
     #[inline(never)]
-    fn first_of(env: &QueryEnv, field: &'a Field, items: &mut Items<'a>) -> Option<Box<Self>> {
+    fn first_of(
+        env: &QueryEnv,
+        path: Option<&QueryPathNode<'_>>,
+        field: &'a Field,
+        items: &mut Items<'a>,
+    ) -> Option<Box<Self>> {
         let directive = applied(&field.directives, LaterDirective::Stream)?;
         let initial = match initial_count(directive) {
             Some(InitialCount::Literal(initial)) => Some(initial),
@@ -424,10 +455,12 @@ impl<'a> Streamed<'a> {
             return None;
         }
         *items = all.first(initial);
+        let label = label_of(directive);
+        note_told(env, path, [label]);
         Some(Box::new(Self {
             all,
             initial,
-            label: label_of(directive),
+            label,
         }))
     }
 }
@@ -481,7 +514,7 @@ pub(super) async fn stay_list<'a>(
     give(env, value).await;
     let due = streamed.and_then(|streamed| {
         let outbox = env.later.as_deref()?;
-        Some(outbox.announce(ctx.path_node.as_ref(), streamed.label))
+        Some(outbox.announce(ctx.path_node.as_ref(), streamed.label.map(Arc::from)))
     });
     poll_fn(|cx| {
         later.announce(cx);

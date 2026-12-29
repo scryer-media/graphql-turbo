@@ -653,7 +653,7 @@ impl Connection {
                 // A client gets one answer to a query, as it did not ask for more.
                 #[cfg(feature = "incremental-delivery")]
                 {
-                    payload.single_response = true;
+                    payload.accept_parts = false;
                 }
                 let responses = self.executor.execute_stream(payload, Some(data));
                 self.operations.insert(id, room, responses);
