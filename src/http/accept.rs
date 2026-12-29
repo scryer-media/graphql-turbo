@@ -78,7 +78,11 @@ pub(super) enum Form {
     /// The parts of a `multipart/mixed` body in the format of a draft of the
     /// specification for `@defer` and `@stream`.
     #[cfg(feature = "incremental-delivery")]
-    Parts,
+    Parts {
+        /// Whether the client accepts [`Form::Events`] as well, which is what a subscription
+        /// has then.
+        events: bool,
+    },
 }
 
 /// The form for the values of the header `Accept`, one for each time that it is there.
@@ -142,14 +146,14 @@ impl Wanted {
         self.events.weight > 0
     }
 
-    /// The form that is wanted most. Of two that are wanted as much, it is the one that is
-    /// named first.
+    /// The form that is wanted most. Of JSON and another one that are wanted as much, it is the
+    /// one that is named first. If those in parts are, the operation decides, as each is for
+    /// other operations.
     fn form(&self) -> Form {
         #[cfg(feature = "incremental-delivery")]
-        if self.is_before_json(&self.parts)
-            && !(self.wants_events() && self.events.is_before(&self.parts))
-        {
-            return Form::Parts;
+        if self.is_before_json(&self.parts) && self.parts.weight >= self.events.weight {
+            let events = self.events.weight > 0;
+            return Form::Parts { events };
         }
         if self.wants_events() {
             Form::Events
@@ -195,13 +199,6 @@ struct Weight {
 }
 
 impl Weight {
-    /// Whether it is wanted more, or as much and is not named later. One range can name
-    /// both.
-    #[cfg(feature = "incremental-delivery")]
-    fn is_before(&self, other: &Self) -> bool {
-        self.weight > other.weight || (self.weight == other.weight && self.place <= other.place)
-    }
-
     fn read(&mut self, range: (&str, &str), kind: &str, subtype: &str, weight: u16, place: usize) {
         let specificity = match range {
             ("*", "*") => Specificity::AnyType,
@@ -488,27 +485,29 @@ mod tests {
         const PARTS: &str = "multipart/mixed;incrementalSpec=v0.2";
         const EVENTS: &str = "multipart/mixed;boundary=graphql;subscriptionSpec=1.0";
         const NEW: &str = "application/graphql-response+json";
+        const ONLY_PARTS: Form = Form::Parts { events: false };
+        const BOTH: Form = Form::Parts { events: true };
 
         for (accept, expected) in [
             // What Apollo Client sends.
-            (format!("{PARTS},{NEW},application/json;q=0.9"), Form::Parts),
-            (format!("{PARTS}, {NEW}, application/json"), Form::Parts),
-            (PARTS.to_owned(), Form::Parts),
+            (format!("{PARTS},{NEW},application/json;q=0.9"), ONLY_PARTS),
+            (format!("{PARTS}, {NEW}, application/json"), ONLY_PARTS),
+            (PARTS.to_owned(), ONLY_PARTS),
             // The parameters in any order, in quotes and with spaces.
             (
                 r#"multipart/mixed; incrementalSpec="v0.2""#.into(),
-                Form::Parts,
+                ONLY_PARTS,
             ),
             (
                 "multipart/mixed;q=0.5;incrementalSpec=v0.2".into(),
-                Form::Parts,
+                ONLY_PARTS,
             ),
             (
                 "multipart/mixed ; boundary=\"-\" ; incrementalSpec=v0.2".into(),
-                Form::Parts,
+                ONLY_PARTS,
             ),
             // Names of types and parameters have no case. A version is a value.
-            ("Multipart/MIXED;INCREMENTALSPEC=v0.2".into(), Form::Parts),
+            ("Multipart/MIXED;INCREMENTALSPEC=v0.2".into(), ONLY_PARTS),
             ("multipart/mixed;incrementalSpec=V0.2".into(), Form::Whole),
             // Other formats.
             ("multipart/mixed;incrementalSpec=v0.1".into(), Form::Whole),
@@ -528,30 +527,32 @@ mod tests {
             (format!("{PARTS};q=0"), Form::Whole),
             (format!("{PARTS};q=2"), Form::Whole),
             (format!("{PARTS};q=0.8, {NEW};q=0.9"), Form::Whole),
-            (format!("{PARTS};q=0.9, {NEW};q=0.8"), Form::Parts),
-            (format!("{NEW};q=0.8, {PARTS};q=0.9"), Form::Parts),
+            (format!("{PARTS};q=0.9, {NEW};q=0.8"), ONLY_PARTS),
+            (format!("{NEW};q=0.8, {PARTS};q=0.9"), ONLY_PARTS),
             (format!("{NEW}, {PARTS}"), Form::Whole),
-            (format!("*/*, {PARTS}"), Form::Parts),
+            (format!("*/*, {PARTS}"), ONLY_PARTS),
             (format!("*/*, {PARTS};q=0.9"), Form::Whole),
             // Of several ranges for the same type, the best one that is known.
             (
                 format!("multipart/mixed;deferSpec=20220824, {PARTS}, {NEW}"),
-                Form::Parts,
+                ONLY_PARTS,
             ),
-            (format!("{PARTS};q=0, {PARTS};q=0.5"), Form::Parts),
+            (format!("{PARTS};q=0, {PARTS};q=0.5"), ONLY_PARTS),
             // The protocol for subscriptions.
             (EVENTS.to_owned(), Form::Events),
-            (format!("{EVENTS}, {PARTS}, {NEW}"), Form::Events),
-            (format!("{PARTS}, {EVENTS}, {NEW}"), Form::Parts),
-            (format!("{EVENTS};q=0.5, {PARTS};q=0.6"), Form::Parts),
+            (format!("{EVENTS}, {PARTS}, {NEW}"), BOTH),
+            (format!("{PARTS}, {EVENTS}, {NEW}"), BOTH),
+            (format!("{PARTS}, {NEW}, {EVENTS};q=0.1"), BOTH),
+            (format!("{EVENTS};q=0.5, {PARTS};q=0.6"), BOTH),
+            (format!("{EVENTS};q=0.6, {PARTS};q=0.5"), Form::Events),
             (format!("{EVENTS}, {NEW}, {PARTS}"), Form::Events),
-            (format!("{EVENTS};q=0, {PARTS}"), Form::Parts),
-            (format!("{EVENTS};incrementalSpec=v0.2"), Form::Events),
+            (format!("{EVENTS};q=0, {PARTS}"), ONLY_PARTS),
+            (format!("{EVENTS};incrementalSpec=v0.2"), BOTH),
         ] {
             assert_eq!(form([&*accept]), expected, "{accept}");
         }
         assert_eq!(form([]), Form::Whole);
-        assert_eq!(form([PARTS, NEW]), Form::Parts);
+        assert_eq!(form([PARTS, NEW]), ONLY_PARTS);
         assert_eq!(form([NEW, PARTS]), Form::Whole);
 
         // What is no part is sent as the newer type, as nothing else is named.

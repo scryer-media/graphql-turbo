@@ -32,6 +32,9 @@ const ACCEPT: &str = "multipart/mixed;incrementalSpec=v0.2, \
                       application/graphql-response+json, application/json;q=0.9";
 const NEW: &str = "application/graphql-response+json; charset=utf-8";
 const PARTS: &str = "multipart/mixed; boundary=\"-\"";
+const EVENTS: &str = "multipart/mixed; boundary=graphql";
+/// What a client accepts that wants the events of a subscription.
+const ACCEPT_EVENTS: &str = "multipart/mixed;boundary=graphql;subscriptionSpec=1.0";
 
 /// What the resolvers wait for, and how many of each were called and are still there.
 #[derive(Clone)]
@@ -128,6 +131,10 @@ struct Events;
 impl Events {
     async fn numbers(&self) -> impl Stream<Item = i32> {
         stream::iter(0..2)
+    }
+
+    async fn never(&self) -> impl Stream<Item = i32> {
+        stream::pending()
     }
 }
 
@@ -276,6 +283,23 @@ impl Body {
     }
 }
 
+/// All events of a body in the protocol for subscriptions, of which nothing waits.
+#[track_caller]
+fn events(response: HttpResponse<ResponseBody>) -> Vec<Json> {
+    assert_eq!(response.status(), 200);
+    assert_eq!(header(&response, "content-type"), [EVENTS]);
+    let ResponseBody::Stream(body) = response.into_body() else {
+        panic!("the response has no parts");
+    };
+    let (text, is_over) = Body(body).sent();
+    assert!(is_over, "{text}");
+    let text = text.strip_suffix("--graphql--\r\n").unwrap();
+    let mut parts = text.split("--graphql\r\nContent-Type: application/json\r\n\r\n");
+    assert_eq!(parts.next(), Some(""));
+    let event = |part: &str| serde_json::from_str(part).unwrap();
+    parts.map(event).collect()
+}
+
 /// The JSON of a part, after the header that each part has.
 #[track_caller]
 fn payload(part: &str) -> Json {
@@ -388,16 +412,8 @@ fn who_asks_for_no_parts_gets_none() {
     }
 
     // In the protocol for subscriptions as well.
-    let events = "multipart/mixed;boundary=graphql;subscriptionSpec=1.0";
-    let ResponseBody::Stream(body) = post(executor(), events, query).into_body() else {
-        panic!("the response has no parts");
-    };
-    let (body, _) = Body(body).sent();
-    let head = "--graphql\r\nContent-Type: application/json\r\n\r\n";
-    let event = body.strip_prefix(head).unwrap();
-    let event = event.strip_suffix("\r\n--graphql--\r\n").unwrap();
-    let event: Json = serde_json::from_str(event).unwrap();
-    assert_eq!(event, json!({ "payload": answer }));
+    let response = post(executor(), ACCEPT_EVENTS, query);
+    assert_eq!(events(response), [json!({ "payload": answer })]);
 }
 
 /// A client that takes parts gets a usual response where there is only one.
@@ -486,6 +502,46 @@ fn a_subscription_needs_the_protocol_for_events() {
     assert_eq!(Body::of(response).payloads().len(), 2);
 }
 
+/// A client can say the same for all its operations. Which one it is decides on the form.
+#[test]
+fn a_client_accepts_events_and_parts() {
+    let numbers = [0, 1].map(|n| json!({ "payload": { "data": { "numbers": n } } }));
+    let deferred = "{ id ... @defer { node { id } } }";
+    for accept in [
+        format!("{ACCEPT}, {ACCEPT_EVENTS}"),
+        format!("{ACCEPT_EVENTS}, {ACCEPT}"),
+        format!("{ACCEPT_EVENTS};q=0.1, {ACCEPT}"),
+    ] {
+        let post = |query| post(schema(&Work::new()), &accept, query);
+        let response = post("subscription { numbers }");
+        assert_eq!(header(&response, "cache-control"), ["no-store"]);
+        assert_eq!(header(&response, "vary"), ["accept"]);
+        assert_eq!(events(response), numbers, "{accept}");
+        assert_eq!(Body::of(post(deferred)).payloads().len(), 2, "{accept}");
+        let mutation = "mutation { change { id ... @defer { node { id } } } }";
+        assert_eq!(Body::of(post(mutation)).payloads().len(), 2, "{accept}");
+
+        // The head does not wait for an event.
+        let response = post("subscription { never }");
+        assert_eq!(header(&response, "content-type"), [EVENTS]);
+
+        // A refusal has its status, and is no event.
+        let response = post("subscription { nothing }");
+        assert_eq!(response.status(), 422);
+        whole(response);
+        let get = ("GET", "query=subscription%7Bnumbers%7D");
+        let response = head_of(schema(&Work::new()), get, &accept, String::new());
+        assert_eq!(response.status(), 405);
+        whole(response);
+    }
+
+    // One that wants events more gets them for a query as well.
+    let accept = format!("{ACCEPT_EVENTS}, multipart/mixed;incrementalSpec=v0.2;q=0.9");
+    let answer = json!({ "data": { "id": 1, "node": { "id": 1 } } });
+    let response = post(schema(&Work::new()), &accept, deferred);
+    assert_eq!(events(response), [json!({ "payload": answer })]);
+}
+
 /// The hash says nothing of what it stands for, so the operation that it finds decides.
 #[cfg(feature = "persisted-queries")]
 #[test]
@@ -502,10 +558,11 @@ fn a_subscription_that_is_only_a_hash_is_refused() {
     let hash = Sha256::digest(query);
     let hash: String = hash.iter().map(|byte| format!("{byte:02x}")).collect();
     let extensions = json!({ "persistedQuery": { "version": 1, "sha256Hash": hash } });
+    let parts = "multipart/mixed;incrementalSpec=v0.2";
+    let send =
+        |accept: &str, body: Json| head_of(schema.clone(), ("POST", ""), accept, body.to_string());
     let ask = |body: Json| {
-        let accept = "multipart/mixed;incrementalSpec=v0.2";
-        let response = head_of(schema.clone(), ("POST", ""), accept, body.to_string());
-        let body = whole(response);
+        let body = whole(send(parts, body));
         assert_eq!(body.get("data"), None);
         body["errors"][0]["extensions"]["code"].clone()
     };
@@ -514,6 +571,11 @@ fn a_subscription_that_is_only_a_hash_is_refused() {
     let both = json!({ "query": query, "extensions": extensions });
     assert_eq!(ask(both), "OPERATION_NOT_SUPPORTED");
     assert_eq!(only_hash(), "OPERATION_NOT_SUPPORTED");
+
+    // Unless the client accepts events as well.
+    let accept = format!("{parts}, {ACCEPT_EVENTS}");
+    let response = send(&accept, json!({ "extensions": extensions }));
+    assert_eq!(events(response).len(), 2);
 }
 
 #[test]

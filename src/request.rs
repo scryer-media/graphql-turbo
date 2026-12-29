@@ -14,6 +14,8 @@ use serde_core::{
 };
 
 use crate::http::RequestOptions;
+#[cfg(feature = "incremental-delivery")]
+use crate::http::Subscribed;
 #[cfg(feature = "persisted-queries")]
 use crate::persisted_queries::QueryHash;
 use crate::{
@@ -101,6 +103,10 @@ pub struct Request {
 
     /// The others that it uses up the limits with.
     pub(crate) peers: Option<Arc<Peers>>,
+
+    /// Hears of a subscription that came with `accept_parts`, which is not refused then.
+    #[cfg(feature = "incremental-delivery")]
+    pub(crate) subscribed: Option<Arc<Subscribed>>,
 }
 
 /// The document of a request that was there before a schema has the request.
@@ -181,6 +187,8 @@ impl Request {
             response_format: ResponseFormat::default(),
             condition: Condition::default(),
             peers: None,
+            #[cfg(feature = "incremental-delivery")]
+            subscribed: None,
         }
     }
 

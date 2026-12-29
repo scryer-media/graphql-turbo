@@ -1117,7 +1117,10 @@ async fn prepare_request(
     }
     #[cfg(feature = "incremental-delivery")]
     if request.accept_parts && prepared.operation.node.ty == OperationType::Subscription {
-        return Err(Refusal::NeedsEvents);
+        match request.subscribed.take() {
+            Some(subscribed) => subscribed.tell(),
+            None => return Err(Refusal::NeedsEvents),
+        }
     }
     if let Some(room) = request.peers.as_deref().and_then(Peers::room)
         && let Some(operation) = prepared.shared()

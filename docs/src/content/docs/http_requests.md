@@ -74,6 +74,8 @@ A client can ask for a `multipart/mixed` response in its `Accept` header, and ge
 - A subscription has each event as a part. The type is `multipart/mixed;boundary=graphql;subscriptionSpec=1.0`.
 - With the feature `incremental-delivery`, a query or a mutation can have `@defer` and `@stream`. What is there first is the first part, and the rest comes in further parts. The type is `multipart/mixed;incrementalSpec=v0.2`, which Apollo Client sends with its `GraphQL17Alpha9Handler`.
 
+A client can name both types for all its operations, in any order: queries and mutations then have the second one, and subscriptions the first one. If it gives them different weights with `q`, prefer the second one, or a query with `@defer` has all of its answer in one event.
+
 Every other client has all of the answer to a query in one response, as have the requests of a batch.
 
 With `@defer` and `@stream`, a part is resolved when the client has taken the one before it. The status is 200 and `Cache-Control` is `no-store`. A request that is refused, or that leaves nothing for later, has a usual response with its own status and headers. The headers are sent with the first part, so what a resolver sets for a later one is not sent. The directives do nothing in a handler that calls `Schema::execute`: use the `GraphQL` service of the integration.

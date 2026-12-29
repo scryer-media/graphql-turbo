@@ -74,6 +74,8 @@ Resolver 用 [`Context::insert_http_header`](context.md#响应头) 设置头。`
 - 订阅的每个事件是一个部分。类型是 `multipart/mixed;boundary=graphql;subscriptionSpec=1.0`。
 - 启用特性 `incremental-delivery` 后，查询和变更可以使用 `@defer` 和 `@stream`。先得到的内容是第一个部分，其余内容在后面的部分中发送。类型是 `multipart/mixed;incrementalSpec=v0.2`，Apollo Client 使用 `GraphQL17Alpha9Handler` 时会发送它。
 
+客户端可以为它的所有操作同时写明这两种类型，顺序不限：查询和变更使用第二种，订阅使用第一种。如果用 `q` 给出不同的权重，请让第二种更高，否则带有 `@defer` 的查询会在一个事件中得到全部内容。
+
 其他客户端都在一个响应中得到查询的全部内容，批量请求中的各个请求也一样。
 
 使用 `@defer` 和 `@stream` 时，客户端取走一个部分之后，才会解析下一个部分。状态是 200，`Cache-Control` 是 `no-store`。被拒绝的请求，以及没有留下任何后续内容的请求，得到带有自己的状态和头的普通响应。响应头随第一个部分发送，因此 resolver 为后面的部分设置的头不会发送。在调用 `Schema::execute` 的处理函数中，这两个指令不起作用：请使用集成的 `GraphQL` 服务。

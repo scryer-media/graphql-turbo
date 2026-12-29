@@ -354,8 +354,11 @@ impl IncomingRequest {
             Form::Whole => Kind::Json(self.batch().await?),
             Form::Events => Kind::Mixed(Box::new(self.single().await?)),
             #[cfg(feature = "incremental-delivery")]
-            Form::Parts => match self.batch().await? {
-                BatchRequest::Single(request) => Kind::Parts(Box::new(request)),
+            Form::Parts { events } => match self.batch().await? {
+                BatchRequest::Single(request) => Kind::Parts {
+                    request: Box::new(request),
+                    events,
+                },
                 batch @ BatchRequest::Batch(_) => Kind::Json(batch),
             },
         };
@@ -394,7 +397,11 @@ enum Kind {
     Mixed(Box<Request>),
     /// See [`Form::Parts`].
     #[cfg(feature = "incremental-delivery")]
-    Parts(Box<Request>),
+    Parts {
+        request: Box<Request>,
+        /// Whether a subscription has its events.
+        events: bool,
+    },
 }
 
 impl Exchange {
@@ -404,7 +411,7 @@ impl Exchange {
             Kind::Json(batch) => (Some(batch), None),
             Kind::Mixed(single) => (None, Some(&mut **single)),
             #[cfg(feature = "incremental-delivery")]
-            Kind::Parts(single) => (None, Some(&mut **single)),
+            Kind::Parts { request, .. } => (None, Some(&mut **request)),
         };
         let batch = batch.into_iter().flat_map(BatchRequest::iter_mut);
         batch.chain(single).map(|request| &mut request.data)
@@ -418,7 +425,8 @@ impl Exchange {
     /// `@stream` leave for later in further parts of the body. The response is there with
     /// the first part, so its headers are those that resolvers set up to then. The body has
     /// no more than the part that is being sent, and what a later part needs is resolved
-    /// when that part is asked for. Dropping the body ends the operation.
+    /// when that part is asked for. Dropping the body ends the operation. A subscription has
+    /// its events if the client accepts them too, whichever of both it names first.
     ///
     /// The spawner and the timer are for a body that comes in parts, which has the
     /// [`MultipartResponseOptions`]. Its [`write_timeout`] goes by when the server asks for
@@ -462,7 +470,9 @@ async fn execute(
             )
         }
         #[cfg(feature = "incremental-delivery")]
-        Kind::Parts(request) => super::incremental::answer(*request, executor, runtime).await,
+        Kind::Parts { request, events } => {
+            super::incremental::answer(*request, events, executor, runtime).await
+        }
         Kind::Mixed(request) => {
             // The protocol is that of subscriptions, whose events have a form of their own.
             #[cfg(feature = "incremental-delivery")]
@@ -471,17 +481,23 @@ async fn execute(
             {
                 request.accept_parts = false;
             }
-            // The headers are sent before the first response is there. So those that the
-            // resolvers set are not among them, nor what the fields say of
-            // `Cache-Control`.
-            let headers = HeaderMap::from_iter([
-                (CACHE_CONTROL, HeaderValue::from_static("no-store")),
-                (VARY, HeaderValue::from_static("accept")),
-            ]);
-            let responses = executor.execute_stream(*request, None);
-            mixed(responses, headers, runtime)
+            as_events(executor.execute_stream(*request, None), runtime)
         }
     }
+}
+
+/// The responses to a subscription as the events of a body.
+pub(super) fn as_events(
+    responses: BoxStream<'static, Response>,
+    runtime: Runtime,
+) -> HttpResponse<ResponseBody> {
+    // The headers are sent before the first response is there. So those that the resolvers set
+    // are not among them, nor what the fields say of `Cache-Control`.
+    let headers = HeaderMap::from_iter([
+        (CACHE_CONTROL, HeaderValue::from_static("no-store")),
+        (VARY, HeaderValue::from_static("accept")),
+    ]);
+    mixed(responses, headers, runtime)
 }
 
 pub(super) fn whole(response: BatchResponse) -> HttpResponse<ResponseBody> {

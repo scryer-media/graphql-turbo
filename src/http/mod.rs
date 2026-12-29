@@ -52,6 +52,8 @@ pub use exchange::{
 pub use format::ResponseFormat;
 #[cfg(feature = "graphiql")]
 pub use graphiql_source::{Credentials, GraphiQLSource};
+#[cfg(feature = "incremental-delivery")]
+pub(crate) use incremental::Subscribed;
 pub use multipart_options::MultipartOptions;
 pub use multipart_response::MultipartResponseOptions;
 pub use multipart_subscribe::{

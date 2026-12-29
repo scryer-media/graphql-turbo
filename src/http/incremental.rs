@@ -3,12 +3,20 @@
 
 //! What `@defer` and `@stream` leave for later, in the parts of one HTTP response.
 
-use std::task::{Context, Poll, ready};
+use std::{
+    future,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    task::{Context, Poll, ready},
+};
 
 use bytes::Bytes;
 use futures_util::{
     StreamExt,
     stream::{self, BoxStream},
+    task::AtomicWaker,
 };
 use http::{
     HeaderValue,
@@ -16,7 +24,9 @@ use http::{
 };
 
 use super::{
-    HttpResponse, ResponseBody, exchange::whole, multipart_response::Runtime,
+    HttpResponse, ResponseBody,
+    exchange::{as_events, whole},
+    multipart_response::Runtime,
     multipart_subscribe::Frame,
 };
 use crate::{AnyExecutor, CacheControl, ErrorCode, Executor, Request, Response, ServerError};
@@ -37,18 +47,59 @@ fn has_next(response: &Response) -> Option<bool> {
     response.delivery().map(|delivery| delivery.has_next)
 }
 
+/// Hears that a request is a subscription, which is known only once its document is there. The
+/// events have a form of their own, and the headers do not wait for the first one.
+#[derive(Debug, Default)]
+pub(crate) struct Subscribed {
+    is_one: AtomicBool,
+    /// The one that sends the headers.
+    task: AtomicWaker,
+}
+
+impl Subscribed {
+    /// Says that it is one.
+    pub(crate) fn tell(&self) {
+        self.is_one.store(true, Ordering::Release);
+        self.task.wake();
+    }
+}
+
 /// Executes a request up to its first response. One that is the only one is sent as it is to
-/// any other client, and so is what refuses the request, with its status. A subscription is
-/// refused, as its events have no form here.
+/// any other client, and so is what refuses the request, with its status. The events of a
+/// subscription have the protocol for them if the client accepts it, and otherwise it is
+/// refused.
 pub(super) async fn answer(
     mut request: Request,
+    accepts_events: bool,
     executor: AnyExecutor,
     runtime: Runtime,
 ) -> HttpResponse<ResponseBody> {
+    let subscribed = accepts_events.then(Arc::<Subscribed>::default);
+    request.subscribed.clone_from(&subscribed);
     let format = request.response_format;
     let condition = std::mem::take(&mut request.condition);
-    let mut responses = executor.execute_stream(request.accept_parts(), None);
-    let Some(mut first) = responses.next().await else {
+    let responses = executor.execute_stream(request.accept_parts(), None);
+    let mut responses = responses.fuse();
+    // The first response, and whether it is of a subscription, for which it can be missing yet.
+    let (first, is_event) = future::poll_fn(|cx| {
+        if let Some(subscribed) = &subscribed {
+            subscribed.task.register(cx.waker());
+        }
+        let first = responses.poll_next_unpin(cx);
+        let is_event = subscribed
+            .as_ref()
+            .is_some_and(|it| it.is_one.load(Ordering::Acquire));
+        match first {
+            Poll::Ready(first) => Poll::Ready((first, is_event)),
+            Poll::Pending if is_event => Poll::Ready((None, true)),
+            Poll::Pending => Poll::Pending,
+        }
+    })
+    .await;
+    if is_event {
+        return as_events(stream::iter(first).chain(responses).boxed(), runtime);
+    }
+    let Some(mut first) = first else {
         // Only an executor of a program does this.
         let error = ServerError::coded(
             ErrorCode::InternalServerError,
@@ -78,7 +129,7 @@ pub(super) async fn answer(
 
     let mut parts = Parts {
         first: Some(first),
-        rest: Some(responses),
+        rest: Some(responses.into_inner()),
     };
     let bodies = stream::poll_fn(move |cx| parts.poll(cx));
     let mut response = HttpResponse::new(runtime.body(bodies, &PARTS));

@@ -756,7 +756,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `http::Exchange::execute` for other servers, answer a query or a mutation in the parts of a
   `multipart/mixed` body if the client prefers `multipart/mixed;incrementalSpec=v0.2` in its
   `Accept` header to the types of JSON, as Apollo Client does with
-  `GraphQL17Alpha9Handler`. A part is resolved once the one before it is taken. Such a
+  `GraphQL17Alpha9Handler`. A client that names `subscriptionSpec=1.0` as well, in any order,
+  has the events of a subscription in that form. A part is resolved once the one before it is taken. Such a
   response has `Cache-Control: no-store`, and only the headers that were set up to its first
   part. `MultipartResponseOptions` holds for these as well: the client passes over a part
   with `{}`. All other clients, `deferSpec=20220824` among them, and batches have one
