@@ -65,6 +65,14 @@ let options = RequestOptions::default()
 
 Resolver 用 [`Context::insert_http_header`](context.md#响应头) 设置头。`Cache-Control` 来自各字段的[缓存控制](cache_control.md)，对于带有错误的响应则是 `no-store`。
 
+## 分成多个部分的响应
+
+启用特性 `incremental-delivery` 后，查询和变更可以使用 `@defer` 和 `@stream`。如果客户端在 `Accept` 头中优先选择 `multipart/mixed;incrementalSpec=v0.2` 而不是 JSON 类型，先得到的内容就作为 `multipart/mixed` 响应的第一个部分发送，其余内容在后面的部分中发送。Apollo Client 使用 `GraphQL17Alpha9Handler` 时会发送这个头。其他客户端都在一个响应中得到全部内容，批量请求中的各个请求也一样。
+
+客户端取走一个部分之后，才会解析下一个部分；客户端离开时，仍在运行的工作随之结束。状态是 200，`Cache-Control` 是 `no-store`。被拒绝的请求，以及没有留下任何后续内容的请求，得到带有自己的状态和头的普通响应。
+
+响应头随第一个部分发送，因此 resolver 为后面的部分设置的头不会发送。在调用 `Schema::execute` 的处理函数中，这两个指令不起作用：请使用集成的 `GraphQL` 服务。
+
 ## 请求有变化的内容
 
 `conditional_get(true)` 使 `GET` 请求的响应带有 `ETag`。客户端发回这个标签时，如果响应仍然相同，就会得到没有正文的 `304 Not Modified`。详见[缓存控制](cache_control.md#条件请求)。

@@ -687,7 +687,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   first, and more for the rest. `Response::delivery` says which parts come later, what came
   of them and whether there is another response. Every other request has all of the answer in
   one response, as if the directives were not there: that is so for `Schema::execute`,
-  `execute_batch` and the responses over HTTP and WebSockets. `Response::is_ok` is false if a
+  `execute_batch` and the responses over WebSockets. `Response::is_ok` is false if a
   part in the response has an error, and `Response::into_result` gives the errors of the
   response and then those of its parts, as `Response::all_errors` does. A
   subscription can only have them with an `if` that is false when it runs. The rules of the
@@ -700,6 +700,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   at once, and their parts come together. `@stream` does nothing for `_entities`.
   The path and the `label` of each part and stream count for `limit_response_bytes`, and a
   label may have 1,024 bytes, or as many as `SchemaBuilder::limit_label_bytes` says.
+- With the feature `incremental-delivery`, the services `GraphQL` of axum and actix-web, and
+  `http::Exchange::execute` for other servers, answer a query or a mutation in the parts of a
+  `multipart/mixed` body if the client prefers `multipart/mixed;incrementalSpec=v0.2` in its
+  `Accept` header to the types of JSON, as Apollo Client does with
+  `GraphQL17Alpha9Handler`. A part is resolved once the one before it is taken. Such a
+  response has `Cache-Control: no-store`, and only the headers that were set up to its first
+  part. All other clients, `deferSpec=20220824` among them, and batches have one response.
 - `QueryPathSegment` implements `PartialEq`, `Eq` and `Hash`.
 - Dynamic schemas: `requires_scopes` of `Object`, `Interface`, `Enum`, `Scalar`, `Field` and
   `InterfaceField`, and `DirectiveDefinition::composable`, which write `@requiresScopes` and

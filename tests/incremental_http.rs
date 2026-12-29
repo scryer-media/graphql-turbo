@@ -1,0 +1,625 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
+#![cfg(feature = "incremental-delivery")]
+
+//! What `@defer` and `@stream` leave for later as the parts of an HTTP response, on a server
+//! that is only in memory. Nothing here waits: what a resolver waits for is opened by the
+//! test.
+
+use std::{
+    collections::BTreeMap,
+    future,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use futures_util::{
+    FutureExt, Stream, StreamExt,
+    future::BoxFuture,
+    stream::{self, BoxStream},
+};
+use graphql_turbo::{
+    AnyExecutor, Context, Data, EmptyMutation, EmptySubscription, Executor, Object, Request,
+    Response, Schema, Subscription,
+    http::{HttpResponse, IncomingRequest, RequestHead, RequestOptions, ResponseBody},
+    runtime::Timer,
+};
+use serde_json::{Value as Json, json};
+use tokio::sync::Semaphore;
+
+const ACCEPT: &str = "multipart/mixed;incrementalSpec=v0.2, \
+                      application/graphql-response+json, application/json;q=0.9";
+const NEW: &str = "application/graphql-response+json; charset=utf-8";
+const PARTS: &str = "multipart/mixed; boundary=\"-\"";
+
+/// What the resolvers wait for, and how many of each were called and are still there.
+#[derive(Clone)]
+struct Work {
+    gate: Arc<Semaphore>,
+    calls: Arc<Mutex<BTreeMap<&'static str, usize>>>,
+    alive: Arc<()>,
+}
+
+impl Work {
+    fn new() -> Self {
+        Self {
+            gate: Arc::new(Semaphore::new(0)),
+            calls: Arc::default(),
+            alive: Arc::default(),
+        }
+    }
+
+    fn call(&self, name: &'static str) {
+        *self.calls.lock().unwrap().entry(name).or_default() += 1;
+    }
+
+    fn calls(&self, name: &str) -> usize {
+        self.calls.lock().unwrap().get(name).copied().unwrap_or(0)
+    }
+}
+
+struct Query(Work);
+
+#[Object]
+impl Query {
+    async fn id(&self) -> i32 {
+        self.0.call("id");
+        1
+    }
+
+    async fn node(&self) -> Query {
+        Query(self.0.clone())
+    }
+
+    async fn nodes(&self) -> Vec<Query> {
+        (0..3).map(|_| Query(self.0.clone())).collect()
+    }
+
+    /// Goes on once the test lets one of these do so.
+    async fn slow(&self) -> &str {
+        let alive = self.0.alive.clone();
+        self.0.call("slow");
+        self.0.gate.acquire().await.unwrap().forget();
+        drop(alive);
+        "slow"
+    }
+
+    async fn fails(&self) -> graphql_turbo::Result<Option<i32>> {
+        Err("no".into())
+    }
+
+    async fn required(&self) -> graphql_turbo::Result<i32> {
+        Err("required".into())
+    }
+
+    async fn long(&self) -> String {
+        "x".repeat(10_000)
+    }
+
+    #[graphql(cache_control(max_age = 60))]
+    async fn cached(&self) -> i32 {
+        1
+    }
+
+    async fn sets(&self, ctx: &Context<'_>, name: String) -> i32 {
+        ctx.append_http_header("set-cookie", format!("{name}=1"));
+        ctx.insert_http_header("cache-control", "public, max-age=60");
+        1
+    }
+
+    async fn who(&self, ctx: &Context<'_>) -> String {
+        ctx.data_opt::<String>().cloned().unwrap_or_default()
+    }
+}
+
+struct Mutation;
+
+#[Object]
+impl Mutation {
+    async fn change(&self) -> Query {
+        Query(Work::new())
+    }
+}
+
+struct Events;
+
+#[Subscription]
+impl Events {
+    async fn numbers(&self) -> impl Stream<Item = i32> {
+        stream::iter(0..2)
+    }
+}
+
+/// The time does not go on here.
+struct Never;
+
+impl Timer for Never {
+    fn delay(&self, _duration: Duration) -> BoxFuture<'static, ()> {
+        Box::pin(future::pending())
+    }
+}
+
+fn schema(work: &Work) -> AnyExecutor {
+    let schema = Schema::new(Query(work.clone()), Mutation, Events);
+    schema.unwrap().into_any()
+}
+
+/// The response to a request, as soon as its head is there.
+async fn ask(
+    executor: AnyExecutor,
+    (method, query): (&str, &str),
+    accept: &str,
+    etag: Option<&str>,
+    body: String,
+) -> HttpResponse<ResponseBody> {
+    let head = RequestHead {
+        method,
+        query,
+        authority: None,
+        headers: [
+            ("accept", accept),
+            ("content-type", "application/json"),
+            ("if-none-match", etag.unwrap_or("\"none\"")),
+        ],
+    };
+    let options = RequestOptions::default().conditional_get(true);
+    let body = || stream::iter([Ok(body.into())]).boxed();
+    let exchange = match IncomingRequest::new(&head, options, body) {
+        Ok(request) => request.exchange().await,
+        Err(refusal) => Err(refusal),
+    };
+    match exchange {
+        Ok(mut exchange) => {
+            exchange.data_mut().for_each(|data: &mut Data| {
+                data.insert("me".to_owned());
+            });
+            exchange.execute(executor, Never).await
+        }
+        Err(refusal) => refusal.to_http(),
+    }
+}
+
+/// [`ask`], if the head does not wait.
+#[track_caller]
+fn head_of(
+    executor: AnyExecutor,
+    head: (&str, &str),
+    accept: &str,
+    body: String,
+) -> HttpResponse<ResponseBody> {
+    let response = ask(executor, head, accept, None, body).now_or_never();
+    response.expect("the head of the response waits")
+}
+
+#[track_caller]
+fn post(executor: AnyExecutor, accept: &str, query: &str) -> HttpResponse<ResponseBody> {
+    let body = json!({ "query": query }).to_string();
+    head_of(executor, ("POST", ""), accept, body)
+}
+
+fn header<'a>(response: &'a HttpResponse<ResponseBody>, name: &str) -> Vec<&'a str> {
+    let values = response.headers().get_all(name).iter();
+    values.map(|value| value.to_str().unwrap()).collect()
+}
+
+/// The one response in a body that is no stream.
+#[track_caller]
+fn whole(response: HttpResponse<ResponseBody>) -> Json {
+    match response.into_body() {
+        ResponseBody::Full(body) => serde_json::from_slice(&body).unwrap(),
+        ResponseBody::Stream(_) => panic!("the response has parts"),
+    }
+}
+
+/// The body of a response in parts.
+struct Body(BoxStream<'static, bytes::Bytes>);
+
+impl Body {
+    #[track_caller]
+    fn of(response: HttpResponse<ResponseBody>) -> Self {
+        assert_eq!(response.status(), 200);
+        assert_eq!(header(&response, "content-type"), [PARTS]);
+        assert_eq!(header(&response, "content-length"), [""; 0]);
+        match response.into_body() {
+            ResponseBody::Stream(body) => Self(body),
+            ResponseBody::Full(_) => panic!("the response has no parts"),
+        }
+    }
+
+    /// The next piece, if it does not wait. `Some(None)` is the end.
+    fn piece(&mut self) -> Option<Option<bytes::Bytes>> {
+        self.0.next().now_or_never()
+    }
+
+    /// All that is there without waiting, and whether that is the end of the body.
+    fn sent(&mut self) -> (String, bool) {
+        let mut sent = Vec::new();
+        let is_over = loop {
+            match self.piece() {
+                Some(Some(piece)) => sent.extend_from_slice(&piece),
+                Some(None) => break true,
+                None => break false,
+            }
+        };
+        (String::from_utf8(sent).unwrap(), is_over)
+    }
+
+    /// Reads one part, up to the boundary after it, and does not ask for more.
+    #[track_caller]
+    fn part(&mut self) -> Json {
+        let mut text = String::new();
+        while !text.ends_with("}\r\n---") {
+            let piece = self.piece().expect("the part waits").expect("it is over");
+            text.push_str(std::str::from_utf8(&piece).unwrap());
+        }
+        let text = text.strip_suffix("\r\n---").unwrap();
+        let text = text.strip_prefix("\r\n---").unwrap_or(text);
+        payload(text.strip_prefix("\r\n").unwrap())
+    }
+
+    /// All payloads of a body of which nothing waits.
+    #[track_caller]
+    fn payloads(mut self) -> Vec<Json> {
+        let (text, is_over) = self.sent();
+        assert!(is_over, "{text}");
+        let text = text.strip_suffix("\r\n-----\r\n").unwrap();
+        let mut parts = text.split("\r\n---\r\n");
+        assert_eq!(parts.next(), Some(""));
+        parts.map(payload).collect()
+    }
+}
+
+/// The JSON of a part, after the header that each part has.
+#[track_caller]
+fn payload(part: &str) -> Json {
+    let json = part.strip_prefix("Content-Type: application/json; charset=utf-8\r\n\r\n");
+    serde_json::from_str(json.expect(part)).unwrap()
+}
+
+/// The entries of one list of all payloads.
+fn all(payloads: &[Json], name: &str) -> Vec<Json> {
+    let lists = payloads.iter().filter_map(|it| it[name].as_array());
+    lists.flatten().cloned().collect()
+}
+
+#[test]
+fn each_response_is_a_part() {
+    let work = Work::new();
+    let query = r#"{ id node { id ... @defer(label: "a") { slow } } }"#;
+    let response = post(schema(&work), ACCEPT, query);
+    assert_eq!(header(&response, "cache-control"), ["no-store"]);
+    assert_eq!(header(&response, "vary"), ["accept"]);
+    let mut body = Body::of(response);
+
+    // With the boundary after it, or a client would not take it as whole.
+    let head = "\r\nContent-Type: application/json; charset=utf-8\r\n\r\n";
+    let (sent, is_over) = body.sent();
+    assert!(!is_over);
+    let first = sent.strip_prefix("\r\n---").unwrap();
+    let first = first.strip_prefix(head).unwrap();
+    let first: Json = serde_json::from_str(first.strip_suffix("\r\n---").unwrap()).unwrap();
+    assert_eq!(
+        first,
+        json!({
+            "data": { "id": 1, "node": { "id": 1 } },
+            "pending": [{ "id": "0", "path": ["node"], "label": "a" }],
+            "hasNext": true,
+        })
+    );
+
+    work.gate.add_permits(1);
+    let (sent, is_over) = body.sent();
+    assert!(is_over);
+    let last = sent.strip_prefix(head).unwrap();
+    let last: Json = serde_json::from_str(last.strip_suffix("\r\n-----\r\n").unwrap()).unwrap();
+    assert_eq!(
+        last,
+        json!({
+            "incremental": [{ "id": "0", "data": { "slow": "slow" } }],
+            "completed": [{ "id": "0" }],
+            "hasNext": false,
+        })
+    );
+}
+
+#[test]
+fn a_list_and_parts_in_parts() {
+    let work = Work::new();
+    work.gate.add_permits(4);
+    let query = "{ nodes @stream(initialCount: 1) { id ... @defer { slow } } \
+                 ... @defer { node { id ... @defer { slow } } } }";
+    let payloads = Body::of(post(schema(&work), ACCEPT, query)).payloads();
+
+    assert_eq!(payloads[0]["data"], json!({ "nodes": [{ "id": 1 }] }));
+    let (last, others) = payloads.split_last().unwrap();
+    assert_eq!(last["hasNext"], false);
+    assert!(others.iter().all(|payload| payload["hasNext"] == true));
+    // Each part is told of before anything comes of it, and is over once.
+    let mut open = Vec::new();
+    let mut items = 0;
+    for payload in payloads.chunks(1) {
+        open.extend(all(payload, "pending").iter().map(|it| it["id"].clone()));
+        for part in all(payload, "incremental") {
+            assert!(open.contains(&part["id"]), "{payload:?}");
+            items += part["items"].as_array().map_or(0, Vec::len);
+        }
+        for part in all(payload, "completed") {
+            let at = open.iter().position(|id| *id == part["id"]).unwrap();
+            open.remove(at);
+        }
+    }
+    assert_eq!((open.len(), items), (0, 2));
+    assert_eq!(work.calls("slow"), 4);
+}
+
+/// Everything else has all of the answer in one response.
+#[test]
+fn who_asks_for_no_parts_gets_none() {
+    let query = "{ id ... @defer { node { id } } }";
+    let answer = json!({ "data": { "id": 1, "node": { "id": 1 } } });
+    let executor = || schema(&Work::new());
+    for accept in [
+        "application/json",
+        "*/*",
+        "multipart/mixed;deferSpec=20220824, application/json",
+        "multipart/mixed;incrementalSpec=v0.3, application/json",
+        "multipart/mixed;incrementalSpec=v0.2;q=0.5, application/json",
+        "application/json, multipart/mixed;incrementalSpec=v0.2",
+    ] {
+        let response = post(executor(), accept, query);
+        assert_eq!(response.status(), 200, "{accept}");
+        assert_eq!(whole(response), answer, "{accept}");
+    }
+
+    // A list has one response for each of its requests, also if there is only one.
+    let one = json!({ "query": query });
+    for count in [1, 2] {
+        let list = Json::from(vec![one.clone(); count]).to_string();
+        let response = head_of(executor(), ("POST", ""), ACCEPT, list);
+        assert_eq!(header(&response, "content-type"), [NEW]);
+        assert_eq!(whole(response), Json::from(vec![answer.clone(); count]));
+    }
+
+    // In the protocol for subscriptions as well.
+    let events = "multipart/mixed;boundary=graphql;subscriptionSpec=1.0";
+    let ResponseBody::Stream(body) = post(executor(), events, query).into_body() else {
+        panic!("the response has no parts");
+    };
+    let (body, _) = Body(body).sent();
+    let head = "--graphql\r\nContent-Type: application/json\r\n\r\n";
+    let event = body.strip_prefix(head).unwrap();
+    let event = event.strip_suffix("\r\n--graphql--\r\n").unwrap();
+    let event: Json = serde_json::from_str(event).unwrap();
+    assert_eq!(event, json!({ "payload": answer }));
+}
+
+/// A client that takes parts gets a usual response where there is only one.
+#[test]
+fn one_response_is_no_part() {
+    let failed = json!({
+        "errors": [{
+            "message": "required",
+            "locations": [{ "line": 1, "column": 3 }],
+            "path": ["required"],
+        }],
+        "data": null,
+    });
+    for (query, expected) in [
+        ("{ id }", json!({ "data": { "id": 1 } })),
+        (
+            "{ id ... @defer(if: false) { node { id } } }",
+            json!({ "data": { "id": 1, "node": { "id": 1 } } }),
+        ),
+        // Without data there is nothing for a part to be in.
+        ("{ required ... @defer { id } }", failed),
+    ] {
+        let response = post(schema(&Work::new()), ACCEPT, query);
+        assert_eq!(response.status(), 200, "{query}");
+        assert_eq!(header(&response, "content-type"), [NEW]);
+        assert_eq!(whole(response), expected, "{query}");
+    }
+
+    // What is told of caches holds for it, and the client may have it already.
+    let get = |etag: Option<&str>| {
+        let head = ("GET", "query=%7Bcached%7D");
+        let response = ask(schema(&Work::new()), head, ACCEPT, etag, String::new());
+        response.now_or_never().unwrap()
+    };
+    let response = get(None);
+    assert_eq!(header(&response, "cache-control"), ["max-age=60"]);
+    let etag = header(&response, "etag")[0].to_owned();
+    assert_eq!(whole(response), json!({ "data": { "cached": 1 } }));
+    assert_eq!(get(Some(&etag)).status(), 304);
+}
+
+/// Its status says so, which a client looks at before it reads any part.
+#[test]
+fn a_refusal_is_no_part() {
+    let query = |query: &str| json!({ "query": query }).to_string();
+    let post = ("POST", "");
+    let get = ("GET", "query=mutation%7Bchange%7Bid%7D%7D");
+    for (head, body, status, code) in [
+        (post, "{".to_owned(), 400, "INVALID_JSON"),
+        (post, query("{ id"), 400, "GRAPHQL_PARSE_FAILED"),
+        (
+            post,
+            query("{ nothing ... @defer { id } }"),
+            422,
+            "GRAPHQL_VALIDATION_FAILED",
+        ),
+        (get, String::new(), 405, "METHOD_NOT_ALLOWED"),
+    ] {
+        let response = head_of(schema(&Work::new()), head, ACCEPT, body);
+        assert_eq!(response.status(), status, "{code}");
+        assert_eq!(header(&response, "content-type"), [NEW]);
+        let body = whole(response);
+        assert_eq!(body.get("data"), None);
+        assert_eq!(body["errors"][0]["extensions"]["code"], code);
+    }
+}
+
+/// These parts have no place for events, so it is refused as for a client that takes JSON.
+#[test]
+fn a_subscription_needs_the_protocol_for_events() {
+    let query = "subscription { numbers }";
+    let refused = |accept| {
+        let response = post(schema(&Work::new()), accept, query);
+        (response.status(), whole(response))
+    };
+    let expected = refused("application/graphql-response+json");
+    let code = &expected.1["errors"][0]["extensions"]["code"];
+    assert_eq!(code, "OPERATION_NOT_SUPPORTED");
+    assert_eq!(refused(ACCEPT), expected);
+
+    // What only sounds like one has its parts, also beside one.
+    let query = "query subscription { id ... @defer { node { id } } } \
+                 subscription other { numbers }";
+    let body = json!({ "query": query, "operationName": "subscription" }).to_string();
+    let response = head_of(schema(&Work::new()), ("POST", ""), ACCEPT, body);
+    assert_eq!(Body::of(response).payloads().len(), 2);
+}
+
+#[test]
+fn queries_with_get_and_mutations_have_parts() {
+    let get = ("GET", "query=%7Bid...%40defer%7Bwho%7D%7D");
+    let response = head_of(schema(&Work::new()), get, ACCEPT, String::new());
+    // There is no tag for what is not known yet.
+    assert_eq!(header(&response, "etag"), [""; 0]);
+    let payloads = Body::of(response).payloads();
+    assert_eq!(payloads[0]["data"], json!({ "id": 1 }));
+    // The data that the server put into the request is there.
+    let late = &payloads[1]["incremental"][0]["data"];
+    assert_eq!(*late, json!({ "who": "me" }));
+
+    let query = "mutation { change { id ... @defer { node { id } } } }";
+    let payloads = Body::of(post(schema(&Work::new()), ACCEPT, query)).payloads();
+    assert_eq!(payloads[0]["data"], json!({ "change": { "id": 1 } }));
+    assert_eq!(payloads.len(), 2);
+}
+
+/// The headers are sent with the first part.
+#[test]
+fn headers_of_later_parts_are_not_sent() {
+    let query = r#"{ cached sets(name: "a") ... @defer { late: sets(name: "b") } }"#;
+    let response = post(schema(&Work::new()), ACCEPT, query);
+    assert_eq!(header(&response, "set-cookie"), ["a=1"]);
+    // Whatever a resolver says: the parts may have errors yet.
+    assert_eq!(header(&response, "cache-control"), ["no-store"]);
+    let payloads = Body::of(response).payloads();
+    let late = &payloads[1]["incremental"][0]["data"];
+    assert_eq!(*late, json!({ "late": 1 }));
+
+    let response = post(schema(&Work::new()), "application/json", query);
+    assert_eq!(header(&response, "set-cookie"), ["a=1", "b=1"]);
+}
+
+#[test]
+fn errors_are_in_their_part() {
+    let query = r#"{ id ... @defer(label: "a") { fails } ... @defer(label: "b") { required } }"#;
+    let payloads = Body::of(post(schema(&Work::new()), ACCEPT, query)).payloads();
+    assert_eq!(payloads[0].get("errors"), None);
+    let id = |label: &str| {
+        let pending = all(&payloads, "pending");
+        let part = pending.iter().find(|part| part["label"] == label);
+        part.unwrap()["id"].clone()
+    };
+    // A field that can be null is, and one that cannot takes its part with it.
+    let incremental = all(&payloads, "incremental");
+    assert_eq!(incremental.len(), 1);
+    assert_eq!(incremental[0]["id"], id("a"));
+    assert_eq!(incremental[0]["data"], json!({ "fails": null }));
+    assert_eq!(incremental[0]["errors"][0]["message"], "no");
+    let completed = all(&payloads, "completed");
+    let failed = completed.iter().find(|it| it["id"] == id("b")).unwrap();
+    assert_eq!(failed["errors"][0]["message"], "required");
+}
+
+/// Reading a part is what makes the next one begin.
+#[test]
+fn nothing_is_resolved_that_is_not_asked_for() {
+    let work = Work::new();
+    work.gate.add_permits(2);
+    let calls = || (work.calls("id"), work.calls("slow"));
+    let query = "{ id ... @defer { slow node { id ... @defer { slow } } } }";
+    let mut body = Body::of(post(schema(&work), ACCEPT, query));
+    assert_eq!(calls(), (1, 0));
+    assert_eq!(body.part()["data"], json!({ "id": 1 }));
+    assert_eq!(calls(), (1, 0));
+
+    assert_eq!(body.part()["hasNext"], true);
+    assert_eq!(calls(), (2, 1));
+
+    let (last, is_over) = body.sent();
+    let last = last.strip_prefix("\r\n").unwrap();
+    let last = payload(last.strip_suffix("\r\n-----\r\n").unwrap());
+    assert_eq!((&last["hasNext"], is_over), (&json!(false), true));
+    assert_eq!(calls(), (2, 2));
+}
+
+/// A client that goes away takes with it what still runs for it.
+#[test]
+fn dropping_the_body_drops_the_work() {
+    let work = Work::new();
+    let alive = || Arc::strong_count(&work.alive) - 1;
+    let query = "{ id ... @defer { slow } }";
+    let mut body = Body::of(post(schema(&work), ACCEPT, query));
+    // The schema is there as long as the body.
+    let idle = alive();
+    body.part();
+    assert_eq!(body.piece(), None);
+    assert_eq!((work.calls("slow"), alive()), (1, idle + 1));
+    drop(body);
+    assert_eq!(alive(), 0);
+
+    // Also before the first part is there.
+    let body = json!({ "query": "{ slow ... @defer { id } }" }).to_string();
+    let mut response = Box::pin(ask(schema(&work), ("POST", ""), ACCEPT, None, body));
+    assert!(response.as_mut().now_or_never().is_none());
+    assert_eq!(work.calls("slow"), 2);
+    drop(response);
+    assert_eq!(alive(), 0);
+}
+
+/// The response has begun by then, so the error is in the part.
+#[test]
+fn a_part_that_is_too_long_is_refused() {
+    let schema = Schema::build(Query(Work::new()), EmptyMutation, EmptySubscription)
+        .limit_response_bytes(5_000)
+        .finish()
+        .unwrap();
+    let query = "{ id ... @defer { long } }";
+    let payloads = Body::of(post(schema.into_any(), ACCEPT, query)).payloads();
+    assert_eq!(payloads[0]["data"], json!({ "id": 1 }));
+    let last = payloads.last().unwrap();
+    assert_eq!(last["hasNext"], false);
+    assert_eq!(all(&payloads, "incremental"), [Json::Null; 0]);
+    let code = &all(&payloads, "completed")[0]["errors"][0]["extensions"]["code"];
+    assert_eq!(code, "RESPONSE_TOO_LARGE");
+}
+
+/// An executor that has nothing to say.
+#[derive(Clone)]
+struct Silent;
+
+impl Executor for Silent {
+    async fn execute(&self, _request: Request) -> Response {
+        Response::default()
+    }
+
+    fn execute_stream(
+        &self,
+        _request: Request,
+        _session_data: Option<Arc<Data>>,
+    ) -> BoxStream<'static, Response> {
+        stream::empty().boxed()
+    }
+}
+
+#[test]
+fn an_executor_without_a_response_is_a_failure_of_the_server() {
+    let response = post(Silent.into_any(), ACCEPT, "{ id }");
+    assert_eq!(response.status(), 500);
+    let code = &whole(response)["errors"][0]["extensions"]["code"];
+    assert_eq!(code, "INTERNAL_SERVER_ERROR");
+}

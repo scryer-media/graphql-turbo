@@ -65,6 +65,14 @@ Some clients take any status but 200 for a failure of the network, and do not sh
 
 A resolver sets headers with [`Context::insert_http_header`](context.md#headers). `Cache-Control` comes from the [cache control](cache_control.md) of the fields, and is `no-store` for a response with errors.
 
+## Responses in parts
+
+With the feature `incremental-delivery`, a query or a mutation can have `@defer` and `@stream`. A client that prefers `multipart/mixed;incrementalSpec=v0.2` in its `Accept` header to the types of JSON gets what is there first as the first part of a `multipart/mixed` response, and the rest in further parts. Apollo Client sends this with its `GraphQL17Alpha9Handler`. Every other client has all of the answer in one response, as have the requests of a batch.
+
+A part is resolved when the client has taken the one before it, and what still runs ends when the client goes away. The status is 200 and `Cache-Control` is `no-store`. A request that is refused, or that leaves nothing for later, has a usual response with its own status and headers.
+
+The headers are sent with the first part, so what a resolver sets for a later one is not sent. The directives do nothing in a handler that calls `Schema::execute`: use the `GraphQL` service of the integration.
+
 ## Requests for what has changed
 
 `conditional_get(true)` gives the response to a `GET` request an `ETag`, and a client that sends the tag back gets `304 Not Modified` with no body if the response is still the same. [Cache control](cache_control.md#requests-for-what-has-changed) has the details.

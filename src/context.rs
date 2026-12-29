@@ -533,6 +533,9 @@ impl<'a, T> ContextBase<'a, T> {
     /// associated with this key and __all the previous values are
     /// removed__, however only a the first previous value is returned.
     ///
+    /// The headers are sent with the first response. What a field sets that `@defer` or
+    /// `@stream` leaves for a later part of the same answer is not sent.
+    ///
     /// See [`http::HeaderMap`] for more details on the underlying
     /// implementation
     ///
@@ -586,6 +589,9 @@ impl<'a, T> ContextBase<'a, T> {
     /// the end of the list of values currently associated with the key,
     /// however the key is not updated _(which is important for types that
     /// can be `==` without being identical)_.
+    ///
+    /// The headers are sent with the first response. What a field sets that `@defer` or
+    /// `@stream` leaves for a later part of the same answer is not sent.
     ///
     /// See [`http::HeaderMap`] for more details on the underlying
     /// implementation

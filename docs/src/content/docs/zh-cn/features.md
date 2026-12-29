@@ -24,6 +24,7 @@ graphql-turbo = { version = "2.0.0", features = ["dataloader", "tokio", "graphiq
 | --- | --- |
 | `resolvers` | 执行请求所需的一切。默认启用。不带它的构建[只能写出模式](sdl_export.md#不带-resolver-的构建)。 |
 | `dynamic-schema` | [在运行时创建的模式](dynamic_schema.md)。 |
+| `incremental-delivery` | 用于查询和变更的 `@defer` 和 `@stream`，依据规范的一份草案。见 [HTTP 请求](http_requests.md#分成多个部分的响应)。 |
 | `dataloader` | [DataLoader](dataloader.md)。 |
 | `tokio` | 提供 `TokioSpawner` 和 `TokioTimer`，用 Tokio 驱动加载器。还需单独启用 `dataloader`。 |
 | `regex` | [校验器](input_value_validators.md) `regex`。 |
