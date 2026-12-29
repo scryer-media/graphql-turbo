@@ -9,7 +9,7 @@ use std::sync::{
 use graphql_turbo_value::{__private::Key, Rendered};
 
 use crate::parser::__private::plan::{
-    Difference, IMMEDIATE, IMMEDIATE_CHECKED, IMMEDIATE_MIXED, IMMEDIATE_NUMBERS, Made,
+    Difference, Guards, IMMEDIATE, IMMEDIATE_CHECKED, IMMEDIATE_MIXED, IMMEDIATE_NUMBERS, Made,
     NOT_IMMEDIATE, Plan, PlannedField, Plans, Settled, Source,
 };
 use crate::{
@@ -612,11 +612,11 @@ impl<'a> WriteScope<'a> {
             // These come before what the object has by the name.
             if is_query && let Some(field) = registry.query_field(&planned.field.node.name.node) {
                 planned.source = Source::OfQuery(field);
-                planned.guard = false;
+                planned.guards = Guards::NONE;
             }
             if let Some(difference) = conflict {
                 planned.source = Source::Conflict(difference);
-                planned.guard = false;
+                planned.guards = Guards::NONE;
             }
             let field = ty.and_then(|ty| ty.field_by_name(&planned.field.node.name.node));
             planned.nullable = field.is_some_and(|field| !field.ty().ends_with('!'));
@@ -1032,8 +1032,7 @@ fn plan_field(
         parts: Box::default(),
         moves: false,
         table: object.key(),
-        guard: false,
-        guard_once: false,
+        guards: Guards::NONE,
         nullable: false,
         takes: true,
         types: 0,
@@ -1060,21 +1059,21 @@ fn plan_field(
         }
     };
     let plain = field.directives.is_empty();
+    let guarded = !place.guards.is_none();
     planned.source = match place.found {
-        Found::Held if place.guard || !plain => Source::Held(place.slot),
+        Found::Held if guarded || !plain => Source::Held(place.slot),
         Found::Held if field.selection_set.node.items.is_empty() => Source::Now(place.slot),
         Found::Held => Source::Nested(place.slot),
-        Found::Quick if plain && !place.guard && field.selection_set.node.items.is_empty() => {
+        Found::Quick if plain && !guarded && field.selection_set.node.items.is_empty() => {
             Source::Quick(place.slot)
         }
-        Found::Quick if plain && !place.guard => Source::Ready(place.slot),
+        Found::Quick if plain && !guarded => Source::Ready(place.slot),
         Found::Call | Found::Quick => Source::Call(place.slot),
         Found::Batch if only_later(field) => Source::Batch(place.slot),
         Found::Batch => Source::BatchOfOne(place.slot),
     };
     planned.parts = place.parts.into();
     planned.table = place.table;
-    planned.guard = place.guard;
-    planned.guard_once = place.guard_once;
+    planned.guards = place.guards;
     planned
 }

@@ -90,7 +90,7 @@ A resolver returns a `FieldValue`:
 
 ## Guards
 
-A [guard](field_guard.md) goes to `guard` of a `Field` or a `SubscriptionField`. That of an `Object` or a `Subscription` is for each of its fields, except those with a guard of their own. On the query object it is for the entity resolver as well.
+A [guard](field_guard.md) goes to `guard` of a `Field` or a `SubscriptionField`. That of an `Object` or a `Subscription` is for each of its fields, and is asked before the guard of the field itself. Both have to agree. `skip_object_guard` of a `Field` or a `SubscriptionField` leaves out the guard of its type. On the query object the guard is for the entity resolver as well.
 
 ```rust
 # extern crate graphql_turbo;

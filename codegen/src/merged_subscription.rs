@@ -59,11 +59,31 @@ pub fn generate(
                     #number => #crate_name::SubscriptionType::subscribe(&self.#member, slot, ctx),)
             })
             .collect();
-        code! {[crate_name; types, subscribes]
+        let guards: Vec<_> = (s.fields.iter().enumerate())
+            .map(|(number, field)| {
+                let member = member(&field.ident, number);
+                let number = Literal::usize_unsuffixed(number);
+                code!([number, crate_name, member]
+                    #number => #crate_name::SubscriptionType::guard(&self.#member, slot, ctx),)
+            })
+            .collect();
+        code! {[crate_name; types, subscribes, guards]
             const FIELDS: #crate_name::__private::SubscriptionTable =
                 #crate_name::__private::SubscriptionTable::merged(&[
                     #(<#types as #crate_name::SubscriptionType>::FIELDS),*
                 ]);
+
+            fn guard<'__gql>(
+                &'__gql self,
+                slot: ::std::primitive::u16,
+                ctx: &'__gql #crate_name::Context<'__gql>,
+            ) -> #crate_name::__private::Call<'__gql> {
+                let (member, slot) = <Self as #crate_name::SubscriptionType>::FIELDS.member(slot);
+                match member {
+                    #(#guards)*
+                    _ => #crate_name::__private::Call::refuse(ctx),
+                }
+            }
 
             fn subscribe<'__gql>(
                 &'__gql self,

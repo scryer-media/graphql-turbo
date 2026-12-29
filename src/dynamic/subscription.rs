@@ -73,6 +73,7 @@ pub struct SubscriptionField {
     pub(super) parts: FieldParts,
     pub(crate) resolver_fn: BoxResolverFn,
     guards: Guards,
+    skip_object_guard: bool,
     complexity: Option<BoxComplexityFn>,
 }
 
@@ -88,6 +89,7 @@ impl SubscriptionField {
             parts: FieldParts::new(name.into(), ty.into()),
             resolver_fn: Arc::new(resolver_fn),
             guards: Guards::default(),
+            skip_object_guard: false,
             complexity: None,
         }
     }
@@ -119,7 +121,7 @@ pub struct Subscription {
     /// The first name that was added twice.
     duplicate: Option<Text>,
     directives: Vec<Directive>,
-    /// Those of the fields that have none.
+    /// Those that are for each of the fields.
     guards: Guards,
 }
 
@@ -187,7 +189,10 @@ impl SubscriptionField {
         types: &'a Types,
         ctx: &'a Context<'a>,
     ) -> Result<Messages<'a, NamedEvent<'a>>, NotStarted> {
-        self.guards.or(&root.guards).check(ctx).await?;
+        if !self.skip_object_guard {
+            root.guards.check(ctx).await?;
+        }
+        self.guards.check(ctx).await?;
         let args = match read_arguments(types, ctx, &self.parts.arguments) {
             Ok(args) => args,
             Err(err) => return NotStarted::fail(err),

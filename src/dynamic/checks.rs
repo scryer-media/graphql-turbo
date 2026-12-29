@@ -15,6 +15,7 @@ use futures_util::future::BoxFuture;
 use crate::{
     Context, CustomValidator, Guard, InputType, PathSegment, Result, Value,
     error::InputErrorParts,
+    parser::__private::plan::Asked,
     resolver_utils::{Source, Supplied, from_read},
 };
 
@@ -37,11 +38,11 @@ impl Guards {
         self.0.is_empty()
     }
 
-    /// Those of a field, or those of its object if it has none.
-    pub(crate) fn or<'a>(&'a self, of_object: &'a Self) -> &'a Self {
+    /// How they are asked. One of them may look at the object.
+    pub(crate) fn asked(&self) -> Asked {
         match self.is_empty() {
-            true => of_object,
-            false => self,
+            true => Asked::No,
+            false => Asked::Each,
         }
     }
 
@@ -113,8 +114,7 @@ pub(crate) enum Part {
 #[derive(Clone, Copy)]
 pub(crate) enum Taken {
     All,
-    /// Those that check. A field of an input object has these for its default, which is
-    /// not processed.
+    /// Those that check. A default has these: only what a request has is processed.
     Checks,
 }
 
@@ -151,8 +151,9 @@ impl Steps {
         self.0.is_empty()
     }
 
-    /// Takes the steps for a value that is not null. It is `made` if there is one, and else
-    /// as it was given. One that is changed is copied for it.
+    /// Takes the steps for a value. It is `made` if there is one, and else as it was given.
+    /// One that is changed is copied for it. Null is a value that a request can have, so it is
+    /// processed, and there is nothing in it to check.
     pub(crate) fn run(
         &self,
         value: &mut Supplied<'_>,
@@ -166,13 +167,13 @@ impl Steps {
                 None => value.get(),
             };
             match step {
-                _ if matches!(current, Value::Null) => {}
                 Step::Process(process) => {
                     if let Taken::Checks = taken {
                         continue;
                     }
                     process(made.get_or_insert_with(|| value.take().unwrap_or_default()));
                 }
+                Step::Validate(_) | Step::ValidateItems(_) if matches!(current, Value::Null) => {}
                 Step::Validate(check) => {
                     check(current).map_err(|error| error.of_type(&type_name(Part::Whole)))?;
                 }

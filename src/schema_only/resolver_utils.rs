@@ -55,6 +55,7 @@ pub(crate) mod macros {
     };
     pub use crate::{
         error::InputErrorParts,
+        parser::__private::plan::Asked,
         schema_only::{pending, schema_only, schema_only_error, schema_only_input},
         subscription::SubscriptionTable,
     };
@@ -505,7 +506,7 @@ pub trait ContainerType: Send + Sync {
         _ctx: &'a Context<'a>,
         _typename: &str,
         _params: &'a IndexMap<Name, Value>,
-    ) -> Option<Call<'a>> {
+    ) -> Option<(Call<'a>, bool)> {
         None
     }
 }
@@ -535,6 +536,8 @@ pub struct ObjectTable {
     pub calls: &'static [&'static str],
     pub now: u16,
     pub batches: &'static [&'static str],
+    pub object_guard: Asked,
+    pub skips: &'static [u16],
     pub guards: &'static [u16],
     pub guards_once: &'static [u16],
     pub parts: u16,
@@ -571,6 +574,8 @@ impl ObjectTable {
         calls: &[],
         now: 0,
         batches: &[],
+        object_guard: Asked::No,
+        skips: &[],
         guards: &[],
         guards_once: &[],
         parts: 0,

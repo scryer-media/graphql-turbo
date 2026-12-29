@@ -2030,7 +2030,7 @@ Nothing warns you about these. "Who" says where the difference shows.
 | [Persisted queries answer with codes](#persisted-queries) | Clients that send a hash the server does not know | Nothing for clients of Apollo's protocol |
 | [WebSockets close with the codes of the protocol](#websockets) | Clients that look at close codes | Send `connection_init` within 3 seconds |
 | [Each part of a subscription over HTTP has a `payload`](integrations_to_axum.md#subscriptions) | Clients that read `multipart/mixed` themselves | Read the result from `payload` |
-| [More guards are asked](#guards) | Federation and flattened objects | Check these guards |
+| [More guards are asked](#guards) | Types with a guard whose fields have one too, federation and flattened objects | Check these guards, or add `skip_object_guard` |
 | [Limits count the operation that runs](#limits-on-queries) | Documents with several operations | Nothing |
 | [Queries and responses have limits](#limits-on-queries) | Introspection by tools with deep queries, responses over 64 MiB, long lists of input | Set the limits of `SchemaBuilder` |
 | [Loaders wait for no time](#dataloader-delay) | Resolvers that wait before they load, and `block_on` in a resolver | Set a delay |
@@ -2469,6 +2469,18 @@ subscription Tick { tick { __typename } }
 
 ### Guards
 
+- A field with its own guard now also needs the guard of its object to pass. The guard of the object is asked first. Its own guard replaced that of the object before. Add `skip_object_guard` to the field to keep the old behaviour:
+
+  ```rust,ignore
+  #[Object(guard = "SignedIn")]
+  impl Query {
+      #[graphql(guard = "HasKey", skip_object_guard)]
+      async fn status(&self) -> &str { "ok" }
+  }
+  ```
+
+- The guard of a struct with `SimpleObject` is for the fields of its `#[ComplexObject]` as well.
+- The guard of a whole type cannot use the arguments of a field. Give such a guard to the fields that have the argument.
 - The guard of a resolver with `#[graphql(entity)]`, and that of a field with `#[graphql(flatten)]`, are asked. Both were ignored, and so was the guard of the whole object for them.
 - A guard is asked before the arguments it does not use are read, so a client that is not allowed to see a field gets the refusal, and not an error in such an argument.
 - What `GuardExt::and` and `GuardExt::or` return has a name: `guard::And` and `guard::Or`. They are only in the module `guard`, not in the root of the crate.
@@ -3554,6 +3566,7 @@ assert_eq!(resolve().unwrap_err().sent_code(), Some("OFFLINE"));
 - [ ] The limits for uploads, JSON and batches fit your use.
 - [ ] A decompression layer is in front of the handler if clients compress requests.
 - [ ] Clients that matched messages match `extensions.code`.
+- [ ] Each field with a guard in a type with a guard may need both, or has `skip_object_guard`.
 - [ ] The guards of entities and flattened objects let the right requests pass.
 - [ ] Fields that should be cached have a max age.
 - [ ] The exported SDL is committed again, and what reads it still works.

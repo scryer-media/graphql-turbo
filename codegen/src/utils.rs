@@ -3,7 +3,7 @@
 
 use std::{borrow::Cow, collections::HashSet, fmt};
 
-use proc_macro2::{Group, Literal, Span, TokenStream, TokenTree};
+use proc_macro2::{Delimiter, Group, Literal, Span, TokenStream, TokenTree};
 use quote::{ToTokens, quote, quote_spanned};
 use syn::{
     Attribute, Error, Expr, FnArg, GenericArgument, Ident, ImplItemFn, Lifetime, Lit, LitStr, Meta,
@@ -703,6 +703,57 @@ pub fn mentions(tokens: TokenStream, name: &Ident) -> bool {
         TokenTree::Ident(ident) => ident == *name,
         TokenTree::Group(group) => mentions(group.stream(), name),
         _ => false,
+    })
+}
+
+/// Refuses the guard of a whole type if it uses an argument of a field: it is asked before
+/// these are read. What may well be something else by the same name is left to the compiler,
+/// as is all of a guard that has names of its own.
+pub fn refuse_arguments(
+    guard: Option<&Expr>,
+    method: &Ident,
+    args: &[InputArg],
+) -> Result<(), Error> {
+    // A name alone is a function.
+    let Some(guard) = guard.filter(|guard| !matches!(guard, Expr::Path(_))) else {
+        return Ok(());
+    };
+    let tokens = guard.to_token_stream();
+    for (ident, ..) in args {
+        if let Some(used) = used_as_value(tokens.clone(), &ident.ident) {
+            let message = format!(
+                "The guard of a whole type cannot use the argument `{used}`, as it is asked \
+                 before the arguments are read. Put this guard on the field `{method}`: \
+                 `#[graphql(guard = \"...\")]`."
+            );
+            return Err(Error::new_spanned(used, message));
+        }
+    }
+    Ok(())
+}
+
+/// Where tokens use a variable. A name is none after a `.` or a `::`, or before a `:`, a `!`
+/// or what a function is given, and there is no telling next to a closure or a `let`.
+fn used_as_value(tokens: TokenStream, name: &Ident) -> Option<Ident> {
+    let tokens: Vec<_> = tokens.into_iter().collect();
+    let is = |token: Option<&TokenTree>, all: &[char]| matches!(token, Some(TokenTree::Punct(it)) if all.contains(&it.as_char()));
+    let binds = tokens.iter().any(|token| {
+        is(Some(token), &['|']) || matches!(token, TokenTree::Ident(ident) if ident == "let")
+    });
+    if binds {
+        return None;
+    }
+    tokens.iter().enumerate().find_map(|(at, token)| match token {
+        TokenTree::Ident(ident) if ident == name => {
+            let before = |count| at.checked_sub(count).and_then(|at| tokens.get(at));
+            let after = tokens.get(at + 1);
+            let is_called = matches!(after, Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Parenthesis);
+            let in_path = is(before(1), &[':']) && is(before(2), &[':']);
+            let is_other = is(before(1), &['.']) || in_path || is(after, &[':', '!']) || is_called;
+            (!is_other).then(|| ident.clone())
+        }
+        TokenTree::Group(group) => used_as_value(group.stream(), name),
+        _ => None,
     })
 }
 

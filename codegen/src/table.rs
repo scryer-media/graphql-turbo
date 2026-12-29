@@ -155,6 +155,7 @@ impl<'a> Arg<'a> {
                     quote!(let #mutable #ident = #ident;)
                 })
             },
+            Some(quote!(__ctx.is_given(#name))),
             &|err| {
                 code!([crate_name, outcome, name, err] return #crate_name::__private::#outcome::fail(__ctx.arg_error(#name, #err));)
             },
@@ -397,7 +398,31 @@ struct Slot {
     cfg: Vec<Attribute>,
     name: String,
     body: TokenStream,
+    /// The guard of the field itself.
     guard: Option<TokenStream>,
+    /// Whether the guard of the object is not for it.
+    skips_object: bool,
+}
+
+/// What the attributes of a field say of its guards.
+#[derive(Clone, Copy, Default)]
+pub struct FieldGuard<'a> {
+    pub guard: Option<&'a Expr>,
+    pub skip_object_guard: bool,
+}
+
+/// The guard that is for all fields of an object.
+struct ObjectGuard {
+    ask: TokenStream,
+    /// Whether it may look at the object.
+    each: bool,
+}
+
+/// Something with fields that are the object's as well.
+struct Flattened {
+    cfg: Vec<Attribute>,
+    body: TokenStream,
+    skips_object: bool,
 }
 
 /// A field that the struct of an object has.
@@ -441,7 +466,10 @@ pub struct Table {
     /// Which of these have a guard that gives one answer for all objects.
     guarded_once: Vec<usize>,
     parts: Vec<TokenStream>,
-    flattened: Vec<(Vec<Attribute>, TokenStream)>,
+    flattened: Vec<Flattened>,
+    object_guard: Option<ObjectGuard>,
+    /// Whether it is of a `ComplexObject` impl.
+    is_complex: bool,
     /// Methods the slots call, for an `impl` of the type itself.
     shims: Vec<TokenStream>,
     /// Methods of the user that a slot calls something else for.
@@ -462,8 +490,18 @@ impl Table {
             guarded_once: Vec::new(),
             parts: Vec::new(),
             flattened: Vec::new(),
+            object_guard: None,
+            is_complex: false,
             shims: Vec::new(),
             outer: Vec::new(),
+        }
+    }
+
+    /// The same for a `ComplexObject` impl.
+    pub fn of_complex(crate_name: &syn::Path, mode: Mode) -> Self {
+        Self {
+            is_complex: true,
+            ..Self::new(crate_name, mode)
         }
     }
 
@@ -475,14 +513,24 @@ impl Table {
             && self.flattened.is_empty()
     }
 
+    /// Sets the guard of the object, which the library asks before that of a field. It has
+    /// one slot, however many fields there are.
+    pub fn guard_object(&mut self, guard: Option<&Expr>) {
+        self.object_guard = guard.map(|guard| ObjectGuard {
+            ask: ask(&self.crate_name, guard),
+            each: may_read_object(guard),
+        });
+    }
+
     /// Adds a field that the struct has.
-    pub fn hold(&mut self, entry: Held, guard: Option<&Expr>) {
-        let guard = self.guard(guard, &[]);
+    pub fn hold(&mut self, entry: Held, guards: FieldGuard<'_>) {
+        let guard = self.guard(guards.guard, &[]);
         self.held.push(Slot {
             cfg: Vec::new(),
             name: String::new(),
             body: TokenStream::new(),
             guard,
+            skips_object: guards.skip_object_guard,
         });
         self.entries.push(entry);
     }
@@ -500,6 +548,7 @@ impl Table {
         self.mode == Mode::Full
             && !self.held.is_empty()
             && self.only_holds()
+            && self.object_guard.is_none()
             && self.held.iter().all(|slot| slot.guard.is_none())
     }
 
@@ -567,10 +616,10 @@ impl Table {
     }
 
     /// Adds a field whose value is made each time it is asked for.
-    pub fn make(&mut self, name: String, value: TokenStream, guard: Option<&Expr>) {
+    pub fn make(&mut self, name: String, value: TokenStream, guards: FieldGuard<'_>) {
         let crate_name = &self.crate_name;
         let body = quote!(#crate_name::__private::now(#value));
-        let guard = self.guard(guard, &[]);
+        let guard = self.guard(guards.guard, &[]);
         self.add_call(
             false,
             Slot {
@@ -578,6 +627,7 @@ impl Table {
                 name,
                 body,
                 guard,
+                skips_object: guards.skip_object_guard,
             },
         );
     }
@@ -592,9 +642,9 @@ impl Table {
     }
 
     /// Adds a field with a resolver.
-    pub fn call(&mut self, name: String, method: Method<'_>, guard: Option<&Expr>) {
+    pub fn call(&mut self, name: String, method: Method<'_>, guards: FieldGuard<'_>) {
         let crate_name = &self.crate_name;
-        let guard = self.guard(guard, &method.args);
+        let guard = self.guard(guards.guard, &method.args);
         let ident = method.ident;
         let body = if method.is_async {
             // What the type of its future is has to be known where the proof is, so
@@ -634,17 +684,18 @@ impl Table {
                 name,
                 body,
                 guard,
+                skips_object: guards.skip_object_guard,
             },
         );
     }
 
     /// Adds a field with a resolver that takes many objects at once.
-    pub fn batch(&mut self, name: String, method: Method<'_>, guard: Option<&Expr>) {
+    pub fn batch(&mut self, name: String, method: Method<'_>, guards: FieldGuard<'_>) {
         let crate_name = &self.crate_name;
-        if guard.is_some_and(|guard| !may_read_object(guard)) {
+        if guards.guard.is_some_and(|guard| !may_read_object(guard)) {
             self.guarded_once.push(self.batches.len());
         }
-        let guard = self.guard(guard, &method.args);
+        let guard = self.guard(guards.guard, &method.args);
         let (ident, constructor, shim) = (method.ident, method.constructor(), method.shim());
         let sent = method.sent(crate_name);
         let read = read_args(
@@ -675,39 +726,49 @@ impl Table {
             name,
             body: quote!(self.#shim(__objects, __ctx)),
             guard,
+            skips_object: guards.skip_object_guard,
         });
     }
 
     /// Adds an object whose fields are this one's as well: `value` is a
-    /// reference to it.
-    pub fn part(&mut self, value: TokenStream) {
+    /// reference to it. The library looks for fields in one without a guard while it plans.
+    pub fn part(&mut self, value: TokenStream, guards: FieldGuard<'_>) {
         let crate_name = &self.crate_name;
-        self.parts
-            .push(quote!(#crate_name::__private::Output::view(#value)));
-    }
-
-    /// Adds such an object that has a guard: `value` is a reference to it.
-    pub fn guarded_part(&mut self, value: TokenStream, guard: &Expr) {
-        let check = check(&self.crate_name, guard);
-        let crate_name = &self.crate_name;
-        let sent = sent_alone(crate_name);
-        self.flattened.push((
-            Vec::new(),
-            code! {[crate_name, check, value, sent]
-                #crate_name::__private::try_later(#sent, async move {
-                    #check
-                    ::std::result::Result::Ok::<_, #crate_name::Error>(#value)
-                })
-            },
-        ));
+        let is_guarded = self.object_guard.is_some() && !guards.skip_object_guard;
+        let body = match guards.guard {
+            Some(guard) => {
+                let check = check(crate_name, guard);
+                let sent = sent_alone(crate_name);
+                code! {[crate_name, check, value, sent]
+                    #crate_name::__private::try_later(#sent, async move {
+                        #check
+                        ::std::result::Result::Ok::<_, #crate_name::Error>(#value)
+                    })
+                }
+            }
+            None if is_guarded => quote!(#crate_name::__private::now(#value)),
+            None => {
+                let part = quote!(#crate_name::__private::Output::view(#value));
+                return self.parts.push(part);
+            }
+        };
+        self.flattened.push(Flattened {
+            cfg: Vec::new(),
+            body,
+            skips_object: guards.skip_object_guard,
+        });
     }
 
     /// Adds a resolver that returns such an object.
-    pub fn flatten(&mut self, method: Method<'_>, guard: Option<&Expr>) {
+    pub fn flatten(&mut self, method: Method<'_>, guards: FieldGuard<'_>) {
         let ident = method.ident;
         let call = quote_spanned!(method.span()=> self.#ident(__ctx));
-        let call = method.guarded_call(&self.crate_name, call, guard);
-        self.flattened.push((method.cfg, call));
+        let body = method.guarded_call(&self.crate_name, call, guards.guard);
+        self.flattened.push(Flattened {
+            cfg: method.cfg,
+            body,
+            skips_object: guards.skip_object_guard,
+        });
     }
 
     /// The code that asks a guard, which reads the arguments it uses.
@@ -720,12 +781,10 @@ impl Table {
             .filter(|arg| mentions(tokens.clone(), &arg.ident.ident))
             .cloned()
             .collect();
-        let guard = in_block(crate_name, expr);
         if args.is_empty() {
-            return Some(
-                code!([crate_name, guard] #crate_name::__private::Call::guard(#guard, __ctx)),
-            );
+            return Some(ask(crate_name, expr));
         }
+        let guard = in_block(crate_name, expr);
         let read = read_args(crate_name, &Ident::new("Call", Span::call_site()), &args);
         Some(code!([read, crate_name, guard] {
             #read
@@ -737,6 +796,22 @@ impl Table {
 
     fn slots(&self) -> impl Iterator<Item = &Slot> {
         self.held.iter().chain(&self.calls).chain(&self.batches)
+    }
+
+    /// The slots of the fields that the guard of the object is not for, and after these the
+    /// same for `flattened`. Only of a `ComplexObject` impl it is not known here whether
+    /// the object has one.
+    fn skips(&self) -> Vec<Literal> {
+        if self.object_guard.is_none() && !self.is_complex {
+            return Vec::new();
+        }
+        let slots = self.slots().map(|slot| slot.skips_object);
+        let flattened = self.flattened.iter().map(|it| it.skips_object);
+        (0..)
+            .zip(slots.chain(flattened))
+            .filter(|(_, skips)| *skips)
+            .map(|(number, _)| Literal::u16_unsuffixed(number))
+            .collect()
     }
 
     /// The table. `complex` is that of a `ComplexObject`.
@@ -774,6 +849,17 @@ impl Table {
             .collect();
         if !guards.is_empty() {
             sets.push(quote!(guards: &[ #(#guards),* ]));
+        }
+        if let Some(ObjectGuard { each, .. }) = &self.object_guard {
+            let asked = match each {
+                true => quote!(Each),
+                false => quote!(Once),
+            };
+            sets.push(quote!(object_guard: #crate_name::__private::Asked::#asked));
+        }
+        let skips = self.skips();
+        if !skips.is_empty() {
+            sets.push(quote!(skips: &[ #(#skips),* ]));
         }
         if !self.guarded_once.is_empty() {
             let from = self.held.len() + self.calls.len();
@@ -904,7 +990,7 @@ impl Table {
             .flattened
             .iter()
             .enumerate()
-            .map(|(number, (cfg, body))| {
+            .map(|(number, Flattened { cfg, body, .. })| {
                 let number = Literal::usize_unsuffixed(number);
                 quote!(#(#cfg)* #number => #body,)
             })
@@ -940,6 +1026,15 @@ impl Table {
                 Some((_, numbers, ..)) => numbers.push(number),
                 None => arms.push((text, vec![number], &slot.cfg, guard)),
             }
+        }
+        if let Some(ObjectGuard { ask, .. }) = &self.object_guard {
+            // No field has this slot. That of an impl goes on after those of the object,
+            // which has a guard at the last one itself.
+            let number = match self.is_complex {
+                true => Literal::usize_unsuffixed(self.slots().count()),
+                false => Literal::u16_unsuffixed(u16::MAX),
+            };
+            arms.push((String::new(), vec![number], &[], ask));
         }
         arms.into_iter()
             .map(|(_, numbers, cfg, guard)| code!([guard; cfg, numbers] #(#cfg)* #(#numbers)|* => #guard,))
@@ -1197,6 +1292,12 @@ fn in_block(crate_name: &syn::Path, guard: &Expr) -> Group {
     let mut block = Group::new(Delimiter::Brace, block);
     block.set_span(Span::call_site().located_at(at));
     block
+}
+
+/// A `Call` that asks a guard which uses no arguments.
+pub fn ask(crate_name: &syn::Path, guard: &Expr) -> TokenStream {
+    let guard = in_block(crate_name, guard);
+    code!([crate_name, guard] #crate_name::__private::Call::guard(#guard, __ctx))
 }
 
 /// Asks a guard, in a future that returns a `Result`.

@@ -511,13 +511,9 @@ mod of_names {
     }
 
     fn objects() -> [Object; 6] {
-        // The possible types of an interface are in the order of the builder, and in that of
-        // their names in a schema of Rust types.
+        // The possible types of an interface are in the order of their names, and not in this
+        // one.
         [
-            Object::new("Room")
-                .implement("Node")
-                .field(field("id", sure("Int"), 7))
-                .field(field("size", sure("Int"), 20)),
             Object::new("User")
                 .implement("Named")
                 .implement("Node")
@@ -541,6 +537,10 @@ mod of_names {
                         FieldFuture::Value(Some(FieldValue::list([user(id + 1), user(id + 2)])))
                     },
                 )),
+            Object::new("Room")
+                .implement("Node")
+                .field(field("id", sure("Int"), 7))
+                .field(field("size", sure("Int"), 20)),
             Object::new("Hidden")
                 .visible(is_admin)
                 .description("Whoever is no administrator sees nothing of it.")
@@ -1315,7 +1315,8 @@ mod subgraph {
     }
 }
 
-/// The guard of an object is that of its fields, whatever kind of field it is.
+/// The guard of an object is for its fields, whatever kind of field it is, and also if they
+/// have one of their own.
 mod guarded {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -1327,13 +1328,24 @@ mod guarded {
     #[derive(Clone, Default)]
     struct Ran(Arc<AtomicUsize>);
 
+    /// How often the guard of a field was asked.
+    #[derive(Clone, Default)]
+    struct Asked(Arc<AtomicUsize>);
+
     fn ran(ctx: &Context<'_>) -> i32 {
         ctx.data_unchecked::<Ran>().0.fetch_add(1, Ordering::SeqCst);
         1
     }
 
-    fn anyone(_: &Context<'_>) -> Result<()> {
+    fn anyone(ctx: &Context<'_>) -> Result<()> {
+        let asked = ctx.data_unchecked::<Asked>();
+        asked.0.fetch_add(1, Ordering::SeqCst);
         Ok(())
+    }
+
+    fn nobody(ctx: &Context<'_>) -> Result<()> {
+        anyone(ctx)?;
+        Err("nobody".into())
     }
 
     #[derive(SimpleObject)]
@@ -1366,12 +1378,80 @@ mod guarded {
             yield_now().await;
             Some(ran(ctx))
         }
+
+        #[graphql(guard = "anyone")]
+        fn cell_too(&self, ctx: &Context<'_>) -> Option<i32> {
+            Some(ran(ctx))
+        }
+
+        #[graphql(guard = "anyone")]
+        async fn late_too(&self, ctx: &Context<'_>) -> Option<i32> {
+            yield_now().await;
+            Some(ran(ctx))
+        }
+    }
+
+    /// The same fields as those of the query, each with a guard of its own.
+    struct Too;
+
+    #[Object(guard = "Admins")]
+    impl Too {
+        #[graphql(guard = "anyone")]
+        fn now(&self, ctx: &Context<'_>) -> Option<i32> {
+            Some(ran(ctx))
+        }
+
+        #[graphql(guard = "anyone")]
+        async fn waits(&self, ctx: &Context<'_>) -> Option<i32> {
+            yield_now().await;
+            Some(ran(ctx))
+        }
+
+        #[graphql(guard = "anyone")]
+        async fn argument(&self, ctx: &Context<'_>, of: i32) -> Option<i32> {
+            Some(ran(ctx) * of)
+        }
+
+        #[graphql(guard = "anyone")]
+        async fn list(&self, ctx: &Context<'_>) -> Option<Vec<i32>> {
+            Some(vec![ran(ctx)])
+        }
+
+        #[graphql(guard = "anyone")]
+        async fn object(&self, ctx: &Context<'_>) -> Option<Leaf> {
+            Some(Leaf { id: ran(ctx) })
+        }
+
+        #[graphql(guard = "anyone")]
+        async fn interface(&self, ctx: &Context<'_>) -> Option<Node> {
+            Some(Leaf { id: ran(ctx) }.into())
+        }
+
+        #[graphql(guard = "anyone")]
+        async fn union(&self, ctx: &Context<'_>) -> Option<Thing> {
+            Some(Leaf { id: ran(ctx) }.into())
+        }
+
+        #[graphql(guard = "nobody")]
+        async fn never(&self, ctx: &Context<'_>) -> Option<i32> {
+            Some(ran(ctx))
+        }
     }
 
     struct Query;
 
     #[Object(guard = "Admins")]
     impl Query {
+        #[graphql(skip_object_guard)]
+        async fn too(&self) -> Too {
+            Too
+        }
+
+        #[graphql(skip_object_guard)]
+        async fn free(&self, ctx: &Context<'_>) -> Option<i32> {
+            Some(ran(ctx))
+        }
+
         fn now(&self, ctx: &Context<'_>) -> Option<i32> {
             Some(ran(ctx))
         }
@@ -1401,12 +1481,12 @@ mod guarded {
             Some(Leaf { id: ran(ctx) }.into())
         }
 
-        #[graphql(guard = "anyone")]
+        #[graphql(skip_object_guard, guard = "anyone")]
         async fn open(&self, ctx: &Context<'_>) -> Option<i32> {
             Some(ran(ctx))
         }
 
-        #[graphql(guard = "anyone")]
+        #[graphql(skip_object_guard)]
         async fn rows(&self) -> Vec<Row> {
             vec![Row; 2]
         }
@@ -1424,6 +1504,16 @@ mod guarded {
         async fn change(&self, ctx: &Context<'_>) -> Option<i32> {
             Some(ran(ctx))
         }
+
+        #[graphql(guard = "anyone")]
+        async fn change_too(&self, ctx: &Context<'_>) -> Option<i32> {
+            Some(ran(ctx))
+        }
+
+        #[graphql(skip_object_guard)]
+        async fn free(&self, ctx: &Context<'_>) -> Option<i32> {
+            Some(ran(ctx))
+        }
     }
 
     struct Events;
@@ -1435,7 +1525,17 @@ mod guarded {
         }
 
         #[graphql(guard = "anyone")]
+        async fn ticks_too(&self, ctx: &Context<'_>) -> impl Stream<Item = i32> + use<> {
+            stream::iter([ran(ctx)])
+        }
+
+        #[graphql(skip_object_guard, guard = "anyone")]
         async fn open(&self, ctx: &Context<'_>) -> impl Stream<Item = i32> + use<> {
+            stream::iter([ran(ctx)])
+        }
+
+        #[graphql(skip_object_guard)]
+        async fn free(&self, ctx: &Context<'_>) -> impl Stream<Item = i32> + use<> {
             stream::iter([ran(ctx)])
         }
     }
@@ -1464,34 +1564,45 @@ mod guarded {
                 FieldFuture::Value(Some(leaf(&ctx).with_type("Leaf")))
             })
         };
-        let query = dynamic::Object::new("Query")
-            .guard(admins_only)
-            .field(now("now"))
-            .field(waits("waits"))
-            .field(
+        let fields = || {
+            [
+                now("now"),
+                waits("waits"),
                 Field::new("argument", int(), |ctx| {
                     let of = ctx.args.get("of").unwrap().i64().unwrap();
                     FieldFuture::from_value(Some((i64::from(ran(&ctx)) * of).into()))
                 })
                 .argument(InputValue::new("of", sure())),
+                Field::new("list", TypeRef::named_nn_list(TypeRef::INT), |ctx| {
+                    FieldFuture::from_value(Some(Value::List(vec![ran(&ctx).into()])))
+                }),
+                Field::new("object", TypeRef::named("Leaf"), |ctx| {
+                    FieldFuture::Value(Some(leaf(&ctx)))
+                }),
+                typed("interface", "Node"),
+                typed("union", "Thing"),
+            ]
+        };
+        let object = |name: &str| dynamic::Object::new(name).guard(admins_only);
+        let too = (fields().into_iter())
+            .fold(object("Too"), |too, field| too.field(field.guard(anyone)))
+            .field(now("never").guard(nobody));
+        let query = (fields().into_iter())
+            .fold(object("Query"), dynamic::Object::field)
+            .field(
+                Field::new("too", TypeRef::named_nn("Too"), |_| {
+                    FieldFuture::Value(Some(FieldValue::owned_any(())))
+                })
+                .skip_object_guard(),
             )
-            .field(Field::new(
-                "list",
-                TypeRef::named_nn_list(TypeRef::INT),
-                |ctx| FieldFuture::from_value(Some(Value::List(vec![ran(&ctx).into()]))),
-            ))
-            .field(Field::new("object", TypeRef::named("Leaf"), |ctx| {
-                FieldFuture::Value(Some(leaf(&ctx)))
-            }))
-            .field(typed("interface", "Node"))
-            .field(typed("union", "Thing"))
-            .field(now("open").guard(anyone))
+            .field(now("free").skip_object_guard())
+            .field(now("open").guard(anyone).skip_object_guard())
             .field(
                 Field::new("rows", TypeRef::named_nn_list_nn("Row"), |_| {
                     let rows = [FieldValue::owned_any(()), FieldValue::owned_any(())];
                     FieldFuture::Value(Some(FieldValue::list(rows)))
                 })
-                .guard(anyone),
+                .skip_object_guard(),
             );
         let ticks = |name: &str| {
             SubscriptionField::new(name, sure(), |ctx| {
@@ -1502,11 +1613,13 @@ mod guarded {
         };
         dynamic::Schema::build("Query", Some("Mutation"), Some("Subscription"))
             .register(query)
+            .register(too)
             .register(
-                dynamic::Object::new("Row")
-                    .guard(admins_only)
+                object("Row")
                     .field(now("cell"))
-                    .field(waits("late")),
+                    .field(waits("late"))
+                    .field(now("cellToo").guard(anyone))
+                    .field(waits("lateToo").guard(anyone)),
             )
             .register(
                 dynamic::Object::new("Leaf")
@@ -1520,15 +1633,18 @@ mod guarded {
             .register(dynamic::Interface::new("Node").field(InterfaceField::new("id", sure())))
             .register(dynamic::Union::new("Thing").possible_type("Leaf"))
             .register(
-                dynamic::Object::new("Mutation")
-                    .guard(admins_only)
-                    .field(now("change")),
+                object("Mutation")
+                    .field(now("change"))
+                    .field(now("changeToo").guard(anyone))
+                    .field(now("free").skip_object_guard()),
             )
             .register(
                 dynamic::Subscription::new("Subscription")
                     .guard(admins_only)
                     .field(ticks("ticks"))
-                    .field(ticks("open").guard(anyone)),
+                    .field(ticks("ticksToo").guard(anyone))
+                    .field(ticks("open").guard(anyone).skip_object_guard())
+                    .field(ticks("free").skip_object_guard()),
             )
             .entity_resolver(|ctx| {
                 FieldFuture::Value(Some(FieldValue::list([leaf(&ctx).with_type("Leaf")])))
@@ -1547,8 +1663,18 @@ mod guarded {
 
     /// The messages of the errors, the data and how many resolvers ran.
     async fn run(schema: &AnyExecutor, query: &str, admin: bool) -> (Vec<String>, String, usize) {
-        let ran = Ran::default();
-        let mut request = Request::new(query).data(ran.clone());
+        let (errors, data, ran, _) = run_and_count(schema, query, admin).await;
+        (errors, data, ran)
+    }
+
+    /// The same, and how often the guards of fields were asked.
+    async fn run_and_count(
+        schema: &AnyExecutor,
+        query: &str,
+        admin: bool,
+    ) -> (Vec<String>, String, usize, usize) {
+        let (ran, asked) = (Ran::default(), Asked::default());
+        let mut request = Request::new(query).data(ran.clone()).data(asked.clone());
         if admin {
             request = request.data(Admin);
         }
@@ -1556,7 +1682,12 @@ mod guarded {
         let response = events.next().await.unwrap();
         let errors = response.errors.iter().map(|err| err.message.clone());
         let data = serde_json::to_string(&response.data).unwrap();
-        (errors.collect(), data, ran.0.load(Ordering::SeqCst))
+        (
+            errors.collect(),
+            data,
+            ran.0.load(Ordering::SeqCst),
+            asked.0.load(Ordering::SeqCst),
+        )
     }
 
     #[tokio::test]
@@ -1603,7 +1734,7 @@ mod guarded {
 
     #[tokio::test]
     async fn each_object_of_a_list_is_guarded() {
-        for field in ["cell", "late"] {
+        for field in ["cell", "late", "cellToo", "lateToo"] {
             let query = format!("{{ rows {{ {field} }} }}");
             let rows =
                 |value| format!(r#"{{"rows":[{{"{field}":{value}}},{{"{field}":{value}}}]}}"#);
@@ -1620,12 +1751,88 @@ mod guarded {
         }
     }
 
+    /// The guard of the field lets anyone through, and that of the object does not. It
+    /// refuses first, so the other one is not asked.
     #[tokio::test]
-    async fn a_field_with_its_own_guard_has_that_one_instead() {
-        for query in ["{ open }", "subscription { open }"] {
+    async fn the_guard_of_a_field_does_not_replace_that_of_its_object() {
+        for (query, refused, agreed) in [
+            (
+                "{ too { now } }",
+                r#"{"too":{"now":null}}"#,
+                r#"{"too":{"now":1}}"#,
+            ),
+            (
+                "{ too { waits } }",
+                r#"{"too":{"waits":null}}"#,
+                r#"{"too":{"waits":1}}"#,
+            ),
+            (
+                "{ too { argument(of: 3) } }",
+                r#"{"too":{"argument":null}}"#,
+                r#"{"too":{"argument":3}}"#,
+            ),
+            (
+                "{ too { list } }",
+                r#"{"too":{"list":null}}"#,
+                r#"{"too":{"list":[1]}}"#,
+            ),
+            (
+                "{ too { object { id } } }",
+                r#"{"too":{"object":null}}"#,
+                r#"{"too":{"object":{"id":1}}}"#,
+            ),
+            (
+                "{ too { interface { id } } }",
+                r#"{"too":{"interface":null}}"#,
+                r#"{"too":{"interface":{"id":1}}}"#,
+            ),
+            (
+                "{ too { union { ... on Leaf { id } } } }",
+                r#"{"too":{"union":null}}"#,
+                r#"{"too":{"union":{"id":1}}}"#,
+            ),
+            (
+                "mutation { changeToo }",
+                r#"{"changeToo":null}"#,
+                r#"{"changeToo":1}"#,
+            ),
+            ("subscription { ticksToo }", "null", r#"{"ticksToo":1}"#),
+        ] {
             for (kind, schema) in schemas() {
-                let agreed = (Vec::new(), r#"{"open":1}"#.to_owned(), 1);
-                assert_eq!(run(&schema, query, false).await, agreed, "{kind}: {query}");
+                let refused = (vec!["admins only".to_owned()], refused.to_owned(), 0, 0);
+                let found = run_and_count(&schema, query, false).await;
+                assert_eq!(found, refused, "{kind}: {query}");
+                let agreed = (Vec::new(), agreed.to_owned(), 1, 1);
+                let found = run_and_count(&schema, query, true).await;
+                assert_eq!(found, agreed, "{kind}: {query}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn the_error_is_that_of_the_first_guard_that_refuses() {
+        for (admin, message, asked) in [(false, "admins only", 0), (true, "nobody", 1)] {
+            for (kind, schema) in schemas() {
+                let found = run_and_count(&schema, "{ too { never } }", admin).await;
+                let data = r#"{"too":{"never":null}}"#.to_owned();
+                assert_eq!(found, (vec![message.to_owned()], data, 0, asked), "{kind}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_field_can_skip_the_guard_of_its_object() {
+        for (query, data, asked) in [
+            ("{ free }", r#"{"free":1}"#, 0),
+            ("{ open }", r#"{"open":1}"#, 1),
+            ("mutation { free }", r#"{"free":1}"#, 0),
+            ("subscription { free }", r#"{"free":1}"#, 0),
+            ("subscription { open }", r#"{"open":1}"#, 1),
+        ] {
+            for (kind, schema) in schemas() {
+                let agreed = (Vec::new(), data.to_owned(), 1, asked);
+                let found = run_and_count(&schema, query, false).await;
+                assert_eq!(found, agreed, "{kind}: {query}");
             }
         }
     }
@@ -1996,7 +2203,7 @@ mod values {
 /// Which types there are, for whom, and what a value of several of them has.
 mod shapes {
     use graphql_turbo::{
-        EmptySubscription, GuardExt, InputObject, Interface, Object, Schema, SimpleObject, Union,
+        GuardExt, InputObject, Interface, Object, Schema, SimpleObject, Subscription, Union,
     };
 
     use super::*;
@@ -2017,8 +2224,9 @@ mod shapes {
     #[derive(Interface)]
     #[graphql(field(name = "id", ty = "&i32"))]
     enum Being {
-        Cat(Cat),
+        // The possible types are in the order of their names, and not in this one.
         Spy(Spy),
+        Cat(Cat),
     }
 
     #[derive(Interface)]
@@ -2091,6 +2299,15 @@ mod shapes {
         }
     }
 
+    struct Events;
+
+    #[Subscription(name = "Subscription", visible = "is_admin")]
+    impl Events {
+        async fn ticks(&self) -> impl Stream<Item = i32> + use<> {
+            stream::iter([1])
+        }
+    }
+
     struct Mutation;
 
     #[Object(visible = "is_admin")]
@@ -2144,12 +2361,27 @@ mod shapes {
             )
             .field(guarded("both").guard(admins_only.and(members_only)))
             .field(guarded("one").guard(admins_only.or(members_only)));
-        dynamic::Schema::build("Query", Some("Mutation"), None)
+        dynamic::Schema::build("Query", Some("Mutation"), Some("Subscription"))
             .register(query)
+            .register(
+                dynamic::Subscription::new("Subscription")
+                    .visible(is_admin)
+                    .field(SubscriptionField::new("ticks", sure(), |_| {
+                        SubscriptionFieldFuture::new(async {
+                            Ok(stream::iter([1]).map(|n| Ok(Value::from(n))))
+                        })
+                    })),
+            )
             .register(
                 dynamic::Object::new("Mutation")
                     .visible(is_admin)
                     .field(known("act", 1)),
+            )
+            .register(
+                dynamic::Object::new("Spy")
+                    .visible(is_admin)
+                    .implement("Being")
+                    .field(id()),
             )
             .register(
                 dynamic::Object::new("Cat")
@@ -2157,12 +2389,6 @@ mod shapes {
                     .implement("Living")
                     .field(id())
                     .field(known("lives", 9)),
-            )
-            .register(
-                dynamic::Object::new("Spy")
-                    .visible(is_admin)
-                    .implement("Being")
-                    .field(id()),
             )
             .register(dynamic::Interface::new("Being").field(InterfaceField::new("id", sure())))
             .register(dynamic::Interface::new("Living").field(InterfaceField::new("lives", sure())))
@@ -2182,7 +2408,7 @@ mod shapes {
     }
 
     fn schemas() -> [(&'static str, AnyExecutor); 2] {
-        let of_types = Schema::new(Query, Mutation, EmptySubscription).unwrap();
+        let of_types = Schema::new(Query, Mutation, Events).unwrap();
         assert_eq!(of_types.sdl(), of_names().sdl());
         [
             ("types", of_types.into_any()),
@@ -2268,7 +2494,7 @@ mod shapes {
     #[tokio::test]
     async fn what_is_hidden_is_nowhere() {
         const QUERY: &str = r#"{
-            __schema { queryType { name } mutationType { name } types { name } }
+            __schema { queryType { name } mutationType { name } subscriptionType { name } types { name } }
             being: __type(name: "Being") { possibleTypes { name } }
             either: __type(name: "Either") { possibleTypes { name } }
             only: __type(name: "OnlyOut") { name }
@@ -2290,9 +2516,11 @@ mod shapes {
                 };
                 assert_eq!(data["__schema"]["queryType"]["name"], "Query", "{kind}");
                 let mutation = &data["__schema"]["mutationType"];
+                let subscription = &data["__schema"]["subscriptionType"];
                 let types = names(&data["__schema"]["types"]);
                 if is_admin {
                     assert_eq!(mutation["name"], "Mutation", "{kind}");
+                    assert_eq!(subscription["name"], "Subscription", "{kind}");
                     assert_eq!(
                         names(&data["being"]["possibleTypes"]),
                         ["Cat", "Spy"],
@@ -2308,13 +2536,25 @@ mod shapes {
                     assert_eq!(
                         types,
                         [
-                            "Being", "Boolean", "Cat", "Either", "Int", "Living", "Mutation",
-                            "OnlyIn", "OnlyOut", "Query", "Spy", "String",
+                            "Being",
+                            "Boolean",
+                            "Cat",
+                            "Either",
+                            "Int",
+                            "Living",
+                            "Mutation",
+                            "OnlyIn",
+                            "OnlyOut",
+                            "Query",
+                            "Spy",
+                            "String",
+                            "Subscription",
                         ],
                         "{kind}"
                     );
                 } else {
                     assert!(mutation.is_null(), "{kind}");
+                    assert!(subscription.is_null(), "{kind}");
                     assert_eq!(names(&data["being"]["possibleTypes"]), ["Cat"], "{kind}");
                     assert_eq!(names(&data["either"]["possibleTypes"]), ["Cat"], "{kind}");
                     assert!(data["only"].is_null(), "{kind}");
@@ -2635,7 +2875,7 @@ mod marks {
     #[derive(Interface)]
     #[graphql(
         inaccessible,
-        field(name = "weight", ty = "&i32", external),
+        field(name = "weight", ty = "&i32", external, inaccessible),
         field(name = "cost", ty = "&i32", requires = "weight"),
         field(name = "owner", ty = "&i32", provides = "id", override_from = "Users")
     )]
@@ -2718,7 +2958,11 @@ mod marks {
             .field(none("either", "Either"));
         let shipped = dynamic::Interface::new("Shipped")
             .inaccessible()
-            .field(InterfaceField::new("weight", sure("Int")).external())
+            .field(
+                InterfaceField::new("weight", sure("Int"))
+                    .external()
+                    .inaccessible(),
+            )
             .field(InterfaceField::new("cost", sure("Int")).requires("weight"))
             .field(
                 InterfaceField::new("owner", sure("Int"))
@@ -2811,7 +3055,7 @@ mod marks {
             r#"kind: Kind! @inaccessible @tag(name: "in")"#,
             r#"scalar Any @inaccessible @tag(name: "any")"#,
             "interface Shipped @inaccessible {",
-            "weight: Int! @external",
+            "weight: Int! @external @inaccessible",
             r#"cost: Int! @requires(fields: "weight")"#,
             r#"owner: Int! @provides(fields: "id") @override(from: "Users")"#,
             r#"union Either @inaccessible @tag(name: "either") = Parcel"#,
@@ -2854,9 +3098,12 @@ mod marks {
 /// what is said of caching if a field says nothing.
 mod others {
     use graphql_turbo::{
-        CacheControl, EmptyMutation, EmptySubscription, InputObject, Interface, Object, Schema,
+        BatchRequest, CacheControl, EmptyMutation, InputObject, Interface, Object, Schema,
         SimpleObject, Subscription, validators::minimum,
     };
+
+    #[cfg(feature = "regex")]
+    use graphql_turbo::EmptySubscription;
 
     use super::*;
 
@@ -2864,10 +3111,28 @@ mod others {
         *text = text.trim().to_owned();
     }
 
+    /// Has something for `None`, which shows whether it is called.
+    fn trim_or_fill(text: &mut Option<String>) {
+        trim(text.get_or_insert_with(|| "called".to_owned()));
+    }
+
     fn trim_value(value: &mut Value) {
         if let Value::String(text) = value {
             trim(text);
         }
+    }
+
+    fn trim_or_fill_value(value: &mut Value) {
+        if let Value::Null = value {
+            *value = "called".into();
+        }
+        trim_value(value);
+    }
+
+    #[derive(InputObject)]
+    struct Within {
+        #[graphql(process_with = "trim_or_fill")]
+        text: Option<String>,
     }
 
     #[derive(InputObject)]
@@ -2929,6 +3194,25 @@ mod others {
             of
         }
 
+        async fn maybe(
+            &self,
+            #[graphql(process_with = "trim_or_fill")] of: Option<String>,
+        ) -> Option<String> {
+            of
+        }
+
+        async fn within(&self, of: Within) -> Option<String> {
+            of.text
+        }
+
+        async fn long(
+            &self,
+            #[graphql(default = " a ", process_with = "trim", validator(max_length = 1))]
+            of: String,
+        ) -> String {
+            of
+        }
+
         async fn parent(&self) -> Parent {
             Tree.into()
         }
@@ -2940,6 +3224,11 @@ mod others {
         #[graphql(cache_control(max_age = 60))]
         async fn sixty(&self) -> i32 {
             60
+        }
+
+        #[graphql(cache_control(max_age = 30, private))]
+        async fn thirty(&self) -> i32 {
+            30
         }
     }
 
@@ -2983,6 +3272,29 @@ mod others {
                 .default_value(" a ")
                 .process_with(trim_value),
         );
+        let maybe_text = |name: &str| {
+            InputValue::new(name, TypeRef::named("String")).process_with(trim_or_fill_value)
+        };
+        let maybe = Field::new("maybe", TypeRef::named("String"), |ctx| {
+            FieldFuture::new(async move { Ok(ctx.args.get("of").map(|of| of.as_value().clone())) })
+        })
+        .argument(maybe_text("of"));
+        let within = Field::new("within", TypeRef::named("String"), |ctx| {
+            FieldFuture::new(async move {
+                let of = ctx.args.try_get("of")?.object()?;
+                Ok(of.get("text").map(|text| text.as_value().clone()))
+            })
+        })
+        .argument(InputValue::new("of", sure("Within")));
+        let long = Field::new("long", sure("String"), |ctx| {
+            FieldFuture::new(async move { Ok(Some(ctx.args.try_get("of")?.as_value().clone())) })
+        })
+        .argument(
+            InputValue::new("of", sure("String"))
+                .default_value(" a ")
+                .process_with(trim_value)
+                .validator(|of: &String| max_length(of, 1)),
+        );
         let count = SubscriptionField::new("count", sure("Int"), |ctx| {
             SubscriptionFieldFuture::new(async move {
                 let to = ctx.args.try_get("to")?.i64()?;
@@ -3004,6 +3316,9 @@ mod others {
                 dynamic::Object::new("Query")
                     .field(texts)
                     .field(text)
+                    .field(maybe)
+                    .field(within)
+                    .field(long)
                     .field(Field::new("parent", sure("Parent"), |_| {
                         FieldFuture::Value(Some(FieldValue::owned_any(()).with_type("Tree")))
                     }))
@@ -3011,8 +3326,13 @@ mod others {
                     .field(number("sixty", 60).cache_control(CacheControl {
                         public: true,
                         max_age: 60,
+                    }))
+                    .field(number("thirty", 30).cache_control(CacheControl {
+                        public: false,
+                        max_age: 30,
                     })),
             )
+            .register(dynamic::InputObject::new("Within").field(maybe_text("text")))
             .register(
                 dynamic::InputObject::new("Texts")
                     .field(trimmed("a", 3).default_value(" a "))
@@ -3054,10 +3374,47 @@ mod others {
     }
 
     #[tokio::test]
-    async fn a_default_is_processed_only_for_an_argument() {
+    async fn only_what_a_request_has_is_processed() {
         for (query, expected) in [
-            ("{ text }", r#"{"data":{"text":"a"}}"#),
+            ("{ text }", r#"{"data":{"text":" a "}}"#),
             (r#"{ text(of: " b ") }"#, r#"{"data":{"text":"b"}}"#),
+            // A default that the request gives a variable is of the request.
+            (
+                r#"query($of: String! = " c ") { text(of: $of) }"#,
+                r#"{"data":{"text":"c"}}"#,
+            ),
+            // Without a value for it the argument is left out.
+            (
+                "query($of: String) { text(of: $of) }",
+                r#"{"data":{"text":" a "}}"#,
+            ),
+            (r#"{ maybe(of: " d ") }"#, r#"{"data":{"maybe":"d"}}"#),
+            ("{ maybe }", r#"{"data":{"maybe":null}}"#),
+            // The request has null then, which is not the same as nothing.
+            ("{ maybe(of: null) }", r#"{"data":{"maybe":"called"}}"#),
+            (
+                "query($of: String = null) { maybe(of: $of) }",
+                r#"{"data":{"maybe":"called"}}"#,
+            ),
+            (
+                "query($of: String) { maybe(of: $of) }",
+                r#"{"data":{"maybe":null}}"#,
+            ),
+            ("{ within(of: {}) }", r#"{"data":{"within":null}}"#),
+            (
+                "{ within(of: { text: null }) }",
+                r#"{"data":{"within":"called"}}"#,
+            ),
+            (
+                r#"{ within(of: { text: " f " }) }"#,
+                r#"{"data":{"within":"f"}}"#,
+            ),
+            // It is checked as the author of the schema wrote it.
+            (
+                "{ long }",
+                r#"{"errors":[{"message":"Failed to parse \"String\": the string length is 3, must be less than or equal to 1","locations":[{"line":1,"column":3}],"path":["long"],"extensions":{"code":"VALUE_TOO_LONG","actual":3,"limit":1,"unit":"BYTES"}}],"data":null}"#,
+            ),
+            (r#"{ long(of: " e ") }"#, r#"{"data":{"long":"e"}}"#),
             (
                 r#"{ texts(of: { b: " b " }) }"#,
                 r#"{"data":{"texts":" a |b|[1, 2]"}}"#,
@@ -3137,6 +3494,23 @@ mod others {
                 let response = schema.execute(Request::new(query)).await;
                 let written = response.cache_control_header();
                 assert_eq!(written.as_deref(), expected, "{kind}: {default:?} {query}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_batch_may_be_cached_as_long_as_its_responses() {
+        for (queries, expected) in [
+            (["{ sixty }", "{ thirty }"], "max-age=30, private"),
+            (["{ sixty }", "{ sixty }"], "max-age=60"),
+            (["{ sixty }", "{ number }"], "no-store"),
+        ] {
+            for (kind, schema) in schemas() {
+                let batch = BatchRequest::Batch(queries.map(Request::new).into());
+                let response = schema.execute_batch(batch).await;
+                assert!(response.is_ok(), "{kind}: {queries:?}");
+                let written = response.cache_control().value();
+                assert_eq!(written.as_deref(), Some(expected), "{kind}: {queries:?}");
             }
         }
     }

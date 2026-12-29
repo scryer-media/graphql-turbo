@@ -945,6 +945,17 @@ impl QueryEnv {
             .or_else(|| def.default_value.as_ref().map(|value| &value.node))
     }
 
+    fn is_given(&self, arguments: &Arguments, name: &str) -> bool {
+        let mut arguments = arguments.iter();
+        match arguments.find(|(it, _)| is_same_name(it.node.as_str(), name)) {
+            Some((_, value)) => match &value.node {
+                InputValue::Variable(name) => self.value_of(name).is_some(),
+                _ => true,
+            },
+            None => false,
+        }
+    }
+
     /// The value of a variable, `None` if the request leaves it out.
     fn var_value(
         &self,
@@ -1229,7 +1240,15 @@ impl<'a> ContextBase<'a, &'a Positioned<Field>> {
         let argument = arguments
             .iter()
             .find(|(it, _)| is_same_name(it.node.as_str(), name));
-        err.into_server_error(argument.map(|(_, value)| value.pos).unwrap_or_default())
+        err.into_server_error(argument.map_or(self.item.pos, |(_, value)| value.pos))
+    }
+
+    /// Whether the request has a value for an argument, which may be `null`. One that names
+    /// a variable without a value does not.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn is_given(&self, name: &str) -> bool {
+        self.query_env.is_given(&self.item.node.arguments, name)
     }
 
     #[doc(hidden)]
@@ -1345,6 +1364,14 @@ impl<'a> ContextBase<'a, &'a Positioned<Directive>> {
         let rules = self.input_rules();
         self.query_env
             .argument(values, &self.item.node.arguments, name, rules, argument)
+    }
+
+    /// Whether the request has a value for an argument, which may be `null`. One that names
+    /// a variable without a value does not.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn is_given(&self, name: &str) -> bool {
+        self.query_env.is_given(&self.item.node.arguments, name)
     }
 
     #[doc(hidden)]

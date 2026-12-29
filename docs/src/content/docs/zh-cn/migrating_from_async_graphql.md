@@ -2030,7 +2030,7 @@ impl CustomDirective for Upper {
 | [持久化查询以错误码回应](#持久化查询) | 发送服务器不认识的哈希的客户端 | 使用 Apollo 协议的客户端无需处理 |
 | [WebSocket 以协议的关闭码关闭](#websocket) | 检查关闭码的客户端 | 在 3 秒内发送 `connection_init` |
 | [HTTP 订阅的每个部分都有 `payload`](integrations_to_axum.md#订阅) | 自己读取 `multipart/mixed` 的客户端 | 从 `payload` 读取结果 |
-| [更多守卫会被执行](#守卫) | 联邦和扁平化的对象 | 检查这些守卫 |
+| [更多守卫会被执行](#守卫) | 类型和字段都有守卫的情况、联邦和扁平化的对象 | 检查这些守卫，或添加 `skip_object_guard` |
 | [限制只计算要执行的操作](#查询的限制) | 含有多个操作的文档 | 无需处理 |
 | [查询和响应有限制](#查询的限制) | 使用很深的内省查询的工具、超过 64 MiB 的响应、很长的输入列表 | 设置 `SchemaBuilder` 的限制 |
 | [加载器不再等待一段时间](#dataloader-的延迟) | 在加载之前等待的解析函数，以及解析函数中的 `block_on` | 设置延迟 |
@@ -2469,6 +2469,18 @@ subscription Tick { tick { __typename } }
 
 ### 守卫
 
+- 带有自己守卫的字段，现在还需要其对象的守卫通过。对象的守卫先执行。以前字段的守卫会取代对象的守卫。要保留以前的行为，请在字段上添加 `skip_object_guard`：
+
+  ```rust,ignore
+  #[Object(guard = "SignedIn")]
+  impl Query {
+      #[graphql(guard = "HasKey", skip_object_guard)]
+      async fn status(&self) -> &str { "ok" }
+  }
+  ```
+
+- 带有 `SimpleObject` 的结构体的守卫，也适用于其 `#[ComplexObject]` 的字段。
+- 整个类型的守卫不能使用字段的参数。请把这样的守卫放在拥有该参数的字段上。
 - 带有 `#[graphql(entity)]` 的解析函数的守卫，以及带有 `#[graphql(flatten)]` 的字段的守卫，都会执行。以前两者都被忽略，整个对象的守卫对它们也不起作用。
 - 守卫在读取它不使用的参数之前执行，因此无权查看某个字段的客户端得到的是拒绝，而不是这些参数的错误。
 - `GuardExt::and` 和 `GuardExt::or` 返回的类型有了名称：`guard::And` 和 `guard::Or`。它们只在模块 `guard` 中，不在 crate 的根中。
@@ -3554,6 +3566,7 @@ assert_eq!(resolve().unwrap_err().sent_code(), Some("OFFLINE"));
 - [ ] 上传、JSON 和批次的限制适合你的用途。
 - [ ] 如果客户端压缩请求，处理函数前面有解压层。
 - [ ] 以前匹配消息的客户端改为匹配 `extensions.code`。
+- [ ] 在有守卫的类型中，每个有守卫的字段可以同时要求两者，或者带有 `skip_object_guard`。
 - [ ] 实体和扁平化对象的守卫允许正确的请求通过。
 - [ ] 需要缓存的字段有最大时间。
 - [ ] 重新提交了导出的 SDL，读取它的工具仍能工作。

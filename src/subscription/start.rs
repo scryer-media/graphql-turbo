@@ -21,7 +21,8 @@ use crate::{
     ServerResult, Value,
     base::{EventStream, ResolverError},
     parser::types::Field,
-    resolver_utils::{Assured, AssuredThen, Output, Returned, Sent, Told, resolve_returned},
+    resolver_utils::{Assured, AssuredThen, Call, Output, Returned, Sent, Told, resolve_returned},
+    schema::no_object,
 };
 
 /// The events of a field.
@@ -83,7 +84,8 @@ pub(crate) enum Start<'a, K: EventKind> {
 pub enum NotStarted {
     /// The guard or the resolver says so. It is about the field.
     Refused(Error),
-    /// An argument could not be read. It has its place.
+    /// The same for an error that has its place: an argument could not be read, or the
+    /// guard of the type refuses.
     Argument(Box<ServerError>),
 }
 
@@ -226,9 +228,36 @@ pub(crate) trait RootSubscription<K: EventKind>: Send + Sync {
 
 impl<T: SubscriptionType> RootSubscription<Typed> for T {
     fn subscribe<'a>(&'a self, ctx: &'a Context<'a>) -> Start<'a, Typed> {
-        match T::FIELDS.slot(ctx.item.node.name.node.as_str()) {
-            Some(slot) => SubscriptionType::subscribe(self, slot, ctx).0,
-            None => Start::Unknown,
+        let Some(slot) = T::FIELDS.slot(ctx.item.node.name.node.as_str()) else {
+            return Start::Unknown;
+        };
+        if !T::FIELDS.is_guarded(slot) {
+            return SubscriptionType::subscribe(self, slot, ctx).0;
         }
+        let subscribe = move || SubscriptionType::subscribe(self, slot, ctx);
+        after_guard(
+            SubscriptionType::guard(self, slot, ctx),
+            Box::new(subscribe),
+            ctx,
+        )
     }
+}
+
+/// Subscribes once the guard of the type agrees. Before that no argument is read, and the
+/// guard of the field is not asked.
+fn after_guard<'a>(
+    guard: Call<'a>,
+    subscribe: Box<dyn FnOnce() -> Subscribed<'a> + Send + 'a>,
+    ctx: &'a Context<'a>,
+) -> Start<'a, Typed> {
+    Start::Later(Box::pin(async move {
+        if let Err(err) = guard.wait(ctx).await {
+            return NotStarted::fail(err);
+        }
+        match subscribe().0 {
+            Start::Later(future) => future.await,
+            Start::Failed(err) => NotStarted::stop(err),
+            Start::Unknown => NotStarted::fail(no_object()),
+        }
+    }))
 }

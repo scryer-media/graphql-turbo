@@ -9,6 +9,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A field with its own guard now also needs its object's guard to pass. The
+  guard of the object is asked first, then that of the field. The error is that of the first
+  one that refuses, and the other one is not asked. The guard of a field took the place of
+  that of the object before. Add `skip_object_guard` to the field to keep the old behaviour:
+  `#[graphql(guard = "...", skip_object_guard)]`, or `Field::skip_object_guard` and
+  `SubscriptionField::skip_object_guard` in a dynamic schema. This is for the fields of
+  `Object`, `SimpleObject`, `ComplexObject` and `Subscription`, for flattened objects and for
+  entity resolvers. What is visible does not change.
+- The guard of a struct with `SimpleObject` is also for the fields of its
+  `#[ComplexObject]`, which had only that of the impl and their own. It is asked before
+  these. `skip_object_guard` on a field leaves out both the guard of the struct and that of
+  the impl.
+- The guard of a whole type cannot use the arguments of a field, as it is
+  asked before they are read. Give such a guard to the fields that have the argument.
+- Introspection has the `possibleTypes` of an interface in the order of their names, in both
+  kinds of schema. They were in the order of the builder in a dynamic schema, and in that of
+  the enum for the objects that a `#[derive(Interface)]` has itself. Those of a union are
+  still in the order in which it has them.
+- `process_with` is only called for a value that the request has, on an argument as on a field
+  of an input object, and in a dynamic schema as in one of Rust types. The default of an
+  argument was processed too, and so was the `None` of one that is left out, also in an input
+  object. Write a default as the resolver is to have it. Validators still check defaults. A
+  `null` that the request has is a value: a function for an `Option` gets `None`, as before, and
+  one of `dynamic::InputValue::process_with` is now called with `Value::Null`, which it was not.
 - `http::parse_query_string` takes the `RequestOptions` as its second argument.
 - The text of `ParseRequestError::Io`, which is also the message for the client, is "The body of
   the request did not come whole". The `io::Error` is the `source` of the error.
@@ -467,6 +491,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The error of a validator that refuses the default of an argument is at the field that leaves
+  the argument out. It was at line 0 and column 0.
 - axum: what waits to be written on one WebSocket connection has a fixed limit, of one frame
   of 16 KiB and the answer to one ping. While the answer to a ping frame waits, nothing more
   is read from the client, and `WebSocketOptions::write_timeout` is for these answers as it
@@ -664,7 +690,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Introspection leaves out the fields, arguments and input fields whose type is hidden,
   also in directives. The hidden type could be read through them.
 - A guard of a `batch` field that mentions `self` is asked for each object, and the
-  resolver gets those that it lets through. It was asked for the first object only, whose
+  resolver gets those that it lets through. So are the guards after it. It was asked for the first object only, whose
   answer was that of all. A guard that does not mention `self` is asked once, as before,
   and its error is at the path of each object.
 - An `Arc` that is in a list more than once has the path of each place, and its errors
@@ -850,8 +876,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Dynamic schemas: `requires_scopes` of `Object`, `Interface`, `Enum`, `Scalar`, `Field` and
   `InterfaceField`, and `DirectiveDefinition::composable`, which write `@requiresScopes` and
   `@composeDirective` for Apollo Federation as the attributes of the macros do.
-- Dynamic schemas: `Object::guard` and `Subscription::guard`, for each field that has no
-  guard of its own, as `guard` on `#[Object]` and `#[Subscription]`. That of the query object
+- `skip_object_guard` for a field that does not need the guard of its object: an attribute of
+  a field or a resolver, and a method of `Field` and `SubscriptionField` in a dynamic schema.
+- Dynamic schemas: `Object::guard` and `Subscription::guard`, for each field of the type, as
+  `guard` on `#[Object]` and `#[Subscription]`. That of the query object
   is asked before the entity resolver as well.
 - Dynamic schemas: `InputValue::item_validator`, for each item of a list, as `list` does in
   `validator(...)`. The error has the `index` and the `path` of the item.
@@ -2317,8 +2345,7 @@ What a crate that uses the library has to change:
 - The types of a dynamic schema have what attributes say in a static one:
   - `InputValue::validator`, with the functions of `validators` and their codes, or
     a function of your own. `InputObject::validator` checks an object as a whole.
-  - `InputValue::process_with` and `InputValue::secret`. As in the attributes, the default
-    of an argument is processed, and that of a field of an input object is not.
+  - `InputValue::process_with` and `InputValue::secret`.
   - `guard` and `complexity` of `Field` and `SubscriptionField`.
   - `cache_control` of `Object` and `Field`, and `SchemaBuilder::default_max_age`.
   - `visible` of each type, field, argument, input field, enum value and

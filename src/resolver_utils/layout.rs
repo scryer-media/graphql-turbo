@@ -3513,7 +3513,7 @@ unsafe fn read_all(
     for (index, field) in fields.iter().enumerate() {
         let options = &field.options;
         let mut value = field.value(value);
-        let given = !matches!(value.from, Source::Absent) || options.default.is_none();
+        let given = !matches!(value.from, Source::Absent);
         // SAFETY: `fields` is right, so there is room for the field, and nothing is
         // there yet, since each one is in there once.
         let at = unsafe { object.add(field.offset) };

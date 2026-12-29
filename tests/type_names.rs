@@ -193,7 +193,8 @@ mod ordered {
 }
 
 /// What is made from the types of a registry while it is built is in the order of
-/// their names, and not in the one they were registered in.
+/// their names, and not in the one they were registered in. That is so in a schema of
+/// Rust types and in a dynamic one.
 #[test]
 fn what_types_are_put_into_is_in_order() {
     use dynamic::{
@@ -210,16 +211,15 @@ fn what_types_are_put_into_is_in_order() {
         living: __type(name: "Living") { possibleTypes { name } }
         entity: __type(name: "_Entity") { possibleTypes { name } }
     }"#;
-    let ask = |response: Response, living: [&str; 3]| {
+    let ask = |response: Response| {
         assert!(response.is_ok(), "{:?}", response.errors);
         let text = serde_json::to_string(&response.data).unwrap();
-        assert_eq!(possible(text.clone(), "living"), living);
+        assert_eq!(possible(text.clone(), "living"), ["Ant", "Moth", "Zebra"]);
         assert_eq!(possible(text, "entity"), ["Ant", "Moth", "Zebra"]);
     };
 
     let schema = Schema::new(ordered::Query, EmptyMutation, EmptySubscription).unwrap();
-    let living = ["Ant", "Moth", "Zebra"];
-    ask(futures_executor(schema.execute(query)), living);
+    ask(futures_executor(schema.execute(query)));
 
     let id = || Field::new("id", TypeRef::named_nn("Int"), |_| FieldFuture::Value(None));
     let interface =
@@ -241,9 +241,7 @@ fn what_types_are_put_into_is_in_order() {
         .entity_resolver(|_| FieldFuture::Value(None))
         .finish()
         .unwrap();
-    // The objects of an interface are in the order of the builder.
-    let living = ["Zebra", "Moth", "Ant"];
-    ask(futures_executor(schema.execute(query)), living);
+    ask(futures_executor(schema.execute(query)));
 }
 
 fn futures_executor(run: impl Future<Output = Response>) -> Response {

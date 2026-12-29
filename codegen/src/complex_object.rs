@@ -39,13 +39,15 @@ pub fn generate(
         self_type: self_type.as_ref(),
         rename_fields: object_args.rename_fields,
         rename_args: object_args.rename_args,
-        guard: object_args.guard.as_ref(),
         complex: true,
+        guard: object_args.guard.as_ref(),
         names: Names::of(Named::Field),
-        table: Table::new(&crate_name, mode),
+        table: Table::of_complex(&crate_name, mode),
         fields: Vec::new(),
         entries,
     };
+
+    resolvers.table.guard_object(object_args.guard.as_ref());
 
     add_derived(&crate_name, &mut item_impl.items)?;
 

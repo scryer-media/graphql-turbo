@@ -137,6 +137,51 @@ fn expansions_stay_small() {
     assert!(over.is_empty(), "larger than their limit: {over:?}");
 }
 
+/// The guard of an object is there once, however many fields have one of their own, and a
+/// field that skips it is a number.
+#[test]
+fn the_guard_of_an_object_is_no_code_of_its_fields() {
+    let item = |arguments: &str, field: &str| {
+        let fields: String = (0..10)
+            .map(|at| format!("#[graphql({field})] async fn field_{at}(&self) -> i32 {{ {at} }}"))
+            .collect();
+        format!("{arguments} impl Whole {{ {fields} }}")
+    };
+    for kind in [
+        MacroKind::Object,
+        MacroKind::ComplexObject,
+        MacroKind::Subscription,
+    ] {
+        let of = |args: &str, field: &str| {
+            let tokens = expand(
+                kind,
+                Mode::Full,
+                args.parse().unwrap(),
+                item("", field).parse().unwrap(),
+                || parse_quote!(::graphql_turbo),
+            );
+            let tokens = tokens.unwrap_or_else(|errors| panic!("{kind:?}: {errors}"));
+            tokens.to_string()
+        };
+        let own = of("", "guard = \"Own\"");
+        let both = of("guard = \"Shared\"", "guard = \"Own\"");
+        let skips = of("guard = \"Shared\"", "guard = \"Own\", skip_object_guard");
+        assert_eq!(both.matches("Shared").count(), 1, "{kind:?}: {both}");
+        assert_eq!(skips.matches("Shared").count(), 1, "{kind:?}: {skips}");
+        // One guard and one entry of the table, for ten fields.
+        assert!(
+            both.len() - own.len() < 700,
+            "{kind:?}: {}",
+            both.len() - own.len()
+        );
+        assert!(
+            skips.len() - both.len() < 60,
+            "{kind:?}: {}",
+            skips.len() - both.len()
+        );
+    }
+}
+
 fn text(kind: MacroKind, item: &str) -> String {
     text_in(Mode::Full, kind, item)
 }

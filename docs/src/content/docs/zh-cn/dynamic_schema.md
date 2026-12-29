@@ -90,7 +90,7 @@ Resolver 返回 `FieldValue`：
 
 ## 守卫
 
-`Field` 或 `SubscriptionField` 的[守卫](field_guard.md)用 `guard` 设置。`Object` 或 `Subscription` 的守卫适用于它的每个字段，自带守卫的字段除外。查询对象的守卫也适用于实体 Resolver。
+`Field` 或 `SubscriptionField` 的[守卫](field_guard.md)用 `guard` 设置。`Object` 或 `Subscription` 的守卫适用于它的每个字段，并且在字段自己的守卫之前执行，两者都必须通过。`Field` 或 `SubscriptionField` 的 `skip_object_guard` 会跳过其类型的守卫。查询对象的守卫也适用于实体 Resolver。
 
 ```rust
 # extern crate graphql_turbo;
