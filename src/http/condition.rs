@@ -78,6 +78,13 @@ impl Condition {
         })))
     }
 
+    /// Whether there is one.
+    #[cfg(feature = "incremental-delivery")]
+    #[inline]
+    pub(crate) const fn is_asked(&self) -> bool {
+        self.0.is_some()
+    }
+
     /// Restricts who may keep a response without errors.
     pub(crate) fn restrict(&self, cache_control: &mut CacheControl) {
         let Some(asked) = &self.0 else {

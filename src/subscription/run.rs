@@ -330,7 +330,7 @@ impl MessageField<'_> {
             Err(err) => Response::from_errors(vec![err]),
         };
         let uncounted = response.data.take_uncharged();
-        self.env.finish(&mut response, uncounted);
+        self.env.finish_event(&mut response, uncounted);
         response
     }
 

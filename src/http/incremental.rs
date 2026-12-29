@@ -159,7 +159,7 @@ pub(super) async fn answer(
         );
     };
     if first.delivery().is_none() {
-        first.condition = condition;
+        first.set_condition(condition);
         return whole(first.into());
     }
 

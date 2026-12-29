@@ -253,8 +253,7 @@ impl Answer {
         Later::MOST_IN_EACH_OTHER.saturating_sub(self.counters.parts.into())
     }
 
-    #[inline]
-    pub(crate) const fn is_part(&self) -> bool {
+    const fn is_part(&self) -> bool {
         #[cfg(feature = "incremental-delivery")]
         return self.counters.parts != 0;
         #[cfg(not(feature = "incremental-delivery"))]
