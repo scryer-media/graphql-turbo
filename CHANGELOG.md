@@ -424,6 +424,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The error of a validator that refuses the default of an argument is at the field that leaves
+  the argument out. It was at line 0 and column 0.
 - axum: what waits to be written on one WebSocket connection has a fixed limit, of one frame
   of 16 KiB and the answer to one ping. While the answer to a ping frame waits, nothing more
   is read from the client, and `WebSocketOptions::write_timeout` is for these answers as it

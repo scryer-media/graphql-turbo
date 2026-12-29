@@ -3106,6 +3106,11 @@ mod others {
             ),
             (r#"{ maybe(of: " d ") }"#, r#"{"data":{"maybe":"d"}}"#),
             ("{ maybe }", r#"{"data":{"maybe":null}}"#),
+            // It is checked as the author of the schema wrote it.
+            (
+                "{ long }",
+                r#"{"errors":[{"message":"Failed to parse \"String\": the string length is 3, must be less than or equal to 1","locations":[{"line":1,"column":3}],"path":["long"],"extensions":{"code":"VALUE_TOO_LONG","actual":3,"limit":1,"unit":"BYTES"}}],"data":null}"#,
+            ),
             (r#"{ long(of: " e ") }"#, r#"{"data":{"long":"e"}}"#),
             (
                 r#"{ texts(of: { b: " b " }) }"#,

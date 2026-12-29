@@ -1145,7 +1145,7 @@ impl<'a> ContextBase<'a, &'a Positioned<Field>> {
         let argument = arguments
             .iter()
             .find(|(it, _)| is_same_name(it.node.as_str(), name));
-        err.into_server_error(argument.map(|(_, value)| value.pos).unwrap_or_default())
+        err.into_server_error(argument.map_or(self.item.pos, |(_, value)| value.pos))
     }
 
     /// Whether the request has a value for an argument, which may be `null`. One that names
