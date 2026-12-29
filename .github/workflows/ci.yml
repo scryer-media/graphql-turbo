@@ -70,28 +70,20 @@ jobs:
               ".github/FUNDING.yml",
           }
           UNCHECKED_FOLDERS = (".github/ISSUE_TEMPLATE/",)
-          # What `apollo` runs for: what reads, checks and executes a request and writes
-          # its answer, the servers, the dependencies and the tests. A test of `xtask`
-          # fails if one of them is not there.
+          # What `apollo` runs for: the library, the servers, the dependencies and the
+          # tests. A test of `xtask` fails if one of them is not there.
           APOLLO = (
               ".github/workflows/ci.yml",
               "Cargo.lock",
               "Cargo.toml",
+              "codegen/",
+              "derive/",
               "integrations/actix-web/",
               "integrations/axum/",
               "parser/",
-              "src/budget/",
-              "src/context.rs",
-              "src/delivery.rs",
-              "src/document_cache.rs",
-              "src/document_cache/",
-              "src/http/",
-              "src/request.rs",
-              "src/resolver_utils/",
-              "src/response.rs",
-              "src/schema/",
-              "src/validation/",
+              "src/",
               "tests/apollo/",
+              "value/",
               "xtask/src/apollo.rs",
           )
 
