@@ -384,9 +384,9 @@ impl SchemaInner {
             };
             resolve_object(&ctx, object, Some(root)).await
         });
-        let mut rest = None;
+        let mut left = None;
         let response = {
-            let (future, rest) = (Staged::new(future), &mut rest);
+            let (future, left) = (Staged::new(future), &mut left);
             let execute = async |data: Option<Data>| {
                 if let Some(data) = data {
                     // There was none.
@@ -395,56 +395,51 @@ impl SchemaInner {
                 if let Err(ty) = self.root(env) {
                     return no_root(ty);
                 }
-                let (result, left) = future.first(env).await;
-                let response = response_of(env, result);
-                // Without data there is nothing for the rest to be in.
-                *rest = left.filter(|_| response.data != Value::Null);
-                env.tell_used(rest.is_some());
-                response
+                let (result, rest) = future.first(env).await;
+                let mut response = response_of(env, result)
                     .http_headers(env.take_http_headers())
-                    .cache_control(cache_control)
+                    .cache_control(cache_control);
+                // Without data there is nothing for the rest to be in.
+                let mut rest = rest.filter(|_| response.data != Value::Null);
+                if rest.is_some() {
+                    // Here, so that an extension sees whether it is the only response.
+                    *left =
+                        poll_fn(|cx| Poll::Ready(rest.take().and_then(|it| it.announce(cx)))).await;
+                    if let Some(delivery) = outbox.take(env, left.is_some()) {
+                        response.is_first_with(delivery);
+                    }
+                }
+                env.tell_used(response.goes_on());
+                response
             };
             env.extensions
                 .execute(env.prepared.name.as_deref(), execute)
                 .await
         };
-        let Some(rest) = rest else {
-            return send(response).await;
-        };
-        let mut rest = Some(rest);
-        let announced = poll_fn(|cx| Poll::Ready(rest.take().and_then(|it| it.announce(cx))));
-        let mut announced = announced.await;
-        let mut response = response;
-        if let Some(delivery) = outbox.take(env, announced.is_some()) {
-            response.is_first_with(delivery);
-        }
-        let mut next = Some(response);
-        let mut is_first = true;
-        while let Some(response) = next {
-            let has_next = response.delivery().is_some_and(|it| it.has_next);
-            if !has_next {
-                env.tell_used(false);
-            }
-            if !std::mem::take(&mut is_first) {
-                env.extensions.delivered(&response);
-            }
-            send(response).await;
-            if !has_next {
-                return;
-            }
-            next = poll_fn(|cx| {
-                let Some(left) = &mut announced else {
+        let mut goes_on = response.goes_on();
+        send(response).await;
+        while goes_on {
+            let next = poll_fn(|cx| {
+                let Some(running) = &mut left else {
                     return Poll::Ready(None);
                 };
-                if left.poll_rest(cx).is_ready() {
-                    announced = None;
+                if running.poll_rest(cx).is_ready() {
+                    left = None;
                 }
-                match outbox.take(env, announced.is_some()) {
-                    None if announced.is_some() => Poll::Pending,
+                match outbox.take(env, left.is_some()) {
+                    None if left.is_some() => Poll::Pending,
                     delivery => Poll::Ready(delivery.map(Response::delivered)),
                 }
-            })
-            .await;
+            });
+            let Some(response) = next.await else {
+                return;
+            };
+            goes_on = response.goes_on();
+            if !goes_on {
+                env.tell_used(false);
+            }
+            env.extensions.delivered(&response);
+            send(response).await;
         }
     }
 

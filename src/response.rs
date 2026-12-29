@@ -284,8 +284,15 @@ impl Response {
         }));
     }
 
+    /// Whether there is another response to the operation after it, by what it says.
+    #[cfg(feature = "incremental-delivery")]
+    pub(crate) fn goes_on(&self) -> bool {
+        self.delivery().is_some_and(|it| it.has_next)
+    }
+
     /// What it says of the parts of the operation that `@defer` and `@stream` leave for
-    /// later. `None` if this is the only response to the operation.
+    /// later. `None` if this is the only response to the operation, which an extension can
+    /// also tell in [`execute`](crate::extensions::Extension::execute).
     ///
     /// It is written, and left out when a response is deserialized.
     #[cfg(feature = "incremental-delivery")]

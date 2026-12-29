@@ -710,7 +710,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `execute_batch` and the responses over HTTP and WebSockets. `Response::is_ok` is false if a
   part in the response has an error, and `Response::into_result` gives the errors of the
   response and then those of its parts, as `Response::all_errors` does. For an operation
-  with more than one response, `Extension::execute` lasts until the first one, the new
+  with more than one response, `Extension::execute` lasts until the first one, whose
+  `delivery` says there that more come, the new
   `Extension::delivered` is called with each of the others, and `Extension::limits_used` is
   called once, when the last part is done. `LimitReport` and `ApolloTracing` cover the first
   response, and `Logger` and `Tracing` tell the errors of all. Introspection and
