@@ -9,7 +9,7 @@ import { test } from "node:test";
 
 import { CombinedGraphQLErrors, gql } from "@apollo/client";
 
-import { TURNS_TO_END, plain } from "../server.js";
+import { plain } from "../server.js";
 
 const ids = (count) => Array.from({ length: count }, (_, index) => index + 1);
 
@@ -42,7 +42,6 @@ export function limits(server) {
         ({ data }) => plain(data),
         (error) => error,
       ),
-      TURNS_TO_END,
     );
 
   for (const { path, query, variables, refused, data } of ABOVE) {

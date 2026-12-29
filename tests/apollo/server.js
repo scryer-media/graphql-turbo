@@ -13,18 +13,10 @@ import { GraphQL17Alpha9Handler } from "@apollo/client/incremental";
 import { GraphQLWsLink } from "@apollo/client/link/subscriptions";
 import { createClient } from "graphql-ws";
 
-import { bounded } from "./clock.js";
+import { Guard, bounded } from "./guard.js";
 import { Connection } from "./http2.js";
 
 const REPOSITORY = new URL("../..", import.meta.url);
-
-// How many answers of the server a test waits through for something to happen. It is not a
-// time: the server has one thread, so with each answer it has also had a turn to do the
-// thing that is waited for.
-const TURNS = 5_000;
-// The same for the end of a WebSocket. A client knows of it only when the connection ends,
-// and actix-web keeps that for up to a second for a client that may still send.
-export const TURNS_TO_END = 100_000;
 
 /**
  * Builds an example, with `@defer` and `@stream` or without, and gives the path of the
@@ -54,19 +46,19 @@ export async function build(integration, example, { incremental = true } = {}) {
 
 /** A server that runs. */
 export class Program {
-  static async start(path, args = []) {
+  static async start(path, args = [], limit) {
     const child = spawn(path, args, { stdio: ["pipe", "pipe", "inherit"] });
     const ended = once(child, "exit");
     const line = once(createInterface({ input: child.stdout }), "line");
     try {
-      const port = await bounded(`${path} has no port`, () =>
+      const either = () =>
         Promise.race([
           line.then(([text]) => Number(text)),
           ended.then(([code]) => {
             throw new Error(`the server ended with ${code} before it had a port`);
           }),
-        ]),
-      );
+        ]);
+      const port = await bounded(`port of ${path}`, either, limit);
       return new Program(child, ended, `http://127.0.0.1:${port}`);
     } catch (error) {
       child.kill("SIGKILL");
@@ -84,7 +76,7 @@ export class Program {
   async stop() {
     this.child.stdin.end();
     try {
-      const [code] = await bounded("the server does not end", () => this.ended);
+      const [code] = await bounded("end of the server", () => this.ended);
       assert.equal(code, 0);
     } catch (error) {
       this.child.kill("SIGKILL");
@@ -96,20 +88,27 @@ export class Program {
 /**
  * One of the schemas of a server. `url` is a function, as the server starts later. With
  * `http2` all clients share one connection. `unseen` says why the server does not see at
- * once that a client left, if it does not.
+ * once that a client left, if it does not. A test is between `enter` and `leave`, and what
+ * it waits for has one `limit` in all, which only a test of that gives.
  */
 export class Server {
   observed = [];
   transports = [];
 
-  constructor(url, { http2 = false, unseen = false } = {}) {
+  constructor(url, { http2 = false, unseen = false, limit } = {}) {
     this.url = url;
     this.unseen = unseen;
+    this.limit = limit;
     if (http2) this.connection = new Connection(url);
   }
 
+  /** Begins a test. */
+  enter() {
+    this.guard = new Guard(this.limit);
+  }
+
   async #ask(path, options) {
-    return bounded(path, async (signal) => {
+    return this.guard.wait(`answer to ${path}`, async (signal) => {
       const response = await fetch(this.url() + path, { ...options, signal });
       const text = await response.text();
       if (!response.ok) throw new Error(`${path}: status ${response.status}`);
@@ -136,14 +135,18 @@ export class Server {
     return Number(await this.#ask("/busy"));
   }
 
-  /** Waits until `done` gives something else than `undefined`, for a bounded number of turns. */
-  async until(what, done, turns = TURNS) {
-    for (let turn = 0; turn < turns; turn++) {
-      const found = await done();
-      if (found !== undefined) return found;
-      await this.running("nothing");
-    }
-    throw new Error(`there is still no ${what}`);
+  /**
+   * Waits until `done` gives something else than `undefined`. It asks again after each
+   * answer of the server, so that both have a turn.
+   */
+  async until(what, done) {
+    return this.guard.wait(what, async (signal) => {
+      while (!signal.aborted) {
+        const found = await done();
+        if (found !== undefined) return found;
+        await this.running("nothing");
+      }
+    });
   }
 
   async untilRunning(gate, count) {
@@ -153,15 +156,8 @@ export class Server {
   }
 
   /** What a promise of the client gives. */
-  async settled(promise, turns) {
-    let outcome;
-    promise.then(
-      (value) => (outcome = { value }),
-      (error) => (outcome = { error }),
-    );
-    const { value, error } = await this.until("answer to the client", async () => outcome, turns);
-    if (error) throw error;
-    return value;
+  async settled(promise) {
+    return this.guard.wait("answer to the client", () => promise);
   }
 
   /**
@@ -204,7 +200,7 @@ export class Server {
           let copy;
           [body, copy] = body.tee();
           request.received = "";
-          request.answer = read(copy, request);
+          request.answer = this.guard.wait("end of the answer", () => read(copy, request));
           // It is awaited by a test that wants it, and fails if the client leaves.
           request.answer.catch(() => {});
         }
@@ -273,6 +269,7 @@ export class Server {
   leave() {
     for (const results of this.observed.splice(0)) results.stop();
     for (const transport of this.transports.splice(0)) transport.terminate();
+    this.guard.end();
   }
 }
 
@@ -307,6 +304,8 @@ async function read(body, request) {
 class Results {
   /** What the client has given and no test has taken yet. */
   waiting = [];
+  /** Tells `next` that there is something. */
+  #came = () => {};
 
   constructor(server, observable, leaveAtEnd) {
     this.server = server;
@@ -314,17 +313,30 @@ class Results {
       next: (result) => {
         // The state before there is an answer.
         if (result.loading && result.data === undefined) return;
-        this.waiting.push(result);
+        this.#add(result);
         if (leaveAtEnd && !result.loading) this.stop();
       },
-      error: (error) => this.waiting.push({ thrown: error }),
-      complete: () => this.waiting.push({ ended: true }),
+      error: (error) => this.#add({ thrown: error }),
+      complete: () => this.#add({ ended: true }),
     });
+  }
+
+  #add(result) {
+    this.waiting.push(result);
+    this.#came();
+  }
+
+  /** The next thing that the client gives, also an error or the end. */
+  async take() {
+    await this.server.guard.wait("next result", async () => {
+      while (this.waiting.length === 0) await new Promise((resolve) => (this.#came = resolve));
+    });
+    return this.waiting.shift();
   }
 
   /** The next result, whatever it is. */
   async next() {
-    const result = await this.server.until("next result", async () => this.waiting.shift());
+    const result = await this.take();
     if (result.thrown) throw result.thrown;
     return result;
   }

@@ -17,14 +17,15 @@
 // Each server is built with the feature `incremental-delivery` and without it. What needs
 // no `@defer` holds for both. The cases hold again over HTTP/2, on one connection.
 //
-// No test waits for time to pass. A resolver waits at a gate, `{name}-{id of the object}`,
-// until the test opens it, so a test decides what the server has and what it has not.
-// A name is used by one test only, as a gate stays open.
+// No test waits for time to pass, or fails because something is slow: it waits for what it is
+// about, and `guard.js` ends one that hangs. A resolver waits at a gate, `{name}-{id of the
+// object}`, until the test opens it, so a test decides what the server has and what it has
+// not. A name is used by one test only, as a gate stays open.
 
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createServer } from "node:net";
-import { after, afterEach, before, describe, test } from "node:test";
+import { after, afterEach, before, beforeEach, describe, test } from "node:test";
 
 import { clientBehaviour } from "./cases/client.js";
 import { errors } from "./cases/errors.js";
@@ -39,11 +40,7 @@ import { text } from "./cases/text.js";
 import { uploadBytes, uploads, uploadsInParts } from "./cases/uploads.js";
 import { values } from "./cases/values.js";
 import { webSockets, webSocketsWhole } from "./cases/websockets.js";
-import { startClock, stopClock } from "./clock.js";
 import { Program, Server, build } from "./server.js";
-
-before(startClock);
-after(stopClock);
 
 const SERVERS = [
   ["graphql-turbo-axum", "apollo"],
@@ -70,6 +67,7 @@ function serve(name, [integration, example], options, args, cases, transport) {
     for (const schema of ["static", "dynamic"]) {
       describe(`${schema} schema`, () => {
         const server = new Server(() => `${program.url}/${schema}`, transport);
+        beforeEach(() => server.enter());
         afterEach(() => server.leave());
         after(() => server.connection?.close());
         for (const hold of cases) hold(server);
@@ -92,18 +90,30 @@ for (const [integration, example] of SERVERS) {
 serve("actix-web with half-closed connections", SERVERS[1], {}, ["--half-closed"], [withHalfClosed]);
 
 describe("what is not there does not hang", () => {
+  // What is waited for never comes, so any time is enough.
+  const limit = 100;
+
   test("a server that says nothing", async () => {
     const sockets = [];
     const mute = createServer((socket) => sockets.push(socket)).listen(0, "127.0.0.1");
     await once(mute, "listening");
-    const server = new Server(() => `http://127.0.0.1:${mute.address().port}`);
-    await assert.rejects(server.running("nothing"), /there is no answer: \/running\/nothing/);
+    const never = { subscribe: () => ({ unsubscribe() {} }) };
+    const server = new Server(() => `http://127.0.0.1:${mute.address().port}`, { limit });
+    server.enter();
+    const missing = [
+      [server.running("nothing"), /there is still no answer to \/running\/nothing/],
+      [server.untilRunning("nothing", 1), /there is still no count of 1 at nothing/],
+      [server.settled(new Promise(() => {})), /there is still no answer to the client/],
+      [server.results(never).next(), /there is still no next result/],
+    ];
+    await Promise.all(missing.map(([waited, message]) => assert.rejects(waited, message)));
+    server.leave();
     for (const socket of sockets) socket.destroy();
     mute.close();
   });
 
   test("a program without a port", async () => {
-    const start = Program.start(process.execPath, ["-e", "process.stdin.resume()"]);
-    await assert.rejects(start, /has no port/);
+    const start = Program.start(process.execPath, ["-e", "process.stdin.resume()"], limit);
+    await assert.rejects(start, /there is still no port/);
   });
 });

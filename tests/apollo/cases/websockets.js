@@ -9,7 +9,7 @@ import { test } from "node:test";
 import { CombinedGraphQLErrors, gql } from "@apollo/client";
 
 import { Proxy } from "../proxy.js";
-import { TURNS_TO_END, plain } from "../server.js";
+import { plain } from "../server.js";
 
 const TICKS = gql`subscription ($gate: String!, $to: Int!) { ticks(gate: $gate, to: $to) { id name } }`;
 const WHO = gql`{ who }`;
@@ -23,11 +23,11 @@ export function webSockets(server) {
   const context = { queryDeduplication: false };
   const ticks = (client, gate, to) =>
     server.subscribe(client, TICKS, { variables: { gate, to }, context });
-  const query = async (client, query, turns) => {
-    const { data } = await server.settled(client.query({ query, fetchPolicy: "no-cache" }), turns);
+  const query = async (client, query) => {
+    const { data } = await server.settled(client.query({ query, fetchPolicy: "no-cache" }));
     return plain(data);
   };
-  const closed = (socket) => server.until("end of the socket", async () => socket.closed, TURNS_TO_END);
+  const closed = (socket) => server.until("end of the socket", async () => socket.closed);
   /** The code of the one error that a subscription ends with. */
   const refusal = async (results) => {
     const events = await results.events();
@@ -37,7 +37,7 @@ export function webSockets(server) {
   };
   /** The error that a subscription ends with when its socket does. */
   const failure = async (results) => {
-    const last = await server.until("error", async () => results.waiting.shift(), TURNS_TO_END);
+    const last = await results.take();
     return String(last.thrown ?? last.error);
   };
 
@@ -82,7 +82,7 @@ export function webSockets(server) {
   test("a client that is refused, and tries again with something else", async () => {
     const params = [{ refuse: true }, { name: "Grace" }];
     const { client, sockets } = server.socketClient({ connectionParams: () => params.shift() });
-    assert.deepEqual(await query(client, WHO, TURNS_TO_END), { who: "Grace" });
+    assert.deepEqual(await query(client, WHO), { who: "Grace" });
     assert.equal(sockets.length, 2);
     assert.equal(sockets[0].closed, 4403);
   });

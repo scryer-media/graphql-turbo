@@ -168,7 +168,7 @@ export function subscriptions(server) {
     // It gets what was on the way, and then hears that this was not all.
     release();
     let last;
-    do last = await server.until("end", async () => results.waiting.shift());
+    do last = await results.take();
     while (last.data);
     assert.ok(last.thrown || last.error, JSON.stringify(last));
   });
