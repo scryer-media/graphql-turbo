@@ -27,14 +27,14 @@ use graphql_turbo::{
     Subscription, Value,
     http::{
         DEFAULT_CONNECTION_INIT_TIMEOUT, DEFAULT_KEEPALIVE_INTERVAL, DEFAULT_WRITE_TIMEOUT,
-        HttpResponse, IncomingRequest, MultipartResponseOptions, OriginPolicy, RequestHead,
-        RequestOptions, ResponseBody, WebSocketConnection, WebSocketOptions, WebSocketProtocols,
-        WebSocketRefusal, WebSocketShutdown, WsCloseCode, WsClosed, WsFrame, WsMessage,
-        WsTransport,
+        HttpResponse, IncomingRequest, MultipartResponseOptions, OriginPolicy, RequestBody,
+        RequestHead, RequestOptions, ResponseBody, RestOfBody, WebSocketConnection,
+        WebSocketOptions, WebSocketProtocols, WebSocketRefusal, WebSocketShutdown, WsCloseCode,
+        WsClosed, WsFrame, WsMessage, WsTransport,
     },
     runtime::{TokioSpawner, TokioTimer},
 };
-use tokio::{task::JoinHandle, time::Instant};
+use tokio::{sync::oneshot, task::JoinHandle, time::Instant};
 
 const PROTOCOLS: [WebSocketProtocols; 2] = [
     WebSocketProtocols::GraphQLWS,
@@ -1091,4 +1091,105 @@ async fn a_body_is_only_read_if_it_is_needed() {
         refusal.error,
         ParseRequestError::InvalidBodyEncoding
     ));
+}
+
+/// A body that says when it is dropped, and how many pieces were taken of it.
+fn watched(
+    pieces: impl Stream<Item = &'static [u8]> + Send + 'static,
+) -> (RequestBody, Arc<AtomicUsize>, oneshot::Receiver<()>) {
+    let (dropped, is_dropped) = oneshot::channel::<()>();
+    let taken = Arc::new(AtomicUsize::new(0));
+    let count = taken.clone();
+    let body = pieces.map(move |piece| {
+        let _ = &dropped;
+        count.fetch_add(1, Ordering::SeqCst);
+        Ok(Bytes::from_static(piece))
+    });
+    (body.boxed(), taken, is_dropped)
+}
+
+fn discard(rest: RestOfBody) {
+    rest.discard(TokioSpawner::default(), TokioTimer::default());
+}
+
+/// Refused for its type, and for its length.
+const REFUSED: [(&str, &[u8], u16); 2] = [
+    ("text/plain", b"x", 415),
+    ("application/json", &[b' '; 1_001], 413),
+];
+
+/// The status that a request with this body is refused with.
+async fn refuse(content_type: &str, body: RequestBody) -> u16 {
+    let headers = [("content-type", content_type)];
+    let options = RequestOptions::default().max_json_size(1_000);
+    let request = IncomingRequest::with_rest(&head("POST", "", headers), options, || body, discard);
+    let refusal = match request {
+        Ok(request) => request.batch().await.err(),
+        Err(refusal) => Some(refusal),
+    };
+    refusal.unwrap().to_http().status().as_u16()
+}
+
+/// Neither a client that is silent nor one that sends a byte now and then is waited for any
+/// longer than the others, and the answer waits for none of them.
+#[tokio::test(start_paused = true)]
+async fn the_rest_of_a_refused_body_is_read_for_10_seconds() {
+    let slow = || {
+        stream::repeat(&b"x"[..]).then(|byte| async move {
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            byte
+        })
+    };
+    for (content_type, first, status) in REFUSED {
+        for (more, pieces) in [(stream::pending().boxed(), 1), (slow().boxed(), 4)] {
+            let (body, taken, dropped) = watched(stream::iter([first]).chain(more));
+            let start = Instant::now();
+            assert_eq!(refuse(content_type, body).await, status);
+            assert_eq!(start.elapsed(), Duration::ZERO);
+            assert!(dropped.await.is_err());
+            assert_eq!(start.elapsed().as_secs(), 10, "{status}");
+            assert_eq!(taken.load(Ordering::SeqCst), pieces, "{status}");
+        }
+    }
+}
+
+/// As much as a body may have that is not refused.
+#[tokio::test(start_paused = true)]
+async fn the_rest_of_a_refused_body_has_a_limit() {
+    for (content_type, first, status) in REFUSED {
+        let rest = stream::repeat(&b"0123456789"[..]);
+        let (body, taken, dropped) = watched(stream::iter([first]).chain(rest));
+        let start = Instant::now();
+        assert_eq!(refuse(content_type, body).await, status);
+        assert!(dropped.await.is_err());
+        assert_eq!(start.elapsed(), Duration::ZERO);
+        // 1,000 bytes, and the piece that is too much. What was read before the request was
+        // refused does not count.
+        let most = 1 + 1_000 / 10 + 1;
+        let taken = taken.load(Ordering::SeqCst);
+        assert!((most - 1..=most).contains(&taken), "{status}: {taken}");
+    }
+}
+
+/// There is nothing to do for a request that is not refused, nor for one that is refused
+/// when all of its body is there.
+#[tokio::test]
+async fn only_the_rest_of_a_refused_body_is_read() {
+    let json = [("content-type", "application/json")];
+    let never: fn(RestOfBody) = |_| panic!("there is nothing left");
+    for (method, body, is_refused) in [
+        ("POST", r#"{"query":"{ value }"}"#, false),
+        ("POST", r#"{"query":"{ value }""#, true),
+        ("PUT", "", true),
+    ] {
+        let pieces = || stream::iter([Ok(body.into())]).boxed();
+        let options = RequestOptions::default();
+        let request = IncomingRequest::with_rest(&head(method, "", json), options, pieces, never);
+        let request = async { request?.batch().await }.await;
+        assert_eq!(request.is_err(), is_refused, "{method} {body}");
+    }
+    let get = head("GET", "query=%7Bvalue%7D", json);
+    let body = || panic!("the body is read");
+    let request = IncomingRequest::with_rest(&get, RequestOptions::default(), body, never);
+    assert!(request.is_ok());
 }

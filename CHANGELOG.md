@@ -401,6 +401,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- axum: a client that still sends the body of a request when it is refused gets the answer,
+  for example status 413 for a body that is too long, or 415 for a wrong content type. With
+  HTTP/1 the connection was closed at once, so the client could see a broken connection
+  instead. Now the rest of the body is read and dropped while the answer is sent, and the
+  connection can be used again. That ends after 10 seconds, or after as many more bytes as a
+  body may have by `max_json_size`, or by `max_upload_size` for a form. The connection is
+  closed then. `http::IncomingRequest::with_rest` and `http::RestOfBody` do the same for an
+  integration of another server.
 - A `OneofObject` with a type parameter and no `concrete` compiles.
 - With `ValidationMode::Fast`, a string that a query has for an argument is no value of an
   enum, as the specification has it: `side(of: "LEFT")` is an error, and `side(of: LEFT)` is
