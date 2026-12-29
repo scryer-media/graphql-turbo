@@ -209,6 +209,8 @@ struct Outgoing {
     message: Option<WsMessage>,
     /// Whether the last message is not out yet, or an answer of the server itself.
     is_sending: bool,
+    /// Whether it had to wait, which says that the client took something once it is out.
+    has_waited: bool,
     /// Runs while the message has to wait.
     timeout: Option<Interval>,
     /// Kept once a message had to wait.
@@ -445,12 +447,15 @@ impl Outgoing {
         if !self.is_sending {
             return Poll::Ready(Ok(Sent::AtOnce));
         }
-        let has_waited = self.timeout.as_ref().is_some_and(Interval::is_running);
-        if !has_waited {
+        let has_waited = std::mem::replace(&mut self.has_waited, true);
+        if !has_waited || self.timeout.is_none() {
             // Nearly every message goes out at once, so there is no more to do for one.
             let sent = self.send(transport, cx);
             if sent.is_ready() || self.timeout.is_none() {
-                return sent.map_ok(|()| Sent::AtOnce);
+                return sent.map_ok(|()| match has_waited {
+                    true => Sent::AfterAWait,
+                    false => Sent::AtOnce,
+                });
             }
         }
 
@@ -491,6 +496,7 @@ impl Outgoing {
         }
         ready!(transport.poll_flush(cx))?;
         self.is_sending = false;
+        self.has_waited = false;
         Poll::Ready(Ok(()))
     }
 }

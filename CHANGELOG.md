@@ -410,6 +410,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `http::WebSocketConnection` calls `WsTransport::poll_flush` after each `WsFrame::Alive`,
   before it reads the next frame. An integration of a server that answers ping frames itself
   returns `Alive` for each of them.
+- With `write_timeout(None)` a WebSocket client that took a message slowly counts as one that
+  is there, as it does with a timeout. It could be closed with the code 3008 before it had
+  any time to answer.
 - axum: a client that still sends the body of a request when it is refused gets the answer,
   for example status 413 for a body that is too long, or 415 for a wrong content type. With
   HTTP/1 the connection was closed at once, so the client could see a broken connection

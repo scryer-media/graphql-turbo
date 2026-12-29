@@ -504,6 +504,35 @@ async fn a_client_that_takes_a_message_slowly_stays() {
     }
 }
 
+/// A client that took a message after a long time gets the time to say something, whether or
+/// not there is a limit for how long it can take nothing.
+#[tokio::test(start_paused = true)]
+async fn a_client_that_took_a_message_late_is_not_silent() {
+    let interval = DEFAULT_KEEPALIVE_INTERVAL;
+    for timeout in [None, Some(interval * 20)] {
+        for protocol in PROTOCOLS {
+            let options = WebSocketOptions::default().write_timeout(timeout);
+            let connection = WebSocketConnection::new(schema(), protocol).options(&options);
+            let mut client = Client::connect(connection);
+            client.send(INIT);
+            assert_eq!(client.text().await, ACK);
+            // The last question before the server gives up is what waits.
+            tokio::time::sleep(interval - Duration::from_secs(1)).await;
+            client.gate.shut();
+            tokio::time::sleep(interval * 10).await;
+            client.gate.open();
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            client.send(&subscribe(protocol, 1, "{ value }"));
+            loop {
+                match client.next().await {
+                    WsMessage::Text(text) if text.contains(r#""data":{"value":1}"#) => break,
+                    message => assert!(!matches!(message, WsMessage::Close(..)), "{message:?}"),
+                }
+            }
+        }
+    }
+}
+
 /// How many operations there are is up to the mode: that of the connection, or else that
 /// of the schema.
 #[tokio::test(start_paused = true)]
