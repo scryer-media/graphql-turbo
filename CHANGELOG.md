@@ -2202,7 +2202,8 @@ What a crate that uses the library has to change:
 - The types of a dynamic schema have what attributes say in a static one:
   - `InputValue::validator`, with the functions of `validators` and their codes, or
     a function of your own. `InputObject::validator` checks an object as a whole.
-  - `InputValue::process_with` and `InputValue::secret`.
+  - `InputValue::process_with` and `InputValue::secret`. As in the attributes, the default
+    of an argument is processed, and that of a field of an input object is not.
   - `guard` and `complexity` of `Field` and `SubscriptionField`.
   - `cache_control` of `Object` and `Field`, and `SchemaBuilder::default_max_age`.
   - `visible` of each type, field, argument, input field, enum value and

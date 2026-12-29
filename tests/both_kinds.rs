@@ -3054,6 +3054,28 @@ mod others {
     }
 
     #[tokio::test]
+    async fn a_default_is_processed_only_for_an_argument() {
+        for (query, expected) in [
+            ("{ text }", r#"{"data":{"text":"a"}}"#),
+            (r#"{ text(of: " b ") }"#, r#"{"data":{"text":"b"}}"#),
+            (
+                r#"{ texts(of: { b: " b " }) }"#,
+                r#"{"data":{"texts":" a |b|[1, 2]"}}"#,
+            ),
+            (
+                r#"{ texts(of: { a: " c ", b: "", numbers: [] }) }"#,
+                r#"{"data":{"texts":"c||[]"}}"#,
+            ),
+        ] {
+            for (kind, schema) in schemas() {
+                let response = schema.execute(Request::new(query)).await;
+                let written = serde_json::to_string(&response).unwrap();
+                assert_eq!(written, expected, "{kind}: {query}");
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn a_field_may_have_a_narrower_type_than_that_of_the_interface() {
         const QUERY: &str = "{ parent { child { __typename id } ... on Tree { leaf: child { ... on Node { id } } } } }";
         for (kind, schema) in schemas() {

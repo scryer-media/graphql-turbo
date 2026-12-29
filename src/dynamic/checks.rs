@@ -110,6 +110,15 @@ pub(crate) enum Part {
     Item,
 }
 
+/// Which steps are taken.
+#[derive(Clone, Copy)]
+pub(crate) enum Taken {
+    All,
+    /// Those that check. A field of an input object has these for its default, which is
+    /// not processed.
+    Checks,
+}
+
 /// What is done with a value that is of its type, in this order.
 #[derive(Default)]
 pub(crate) struct Steps(Vec<Step>);
@@ -149,6 +158,7 @@ impl Steps {
         &self,
         value: &mut Supplied<'_>,
         made: &mut Option<Value>,
+        taken: Taken,
         type_name: &dyn Fn(Part) -> Cow<'static, str>,
     ) -> Result<(), Box<InputErrorParts>> {
         for step in &self.0 {
@@ -159,6 +169,9 @@ impl Steps {
             match step {
                 _ if matches!(current, Value::Null) => {}
                 Step::Process(process) => {
+                    if let Taken::Checks = taken {
+                        continue;
+                    }
                     process(made.get_or_insert_with(|| value.take().unwrap_or_default()));
                 }
                 Step::Validate(check) => {

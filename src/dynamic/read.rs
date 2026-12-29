@@ -12,7 +12,7 @@ use graphql_turbo_value::Value as WrittenValue;
 
 use super::{
     InputObject, InputValue, Type, TypeRef, Types,
-    checks::{Part, Steps},
+    checks::{Part, Steps, Taken},
 };
 use crate::{
     Context, Name, Number, Positioned, ServerResult, Value,
@@ -197,7 +197,9 @@ impl Reader<'_> {
         if let Some(default) = &definition.default_value {
             let charged = value.spend_value(default)?;
             let mut value = Supplied::new(Source::Lent(default), value.values(), charged);
-            let made = self.of_schema().given(definition, &mut value)?;
+            let made = self
+                .of_schema()
+                .read(definition, &mut value, Taken::Checks)?;
             return Ok(made.or_else(|| value.take()));
         }
         match &definition.ty {
@@ -210,11 +212,15 @@ impl Reader<'_> {
     }
 
     fn given(self, definition: &InputValue, value: &mut Supplied<'_>) -> Read {
+        self.read(definition, value, Taken::All)
+    }
+
+    fn read(self, definition: &InputValue, value: &mut Supplied<'_>, taken: Taken) -> Read {
         let read = self.value(&definition.ty, value);
         if definition.steps.is_empty() && read.is_ok() {
             return read;
         }
-        take_steps(&definition.steps, value, read, &|part| match part {
+        take_steps(&definition.steps, value, read, taken, &|part| match part {
             Part::Whole => name_without(&definition.ty),
             Part::Item => name_of_item(&definition.ty),
         })
@@ -407,7 +413,7 @@ impl Reader<'_> {
         if object.steps.is_empty() {
             return made;
         }
-        take_steps(&object.steps, value, made, &|_| {
+        take_steps(&object.steps, value, made, Taken::All, &|_| {
             object.name.to_string().into()
         })
     }
@@ -605,11 +611,12 @@ fn take_steps(
     steps: &Steps,
     value: &mut Supplied<'_>,
     read: Read,
+    taken: Taken,
     type_name: &dyn Fn(Part) -> Cow<'static, str>,
 ) -> Read {
     let mut made = read?;
     if !steps.is_empty() {
-        steps.run(value, &mut made, type_name)?;
+        steps.run(value, &mut made, taken, type_name)?;
     }
     Ok(made)
 }
