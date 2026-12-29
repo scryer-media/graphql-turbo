@@ -370,17 +370,20 @@ impl QueryEnv {
         let (counters, is_event) = (self.counters(), self.1.is_some());
         self.answer()
             .finish(response, uncounted, counters, limits, operation, is_event);
+        let Some(seldom) = self.seldom.as_deref() else {
+            return;
+        };
         // More comes after it, so whoever runs the operation knows when to tell.
         #[cfg(feature = "incremental-delivery")]
-        if self.later().is_some() {
+        if seldom.later.is_some() {
             return;
         }
-        if let Some(used) = self.limits_used() {
+        if let Some(used) = &seldom.limits_used {
             self.tell_limits_used(used);
         }
     }
 
-    #[inline]
+    #[cfg(feature = "incremental-delivery")]
     fn limits_used(&self) -> Option<&LimitsUsed> {
         self.seldom.as_deref()?.limits_used.as_deref()
     }
