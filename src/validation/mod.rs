@@ -225,8 +225,11 @@ pub(crate) fn check_rules(
                 .with(rules::NoFragmentCycles)
                 .with(rules::SingleRootField::default())
                 .with(rules::UploadFile);
+            // The labels have a limit, which is one for any document.
             #[cfg(feature = "incremental-delivery")]
-            let mut visitor = visitor.with(rules::IncrementalOperations::default());
+            let mut visitor = visitor
+                .with(rules::IncrementalOperations::default())
+                .with(rules::IncrementalDirectives::default());
             visit(&mut visitor, &mut ctx, doc);
         }
     }

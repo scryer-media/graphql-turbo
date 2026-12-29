@@ -1663,14 +1663,19 @@ fn operations_that_cannot_have_parts() {
 
 #[test]
 fn the_rules_for_labels_and_lists() {
-    let schema = schema();
-    let error = |query: &str| {
+    let of_mode = |mode| {
+        let schema = Schema::build(Query(Gates::default()), EmptyMutation, EmptySubscription);
+        schema.validation_mode(mode).finish().unwrap()
+    };
+    let error = |schema: &Schema<_, _, _>, query: &str| {
         let all: Vec<_> = now(schema
             .execute_stream(Request::new(query).accept_parts())
             .collect());
         assert_eq!(all.len(), 1, "{query}");
         text(&all[0])
     };
+    let schema = of_mode(ValidationMode::Strict);
+    let fast = of_mode(ValidationMode::Fast);
     for (query, message) in [
         (
             r#"{ node(id: 1) { ... @defer(label: "a") { id } } nums(count: 1) @stream(label: "a") }"#,
@@ -1684,6 +1689,13 @@ fn the_rules_for_labels_and_lists() {
             "{ node(id: 1) @stream { id } }",
             r#"\"@stream\" is only allowed on a field that is a list."#,
         ),
+    ] {
+        for schema in [&schema, &fast] {
+            let error = error(schema, query);
+            assert!(error.contains(message), "{error}");
+        }
+    }
+    for (query, message) in [
         // A list is streamed once, even if both say the same.
         (
             "{ nums(count: 1) @stream nums(count: 1) @stream }",
@@ -1694,7 +1706,7 @@ fn the_rules_for_labels_and_lists() {
             "one of them is streamed",
         ),
     ] {
-        let error = error(query);
+        let error = error(&schema, query);
         assert!(error.contains(message), "{error}");
     }
     // One field in a fragment that is spread twice is no other field.
@@ -2781,13 +2793,18 @@ async fn a_label_has_a_length() {
         let query = format!("{{ ... @defer(label: \"{label}\") {{ nodes(count: 1) {{ id }} }} }}");
         Request::new(query).limit_mode(mode)
     };
-    for (max_bytes, longest) in [(None, 1_024), (Some(4), 4)] {
+    let modes = [ValidationMode::Strict, ValidationMode::Fast];
+    let limits = [(None, 1_024), (Some(4), 4)];
+    for (validation, (max_bytes, longest)) in modes
+        .into_iter()
+        .flat_map(|mode| limits.map(|limit| (mode, limit)))
+    {
         let gates = Gates::default();
         let mut schema = Schema::build(Query(gates), EmptyMutation, EmptySubscription);
         if let Some(max_bytes) = max_bytes {
             schema = schema.limit_label_bytes(max_bytes);
         }
-        let schema = schema.finish().unwrap();
+        let schema = schema.validation_mode(validation).finish().unwrap();
         let strict = schema.execute(of(longest, LimitMode::Strict)).await;
         assert!(strict.is_ok(), "{:?}", strict.errors);
         for (mode, is_ok) in [(LimitMode::Strict, false), (LimitMode::SafeMax, true)] {
