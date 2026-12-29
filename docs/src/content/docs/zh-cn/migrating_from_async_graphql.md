@@ -3706,7 +3706,7 @@ assert_eq!(data["version"], Value::from("1.0"));
 - [错误的错误码](error_handling.md)：`Error::coded` 为错误设置错误码，`SchemaBuilder::map_errors` 在发送之前处理每个错误一次，可以隐藏内部错误的文字或记录日志。
 - `RequestOptions` 和 `MultipartOptions` 把请求的所有限制放在一处，用于 [axum](integrations_to_axum.md) 和 [actix-web](integrations_to_actix_web.md)。
 - `Lookahead::on::<T>()` 和 `Lookahead::for_type` 询问对[接口或联合](context.md#接口和联合)中某一个类型选择了什么。不使用它们时，`look_ahead` 仍然对任意类型回答，因此据此加载数据的解析函数可能读取多于请求所需的内容。
-- [条件 GET 请求](http_requests.md#请求有变化的内容)：设置 `RequestOptions::conditional_get(true)` 后，响应带有 `ETag`，已经有该响应的客户端得到状态 304。
+- [条件 GET 请求](cache_control.md#条件请求)：设置 `RequestOptions::conditional_get(true)` 后，响应带有 `ETag`，已经有该响应的客户端得到状态 304。
 - `Extension::wants` 和 `Extension::has_resolve` 说明哪些字段会通知[扩展](extensions.md)。通知得少的扩展开销也小。
 - 特性 `sonic-rs`。无论选择哪个引擎，响应都由本库自己写出，所以差别在于读取：请求体、变量和 JSON 标量。对于读取大量此类内容的服务器可能有好处，对于小的查询差别很小。请用你自己的请求测量。如果 `axum` 启用了特性 `json`，仍会构建 `serde_json`；使用 `actix-web` 时总会构建。
 - 特性 `hash-rapidhash` 和 `hash-siphash`。默认是 foldhash，速度快，并且每个进程使用随机种子。如果你的规范要求使用标准库的哈希算法，请选择 `hash-siphash`。
