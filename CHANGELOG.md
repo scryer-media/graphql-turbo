@@ -13,6 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   kinds of schema. They were in the order of the builder in a dynamic schema, and in that of
   the enum for the objects that a `#[derive(Interface)]` has itself. Those of a union are
   still in the order in which it has them.
+- `process_with` is only called for a value that the request has, on an argument as on a field
+  of an input object, and in a dynamic schema as in one of Rust types. The default of an
+  argument was processed too, and so was the `None` of one that is left out. Write a default
+  as the resolver is to have it. Validators still check defaults.
 - `http::parse_query_string` takes the `RequestOptions` as its second argument.
 - The text of `ParseRequestError::Io`, which is also the message for the client, is "The body of
   the request did not come whole". The `io::Error` is the `source` of the error.
@@ -2206,8 +2210,7 @@ What a crate that uses the library has to change:
 - The types of a dynamic schema have what attributes say in a static one:
   - `InputValue::validator`, with the functions of `validators` and their codes, or
     a function of your own. `InputObject::validator` checks an object as a whole.
-  - `InputValue::process_with` and `InputValue::secret`. As in the attributes, the default
-    of an argument is processed, and that of a field of an input object is not.
+  - `InputValue::process_with` and `InputValue::secret`.
   - `guard` and `complexity` of `Field` and `SubscriptionField`.
   - `cache_control` of `Object` and `Field`, and `SchemaBuilder::default_max_age`.
   - `visible` of each type, field, argument, input field, enum value and

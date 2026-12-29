@@ -264,7 +264,7 @@ pub async fn an_argument_of_a_directive_is_processed_and_checked() {
 
     #[Directive(location = "Field")]
     fn suffix(
-        #[graphql(process_with = "trim", validator(max_length = 2))] text: String,
+        #[graphql(default = " d", process_with = "trim", validator(max_length = 2))] text: String,
     ) -> impl CustomDirective {
         Suffix(text)
     }
@@ -286,6 +286,12 @@ pub async fn an_argument_of_a_directive_is_processed_and_checked() {
     assert_eq!(
         response.into_result().unwrap().data,
         value!({ "value": "abc" })
+    );
+    // A default is not processed.
+    let response = schema.execute("{ value @suffix }").await;
+    assert_eq!(
+        response.into_result().unwrap().data,
+        value!({ "value": "a d" })
     );
     let errors = schema
         .execute(r#"{ value @suffix(text: " bcd") }"#)

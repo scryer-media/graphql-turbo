@@ -130,15 +130,14 @@ struct Reader<'a> {
 }
 
 impl Reader<'_> {
-    /// An argument, or its default if it is left out. `read` is what is done with a value
-    /// that is there.
+    /// An argument, or its default if it is left out. `read` is what is done with either.
     #[inline]
     fn argument<'v>(
         self,
         definition: &'v InputValue,
         (from, charged): (Source<'v>, Charged),
         values: &Values<'_>,
-        read: impl Fn(Self, &InputValue, &mut Supplied<'_>) -> Read,
+        read: impl Fn(Self, &InputValue, &mut Supplied<'_>, Taken) -> Read,
     ) -> Result<Option<Cow<'v, Value>>, Box<InputErrorParts>> {
         let (from, default) = match (from, &definition.default_value) {
             (Source::Absent, Some(default)) => (Source::Lent(default), Some(default)),
@@ -156,14 +155,14 @@ impl Reader<'_> {
             match default {
                 // The schema has it, and it counts once it is copied.
                 Some(default) => {
-                    let made = read(self.of_schema(), definition, &mut value)?;
+                    let made = read(self.of_schema(), definition, &mut value, Taken::Checks)?;
                     if made.is_some() {
                         let _ = value.spend_value(default)?;
                     }
                     made
                 }
                 None if matches!(from, Source::Absent) => self.field(definition, &mut value)?,
-                None => read(self, definition, &mut value)?,
+                None => read(self, definition, &mut value, Taken::All)?,
             }
         };
         Ok(match made {
@@ -189,7 +188,7 @@ impl Reader<'_> {
         if matches!(value.from, Source::Absent) {
             return self.left_out(definition, value);
         }
-        self.given(definition, value)
+        self.given(definition, value, Taken::All)
     }
 
     #[inline(never)]
@@ -199,7 +198,7 @@ impl Reader<'_> {
             let mut value = Supplied::new(Source::Lent(default), value.values(), charged);
             let made = self
                 .of_schema()
-                .read(definition, &mut value, Taken::Checks)?;
+                .given(definition, &mut value, Taken::Checks)?;
             return Ok(made.or_else(|| value.take()));
         }
         match &definition.ty {
@@ -211,11 +210,7 @@ impl Reader<'_> {
         }
     }
 
-    fn given(self, definition: &InputValue, value: &mut Supplied<'_>) -> Read {
-        self.read(definition, value, Taken::All)
-    }
-
-    fn read(self, definition: &InputValue, value: &mut Supplied<'_>, taken: Taken) -> Read {
+    fn given(self, definition: &InputValue, value: &mut Supplied<'_>, taken: Taken) -> Read {
         let read = self.value(&definition.ty, value);
         if definition.steps.is_empty() && read.is_ok() {
             return read;
@@ -228,7 +223,7 @@ impl Reader<'_> {
     }
 
     /// The same without the steps that an argument has as a whole.
-    fn given_whole(self, definition: &InputValue, value: &mut Supplied<'_>) -> Read {
+    fn given_whole(self, definition: &InputValue, value: &mut Supplied<'_>, _taken: Taken) -> Read {
         self.value(&definition.ty, value)
             .map_err(|error| hide_if_secret(definition, error))
     }
@@ -465,7 +460,7 @@ impl Reader<'_> {
                 let error = field.unexpected(name_without(&definition.ty));
                 Err(hide_if_secret(definition, error))
             }
-            false => self.given(definition, &mut field),
+            false => self.given(definition, &mut field, Taken::All),
         };
         let made = made.map_err(|error| in_field(error, definition, object))?;
         if made.is_none() && matches!(value.from, Source::Lent(_)) {

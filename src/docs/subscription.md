@@ -51,7 +51,7 @@ The filter function should be synchronous.
 | validator    | Input value validator *[See also the Book](https://github.com/scryer-media/graphql-turbo/blob/main/docs/src/content/docs/input_value_validators.md)*                       | object      | Y        |
 | visible      | If `false`, it will not be displayed in introspection. *[See also the Book](https://github.com/scryer-media/graphql-turbo/blob/main/docs/src/content/docs/visibility.md).* | bool        | Y        |
 | visible      | Call the specified function. If the return value is `false`, it will not be displayed in introspection.                                         | string      | Y        |
-| process_with | Upon successful parsing, invokes specified function. Its signature must be `fn(&mut T)`.                                                        | code path   | Y        |
+| process_with | Invokes specified function for a value of the request, not for a default. Its signature must be `fn(&mut T)`.                                   | code path   | Y        |
 
 # Examples
 

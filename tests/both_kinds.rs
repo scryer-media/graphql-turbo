@@ -2865,6 +2865,11 @@ mod others {
         *text = text.trim().to_owned();
     }
 
+    /// Has something for `None`, which shows that it is not called without a value.
+    fn trim_or_fill(text: &mut Option<String>) {
+        trim(text.get_or_insert_with(|| "called".to_owned()));
+    }
+
     fn trim_value(value: &mut Value) {
         if let Value::String(text) = value {
             trim(text);
@@ -2930,6 +2935,21 @@ mod others {
             of
         }
 
+        async fn maybe(
+            &self,
+            #[graphql(process_with = "trim_or_fill")] of: Option<String>,
+        ) -> Option<String> {
+            of
+        }
+
+        async fn long(
+            &self,
+            #[graphql(default = " a ", process_with = "trim", validator(max_length = 1))]
+            of: String,
+        ) -> String {
+            of
+        }
+
         async fn parent(&self) -> Parent {
             Tree.into()
         }
@@ -2984,6 +3004,19 @@ mod others {
                 .default_value(" a ")
                 .process_with(trim_value),
         );
+        let maybe = Field::new("maybe", TypeRef::named("String"), |ctx| {
+            FieldFuture::new(async move { Ok(ctx.args.get("of").map(|of| of.as_value().clone())) })
+        })
+        .argument(InputValue::new("of", TypeRef::named("String")).process_with(trim_value));
+        let long = Field::new("long", sure("String"), |ctx| {
+            FieldFuture::new(async move { Ok(Some(ctx.args.try_get("of")?.as_value().clone())) })
+        })
+        .argument(
+            InputValue::new("of", sure("String"))
+                .default_value(" a ")
+                .process_with(trim_value)
+                .validator(|of: &String| max_length(of, 1)),
+        );
         let count = SubscriptionField::new("count", sure("Int"), |ctx| {
             SubscriptionFieldFuture::new(async move {
                 let to = ctx.args.try_get("to")?.i64()?;
@@ -3005,6 +3038,8 @@ mod others {
                 dynamic::Object::new("Query")
                     .field(texts)
                     .field(text)
+                    .field(maybe)
+                    .field(long)
                     .field(Field::new("parent", sure("Parent"), |_| {
                         FieldFuture::Value(Some(FieldValue::owned_any(()).with_type("Tree")))
                     }))
@@ -3055,10 +3090,23 @@ mod others {
     }
 
     #[tokio::test]
-    async fn a_default_is_processed_only_for_an_argument() {
+    async fn only_what_a_request_has_is_processed() {
         for (query, expected) in [
-            ("{ text }", r#"{"data":{"text":"a"}}"#),
+            ("{ text }", r#"{"data":{"text":" a "}}"#),
             (r#"{ text(of: " b ") }"#, r#"{"data":{"text":"b"}}"#),
+            // A default that the request gives a variable is of the request.
+            (
+                r#"query($of: String! = " c ") { text(of: $of) }"#,
+                r#"{"data":{"text":"c"}}"#,
+            ),
+            // Without a value for it the argument is left out.
+            (
+                "query($of: String) { text(of: $of) }",
+                r#"{"data":{"text":" a "}}"#,
+            ),
+            (r#"{ maybe(of: " d ") }"#, r#"{"data":{"maybe":"d"}}"#),
+            ("{ maybe }", r#"{"data":{"maybe":null}}"#),
+            (r#"{ long(of: " e ") }"#, r#"{"data":{"long":"e"}}"#),
             (
                 r#"{ texts(of: { b: " b " }) }"#,
                 r#"{"data":{"texts":" a |b|[1, 2]"}}"#,
