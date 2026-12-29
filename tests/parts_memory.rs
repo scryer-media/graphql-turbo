@@ -195,6 +195,20 @@ fn objects_resolved_together_take_no_more_than_is_counted() {
     ]);
 }
 
+/// Each of the fragments has a list of the groups, and each group one of the fragments.
+#[test]
+fn fragments_with_the_same_fields_take_no_more_than_is_counted() {
+    const FRAGMENTS: usize = 64;
+    // Any two have all but two of these fields together, and each field is a group.
+    let fragments = (0..FRAGMENTS).map(|fragment| {
+        let fields = (0..FRAGMENTS).filter(|field| *field != fragment);
+        let fields: String = fields.map(|field| format!("f{field}: id ")).collect();
+        format!("... @defer {{ {fields} }} ")
+    });
+    let fragments: String = fragments.collect();
+    check(&[&format!("id {fragments}")]);
+}
+
 /// Objects that are resolved together leave their parts for later all or none.
 #[test]
 fn parts_of_objects_resolved_together_stay_or_not() {

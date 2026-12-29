@@ -459,7 +459,7 @@ impl<'a> WriteScope<'a> {
         let Some(later) = &plan.later else {
             return Ok(plan);
         };
-        let bytes = count.saturating_mul(memory_at_least(later.groups.len(), later.labels.len()));
+        let bytes = count.saturating_mul(memory_at_least(later));
         let room = if self.requested().has_room_for(bytes, self.limits()) {
             let room = self.query_env.room_for_parts();
             if later.depth <= room {
@@ -491,8 +491,7 @@ impl<'a> WriteScope<'a> {
         each: usize,
     ) -> Option<HeldMemory<'a>> {
         self.query_env.later.as_ref()?;
-        let groups = |later: &Later| memory_at_least(later.groups.len(), later.labels.len());
-        let each = each + plan.later.as_ref().map_or(0, |later| groups(later));
+        let each = each + plan.later.as_deref().map_or(0, memory_at_least);
         Some(self.requested().hold_all(count.saturating_mul(each)))
     }
 

@@ -26,7 +26,7 @@ use crate::{
     context::QueryEnv,
     delivery::{CompletedPart, DeliveredPart, Delivery, PartContent, PartId, PendingPart},
     hash::HashMap,
-    parser::__private::plan::{Group as PlannedGroup, Origin},
+    parser::__private::plan::{Group as PlannedGroup, Later as PlannedLater, Origin},
     resolver_utils::{
         deferred::key_of,
         stage::{Early, Text},
@@ -62,15 +62,20 @@ const fn segments_of(depth: usize) -> usize {
 }
 
 /// About what the entries for so many groups and fragments of an object take, with paths of
-/// so many bytes.
-const fn memory_of(groups: usize, fragments: usize, path: usize) -> usize {
+/// so many bytes. Each group knows its fragments, and each fragment its groups, so there are
+/// `links` twice.
+const fn memory_of(groups: usize, fragments: usize, links: usize, path: usize) -> usize {
+    // One of the two lists grows.
+    let links = links * 3 * size_of::<u32>();
     groups * (entry::<u32, Group>() + path + size_of::<DueGroup<'_>>())
         + fragments * (entry::<u32, Fragment>() + entry::<Place, u32>() + 2 * path)
+        + links
 }
 
 /// The same before the path is known.
-pub(super) const fn memory_at_least(groups: usize, fragments: usize) -> usize {
-    memory_of(groups, fragments, segments_of(1))
+pub(super) const fn memory_at_least(later: &PlannedLater) -> usize {
+    let (groups, fragments) = (later.groups.len(), later.labels.len());
+    memory_of(groups, fragments, later.links, segments_of(1))
 }
 
 /// A list that is sent bit by bit, which is to be [completed](Self::complete).
@@ -264,7 +269,8 @@ impl Outbox {
             return;
         };
         // What the object counts for its groups ends with it, and this may wait for others.
-        let entries = memory_of(1, group.fragments.len(), size_of_path(&group.path));
+        let fragments = group.fragments.len();
+        let entries = memory_of(1, fragments, fragments, size_of_path(&group.path));
         let held = requested.hold(text + size_of_errors(&errors) + entries);
         group.result = Some(Finished {
             result,
@@ -500,7 +506,8 @@ pub(super) fn note_told<'l>(
     if groups.is_empty() {
         return entry::<u32, Stream>() + path;
     }
-    memory_of(groups.len(), count, path)
+    let links = groups.iter().map(|group| group.fragments.len());
+    memory_of(groups.len(), count, links.sum(), path)
 }
 
 impl Delivery {
