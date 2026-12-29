@@ -17,7 +17,9 @@ use http::{
 
 use super::{
     DEFAULT_KEEPALIVE_INTERVAL, HttpResponse, JsonBody, RequestOptions, RequestRefusal,
-    RequestSource, ResponseFormat, accepts_multipart_mixed, check_request,
+    RequestSource, ResponseFormat,
+    accept::{Form, form},
+    check_request,
     multipart_subscribe::{MIXED_CONTENT_TYPE, mixed_stream},
     parse_query_string, receive_batch_body,
     request_options::text,
@@ -117,8 +119,7 @@ pub enum ResponseBody {
 /// ```
 pub struct IncomingRequest {
     format: ResponseFormat,
-    /// Whether the client takes the responses as the parts of a `multipart/mixed` body.
-    is_mixed: bool,
+    form: Form,
     options: RequestOptions,
     source: Source,
 }
@@ -169,7 +170,7 @@ impl IncomingRequest {
         };
         Ok(Self {
             format,
-            is_mixed: accepts_multipart_mixed(accept()),
+            form: form(accept()),
             options,
             source,
         })
@@ -217,15 +218,18 @@ impl IncomingRequest {
     ///
     /// # Errors
     ///
-    /// As with [`batch`](Self::batch). A list is refused also if the client takes its
-    /// responses as parts, as those of one request are.
+    /// As with [`batch`](Self::batch). A list is refused also if the client wants its
+    /// responses as the events of a subscription.
     pub async fn exchange(self) -> Result<Exchange, RequestRefusal> {
-        if self.is_mixed {
-            let request = self.single().await?;
-            Ok(Exchange(Kind::Mixed(Box::new(request))))
-        } else {
-            Ok(Exchange(Kind::Json(self.batch().await?)))
-        }
+        Ok(Exchange(match self.form {
+            Form::Whole => Kind::Json(self.batch().await?),
+            Form::Events => Kind::Mixed(Box::new(self.single().await?)),
+            #[cfg(feature = "incremental-delivery")]
+            Form::Parts => match self.batch().await? {
+                BatchRequest::Single(request) => Kind::Parts(Box::new(request)),
+                batch @ BatchRequest::Batch(_) => Kind::Json(batch),
+            },
+        }))
     }
 }
 
@@ -253,8 +257,11 @@ pub struct Exchange(Kind);
 
 enum Kind {
     Json(BatchRequest),
-    /// The client takes the responses as the parts of a `multipart/mixed` body.
+    /// See [`Form::Events`].
     Mixed(Box<Request>),
+    /// See [`Form::Parts`].
+    #[cfg(feature = "incremental-delivery")]
+    Parts(Box<Request>),
 }
 
 impl Exchange {
@@ -263,6 +270,8 @@ impl Exchange {
         let (batch, single) = match &mut self.0 {
             Kind::Json(batch) => (Some(batch), None),
             Kind::Mixed(single) => (None, Some(&mut **single)),
+            #[cfg(feature = "incremental-delivery")]
+            Kind::Parts(single) => (None, Some(&mut **single)),
         };
         let batch = batch.into_iter().flat_map(BatchRequest::iter_mut);
         batch.chain(single).map(|request| &mut request.data)
@@ -270,6 +279,13 @@ impl Exchange {
 
     /// Executes it. The response has all that is to be sent: the status, the headers and
     /// the body.
+    ///
+    /// With the feature `incremental-delivery`, a client that prefers
+    /// `multipart/mixed;incrementalSpec=v0.2` to the types of JSON gets what `@defer` and
+    /// `@stream` leave for later in further parts of the body. The response is there with
+    /// the first part, so its headers are those that resolvers set up to then. The body has
+    /// no more than the part that is being sent, and what a later part needs is resolved
+    /// when that part is asked for. Dropping the body ends the operation.
     pub fn execute(
         self,
         executor: impl Executor,
@@ -300,6 +316,8 @@ async fn execute(
                 timer,
             )
         }
+        #[cfg(feature = "incremental-delivery")]
+        Kind::Parts(request) => super::incremental::answer(*request, executor).await,
         Kind::Mixed(request) => {
             // The protocol is that of subscriptions, whose events have a form of their own.
             #[cfg(feature = "incremental-delivery")]
@@ -320,7 +338,7 @@ async fn execute(
     }
 }
 
-fn whole(response: BatchResponse) -> HttpResponse<ResponseBody> {
+pub(super) fn whole(response: BatchResponse) -> HttpResponse<ResponseBody> {
     response.into_http().map(ResponseBody::Full)
 }
 

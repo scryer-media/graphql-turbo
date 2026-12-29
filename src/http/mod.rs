@@ -11,6 +11,8 @@ mod exchange;
 mod format;
 #[cfg(feature = "graphiql")]
 mod graphiql_source;
+#[cfg(feature = "incremental-delivery")]
+mod incremental;
 mod interval;
 pub(crate) mod json_values;
 #[cfg(feature = "multipart")]

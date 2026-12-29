@@ -19,12 +19,22 @@ use crate::{Response, runtime::Timer};
 
 /// The content type of the whole response, with the boundary that is before each part.
 pub(super) const MIXED_CONTENT_TYPE: &str = "multipart/mixed; boundary=graphql";
-/// What the body begins with, unless it has no parts.
-static FIRST_BOUNDARY: Bytes = Bytes::from_static(b"--graphql");
-/// The boundary after a part. A client takes a part as whole once it has read this.
-static BOUNDARY: Bytes = Bytes::from_static(b"\r\n--graphql");
-/// What goes on from a boundary to the text of the next part.
-static PART_HEADER: Bytes = Bytes::from_static(b"\r\nContent-Type: application/json\r\n\r\n");
+
+/// What there is around the parts of a body.
+pub(super) struct Frame {
+    /// What the body begins with.
+    pub(super) first: Bytes,
+    /// The boundary after a part. A client takes a part as whole once it has read this.
+    pub(super) boundary: Bytes,
+    /// What goes on from a boundary to the text of the next part.
+    pub(super) header: Bytes,
+}
+
+static EVENTS: Frame = Frame {
+    first: Bytes::from_static(b"--graphql"),
+    boundary: Bytes::from_static(b"\r\n--graphql"),
+    header: Bytes::from_static(b"\r\nContent-Type: application/json\r\n\r\n"),
+};
 /// What makes a boundary the last one.
 static END: Bytes = Bytes::from_static(b"--\r\n");
 static HEARTBEAT: Bytes = Bytes::from_static(b"{}");
@@ -85,17 +95,25 @@ pub(super) fn mixed_stream<'a>(
         heartbeat: Interval::new(timer, heartbeat_interval),
         is_over: false,
     };
-    let bodies = stream::poll_fn(move |cx| mixed.poll(cx));
-    let mut first = Some(FIRST_BOUNDARY.clone());
+    framed(stream::poll_fn(move |cx| mixed.poll(cx)), &EVENTS)
+}
+
+/// The body with these parts. The next one is only asked for once all of the one before it
+/// was taken.
+pub(super) fn framed<'a>(
+    bodies: impl Stream<Item = Bytes> + Send + 'a,
+    frame: &'static Frame,
+) -> BoxStream<'a, Bytes> {
+    let mut first = Some(frame.first.clone());
     bodies
         .map(Some)
         .chain(stream::once(ready(None)))
         .flat_map(move |body| {
             let rest = match body {
                 Some(body) => [
-                    Some(PART_HEADER.clone()),
+                    Some(frame.header.clone()),
                     Some(body),
-                    Some(BOUNDARY.clone()),
+                    Some(frame.boundary.clone()),
                 ],
                 None => [Some(END.clone()), None, None],
             };
@@ -118,7 +136,7 @@ pub(super) fn mixed_stream<'a>(
 pub fn accepts_multipart_mixed<'a>(accept: impl IntoIterator<Item = &'a str>) -> bool {
     let mut wanted = Wanted::default();
     accept.into_iter().for_each(|value| wanted.read(value));
-    wanted.is_mixed()
+    wanted.wants_events()
 }
 
 /// Check accept is multipart-mixed
