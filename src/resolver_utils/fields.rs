@@ -16,7 +16,7 @@ use graphql_turbo_value::{Key, Mark, Spot, TextRow};
 #[cfg(feature = "dynamic-schema")]
 use crate::resolver_utils::container::OfNames;
 #[cfg(feature = "incremental-delivery")]
-use crate::resolver_utils::later::{Run, early, give, stay_object};
+use crate::resolver_utils::{later::stay_object, pinned::Pinned, stage::leave};
 use crate::{
     Context, ContextSelectionSet, Error, ErrorCode, JsonWriter, Positioned, QueryPathNode,
     ServerError, ServerResult, Value,
@@ -24,6 +24,7 @@ use crate::{
         Ahead, CHARGED_ALONE, Held, Kept,
         side_by_side::{Begun, Children, Next, Order, Siblings, SideBySide, Turn},
     },
+    context::QueryEnv,
     parser::{
         types::{
             Field,
@@ -46,6 +47,7 @@ use crate::{
         pinned::{Lender, Row, TOGETHER_ALL, Together},
         plan::field_path,
         rows::may_batch,
+        stage::{Rests, Stage, Staged, Stays},
         value::{Wrote, write_leaf, write_now, write_view},
     },
     types::introspection_only,
@@ -72,12 +74,16 @@ pub(crate) fn resolve_object<'a>(
     ctx: &'a ContextSelectionSet<'a>,
     object: ObjectRef<'a>,
     root: Option<Root>,
-) -> impl Future<Output = ServerResult<Value>> + Send + 'a {
+) -> Staged<impl Future<Output = ServerResult<Value>> + Send + 'a> {
     #[cfg(feature = "dynamic-schema")]
-    return match object {
-        ObjectRef::Rust(object) => Either::Left(resolve_form::<OfRust, _>(ctx, object, root)),
-        ObjectRef::Named(object) => Either::Right(resolve_form::<OfNames, _>(ctx, object, root)),
-    };
+    return Staged::new(match object {
+        ObjectRef::Rust(object) => {
+            Either::Left(resolve_form::<OfRust, _>(ctx, object, root).inside())
+        }
+        ObjectRef::Named(object) => {
+            Either::Right(resolve_form::<OfNames, _>(ctx, object, root).inside())
+        }
+    });
     #[cfg(not(feature = "dynamic-schema"))]
     {
         let ObjectRef::Rust(object) = object;
@@ -211,8 +217,8 @@ pub(super) fn resolve_form<'a, F: Form, O: Owner + 'a>(
     owner: O,
     object: F::Object<'a>,
     root: Option<Root>,
-) -> impl Future<Output = ServerResult<Value>> + Send + 'a {
-    async move {
+) -> Staged<impl Future<Output = ServerResult<Value>> + Send + 'a> {
+    Staged::new(async move {
         let ctx = owner.ctx();
         let result = match Asked::of::<F>(
             ctx,
@@ -241,7 +247,7 @@ pub(super) fn resolve_form<'a, F: Form, O: Owner + 'a>(
             Err(err) => Err(err),
         };
         owner.end(result)
-    }
+    })
 }
 
 /// Whether an object of which so many fields had to wait is begun without slots: its
@@ -325,18 +331,13 @@ struct LateField<'a> {
     resolver: Resolver<'a>,
 }
 
-/// The place of a field whose text is there, but which is not done.
-#[cfg(feature = "incremental-delivery")]
-const STAYS: usize = usize::MAX;
-
-#[cfg(feature = "incremental-delivery")]
-impl<'a> LateField<'a> {
-    fn stays(resolver: Resolver<'a>) -> Option<Self> {
-        Some(Self {
-            hole: STAYS,
-            resolver,
-        })
-    }
+/// The fields of an object that do not go into its text in their turn.
+#[derive(Default)]
+struct LateFields<'a> {
+    /// Those with a place in the text. `None` for one that is there now.
+    waits: Vec<Option<LateField<'a>>>,
+    /// What is left of fields whose text is there.
+    kept: Rests<'a>,
 }
 
 /// A field that has nothing but a resolver.
@@ -369,31 +370,52 @@ impl<'a> Resolver<'a> {
         &mut self,
         cx: &mut std::task::Context<'_>,
         scope: &WriteScope<'_>,
-    ) -> Poll<ServerResult<Value>> {
-        if let Self::Whole(future) = self {
-            // Not in `poll_came`, whose frame would be on the stack for all that is in it.
-            return future.as_mut().poll(cx).map_ok(Option::unwrap_or_default);
-        }
-        match ready!(self.poll_came(cx))?.keep(cx, scope)? {
-            Ok(value) => Poll::Ready(Ok(value)),
-            Err(left) => {
-                *self = left;
-                Poll::Pending
-            }
+        kept: &mut Rests<'a>,
+    ) -> Stage<ServerResult<Value>> {
+        // What is in it may be as deep as the query, so the rest is not in this frame.
+        match self {
+            Self::Whole(future) => future.poll_stage(cx, scope.query_env).map(some),
+            Self::Called(..) => self.poll_called(cx, scope, kept),
         }
     }
 
-    /// Polls what it waits for now. It is not to be polled after something came.
-    fn poll_came(&mut self, cx: &mut std::task::Context<'_>) -> Poll<ServerResult<Came<'a>>> {
-        Poll::Ready(Ok(match self {
-            Self::Called(future, plain) => {
-                Came::Returned(ready!(Pin::new(future).poll(cx)), *plain)
+    #[inline(never)]
+    fn poll_called(
+        &mut self,
+        cx: &mut std::task::Context<'_>,
+        scope: &WriteScope<'_>,
+        kept: &mut Rests<'a>,
+    ) -> Stage<ServerResult<Value>> {
+        let Self::Called(future, plain) = self else {
+            return Stage::Waits;
+        };
+        let plain = *plain;
+        let Poll::Ready(result) = Pin::new(future).poll(cx) else {
+            return Stage::Waits;
+        };
+        match Came::Returned(result, plain).keep(cx, scope, kept) {
+            Ok(Ok(value)) => Stage::Done(Ok(value)),
+            Ok(Err(left)) => {
+                *self = left;
+                Stage::Waits
             }
-            Self::Whole(future) => {
-                Came::Value(ready!(future.as_mut().poll(cx))?.unwrap_or_default())
-            }
-        }))
+            Err(err) => Stage::Done(Err(err)),
+        }
     }
+
+    /// Keeps what is left once its text was taken.
+    fn keep(self, stays: Stays, kept: &mut Rests<'a>) {
+        // Nothing else has a text.
+        if let Self::Whole(future) = self {
+            kept.push((), future.rest(stays));
+        }
+    }
+}
+
+/// The value of a field, which is `null` if there is none.
+#[inline]
+fn some(value: ServerResult<Option<Value>>) -> ServerResult<Value> {
+    value.map(Option::unwrap_or_default)
 }
 
 /// Calls the resolver of a plain field, and polls it once. Gives its future if it
@@ -431,15 +453,24 @@ fn call_plain<'a, F: Form>(
 fn poll_left<'a>(
     mut left: Option<Resolver<'a>>,
     cx: &mut std::task::Context<'_>,
+    env: &QueryEnv,
     out: &mut JsonWriter,
+    kept: &mut Rests<'a>,
 ) -> ServerResult<Option<Resolver<'a>>> {
-    if let Some(Resolver::Whole(future)) = &mut left
-        && let Poll::Ready(value) = future.as_mut().poll(cx)
-    {
-        out.put(value?.unwrap_or_default());
-        return Ok(None);
+    let Some(Resolver::Whole(future)) = &mut left else {
+        return Ok(left);
+    };
+    match future.poll_stage(cx, env) {
+        Stage::Waits => return Ok(left),
+        Stage::Done(value) => out.put(some(value)?),
+        Stage::Text(value, stays) => {
+            out.put(some(value)?);
+            if let Some(left) = left {
+                left.keep(stays, kept);
+            }
+        }
     }
-    Ok(left)
+    Ok(None)
 }
 
 /// What a resolver gave.
@@ -484,6 +515,7 @@ impl<'a> Came<'a> {
         self,
         cx: &mut std::task::Context<'_>,
         scope: &WriteScope<'_>,
+        kept: &mut Rests<'a>,
     ) -> ServerResult<Result<Value, Resolver<'a>>> {
         let (result, plain) = match self {
             Self::Returned(result, plain) => (result, plain),
@@ -506,9 +538,13 @@ impl<'a> Came<'a> {
             }
         }
         let mut future = finish_field(returned, ctx, nullable);
-        Ok(match future.as_mut().poll(cx)? {
-            Poll::Ready(value) => Ok(value.unwrap_or_default()),
-            Poll::Pending => Err(Resolver::Whole(future)),
+        Ok(match future.poll_stage(cx, scope.query_env) {
+            Stage::Waits => Err(Resolver::Whole(future)),
+            Stage::Done(value) => Ok(some(value)?),
+            Stage::Text(value, stays) => {
+                kept.push((), future.rest(stays));
+                Ok(some(value)?)
+            }
         })
     }
 }
@@ -701,9 +737,6 @@ enum Step {
     Rest,
     /// The text is there but for a few fields.
     WaitLate,
-    /// The object gave its text, and is not done.
-    #[cfg(feature = "incremental-delivery")]
-    Stays,
 }
 
 /// How far the fields of an object are.
@@ -731,8 +764,7 @@ struct Fields<'a> {
     beside: Option<JsonWriter>,
     /// The futures of the slots.
     together: Together,
-    /// `None` for those that are in the text.
-    late: Vec<Option<LateField<'a>>>,
+    late: LateFields<'a>,
 }
 
 impl<'a> Fields<'a> {
@@ -748,7 +780,10 @@ impl<'a> Fields<'a> {
             next: 0,
             stopped: false,
             out: None,
-            late: Vec::new(),
+            late: LateFields {
+                waits: Vec::new(),
+                kept: Rests::new(),
+            },
             beside: None,
             together: Together::beside(0, Ahead::NONE),
         }
@@ -880,7 +915,7 @@ impl<'a> Fields<'a> {
             contexts: after(contexts, self.passed),
         };
         let mut out = self.out.take().unwrap_or_default();
-        let waker = next.waker(self.late.len());
+        let waker = next.waker(self.late.waits.len());
         let begun = left.write(waker, set, &mut out, &mut self.late)?;
         self.out = Some(out);
         match begun {
@@ -908,30 +943,26 @@ impl<'a> Fields<'a> {
         cx: &mut std::task::Context<'_>,
         scope: &WriteScope<'_>,
     ) -> ServerResult<Turn> {
-        let Some(field) = &mut self.late[at] else {
+        let LateFields { waits, kept } = &mut self.late;
+        let Some(field) = &mut waits[at] else {
             return Ok(Turn::Not);
         };
-        #[cfg(feature = "incremental-delivery")]
-        if field.hole == STAYS {
-            return Ok(Turn::Not);
-        }
-        let Poll::Ready(value) = field.resolver.poll(cx, scope)? else {
-            #[cfg(feature = "incremental-delivery")]
-            if let Some(value) = early(scope.query_env) {
-                if let Some(out) = &mut self.out {
-                    out.fill(field.hole, value);
-                    scope.check(out).map_err(|err| *err)?;
+        let hole = field.hole;
+        let value = match field.resolver.poll(cx, scope, kept) {
+            Stage::Waits => return Ok(Turn::Waits),
+            Stage::Done(value) => value?,
+            Stage::Text(value, stays) => {
+                if let Some(field) = waits[at].take() {
+                    field.resolver.keep(stays, kept);
                 }
-                field.hole = STAYS;
-                return Ok(Turn::Done);
+                value?
             }
-            return Ok(Turn::Waits);
         };
         if let Some(out) = &mut self.out {
-            out.fill(field.hole, value);
+            out.fill(hole, value);
             scope.check(out).map_err(|err| *err)?;
         }
-        self.late[at] = None;
+        waits[at] = None;
         Ok(Turn::Done)
     }
 
@@ -991,17 +1022,17 @@ impl<'a> Fields<'a> {
         let Resolver::Whole(future) = resolver else {
             return self.poll_plain(at, cx, set);
         };
-        let Poll::Ready(value) = future.as_mut().poll(cx) else {
-            #[cfg(feature = "incremental-delivery")]
-            if let Some(value) = early(set.scope.query_env) {
+        let value = match future.poll_stage(cx, set.scope.query_env) {
+            Stage::Waits => return Ok(false),
+            Stage::Done(value) => value,
+            Stage::Text(value, stays) => {
                 if let Slot::Open(left) = std::mem::replace(&mut self.slots[at], Slot::Written) {
-                    self.late.push(LateField::stays(left));
+                    left.keep(stays, &mut self.late.kept);
                 }
-                return self.take_in(at, Came::Value(value), cx, set);
+                value
             }
-            return Ok(false);
         };
-        self.take_in(at, Came::Value(value?.unwrap_or_default()), cx, set)
+        self.take_in(at, Came::Value(some(value)?), cx, set)
     }
 
     /// [`Fields::poll_slot`] for a field that has nothing but a resolver.
@@ -1012,30 +1043,22 @@ impl<'a> Fields<'a> {
         cx: &mut std::task::Context<'_>,
         set: &Set<'a, F>,
     ) -> ServerResult<bool> {
-        let Slot::Open(resolver) = &mut self.slots[at] else {
+        let Slot::Open(Resolver::Called(future, plain)) = &mut self.slots[at] else {
             return Ok(true);
         };
-        let came = if let Resolver::Called(future, plain) = resolver {
-            let Poll::Ready(result) = Pin::new(future).poll(cx) else {
-                return Ok(false);
-            };
-            let plain = *plain;
-            // Most often it is the next one, with a plain value.
-            match self.write_next(at, &result, set)? {
-                WroteNext::Plain => {
-                    std::mem::forget(result);
-                    return Ok(true);
-                }
-                WroteNext::Kept => return Ok(true),
-                WroteNext::Not => Came::Returned(result, plain),
-            }
-        } else {
-            let Poll::Ready(came) = resolver.poll_came(cx)? else {
-                return Ok(false);
-            };
-            came
+        let Poll::Ready(result) = Pin::new(future).poll(cx) else {
+            return Ok(false);
         };
-        self.take_in(at, came, cx, set)
+        let plain = *plain;
+        // Most often it is the next one, with a plain value.
+        match self.write_next(at, &result, set)? {
+            WroteNext::Plain => {
+                std::mem::forget(result);
+                Ok(true)
+            }
+            WroteNext::Kept => Ok(true),
+            WroteNext::Not => self.take_in(at, Came::Returned(result, plain), cx, set),
+        }
     }
 
     /// Puts what the resolver of a slot gave where it belongs. `false` if something
@@ -1053,7 +1076,8 @@ impl<'a> Fields<'a> {
         } else if came.is_leaf() {
             let out = beside(&mut self.beside, set.plan, &set.scope);
             let from = out.mark();
-            let left = poll_left(came.write(&set.scope, out)?, cx, out)?;
+            let left = came.write(&set.scope, out)?;
+            let left = poll_left(left, cx, set.scope.query_env, out, &mut self.late.kept)?;
             if left.is_none() {
                 set.scope.check(out).map_err(|err| *err)?;
                 self.slots[at] = Slot::Beside(from, out.mark());
@@ -1062,7 +1086,7 @@ impl<'a> Fields<'a> {
             out.rollback(from);
             left
         } else {
-            match came.keep(cx, &set.scope)? {
+            match came.keep(cx, &set.scope, &mut self.late.kept)? {
                 Ok(value) => {
                     let kept = set.scope.keep(value).map_err(|err| *err)?;
                     self.slots[at] = Slot::Done(kept);
@@ -1072,11 +1096,6 @@ impl<'a> Fields<'a> {
             }
         };
         if let Some(left) = left {
-            #[cfg(feature = "incremental-delivery")]
-            if let Some(value) = early(set.scope.query_env) {
-                self.late.push(LateField::stays(left));
-                return self.take_in(at, Came::Value(value), cx, set);
-            }
             self.slots[at] = Slot::Open(left);
             return Ok(false);
         }
@@ -1181,7 +1200,9 @@ impl<'a> Fields<'a> {
         };
         let mark = out.mark();
         begin_field(planned, &mut out);
-        let left = poll_left(came.write(&set.scope, &mut out)?, cx, &mut out)?;
+        let left = came.write(&set.scope, &mut out)?;
+        let kept = &mut self.late.kept;
+        let left = poll_left(left, cx, set.scope.query_env, &mut out, kept)?;
         if left.is_none() {
             set.scope.check(&mut out).map_err(|err| *err)?;
             self.out = Some(out);
@@ -1385,7 +1406,7 @@ impl<'a> Fields<'a> {
                 plan.nested_waits.store(true, Ordering::Relaxed);
             }
             let resolver = Begin::Whole(set.resolve(planned));
-            let waker = next.waker(self.late.len());
+            let waker = next.waker(self.late.waits.len());
             let waits = start_late(waker, set, resolver, &mut out, &mut self.late)?;
             self.next += u32::from(Self::has_slot(set, planned));
             self.written += 1;
@@ -1465,7 +1486,7 @@ impl<'a, F: Form> Children for Places<'_, 'a, F> {
     type Round = ();
 
     fn there(&self) -> Range<usize> {
-        0..self.fields.late.len()
+        0..self.fields.late.waits.len()
     }
 
     #[inline]
@@ -1499,7 +1520,7 @@ impl<'a> Left<'a> {
         waker: &Waker,
         set: &Set<'a, F>,
         out: &mut JsonWriter,
-        late: &mut Vec<Option<LateField<'a>>>,
+        late: &mut LateFields<'a>,
     ) -> ServerResult<Begun> {
         if set.each {
             self.write_apart(waker, set, out, late)
@@ -1517,7 +1538,7 @@ impl<'a> Left<'a> {
         waker: &Waker,
         set: &Set<'a, F>,
         out: &mut JsonWriter,
-        late: &mut Vec<Option<LateField<'a>>>,
+        late: &mut LateFields<'a>,
     ) -> ServerResult<Begun> {
         self.write_fields::<F, true>(waker, set, out, late)
     }
@@ -1529,7 +1550,7 @@ impl<'a> Left<'a> {
         waker: &Waker,
         set: &Set<'a, F>,
         out: &mut JsonWriter,
-        late: &mut Vec<Option<LateField<'a>>>,
+        late: &mut LateFields<'a>,
     ) -> ServerResult<Begun> {
         let (plan, scope) = (set.plan, &set.scope);
         for planned in self.fields.by_ref() {
@@ -1546,7 +1567,7 @@ impl<'a> Left<'a> {
             };
             if start_late(waker, set, resolver, out, late)? {
                 // Another object may do this too, and then it is one of the two.
-                let waits = u32::try_from(late.len()).unwrap_or(u32::MAX);
+                let waits = u32::try_from(late.waits.len()).unwrap_or(u32::MAX);
                 if waits > plan.waits.load(Ordering::Relaxed) {
                     plan.waits.store(waits, Ordering::Relaxed);
                 }
@@ -1571,7 +1592,7 @@ fn start_late<'a, F: Form>(
     set: &Set<'a, F>,
     resolver: Begin<'a, F>,
     out: &mut JsonWriter,
-    late: &mut Vec<Option<LateField<'a>>>,
+    late: &mut LateFields<'a>,
 ) -> ServerResult<bool> {
     let mut cx = std::task::Context::from_waker(waker);
     let left = match resolver {
@@ -1583,17 +1604,12 @@ fn start_late<'a, F: Form>(
     if left.is_none() {
         return Ok(false);
     }
-    let Some(resolver) = poll_left(left, &mut cx, out)? else {
+    let left = poll_left(left, &mut cx, set.scope.query_env, out, &mut late.kept)?;
+    let Some(resolver) = left else {
         return Ok(false);
     };
-    #[cfg(feature = "incremental-delivery")]
-    if let Some(value) = early(set.scope.query_env) {
-        out.put(value);
-        late.push(LateField::stays(resolver));
-        return Ok(false);
-    }
     let hole = out.hole();
-    late.push(Some(LateField { hole, resolver }));
+    late.waits.push(Some(LateField { hole, resolver }));
     Ok(true)
 }
 
@@ -1601,6 +1617,9 @@ fn start_late<'a, F: Form>(
 struct Open<'a> {
     /// Dropped before the level.
     fields: Fields<'a>,
+    /// All there is to do once the object gave its text.
+    #[cfg(feature = "incremental-delivery")]
+    left: Option<Pinned<dyn Future<Output = ()> + Send + 'a>>,
     level: SideBySide<'a>,
 }
 
@@ -1618,6 +1637,8 @@ impl<'a> Open<'a> {
         let requested = scope.requested();
         Self {
             fields: Fields::new(requested.hold(size_of::<Self>() + bytes)),
+            #[cfg(feature = "incremental-delivery")]
+            left: None,
             level: SideBySide::new(requested, Siblings::Fields, order),
         }
     }
@@ -1631,11 +1652,8 @@ impl<'a> Open<'a> {
         contexts: &'a [Context<'a>],
     ) -> Poll<ServerResult<Value>> {
         #[cfg(feature = "incremental-delivery")]
-        if self.fields.step == Step::Stays {
-            return match self.fields.late.first_mut() {
-                Some(Some(left)) => left.resolver.poll(cx, &set.scope),
-                _ => Poll::Ready(Ok(Value::Null)),
-            };
+        if let Some(left) = &mut self.left {
+            return left.as_mut().poll(cx).map(|()| Ok(Value::Null));
         }
         let polled = self.fields.poll(cx, &mut self.level, set, contexts);
         #[cfg(feature = "incremental-delivery")]
@@ -1652,26 +1670,13 @@ impl<'a> Open<'a> {
     #[cold]
     #[inline(never)]
     fn stay<F: Form>(&mut self, value: Value, set: &Set<'a, F>) -> Poll<ServerResult<Value>> {
-        let late = std::mem::take(&mut self.fields.late);
-        let kept = late.into_iter().flatten().filter_map(|field| match field {
-            LateField {
-                hole: STAYS,
-                resolver: Resolver::Whole(future),
-            } => Some(Run::Field(future)),
-            _ => None,
-        });
-        let kept: Vec<_> = kept.collect();
+        let kept = std::mem::take(&mut self.fields.late.kept);
         let parts = &set.plan.later;
-        let Some(outbox) = &set.scope.query_env.later else {
-            return Poll::Ready(Ok(value));
-        };
         if parts.is_empty() && kept.is_empty() {
             return Poll::Ready(Ok(value));
         }
-        let left = stay_object::<F>(set.ctx, set.object, parts, kept);
-        self.fields.late = vec![LateField::stays(Resolver::Whole(left))];
-        self.fields.step = Step::Stays;
-        give(outbox, value);
+        self.left = Some(stay_object::<F>(set.ctx, set.object, parts, kept));
+        leave(set.scope.query_env, value);
         Poll::Pending
     }
 }
@@ -1691,7 +1696,7 @@ fn write_at_once<'a, F: Form>(
         contexts: contexts.iter(),
     };
     let mut out = text_of(set.plan, &set.scope);
-    let mut late = Vec::new();
+    let mut late = LateFields::default();
     match left.write(cx.waker(), set, &mut out, &mut late)? {
         #[cfg(feature = "incremental-delivery")]
         Begun::All if set.scope.query_env.later.is_some() => {
@@ -1712,12 +1717,12 @@ fn stay_at_once<'a, F: Form>(
     set: &Set<'a, F>,
     contexts: &'a [Context<'a>],
     (open, order): (&mut Option<Open<'a>>, Order),
-    (out, late): (&mut JsonWriter, &mut Vec<Option<LateField<'a>>>),
+    (out, late): (&mut JsonWriter, &mut LateFields<'a>),
 ) -> Poll<ServerResult<Value>> {
     let value = set
         .scope
         .finish(std::mem::replace(out, JsonWriter::with_capacity(0)))?;
-    if late.is_empty() && set.plan.later.is_empty() {
+    if late.kept.is_empty() && set.plan.later.is_empty() {
         return Poll::Ready(Ok(value));
     }
     let open = open.insert(Open::new(&set.scope, order, size_of_val(contexts)));
@@ -1732,12 +1737,12 @@ fn open_at<'a, F: Form>(
     set: &Set<'a, F>,
     contexts: &'a [Context<'a>],
     (open, order): (&mut Option<Open<'a>>, Order),
-    (out, late): (JsonWriter, Vec<Option<LateField<'a>>>),
+    (out, late): (JsonWriter, LateFields<'a>),
     left: &Left<'a>,
 ) -> Poll<ServerResult<Value>> {
     // Here, so that an object of which nothing waits has nothing to do with it.
     let open = open.insert(Open::new(&set.scope, order, size_of_val(contexts)));
-    let Open { fields, level } = open;
+    let Open { fields, level, .. } = open;
     fields.step = Step::Straight;
     fields.out = Some(out);
     fields.late = late;
@@ -2495,13 +2500,13 @@ fn write_rest(
         }
     };
     let mut cx = std::task::Context::from_waker(Waker::noop());
-    match future.as_mut().poll(&mut cx) {
-        Poll::Ready(Ok(value)) => {
+    match future.poll_stage(&mut cx, ctx.query_env) {
+        Stage::Done(Ok(value)) => {
             out.put(value.unwrap_or_default());
             Ok(())
         }
-        Poll::Ready(Err(err)) => Err(Box::new(err)),
-        Poll::Pending => write_error(no_value(ctx), planned, ctx, out),
+        Stage::Done(Err(err)) => Err(Box::new(err)),
+        Stage::Waits | Stage::Text(..) => write_error(no_value(ctx), planned, ctx, out),
     }
 }
 

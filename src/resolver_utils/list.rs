@@ -33,6 +33,7 @@ use crate::{
         output::{Kind, List, View},
         pinned::{Batch, Lender},
         rows::{may_batch, resolve_list_rows},
+        stage::{Rests, Stage, Staged, Until},
         value::{
             BoxValue, FEW, Room, Wrote, object_of, or_null, resolve_inside, write_in, write_inner,
             write_leaf, write_view,
@@ -43,9 +44,8 @@ use crate::{
 #[cfg(feature = "incremental-delivery")]
 use crate::{
     QueryEnv,
-    resolver_utils::later::{
-        Later, Run, StreamId, Streamed, Until, early, response_of, stay_list, streamed,
-    },
+    delivery::PartContent,
+    resolver_utils::later::{Due, Later, Settled, Streamed, response_of, stay_list, streamed},
 };
 
 /// The items of a list, however it keeps them.
@@ -123,15 +123,14 @@ impl<'a> ToldItems<'a> {
         mut work: Pin<&'b mut (dyn Future<Output = ServerResult<Value>> + Send + 'b)>,
     ) -> BoxFuture<'b, ServerResult<Value>> {
         Box::pin(async move {
-            let mut work = poll_fn(move |cx| {
+            let work = poll_fn(move |cx| {
                 let result = ready!(work.as_mut().poll(cx));
                 Poll::Ready(result.map(Some).map_err(|err| ctx.complete_error_path(err)))
             });
             let Some(path_node) = &ctx.path_node else {
                 return work.await.map(Option::unwrap_or_default);
             };
-            #[cfg(feature = "incremental-delivery")]
-            let mut work = Until::new(ctx.query_env, &mut work);
+            let mut work = Until::new(ctx.query_env, work);
             let (field, told) = (&field.node, &self.of_item);
             let info = ResolveInfo {
                 path_node,
@@ -152,12 +151,10 @@ impl<'a> ToldItems<'a> {
             // An error of the item itself is null by now if it may be that. This is one
             // of an extension.
             let result = or_null(result, !told.ty.ends_with('!'), ctx);
-            #[cfg(feature = "incremental-delivery")]
-            let result = match result {
-                Ok(value) if work.stays() => Ok(Box::pin(work.goes_on(value)).await),
-                result => result,
-            };
-            result
+            match (result, work.rest()) {
+                (Ok(value), Some(rest)) => Ok(Box::pin(rest.goes_on(ctx.query_env, value)).await),
+                (result, _) => result,
+            }
         })
     }
 }
@@ -222,10 +219,9 @@ struct ItemTexts<'a> {
     beside: Option<JsonWriter>,
     /// How many [`Item::Beside`] there are.
     runs: usize,
-    /// Items whose text is there, but which are not done. Each with the number of its entry
-    /// in `after`, if it was not written at once.
-    #[cfg(feature = "incremental-delivery")]
-    kept: Vec<(Option<usize>, BoxValue<'a>)>,
+    /// What is left of items whose text is there. Each with the number of its entry in
+    /// `after`, if it was not written at once.
+    kept: Rests<'a, Option<usize>>,
 }
 
 impl<'a> ItemTexts<'a> {
@@ -454,17 +450,19 @@ impl Children for ItemTexts<'_> {
             };
             let waker = next.waker(self.passed + self.after.len());
             let mut cx = Context::from_waker(waker);
-            match Lender::with(|lender| batch.poll(lender, &mut future, &mut cx))? {
-                Poll::Ready(value) => self.add(value).map_err(|err| *err)?,
-                Poll::Pending => {
-                    #[cfg(feature = "incremental-delivery")]
-                    if let Some(value) = early(self.scope.query_env) {
-                        let is_beside = !self.after.is_empty();
-                        self.add(value).map_err(|err| *err)?;
-                        let number = is_beside.then(|| self.passed + self.after.len() - 1);
-                        self.kept.push((number, future));
-                        continue;
-                    }
+            let stage = Lender::with(|lender| {
+                let poll = |future: &mut _| batch.poll(lender, future, &mut cx);
+                future.poll_with(self.scope.query_env, poll)
+            });
+            match stage {
+                Stage::Done(value) => self.add(value?).map_err(|err| *err)?,
+                Stage::Text(value, stays) => {
+                    let is_beside = !self.after.is_empty();
+                    self.add(value?).map_err(|err| *err)?;
+                    let number = is_beside.then(|| self.passed + self.after.len() - 1);
+                    self.kept.push(number, future.rest(stays));
+                }
+                Stage::Waits => {
                     if self.after.is_empty() {
                         // Items of one type usually all wait, or none do.
                         let left = self.all.len() - self.next + 1;
@@ -486,21 +484,20 @@ impl Children for ItemTexts<'_> {
         let Some(Item::Waiting(future)) = self.after.get_mut(at) else {
             return Ok(Turn::Not);
         };
-        let Poll::Ready(value) = future.as_mut().poll(cx)? else {
-            #[cfg(feature = "incremental-delivery")]
-            if let Some(value) = early(self.scope.query_env) {
+        let value = match future.poll_stage(cx, self.scope.query_env) {
+            Stage::Waits => return Ok(Turn::Waits),
+            Stage::Done(value) => value?,
+            Stage::Text(value, stays) => {
                 let empty = Item::Beside(Beside {
                     at: 0,
                     len: 0,
                     items: 0,
                 });
                 if let Item::Waiting(future) = std::mem::replace(&mut self.after[at], empty) {
-                    self.kept.push((Some(number), future));
+                    self.kept.push(Some(number), future.rest(stays));
                 }
-                self.take(at, value).map_err(|err| *err)?;
-                return Ok(Turn::Done);
+                value?
             }
-            return Ok(Turn::Waits);
         };
         self.take(at, value).map_err(|err| *err)?;
         Ok(Turn::Done)
@@ -627,11 +624,11 @@ pub(super) async fn resolve_items<'a>(
     let scope = WriteScope::new(ctx);
     #[cfg(not(feature = "incremental-delivery"))]
     if begun.is_none() && !hooks && may_batch(items, &scope, field) {
-        return resolve_list_rows(ctx, field, items).await;
+        return resolve_list_rows(ctx, field, items).inside().await;
     }
     #[cfg(feature = "incremental-delivery")]
     if begun.is_none() && !hooks && may_batch(all, &scope, field) {
-        return resolve_list_rows(ctx, field, all, streamed).await;
+        return resolve_list_rows(ctx, field, all, streamed).inside().await;
     }
     let begun = match begun {
         Some(begun) => begun,
@@ -673,8 +670,7 @@ pub(super) async fn resolve_items<'a>(
         passed: 0,
         beside: None,
         runs: 0,
-        #[cfg(feature = "incremental-delivery")]
-        kept: Vec::new(),
+        kept: Rests::new(),
     };
     poll_fn(|cx| {
         let polled = level.poll(cx, scope.limits(), &mut texts)?;
@@ -713,11 +709,9 @@ async fn stay<'a>(
         ..
     } = texts;
     let mut later = Later::new(ctx.query_env);
-    for (_, item) in kept {
-        later.add(Run::Item(item));
-    }
-    let id = stay_list(ctx, value, streamed.as_ref(), &mut later).await;
-    let (Some(streamed), Some(id)) = (streamed, id) else {
+    kept.into_all().for_each(|(_, item)| later.add(item));
+    let due = stay_list(ctx, value, streamed.as_ref(), &mut later).await;
+    let (Some(streamed), Some(due)) = (streamed, due) else {
         poll_fn(|cx| later.poll(cx)).await;
         return Ok(Value::Null);
     };
@@ -746,21 +740,31 @@ async fn stay<'a>(
         passed: 0,
         beside: None,
         runs: 0,
-        kept: Vec::new(),
+        kept: Rests::new(),
     };
     let level = SideBySide::new(scope.requested(), Siblings::Items, Order::Together);
     let mut of_items = Later::new(ctx.query_env);
     // Dropped in this order.
     let mut work = Some((texts, level));
+    let mut due = Some(due);
     poll_fn(|cx| {
         if let Some((texts, level)) = &mut work {
             let polled = level.poll(cx, scope.limits(), texts);
-            texts.send(&env, &id, &mut of_items, cx);
-            if let Poll::Ready(result) = polled {
-                match result {
-                    Ok(()) => id.complete(Vec::new()),
-                    Err(err) => id.complete(response_of(&env, Err(err)).errors),
+            let sent = due
+                .take()
+                .map(|due| texts.send(&env, due, &mut of_items, cx));
+            match (sent, polled) {
+                (Some(Settled::Sent(stream)), Poll::Pending) => due = Some(stream),
+                (Some(Settled::Sent(stream)), Poll::Ready(result)) => {
+                    stream.complete(match result {
+                        Ok(()) => Vec::new(),
+                        Err(err) => response_of(&env, Err(err)).errors,
+                    });
                 }
+                // Nothing that is left of it has a place.
+                (Some(Settled::Refused) | None, _) => {}
+            }
+            if due.is_none() {
                 work = None;
             }
         }
@@ -785,31 +789,33 @@ fn opened() -> JsonWriter {
 #[cfg(feature = "incremental-delivery")]
 impl<'a> ItemTexts<'a> {
     /// Sends the items that are there, and what these have to tell the client.
-    fn send(
+    fn send<'d>(
         &mut self,
         env: &QueryEnv,
-        id: &StreamId<'_>,
+        due: Due<'d>,
         later: &mut Later<'a>,
         cx: &mut Context<'_>,
-    ) {
+    ) -> Settled<'d> {
         if self.in_text == 0 {
-            return;
+            return Settled::Sent(due);
         }
         let mut out = std::mem::replace(&mut self.out, opened());
         out.raw("]");
         self.in_text = 0;
-        id.items(response_of(env, Ok(out.finish())));
+        let response = response_of(env, Ok(out.finish()));
+        let Settled::Sent(due) = due.settle(PartContent::Items, response) else {
+            return Settled::Refused;
+        };
         let passed = self.passed;
         let is_sent = |number: Option<usize>| number.is_none_or(|number| number < passed);
-        for (number, item) in std::mem::take(&mut self.kept) {
-            if is_sent(number) {
-                let mut run = Run::Item(item);
-                let _ = run.poll(cx);
-                later.add(run);
-            } else {
-                self.kept.push((number, item));
+        for (number, item) in std::mem::take(&mut self.kept).into_all() {
+            if !is_sent(number) {
+                self.kept.push(number, item);
+            } else if let Some(told) = item.announce(cx) {
+                later.add_told(told);
             }
         }
+        Settled::Sent(due)
     }
 }
 
@@ -832,23 +838,27 @@ fn box_item<'a>(
 ) -> BoxValue<'a> {
     let object = object_of(&item);
     if let Some(told) = told {
-        return match object {
+        return Staged::new(match object {
             Some((object, nullable)) => batch.pin(
                 left,
                 resolve_told_object(object, nullable, ctx, field, told),
             ),
             None => batch.pin(left, resolve_told_item(item, ctx, field, told)),
-        };
+        });
     }
     let Some((object, nullable)) = object else {
-        return batch.pin(left, resolve_item(item, ctx, field));
+        return Staged::new(batch.pin(left, resolve_item(item, ctx, field)));
     };
     let row = RowOf { ctx, nullable };
-    match object {
-        ObjectRef::Rust(object) => batch.pin(left, resolve_form::<OfRust, _>(row, object, None)),
+    Staged::new(match object {
+        ObjectRef::Rust(object) => {
+            batch.pin(left, resolve_form::<OfRust, _>(row, object, None).inside())
+        }
         #[cfg(feature = "dynamic-schema")]
-        ObjectRef::Named(object) => batch.pin(left, resolve_form::<OfNames, _>(row, object, None)),
-    }
+        ObjectRef::Named(object) => {
+            batch.pin(left, resolve_form::<OfNames, _>(row, object, None).inside())
+        }
+    })
 }
 
 /// What an item that is an object has beside that. There may be very many that wait, so
@@ -897,7 +907,7 @@ fn resolve_told_object<'a>(
     async move {
         let ctx = &ctx;
         let work = pin!(async move {
-            let result = pin!(resolve_object(ctx, object, None)).await;
+            let result = pin!(resolve_object(ctx, object, None).inside()).await;
             or_null(result, nullable, ctx)
         });
         told.around(ctx, field, work).await

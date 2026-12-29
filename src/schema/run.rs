@@ -178,7 +178,7 @@ impl SchemaInner {
             execute_data,
         };
         let res = match view.as_object() {
-            Some(object) => resolve_object(&ctx, object, Some(root)).await,
+            Some(object) => resolve_object(&ctx, object, Some(root)).inside().await,
             None => Err(no_object()),
         };
 
@@ -348,7 +348,7 @@ impl SchemaInner {
         use std::{future::poll_fn, pin::pin, sync::OnceLock};
 
         use crate::{
-            resolver_utils::later::{first_value, response_of},
+            resolver_utils::{later::response_of, stage::Staged},
             response_stream::send,
         };
 
@@ -358,7 +358,7 @@ impl SchemaInner {
         };
         // Set before the future is polled that reads it, and there for as long.
         let execute_data = OnceLock::<Data>::new();
-        let mut future = pin!(async {
+        let future = pin!(async {
             let (root, view) = self.root(env).map_err(|_| no_object())?;
             let object = view.as_object().ok_or_else(no_object)?;
             let ctx = ContextBase {
@@ -369,11 +369,11 @@ impl SchemaInner {
                 query_env: env,
                 execute_data: execute_data.get(),
             };
-            resolve_object(&ctx, object, Some(root)).await
+            resolve_object(&ctx, object, Some(root)).inside().await
         });
-        let mut stays = false;
+        let mut rest = None;
         let response = {
-            let (future, stays) = (future.as_mut(), &mut stays);
+            let (future, rest) = (Staged::new(future), &mut rest);
             let execute = async |data: Option<Data>| {
                 if let Some(data) = data {
                     // There was none.
@@ -383,7 +383,7 @@ impl SchemaInner {
                     return no_root(ty);
                 }
                 let result;
-                (result, *stays) = first_value(env, future).await;
+                (result, *rest) = future.first(env).await;
                 response_of(env, result)
                     .http_headers(env.take_http_headers())
                     .cache_control(cache_control)
@@ -392,17 +392,16 @@ impl SchemaInner {
                 .execute(env.prepared.name.as_deref(), execute)
                 .await
         };
-        if !stays || response.data == Value::Null {
+        // Without data there is nothing for the rest to be in.
+        let rest = rest.filter(|_| response.data != Value::Null);
+        let Some(rest) = rest else {
             return send(response).await;
-        }
-        // What stays tells what is still to come.
-        poll_fn(|cx| {
-            let _ = future.as_mut().poll(cx);
-            Poll::Ready(())
-        })
-        .await;
+        };
+        let mut rest = Some(rest);
+        let announced = poll_fn(|cx| Poll::Ready(rest.take().and_then(|it| it.announce(cx))));
+        let mut announced = announced.await;
         let mut response = response;
-        response.delivery = outbox.take().map(Box::new);
+        response.delivery = outbox.take(announced.is_some()).map(Box::new);
         let mut next = Some(response);
         while let Some(response) = next {
             let has_next = response.delivery.as_ref().is_some_and(|it| it.has_next);
@@ -411,9 +410,14 @@ impl SchemaInner {
                 return;
             }
             next = poll_fn(|cx| {
-                let polled = future.as_mut().poll(cx);
-                match outbox.take() {
-                    None if polled.is_pending() => Poll::Pending,
+                let Some(left) = &mut announced else {
+                    return Poll::Ready(None);
+                };
+                if left.poll_rest(cx).is_ready() {
+                    announced = None;
+                }
+                match outbox.take(announced.is_some()) {
+                    None if announced.is_some() => Poll::Pending,
                     delivery => Poll::Ready(delivery.map(Response::delivered)),
                 }
             })

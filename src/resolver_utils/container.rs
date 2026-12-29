@@ -5,8 +5,6 @@ use std::{any::Any, borrow::Cow, future::Future, pin::Pin, sync::atomic::AtomicU
 
 #[cfg(feature = "dynamic-schema")]
 use crate::dynamic::NamedObject;
-#[cfg(feature = "incremental-delivery")]
-use crate::resolver_utils::later::Until;
 use crate::{
     Context, ContextBase, ContextSelectionSet, ErrorCode, Name, Positioned, ServerError,
     ServerResult, Value,
@@ -23,6 +21,7 @@ use crate::{
         output::{Call, Kind, Returned, View, Viewed},
         pinned::{Pinned, pin},
         rows::single_batch_value,
+        stage::{Staged, Until},
         value::{resolve_inside, resolve_view},
     },
     types::resolve_query_field,
@@ -909,9 +908,8 @@ macro_rules! resolve_called {
     }};
 }
 
-/// The same for what stays in here.
 pub(super) type FieldFuture<'a> =
-    Pinned<dyn Future<Output = ServerResult<Option<Value>>> + Send + 'a>;
+    Staged<Pinned<dyn Future<Output = ServerResult<Option<Value>>> + Send + 'a>>;
 
 /// The future of a field.
 pub(super) fn resolve_field<'a>(
@@ -921,40 +919,38 @@ pub(super) fn resolve_field<'a>(
     ctx: Context<'a>,
 ) -> FieldFuture<'a> {
     if way.closed && !matches!(planned.source, Source::OfQuery(field) if field.is_introspection()) {
-        return pin(async { Ok(None) });
+        return Staged::new(pin(async { Ok(None) }));
     }
     if let Source::Conflict(difference) = planned.source {
-        return pin(async move {
+        return Staged::new(pin(async move {
             let err = differing(&planned.field, difference);
             failed(&ctx, planned.nullable, err).map(Some)
-        });
+        }));
     }
     let tells = way.tells(&ctx, planned);
     if tells || !planned.field.node.directives.is_empty() {
-        return pin(async move {
+        return Staged::new(pin(async move {
             let told = tells.then(|| told_of(&ctx, planned, way)).flatten();
-            let mut future = Box::pin(run_field(object, planned, way, &ctx, told.as_ref()));
-            #[cfg(feature = "incremental-delivery")]
-            let mut future = Until::new(ctx.query_env, &mut future);
+            let future = Box::pin(run_field(object, planned, way, &ctx, told.as_ref()));
+            let mut future = Until::new(ctx.query_env, future);
             let hooks =
                 resolve_field_with_hooks(&ctx, way.type_name, &planned.unwanted, &mut future);
             let result = std::pin::pin!(hooks)
                 .await
                 .or_else(|err| failed(&ctx, planned.nullable, err).map(Some));
-            #[cfg(feature = "incremental-delivery")]
-            if future.stays()
-                && let Ok(Some(value)) = result
-            {
-                return Ok(Some(Box::pin(future.goes_on(value)).await));
+            match (result, future.rest()) {
+                (Ok(Some(value)), Some(rest)) => {
+                    Ok(Some(Box::pin(rest.goes_on(ctx.query_env, value)).await))
+                }
+                (result, _) => result,
             }
-            result
-        });
+        }));
     }
-    pin(async move {
+    Staged::new(pin(async move {
         std::pin::pin!(run_field(object, planned, way, &ctx, None))
             .await
             .or_else(|err| failed(&ctx, planned.nullable, err).map(Some))
-    })
+    }))
 }
 
 /// What becomes of a field with an error in it: `null` if it may be that, and
@@ -1067,11 +1063,11 @@ pub(super) fn finish_field<'a>(
     ctx: &'a Context<'a>,
     nullable: bool,
 ) -> FieldFuture<'a> {
-    pin(async move {
+    Staged::new(pin(async move {
         resolve_called!(returned, false, ctx, None)
             .or_else(|err| failed(ctx, nullable, err))
             .map(Some)
-    })
+    }))
 }
 
 /// Resolves the rest of a list that the resolver of a plain field returned.
@@ -1081,7 +1077,7 @@ pub(super) fn finish_list<'a>(
     ctx: &'a Context<'a>,
     nullable: bool,
 ) -> FieldFuture<'a> {
-    pin(async move {
+    Staged::new(pin(async move {
         let view = returned.as_view();
         let Some(items) = view.as_items() else {
             return Ok(None);
@@ -1098,7 +1094,7 @@ pub(super) fn finish_list<'a>(
         .await
         .or_else(|err| failed(ctx, nullable, err))
         .map(Some)
-    })
+    }))
 }
 
 /// Resolves the field an object has by the name in `ctx`, when the plan does not

@@ -24,6 +24,7 @@ mod rows;
 mod scalar;
 #[allow(unsafe_code)]
 pub(crate) mod sent;
+pub(crate) mod stage;
 mod supplied;
 mod text;
 mod value;

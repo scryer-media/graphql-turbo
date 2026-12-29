@@ -4,30 +4,24 @@
 //! What is left of a request after its first response: the parts of objects with `@defer`,
 //! and the items of lists with `@stream`.
 //!
-//! An object or a list with some of it left gives its text and stays. It leaves the text
-//! in the [`Outbox`] of the request and says that it waits, and whoever polls it takes
-//! the text and keeps the future. From then on the future is polled
-//!
-//! - once, to tell the client what is still to come from it. Whatever is dropped before,
-//!   as something around it is null, was never told of.
-//! - then as any other that waits. What it comes to goes to the outbox.
+//! An object or a list with some of it left gives its text and stays, see
+//! [`stage`](super::stage). What comes of it after that goes to the [`Outbox`] of the
+//! request.
 
 use std::{
     collections::VecDeque,
-    future::{Future, poll_fn},
-    ops::Range,
-    pin::Pin,
+    convert::Infallible,
+    future::poll_fn,
     sync::{Mutex, MutexGuard, PoisonError},
     task::{Context, Poll},
 };
 
-use futures_util::future::BoxFuture;
 use graphql_turbo_value::Value as Literal;
 
 use crate::{
     ContextSelectionSet, ErrorCode, PathSegment, Positioned, QueryPathNode, QueryPathSegment,
     Response, ServerError, ServerResult, Value,
-    budget::side_by_side::{Begun, Children, Next, Order, Siblings, SideBySide, Turn},
+    budget::side_by_side::{Begins, Futures, Order, Siblings, SideBySide},
     context::QueryEnv,
     delivery::{CompletedPart, DeliveredPart, Delivery, PartContent, PartId, PendingPart},
     parser::types::{
@@ -35,11 +29,12 @@ use crate::{
         plan::{Part, Plan},
     },
     resolver_utils::{
-        container::{FieldFuture, Form},
+        container::Form,
         fields::{Owner, resolve_form},
         pinned::{Pinned, pin},
-        rows::{BoxColumn, Column},
-        value::BoxValue,
+        stage::{
+            Announced, Early, Left, Rest, Rests, Stage, Staged, Stays, Text, give, step_aside,
+        },
     },
 };
 
@@ -49,7 +44,7 @@ pub(crate) struct Outbox(Mutex<Box<State>>);
 
 #[derive(Default)]
 struct State {
-    /// The text of what stays, for who polls it.
+    /// The text of what stays, for whoever polls it.
     early: Option<Early>,
     next_id: u32,
     /// How many the client was told of that are not completed.
@@ -58,19 +53,17 @@ struct State {
     notes: Delivery,
 }
 
-/// What something gives before it is done.
-enum Early {
-    Value(Value),
-    /// The values that a field has in many objects.
-    Column(Column),
-}
-
 impl Outbox {
     fn lock(&self) -> MutexGuard<'_, Box<State>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub(super) fn announce(&self, path: Option<&QueryPathNode<'_>>, label: Option<&str>) -> PartId {
+    /// Tells the client of a part or a stream.
+    pub(super) fn announce(
+        &self,
+        path: Option<&QueryPathNode<'_>>,
+        label: Option<&str>,
+    ) -> Due<'_> {
         let mut segments = Vec::new();
         if let Some(path) = path {
             path.for_each(|segment| {
@@ -89,301 +82,161 @@ impl Outbox {
             path: segments,
             label: label.map(str::to_owned),
         });
-        id
+        Due { outbox: self, id }
     }
 
-    pub(super) fn deliver(&self, id: PartId, content: PartContent, errors: Vec<ServerError>) {
-        self.lock().notes.incremental.push(DeliveredPart {
-            id,
-            content,
-            errors,
-        });
+    /// Only for [`stage`](super::stage), as is the next one.
+    pub(super) fn leave_early(&self, text: impl Text) {
+        self.lock().early = Some(text.into_early());
     }
 
-    pub(super) fn complete(&self, id: PartId, errors: Vec<ServerError>) {
-        let mut state = self.lock();
-        state.open -= 1;
-        state.notes.completed.push(CompletedPart { id, errors });
-    }
-
-    /// See [`early`].
     #[cold]
     #[inline(never)]
-    fn take_value(&self) -> Option<Value> {
-        let mut state = self.lock();
-        let is_value = |early: &mut Early| matches!(early, Early::Value(_));
-        match state.early.take_if(is_value)? {
-            Early::Value(value) => Some(value),
-            Early::Column(_) => None,
-        }
+    pub(super) fn take_early<T: Text>(&self) -> Option<T> {
+        self.lock().early.take().and_then(T::from_early)
     }
 
-    /// See [`early_column`].
-    #[cold]
-    #[inline(never)]
-    fn take_column(&self) -> Option<Column> {
-        let mut state = self.lock();
-        let is_column = |early: &mut Early| matches!(early, Early::Column(_));
-        match state.early.take_if(is_column)? {
-            Early::Column(column) => Some(column),
-            Early::Value(_) => None,
-        }
-    }
-
-    /// See [`is_early`].
-    #[cold]
-    #[inline(never)]
-    fn has_early(&self) -> bool {
-        self.lock().early.is_some()
-    }
-
-    /// What to say next, if there is anything.
-    pub(crate) fn take(&self) -> Option<Delivery> {
+    /// What to say next, if there is anything. `goes_on` is whether more may come.
+    pub(crate) fn take(&self, goes_on: bool) -> Option<Delivery> {
         let mut state = self.lock();
         if state.notes.is_empty() {
             return None;
         }
         let mut delivery = std::mem::take(&mut state.notes);
-        delivery.has_next = state.open > 0;
+        delivery.has_next = goes_on && state.open > 0;
         Some(delivery)
     }
 }
 
-/// The text of something that was polled just now and says that it waits, if it is there
-/// and only some of it is left.
-///
-/// Whatever waits asks for it, so a request that leaves nothing for later is to see at one
-/// glance that there is none.
-#[inline(always)]
-pub(crate) fn early(env: &QueryEnv) -> Option<Value> {
-    match &env.later {
-        None => None,
-        Some(outbox) => outbox.take_value(),
-    }
+/// A part or a stream that the client was told of, and that is not completed.
+#[must_use]
+pub(super) struct Due<'a> {
+    outbox: &'a Outbox,
+    id: PartId,
 }
 
-/// The same for a column.
-#[inline(always)]
-pub(super) fn early_column(env: &QueryEnv) -> Option<Column> {
-    match &env.later {
-        None => None,
-        Some(outbox) => outbox.take_column(),
-    }
+/// What became of a response for one.
+#[must_use]
+pub(super) enum Settled<'a> {
+    Sent(Due<'a>),
+    /// It has no data: it failed, or it was more than the limits of the schema allow. The
+    /// client has the errors, and nothing else is to come.
+    Refused,
 }
 
-/// Whether there is such a text, or a column.
-#[inline(always)]
-pub(crate) fn is_early(env: &QueryEnv) -> bool {
-    match &env.later {
-        None => false,
-        Some(outbox) => outbox.has_early(),
-    }
-}
-
-/// Waits for one poll, which whoever takes the text does at once.
-async fn pause() {
-    let mut is_over = false;
-    poll_fn(|_| {
-        if std::mem::replace(&mut is_over, true) {
-            Poll::Ready(())
-        } else {
-            Poll::Pending
+impl<'a> Due<'a> {
+    /// Sends what there is of it. This is the only way to do that.
+    pub(super) fn settle(
+        self,
+        content: impl FnOnce(Value) -> PartContent,
+        response: Response,
+    ) -> Settled<'a> {
+        let Response { data, errors, .. } = response;
+        if data == Value::Null {
+            self.complete(errors);
+            return Settled::Refused;
         }
-    })
-    .await;
-}
-
-/// Waits for one poll, and asks for it. What the client was just told of goes out before
-/// anything that comes of it. Whoever polls this may only poll what was woken, as
-/// [`Turns`](crate::budget::turns::Turns) does with many side by side.
-async fn step_aside() {
-    let mut is_over = false;
-    poll_fn(|cx| {
-        if std::mem::replace(&mut is_over, true) {
-            return Poll::Ready(());
-        }
-        cx.waker().wake_by_ref();
-        Poll::Pending
-    })
-    .await;
-}
-
-/// Leaves the text for who polls this, see [`early`].
-pub(super) fn give(outbox: &Outbox, value: Value) {
-    outbox.lock().early = Some(Early::Value(value));
-}
-
-/// The same for a column, see [`early_column`].
-pub(super) async fn give_column(env: &QueryEnv, column: Column) {
-    if let Some(outbox) = &env.later {
-        outbox.lock().early = Some(Early::Column(column));
+        let id = self.id;
+        self.outbox.lock().notes.incremental.push(DeliveredPart {
+            id,
+            content: content(data),
+            errors,
+        });
+        Settled::Sent(self)
     }
-    pause().await;
-}
 
-/// The future of a field as its hooks see it: it is done once the text is there. Then
-/// [`Until::goes_on`] is to be called with what the hooks made of it.
-pub(super) struct Until<'f, F: ?Sized> {
-    env: &'f QueryEnv,
-    future: &'f mut F,
-    stays: bool,
-}
-
-impl<'f, F: ?Sized> Until<'f, F>
-where
-    F: Future<Output = ServerResult<Option<Value>>> + Send + Unpin,
-{
-    pub(super) const fn new(env: &'f QueryEnv, future: &'f mut F) -> Self {
-        Self {
-            env,
-            future,
-            stays: false,
+    /// The same for something of which this is all.
+    pub(super) fn settle_all(self, response: Response) {
+        if let Settled::Sent(due) = self.settle(PartContent::Data, response) {
+            due.complete(Vec::new());
         }
     }
 
-    /// Whether there is something to go on with.
-    pub(super) const fn stays(&self) -> bool {
-        self.stays
-    }
-
-    /// Gives the value, and goes on with what is left. If the value is null by now, there
-    /// is nothing for that to be in.
-    pub(super) async fn goes_on(self, value: Value) -> Value {
-        let Some(outbox) = self.env.later.as_ref().filter(|_| self.stays) else {
-            return value;
-        };
-        if let Value::Null = value {
-            return value;
-        }
-        give(outbox, value);
-        pause().await;
-        let _ = self.future.await;
-        Value::Null
+    pub(super) fn complete(self, errors: Vec<ServerError>) {
+        let mut state = self.outbox.lock();
+        state.open -= 1;
+        let id = self.id;
+        state.notes.completed.push(CompletedPart { id, errors });
     }
 }
 
-impl<F: ?Sized> Future for Until<'_, F>
-where
-    F: Future<Output = ServerResult<Option<Value>>> + Send + Unpin,
-{
-    type Output = ServerResult<Option<Value>>;
-
-    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        if self.stays {
-            // It gave its value.
-            return Poll::Ready(Ok(None));
-        }
-        let polled = Pin::new(&mut *self.future).poll(cx);
-        if polled.is_pending()
-            && let Some(value) = early(self.env)
-        {
-            self.stays = true;
-            return Poll::Ready(Ok(Some(value)));
-        }
-        polled
-    }
-}
-
-/// Something that is polled after the text around it is there.
-pub(super) enum Run<'a> {
-    Field(FieldFuture<'a>),
-    Item(BoxValue<'a>),
-    Entity(BoxFuture<'a, ServerResult<Value>>),
-    Column(BoxColumn<'a>),
-    Part(Pinned<dyn Future<Output = ()> + Send + 'a>),
-}
-
-impl Run<'_> {
-    pub(super) fn poll(&mut self, cx: &mut Context<'_>) -> Poll<()> {
-        match self {
-            Self::Field(future) => future.as_mut().poll(cx).map(drop),
-            Self::Item(future) => future.as_mut().poll(cx).map(drop),
-            Self::Entity(future) => future.as_mut().poll(cx).map(drop),
-            Self::Column(future) => future.as_mut().poll(cx).map(drop),
-            Self::Part(future) => future.as_mut().poll(cx),
-        }
-    }
-}
+/// Something that the client was told of.
+pub(super) type Told<'a> = Announced<Left<'a>>;
 
 /// Parts of objects. Each is made when it is its turn.
-type Parts<'a> = Box<dyn Iterator<Item = Run<'a>> + Send + 'a>;
+type Parts<'a> = Box<dyn Iterator<Item = Told<'a>> + Send + 'a>;
 
-struct Runs<'a> {
+/// What there is to go on with.
+struct Lefts<'a> {
     parts: Option<Parts<'a>>,
-    kept: VecDeque<Run<'a>>,
-    running: Vec<Option<Run<'a>>>,
-    /// How many of these are not done.
-    left: usize,
+    told: VecDeque<Told<'a>>,
 }
 
-impl Children for Runs<'_> {
-    type Error = ServerError;
-    type Round = ();
+impl<'a> Futures for Lefts<'a> {
+    type Future = Told<'a>;
+    type Value = ();
+    type Error = Infallible;
 
-    fn there(&self) -> Range<usize> {
-        0..self.running.len()
+    fn begin(&mut self, _: usize) -> Result<Option<Told<'a>>, Infallible> {
+        let part = self.parts.as_mut().and_then(Iterator::next);
+        Ok(part.or_else(|| self.told.pop_front()))
     }
 
-    fn begin(&mut self, next: &mut Next<'_>, (): &mut ()) -> ServerResult<Begun> {
-        loop {
-            let part = self.parts.as_mut().and_then(Iterator::next);
-            let Some(mut run) = part.or_else(|| self.kept.pop_front()) else {
-                return Ok(Begun::All);
-            };
-            let waker = next.waker(self.running.len());
-            if run.poll(&mut Context::from_waker(waker)).is_pending() {
-                self.running.push(Some(run));
-                self.left += 1;
-                return Ok(Begun::Waits);
-            }
+    fn poll(&self, future: &mut Told<'a>, cx: &mut Context<'_>) -> Stage<()> {
+        match future.poll_rest(cx) {
+            Poll::Ready(()) => Stage::Done(()),
+            Poll::Pending => Stage::Waits,
         }
     }
 
-    fn go_on(&mut self, number: usize, cx: &mut Context<'_>) -> ServerResult<Turn> {
-        let Some(run) = &mut self.running[number] else {
-            return Ok(Turn::Not);
-        };
-        if run.poll(cx).is_pending() {
-            return Ok(Turn::Waits);
-        }
-        self.running[number] = None;
-        self.left -= 1;
-        Ok(Turn::Done)
+    fn take(&mut self, _: usize, (): ()) -> Result<(), Infallible> {
+        Ok(())
+    }
+
+    /// None has a text.
+    fn keep(&mut self, _: usize, (): (), _: Told<'a>, _: Stays) -> Result<(), Infallible> {
+        Ok(())
     }
 }
 
 /// All that is left of an object or a list, side by side.
 pub(super) struct Later<'a> {
-    /// Dropped before the level.
-    runs: Runs<'a>,
+    /// Those that the client was not told of. These are dropped before the level.
+    kept: Vec<Rest<Left<'a>>>,
+    lefts: Begins<Lefts<'a>>,
     level: SideBySide<'a>,
     env: &'a QueryEnv,
 }
 
 impl<'a> Later<'a> {
     pub(super) fn new(env: &'a QueryEnv) -> Self {
+        let lefts = Lefts {
+            parts: None,
+            told: VecDeque::new(),
+        };
         Self {
-            runs: Runs {
-                parts: None,
-                kept: VecDeque::new(),
-                running: Vec::new(),
-                left: 0,
-            },
+            kept: Vec::new(),
+            lefts: Begins::new(lefts, 0),
             level: SideBySide::new(env.requested(), Siblings::Fields, Order::Together),
             env,
         }
     }
 
-    /// Adds something that the client was told of.
-    pub(super) fn add(&mut self, run: Run<'a>) {
-        self.runs.kept.push_back(run);
-        self.level.has_more();
+    pub(super) fn add(&mut self, rest: Rest<impl Into<Left<'a>>>) {
+        self.kept.push(rest.any());
     }
 
-    /// Adds parts that the client was told of.
-    pub(super) fn add_parts(&mut self, parts: impl Iterator<Item = Run<'a>> + Send + 'a) {
-        self.runs.parts = Some(Box::new(parts));
-        self.level.has_more();
+    pub(super) fn add_told(&mut self, told: Told<'a>) {
+        self.lefts.add(1, &mut self.level).told.push_back(told);
+    }
+
+    /// Adds `count` parts. This is to be done once.
+    pub(super) fn add_parts(
+        &mut self,
+        count: usize,
+        parts: impl Iterator<Item = Told<'a>> + Send + 'a,
+    ) {
+        self.lefts.add(count, &mut self.level).parts = Some(Box::new(parts));
     }
 
     /// Lets each of those that were added tell the client of what is left of it, and goes
@@ -398,20 +251,19 @@ impl<'a> Later<'a> {
         poll_fn(|cx| self.poll(cx)).await;
     }
 
-    /// Tells the client of what was added so far.
+    /// Lets those that were added since the last time tell the client.
     pub(super) fn announce(&mut self, cx: &mut Context<'_>) {
-        for run in &mut self.runs.kept {
-            let _ = run.poll(cx);
+        for rest in std::mem::take(&mut self.kept) {
+            if let Some(told) = rest.announce(cx) {
+                self.add_told(told);
+            }
         }
     }
 
+    /// It may be polled again once it is done, and goes on if more was added.
     pub(super) fn poll(&mut self, cx: &mut Context<'_>) -> Poll<()> {
-        if self.runs.left == 0 {
-            self.runs.running.clear();
-            self.level.begin_again();
-        }
-        let polled = self.level.poll(cx, &self.env.limits, &mut self.runs);
-        polled.map(drop)
+        let polled = self.level.poll(cx, &self.env.limits, &mut self.lefts);
+        polled.map(|Ok(())| ())
     }
 }
 
@@ -420,23 +272,23 @@ pub(super) fn stay_object<'a, F: Form>(
     ctx: &'a ContextSelectionSet<'a>,
     object: F::Object<'a>,
     parts: &'a [Part],
-    kept: Vec<Run<'a>>,
-) -> FieldFuture<'a> {
+    kept: Rests<'a>,
+) -> Pinned<dyn Future<Output = ()> + Send + 'a> {
     pin(async move {
         let env = ctx.query_env;
         let mut later = Later::new(env);
-        later.runs.kept = kept.into();
+        kept.into_all().for_each(|((), rest)| later.add(rest));
         if let Some(outbox) = env.later.as_ref().filter(|_| !parts.is_empty()) {
-            let ids = parts
+            let dues = parts
                 .iter()
                 .map(|part| outbox.announce(ctx.path_node.as_ref(), part.label.as_deref()));
-            let ids: Vec<_> = ids.collect();
-            later.add_parts(parts.iter().zip(ids).map(move |(part, id)| {
-                Run::Part(pin(resolve_part::<F>(ctx, object, &part.plan, id)))
-            }));
+            let dues: Vec<_> = dues.collect();
+            let parts = parts.iter().zip(dues).map(move |(part, due)| {
+                Told::part(pin(resolve_part::<F>(ctx, object, &part.plan, due)))
+            });
+            later.add_parts(parts.len(), parts);
         }
         later.run().await;
-        Ok(None)
     })
 }
 
@@ -460,49 +312,11 @@ impl Owner for PartOf<'_> {
     }
 }
 
-/// The first value of something that may stay, and whether it does.
-pub(crate) async fn first_value(
-    env: &QueryEnv,
-    future: Pin<&mut (dyn Future<Output = ServerResult<Value>> + Send + '_)>,
-) -> (ServerResult<Value>, bool) {
-    first(future, || early(env).map(Ok)).await
-}
-
-/// The same for a column.
-pub(super) async fn first_column(
-    env: &QueryEnv,
-    future: Pin<&mut (dyn Future<Output = Column> + Send + '_)>,
-) -> (Column, bool) {
-    first(future, || early_column(env)).await
-}
-
-async fn first<T>(
-    mut future: Pin<&mut (dyn Future<Output = T> + Send + '_)>,
-    early: impl Fn() -> Option<T>,
-) -> (T, bool) {
-    poll_fn(|cx| match future.as_mut().poll(cx) {
-        Poll::Ready(result) => Poll::Ready((result, false)),
-        Poll::Pending => match early() {
-            Some(value) => Poll::Ready((value, true)),
-            None => Poll::Pending,
-        },
-    })
-    .await
-}
-
 /// Gives a value with others in it that are not done, and goes on with these.
-pub(crate) async fn stay_values(
-    env: &QueryEnv,
-    value: Value,
-    kept: Vec<BoxFuture<'_, ServerResult<Value>>>,
-) -> Value {
-    let Some(outbox) = env.later.as_ref().filter(|_| !kept.is_empty()) else {
-        return value;
-    };
-    give(outbox, value);
-    pause().await;
+pub(crate) async fn stay_values(env: &QueryEnv, value: Value, kept: Rests<'_>) -> Value {
+    give(env, value).await;
     let mut later = Later::new(env);
-    kept.into_iter().for_each(|run| later.add(Run::Entity(run)));
+    kept.into_all().for_each(|((), rest)| later.add(rest));
     later.run().await;
     Value::Null
 }
@@ -522,7 +336,7 @@ pub(super) async fn resolve_part<'a, F: Form>(
     ctx: &'a ContextSelectionSet<'a>,
     object: F::Object<'a>,
     plan: &'a Plan,
-    id: PartId,
+    due: Due<'a>,
 ) {
     let env = ctx.query_env.part();
     let ctx = ContextSelectionSet {
@@ -530,20 +344,14 @@ pub(super) async fn resolve_part<'a, F: Form>(
         ..ctx.clone()
     };
     let owner = PartOf { ctx: &ctx, plan };
-    let mut future = std::pin::pin!(resolve_form::<F, _>(owner, F::near(object), None));
-    let (result, stays) = first_value(&env, future.as_mut()).await;
-    let Response { data, errors, .. } = response_of(&env, result);
-    if let Some(outbox) = &env.later {
-        // It failed, or it was more than the limits of the schema allow.
-        if data == Value::Null {
-            outbox.complete(id, errors);
-            return;
-        }
-        outbox.deliver(id, PartContent::Data(data), errors);
-        outbox.complete(id, Vec::new());
-    }
-    if stays {
-        let _ = future.await;
+    let future = std::pin::pin!(resolve_form::<F, _>(owner, F::near(object), None).inside());
+    let (result, rest) = Staged::new(future).first(&env).await;
+    let response = response_of(&env, result);
+    // Without data there is nothing for the rest to be in.
+    let is_there = response.data != Value::Null;
+    due.settle_all(response);
+    if let Some(rest) = rest.filter(|_| is_there) {
+        rest.run().await;
     }
 }
 
@@ -632,48 +440,24 @@ pub(crate) fn label_of(directive: &Directive) -> Option<&str> {
     }
 }
 
-/// What a stream tells the client. The list has the rest.
-#[derive(Clone, Copy)]
-pub(super) struct StreamId<'a> {
-    outbox: &'a Outbox,
-    id: PartId,
-}
-
-impl<'a> StreamId<'a> {
-    fn announce(ctx: &ContextSelectionSet<'a>, streamed: &Streamed<'_>) -> Option<Self> {
-        let outbox = ctx.query_env.later.as_deref()?;
-        let id = outbox.announce(ctx.path_node.as_ref(), streamed.label);
-        Some(Self { outbox, id })
-    }
-
-    pub(super) fn items(&self, response: Response) {
-        let Response { data, errors, .. } = response;
-        self.outbox
-            .deliver(self.id, PartContent::Items(data), errors);
-    }
-
-    pub(super) fn complete(&self, errors: Vec<ServerError>) {
-        self.outbox.complete(self.id, errors);
-    }
-}
-
 /// Gives the text of a list, and tells the client what is left once it is asked to.
 pub(super) async fn stay_list<'a>(
     ctx: &ContextSelectionSet<'a>,
     value: Value,
     streamed: Option<&Streamed<'_>>,
     later: &mut Later<'_>,
-) -> Option<StreamId<'a>> {
-    if let Some(outbox) = &ctx.query_env.later {
-        give(outbox, value);
-    }
-    pause().await;
-    let id = streamed.and_then(|streamed| StreamId::announce(ctx, streamed));
+) -> Option<Due<'a>> {
+    let env = ctx.query_env;
+    give(env, value).await;
+    let due = streamed.and_then(|streamed| {
+        let outbox = env.later.as_deref()?;
+        Some(outbox.announce(ctx.path_node.as_ref(), streamed.label))
+    });
     poll_fn(|cx| {
         later.announce(cx);
         Poll::Ready(())
     })
     .await;
     step_aside().await;
-    id
+    due
 }

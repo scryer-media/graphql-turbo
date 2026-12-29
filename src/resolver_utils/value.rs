@@ -18,10 +18,11 @@ use crate::{
         list::{Items, Told},
         output::{Kind, Leaf, Returned, View, Viewed, signed_fits, unsigned_fits},
         pinned::Pinned,
+        stage::Staged,
     },
 };
 
-pub(super) type BoxValue<'a> = Pinned<dyn Future<Output = ServerResult<Value>> + Send + 'a>;
+pub(super) type BoxValue<'a> = Staged<Pinned<dyn Future<Output = ServerResult<Value>> + Send + 'a>>;
 
 /// What there is to do for a value.
 pub(super) enum Inside<'a> {
@@ -88,7 +89,10 @@ macro_rules! resolve_inside {
         let (inside, nullable) = value::Inside::of(view);
         let result = match inside {
             value::Inside::Object(object) => {
-                value::resolve_inside!(@future $how fields::resolve_object(ctx, object, None)).await
+                let object = value::resolve_inside!(
+                    @future $how fields::resolve_object(ctx, object, None).inside()
+                );
+                object.await
             }
             value::Inside::Items(items) => {
                 let items = value::resolve_inside!(

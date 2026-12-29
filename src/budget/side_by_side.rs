@@ -8,13 +8,10 @@
 //! which of those that wait are polled, and how many of them the request counts. What
 //! they are, and where their values go, is up to the [`Children`].
 
-#[cfg(not(feature = "incremental-delivery"))]
-use std::marker::PhantomData;
 use std::{
     collections::VecDeque,
     future::{Future, poll_fn},
     ops::Range,
-    pin::Pin,
     sync::atomic::Ordering,
     task::{Context, Poll, Waker},
 };
@@ -22,9 +19,12 @@ use std::{
 use futures_util::future::BoxFuture;
 
 use super::{Requested, turns::Turns};
-#[cfg(feature = "incremental-delivery")]
-use crate::resolver_utils::later::{early, is_early};
-use crate::{ServerError, ServerResult, Value, context::QueryEnv, validation::Limits};
+use crate::{
+    ServerError, ServerResult, Value,
+    context::QueryEnv,
+    resolver_utils::stage::{Rests, Stage, Staged, Stays},
+    validation::Limits,
+};
 
 /// What a level has.
 ///
@@ -314,31 +314,64 @@ pub(crate) fn has_room_for_entries(entries: usize, limits: &Limits) -> bool {
 
 /// [`Children`] that are futures of one type, each at a place of its own.
 pub(crate) trait Futures {
-    type Future: Future + Unpin;
+    type Future;
+    /// What a future ends with.
+    type Value;
     type Error;
 
     /// The future of the one at an index. `None` if it is done without one.
     fn begin(&mut self, at: usize) -> Result<Option<Self::Future>, Self::Error>;
 
+    fn poll(&self, future: &mut Self::Future, cx: &mut Context<'_>) -> Stage<Self::Value>;
+
     /// Takes the value of the one at an index.
-    fn take(
+    fn take(&mut self, at: usize, value: Self::Value) -> Result<(), Self::Error>;
+
+    /// Takes its text, and keeps the future for what is left.
+    fn keep(
         &mut self,
         at: usize,
-        value: <Self::Future as Future>::Output,
+        text: Self::Value,
+        future: Self::Future,
+        stays: Stays,
     ) -> Result<(), Self::Error>;
-
-    /// Whether the one that was polled last says that it waits, but gave its text. See
-    /// [`later`](crate::resolver_utils::later).
-    #[cfg(feature = "incremental-delivery")]
-    fn stays(&self) -> bool;
-
-    /// Takes that text, and keeps the future.
-    #[cfg(feature = "incremental-delivery")]
-    fn keep(&mut self, at: usize, future: Self::Future) -> Result<(), Self::Error>;
 }
 
-struct Begins<'f, F: Futures> {
-    all: &'f mut F,
+impl<F: Futures> Futures for &mut F {
+    type Future = F::Future;
+    type Value = F::Value;
+    type Error = F::Error;
+
+    #[inline]
+    fn begin(&mut self, at: usize) -> Result<Option<F::Future>, F::Error> {
+        (**self).begin(at)
+    }
+
+    #[inline]
+    fn poll(&self, future: &mut F::Future, cx: &mut Context<'_>) -> Stage<F::Value> {
+        (**self).poll(future, cx)
+    }
+
+    #[inline]
+    fn take(&mut self, at: usize, value: F::Value) -> Result<(), F::Error> {
+        (**self).take(at, value)
+    }
+
+    #[inline]
+    fn keep(
+        &mut self,
+        at: usize,
+        text: F::Value,
+        future: F::Future,
+        stays: Stays,
+    ) -> Result<(), F::Error> {
+        (**self).keep(at, text, future, stays)
+    }
+}
+
+/// Futures that are begun in their order.
+pub(crate) struct Begins<F: Futures> {
+    all: F,
     /// How many there are.
     len: usize,
     /// How many were begun.
@@ -349,7 +382,17 @@ struct Begins<'f, F: Futures> {
     futures: VecDeque<Option<(usize, F::Future)>>,
 }
 
-impl<F: Futures> Begins<'_, F> {
+impl<F: Futures> Begins<F> {
+    pub(crate) const fn new(all: F, len: usize) -> Self {
+        Self {
+            all,
+            len,
+            begun: 0,
+            passed: 0,
+            futures: VecDeque::new(),
+        }
+    }
+
     /// Notes that the first ones are done, if they are.
     #[inline]
     fn pass(&mut self) {
@@ -360,7 +403,22 @@ impl<F: Futures> Begins<'_, F> {
     }
 }
 
-impl<F: Futures> Children for Begins<'_, F> {
+#[cfg(feature = "incremental-delivery")]
+impl<F: Futures> Begins<F> {
+    /// Adds `count` to them. The [`SideBySide`] is to know of it.
+    pub(crate) fn add(&mut self, count: usize, level: &mut SideBySide<'_>) -> &mut F {
+        self.len += count;
+        if self.futures.is_empty() {
+            self.passed = 0;
+            level.begin_again();
+        } else {
+            level.has_more();
+        }
+        &mut self.all
+    }
+}
+
+impl<F: Futures> Children for Begins<F> {
     type Error = F::Error;
     type Round = ();
 
@@ -380,11 +438,10 @@ impl<F: Futures> Children for Begins<'_, F> {
                 continue;
             };
             let waker = next.waker(self.passed + self.futures.len());
-            match Pin::new(&mut future).poll(&mut Context::from_waker(waker)) {
-                Poll::Ready(value) => self.all.take(at, value)?,
-                #[cfg(feature = "incremental-delivery")]
-                Poll::Pending if self.all.stays() => self.all.keep(at, future)?,
-                Poll::Pending => {
+            match self.all.poll(&mut future, &mut Context::from_waker(waker)) {
+                Stage::Done(value) => self.all.take(at, value)?,
+                Stage::Text(text, stays) => self.all.keep(at, text, future, stays)?,
+                Stage::Waits => {
                     self.futures.push_back(Some((at, future)));
                     return Ok(Begun::Waits);
                 }
@@ -402,21 +459,21 @@ impl<F: Futures> Children for Begins<'_, F> {
         let Some((at, future)) = entry else {
             return Ok(Turn::Not);
         };
-        let Poll::Ready(value) = Pin::new(future).poll(cx) else {
-            #[cfg(feature = "incremental-delivery")]
-            if self.all.stays()
-                && let Some((at, future)) = entry.take()
-            {
+        match self.all.poll(future, cx) {
+            Stage::Waits => return Ok(Turn::Waits),
+            Stage::Done(value) => {
+                let at = *at;
+                *entry = None;
                 self.pass();
-                self.all.keep(at, future)?;
-                return Ok(Turn::Done);
+                self.all.take(at, value)?;
             }
-            return Ok(Turn::Waits);
-        };
-        let at = *at;
-        *entry = None;
-        self.pass();
-        self.all.take(at, value)?;
+            Stage::Text(text, stays) => {
+                if let Some((at, future)) = entry.take() {
+                    self.pass();
+                    self.all.keep(at, text, future, stays)?;
+                }
+            }
+        }
         Ok(Turn::Done)
     }
 }
@@ -428,15 +485,8 @@ pub(crate) fn resolve_all<'f, F: Futures>(
     len: usize,
     all: &'f mut F,
 ) -> impl Future<Output = Result<(), F::Error>> + use<'f, F> {
-    let children = Begins {
-        all,
-        len,
-        begun: 0,
-        passed: 0,
-        futures: VecDeque::new(),
-    };
     // Dropped in this order.
-    let mut both = (children, level);
+    let mut both = (Begins::new(all, len), level);
     poll_fn(move |cx| {
         let (children, level) = &mut both;
         level.poll(cx, limits, children)
@@ -456,7 +506,6 @@ pub(crate) type Begin<'b, 'a> = &'b mut (dyn FnMut(usize) -> ServerResult<Child<
 struct Values<'b, 'a> {
     begin: Begin<'b, 'a>,
     all: Resolved<'a>,
-    #[cfg(feature = "incremental-delivery")]
     env: &'b QueryEnv,
 }
 
@@ -464,24 +513,26 @@ struct Values<'b, 'a> {
 #[derive(Default)]
 pub(crate) struct Resolved<'a> {
     pub(crate) values: Vec<Option<Value>>,
-    /// The futures of those that are not done.
-    #[cfg(feature = "incremental-delivery")]
-    pub(crate) kept: Vec<BoxFuture<'a, ServerResult<Value>>>,
-    #[cfg(not(feature = "incremental-delivery"))]
-    kept: PhantomData<&'a ()>,
+    /// What is left of those that are not done.
+    pub(crate) kept: Rests<'a>,
 }
 
 impl<'a> Futures for Values<'_, 'a> {
-    type Future = BoxFuture<'a, ServerResult<Value>>;
+    type Future = Staged<BoxFuture<'a, ServerResult<Value>>>;
+    type Value = ServerResult<Value>;
     type Error = ServerError;
 
     fn begin(&mut self, at: usize) -> ServerResult<Option<Self::Future>> {
         let (value, future) = match (self.begin)(at)? {
             Child::Done(value) => (Some(value), None),
-            Child::Waits(future) => (None, Some(future)),
+            Child::Waits(future) => (None, Some(Staged::new(future))),
         };
         self.all.values.push(value);
         Ok(future)
+    }
+
+    fn poll(&self, future: &mut Self::Future, cx: &mut Context<'_>) -> Stage<Self::Value> {
+        future.poll_stage(cx, self.env)
     }
 
     fn take(&mut self, at: usize, value: ServerResult<Value>) -> ServerResult<()> {
@@ -489,16 +540,15 @@ impl<'a> Futures for Values<'_, 'a> {
         Ok(())
     }
 
-    #[cfg(feature = "incremental-delivery")]
-    fn stays(&self) -> bool {
-        is_early(self.env)
-    }
-
-    #[cfg(feature = "incremental-delivery")]
-    fn keep(&mut self, at: usize, future: Self::Future) -> ServerResult<()> {
-        self.all.values[at] = early(self.env);
-        self.all.kept.push(future);
-        Ok(())
+    fn keep(
+        &mut self,
+        at: usize,
+        text: ServerResult<Value>,
+        future: Self::Future,
+        stays: Stays,
+    ) -> ServerResult<()> {
+        self.all.kept.push((), future.rest(stays));
+        self.take(at, text)
     }
 }
 
@@ -515,7 +565,6 @@ pub(crate) async fn resolve_values<'a>(
             values: Vec::with_capacity(len),
             ..Resolved::default()
         },
-        #[cfg(feature = "incremental-delivery")]
         env,
     };
     resolve_all(level, &env.limits, len, &mut all).await?;
@@ -524,7 +573,7 @@ pub(crate) async fn resolve_values<'a>(
 
 #[cfg(test)]
 mod tests {
-    use std::{cell::RefCell, rc::Rc};
+    use std::{cell::RefCell, pin::Pin, rc::Rc};
 
     use super::*;
 
@@ -574,6 +623,7 @@ mod tests {
 
     impl Futures for All {
         type Future = Waits;
+        type Value = ();
         type Error = usize;
 
         fn begin(&mut self, at: usize) -> Result<Option<Waits>, usize> {
@@ -594,14 +644,15 @@ mod tests {
             }
         }
 
-        #[cfg(feature = "incremental-delivery")]
-        fn stays(&self) -> bool {
-            false
+        fn poll(&self, future: &mut Waits, cx: &mut Context<'_>) -> Stage<()> {
+            match Pin::new(future).poll(cx) {
+                Poll::Ready(()) => Stage::Done(()),
+                Poll::Pending => Stage::Waits,
+            }
         }
 
-        #[cfg(feature = "incremental-delivery")]
-        fn keep(&mut self, _at: usize, _future: Waits) -> Result<(), usize> {
-            Ok(())
+        fn keep(&mut self, at: usize, (): (), _: Waits, _: Stays) -> Result<(), usize> {
+            Err(at)
         }
     }
 

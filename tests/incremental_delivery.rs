@@ -645,6 +645,66 @@ fn errors_of_items() {
     run.ends();
 }
 
+/// Sends what is there, and then says why there is no more.
+#[track_caller]
+fn is_refused(mut run: Run, ids: usize) {
+    let first = run.next().unwrap();
+    assert!(first.starts_with(r#"{"data":"#), "{first}");
+    let errors = r#""errors":[{"message":"The response is too large."#;
+    let last = run.next().unwrap();
+    assert!(!last.contains("incremental"), "{last}");
+    assert_eq!(last.matches(errors).count(), ids, "{last}");
+    assert!(last.ends_with(r#""hasNext":false}"#), "{last}");
+    run.ends();
+}
+
+/// What is too long is not there, and neither is a `null` in its place.
+#[test]
+fn a_part_or_items_over_a_limit() {
+    for query in [
+        "{ nums(count: 1000) @stream }",
+        "{ nums(count: 1000) @stream(initialCount: 1) }",
+        "{ ... @defer { nums(count: 1000) } }",
+    ] {
+        let gates = Gates::default();
+        let schema = Schema::build(Query(gates.clone()), EmptyMutation, EmptySubscription)
+            .limit_response_bytes(1000)
+            .finish()
+            .unwrap();
+        is_refused(Run::new(&gates, schema.execute_stream(query)), 1);
+    }
+}
+
+/// No more parts are begun at once than may wait, and all of them come in the end. As for the
+/// fields of an object, one of the parts is not counted.
+#[test]
+fn parts_wait_for_their_turn() {
+    for (query, at_once) in [
+        ("{ nodes(count: 6) { id ... @defer { slow } } }", 3),
+        ("{ nodes(count: 6) @stream { slow } }", 2),
+    ] {
+        let gates = Gates::default();
+        let schema = Schema::build(Query(gates.clone()), EmptyMutation, EmptySubscription)
+            .limit_waiting(2)
+            .finish()
+            .unwrap();
+        let mut run = Run::new(&gates, schema.execute_stream(query));
+        run.next().unwrap();
+        let mut all = String::new();
+        for id in 1..=6 {
+            run.waits();
+            let begun = 6.min(id - 1 + at_once);
+            assert_eq!(gates.calls().len(), begun, "{query}");
+            gates.open(&format!("slow{id}"));
+            all += &run.next().unwrap();
+        }
+        run.ends();
+        for id in 1..=6 {
+            assert_eq!(all.matches(&format!(r#"{{"slow":"slow{id}"}}"#)).count(), 1);
+        }
+    }
+}
+
 /// Whoever goes away after the first payload leaves nothing behind.
 #[test]
 fn all_is_dropped_with_the_stream() {
@@ -1095,6 +1155,56 @@ mod rows {
         let query_object = Query(gates.clone(), calls.clone());
         let schema = Schema::new(query_object, EmptyMutation, EmptySubscription).unwrap();
         (Run::new(&gates, schema.execute_stream(query)), calls)
+    }
+
+    #[test]
+    fn a_part_or_rows_over_a_limit() {
+        for (query, ids) in [
+            ("{ all(count: 100) @stream { inner { id } } }", 1),
+            ("{ rows(count: 60) { id ... @defer { inner { id } } } }", 60),
+        ] {
+            let gates = Gates::default();
+            let query_object = Query(gates.clone(), Calls::default());
+            let schema = Schema::build(query_object, EmptyMutation, EmptySubscription)
+                .limit_response_bytes(1000)
+                .finish()
+                .unwrap();
+            is_refused(Run::new(&gates, schema.execute_stream(query)), ids);
+        }
+    }
+
+    #[test]
+    fn rows_are_dropped_with_the_stream() {
+        for query in [
+            "{ rows(count: 3) { id ... @defer { total } } }",
+            "{ rows(count: 3) { inner { id ... @defer { total } } } }",
+            "{ rows(count: 3) @stream(initialCount: 1) { total slow } }",
+        ] {
+            for polls in 0..3 {
+                let (mut run, calls) = of(query);
+                for _ in 0..polls {
+                    run.next();
+                }
+                let gates = run.gates.clone();
+                drop(run);
+                gates.0.lock().unwrap().wakers.clear();
+                assert_eq!(Arc::strong_count(&gates.0), 1, "{query}");
+                assert_eq!(Arc::strong_count(&calls), 1, "{query}");
+            }
+        }
+    }
+
+    /// More columns than share a waker, each with something left of it.
+    #[test]
+    fn many_columns_with_parts() {
+        let columns: String = (0..70)
+            .map(|at| format!("c{at}: inner {{ id ... @defer {{ inner {{ id }} }} }} "))
+            .collect();
+        let (mut run, _) = of(&format!("{{ rows(count: 2) {{ {columns} }} }}"));
+        let first = run.next().unwrap();
+        assert_eq!(first.matches(r#""path""#).count(), 140);
+        let rest = run.rest();
+        assert_eq!(rest.matches(r#"{"inner":{"id":"#).count(), 140);
     }
 
     #[track_caller]
