@@ -69,6 +69,7 @@ axum = "0.8"
 | `sonic-rs` | 用 sonic-rs 读写 JSON，即使同时启用了 `serde_json` |
 | `hash-rapidhash` | 库内部的哈希表使用 rapidhash 代替 foldhash |
 | `hash-siphash` | 使用标准库的哈希算法，即使同时启用了 `hash-rapidhash` |
+| `incremental-delivery` | 用于查询和变更的 `@defer` 和 `@stream`，以[分部分的响应](http_requests.md#分部分的响应)发送 |
 
 启用 `resolvers` 时，`serde_json` 和 `sonic-rs` 必须启用其中一个，所以写 `default-features = false` 时两者都要写明：
 
