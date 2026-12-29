@@ -480,6 +480,36 @@ fn a_subscription_needs_the_protocol_for_events() {
     assert_eq!(Body::of(response).payloads().len(), 2);
 }
 
+/// The hash says nothing of what it stands for, so the operation that it finds decides.
+#[cfg(feature = "persisted-queries")]
+#[test]
+fn a_subscription_that_is_only_a_hash_is_refused() {
+    use graphql_turbo::persisted_queries::PersistedQueries;
+    use sha2::{Digest, Sha256};
+
+    let schema = Schema::build(Query(Work::new()), EmptyMutation, Events)
+        .persisted_queries(PersistedQueries::Automatic { store: None })
+        .finish()
+        .unwrap()
+        .into_any();
+    let query = "subscription { numbers }";
+    let hash = Sha256::digest(query);
+    let hash: String = hash.iter().map(|byte| format!("{byte:02x}")).collect();
+    let extensions = json!({ "persistedQuery": { "version": 1, "sha256Hash": hash } });
+    let ask = |body: Json| {
+        let accept = "multipart/mixed;incrementalSpec=v0.2";
+        let response = head_of(schema.clone(), ("POST", ""), accept, body.to_string());
+        let body = whole(response);
+        assert_eq!(body.get("data"), None);
+        body["errors"][0]["extensions"]["code"].clone()
+    };
+    let only_hash = || ask(json!({ "extensions": extensions }));
+    assert_eq!(only_hash(), "PERSISTED_QUERY_NOT_FOUND");
+    let both = json!({ "query": query, "extensions": extensions });
+    assert_eq!(ask(both), "OPERATION_NOT_SUPPORTED");
+    assert_eq!(only_hash(), "OPERATION_NOT_SUPPORTED");
+}
+
 #[test]
 fn queries_with_get_and_mutations_have_parts() {
     let get = ("GET", "query=%7Bid...%40defer%7Bwho%7D%7D");
