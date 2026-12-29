@@ -9,6 +9,8 @@ Use this guide to move an axum or actix-web application from async-graphql 7.x o
 3. Test [changes that compile](#changes-that-compile) even if the build passed. Check integer ranges, document validation and HTTP status handling.
 4. Review [integrations](#integrations), [parser changes](#the-parser) and [removed APIs](#what-is-gone). Finish with the [checklist](#checklist).
 
+An application on graphql-turbo 1.0.0 only needs [the changes since then](#from-graphql-turbo-100).
+
 ## Before you start
 
 ### Crates
@@ -67,6 +69,7 @@ These are new:
 | `sonic-rs` | Reads and writes JSON with sonic-rs, also if `serde_json` is on |
 | `hash-rapidhash` | Hashes with rapidhash in the tables of the library, in place of foldhash |
 | `hash-siphash` | Hashes with the hasher of the standard library, also if `hash-rapidhash` is on |
+| `incremental-delivery` | `@defer` and `@stream` for queries and mutations, in [responses in parts](http_requests.md#responses-in-parts) |
 
 With `resolvers`, one of `serde_json` and `sonic-rs` has to be on, so name both if you write `default-features = false`:
 
@@ -151,6 +154,7 @@ They are in the order in which a build shows them: first what Cargo and the impo
 | ``type annotations needed`` at `.layer(..)` | [What a real port ran into](#what-a-real-port-ran-into) |
 | ``struct takes 0 generic arguments but 1 generic argument was supplied`` at `GraphQL` or `GraphQLSubscription` | [The options of requests](#the-options-of-requests) |
 | ``unresolved imports `graphql_turbo_axum::GraphQLProtocol`, `graphql_turbo_axum::GraphQLWebSocket` ``, or `http::WebSocket` and `http::ClientMessage` | [One way to serve a WebSocket](#one-way-to-serve-a-websocket) |
+| ``The guard of a whole type cannot use the argument `..` `` | [Guards](#guards) |
 | ``no method named `with_data` found for struct `GraphQLSubscription` `` | [What a real port ran into](#what-a-real-port-ran-into) |
 | ``implementation of `FnOnce` is not general enough`` in a resolver | [Streams of futures that borrow](query_and_mutation.md#streams-of-futures-that-borrow). async-graphql has the same limit |
 | ``expected `DocumentCacheOptions`, found `NonZero<usize>` `` | [The document cache](#the-document-cache) |
@@ -2677,7 +2681,7 @@ let app: Router = Router::new()
     .route_service("/simple", GraphQL::new(schema).options(options));
 ```
 
-In actix-web, they are in the `app_data`, without `web::Data`. `MultipartOptions` alone are still read there:
+In actix-web, they are in the `app_data`, without `web::Data`. `MultipartOptions` alone are not read there, so put them into the `RequestOptions`:
 
 Before:
 
@@ -3535,6 +3539,123 @@ fn load() -> std::result::Result<i32, MyError> { Err(MyError) }
 
 fn resolve() -> Result<i32> { Ok(load().map_err(|err| err.extend())?) }
 assert_eq!(resolve().unwrap_err().sent_code(), Some("OFFLINE"));
+```
+
+## From graphql-turbo 1.0.0
+
+These are the breaks between 1.0.0 and 2.0.0. An application that comes from async-graphql meets most of them as well; those with a link are described above. The [changelog](https://github.com/scryer-media/graphql-turbo/blob/main/CHANGELOG.md) has the reasons and what was fixed.
+
+### What the compiler reports
+
+| Before | Now |
+| --- | --- |
+| The guard of a whole type that uses an argument of a field | Give the guard [to the fields](#guards) that have the argument |
+| A name that no schema can have, such as `#[graphql(name = "a-b")]` | An error of the macro, which was one of `finish`. Correct the name |
+| Two arguments of one name, or `key` on an argument, in `#[Directive]` and `#[TypeDirective]` | Give each argument one name of its own |
+| A variant of a `Union` or a `OneofObject` whose type is no path | Name the type with an alias |
+| A struct larger than 4 GB with `SimpleObject` | Put what makes it that large in a `Box` or a `Vec` |
+| `info.field.name` of a `registry::MetaField`, and the fields of `MetaInputValue` and `MetaEnumValue` | `info.field.name()`. `field.tags = tags` is `field.set_tags(tags)`, and `field.args.insert(..)` is `field.args_mut().insert(..)`. `compute_complexity` cannot be read |
+| `MetaType::Object { name, tags, .. }` | `ty.name()` and `ty.tags()`. Make a type with the builder of its kind, such as `registry::ObjectBuilder` or `ScalarBuilder`, which `MetaType::scalar` was. `ObjectBuilder::keys` takes a `Vec` |
+| `ContainerType`, `VisitorContext`, `extensions::Extensions` and other names that only the macros used | Gone. The changelog has the list |
+| `RequestOptions` and `MultipartOptions` with public fields | A function of the same name for each. `credential_headers` and `preflight_headers` are set with `only_credential_headers` and `only_preflight_headers` |
+| `http::parse_query_string(query)` | `http::parse_query_string(query, &options)` |
+| A `match` on `RequestRefusal`, `RequestSource` or `ResponseFormat` | An arm for the rest. `RequestRefusal::from(error)` makes a refusal. `RequestSource` is not `Copy`, as `Multipart` has the `boundary` |
+| `http::create_multipart_mixed_stream`, `http::is_accept_multipart_mixed` | [`http::Exchange` and `http::accepts_multipart_mixed`](#the-options-of-requests) |
+| `GraphQLProtocol`, `GraphQLWebSocket`, `http::WebSocket`, `http::ClientMessage` | [One way to serve a WebSocket](#one-way-to-serve-a-websocket) |
+| `on_connection_init`, `on_ping`, `keepalive_timeout`, `max_operations` and others on `GraphQLSubscription` | [`http::WebSocketOptions`](#what-a-real-port-ran-into), given to `GraphQLSubscription::options` |
+| `WebSocketProtocols::GraphQLWS`, `SubscriptionsTransportWS` | [`GraphqlTransportWs` and `GraphqlWs`](#the-options-of-requests). The error of `from_str` is `http::UnknownWebSocketProtocol` |
+| `WsMessage::Close(1000, ..)`, `unwrap_text`, `unwrap_close` | [A `WsCloseCode`, `into_text` and `into_close`](#the-options-of-requests). The variants `Part`, `Ping` and `Pong` are new |
+| `SinkExt` in a crate that has it only through the feature `ws` of the axum integration | Turn on `sink` of `futures-util` |
+| `axum` below 0.8.9 | 0.8.9 or later of 0.8 |
+| `Tracing::config().with_document(true).with_trace_scalars(true)`, `TracingConfig`, the setters of `OpenTelemetry` | [`with_options(TellOptions::new().with_document(true).with_scalars(true))`](#the-extension-tracing) |
+
+### What `finish` refuses
+
+| Schema | What to do |
+| --- | --- |
+| Two Rust types with one name whose paths are written the same: `DuplicateType` | Give one another name with `#[graphql(name = "..")]` |
+| A number in `#[graphql(default = ..)]` that the type does not have, behind an alias or a scalar: `InvalidDefault` | Write a number that the type has |
+| A field `__schema` or `__type`, or a type such as `__Type`: `ReservedName` | A name that does not start with `__` |
+| A directive with the name of another one, such as `@deprecated`: `Duplicate` | Another name |
+| `limit_recursive_depth` above 32 or `limit_nested_selections` above 128: `LimitTooLarge` | Lower numbers, or the feature [`grow-stack`](limits.md#deeper-requests) |
+| An argument that a `validator` of a `#[TypeDirective]` refuses: `InvalidDirectiveArgument` | Correct the argument where the directive is applied |
+| A dynamic type with more than 65,535 fields: `TooManyFields` | Split the type |
+| `possible_type("Dog!")` of a dynamic union, or such an interface: `UnknownType` | The name alone |
+
+### What changes without an error
+
+| Change | What to do |
+| --- | --- |
+| [A field asks the guard of its object](#guards) and then its own | Check these guards, or add `skip_object_guard` |
+| A field of a `#[Subscription]` asks its guard before it reads its arguments | Nothing |
+| `process_with` is not called for defaults and for arguments that are left out | Write a default as the resolver is to have it |
+| `null` from a type that is not nullable, such as `Json(None)` for `JSON!`, is an error | Return an `Option<Json<T>>` |
+| The `possibleTypes` of an interface are in the order of their names | Export the result of introspection again |
+| [Limits are lower](limits.md): 64 MiB for a response, 250,000 input values and values in the JSON, 50,000 selections, 10,000 errors | Set the number that your clients need |
+| New limits: 50,000 items of a document, and 128 nested selection sets | `limit_document_items`, `limit_nested_selections`. Send long lists in the variables |
+| `limit_input_values` counts what resolvers hold at the same time | Use `limit_complexity` for the work of a request |
+| The selections that a `Lookahead` goes over count towards `limit_response_bytes`, after the first 1,048,576 | Raise it if a resolver looks at that many |
+| 2,048 fields and items of a request wait at once, and the next are begun after these | `limit_waiting`, for a `DataLoader` that should have larger batches |
+| The complexity of a field on an interface is the greatest of its objects, and its cache control the strictest | Raise `limit_complexity` if you need to |
+| A field that is selected twice with differing executable directives is refused | An alias for one of the two |
+| A field in a fragment that is spread several times is there once in a `Lookahead` | Nothing |
+| [The payload of parts](integrations_to_axum.md#subscriptions) in `multipart/mixed` | Read the result from `payload` |
+| A `multipart/mixed` response ends when the client takes nothing for 30 seconds, and has a part `{}` when nothing was sent for 30 seconds | `RequestOptions::multipart_response` |
+| [A WebSocket](#websockets) of a web page from another host is refused, and a client has to answer `ping` | `WebSocketOptions::origin_policy`, `keepalive_interval` |
+| [200 operations for a WebSocket](#websockets), 1 MiB for a message in one frame, 30 seconds for a client that takes nothing | `max_operations`, `max_frame_size`, `write_timeout` |
+| A WebSocket message of more than 16 KiB is sent in several frames | Clients that read frames themselves put them together |
+| With axum, a client that names both WebSocket protocols gets `graphql-transport-ws` | Name one of them |
+| A `MultipartOptions` in the `app_data` of actix-web is not read | [`RequestOptions::multipart`](#the-options-of-requests) |
+| A `Content-Type` with characters other than those of ASCII has status 415 | Nothing |
+| `BAD_REQUEST` for JSON that cannot be read is `INVALID_JSON`, and `BODY_NOT_RECEIVED` for a body that did not arrive | Match these codes |
+| `TOO_MANY_INPUT_VALUES` for the values in the JSON is `TOO_MANY_JSON_VALUES` | The same |
+| `TOO_MANY_OPERATIONS` with the extension `unit` is `OPERATIONS_TOO_LARGE` for the size of the operations | The same |
+| `GRAPHQL_PARSE_FAILED` for a document that is nested too deep is `TOO_MANY_NESTED_SELECTIONS` or `RECURSION_LIMIT_EXCEEDED`, with status 422 | The same |
+| Messages for a value that does not fit its type, and for a body that did not arrive, have other words | Match the code |
+| `UPLOAD_LIMIT_EXCEEDED` has status 413 | Read the code |
+| A mutation without a root for it has the code `OPERATION_NOT_SUPPORTED` | Nothing |
+| An `OpaqueCursor` with more than 10,000 values in its JSON is refused. Its error is `connection::OpaqueCursorError` | Nothing |
+| `Value::Rendered` does not equal a `Value::Binary` | Compare with the list |
+| `Logger` writes no document and no text of an error | `Logger::with_options(TellOptions::new().with_document(true).with_error_messages(true))` |
+
+### Dynamic schemas
+
+| Change | What to do |
+| --- | --- |
+| `Response::data` is a `Value::Rendered`, also for each event of a subscription | Call `into_tree()` before you match on `Value::Object` |
+| `limit_response_bytes` counts all of the text | Raise it if you need to |
+| Errors of arguments have the texts of a static schema, such as `Expected input type "Int", found null.` | Match the code |
+| With `disable_introspection`, `__schema` and `__type` are errors of these fields, and the rest is answered | Nothing |
+| `Schema::registry` and `Schema::names` have the types of introspection, also where it is disabled | Leave out names that start with `__` |
+| `InputValue::process_with` is called for a `null` that the request has | Accept `Value::Null` |
+| With `ValidationMode::Fast`, a field that its object does not have is `null`, and no longer left out | Nothing |
+
+A program that reads a response of a dynamic schema, before:
+
+```rust,ignore
+let Value::Object(data) = response.data else { panic!() };
+```
+
+Now:
+
+```rust
+# extern crate graphql_turbo;
+# extern crate tokio;
+use graphql_turbo::{Value, dynamic::*};
+
+# #[tokio::main(flavor = "current_thread")]
+# async fn main() {
+let version = Field::new("version", TypeRef::named_nn(TypeRef::STRING), |_| {
+    FieldFuture::from_value(Some(Value::from("1.0")))
+});
+let schema = Schema::build("Query", None, None)
+    .register(Object::new("Query").field(version))
+    .finish()
+    .unwrap();
+let response = schema.execute("{ version }").await;
+let Ok(Value::Object(data)) = response.data.into_tree() else { panic!() };
+assert_eq!(data["version"], Value::from("1.0"));
+# }
 ```
 
 ## What stays the same
