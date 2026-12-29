@@ -44,7 +44,7 @@ async-lock = "3.4.0"
 flate2 = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
-tokio = { version = "1", features = ["test-util", "time"] }
+tokio = { version = "1", features = ["io-util", "test-util", "time"] }
 
 # What `cargo xtask apollo` has Apollo Client talk to.
 [[example]]

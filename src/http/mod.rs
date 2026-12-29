@@ -20,6 +20,7 @@ mod multipart;
 mod multipart_options;
 #[cfg(feature = "multipart")]
 mod multipart_reader;
+mod multipart_response;
 #[cfg(feature = "multipart")]
 #[allow(unsafe_code)]
 mod multipart_scan;
@@ -51,6 +52,7 @@ pub use format::ResponseFormat;
 #[cfg(feature = "graphiql")]
 pub use graphiql_source::{Credentials, GraphiQLSource};
 pub use multipart_options::MultipartOptions;
+pub use multipart_response::MultipartResponseOptions;
 pub use multipart_subscribe::{
     accepts_multipart_mixed, create_multipart_mixed_stream, is_accept_multipart_mixed,
 };

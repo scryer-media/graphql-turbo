@@ -77,6 +77,15 @@ Resolver 用 [`Context::insert_http_header`](context.md#响应头) 设置头。`
 
 `conditional_get(true)` 使 `GET` 请求的响应带有 `ETag`。客户端发回这个标签时，如果响应仍然相同，就会得到没有正文的 `304 Not Modified`。详见[缓存控制](cache_control.md#条件请求)。
 
+## 分部分的响应
+
+如果客户端在 `Accept` 头中优先选择 `multipart/mixed` 而不是 JSON 类型，订阅的每个事件就作为响应的一个部分发送。`RequestOptions::multipart_response` 接受用于这种响应的 `MultipartResponseOptions`：
+
+- 如果 30 秒没有发送任何内容，客户端会收到一个内容为 `{}` 的部分，并忽略它。服务端最迟在发送内容时发现客户端已经离开，因此没有事件也没有客户端的订阅会这样结束。`keepalive_interval` 设置其他间隔。服务端前面的代理保持连接的时间必须比这个间隔长。
+- 如果客户端 30 秒没有接收发送给它的任何内容，操作就会结束，正文也随之结束，没有最后的边界。不时接收一部分的慢客户端会保留。这样的客户端停止接收后，最多 60 秒就会被发现。`write_timeout` 设置其他时间。服务器和系统为客户端缓存的内容算作已接收。
+
+`None` 关闭其中任何一项。使用 actix-web 时，还应[设置 `h1_allow_half_closed(false)`](integrations_to_actix_web.md#离开的客户端)。
+
 ## 压缩
 
 本库既不压缩也不解压。如果请求带有 `Content-Encoding`，而处理函数前面没有任何东西解码它，请求会以状态 415 被拒绝。`RequestOptions` 的限制计算的是解压之后的字节，超过限制时就停止读取，因此很小的正文不会在内存中变得很大。集成的各页说明了相应的层。
@@ -85,7 +94,7 @@ Resolver 用 [`Context::insert_http_header`](context.md#响应头) 设置头。`
 
 集成只转换各自服务器的类型。本章和 [WebSocket](websockets.md) 一章所说的一切都在 `graphql-turbo` 中，因此支持另一个服务器只需要一个转换类型的文件。
 
-对于 HTTP，`http::IncomingRequest` 以 `RequestHead` 接收方法、查询字符串和请求头，以流接收正文。只有请求头被接受时才读取正文。`Exchange::execute` 返回状态、响应头和正文。如果客户端请求 `multipart/mixed`，正文就是一个流：
+对于 HTTP，`http::IncomingRequest` 以 `RequestHead` 接收方法、查询字符串和请求头，以流接收正文。只有请求头被接受时才读取正文。`Exchange::execute` 返回状态、响应头和正文。如果客户端请求 `multipart/mixed`，正文就是一个流。只有客户端能够接收时才向这个流请求下一段，因为 `write_timeout` 以此计时：
 
 ```rust
 # extern crate graphql_turbo;
@@ -93,7 +102,7 @@ Resolver 用 [`Context::insert_http_header`](context.md#响应头) 设置头。`
 use graphql_turbo::{
     futures_util::{StreamExt, stream},
     http::{IncomingRequest, RequestHead, RequestOptions, ResponseBody},
-    runtime::TokioTimer,
+    runtime::{TokioSpawner, TokioTimer},
     *,
 };
 
@@ -119,7 +128,10 @@ let body = || stream::iter([Ok(r#"{"query":"{ add(a: 1, b: 2) }"}"#.into())]).bo
 
 let response = match IncomingRequest::new(&head, RequestOptions::default(), body) {
     Ok(request) => match request.exchange().await {
-        Ok(exchange) => exchange.execute(schema, TokioTimer::default()).await,
+        Ok(exchange) => {
+            let (spawner, timer) = (TokioSpawner::default(), TokioTimer::default());
+            exchange.execute(schema, spawner, timer).await
+        }
         Err(refusal) => refusal.to_http(),
     },
     Err(refusal) => refusal.to_http(),

@@ -164,6 +164,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   server used to wait without an end. `WebSocketOptions::write_timeout` sets the time, and
   `None` turns it off. No close frame can pass the message that waits, so the client sees
   an end without a code.
+- axum, actix-web: a `multipart/mixed` response ends, with its operation, when the client
+  takes nothing of it for 30 seconds. A slow client that takes some of it stays. The server
+  used to wait without an end. The body ends without its last boundary then.
+  `RequestOptions::multipart_response` takes the new `http::MultipartResponseOptions`, whose
+  `write_timeout` sets the time, and `None` turns it off.
+- axum, actix-web: the part with `{}` in a `multipart/mixed` response comes when nothing was
+  sent for 30 seconds, and not every 30 seconds. `MultipartResponseOptions` has the
+  `keepalive_interval`, and `None` turns it off. `http::create_multipart_mixed_stream` counts
+  its interval in the same way.
+- `http::Exchange::execute` takes a spawner before the timer:
+  `exchange.execute(schema, TokioSpawner::default(), TokioTimer::default())`.
 - axum, actix-web: a WebSocket message of more than 16 KiB is sent in several frames. A
   client that reads frames itself has to put them together, as the protocol says.
 - axum: a connection of `GraphQLSubscription` gives back what a long message took. It kept
@@ -736,6 +747,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `http::WsTransport`, `WebSocketConnection` and `IncomingRequest`, for an integration of
   another server: it converts frames, requests and responses, and all else is in this crate.
 - `GraphQL::options` of the actix-web integration, as for axum.
+- `runtime::TokioSpawner` has a default, which spawns on the runtime that it is called in.
 - `http::OriginPolicy` and `WebSocketOptions::origin_policy`, for which web pages may
   open a WebSocket: `OriginPolicy::same_host()`, the default, `listed(..)` or `any()`.
   `InvalidOrigin::index` says which entry of a list is no origin.

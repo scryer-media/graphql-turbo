@@ -23,7 +23,7 @@ use graphql_turbo::{
     AnyExecutor, Context, Data, EmptyMutation, EmptySubscription, Executor, Object, Request,
     Response, Schema, Subscription,
     http::{HttpResponse, IncomingRequest, RequestHead, RequestOptions, ResponseBody},
-    runtime::Timer,
+    runtime::{FutureObj, Spawn, SpawnError, Timer},
 };
 use serde_json::{Value as Json, json};
 use tokio::sync::Semaphore;
@@ -134,6 +134,12 @@ impl Events {
 /// The time does not go on here.
 struct Never;
 
+impl Spawn for Never {
+    fn spawn_obj(&self, _: FutureObj<'static, ()>) -> Result<(), SpawnError> {
+        Ok(())
+    }
+}
+
 impl Timer for Never {
     fn delay(&self, _duration: Duration) -> BoxFuture<'static, ()> {
         Box::pin(future::pending())
@@ -174,7 +180,7 @@ async fn ask(
             exchange.data_mut().for_each(|data: &mut Data| {
                 data.insert("me".to_owned());
             });
-            exchange.execute(executor, Never).await
+            exchange.execute(executor, Never, Never).await
         }
         Err(refusal) => refusal.to_http(),
     }

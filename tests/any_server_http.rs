@@ -13,7 +13,7 @@ use graphql_turbo::{
     AnyExecutor, Context, EmptyMutation, EmptySubscription, Executor, LimitMode, Object, Schema,
     Subscription,
     http::{IncomingRequest, MultipartOptions, RequestHead, RequestOptions, ResponseBody},
-    runtime::Timer,
+    runtime::{FutureObj, Spawn, SpawnError, Timer},
 };
 use http::{HeaderValue, Request, Response, request::Builder};
 
@@ -109,7 +109,7 @@ impl Server {
         let request = IncomingRequest::new(&head, self.options.clone(), body);
         let answer = async {
             let response = match async { request?.exchange().await }.await {
-                Ok(exchange) => exchange.execute(self.executor.clone(), Never).await,
+                Ok(exchange) => exchange.execute(self.executor.clone(), Never, Never).await,
                 Err(refusal) => refusal.to_http(),
             };
             let (parts, body) = response.into_parts();
@@ -125,6 +125,12 @@ impl Server {
 
 /// The time does not go on here.
 struct Never;
+
+impl Spawn for Never {
+    fn spawn_obj(&self, _: FutureObj<'static, ()>) -> Result<(), SpawnError> {
+        Ok(())
+    }
+}
 
 impl Timer for Never {
     fn delay(&self, _duration: Duration) -> BoxFuture<'static, ()> {

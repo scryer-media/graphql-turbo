@@ -77,6 +77,15 @@ The headers are sent with the first part, so what a resolver sets for a later on
 
 `conditional_get(true)` gives the response to a `GET` request an `ETag`, and a client that sends the tag back gets `304 Not Modified` with no body if the response is still the same. [Cache control](cache_control.md#requests-for-what-has-changed) has the details.
 
+## Responses in parts
+
+A client that prefers `multipart/mixed` in its `Accept` header to the types of JSON gets each event of a subscription as a part of the response. `RequestOptions::multipart_response` takes the `MultipartResponseOptions` for these:
+
+- When nothing was sent for 30 seconds, the client gets a part with `{}`, which it passes over. A server notices that a client is gone when it sends something, at the latest, so this ends a subscription that has no events and no client. `keepalive_interval` sets another interval. A proxy in front of the server has to keep a connection for longer than that.
+- When the client has taken nothing of what it is sent for 30 seconds, the operation ends, and so does the body, without its last boundary. A slow client that takes some now and then stays. When such a client stops, it is noticed after 60 seconds at most. `write_timeout` sets another time. What the server and the system keep for the client counts as taken.
+
+`None` turns either off. With actix-web, also [set `h1_allow_half_closed(false)`](integrations_to_actix_web.md#clients-that-leave).
+
 ## Compression
 
 This library neither compresses nor decompresses. A request with a `Content-Encoding` that nothing in front of the handler decoded is refused with status 415. The limits of `RequestOptions` count the bytes after decompression, and reading stops where one is passed, so a small body cannot become a large one in memory. The pages of the integrations show the layers.
@@ -85,7 +94,7 @@ This library neither compresses nor decompresses. A request with a `Content-Enco
 
 The integrations only convert the types of their server. All that this chapter and the one on [WebSockets](websockets.md) say is in `graphql-turbo` itself, so another server needs one file of conversions.
 
-For HTTP, `http::IncomingRequest` takes the method, the query string and the headers as a `RequestHead`, and the body as a stream. It reads the body only if the head is accepted. `Exchange::execute` returns the status, the headers and the body, which is a stream if the client asked for `multipart/mixed`:
+For HTTP, `http::IncomingRequest` takes the method, the query string and the headers as a `RequestHead`, and the body as a stream. It reads the body only if the head is accepted. `Exchange::execute` returns the status, the headers and the body, which is a stream if the client asked for `multipart/mixed`. Ask that stream for its next piece only when the client has room for it, as the `write_timeout` goes by that:
 
 ```rust
 # extern crate graphql_turbo;
@@ -93,7 +102,7 @@ For HTTP, `http::IncomingRequest` takes the method, the query string and the hea
 use graphql_turbo::{
     futures_util::{StreamExt, stream},
     http::{IncomingRequest, RequestHead, RequestOptions, ResponseBody},
-    runtime::TokioTimer,
+    runtime::{TokioSpawner, TokioTimer},
     *,
 };
 
@@ -119,7 +128,10 @@ let body = || stream::iter([Ok(r#"{"query":"{ add(a: 1, b: 2) }"}"#.into())]).bo
 
 let response = match IncomingRequest::new(&head, RequestOptions::default(), body) {
     Ok(request) => match request.exchange().await {
-        Ok(exchange) => exchange.execute(schema, TokioTimer::default()).await,
+        Ok(exchange) => {
+            let (spawner, timer) = (TokioSpawner::default(), TokioTimer::default());
+            exchange.execute(schema, spawner, timer).await
+        }
         Err(refusal) => refusal.to_http(),
     },
     Err(refusal) => refusal.to_http(),
