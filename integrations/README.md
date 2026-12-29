@@ -26,8 +26,8 @@ server forces a difference, the documentation says so.
 	1. Send a `graphql_turbo::BatchResponse` of a handler with `BatchResponse::into_http`.
 - GraphQL over WebSockets:
 	1. Call `graphql_turbo::http::WebSocketOptions::accept` with the head of the request. It checks the
-	   origin and chooses the protocol. Answer with `WebSocketRefusal::to_response` if it refuses.
-	1. Tell the server the protocol and the `max_frame_size` of the `AcceptedWebSocket`.
+	   origin and chooses the protocol. Answer with `WebSocketRefusal::to_http` if it refuses.
+	1. Tell the server the protocol and the `max_frame_size` of the `AcceptedWebSocket`, and its `max_message_size` if the server puts the frames of a message together.
 	1. Implement `graphql_turbo::http::WsTransport` for the socket of the server. It sends what it is
 	   given: a long message comes in parts, each of which is a frame.
 	1. Make a `graphql_turbo::http::WebSocketConnection` of the `AcceptedWebSocket`, and run what its

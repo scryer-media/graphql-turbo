@@ -30,8 +30,8 @@ use bytes::Bytes;
 use graphql_turbo::{
     futures_util::task::{Context, Poll},
     http::{
-        AcceptedWebSocket, MAX_PIECE_SIZE, WebSocketProtocols, WsClosed, WsFrame, WsMessage,
-        WsPart, WsTransport,
+        AcceptedWebSocket, MAX_PIECE_SIZE, RequestOptions, WebSocketProtocols, WsClosed, WsFrame,
+        WsMessage, WsPart, WsTransport,
     },
 };
 use hyper::{
@@ -106,18 +106,21 @@ impl Socket {
     pub(crate) fn new(
         upgrade: OnUpgrade,
         accepted: &AcceptedWebSocket,
-        max_json_size: usize,
+        options: &RequestOptions,
     ) -> Self {
         let max_frame_size = accepted.max_frame_size();
+        // The connection is what refuses a message, so that the client gets the reason.
+        // This one only counts whole frames, so it needs room for one more.
+        let max_message_size = accepted
+            .max_message_size(options)
+            .saturating_add(max_frame_size);
         let config = WebSocketConfig::default()
             .read_buffer_size(accepted.read_buffer_size())
             // A frame goes out at once, and not together with the next one.
             .write_buffer_size(0)
             .max_write_buffer_size(MAX_WAITING)
             .max_frame_size(Some(max_frame_size))
-            // The connection is what refuses a message, so that the client gets the reason.
-            // This one only counts whole frames, so it needs room for one more.
-            .max_message_size(Some(max_json_size.saturating_add(max_frame_size)));
+            .max_message_size(Some(max_message_size));
         Self {
             stream: Stream {
                 upgrade: Upgrade::Waiting(upgrade),

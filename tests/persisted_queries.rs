@@ -95,8 +95,8 @@ const TRANSPORTS: [Transport; 5] = [
     Transport::Post,
     Transport::Get,
     Transport::Stream,
-    Transport::WebSocket(WebSocketProtocols::GraphQLWS),
-    Transport::WebSocket(WebSocketProtocols::SubscriptionsTransportWS),
+    Transport::WebSocket(WebSocketProtocols::GraphqlTransportWs),
+    Transport::WebSocket(WebSocketProtocols::GraphqlWs),
 ];
 
 fn percent_encoded(text: &str) -> String {
@@ -165,8 +165,8 @@ async fn socket(
     request: serde_json::Value,
 ) -> serde_json::Value {
     let start = match protocol {
-        WebSocketProtocols::GraphQLWS => "subscribe",
-        WebSocketProtocols::SubscriptionsTransportWS => "start",
+        WebSocketProtocols::GraphqlTransportWs => "subscribe",
+        WebSocketProtocols::GraphqlWs => "start",
     };
     let messages = [
         json!({ "type": "connection_init" }).to_string(),
@@ -928,8 +928,8 @@ async fn a_hash_subscribes() {
             .unwrap()
     };
     for protocol in [
-        WebSocketProtocols::GraphQLWS,
-        WebSocketProtocols::SubscriptionsTransportWS,
+        WebSocketProtocols::GraphqlTransportWs,
+        WebSocketProtocols::GraphqlWs,
     ] {
         let schema = build(automatic());
         let send = async |request| outcome(socket(schema.clone(), protocol, request).await);
@@ -1010,8 +1010,8 @@ async fn refused_for_size(
     let mut socket = http::WebSocket::new(executor, messages, protocol)
         .options(&WebSocketOptions::default().max_operations_size(max));
     let (start, stop) = match protocol {
-        WebSocketProtocols::GraphQLWS => ("subscribe", "complete"),
-        WebSocketProtocols::SubscriptionsTransportWS => ("start", "stop"),
+        WebSocketProtocols::GraphqlTransportWs => ("subscribe", "complete"),
+        WebSocketProtocols::GraphqlWs => ("start", "stop"),
     };
     let mut next = async || {
         let text = socket.next().await.unwrap().into_text().unwrap();
@@ -1037,8 +1037,8 @@ async fn refused_for_size(
             }
             assert_eq!(message["type"], "error", "{message}");
             let payload = match protocol {
-                WebSocketProtocols::GraphQLWS => &message["payload"][0],
-                WebSocketProtocols::SubscriptionsTransportWS => &message["payload"],
+                WebSocketProtocols::GraphqlTransportWs => &message["payload"][0],
+                WebSocketProtocols::GraphqlWs => &message["payload"],
             };
             assert_eq!(
                 payload["extensions"],
@@ -1049,7 +1049,7 @@ async fn refused_for_size(
         refused.sort_unstable();
         for id in (0..requests.len()).filter(|id| !refused.contains(id)) {
             send(json!({ "type": stop, "id": id.to_string() }));
-            if protocol == WebSocketProtocols::SubscriptionsTransportWS {
+            if protocol == WebSocketProtocols::GraphqlWs {
                 assert_eq!(
                     next().await,
                     json!({ "type": "complete", "id": id.to_string() })
@@ -1095,8 +1095,8 @@ async fn an_operation_of_a_hash_counts_its_document() {
     let different = queries.iter().map(only_hash).collect::<Vec<_>>();
     let mut same = vec![only_hash(&query); 21];
     for protocol in [
-        WebSocketProtocols::GraphQLWS,
-        WebSocketProtocols::SubscriptionsTransportWS,
+        WebSocketProtocols::GraphqlTransportWs,
+        WebSocketProtocols::GraphqlWs,
     ] {
         // One and a half of them, and three and a half.
         for (halves, taken, taken_of_same) in [(3, 1, 1), (7, 3, 21)] {

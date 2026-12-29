@@ -101,7 +101,7 @@ pub mod rejection {
     #[cfg(feature = "ws")]
     impl IntoResponse for WebSocketRejection {
         fn into_response(self) -> Response {
-            self.0.to_response().map(crate::response::body)
+            self.0.to_http().map(crate::response::body)
         }
     }
 }

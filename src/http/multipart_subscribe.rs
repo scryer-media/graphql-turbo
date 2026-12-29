@@ -27,29 +27,6 @@ static PART_HEADER: Bytes = Bytes::from_static(b"\r\nContent-Type: application/j
 static END: Bytes = Bytes::from_static(b"--\r\n");
 static HEARTBEAT: Bytes = Bytes::from_static(b"{}");
 
-/// Create a stream for `multipart/mixed` responses.
-///
-/// Each response is the `payload` of its part, also one with errors and one that is
-/// the only one: `{"payload":{"data":{"value":1}}}`. A response that says that the
-/// request was not taken, as one of a [`ParseRequestError`](crate::ParseRequestError)
-/// does, has the errors beside a `payload` of `null`, and is the last part. A part
-/// with `{}` says that the stream is still there, and is sent when there was no other
-/// for this time.
-///
-/// The boundary after a part is sent with it, so that a client has the part at once.
-///
-/// Reference: <https://www.apollographql.com/docs/router/executing-operations/subscription-multipart-protocol/>
-pub fn create_multipart_mixed_stream<'a, T>(
-    input: impl Stream<Item = Response> + Send + Unpin + 'a,
-    timer: T,
-    heartbeat_interval: Duration,
-) -> BoxStream<'a, Bytes>
-where
-    T: Timer,
-{
-    Parts::new(input.boxed(), Arc::new(timer), Some(heartbeat_interval)).boxed()
-}
-
 /// The operation whose responses are the parts of a body.
 pub(super) struct Operation<'a> {
     responses: BoxStream<'a, Response>,
@@ -164,8 +141,8 @@ pub(super) fn shutting_down(format: ResponseFormat) -> Response {
 /// Whether a client wants the responses as the parts of a `multipart/mixed` body.
 ///
 /// `accept` has the values of the header `Accept`, one for each time that it is
-/// there. They count as if they were one value with commas between them. See
-/// [`is_accept_multipart_mixed`] for the type.
+/// there. They count as if they were one value with commas between them. The type is
+/// `multipart/mixed; boundary="graphql"; subscriptionSpec="1.0"`.
 ///
 /// The client gets parts if it wants them more than `application/json` and
 /// `application/graphql-response+json`, or as much and names them first. A range such
@@ -176,25 +153,6 @@ pub fn accepts_multipart_mixed<'a>(accept: impl IntoIterator<Item = &'a str>) ->
     let mut wanted = Wanted::default();
     accept.into_iter().for_each(|value| wanted.read(value));
     wanted.is_mixed()
-}
-
-/// Check accept is multipart-mixed
-///
-/// This is for a header that is there once. [`accepts_multipart_mixed`] takes all of
-/// its values.
-///
-/// # Example header
-///
-/// ```text
-/// Accept: multipart/mixed; boundary="graphql"; subscriptionSpec="1.0"
-/// ```
-///
-/// the value for boundary should always be `graphql`, and the value
-/// for `subscriptionSpec` should always be `1.0`.
-///
-/// Reference: <https://www.apollographql.com/docs/router/executing-operations/subscription-multipart-protocol/>
-pub fn is_accept_multipart_mixed(accept: &str) -> bool {
-    accepts_multipart_mixed([accept])
 }
 
 #[cfg(test)]
@@ -278,7 +236,7 @@ mod tests {
             ("multipart/mixed; boundary=graphql".to_string(), false),
             ("text/html; q=0.5".to_string(), false),
         ] {
-            assert_eq!(is_accept_multipart_mixed(&accept), expected, "{accept}");
+            assert_eq!(accepts_multipart_mixed([&*accept]), expected, "{accept}");
         }
     }
 
@@ -313,12 +271,19 @@ mod tests {
                 "{accept:?}"
             );
             let one = accept.join(", ");
-            assert_eq!(is_accept_multipart_mixed(&one), expected, "{one}");
+            assert_eq!(accepts_multipart_mixed([&*one]), expected, "{one}");
         }
     }
 
     /// All that is there without waiting.
-    fn sent(output: &mut BoxStream<'_, Bytes>) -> String {
+    fn body(
+        responses: impl Stream<Item = Response> + Send + 'static,
+        timer: Once,
+    ) -> Parts<'static> {
+        Parts::new(responses.boxed(), Arc::new(timer), Some(Duration::ZERO))
+    }
+
+    fn sent(output: &mut Parts<'_>) -> String {
         let mut text = Vec::new();
         while let Some(Some(piece)) = output.next().now_or_never() {
             text.extend_from_slice(&piece);
@@ -330,7 +295,7 @@ mod tests {
     #[test]
     fn a_part_comes_with_the_boundary_after_it() {
         let (sender, input) = futures_channel::mpsc::unbounded();
-        let mut output = create_multipart_mixed_stream(input, Once::default(), Duration::ZERO);
+        let mut output = body(input, Once::default());
         assert_eq!(
             sent(&mut output),
             "--graphql\r\nContent-Type: application/json\r\n\r\n{}\r\n--graphql"
@@ -354,7 +319,7 @@ mod tests {
     #[test]
     fn a_body_without_parts() {
         let timer = Once(AtomicBool::new(true));
-        let mut output = create_multipart_mixed_stream(stream::empty(), timer, Duration::ZERO);
+        let mut output = body(stream::empty(), timer);
         assert_eq!(sent(&mut output), "--graphql--\r\n");
     }
 
@@ -388,7 +353,7 @@ mod tests {
             let is_last = response.is_transport_error();
             let input = stream::iter([response, Response::new(1)]);
             let timer = Once(AtomicBool::new(true));
-            let output = create_multipart_mixed_stream(input, timer, Duration::ZERO);
+            let output = body(input, timer);
             let output = output.collect::<Vec<_>>().await.concat();
             let header = "\r\nContent-Type: application/json\r\n\r\n";
             let next = match is_last {

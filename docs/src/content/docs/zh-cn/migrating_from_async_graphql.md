@@ -2719,6 +2719,10 @@ fn endpoint(schema: AppSchema) -> GraphQL {
 
 `http::WebSocket` 只带流的类型：用 `WebSocket<S>` 代替 `WebSocket<S, E, OnInit, OnPing>`。`http::ClientMessage` 没有实现 `Deserialize`：用 `ClientMessage::from_bytes` 读取。axum 的 `GraphQLWebSocket` 的流和 sink 必须是 `Send + 'static`。 `WsMessage::Close` 包含 `WsCloseCode` 而不是数字，其 `code()` 是这个数字。`into_text` 和 `into_close` 返回 `Option`，代替 `unwrap_text` 和 `unwrap_close`。`keepalive_timeout` 改为 `keepalive_interval`。
 
+**WebSocket 协议的名称。** `http::WebSocketProtocols` 的变体按请求头 `Sec-WebSocket-Protocol` 中的名称命名：`GraphQLWS` 改为 `GraphqlTransportWs`，`SubscriptionsTransportWS` 改为 `GraphqlWs`。编译器会为 `GraphQLWS` 建议 `GraphqlWs`，但那是另一个协议。
+
+**你自己的处理函数中的 `multipart/mixed`。** `http::create_multipart_mixed_stream` 已移除。`http::IncomingRequest` 返回的 `http::Exchange` 会判断客户端是否需要分段，并以分段响应。`http::is_accept_multipart_mixed(accept)` 改为 `http::accepts_multipart_mixed([accept])`。
+
 ### 一次真实迁移中遇到的问题
 
 **不用处理函数传递 HTTP 请求中的数据。** 只为传递请求头或扩展而编写的处理函数仍然有效。`GraphQL::request_data` 也能做到，而 `GraphQLSubscription` 有 `request_data`，以及 `GraphQLWebSocket` 的回调和超时设置。使用服务时需要编译的内容更少，因为 axum 会为处理函数的类型再次编译它。参见[关于 axum 的一章](integrations_to_axum.md#服务和处理函数)。

@@ -374,7 +374,7 @@ async fn interleaved_operations_of_a_connection_keep_their_errors() {
         .unwrap();
 
     let (mut sender, receiver) = futures_channel::mpsc::unbounded();
-    let mut messages = WebSocket::new(schema, receiver, WebSocketProtocols::GraphQLWS);
+    let mut messages = WebSocket::new(schema, receiver, WebSocketProtocols::GraphqlTransportWs);
     for message in [
         r#"{"type":"connection_init"}"#,
         r#"{"type":"subscribe","id":"failed","payload":{"query":"subscription { broken { bad } }"}}"#,

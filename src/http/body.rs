@@ -35,7 +35,7 @@ use crate::{
 ///
 /// [`ParseRequestError::InvalidRequest`] if `variables` or `extensions` is not JSON,
 /// [`ParseRequestError::TooManyValues`] if one of them has more values than
-/// [`max_json_values`](RequestOptions#structfield.max_json_values), and
+/// [`max_json_values`](RequestOptions::max_json_values), and
 /// [`ParseRequestError::NotARequest`] for everything else that is wrong.
 pub fn parse_query_string(
     input: &str,

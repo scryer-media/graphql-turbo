@@ -166,9 +166,7 @@ impl GraphQLSubscription {
         let accepted = self
             .options
             .accept(&request::head(request))
-            .map_err(|err| {
-                InternalError::from_response(err, request::respond(err.to_response()))
-            })?;
+            .map_err(|err| InternalError::from_response(err, request::respond(err.to_http())))?;
         let (mut response, session, frames) = actix_ws::handle(request, stream)?;
         response.headers_mut().insert(
             HeaderName::from_static("sec-websocket-protocol"),

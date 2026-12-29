@@ -29,101 +29,20 @@ impl std::fmt::Debug for EtagSeed {
 
 /// What a server accepts as a GraphQL request over HTTP.
 #[derive(Debug, Clone)]
-#[non_exhaustive]
 pub struct RequestOptions {
-    /// The limits of a multipart request.
-    pub multipart: MultipartOptions,
-    /// The timers of a response that the client takes in parts, as it does for a
-    /// subscription.
-    pub multipart_response: MultipartResponseOptions,
-    /// The maximum size of the JSON of a request, in bytes, 16 MiB by default.
-    ///
-    /// It holds for a body of JSON, and for the parts `operations` and `map` of a
-    /// multipart request each. It counts what is left after a layer in front of the
-    /// server decoded the body, so a small body that is large when it is
-    /// decompressed is refused as well. No more than this is read.
-    pub max_json_size: usize,
-    /// The maximum number of values in the JSON of a request, 250,000 by default.
-    ///
-    /// It holds for what [`max_json_size`](RequestOptions::max_json_size) holds for, and
-    /// counts each value, list and object. One takes up to about 180 bytes of memory,
-    /// however short its text is, so this is what bounds the memory for a text of small
-    /// values.
-    pub max_json_values: usize,
-    /// Whether several requests can come in one body, as a list. They can by
-    /// default.
-    pub allow_batch: bool,
-    /// The maximum number of requests in one body, 1,000 by default.
-    pub max_batch_size: usize,
-    /// Whether to refuse the requests that any web page can make a browser send
-    /// to this server, with the cookies of its user. They are refused by
-    /// default.
-    ///
-    /// A browser asks the server first, with what is called a preflight
-    /// request, unless a request has nothing in it that a form could not send. A
-    /// multipart request and a `GET` request do not have to have anything like
-    /// that, so one of the
-    /// [`preflight_headers`](RequestOptions#structfield.preflight_headers) has to be there.
-    /// For a `GET` request a JSON content type does as well.
-    pub preflight_check: bool,
-    /// The headers of which a request needs one that is not empty.
-    /// `x-graphql-turbo-preflight` and `apollo-require-preflight` by default.
-    ///
-    /// [`also_preflight_headers`](RequestOptions::also_preflight_headers) adds to
-    /// these, and
-    /// [`only_preflight_headers`](RequestOptions::only_preflight_headers) replaces
-    /// them.
-    pub preflight_headers: Cow<'static, [Cow<'static, str>]>,
-    /// Whether to refuse a client that accepts none of the content types of a
-    /// GraphQL response, before anything is executed. Such a client is refused
-    /// by default. Turn this off for a handler that answers with something else,
-    /// such as `text/event-stream`.
-    pub accept_check: bool,
-    /// Whether a GraphQL request that is refused before it is executed is answered
-    /// with the status 200 if the response is `application/json`. It is not by
-    /// default.
-    ///
-    /// Turn this on for clients that do not read the body of a response with
-    /// another status, and so would not show the errors of a request that does not
-    /// parse or validate. It changes nothing for what is no GraphQL request, such as
-    /// a body that is not JSON, nor for a mutation that came with `GET`, nor for
-    /// clients that prefer `application/graphql-response+json`.
-    pub legacy_status: bool,
-    /// Whether the response to a `GET` request has an `ETag`, and is
-    /// `304 Not Modified` without a body if the client sends that tag in
-    /// `If-None-Match`. It is not by default.
-    ///
-    /// The request is executed for that in either case. The tag is a hash of the
-    /// response, or what a resolver sets as the header `ETag`. Only a response
-    /// without errors that may be kept has one:
-    ///
-    /// - A response has `Cache-Control: no-store`, and no tag, if it has errors or
-    ///   if the [cache control](crate::CacheControl) of the schema says so.
-    /// - It has `no-cache` if the schema says nothing, so that whoever keeps it asks
-    ///   each time.
-    /// - It is `private` if the request has one of the
-    ///   [`credential_headers`](RequestOptions::credential_headers), whatever the
-    ///   schema or a resolver says.
-    /// - `Vary` names `accept` and those headers.
-    ///
-    /// The hash has a seed that is another one in each process. See
-    /// [`etag_seed`](RequestOptions::etag_seed) for several servers, or for tags that
-    /// are still good after a restart.
-    pub conditional_get: bool,
-    /// The headers that say who the client is, for
-    /// [`conditional_get`](RequestOptions::conditional_get). `authorization` and
-    /// `cookie` by default.
-    ///
-    /// Every other header that a resolver reads has to be here as well, or a cache
-    /// gives one client the response of another.
-    /// [`also_credential_headers`](RequestOptions::also_credential_headers) adds to
-    /// these, and
-    /// [`only_credential_headers`](RequestOptions::only_credential_headers) replaces
-    /// them.
-    pub credential_headers: Cow<'static, [Cow<'static, str>]>,
-    /// See [`etag_seed`](RequestOptions::etag_seed).
+    pub(crate) multipart: MultipartOptions,
+    pub(super) multipart_response: MultipartResponseOptions,
+    pub(crate) max_json_size: usize,
+    pub(crate) max_json_values: usize,
+    pub(super) allow_batch: bool,
+    pub(super) max_batch_size: usize,
+    pub(super) preflight_check: bool,
+    pub(super) preflight_headers: Cow<'static, [Cow<'static, str>]>,
+    pub(super) accept_check: bool,
+    pub(super) legacy_status: bool,
+    pub(crate) conditional_get: bool,
+    pub(crate) credential_headers: Cow<'static, [Cow<'static, str>]>,
     pub(crate) etag_seed: Option<EtagSeed>,
-    /// See [`shutdown`](RequestOptions::shutdown).
     pub(super) shutdown: Option<Shutdown>,
 }
 
@@ -155,7 +74,8 @@ impl RequestOptions {
         Self { multipart, ..self }
     }
 
-    /// Set the timers of a response that the client takes in parts.
+    /// Set the timers of a response that the client takes in parts, as it does for a
+    /// subscription.
     #[must_use]
     pub fn multipart_response(self, multipart_response: MultipartResponseOptions) -> Self {
         Self {
@@ -179,7 +99,12 @@ impl RequestOptions {
         }
     }
 
-    /// Set the maximum size of the JSON of a request, in bytes.
+    /// Set the maximum size of the JSON of a request, in bytes. The default is 16 MiB.
+    ///
+    /// It holds for a body of JSON, and for the parts `operations` and `map` of a
+    /// multipart request each. It counts what is left after a layer in front of the
+    /// server decoded the body, so a small body that is large when it is
+    /// decompressed is refused as well. No more than this is read.
     #[must_use]
     pub fn max_json_size(self, size: usize) -> Self {
         Self {
@@ -188,7 +113,11 @@ impl RequestOptions {
         }
     }
 
-    /// Set the maximum number of values in the JSON of a request.
+    /// Set the maximum number of values in the JSON of a request. The default is 250,000.
+    ///
+    /// It holds for what [`max_json_size`](Self::max_json_size) holds for, and counts each
+    /// value, list and object. One takes up to about 180 bytes of memory, however short its
+    /// text is, so this is what bounds the memory for a text of small values.
     #[must_use]
     pub fn max_json_values(self, n: usize) -> Self {
         Self {
@@ -197,7 +126,7 @@ impl RequestOptions {
         }
     }
 
-    /// Set whether several requests can come in one body.
+    /// Set whether several requests can come in one body, as a list. They can by default.
     #[must_use]
     pub fn allow_batch(self, allow_batch: bool) -> Self {
         Self {
@@ -206,7 +135,7 @@ impl RequestOptions {
         }
     }
 
-    /// Set the maximum number of requests in one body.
+    /// Set the maximum number of requests in one body. The default is 1,000.
     #[must_use]
     pub fn max_batch_size(self, n: usize) -> Self {
         Self {
@@ -215,8 +144,16 @@ impl RequestOptions {
         }
     }
 
-    /// Set whether to refuse the requests that any web page can make a browser
-    /// send.
+    /// Set whether to refuse the requests that any web page can make a browser send
+    /// to this server, with the cookies of its user. They are refused by default.
+    ///
+    /// A browser asks the server first, with what is called a preflight
+    /// request, unless a request has nothing in it that a form could not send. A
+    /// multipart request and a `GET` request do not have to have anything like
+    /// that, so each needs one header that is not empty:
+    /// `x-graphql-turbo-preflight`, `apollo-require-preflight`, or what
+    /// [`also_preflight_headers`](Self::also_preflight_headers) adds to these. For a `GET`
+    /// request a JSON content type does as well.
     ///
     /// Without this check, a server that knows its users by cookies needs
     /// another protection against cross-site request forgery.
@@ -228,9 +165,8 @@ impl RequestOptions {
         }
     }
 
-    /// Add headers to the
-    /// [`preflight_headers`](RequestOptions#structfield.preflight_headers), of which a
-    /// request needs one that is not empty.
+    /// Add headers to those of which a request needs one that is not empty, for the
+    /// [`preflight_check`](Self::preflight_check).
     ///
     /// A header that browsers send by themselves protects from nothing.
     ///
@@ -251,8 +187,8 @@ impl RequestOptions {
         self
     }
 
-    /// Replace the
-    /// [`preflight_headers`](RequestOptions#structfield.preflight_headers).
+    /// Replace the headers of which a request needs one that is not empty, for the
+    /// [`preflight_check`](Self::preflight_check).
     ///
     /// Clients that send `x-graphql-turbo-preflight` or `apollo-require-preflight`
     /// are refused then, unless these are named here again.
@@ -267,8 +203,10 @@ impl RequestOptions {
         }
     }
 
-    /// Set whether to refuse a client that accepts none of the content types of
-    /// a GraphQL response.
+    /// Set whether to refuse a client that accepts none of the content types of a
+    /// GraphQL response, before anything is executed. Such a client is refused
+    /// by default. Turn this off for a handler that answers with something else,
+    /// such as `text/event-stream`.
     #[must_use]
     pub fn accept_check(self, accept_check: bool) -> Self {
         Self {
@@ -277,8 +215,15 @@ impl RequestOptions {
         }
     }
 
-    /// Set whether a refused request is answered with the status 200 if the
-    /// response is `application/json`.
+    /// Set whether a GraphQL request that is refused before it is executed is answered
+    /// with the status 200 if the response is `application/json`. It is not by
+    /// default.
+    ///
+    /// Turn this on for clients that do not read the body of a response with
+    /// another status, and so would not show the errors of a request that does not
+    /// parse or validate. It changes nothing for what is no GraphQL request, such as
+    /// a body that is not JSON, nor for a mutation that came with `GET`, nor for
+    /// clients that prefer `application/graphql-response+json`.
     #[must_use]
     pub fn legacy_status(self, legacy_status: bool) -> Self {
         Self {
@@ -288,8 +233,25 @@ impl RequestOptions {
     }
 
     /// Set whether the response to a `GET` request has an `ETag`, and is
-    /// `304 Not Modified` for a client that has it already. See
-    /// [`conditional_get`](RequestOptions#structfield.conditional_get).
+    /// `304 Not Modified` without a body if the client sends that tag in
+    /// `If-None-Match`. It is not by default.
+    ///
+    /// The request is executed for that in either case. The tag is a hash of the
+    /// response, or what a resolver sets as the header `ETag`. Only a response
+    /// without errors that may be kept has one:
+    ///
+    /// - A response has `Cache-Control: no-store`, and no tag, if it has errors or
+    ///   if the [cache control](crate::CacheControl) of the schema says so.
+    /// - It has `no-cache` if the schema says nothing, so that whoever keeps it asks
+    ///   each time.
+    /// - It is `private` if the request has a header that says who the client is, whatever
+    ///   the schema or a resolver says. These are `authorization`, `cookie` and what
+    ///   [`also_credential_headers`](Self::also_credential_headers) adds.
+    /// - `Vary` names `accept` and those headers.
+    ///
+    /// The hash has a seed that is another one in each process. See
+    /// [`etag_seed`](Self::etag_seed) for several servers, or for tags that
+    /// are still good after a restart.
     ///
     /// The integrations do what this example does with the request and the response.
     ///
@@ -323,9 +285,12 @@ impl RequestOptions {
         }
     }
 
-    /// Add headers that say who the client is to the
-    /// [`credential_headers`](RequestOptions#structfield.credential_headers), which
-    /// are `authorization` and `cookie` by default.
+    /// Add headers that say who the client is, for
+    /// [`conditional_get`](Self::conditional_get). `authorization` and `cookie` do by
+    /// default.
+    ///
+    /// Every other header that a resolver reads has to be here as well, or a cache
+    /// gives one client the response of another.
     ///
     /// ```
     /// use graphql_turbo::http::RequestOptions;
@@ -333,10 +298,6 @@ impl RequestOptions {
     /// let options = RequestOptions::default()
     ///     .conditional_get(true)
     ///     .also_credential_headers(["x-api-key"]);
-    /// assert_eq!(
-    ///     options.credential_headers.as_ref(),
-    ///     ["authorization", "cookie", "x-api-key"]
-    /// );
     /// ```
     #[must_use]
     pub fn also_credential_headers<H: Into<Cow<'static, str>>>(
@@ -347,8 +308,8 @@ impl RequestOptions {
         self
     }
 
-    /// Replace the
-    /// [`credential_headers`](RequestOptions#structfield.credential_headers).
+    /// Replace the headers that say who the client is, for
+    /// [`conditional_get`](Self::conditional_get).
     ///
     /// `authorization` and `cookie` no longer make a response `private` unless they
     /// are named here again. A cache in front of the server can then give one client
@@ -361,7 +322,6 @@ impl RequestOptions {
     /// let options = RequestOptions::default()
     ///     .conditional_get(true)
     ///     .only_credential_headers(["x-api-key"]);
-    /// assert_eq!(options.credential_headers.as_ref(), ["x-api-key"]);
     /// ```
     #[must_use]
     pub fn only_credential_headers<H: Into<Cow<'static, str>>>(
@@ -375,7 +335,7 @@ impl RequestOptions {
     }
 
     /// Set the seed of the hash in an `ETag`, for
-    /// [`conditional_get`](RequestOptions#structfield.conditional_get).
+    /// [`conditional_get`](Self::conditional_get).
     ///
     /// Without one, each process makes up a seed when it starts. So no tag is good
     /// after a restart, and two servers have two tags for one response. Several
@@ -410,6 +370,7 @@ fn add_headers<H: Into<Cow<'static, str>>>(
 
 /// Where the GraphQL request of an HTTP request is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum RequestSource {
     /// In the query of the URL, for
     /// [`parse_query_string`](super::parse_query_string).
@@ -540,6 +501,27 @@ mod tests {
             opts,
         )
         .map_err(|err| err.http_status().as_u16())
+    }
+
+    #[test]
+    fn the_default_limits() {
+        let options = RequestOptions::default();
+        assert_eq!(options.max_json_size, 16 << 20);
+        assert_eq!(options.max_json_values, 250_000);
+        assert_eq!(options.max_batch_size, 1_000);
+        let options = options.multipart;
+        assert_eq!(options.max_file_size, Some(256 << 20));
+        assert_eq!(options.max_num_files, Some(64));
+        assert_eq!(options.max_upload_size, Some(1 << 30));
+        assert_eq!(options.max_upload_memory, Some(64 << 20));
+
+        let options = options
+            .max_file_size(None)
+            .max_num_files(None)
+            .max_upload_memory(None);
+        assert_eq!(options.max_file_size, None);
+        assert_eq!(options.max_num_files, None);
+        assert_eq!(options.max_upload_memory, None);
     }
 
     #[test]

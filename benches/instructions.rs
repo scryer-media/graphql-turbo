@@ -1314,7 +1314,11 @@ fn main() {
         measure(name, 1000, || {
             let sent = [r#"{"type":"connection_init"}"#, &*start];
             let client = stream::iter(sent).chain(stream::pending());
-            let socket = WebSocket::new(messages.clone(), client, WebSocketProtocols::GraphQLWS);
+            let socket = WebSocket::new(
+                messages.clone(),
+                client,
+                WebSocketProtocols::GraphqlTransportWs,
+            );
             assert_eq!(until_complete(pin!(socket)), 100);
         });
     }

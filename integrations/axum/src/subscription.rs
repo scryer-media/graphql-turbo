@@ -287,7 +287,7 @@ async fn upgrade(
     let span = Span::current();
 
     let request_options = extract::options(&parts.extensions);
-    let socket = Socket::new(upgrade, &accepted, request_options.max_json_size);
+    let socket = Socket::new(upgrade, &accepted, &request_options);
     let runtime = Runtime::tokio();
     let task = WebSocketConnection::new(service.executor, accepted)
         .request_options(&request_options)

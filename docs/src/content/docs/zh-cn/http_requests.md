@@ -29,7 +29,6 @@ let options = RequestOptions::default()
     .max_batch_size(10)
     .max_json_size(1024 * 1024)
     .multipart(MultipartOptions::default().max_file_size(10 * 1024 * 1024));
-# assert_eq!(options.max_batch_size, 10);
 ```
 
 [限制](limits.md#通过-http-的请求)列出了可以限制的所有内容和默认值。

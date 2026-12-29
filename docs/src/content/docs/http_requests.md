@@ -29,7 +29,6 @@ let options = RequestOptions::default()
     .max_batch_size(10)
     .max_json_size(1024 * 1024)
     .multipart(MultipartOptions::default().max_file_size(10 * 1024 * 1024));
-# assert_eq!(options.max_batch_size, 10);
 ```
 
 [Limits](limits.md#requests-over-http) has all that can be limited, and the defaults.

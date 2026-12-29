@@ -118,7 +118,7 @@ async fn a_lot_of_output() {
 #[tokio::test]
 async fn a_lot_of_subscriptions() {
     let (tx, rx) = mpsc::unbounded();
-    let protocol = http::WebSocketProtocols::GraphQLWS;
+    let protocol = http::WebSocketProtocols::GraphqlTransportWs;
     let mut socket = http::WebSocket::new(schema(), rx, protocol)
         .options(&http::WebSocketOptions::default().max_operations(5_000));
     let send = |message: Value| {

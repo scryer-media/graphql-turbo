@@ -141,8 +141,8 @@ struct Connection {
 }
 
 const PROTOCOLS: [WebSocketProtocols; 2] = [
-    WebSocketProtocols::GraphQLWS,
-    WebSocketProtocols::SubscriptionsTransportWS,
+    WebSocketProtocols::GraphqlTransportWs,
+    WebSocketProtocols::GraphqlWs,
 ];
 
 /// 100 fields and items may wait, 4,000 bytes may be in responses, and there may be 10
@@ -208,8 +208,8 @@ impl Connection {
 
     fn start(&self, id: i32, query: &str) {
         let start = match self.protocol {
-            WebSocketProtocols::GraphQLWS => "subscribe",
-            WebSocketProtocols::SubscriptionsTransportWS => "start",
+            WebSocketProtocols::GraphqlTransportWs => "subscribe",
+            WebSocketProtocols::GraphqlWs => "start",
         };
         self.say(&format!(
             r#"{{"type":"{start}","id":"{id}","payload":{{"query":"{query}"}}}}"#
@@ -218,8 +218,8 @@ impl Connection {
 
     fn stop(&self, id: i32) {
         let stop = match self.protocol {
-            WebSocketProtocols::GraphQLWS => "complete",
-            WebSocketProtocols::SubscriptionsTransportWS => "stop",
+            WebSocketProtocols::GraphqlTransportWs => "complete",
+            WebSocketProtocols::GraphqlWs => "stop",
         };
         self.say(&format!(r#"{{"type":"{stop}","id":"{id}"}}"#));
     }
@@ -315,7 +315,7 @@ fn responses_that_wait_are_bounded_for_all_operations() {
         assert_eq!(came(&connection), [1, 1, 0]);
         connection.gates.open(1);
         assert_eq!(connection.answered(), NONE);
-        if connection.protocol == WebSocketProtocols::GraphQLWS {
+        if connection.protocol == WebSocketProtocols::GraphqlTransportWs {
             connection.say(r#"{"type":"ping"}"#);
             assert_eq!(connection.next(), Some(r#"{"type":"pong"}"#.into()));
         }

@@ -685,12 +685,8 @@ fn test_websocket_messages() {
     let (sent, received) = (sent.join(","), received.join(","));
 
     for (protocol, start, kind) in [
-        (WebSocketProtocols::GraphQLWS, "subscribe", "next"),
-        (
-            WebSocketProtocols::SubscriptionsTransportWS,
-            "start",
-            "data",
-        ),
+        (WebSocketProtocols::GraphqlTransportWs, "subscribe", "next"),
+        (WebSocketProtocols::GraphqlWs, "start", "data"),
     ] {
         let answers = talk(
             protocol,
@@ -722,7 +718,10 @@ fn test_bad_websocket_messages() {
         r#"{"type":"ping","payload":"hunter2"#,
         r#"{"type":"ping"} hunter2"#,
     ] {
-        let answers = talk(WebSocketProtocols::GraphQLWS, vec![message.to_string()]);
+        let answers = talk(
+            WebSocketProtocols::GraphqlTransportWs,
+            vec![message.to_string()],
+        );
         let [WsMessage::Close(WsCloseCode::InvalidMessage, reason)] = &answers[..] else {
             panic!("{answers:?}");
         };

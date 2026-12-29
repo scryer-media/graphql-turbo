@@ -114,6 +114,9 @@ impl<const N: usize> RequestHeaders for [(&str, &str); N] {
 pub type RequestBody = BoxStream<'static, Result<Bytes, ParseRequestError>>;
 
 /// The body of an HTTP response.
+///
+/// An integration has to send each kind, so a new one would be a breaking change on purpose:
+/// a `match` on all of them says at compile time that something is missing.
 pub enum ResponseBody {
     /// All of it.
     Full(Vec<u8>),

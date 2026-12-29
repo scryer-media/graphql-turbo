@@ -38,8 +38,8 @@ use graphql_turbo::{
 use tokio::{sync::oneshot, task::JoinHandle, time::Instant};
 
 const PROTOCOLS: [WebSocketProtocols; 2] = [
-    WebSocketProtocols::GraphQLWS,
-    WebSocketProtocols::SubscriptionsTransportWS,
+    WebSocketProtocols::GraphqlTransportWs,
+    WebSocketProtocols::GraphqlWs,
 ];
 const INIT: &str = r#"{"type":"connection_init"}"#;
 const ACK: &str = r#"{"type":"connection_ack"}"#;
@@ -259,8 +259,8 @@ fn accepted(protocol: WebSocketProtocols, options: &WebSocketOptions) -> Accepte
 
 fn subscribe(protocol: WebSocketProtocols, id: usize, query: &str) -> String {
     let kind = match protocol {
-        WebSocketProtocols::GraphQLWS => "subscribe",
-        WebSocketProtocols::SubscriptionsTransportWS => "start",
+        WebSocketProtocols::GraphqlTransportWs => "subscribe",
+        WebSocketProtocols::GraphqlWs => "start",
     };
     format!(r#"{{"type":"{kind}","id":"{id}","payload":{{"query":"{query}"}}}}"#)
 }
@@ -310,7 +310,7 @@ async fn a_message_has_a_limit_in_one_frame_and_in_several() {
 
 #[tokio::test(start_paused = true)]
 async fn the_parts_of_one_message_are_not_in_the_next() {
-    let mut client = Client::connect(connection(schema(), WebSocketProtocols::GraphQLWS));
+    let mut client = Client::connect(connection(schema(), WebSocketProtocols::GraphqlTransportWs));
     for message in [INIT, r#"{"type":"ping"}"#] {
         parts(message, 5)
             .into_iter()
@@ -381,7 +381,8 @@ async fn a_long_message_goes_out_in_parts() {
         let answer = format!(r#"{{"type":"pong","payload":"{text}"}}"#);
         assert_eq!(answer.len(), length);
         for takes_parts in [true, false] {
-            let connection = connection_with(schema(), WebSocketProtocols::GraphQLWS, &options);
+            let connection =
+                connection_with(schema(), WebSocketProtocols::GraphqlTransportWs, &options);
             let mut client = Client::connect_to(connection, takes_parts);
             client.send(INIT);
             assert_eq!(client.text().await, ACK);
@@ -746,11 +747,11 @@ async fn a_server_that_stops_closes_its_connections() {
 
         // It ends with its last operation.
         let stop = match protocol {
-            WebSocketProtocols::GraphQLWS => "complete",
-            WebSocketProtocols::SubscriptionsTransportWS => "stop",
+            WebSocketProtocols::GraphqlTransportWs => "complete",
+            WebSocketProtocols::GraphqlWs => "stop",
         };
         stops.send(&format!(r#"{{"type":"{stop}","id":"1"}}"#));
-        if protocol == WebSocketProtocols::SubscriptionsTransportWS {
+        if protocol == WebSocketProtocols::GraphqlWs {
             assert_eq!(stops.text().await, r#"{"type":"complete","id":"1"}"#);
         }
         stops.is_closed(WsCloseCode::GoingAway, GOES_AWAY).await;
@@ -809,7 +810,7 @@ fn a_server_that_stops_accepts_no_connection() {
     let headers = [("sec-websocket-protocol", "graphql-transport-ws")];
     let head = head("GET", "", headers);
     let accepted = options.accept(&head).unwrap();
-    assert_eq!(accepted.protocol(), WebSocketProtocols::GraphQLWS);
+    assert_eq!(accepted.protocol(), WebSocketProtocols::GraphqlTransportWs);
     drop(shutdown.close(Duration::ZERO));
     let refusal = options.accept(&head).unwrap_err();
     assert_eq!(refusal, WebSocketRefusal::ShuttingDown);
@@ -895,7 +896,7 @@ async fn a_client_that_answers_stays() {
 #[tokio::test(start_paused = true)]
 async fn a_client_has_to_initialise_the_connection() {
     let start = Instant::now();
-    let protocol = WebSocketProtocols::GraphQLWS;
+    let protocol = WebSocketProtocols::GraphqlTransportWs;
     let client = Client::connect(connection(schema(), protocol));
     let reason = "Connection initialisation timeout";
     client.is_closed(WsCloseCode::InitTimeout, reason).await;
@@ -931,7 +932,8 @@ async fn a_connection_has_data_and_callbacks() {
         let mut data = Data::default();
         data.insert(User(user));
         data.insert(Session("before".to_owned()));
-        connection_with(schema(), WebSocketProtocols::GraphQLWS, &options).connection_data(data)
+        connection_with(schema(), WebSocketProtocols::GraphqlTransportWs, &options)
+            .connection_data(data)
     };
     for (connection, payload, who) in [
         (connect("a"), r#","payload":"b""#, "a b"),
@@ -942,7 +944,11 @@ async fn a_connection_has_data_and_callbacks() {
         assert_eq!(client.text().await, ACK);
         client.send(r#"{"type":"ping","payload":1}"#);
         assert_eq!(client.text().await, r#"{"type":"pong","payload":1}"#);
-        client.send(&subscribe(WebSocketProtocols::GraphQLWS, 1, "{ who }"));
+        client.send(&subscribe(
+            WebSocketProtocols::GraphqlTransportWs,
+            1,
+            "{ who }",
+        ));
         let expected =
             format!(r#"{{"type":"next","id":"1","payload":{{"data":{{"who":"{who}"}}}}}}"#);
         assert_eq!(client.text().await, expected);
@@ -962,8 +968,8 @@ fn head<'a, const N: usize>(
 fn the_newer_protocol_is_preferred() {
     let name = "Sec-WebSocket-Protocol";
     let options = WebSocketOptions::default();
-    let new = Some(WebSocketProtocols::GraphQLWS);
-    let old = Some(WebSocketProtocols::SubscriptionsTransportWS);
+    let new = Some(WebSocketProtocols::GraphqlTransportWs);
+    let old = Some(WebSocketProtocols::GraphqlWs);
     for (first, second, protocol) in [
         ("graphql-transport-ws", "", new),
         ("graphql-ws", "", old),
@@ -1005,7 +1011,7 @@ fn a_page_has_to_be_one_of_the_policy() {
             ("sec-websocket-protocol", "graphql-ws"),
         ];
         let refusal = options.accept(&head("GET", "", headers)).err();
-        let refused = refusal.map(|refusal| refusal.to_response().status().as_u16());
+        let refused = refusal.map(|refusal| refusal.to_http().status().as_u16());
         assert_eq!(refused, status, "{origin}");
     }
 }

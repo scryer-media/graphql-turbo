@@ -421,7 +421,8 @@ async fn many_messages_at_once_are_read_without_a_pause() {
 #[actix_rt::test]
 async fn a_frame_and_a_message_have_a_limit() {
     const MIB: usize = 1024 * 1024;
-    let max = RequestOptions::default().max_json_size;
+    // The default of `max_json_size`.
+    let max = 16 * MIB;
     let half = max / 2;
     let init = |length: usize| {
         let mut init = br#"{"type":"connection_init"}"#.to_vec();

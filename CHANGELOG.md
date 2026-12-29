@@ -211,8 +211,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `write_timeout` sets the time, and `None` turns it off.
 - axum, actix-web: the part with `{}` in a `multipart/mixed` response comes when nothing was
   sent for 30 seconds, and not every 30 seconds. `MultipartResponseOptions` has the
-  `keepalive_interval`, and `None` turns it off. `http::create_multipart_mixed_stream` counts
-  its interval in the same way.
+  `keepalive_interval`, and `None` turns it off.
 - What an integration runs its tasks and its times on is one value, `runtime::Runtime`, which
   is `Runtime::tokio()` or `Runtime::new(spawner, timer)`. `http::IncomingRequest::new` takes
   it after the options, and `http::Exchange::execute` takes only the executor.
@@ -220,6 +219,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   timer.
 - `http::RequestHead` is made with `RequestHead::new(method, query, headers)`, and has
   `authority` and `version` to set the rest. Its fields are private.
+- The variants of `http::WebSocketProtocols` have the names of the protocols in the header
+  `Sec-WebSocket-Protocol`. `GraphQLWS` is `GraphqlTransportWs`, and
+  `SubscriptionsTransportWS` is `GraphqlWs`. So `GraphqlWs` is the older protocol: do not
+  take it for `GraphQLWS`.
+- The fields of `http::RequestOptions` and `http::MultipartOptions` are private, as those of
+  the other options are. Each has a function of the same name that sets it.
+  `credential_headers` and `preflight_headers` are set with `only_credential_headers` and
+  `only_preflight_headers`. An integration has the size of a message from the new
+  `http::AcceptedWebSocket::max_message_size`.
+- `http::WebSocketRefusal::to_response` is `to_http`, as with `http::RequestRefusal`. A
+  `to_response` gives a GraphQL `Response`.
+- `http::{RequestRefusal, RequestSource, ResponseFormat, WebSocketRefusal}` are
+  `#[non_exhaustive]`: a `match` needs an arm for the rest, and a `RequestRefusal` is made
+  with `RequestRefusal::from(error)`. `http::{ResponseBody, WsFrame, WsMessage}` are not, as
+  an integration has to handle each kind.
+- `http::create_multipart_mixed_stream` and `http::is_accept_multipart_mixed` are gone.
+  `http::IncomingRequest` and `http::Exchange` answer with parts, and
+  `http::accepts_multipart_mixed` takes the values of the header `Accept`:
+  `accepts_multipart_mixed([accept])` for one.
 - axum, actix-web: a WebSocket message of more than 16 KiB is sent in several frames. A
   client that reads frames itself has to put them together, as the protocol says.
 - axum: a connection of `GraphQLSubscription` gives back what a long message took. It kept
@@ -2517,7 +2535,7 @@ follows the specification now:
   `304 Not Modified` without a body if the client sends that tag in
   `If-None-Match`. A response with errors, or one that is not to be stored, has
   none. `Cache-Control` is `private` if the request has `Authorization` or
-  `Cookie`, or one of the headers in `RequestOptions::credential_headers`, and
+  `Cookie`, or one of the headers that the `RequestOptions` name for this, and
   `Vary` names them. `RequestOptions::also_credential_headers` adds to these two,
   and `only_credential_headers` replaces them. It is `no-cache` if the schema says
   nothing. A resolver can set the `ETag` itself, and then the response is not

@@ -454,9 +454,13 @@ fn a_connection_that_is_dropped() {
     let polls = sweep("a connection", |polls| {
         let messages = stream::iter(START).chain(stream::pending());
         // An ack, 3 + 3 + 1 responses, and the end of each.
-        let messages = WebSocket::new(schema.clone(), messages, WebSocketProtocols::GraphQLWS)
-            .take(1 + 7 + 3)
-            .count();
+        let messages = WebSocket::new(
+            schema.clone(),
+            messages,
+            WebSocketProtocols::GraphqlTransportWs,
+        )
+        .take(1 + 7 + 3)
+        .count();
         let done = poll_for(messages, polls);
         live.assert_none("a connection");
         done.is_some_and(|count| {
@@ -547,8 +551,11 @@ fn a_panic_is_that_of_one_request() {
                 .chain(stream::iter([message]))
                 .chain(stream::pending());
             panics(|| {
-                let connection =
-                    WebSocket::new(schema.clone(), messages, WebSocketProtocols::GraphQLWS);
+                let connection = WebSocket::new(
+                    schema.clone(),
+                    messages,
+                    WebSocketProtocols::GraphqlTransportWs,
+                );
                 poll_for(connection.count(), 200)
             });
             live.assert_none("a connection");

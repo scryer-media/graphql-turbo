@@ -419,7 +419,7 @@ pub async fn collect(events: impl Stream<Item = Response>) -> (usize, Vec<u8>) {
 /// Sends these messages and waits for the end of the operation in them.
 pub async fn socket(schema: &Heavy, messages: Vec<Vec<u8>>) -> (usize, Vec<u8>) {
     let messages = stream::iter(messages).chain(stream::pending());
-    let socket = WebSocket::new(schema.clone(), messages, WebSocketProtocols::GraphQLWS);
+    let socket = WebSocket::new(schema.clone(), messages, WebSocketProtocols::GraphqlTransportWs);
     let mut socket = Box::pin(socket);
     let (mut size, mut last) = (0, String::new());
     while let Some(WsMessage::Text(text)) = socket.next().await {

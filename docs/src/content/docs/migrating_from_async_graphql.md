@@ -2719,6 +2719,10 @@ fn endpoint(schema: AppSchema) -> GraphQL {
 
 `http::WebSocket` is still there for a stream of messages, and only has the type of its stream: `WebSocket<S>` in place of `WebSocket<S, E, OnInit, OnPing>`. `http::ClientMessage` does not implement `Deserialize`: read one with `ClientMessage::from_bytes`. `WsMessage::Close` has a `WsCloseCode` in place of a number, whose `code()` is the number, and `into_text` and `into_close` return an `Option` in place of `unwrap_text` and `unwrap_close`. `keepalive_timeout` is `keepalive_interval`. The stream and the sink of `GraphQLWebSocket` in axum have to be `Send + 'static`.
 
+**The names of the WebSocket protocols.** The variants of `http::WebSocketProtocols` are named as in the header `Sec-WebSocket-Protocol`: `GraphQLWS` is `GraphqlTransportWs`, and `SubscriptionsTransportWS` is `GraphqlWs`. The compiler suggests `GraphqlWs` for `GraphQLWS`, and that is the other protocol.
+
+**`multipart/mixed` in a handler of your own.** `http::create_multipart_mixed_stream` is gone. `http::Exchange`, which `http::IncomingRequest` returns, decides whether the client wants parts and answers with them. `http::is_accept_multipart_mixed(accept)` is `http::accepts_multipart_mixed([accept])`.
+
 ### What a real port ran into
 
 **Data of the HTTP request without a handler.** A handler whose only purpose is to pass a header or an extension on still works. `GraphQL::request_data` does that too, and `GraphQLSubscription` has `request_data` and the callbacks and timeouts of `GraphQLWebSocket`. The services take less to compile, since axum compiles a handler again for its types. See [the chapter on axum](integrations_to_axum.md#services-and-handlers).

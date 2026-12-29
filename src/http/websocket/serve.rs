@@ -68,10 +68,12 @@ pub struct WsClosed;
 /// the upgrade. It only converts frames:
 ///
 /// 1. Call [`WebSocketOptions::accept`] with the head of the HTTP request, and answer with
-///    [`WebSocketRefusal::to_response`](crate::http::WebSocketRefusal::to_response) if it
+///    [`WebSocketRefusal::to_http`](crate::http::WebSocketRefusal::to_http) if it
 ///    refuses.
 /// 2. Let the server accept the socket, with the protocol of the [`AcceptedWebSocket`], and
-///    tell it the [`max_frame_size`](AcceptedWebSocket::max_frame_size).
+///    tell it the [`max_frame_size`](AcceptedWebSocket::max_frame_size), and the
+///    [`max_message_size`](AcceptedWebSocket::max_message_size) if it puts the frames of a
+///    message together.
 /// 3. Make a [`WebSocketConnection`] of it, and run what its
 ///    [`serve`](WebSocketConnection::serve) returns in a task of the server.
 ///

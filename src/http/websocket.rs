@@ -73,6 +73,9 @@ pub const ALL_WEBSOCKET_PROTOCOLS: [&str; 2] = [
 ];
 
 /// An enum representing the various forms of a WebSocket message.
+///
+/// A [`WsTransport`] has to send each kind, so a new one would be a breaking change on
+/// purpose: a `match` on all of them says at compile time that something is missing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WsMessage {
     /// A text WebSocket message
@@ -301,8 +304,8 @@ impl<S: Stream> WebSocket<S> {
 /// How often the timer is ready in each interval.
 const fn ticks(protocol: Protocols) -> u8 {
     match protocol {
-        Protocols::SubscriptionsTransportWS => 2,
-        Protocols::GraphQLWS => 1,
+        Protocols::GraphqlWs => 2,
+        Protocols::GraphqlTransportWs => 1,
     }
 }
 
@@ -382,7 +385,7 @@ impl Connection {
             // What a client sends before the connection is accepted is an error
             // in the newer protocol, and waits for it in the older one.
             if self.ping_fut.is_some()
-                || (self.init_fut.is_some() && self.protocol == Protocols::SubscriptionsTransportWS)
+                || (self.init_fut.is_some() && self.protocol == Protocols::GraphqlWs)
             {
                 break;
             }
@@ -498,7 +501,7 @@ impl Connection {
                 }
             }
             (
-                Protocols::GraphQLWS,
+                Protocols::GraphqlTransportWs,
                 ClientMessage::Start { .. }
                 | ClientMessage::Stop { .. }
                 | ClientMessage::ConnectionTerminate,
@@ -515,11 +518,11 @@ impl Connection {
             ) => {
                 let Some(data) = self.data.clone() else {
                     return Some(match protocol {
-                        Protocols::SubscriptionsTransportWS => self.close(
+                        Protocols::GraphqlWs => self.close(
                             WsCloseCode::InternalError,
                             "The handshake is not completed.",
                         ),
-                        Protocols::GraphQLWS => {
+                        Protocols::GraphqlTransportWs => {
                             self.close(WsCloseCode::Unauthorized, "Unauthorized")
                         }
                     });
@@ -528,7 +531,7 @@ impl Connection {
                     let code = WsCloseCode::invalid(protocol);
                     return Some(self.close(code, "The id is longer than 1024 bytes"));
                 }
-                if protocol == Protocols::GraphQLWS && self.operations.contains(&id) {
+                if protocol == Protocols::GraphqlTransportWs && self.operations.contains(&id) {
                     return Some(self.close(
                         WsCloseCode::SubscriberExists,
                         "Subscriber for this id already exists",
@@ -561,11 +564,11 @@ impl Connection {
             }
             (protocol, ClientMessage::Stop { id } | ClientMessage::Complete { id }) => {
                 let stopped = self.operations.remove(&id);
-                if stopped && protocol == Protocols::SubscriptionsTransportWS {
+                if stopped && protocol == Protocols::GraphqlWs {
                     return Some(ServerMessage::Complete(&id).into());
                 }
             }
-            (Protocols::SubscriptionsTransportWS, ClientMessage::ConnectionTerminate) => {
+            (Protocols::GraphqlWs, ClientMessage::ConnectionTerminate) => {
                 self.close = true;
             }
             // Pong must be sent in response from the receiving party as soon as possible.
@@ -592,7 +595,7 @@ impl Connection {
     /// What there is to do each time the timer is ready. `is_read` says whether an answer
     /// of the client would have been seen.
     fn keep_alive(&mut self, is_read: bool) -> Option<WsMessage> {
-        let has_answers = self.has_frames || self.protocol == Protocols::GraphQLWS;
+        let has_answers = self.has_frames || self.protocol == Protocols::GraphqlTransportWs;
         if !is_read {
             self.silent = 0;
         }
@@ -601,8 +604,8 @@ impl Connection {
         }
         self.silent += 1;
         match self.protocol {
-            Protocols::GraphQLWS => Some(ServerMessage::Ping.into()),
-            Protocols::SubscriptionsTransportWS => {
+            Protocols::GraphqlTransportWs => Some(ServerMessage::Ping.into()),
+            Protocols::GraphqlWs => {
                 // There is nothing to keep alive before the connection is accepted.
                 self.keepalive_due = self.data.is_some();
                 if self.has_frames {
@@ -637,7 +640,7 @@ impl Connection {
                 let mut ctx_data = self.connection_data.take().unwrap_or_default();
                 ctx_data.merge(data);
                 self.data = Some(Arc::new(ctx_data));
-                if self.protocol == Protocols::SubscriptionsTransportWS
+                if self.protocol == Protocols::GraphqlWs
                     && let Some(keepalive_timer) = &mut self.keepalive_timer
                 {
                     keepalive_timer.start();
@@ -653,11 +656,11 @@ impl Connection {
     /// newer one the codes of the close frame.
     fn refuse(&mut self, code: WsCloseCode, reason: &str) -> WsMessage {
         match self.protocol {
-            Protocols::SubscriptionsTransportWS => {
+            Protocols::GraphqlWs => {
                 self.close = true;
                 ServerMessage::ConnectionError(reason).into()
             }
-            Protocols::GraphQLWS => self.close(code, reason),
+            Protocols::GraphqlTransportWs => self.close(code, reason),
         }
     }
 
@@ -678,18 +681,21 @@ fn close(code: WsCloseCode, reason: &str) -> WsMessage {
     WsMessage::Close(code, reason[..end].to_string())
 }
 
-/// Specification of which GraphQL Over WebSockets protocol is being utilized
+/// Which protocol a client speaks over a WebSocket. Each has the name that it has in the
+/// header `Sec-WebSocket-Protocol`.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 pub enum Protocols {
-    /// [subscriptions-transport-ws protocol](https://github.com/apollographql/subscriptions-transport-ws/blob/master/PROTOCOL.md).
-    SubscriptionsTransportWS,
-    /// [graphql-ws protocol](https://github.com/enisdenjo/graphql-ws/blob/master/PROTOCOL.md).
-    GraphQLWS,
+    /// `graphql-ws`, the older one, which is that of the package
+    /// [`subscriptions-transport-ws`](https://github.com/apollographql/subscriptions-transport-ws/blob/master/PROTOCOL.md).
+    GraphqlWs,
+    /// `graphql-transport-ws`, which is that of the package
+    /// [`graphql-ws`](https://github.com/enisdenjo/graphql-ws/blob/master/PROTOCOL.md).
+    GraphqlTransportWs,
 }
 
 impl Protocols {
     /// All of them, and the one that a server prefers first.
-    const PREFERRED: [Self; 2] = [Self::GraphQLWS, Self::SubscriptionsTransportWS];
+    const PREFERRED: [Self; 2] = [Self::GraphqlTransportWs, Self::GraphqlWs];
 
     /// The protocol to use with a client, from the headers of its HTTP request. Of those
     /// that it names in `Sec-WebSocket-Protocol` this is the first one of
@@ -715,8 +721,8 @@ impl Protocols {
     #[must_use]
     pub const fn sec_websocket_protocol(&self) -> &'static str {
         match self {
-            Protocols::SubscriptionsTransportWS => "graphql-ws",
-            Protocols::GraphQLWS => "graphql-transport-ws",
+            Protocols::GraphqlWs => "graphql-ws",
+            Protocols::GraphqlTransportWs => "graphql-transport-ws",
         }
     }
 }
@@ -985,8 +991,8 @@ impl ServerMessage<'_> {
                 let around = r#"{"type":"next","id":"","payload":{"data":}}"#.len();
                 out.reserve_exact(around + id.len() + response.json_size_hint());
                 out.extend_from_slice(match protocol {
-                    Protocols::SubscriptionsTransportWS => b"{\"type\":\"data\",\"id\":",
-                    Protocols::GraphQLWS => b"{\"type\":\"next\",\"id\":",
+                    Protocols::GraphqlWs => b"{\"type\":\"data\",\"id\":",
+                    Protocols::GraphqlTransportWs => b"{\"type\":\"next\",\"id\":",
                 });
                 json::write_str(&mut out, id);
                 out.extend_from_slice(b",\"payload\":");
@@ -997,7 +1003,7 @@ impl ServerMessage<'_> {
                 json::write_str(&mut out, id);
                 out.extend_from_slice(b",\"payload\":");
                 match (protocol, errors) {
-                    (Protocols::SubscriptionsTransportWS, [error, ..]) => {
+                    (Protocols::GraphqlWs, [error, ..]) => {
                         error.write_json(&mut out);
                     }
                     _ => json::write_list(&mut out, errors, |out, error| error.write_json(out)),
@@ -1041,7 +1047,7 @@ mod tests {
     fn server_messages() {
         let response = || Response::new(value!({"a": 1}));
         let errors = [ServerError::new("a", None), ServerError::new("b", None)];
-        let (transport, graphql) = (Protocols::SubscriptionsTransportWS, Protocols::GraphQLWS);
+        let (transport, graphql) = (Protocols::GraphqlWs, Protocols::GraphqlTransportWs);
         for (message, json) in [
             (
                 ServerMessage::ConnectionError("no \"token\""),

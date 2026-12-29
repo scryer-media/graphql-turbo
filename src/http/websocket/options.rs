@@ -14,8 +14,8 @@ use super::{
 use crate::{
     Data, Result, Value,
     http::{
-        HttpResponse, OriginPolicy, OriginRefused, RequestHead, RequestHeaders, ResponseBody,
-        Shutdown, StatusCode,
+        HttpResponse, OriginPolicy, OriginRefused, RequestHead, RequestHeaders, RequestOptions,
+        ResponseBody, Shutdown, StatusCode,
         shutdown::{Member, SHUTTING_DOWN},
     },
 };
@@ -283,6 +283,14 @@ impl AcceptedWebSocket {
         self.options.0.max_frame_size
     }
 
+    /// How many bytes all frames of a message have together at most, for a server that puts
+    /// them together itself. A connection refuses a longer one, with the code 1009 and the
+    /// reason, so the server needs room for one more frame than this.
+    #[must_use]
+    pub fn max_message_size(&self, options: &RequestOptions) -> usize {
+        options.max_json_size
+    }
+
     /// How many bytes of the client to read at once, for an integration to tell the server.
     #[must_use]
     pub fn read_buffer_size(&self) -> usize {
@@ -300,6 +308,7 @@ impl fmt::Debug for AcceptedWebSocket {
 
 /// Why a request for a connection is refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum WebSocketRefusal {
     /// The page that asks may not open one.
     Origin(OriginRefused),
@@ -323,7 +332,7 @@ impl WebSocketRefusal {
 
     /// The response to the request, whose body says why.
     #[must_use]
-    pub fn to_response(&self) -> HttpResponse<ResponseBody> {
+    pub fn to_http(&self) -> HttpResponse<ResponseBody> {
         let mut response = HttpResponse::new(ResponseBody::Full(self.to_string().into_bytes()));
         *response.status_mut() = self.status();
         response.headers_mut().insert(
