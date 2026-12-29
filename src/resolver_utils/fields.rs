@@ -1020,7 +1020,9 @@ impl<'a> Fields<'a> {
         };
         let mut out = self.out.take().unwrap_or_default();
         let waker = next.waker(self.late.waits.len());
-        let begun = left.write(waker, set, &mut out, &mut self.late)?;
+        let begun = left
+            .write(waker, set, &mut out, &mut self.late)
+            .map_err(|err| *err)?;
         self.out = Some(out);
         match begun {
             Begun::Waits => self.go_on_at(&left, set, contexts),
@@ -1709,7 +1711,7 @@ impl<'a> Left<'a> {
         set: &Set<'a, F>,
         out: &mut JsonWriter,
         late: &mut LateFields<'a>,
-    ) -> ServerResult<Begun> {
+    ) -> Result<Begun, Box<ServerError>> {
         if set.each {
             self.write_apart(waker, set, out, late)
         } else {
@@ -1727,7 +1729,7 @@ impl<'a> Left<'a> {
         set: &Set<'a, F>,
         out: &mut JsonWriter,
         late: &mut LateFields<'a>,
-    ) -> ServerResult<Begun> {
+    ) -> Result<Begun, Box<ServerError>> {
         self.write_fields::<F, true>(waker, set, out, late)
     }
 
@@ -1739,21 +1741,21 @@ impl<'a> Left<'a> {
         set: &Set<'a, F>,
         out: &mut JsonWriter,
         late: &mut LateFields<'a>,
-    ) -> ServerResult<Begun> {
+    ) -> Result<Begun, Box<ServerError>> {
         let (plan, scope) = (set.plan, &set.scope);
         for planned in self.fields.by_ref() {
             if plan.is_checked {
-                scope.check(out).map_err(|err| *err)?;
+                scope.check(out)?;
             }
             let resolver = if EACH && planned.source != Source::Typename && set.apart(planned) {
                 begin_field(planned, out);
                 Begin::Whole(set.resolve(planned))
-            } else if set.write_now(planned, out).map_err(|err| *err)? {
+            } else if set.write_now(planned, out)? {
                 continue;
             } else {
                 set.begin(planned, &mut self.contexts)
             };
-            if start_late(waker, set, resolver, out, late)? {
+            if start_late(waker, set, resolver, out, late).map_err(Box::new)? {
                 // Another object may do this too, and then it is one of the two.
                 let waits = u32::try_from(late.waits.len()).unwrap_or(u32::MAX);
                 if waits > plan.waits.load(Ordering::Relaxed) {
@@ -1895,7 +1897,10 @@ fn write_at_once<'a, F: Form>(
     };
     let mut out = text_of(set.plan, &set.scope);
     let mut late = LateFields::default();
-    match left.write(cx.waker(), set, &mut out, &mut late)? {
+    match left
+        .write(cx.waker(), set, &mut out, &mut late)
+        .map_err(|err| *err)?
+    {
         #[cfg(feature = "incremental-delivery")]
         Begun::All if may_have_text(set.scope.query_env) => {
             stay_at_once(set, contexts, (open, order), (&mut out, &mut late))
