@@ -22,7 +22,7 @@ use super::{Requested, turns::Turns};
 use crate::{
     ServerError, ServerResult, Value,
     context::QueryEnv,
-    resolver_utils::stage::{Rests, Stage, Staged, Stays},
+    resolver_utils::stage::{Rests, Staged, may_have_text, take_text},
     validation::Limits,
 };
 
@@ -322,19 +322,28 @@ pub(crate) trait Futures {
     /// The future of the one at an index. `None` if it is done without one.
     fn begin(&mut self, at: usize) -> Result<Option<Self::Future>, Self::Error>;
 
-    fn poll(&self, future: &mut Self::Future, cx: &mut Context<'_>) -> Stage<Self::Value>;
+    /// If it waits, see [`Futures::may_have_text`].
+    fn poll(&self, future: &mut Self::Future, cx: &mut Context<'_>) -> Poll<Self::Value>;
 
     /// Takes the value of the one at an index.
     fn take(&mut self, at: usize, value: Self::Value) -> Result<(), Self::Error>;
 
-    /// Takes its text, and keeps the future for what is left.
+    /// Whether one that waits may have given its text, see [`may_have_text`].
+    #[inline(always)]
+    fn may_have_text(&self) -> bool {
+        false
+    }
+
+    /// Takes the text of one that waits, and keeps the future for what is left. If there is
+    /// no text, this gives the future back.
     fn keep(
         &mut self,
         at: usize,
-        text: Self::Value,
         future: Self::Future,
-        stays: Stays,
-    ) -> Result<(), Self::Error>;
+    ) -> Result<Option<Self::Future>, Self::Error> {
+        let _ = at;
+        Ok(Some(future))
+    }
 }
 
 impl<F: Futures> Futures for &mut F {
@@ -348,7 +357,7 @@ impl<F: Futures> Futures for &mut F {
     }
 
     #[inline]
-    fn poll(&self, future: &mut F::Future, cx: &mut Context<'_>) -> Stage<F::Value> {
+    fn poll(&self, future: &mut F::Future, cx: &mut Context<'_>) -> Poll<F::Value> {
         (**self).poll(future, cx)
     }
 
@@ -357,15 +366,13 @@ impl<F: Futures> Futures for &mut F {
         (**self).take(at, value)
     }
 
-    #[inline]
-    fn keep(
-        &mut self,
-        at: usize,
-        text: F::Value,
-        future: F::Future,
-        stays: Stays,
-    ) -> Result<(), F::Error> {
-        (**self).keep(at, text, future, stays)
+    #[inline(always)]
+    fn may_have_text(&self) -> bool {
+        (**self).may_have_text()
+    }
+
+    fn keep(&mut self, at: usize, future: F::Future) -> Result<Option<F::Future>, F::Error> {
+        (**self).keep(at, future)
     }
 }
 
@@ -391,6 +398,22 @@ impl<F: Futures> Begins<F> {
             passed: 0,
             futures: VecDeque::new(),
         }
+    }
+
+    /// Keeps what is left of one that was polled just now, if its text is there.
+    #[cold]
+    #[inline(never)]
+    fn keep(&mut self, number: usize) -> Result<Turn, F::Error> {
+        let entry = &mut self.futures[number - self.passed];
+        let Some((at, future)) = entry.take() else {
+            return Ok(Turn::Not);
+        };
+        if let Some(waits) = self.all.keep(at, future)? {
+            *entry = Some((at, waits));
+            return Ok(Turn::Waits);
+        }
+        self.pass();
+        Ok(Turn::Done)
     }
 
     /// Notes that the first ones are done, if they are.
@@ -439,10 +462,14 @@ impl<F: Futures> Children for Begins<F> {
             };
             let waker = next.waker(self.passed + self.futures.len());
             match self.all.poll(&mut future, &mut Context::from_waker(waker)) {
-                Stage::Done(value) => self.all.take(at, value)?,
-                Stage::Text(text, stays) => self.all.keep(at, text, future, stays)?,
-                Stage::Waits => {
+                Poll::Ready(value) => self.all.take(at, value)?,
+                Poll::Pending => {
                     self.futures.push_back(Some((at, future)));
+                    if self.all.may_have_text()
+                        && let Turn::Done = self.keep(self.passed + self.futures.len() - 1)?
+                    {
+                        continue;
+                    }
                     return Ok(Begun::Waits);
                 }
             }
@@ -459,21 +486,16 @@ impl<F: Futures> Children for Begins<F> {
         let Some((at, future)) = entry else {
             return Ok(Turn::Not);
         };
-        match self.all.poll(future, cx) {
-            Stage::Waits => return Ok(Turn::Waits),
-            Stage::Done(value) => {
-                let at = *at;
-                *entry = None;
-                self.pass();
-                self.all.take(at, value)?;
+        let Poll::Ready(value) = self.all.poll(future, cx) else {
+            if self.all.may_have_text() {
+                return self.keep(number);
             }
-            Stage::Text(text, stays) => {
-                if let Some((at, future)) = entry.take() {
-                    self.pass();
-                    self.all.keep(at, text, future, stays)?;
-                }
-            }
-        }
+            return Ok(Turn::Waits);
+        };
+        let at = *at;
+        *entry = None;
+        self.pass();
+        self.all.take(at, value)?;
         Ok(Turn::Done)
     }
 }
@@ -531,8 +553,8 @@ impl<'a> Futures for Values<'_, 'a> {
         Ok(future)
     }
 
-    fn poll(&self, future: &mut Self::Future, cx: &mut Context<'_>) -> Stage<Self::Value> {
-        future.poll_stage(cx, self.env)
+    fn poll(&self, future: &mut Self::Future, cx: &mut Context<'_>) -> Poll<Self::Value> {
+        future.poll_value(cx)
     }
 
     fn take(&mut self, at: usize, value: ServerResult<Value>) -> ServerResult<()> {
@@ -540,15 +562,17 @@ impl<'a> Futures for Values<'_, 'a> {
         Ok(())
     }
 
-    fn keep(
-        &mut self,
-        at: usize,
-        text: ServerResult<Value>,
-        future: Self::Future,
-        stays: Stays,
-    ) -> ServerResult<()> {
+    fn may_have_text(&self) -> bool {
+        may_have_text(self.env)
+    }
+
+    fn keep(&mut self, at: usize, future: Self::Future) -> ServerResult<Option<Self::Future>> {
+        let Some((text, stays)) = take_text(self.env) else {
+            return Ok(Some(future));
+        };
         self.all.kept.push((), future.rest(stays));
-        self.take(at, text)
+        self.take(at, text)?;
+        Ok(None)
     }
 }
 
@@ -644,15 +668,8 @@ mod tests {
             }
         }
 
-        fn poll(&self, future: &mut Waits, cx: &mut Context<'_>) -> Stage<()> {
-            match Pin::new(future).poll(cx) {
-                Poll::Ready(()) => Stage::Done(()),
-                Poll::Pending => Stage::Waits,
-            }
-        }
-
-        fn keep(&mut self, at: usize, (): (), _: Waits, _: Stays) -> Result<(), usize> {
-            Err(at)
+        fn poll(&self, future: &mut Waits, cx: &mut Context<'_>) -> Poll<()> {
+            Pin::new(future).poll(cx)
         }
     }
 

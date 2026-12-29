@@ -31,10 +31,9 @@ use crate::{
     resolver_utils::{
         container::Form,
         fields::{Owner, resolve_form},
+        list::Items,
         pinned::{Pinned, pin},
-        stage::{
-            Announced, Early, Left, Rest, Rests, Stage, Staged, Stays, Text, give, step_aside,
-        },
+        stage::{Announced, Early, Left, Rest, Rests, Staged, Text, give, step_aside},
     },
 };
 
@@ -182,19 +181,11 @@ impl<'a> Futures for Lefts<'a> {
         Ok(part.or_else(|| self.told.pop_front()))
     }
 
-    fn poll(&self, future: &mut Told<'a>, cx: &mut Context<'_>) -> Stage<()> {
-        match future.poll_rest(cx) {
-            Poll::Ready(()) => Stage::Done(()),
-            Poll::Pending => Stage::Waits,
-        }
+    fn poll(&self, future: &mut Told<'a>, cx: &mut Context<'_>) -> Poll<()> {
+        future.poll_rest(cx)
     }
 
     fn take(&mut self, _: usize, (): ()) -> Result<(), Infallible> {
-        Ok(())
-    }
-
-    /// None has a text.
-    fn keep(&mut self, _: usize, (): (), _: Told<'a>, _: Stays) -> Result<(), Infallible> {
         Ok(())
     }
 }
@@ -357,12 +348,35 @@ pub(super) async fn resolve_part<'a, F: Form>(
 
 /// A list that is sent bit by bit.
 pub(super) struct Streamed<'a> {
+    pub(super) all: Items<'a>,
     pub(super) initial: usize,
     pub(super) label: Option<&'a str>,
 }
 
 impl<'a> Streamed<'a> {
-    pub(super) fn new(env: &QueryEnv, plan: &'a StreamPlan) -> Self {
+    /// All the items of a list that has `items` in its text.
+    pub(super) fn all_of(this: Option<&Self>, items: Items<'a>) -> Items<'a> {
+        this.map_or(items, |this| this.all)
+    }
+
+    /// Leaves only those of `items` that are in the text of the list, and gives what there
+    /// is to know of the others, if there are any. That is on the heap, as the frame of a
+    /// list is on the stack below all that is in it.
+    #[inline]
+    pub(super) fn begin(
+        env: &QueryEnv,
+        plan: Option<&'a StreamPlan>,
+        items: &mut Items<'a>,
+    ) -> Option<Box<Self>> {
+        if env.later.is_none() {
+            return None;
+        }
+        Self::first_of(env, plan?, items)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn first_of(env: &QueryEnv, plan: &'a StreamPlan, items: &mut Items<'a>) -> Option<Box<Self>> {
         let initial = match &plan.initial {
             InitialCount::Literal(initial) => *initial,
             // The request was refused already if it is no number.
@@ -370,10 +384,17 @@ impl<'a> Streamed<'a> {
                 env.prepared.count_of(&env.variables, name).unwrap_or(0)
             }
         };
-        Self {
-            initial,
-            label: plan.label.as_deref(),
+        let all = *items;
+        if initial >= all.len() {
+            return None;
         }
+        *items = all.first(initial);
+        let label = plan.label.as_deref();
+        Some(Box::new(Self {
+            all,
+            initial,
+            label,
+        }))
     }
 }
 

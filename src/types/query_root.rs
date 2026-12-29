@@ -95,7 +95,7 @@ async fn resolve_schema(ctx: &Context<'_>) -> ServerResult<Value> {
     ctx_obj.is_for_introspection = true;
     let visible_types = ctx.schema_env.registry.find_visible_types(ctx);
     let schema = __Schema::new(&ctx.schema_env.registry, &visible_types);
-    let value = resolve_output(&schema, &ctx_obj, ctx.item, About::default()).await?;
+    let value = resolve_output(&schema, &ctx_obj, ctx.item, About::NOTHING).await?;
     // An error is not in the value. With `ValidationMode::Fast` there may be some.
     if let Some(known) = known
         && ctx.query_env.counters().errors() == errors
@@ -121,7 +121,7 @@ async fn resolve_type(ctx: &Context<'_>) -> ServerResult<Value> {
         .get(type_name.as_str())
         .filter(|_| visible_types.contains(type_name.as_str()))
         .map(|ty| __Type::new_simple(registry, &visible_types, ty));
-    resolve_output(&ty, &ctx_obj, ctx.item, About::default()).await
+    resolve_output(&ty, &ctx_obj, ctx.item, About::NOTHING).await
 }
 
 /// Resolves `_service`.
@@ -132,7 +132,7 @@ async fn resolve_service(ctx: &Context<'_>) -> ServerResult<Value> {
     let service = Service {
         sdl: ctx.schema_env.registry.export_sdl(options),
     };
-    resolve_output(&service, &ctx_obj, ctx.item, About::default()).await
+    resolve_output(&service, &ctx_obj, ctx.item, About::NOTHING).await
 }
 
 /// Resolves one of the fields that every query object has, of which `root` is one.

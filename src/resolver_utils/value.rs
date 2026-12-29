@@ -89,7 +89,7 @@ macro_rules! resolve_inside {
         let result = match inside {
             value::Inside::Object(object) => {
                 let object = value::resolve_inside!(
-                    @future $how fields::resolve_object(ctx, object, None).inside()
+                    @future $how fields::resolve_object(ctx, object, None)
                 );
                 object.await
             }

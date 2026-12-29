@@ -28,11 +28,14 @@ use crate::{
         output::{Call, Kind, Returned, View, Viewed},
         pinned::{Pinned, pin},
         rows::single_batch_value,
-        stage::{Staged, Until},
+        stage::Staged,
         value::{resolve_inside, resolve_view},
     },
     types::resolve_query_field,
 };
+
+#[cfg(feature = "incremental-delivery")]
+use crate::resolver_utils::stage::{Until, may_have_text};
 
 /// A GraphQL object, without its type.
 ///
@@ -936,33 +939,58 @@ pub(super) fn resolve_field<'a>(
     }
     let tells = way.tells(&ctx, planned);
     if tells || !planned.field.node.directives.is_empty() {
+        #[cfg(feature = "incremental-delivery")]
+        if may_have_text(ctx.query_env) {
+            return resolve_field_until(object, planned, way, ctx, tells);
+        }
         return Staged::new(pin(async move {
             let told = tells.then(|| told_of(&ctx, planned, way)).flatten();
             let about = About::of(planned, told.as_ref());
-            let future = run_on_heap(object, planned, way, &ctx, about);
-            let mut future = Until::new(ctx.query_env, future);
+            let mut future = run_on_heap(object, planned, way, &ctx, about);
             let hooks =
                 resolve_field_with_hooks(&ctx, way.type_name, &planned.unwanted, &mut future);
-            let mut result = std::pin::pin!(hooks)
-                .await
-                .or_else(|err| failed(&ctx, planned.nullable, err).map(Some));
-            match future.goes_on(&mut result) {
-                Some(rest) => rest.await,
-                None => result,
-            }
+            end_field(std::pin::pin!(hooks).await, &ctx, planned)
         }));
     }
     Staged::new(pin(async move {
-        std::pin::pin!(run_field(
-            object,
-            planned,
-            way,
-            &ctx,
-            About::of(planned, None)
-        ))
-        .await
-        .or_else(|err| failed(&ctx, planned.nullable, err).map(Some))
+        let future = run_field(object, planned, way, &ctx, About::of(planned, None));
+        end_field(std::pin::pin!(future).await, &ctx, planned)
     }))
+}
+
+/// [`resolve_field`] for one with hooks that may have its text before it is done.
+// Apart, as few requests have any such field, and the frame of others is smaller.
+#[cfg(feature = "incremental-delivery")]
+fn resolve_field_until<'a>(
+    object: ObjectRef<'a>,
+    planned: &'a PlannedField,
+    way: Way<'a>,
+    ctx: Context<'a>,
+    tells: bool,
+) -> FieldFuture<'a> {
+    Staged::new(pin(async move {
+        let told = tells.then(|| told_of(&ctx, planned, way)).flatten();
+        let about = About::of(planned, told.as_ref());
+        let future = run_on_heap(object, planned, way, &ctx, about);
+        let mut future = Until::new(ctx.query_env, future);
+        let hooks = resolve_field_with_hooks(&ctx, way.type_name, &planned.unwanted, &mut future);
+        let mut result = end_field(std::pin::pin!(hooks).await, &ctx, planned);
+        if let Some(rest) = future.goes_on(&mut result) {
+            rest.await;
+        }
+        result
+    }))
+}
+
+/// What a field ends with. This is apart, as what the field is awaited in is on the stack
+/// below all that is in it.
+#[inline]
+fn end_field(
+    result: ServerResult<Option<Value>>,
+    ctx: &Context<'_>,
+    planned: &PlannedField,
+) -> ServerResult<Option<Value>> {
+    result.or_else(|err| failed(ctx, planned.nullable, err).map(Some))
 }
 
 /// What becomes of a field with an error in it: `null` if it may be that, and
@@ -1109,7 +1137,7 @@ pub(super) fn finish_field<'a>(
     nullable: bool,
 ) -> FieldFuture<'a> {
     Staged::new(pin(async move {
-        resolve_called!(returned, false, ctx, About::default())
+        resolve_called!(returned, false, ctx, About::NOTHING)
             .or_else(|err| failed(ctx, nullable, err))
             .map(Some)
     }))
@@ -1134,7 +1162,7 @@ pub(super) fn finish_list<'a>(
             Some(begun),
             &ctx_items,
             ctx.item,
-            About::default()
+            About::NOTHING
         ))
         .await
         .or_else(|err| failed(ctx, nullable, err))
@@ -1197,7 +1225,7 @@ pub(crate) fn resolve_entity<'a>(
     Box::pin(async move {
         if let Some(call) = object.find_entity(ctx, typename, params) {
             let returned = call.wait(ctx).await?;
-            return finish(returned, ctx, About::default()).await.map(Some);
+            return finish(returned, ctx, About::NOTHING).await.map(Some);
         }
         for number in 0..object.table().parts {
             if let Ok(Some(part)) = object.part(number).into_object()

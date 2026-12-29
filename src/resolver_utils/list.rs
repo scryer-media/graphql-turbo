@@ -33,7 +33,7 @@ use crate::{
         output::{Kind, List, View},
         pinned::{Batch, Lender},
         rows::{may_batch, resolve_list_rows},
-        stage::{Rests, Stage, Staged, Stays, Until},
+        stage::{Rests, Staged, Stays, may_have_text, take_text},
         value::{
             BoxValue, FEW, Room, Wrote, object_of, or_null, resolve_inside, write_in, write_inner,
             write_leaf, write_view,
@@ -46,7 +46,10 @@ use crate::{
     QueryEnv,
     delivery::PartContent,
     parser::types::plan::StreamPlan,
-    resolver_utils::later::{Due, Later, Settled, Streamed, response_of, stay_list},
+    resolver_utils::{
+        later::{Due, Later, Settled, Streamed, response_of, stay_list},
+        stage::Until,
+    },
 };
 
 /// The items of a list, however it keeps them.
@@ -99,7 +102,7 @@ pub(crate) struct Told<'a> {
 }
 
 /// What there is to know of the value of a field that the value does not say.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub(crate) struct About<'a> {
     /// What extensions are told of the items in it, if one wants to be.
     pub(super) told: Option<&'a Told<'a>>,
@@ -109,6 +112,13 @@ pub(crate) struct About<'a> {
 }
 
 impl<'a> About<'a> {
+    /// There is nothing to know.
+    pub(crate) const NOTHING: Self = Self {
+        told: None,
+        #[cfg(feature = "incremental-delivery")]
+        streamed: None,
+    };
+
     /// Of a field, the value of which is sent as the query says.
     pub(super) fn of(planned: &'a PlannedField, told: Option<&'a Told<'a>>) -> Self {
         #[cfg(not(feature = "incremental-delivery"))]
@@ -124,7 +134,7 @@ impl<'a> About<'a> {
     pub(crate) fn told(told: &'a Told<'a>) -> Self {
         Self {
             told: Some(told),
-            ..Self::default()
+            ..Self::NOTHING
         }
     }
 }
@@ -154,22 +164,48 @@ impl<'a> ToldItems<'a> {
         field: &'b Positioned<Field>,
         mut work: Pin<&'b mut (dyn Future<Output = ServerResult<Value>> + Send + 'b)>,
     ) -> BoxFuture<'b, ServerResult<Value>> {
+        #[cfg(feature = "incremental-delivery")]
+        if may_have_text(ctx.query_env) {
+            return self.around_until(ctx, field, work);
+        }
         Box::pin(async move {
-            let work = poll_fn(move |cx| {
+            let mut work = poll_fn(move |cx| {
                 let result = ready!(work.as_mut().poll(cx));
                 Poll::Ready(result.map(Some).map_err(|err| ctx.complete_error_path(err)))
             });
             let Some(path_node) = &ctx.path_node else {
                 return work.await.map(Option::unwrap_or_default);
             };
+            let of_schema = ctx.query_env.extensions.create_context();
+            let result = self.through_extensions(ctx, path_node, field, &of_schema, &mut work);
+            self.end(result.await, ctx)
+        })
+    }
+
+    /// The same for an item that may have its text before it is done.
+    #[cfg(feature = "incremental-delivery")]
+    fn around_until<'b>(
+        &'b self,
+        ctx: &'b ContextSelectionSet<'b>,
+        field: &'b Positioned<Field>,
+        mut work: Pin<&'b mut (dyn Future<Output = ServerResult<Value>> + Send + 'b)>,
+    ) -> BoxFuture<'b, ServerResult<Value>> {
+        Box::pin(async move {
+            let work = poll_fn(move |cx| {
+                let result = ready!(work.as_mut().poll(cx));
+                Poll::Ready(result.map(Some).map_err(|err| ctx.complete_error_path(err)))
+            });
             let mut work = Until::new(ctx.query_env, work);
+            let Some(path_node) = &ctx.path_node else {
+                return work.await.map(Option::unwrap_or_default);
+            };
             let of_schema = ctx.query_env.extensions.create_context();
             let result = self.through_extensions(ctx, path_node, field, &of_schema, &mut work);
             let mut result = self.end(result.await, ctx);
-            match work.goes_on(&mut result) {
-                Some(rest) => rest.await,
-                None => result,
+            if let Some(rest) = work.goes_on(&mut result) {
+                rest.await;
             }
+            result
         })
     }
 
@@ -280,6 +316,12 @@ struct ItemTexts<'a> {
 }
 
 impl<'a> ItemTexts<'a> {
+    /// The text of the list, once all its items are in it.
+    fn finish(&mut self) -> ServerResult<Value> {
+        self.out.raw("]");
+        self.scope.finish(std::mem::take(&mut self.out))
+    }
+
     /// Writes the comma before an item. The text does not tell whether there is
     /// one before it: a long one is kept beside.
     fn separate(&mut self) {
@@ -505,19 +547,13 @@ impl Children for ItemTexts<'_> {
             };
             let waker = next.waker(self.passed + self.after.len());
             let mut cx = Context::from_waker(waker);
-            match future.poll_with(self.scope.query_env, |future| {
-                Lender::with(|lender| batch.poll(lender, future, &mut cx))
-            }) {
-                Stage::Done(value) => self.add(value?).map_err(|err| *err)?,
-                Stage::Text(value, stays) => self.add_early(value, future, stays)?,
-                Stage::Waits => {
-                    if self.after.is_empty() {
-                        // Items of one type usually all wait, or none do.
-                        let left = self.all.len() - self.next + 1;
-                        self.after.reserve_exact(left.min(MAX_RESERVED));
+            let polled = Lender::with(|lender| batch.poll(lender, future.to_poll(), &mut cx));
+            match polled {
+                Poll::Ready(value) => self.add_done(value)?,
+                Poll::Pending => {
+                    if self.add_waiting(future)? {
+                        return Ok(Begun::Waits);
                     }
-                    self.after.push_back(Item::Waiting(future));
-                    return Ok(Begun::Waits);
                 }
             }
         }
@@ -532,35 +568,75 @@ impl Children for ItemTexts<'_> {
         let Some(Item::Waiting(future)) = self.after.get_mut(at) else {
             return Ok(Turn::Not);
         };
-        let value = match future.poll_stage(cx, self.scope.query_env) {
-            Stage::Waits => return Ok(Turn::Waits),
-            Stage::Done(value) => value?,
-            Stage::Text(value, stays) => {
-                self.keep(at, stays);
-                value?
+        let Poll::Ready(value) = future.poll_value(cx) else {
+            if may_have_text(self.scope.query_env) {
+                return self.take_early(at);
             }
+            return Ok(Turn::Waits);
         };
-        self.take(at, value).map_err(|err| *err)?;
-        Ok(Turn::Done)
+        self.take_done(at, value)
     }
 }
 
 impl<'a> ItemTexts<'a> {
-    /// Adds the next item, which is not done.
-    // Not where it is polled: what is in it may be as deep as the query.
+    /// Adds what the next item came to.
+    // Not where it is polled, as all of these: what is in it may be as deep as the query.
+    #[inline]
+    fn add_done(&mut self, value: ServerResult<Value>) -> ServerResult<()> {
+        self.add(value?).map_err(|err| *err)
+    }
+
+    /// Adds the next item, which is not done. `false` if its text is there.
+    #[inline]
+    fn add_waiting(&mut self, future: BoxValue<'a>) -> ServerResult<bool> {
+        let future = if may_have_text(self.scope.query_env) {
+            match self.add_early(future)? {
+                Some(waits) => waits,
+                None => return Ok(false),
+            }
+        } else {
+            future
+        };
+        if self.after.is_empty() {
+            // Items of one type usually all wait, or none do.
+            let left = self.all.len() - self.next + 1;
+            self.after.reserve_exact(left.min(MAX_RESERVED));
+        }
+        self.after.push_back(Item::Waiting(future));
+        Ok(true)
+    }
+
+    /// Takes what an item that waited came to.
+    #[inline]
+    fn take_done(&mut self, at: usize, value: ServerResult<Value>) -> ServerResult<Turn> {
+        self.take(at, value?).map_err(|err| *err)?;
+        Ok(Turn::Done)
+    }
+
+    /// Adds the next item, which is not done, if its text is there. If not, this gives its
+    /// future back.
     #[cold]
     #[inline(never)]
-    fn add_early(
-        &mut self,
-        value: ServerResult<Value>,
-        future: BoxValue<'a>,
-        stays: Stays,
-    ) -> ServerResult<()> {
+    fn add_early(&mut self, future: BoxValue<'a>) -> ServerResult<Option<BoxValue<'a>>> {
+        let Some((value, stays)) = take_text::<ServerResult<Value>>(self.scope.query_env) else {
+            return Ok(Some(future));
+        };
         let is_beside = !self.after.is_empty();
         self.add(value?).map_err(|err| *err)?;
         let number = is_beside.then(|| self.passed + self.after.len() - 1);
         self.kept.push(number, future.rest(stays));
-        Ok(())
+        Ok(None)
+    }
+
+    /// Takes the text of an item that waited and is not done, if it is there.
+    #[cold]
+    #[inline(never)]
+    fn take_early(&mut self, at: usize) -> ServerResult<Turn> {
+        let Some((value, stays)) = take_text::<ServerResult<Value>>(self.scope.query_env) else {
+            return Ok(Turn::Waits);
+        };
+        self.keep(at, stays);
+        self.take_done(at, value)
     }
 
     /// Keeps what is left of an item that waited, whose text is there.
@@ -667,27 +743,14 @@ pub(super) fn begin_items(
 /// Objects with a `#[graphql(batch)]` resolver that the query selects are
 /// resolved together instead.
 pub(super) async fn resolve_items<'a>(
-    items: Items<'a>,
+    #[cfg_attr(not(feature = "incremental-delivery"), allow(unused_mut))] mut items: Items<'a>,
     begun: Option<FirstItems>,
     ctx: &'a ContextSelectionSet<'a>,
     field: &'a Positioned<Field>,
     about: About<'a>,
 ) -> ServerResult<Value> {
     #[cfg(feature = "incremental-delivery")]
-    let all = items;
-    #[cfg(feature = "incremental-delivery")]
-    let streamed = match &ctx.query_env.later {
-        Some(_) => {
-            let streamed = about.streamed.map(|it| Streamed::new(ctx.query_env, it));
-            streamed.filter(|streamed| streamed.initial < all.len())
-        }
-        None => None,
-    };
-    #[cfg(feature = "incremental-delivery")]
-    let items = match &streamed {
-        Some(streamed) => all.first(streamed.initial),
-        None => all,
-    };
+    let mut streamed = Streamed::begin(ctx.query_env, about.streamed, &mut items);
     let extensions = &ctx.query_env.extensions;
     let mut items_told = None;
     // Whether extensions are told of the items, or of what is in them.
@@ -697,13 +760,21 @@ pub(super) async fn resolve_items<'a>(
         items_told.is_some() || !field.node.selection_set.node.items.is_empty()
     };
     let scope = WriteScope::new(ctx);
-    #[cfg(not(feature = "incremental-delivery"))]
-    if begun.is_none() && !hooks && may_batch(items, &scope, field) {
-        return resolve_list_rows(ctx, field, items).inside().await;
-    }
-    #[cfg(feature = "incremental-delivery")]
-    if begun.is_none() && !hooks && may_batch(all, &scope, field) {
-        return resolve_list_rows(ctx, field, all, streamed).inside().await;
+    if begun.is_none() && !hooks {
+        #[cfg(feature = "incremental-delivery")]
+        let all = Streamed::all_of(streamed.as_deref(), items);
+        #[cfg(not(feature = "incremental-delivery"))]
+        let all = items;
+        if may_batch(all, &scope, field) {
+            return resolve_list_rows(
+                ctx,
+                field,
+                items,
+                #[cfg(feature = "incremental-delivery")]
+                streamed.take(),
+            )
+            .await;
+        }
     }
     let begun = match begun {
         Some(begun) => begun,
@@ -755,12 +826,13 @@ pub(super) async fn resolve_items<'a>(
         polled.map(ServerResult::Ok)
     })
     .await?;
-    texts.out.raw("]");
     #[cfg(feature = "incremental-delivery")]
-    if streamed.is_some() || !texts.kept.is_empty() {
-        return stay(&mut texts, all, streamed).await;
+    if may_have_text(ctx.query_env)
+        && let Some(rest) = stay(&mut texts, &mut streamed)
+    {
+        return rest.await;
     }
-    scope.finish(texts.out)
+    texts.finish()
 }
 
 /// Gives the text of a list, and goes on with what is left: items that are not done, and
@@ -770,10 +842,14 @@ pub(super) async fn resolve_items<'a>(
 #[inline(never)]
 fn stay<'a>(
     texts: &mut ItemTexts<'a>,
-    all: Items<'a>,
-    streamed: Option<Streamed<'a>>,
-) -> BoxFuture<'a, ServerResult<Value>> {
-    let value = texts.scope.finish(std::mem::take(&mut texts.out));
+    streamed: &mut Option<Box<Streamed<'a>>>,
+) -> Option<BoxFuture<'a, ServerResult<Value>>> {
+    let streamed = streamed.take();
+    if streamed.is_none() && texts.kept.is_empty() {
+        return None;
+    }
+    let all = Streamed::all_of(streamed.as_deref(), texts.all);
+    let value = texts.finish();
     let next = ItemTexts {
         all,
         out: opened(),
@@ -786,14 +862,14 @@ fn stay<'a>(
         room: Room::new(1, all.len()),
         ..*texts
     };
-    Box::pin(async move { go_on(value?, next, streamed).await })
+    Some(Box::pin(async move { go_on(value?, next, streamed).await }))
 }
 
 #[cfg(feature = "incremental-delivery")]
 async fn go_on<'a>(
     value: Value,
     texts: ItemTexts<'a>,
-    streamed: Option<Streamed<'a>>,
+    streamed: Option<Box<Streamed<'a>>>,
 ) -> ServerResult<Value> {
     let ItemTexts {
         all,
@@ -806,7 +882,7 @@ async fn go_on<'a>(
     } = texts;
     let mut later = Later::new(ctx.query_env);
     kept.into_all().for_each(|(_, item)| later.add(item));
-    let due = stay_list(ctx, value, streamed.as_ref(), &mut later).await;
+    let due = stay_list(ctx, value, streamed.as_deref(), &mut later).await;
     let (Some(streamed), Some(due)) = (streamed, due) else {
         poll_fn(|cx| later.poll(cx)).await;
         return Ok(Value::Null);
@@ -986,7 +1062,7 @@ fn resolve_item<'a>(
     field: &'a Positioned<Field>,
 ) -> impl Future<Output = ServerResult<Value>> + Send + 'a {
     async move {
-        resolve_inside!(here: &item, &ctx, field, About::default())
+        resolve_inside!(here: &item, &ctx, field, About::NOTHING)
             .map_err(|err| ctx.complete_error_path(err))
     }
 }
@@ -1004,7 +1080,7 @@ fn resolve_told_object<'a>(
     async move {
         let ctx = &ctx;
         let work = pin!(async move {
-            let result = pin!(resolve_object(ctx, object, None).inside()).await;
+            let result = pin!(resolve_object(ctx, object, None)).await;
             or_null(result, nullable, ctx)
         });
         told.around(ctx, field, work).await

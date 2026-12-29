@@ -4,8 +4,8 @@
 //! How far the futures of the library are.
 //!
 //! The text of an object, a list or a field may be there before all of it is done: then the
-//! rest is for a later response. Such a future says so with [`Stage::Text`], and is polled
-//! like this afterwards:
+//! rest is for a later response. Such a future waits as well, and whoever polled it finds
+//! the text with [`take_text`]. It is polled like this afterwards:
 //!
 //! - [`Rest::announce`] is once the text has its place. The future tells the client what is
 //!   still to come from it. If it is dropped before, as something around it is null, the
@@ -15,6 +15,10 @@
 //! A [`Staged`] is no [`Future`], so whoever polls one has to say what becomes of its text.
 //! Without the feature `incremental-delivery` there is no [`Stays`], and no code for any of
 //! this.
+//!
+//! What a poll gives is a [`Poll`] and nothing more, as its frame is on the stack below all
+//! that is in the value. What is to be done with a text is in functions of its own, which
+//! are called once the poll is over.
 
 use std::{
     future::{Future, poll_fn},
@@ -25,35 +29,15 @@ use std::{
 
 use futures_util::future::BoxFuture;
 
+#[cfg(feature = "incremental-delivery")]
+use crate::resolver_utils::pin;
 use crate::{
     ServerResult, Value,
     context::QueryEnv,
-    resolver_utils::{pin, pinned::Pinned, rows::Column},
+    resolver_utils::{pinned::Pinned, rows::Column},
 };
 
-/// How far a future is after it was polled.
-#[must_use]
-pub(crate) enum Stage<T> {
-    Waits,
-    /// This is there, and the future is not done. It becomes a [`Rest`].
-    Text(T, Stays),
-    /// It is not to be polled again.
-    Done(T),
-}
-
-impl<T> Stage<T> {
-    /// The same with what `with` makes of the value.
-    #[inline]
-    pub(super) fn map<U>(self, with: impl FnOnce(T) -> U) -> Stage<U> {
-        match self {
-            Self::Waits => Stage::Waits,
-            Self::Text(text, stays) => Stage::Text(with(text), stays),
-            Self::Done(value) => Stage::Done(with(value)),
-        }
-    }
-}
-
-/// Says that a future gave its text and is not done. Only a poll gives one.
+/// Says that a future gave its text and is not done. Only [`take_text`] gives one.
 #[cfg(feature = "incremental-delivery")]
 pub(crate) struct Stays(());
 
@@ -169,27 +153,34 @@ impl Gives for Column {
     }
 }
 
-/// How far something is that was polled just now, and nothing else since.
-///
-/// This and [`Stage::map`] are after a poll, so without optimizations what they take of the
-/// stack is not there while the fields inside of this one are resolved.
-#[inline]
-fn stage_of<T: Gives>(polled: Poll<T>, env: &QueryEnv) -> Stage<T> {
-    match polled {
-        Poll::Ready(value) => Stage::Done(value),
-        Poll::Pending => {
-            // Whatever waits comes here, so a request that leaves nothing for later is to
-            // see at one glance that there is no text.
-            #[cfg(feature = "incremental-delivery")]
-            if let Some(outbox) = &env.later
-                && let Some(text) = outbox.take_early()
-            {
-                return Stage::Text(T::of(text), Stays(()));
-            }
-            #[cfg(not(feature = "incremental-delivery"))]
-            let _ = env;
-            Stage::Waits
-        }
+/// Whether something that was polled just now and waits may have given its text: only then
+/// is [`take_text`] to be called. Few requests leave anything for later, so this is at one
+/// glance.
+#[inline(always)]
+pub(crate) fn may_have_text(env: &QueryEnv) -> bool {
+    #[cfg(feature = "incremental-delivery")]
+    return env.later.is_some();
+    #[cfg(not(feature = "incremental-delivery"))]
+    {
+        let _ = env;
+        false
+    }
+}
+
+/// The text of what was polled just now, and nothing else since. `None` if it only waits.
+#[cold]
+#[inline(never)]
+pub(crate) fn take_text<T: Gives>(env: &QueryEnv) -> Option<(T, Stays)> {
+    #[cfg(feature = "incremental-delivery")]
+    return env
+        .later
+        .as_ref()
+        .and_then(|outbox| outbox.take_early())
+        .map(|text| (T::of(text), Stays(())));
+    #[cfg(not(feature = "incremental-delivery"))]
+    {
+        let _ = env;
+        None
     }
 }
 
@@ -226,29 +217,27 @@ impl<P> Staged<P>
 where
     P: Future<Output: Gives> + Unpin,
 {
+    /// If it waits, it may have given its text: see [`may_have_text`].
     #[inline(always)]
-    pub(crate) fn poll_stage(&mut self, cx: &mut Context<'_>, env: &QueryEnv) -> Stage<P::Output> {
-        let polled = Pin::new(&mut self.0).poll(cx);
-        stage_of(polled, env)
+    pub(crate) fn poll_value(&mut self, cx: &mut Context<'_>) -> Poll<P::Output> {
+        Pin::new(&mut self.0).poll(cx)
     }
 
     /// The same for one that is not polled with its waker alone.
     #[inline(always)]
-    pub(super) fn poll_with(
-        &mut self,
-        env: &QueryEnv,
-        poll: impl FnOnce(&mut P) -> Poll<P::Output>,
-    ) -> Stage<P::Output> {
-        let polled = poll(&mut self.0);
-        stage_of(polled, env)
+    pub(super) const fn to_poll(&mut self) -> &mut P {
+        &mut self.0
     }
 
     /// Waits for its text, or its value.
     pub(crate) async fn first(mut self, env: &QueryEnv) -> (P::Output, Option<Rest<P>>) {
-        let (value, stays) = poll_fn(|cx| match self.poll_stage(cx, env) {
-            Stage::Waits => Poll::Pending,
-            Stage::Text(value, stays) => Poll::Ready((value, Some(stays))),
-            Stage::Done(value) => Poll::Ready((value, None)),
+        let (value, stays) = poll_fn(|cx| match self.poll_value(cx) {
+            Poll::Ready(value) => Poll::Ready((value, None)),
+            Poll::Pending if may_have_text(env) => match take_text(env) {
+                Some((value, stays)) => Poll::Ready((value, Some(stays))),
+                None => Poll::Pending,
+            },
+            Poll::Pending => Poll::Pending,
         })
         .await;
         (value, stays.map(|stays| self.rest(stays)))
@@ -361,24 +350,20 @@ pub(super) async fn step_aside() {
 }
 
 /// What a field or an item goes on with after its hooks.
-type GoesOn<'e, T> = Pinned<dyn Future<Output = ServerResult<T>> + Send + 'e>;
-
-fn goes_on<'e, P, T>(env: &'e QueryEnv, text: T, rest: Rest<P>) -> GoesOn<'e, T>
-where
-    P: Future + Unpin + Send + 'e,
-    T: Text + Send + 'e,
-{
-    pin(async move { Ok(rest.goes_on(env, text).await) })
-}
+#[cfg(feature = "incremental-delivery")]
+type GoesOn<'e> = Pinned<dyn Future<Output = ()> + Send + 'e>;
 
 /// The future of a field or an item as its hooks see it: it is done once the text is there.
-/// This is the only way from a [`Staged`] to a [`Future`] that others may wait for.
+/// This is the only way from a [`Staged`] to a [`Future`] that others may wait for. Only what
+/// [may have a text](may_have_text) needs it.
+#[cfg(feature = "incremental-delivery")]
 pub(super) struct Until<'e, P> {
     env: &'e QueryEnv,
     future: Staged<P>,
     stays: Option<Stays>,
 }
 
+#[cfg(feature = "incremental-delivery")]
 impl<'e, P> Until<'e, P>
 where
     P: Future<Output: Gives> + Unpin,
@@ -391,22 +376,42 @@ where
         }
     }
 
-    /// What is left once the hooks are done, which made this of the text. It ends with
-    /// what the field or the item does.
+    /// What is left once the hooks are done, which made this of the text. It gives the
+    /// text to whoever polls the field or the item, for which nothing else is to come: what
+    /// it ends with is not looked at.
     // Made here, as the frame that it is awaited in is there while the hooks run.
-    #[inline]
-    pub(super) fn goes_on<T>(self, made: &mut ServerResult<T>) -> Option<GoesOn<'e, T>>
+    #[inline(never)]
+    pub(super) fn goes_on<T>(self, made: &mut ServerResult<T>) -> Option<GoesOn<'e>>
     where
         P: Send + 'e,
         T: Text + Send + 'e,
     {
-        let Self { env, future, stays } = self;
-        let made = made.as_mut().ok().filter(|_| stays.is_some())?;
-        let text = std::mem::take(made);
-        stays.map(|stays| goes_on(env, text, future.rest(stays)))
+        let Self {
+            env, future, stays, ..
+        } = self;
+        let rest = future.rest(stays?);
+        let text = made.as_mut().ok().filter(|text| !text.is_null())?;
+        let text = std::mem::take(text);
+        Some(pin(async move {
+            rest.goes_on(env, text).await;
+        }))
     }
 }
 
+#[cfg(feature = "incremental-delivery")]
+impl<P> Until<'_, P> {
+    /// The value for the hooks, if there is a text.
+    #[inline(never)]
+    fn text(&mut self) -> Poll<ServerResult<Option<Value>>> {
+        let Some((value, stays)) = take_text(self.env) else {
+            return Poll::Pending;
+        };
+        self.stays = Some(stays);
+        Poll::Ready(value)
+    }
+}
+
+#[cfg(feature = "incremental-delivery")]
 impl<P> Future for Until<'_, P>
 where
     P: Future<Output = ServerResult<Option<Value>>> + Unpin,
@@ -418,15 +423,11 @@ where
             // It gave its text.
             return Poll::Ready(Ok(None));
         }
-        let env = self.env;
-        match self.future.poll_stage(cx, env) {
-            Stage::Waits => Poll::Pending,
-            Stage::Text(value, stays) => {
-                self.stays = Some(stays);
-                Poll::Ready(value)
-            }
-            Stage::Done(value) => Poll::Ready(value),
+        let polled = self.future.poll_value(cx);
+        if polled.is_pending() {
+            return self.text();
         }
+        polled
     }
 }
 

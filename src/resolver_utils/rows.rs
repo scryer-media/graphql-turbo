@@ -21,9 +21,10 @@ use crate::{
         KeptText,
         side_by_side::{Futures, Order, Siblings, SideBySide, resolve_all},
     },
+    context::QueryEnv,
     parser::{
         types::{
-            Field,
+            Field, SelectionSet,
             plan::{Plan, PlannedField, Source},
         },
         with_stack,
@@ -34,8 +35,8 @@ use crate::{
         fields::{begin_field, end_object, note_size, write_held, write_quick},
         list::{About, Items},
         output::{Kind, View},
-        pinned::pin,
-        stage::{Rests, Stage, Staged, Stays},
+        pinned::{Pinned, pin},
+        stage::{Rests, Staged, Stays, may_have_text, take_text},
         value::{BoxValue, Room, Wrote, resolve_view, write_inner, write_leaf},
     },
 };
@@ -47,14 +48,14 @@ pub(super) type BoxColumn<'a> = Staged<Pin<Box<dyn Future<Output = Column> + Sen
 use {
     crate::{
         PathSegment, Response,
-        context::QueryEnv,
         delivery::PartContent,
         parser::types::plan::{Part, StreamPlan},
         resolver_utils::{
             later::{Due, Later, Settled, Streamed, Told, resolve_part, response_of, stay_list},
-            stage::give,
+            stage::{Rest, give},
         },
     },
+    futures_util::future::BoxFuture,
     std::sync::atomic::{AtomicUsize, Ordering},
 };
 
@@ -157,6 +158,22 @@ struct InRows<'a> {
     /// Which objects have an error, once there is one and all of them are done.
     #[cfg(feature = "incremental-delivery")]
     failed: OnceLock<Vec<bool>>,
+}
+
+#[cfg(feature = "incremental-delivery")]
+impl InRows<'_> {
+    /// Notes which of the objects have an error, if any has.
+    #[cold]
+    #[inline(never)]
+    fn note_failed(&self, cells: &Cells) {
+        let is_error = |cell: &Cell| matches!(cell, Cell::Error(_));
+        if let Some(cells) = &cells.any
+            && cells.iter().any(is_error)
+        {
+            // It is set nowhere else.
+            let _ = self.failed.set(cells.iter().map(is_error).collect());
+        }
+    }
 }
 
 impl ObjectPaths for InRows<'_> {
@@ -322,15 +339,16 @@ fn resolve_rows<'a>(items: Items<'a>, which: Option<&'a [u32]>, place: Place<'a>
         if may_batch(items, &scope, place.base.item) {
             match find_objects(items, which, count) {
                 Found::Objects(objects, rows, picks) => {
-                    let column = resolve_objects(
+                    return resolve_objects(
                         &objects,
                         rows,
                         picks,
                         &place,
-                        #[cfg(feature = "incremental-delivery")]
-                        None,
-                    );
-                    return column.await;
+                        |scope, selection_set, object| {
+                            scope.plan_of(selection_set, object.key(), || *object)
+                        },
+                    )
+                    .await;
                 }
                 Found::Made => {
                     let made: Vec<_> = (0..items.len()).map(|index| items.at(index)).collect();
@@ -341,8 +359,9 @@ fn resolve_rows<'a>(items: Items<'a>, which: Option<&'a [u32]>, place: Place<'a>
                             _ => view.opened(),
                         })
                         .collect();
-                    let rows = resolve_rows(Items::Views(&opened), which, place);
-                    return rows.inside().await;
+                    return resolve_rows(Items::Views(&opened), which, place)
+                        .inside()
+                        .await;
                 }
                 Found::Others => {}
             }
@@ -354,12 +373,11 @@ fn resolve_rows<'a>(items: Items<'a>, which: Option<&'a [u32]>, place: Place<'a>
             nullable: false,
         };
         let mut kept = Rests::new();
-        let column = resolve_each(&mut each, &scope, count, &mut kept);
-        let column = column.await.with_nulls(None, each.nullable, &place);
+        let column = resolve_each(&mut each, &scope, count, &mut kept).await;
+        let column = column.with_nulls(None, each.nullable, &place);
         #[cfg(feature = "incremental-delivery")]
         if !kept.is_empty() {
-            let left = stay_cells(place.base.query_env, column, kept, &place.paths);
-            return Box::pin(left).await;
+            return stay_cells(place.base.query_env, column, kept, &place.paths).await;
         }
         column
     }))
@@ -649,21 +667,14 @@ impl Column {
     }
 }
 
-/// Resolves the items of a list together.
+/// Resolves the items of a list together. The future is a part of the one of the list.
 pub(super) fn resolve_list_rows<'a>(
     ctx: &'a ContextSelectionSet<'a>,
     field: &'a Positioned<Field>,
     items: Items<'a>,
-    #[cfg(feature = "incremental-delivery")] streamed: Option<Streamed<'a>>,
-) -> BoxValue<'a> {
-    Staged::new(pin(async move {
-        #[cfg(feature = "incremental-delivery")]
-        let all = items;
-        #[cfg(feature = "incremental-delivery")]
-        let items = match &streamed {
-            Some(streamed) => all.first(streamed.initial),
-            None => all,
-        };
+    #[cfg(feature = "incremental-delivery")] streamed: Option<Box<Streamed<'a>>>,
+) -> Pinned<dyn Future<Output = ServerResult<Value>> + Send + 'a> {
+    pin(async move {
         let place = Place {
             base: with_field(ctx, field),
             paths: Paths::Items {
@@ -679,41 +690,42 @@ pub(super) fn resolve_list_rows<'a>(
         let mut rows = resolve_rows(items, None, place);
         // Columns do not end with an error, so nothing in them goes on once the
         // response is refused, and what waits is not waited for.
+        let mut stays = None;
         let column = poll_fn(|cx| {
-            let column = with_stack!(rows.poll_stage(cx, ctx.query_env));
+            let column = with_stack!(rows.poll_value(cx));
             if scope.is_over() {
                 scope.check_over().map_err(|err| *err)?;
             }
-            match column {
-                Stage::Waits => Poll::Pending,
-                Stage::Text(column, stays) => Poll::Ready(ServerResult::Ok((column, Some(stays)))),
-                Stage::Done(column) => Poll::Ready(Ok((column, None))),
+            if column.is_pending() && may_have_text(ctx.query_env) {
+                return early_column(ctx.query_env, &mut stays).map(ServerResult::Ok);
             }
+            column.map(ServerResult::Ok)
         });
-        let (column, stays) = column.await?;
-        let mut kept = Rests::new();
-        if let Some(stays) = stays {
-            kept.push((), rows.rest(stays));
-        }
-        let list = column.into_list(items.len(), &scope);
+        #[cfg(not(feature = "incremental-delivery"))]
+        return column.await?.into_list(items.len(), &scope);
         #[cfg(feature = "incremental-delivery")]
-        if !kept.is_empty() || streamed.is_some() {
-            let list = list?;
-            // Boxed, so that a list without any of this has no room for it.
-            Box::pin(async move {
-                let mut later = Later::new(ctx.query_env);
-                kept.into_all().for_each(|((), rest)| later.add(rest));
-                let due = stay_list(ctx, list, streamed.as_ref(), &mut later).await;
-                if let (Some(streamed), Some(due)) = (streamed, due) {
-                    later.add_told(send_rows(ctx, field, all, streamed.initial, due));
-                }
-                poll_fn(|cx| later.poll(cx)).await;
-            })
-            .await;
-            return Ok(Value::Null);
+        {
+            let mut list = column.await?.into_list(items.len(), &scope);
+            if may_have_text(ctx.query_env)
+                && let rest = stays.map(|stays| rows.rest(stays))
+                && let Some(rest) = stay_rows(ctx, field, &mut list, rest, streamed)
+            {
+                rest.await;
+            }
+            list
         }
-        list
-    }))
+    })
+}
+
+/// The text of a column that was polled just now.
+#[cold]
+#[inline(never)]
+fn early_column(env: &QueryEnv, stays: &mut Option<Stays>) -> Poll<Column> {
+    let Some((text, left)) = take_text(env) else {
+        return Poll::Pending;
+    };
+    *stays = Some(left);
+    Poll::Ready(text)
 }
 
 /// Resolves the items of a stream from one on, all of them together.
@@ -806,21 +818,87 @@ fn place_of<'a>(path: Option<&QueryPathNode<'a>>) -> Vec<QueryPathSegment<'a>> {
 
 /// Gives a column, and goes on with those of its values that are not done.
 #[cfg(feature = "incremental-delivery")]
-async fn stay_cells(
-    env: &QueryEnv,
+#[cold]
+#[inline(never)]
+fn stay_cells<'a>(
+    env: &'a QueryEnv,
     column: Column,
-    kept: Rests<'_, usize>,
-    paths: &Paths<'_>,
-) -> Column {
-    give(env, column).await;
-    let mut later = Later::new(env);
-    for (row, rest) in kept.into_all() {
-        if !paths.is_gone(row) {
-            later.add(rest);
+    kept: Rests<'a, usize>,
+    paths: &'a Paths<'a>,
+) -> BoxFuture<'a, Column> {
+    Box::pin(async move {
+        give(env, column).await;
+        let mut later = Later::new(env);
+        for (row, rest) in kept.into_all() {
+            if !paths.is_gone(row) {
+                later.add(rest);
+            }
         }
+        later.run().await;
+        Column::default()
+    })
+}
+
+/// Gives the text of a list, and goes on with what is left of its columns and with those
+/// of its items that are not in the text. `None` if there is neither.
+#[cfg(feature = "incremental-delivery")]
+#[cold]
+#[inline(never)]
+fn stay_rows<'a>(
+    ctx: &'a ContextSelectionSet<'a>,
+    field: &'a Positioned<Field>,
+    list: &mut ServerResult<Value>,
+    rest: Option<Rest<BoxFuture<'a, Column>>>,
+    streamed: Option<Box<Streamed<'a>>>,
+) -> Option<BoxFuture<'a, ()>> {
+    if rest.is_none() && streamed.is_none() {
+        return None;
     }
-    later.run().await;
-    Column::default()
+    let list = std::mem::take(list.as_mut().ok()?);
+    Some(Box::pin(async move {
+        let mut later = Later::new(ctx.query_env);
+        if let Some(rest) = rest {
+            later.add(rest.any());
+        }
+        let due = stay_list(ctx, list, streamed.as_deref(), &mut later).await;
+        if let (Some(streamed), Some(due)) = (streamed, due) {
+            later.add_told(send_rows(ctx, field, streamed.all, streamed.initial, due));
+        }
+        poll_fn(|cx| later.poll(cx)).await;
+    }))
+}
+
+/// Gives the column of some objects, and goes on with their parts, and with what is left of
+/// their columns and of the fields that were late.
+#[cfg(feature = "incremental-delivery")]
+#[cold]
+#[inline(never)]
+fn stay_objects<'a, 'r: 'a>(
+    objects: &'a [ObjectRef<'a>],
+    objects_at: &'a InRows<'r>,
+    place: &'a Place<'a>,
+    parts: &'a [Part],
+    column: Column,
+    kept_columns: Rests<'a>,
+    kept: Rests<'a, usize>,
+) -> BoxFuture<'a, Column> {
+    Box::pin(async move {
+        give(place.base.query_env, column).await;
+        let mut later = Later::new(place.base.query_env);
+        let left = (0..objects.len()).filter(|at| !objects_at.is_gone(*at));
+        let left = left.collect();
+        add_parts(objects, left, objects_at.rows, place, parts, &mut later);
+        kept_columns
+            .into_all()
+            .for_each(|((), rest)| later.add(rest));
+        for (at, rest) in kept.into_all() {
+            if !objects_at.is_gone(at) {
+                later.add(rest);
+            }
+        }
+        later.run().await;
+        Column::default()
+    })
 }
 
 fn with_field<'a, T>(
@@ -870,69 +948,95 @@ async fn resolve_batch<'a>(batch: Batch<'a>, ctx: &'a Context<'a>) -> Column {
     if scope.is_over() {
         return Column::default();
     }
-    if !planned.guard {
-        return call_batch(batch, None, ctx).await;
-    }
-    if planned.guard_once {
-        return match first.guard(slot, ctx).wait(ctx).await {
-            Ok(_) => call_batch(batch, None, ctx).await,
-            Err(err) => all_failed(ctx, planned.nullable, without_path(err), paths),
+    // There is one place that calls the resolver with all of them, as each has room for it
+    // in the frame of this.
+    if planned.guard && planned.guard_once {
+        if let Err(err) = first.guard(slot, ctx).wait(ctx).await {
+            return all_failed(ctx, planned.nullable, without_path(err), paths);
+        }
+    } else if planned.guard {
+        let mut asked = EachGuard {
+            objects,
+            slot,
+            base: ctx,
+            paths,
         };
+        // None of them has a text.
+        let mut kept = Rests::new();
+        let mut asked = resolve_each(&mut asked, &scope, objects.len(), &mut kept).await;
+        if scope.is_over() {
+            return Column::default();
+        }
+        let is_allowed = |cell: &Cell| matches!(cell, Cell::Allowed);
+        if !asked.cells.any().iter().all(is_allowed) {
+            return resolve_allowed(batch, asked, ctx).await;
+        }
     }
-    let mut asked = EachGuard {
-        objects,
-        slot,
-        base: ctx,
-        paths,
-    };
-    // None of them has a text.
-    let mut kept = Rests::new();
-    let mut asked = resolve_each(&mut asked, &scope, objects.len(), &mut kept).await;
-    if scope.is_over() {
-        return Column::default();
-    }
-    let is_allowed = |cell: &Cell| matches!(cell, Cell::Allowed);
-    if asked.cells.any().iter().all(is_allowed) {
-        return call_batch(batch, None, ctx).await;
-    }
+    call_batch(batch, None, ctx).await
+}
 
+/// The same once the guard refused some of the objects. `asked` has what it said of each.
+#[cold]
+fn resolve_allowed<'a>(
+    batch: Batch<'a>,
+    asked: Column,
+    ctx: &'a Context<'a>,
+) -> Pin<Box<dyn Future<Output = Column> + Send + 'a>> {
+    Box::pin(async move {
+        let Batch { planned, paths, .. } = batch;
+        let (allowed, refused) = match allowed_of(asked, planned.nullable, ctx) {
+            Some(both) => both,
+            None => return Column::default(),
+        };
+        let call = pin_here!(call_batch(batch, Some(&allowed), ctx));
+        let (mut column, rest) = if allowed.is_empty() {
+            (Column::default(), None)
+        } else {
+            Staged::new(call).first(ctx.query_env).await
+        };
+        let mut picks = vec![NONE; paths.len()];
+        for (row, at) in allowed.iter().enumerate() {
+            picks[*at as usize] = column.pick(row);
+        }
+        for (at, err) in refused {
+            picks[at as usize] = column.cells.len() as u32;
+            column.cells.push(Cell::Error(err));
+        }
+        column.picks = Some(picks);
+        match rest {
+            Some(rest) => rest.goes_on(ctx.query_env, column).await,
+            None => column,
+        }
+    })
+}
+
+/// The objects that the guard let through, and those it did not with their errors. One whose
+/// field may be `null` has it reported here. `None` if the response is refused.
+fn allowed_of(
+    mut asked: Column,
+    nullable: bool,
+    ctx: &Context<'_>,
+) -> Option<(Vec<u32>, Vec<(u32, Box<ServerError>)>)> {
+    let scope = WriteScope::new(ctx);
     let mut allowed = Vec::new();
     let mut refused = Vec::new();
     for (at, cell) in (0..).zip(asked.cells.any().drain(..)) {
         match cell {
             Cell::Allowed => allowed.push(at),
-            Cell::Error(err) if planned.nullable => {
+            Cell::Error(err) if nullable => {
                 ctx.add_error(*err);
                 if scope.is_over() {
-                    return Column::default();
+                    return None;
                 }
             }
             Cell::Error(err) => refused.push((at, err)),
             // It was not asked, which only is so once the response is refused.
             Cell::Null | Cell::Text(..) | Cell::Marked(_) | Cell::Kept(_) => {
-                return Column::default();
+                return None;
             }
         }
     }
-    let call = pin_here!(call_batch(batch, Some(&allowed), ctx));
-    let (mut column, rest) = if allowed.is_empty() {
-        (Column::default(), None)
-    } else {
-        Staged::new(call).first(ctx.query_env).await
-    };
-    let mut picks = vec![NONE; paths.len()];
-    for (row, at) in allowed.iter().enumerate() {
-        picks[*at as usize] = column.pick(row);
-    }
-    for (at, err) in refused {
-        picks[at as usize] = column.cells.len() as u32;
-        column.cells.push(Cell::Error(err));
-    }
-    column.picks = Some(picks);
-    match rest {
-        Some(rest) => Box::pin(rest.goes_on(ctx.query_env, column)).await,
-        None => column,
-    }
+    Some((allowed, refused))
 }
 
 /// Calls the resolver with the objects at the places in `some`, or with all, and
@@ -1219,19 +1323,21 @@ impl<'r> Futures for Waiting<'_, 'r> {
         &self,
         future: &mut BoxValue<'r>,
         cx: &mut std::task::Context<'_>,
-    ) -> Stage<ServerResult<Value>> {
-        future.poll_stage(cx, self.scope.query_env)
+    ) -> Poll<ServerResult<Value>> {
+        future.poll_value(cx)
     }
 
-    fn keep(
-        &mut self,
-        at: usize,
-        text: ServerResult<Value>,
-        future: BoxValue<'r>,
-        stays: Stays,
-    ) -> Result<(), Over> {
+    fn may_have_text(&self) -> bool {
+        may_have_text(self.scope.query_env)
+    }
+
+    fn keep(&mut self, at: usize, future: BoxValue<'r>) -> Result<Option<BoxValue<'r>>, Over> {
+        let Some((text, stays)) = take_text(self.scope.query_env) else {
+            return Ok(Some(future));
+        };
         self.kept.push(self.cells[at] as usize, future.rest(stays));
-        self.take(at, text)
+        self.take(at, text)?;
+        Ok(None)
     }
 }
 
@@ -1339,20 +1445,16 @@ async fn resolve_objects<'a>(
     rows: Rows,
     picks: Option<Vec<u32>>,
     place: &'a Place<'a>,
-    // For a part of the objects.
-    #[cfg(feature = "incremental-delivery")] own: Option<&'a Plan>,
+    // A part of the objects has a plan of its own. This is a type for each, so that all of
+    // it is in the one future that waits for it.
+    plan: impl FnOnce(&WriteScope<'_>, &'a SelectionSet, &ObjectRef<'a>) -> ServerResult<&'a Plan>,
 ) -> Column {
     let Some(first) = objects.first() else {
         return Column::default();
     };
     let scope = place.scope();
     let selection_set = &place.base.item.node.selection_set.node;
-    let plan = || scope.plan_of(selection_set, first.key(), || *first);
-    #[cfg(not(feature = "incremental-delivery"))]
-    let plan = plan();
-    #[cfg(feature = "incremental-delivery")]
-    let plan = own.map_or_else(plan, Ok);
-    let plan = match plan {
+    let plan = match plan(&scope, selection_set, first) {
         Ok(plan) => plan,
         Err(err) => {
             let column = Column {
@@ -1481,37 +1583,24 @@ async fn resolve_objects<'a>(
         ..Column::default()
     };
     #[cfg(feature = "incremental-delivery")]
-    if place.base.query_env.later.is_some()
-        && let Some(cells) = &column.cells.any
-        && cells.iter().any(|cell| matches!(cell, Cell::Error(_)))
-    {
-        let failed = cells.iter().map(|cell| matches!(cell, Cell::Error(_)));
-        // It is set nowhere else.
-        let _ = objects_at.failed.set(failed.collect());
+    if may_have_text(place.base.query_env) {
+        objects_at.note_failed(&column.cells);
     }
     let column = column.with_nulls(picks, rows.nullable, place);
     #[cfg(feature = "incremental-delivery")]
-    if !(kept_columns.is_empty() && kept.is_empty() && plan.later.is_empty()) {
-        // Boxed, so that objects without any of this have no room for it.
-        let (rows, objects_at) = (&rows, &objects_at);
-        Box::pin(async move {
-            give(place.base.query_env, column).await;
-            let mut later = Later::new(place.base.query_env);
-            let left = (0..objects.len()).filter(|at| !objects_at.is_gone(*at));
-            let left = left.collect();
-            add_parts(objects, left, rows, place, &plan.later, &mut later);
-            kept_columns
-                .into_all()
-                .for_each(|((), rest)| later.add(rest));
-            for (at, rest) in kept.into_all() {
-                if !objects_at.is_gone(at) {
-                    later.add(rest);
-                }
-            }
-            later.run().await;
-        })
+    if may_have_text(place.base.query_env)
+        && !(kept_columns.is_empty() && kept.is_empty() && plan.later.is_empty())
+    {
+        return stay_objects(
+            objects,
+            &objects_at,
+            place,
+            &plan.later,
+            column,
+            kept_columns,
+            kept,
+        )
         .await;
-        return Column::default();
     }
     column
 }
@@ -1603,7 +1692,7 @@ fn send_part<'a>(
             some: None,
             nullable: false,
         };
-        let column = resolve_objects(&objects, all, None, &place, Some(plan));
+        let column = resolve_objects(&objects, all, None, &place, |_, _, _| Ok(plan));
         let column: BoxColumn<'_> = Staged::new(Box::pin(column));
         let (mut texts, rest) = column.first(&env).await;
 
@@ -1790,19 +1879,25 @@ impl<'r> Futures for Late<'_, 'r> {
         &self,
         future: &mut FieldFuture<'r>,
         cx: &mut std::task::Context<'_>,
-    ) -> Stage<ServerResult<Option<Value>>> {
-        future.poll_stage(cx, self.base.query_env)
+    ) -> Poll<ServerResult<Option<Value>>> {
+        future.poll_value(cx)
+    }
+
+    fn may_have_text(&self) -> bool {
+        may_have_text(self.base.query_env)
     }
 
     fn keep(
         &mut self,
         at: usize,
-        text: ServerResult<Option<Value>>,
         future: FieldFuture<'r>,
-        stays: Stays,
-    ) -> Result<(), Over> {
+    ) -> Result<Option<FieldFuture<'r>>, Over> {
+        let Some((text, stays)) = take_text(self.base.query_env) else {
+            return Ok(Some(future));
+        };
         self.kept.push(self.fields[at].at, future.rest(stays));
-        self.take(at, text)
+        self.take(at, text)?;
+        Ok(None)
     }
 }
 
@@ -1891,8 +1986,7 @@ impl<'r> Futures for Columns<'r> {
             let column = resolve_each(&mut each, &scope, paths.len(), &mut kept).await;
             #[cfg(feature = "incremental-delivery")]
             if !kept.is_empty() {
-                let left = stay_cells(ctx.query_env, column, kept, &paths);
-                return Box::pin(left).await;
+                return stay_cells(ctx.query_env, column, kept, &paths).await;
             }
             column
         }))))
@@ -1903,19 +1997,25 @@ impl<'r> Futures for Columns<'r> {
         Ok(())
     }
 
-    fn poll(&self, future: &mut BoxColumn<'r>, cx: &mut std::task::Context<'_>) -> Stage<Column> {
-        future.poll_stage(cx, self.base.query_env)
+    fn poll(&self, future: &mut BoxColumn<'r>, cx: &mut std::task::Context<'_>) -> Poll<Column> {
+        future.poll_value(cx)
+    }
+
+    fn may_have_text(&self) -> bool {
+        may_have_text(self.base.query_env)
     }
 
     fn keep(
         &mut self,
         at: usize,
-        text: Column,
         future: BoxColumn<'r>,
-        stays: Stays,
-    ) -> Result<(), Infallible> {
+    ) -> Result<Option<BoxColumn<'r>>, Infallible> {
+        let Some((text, stays)) = take_text(self.base.query_env) else {
+            return Ok(Some(future));
+        };
         self.kept.push((), future.rest(stays));
-        self.take(at, text)
+        self.take(at, text)?;
+        Ok(None)
     }
 }
 

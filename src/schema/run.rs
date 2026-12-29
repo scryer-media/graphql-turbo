@@ -178,7 +178,7 @@ impl SchemaInner {
             execute_data,
         };
         let res = match view.as_object() {
-            Some(object) => resolve_object(&ctx, object, Some(root)).inside().await,
+            Some(object) => resolve_object(&ctx, object, Some(root)).await,
             None => Err(no_object()),
         };
 
@@ -379,7 +379,7 @@ impl SchemaInner {
                 query_env: env,
                 execute_data: execute_data.get(),
             };
-            resolve_object(&ctx, object, Some(root)).inside().await
+            resolve_object(&ctx, object, Some(root)).await
         });
         let mut rest = None;
         let response = {
