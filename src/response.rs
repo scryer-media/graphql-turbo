@@ -421,7 +421,7 @@ impl Response {
     #[cfg(feature = "incremental-delivery")]
     pub(crate) fn keeps_parts(&mut self, are_left: bool) -> bool {
         let goes_on = self.has_next();
-        if self.data == Value::Null || goes_on && !are_left {
+        if self.data.is_null() || goes_on && !are_left {
             self.take_seldom(|seldom| seldom.placed.take());
             return false;
         }
@@ -492,7 +492,7 @@ impl Response {
         match self.outcome {
             Outcome::Executed => false,
             Outcome::Refused(_) | Outcome::NotTaken(_) => {
-                !self.errors.is_empty() && self.data == Value::Null
+                !self.errors.is_empty() && self.data.is_null()
             }
         }
     }

@@ -143,6 +143,34 @@ impl Rendered {
         json::from_slice(&self.text())
     }
 
+    /// Whether this is the JSON of `other`. It is read only if it begins as that would, so
+    /// a long list or object is not read to be compared with a scalar.
+    pub(crate) fn stands_for(&self, other: &ConstValue) -> bool {
+        let Parts { text, holes, .. } = &*self.0;
+        let is_space = |byte: &u8| matches!(byte, b' ' | b'\t' | b'\n' | b'\r');
+        let start = text.iter().position(|byte| !is_space(byte));
+        let first = holes.first();
+        if start.is_none()
+            && let Some(ConstValue::Rendered(inner)) = first.and_then(|hole| hole.value.as_ref())
+            && holes.len() == 1
+        {
+            return inner.stands_for(other);
+        }
+        let begins = start.filter(|start| first.is_none_or(|hole| hole.at > *start));
+        let begins = begins.and_then(|start| text.get(start));
+        let can_be = match begins {
+            Some(b'n') => matches!(other, ConstValue::Null),
+            Some(b't' | b'f') => matches!(other, ConstValue::Boolean(_)),
+            Some(b'"') => matches!(other, ConstValue::String(_) | ConstValue::Enum(_)),
+            Some(b'-' | b'0'..=b'9') => matches!(other, ConstValue::Number(_)),
+            Some(b'[') => matches!(other, ConstValue::List(_)),
+            Some(b'{') => matches!(other, ConstValue::Object(_)),
+            // It begins with a value beside the text, or is no JSON.
+            _ => true,
+        };
+        can_be && self.to_value().is_ok_and(|value| value == *other)
+    }
+
     /// The text, copied only if there are values beside it.
     fn text(&self) -> Cow<'_, [u8]> {
         if self.0.holes.is_empty() {

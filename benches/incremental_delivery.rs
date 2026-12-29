@@ -59,6 +59,9 @@ impl Row {
         .await;
         self.0
     }
+    async fn one(&self) -> Vec<Row> {
+        vec![Row(self.0)]
+    }
     async fn never(&self) -> i32 {
         std::future::pending().await
     }
@@ -118,6 +121,9 @@ fn main() {
         ("part, waits", "{ id ... @defer { never } }", "", 1),
         ("stream, ready", "{ id ready }", "@stream", usize::MAX),
         ("stream, a turn", "{ id turn }", "@stream", usize::MAX),
+        // The first payload, with a list in each row of which all is left for later.
+        ("whole, a list", "{ id one { id } }", "", usize::MAX),
+        ("first of streams", "{ id one @stream { id } }", "", 1),
         // A payload for each. Most of it is asking the others again.
         ("whole, on its own", "{ id after }", "", usize::MAX),
         ("stream, on its own", "{ id after }", "@stream", usize::MAX),

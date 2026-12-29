@@ -497,6 +497,10 @@ changes of 1.0.0 to make as well. The
 
 ### Fixed
 
+- The first response to a request with `@defer` or `@stream`, and each part, is no longer read
+  again to see whether it is `null`. That took about half of the time of a long one.
+  `Value::is_null` says it without that, and a `Rendered` is compared with a scalar without
+  the tree of its values.
 - The error of a validator that refuses the default of an argument is at the field that leaves
   the argument out. It was at line 0 and column 0.
 - axum: what waits to be written on one WebSocket connection has a fixed limit, of one frame

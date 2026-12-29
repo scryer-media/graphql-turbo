@@ -256,11 +256,7 @@ impl Outbox {
 
     fn finish(&self, number: u32, requested: &Requested, response: Response) {
         let Response { data, errors, .. } = response;
-        let result = if data == Value::Null {
-            Err(())
-        } else {
-            Ok(data)
-        };
+        let result = if data.is_null() { Err(()) } else { Ok(data) };
         let text = result.as_ref().map_or(0, Value::json_len);
         let mut state = self.lock();
         let at = state.number();
@@ -405,7 +401,7 @@ impl<'a> DueStream<'a> {
     /// Sends some items. This is the only way to do that.
     pub(super) fn settle(self, response: Response) -> Settled<'a> {
         let Response { data, errors, .. } = response;
-        if data == Value::Null {
+        if data.is_null() {
             self.complete(errors);
             return Settled::Refused;
         }

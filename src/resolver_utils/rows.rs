@@ -1686,7 +1686,7 @@ where
     // The limits are for all of them.
     let mut whole = Response::new(Value::List(Vec::new()));
     env.finish(&mut whole, uncounted);
-    if whole.data == Value::Null {
+    if whole.data.is_null() {
         for due in dues {
             due.finish(Response::from_errors(whole.errors.clone()));
         }

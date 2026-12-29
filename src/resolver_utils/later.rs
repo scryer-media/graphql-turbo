@@ -311,7 +311,7 @@ where
     };
     let response = env.response_of(result);
     // Without data there is nothing for the rest to be in.
-    let rest = rest.filter(|_| response.data != Value::Null);
+    let rest = rest.filter(|_| !response.data.is_null());
     let told = tell(rest, |run| within_groups(&dues, run)).await;
     let [due] = dues;
     due.finish(response);
@@ -434,7 +434,7 @@ impl<'a> ItemErrors<'a> {
     /// The response for the items up to the one with the number `end`.
     pub(super) fn response_of(&mut self, items: ServerResult<Value>, end: usize) -> Response {
         let mut response = self.env.response_of(items);
-        if response.data != Value::Null {
+        if !response.data.is_null() {
             self.keep_up_to(end, &mut response.errors);
         }
         response

@@ -251,11 +251,8 @@ impl PartialEq for ConstValue {
             }
             #[cfg(feature = "json")]
             (ConstValue::Rendered(a), ConstValue::Rendered(b)) => a == b,
-            // The value that the JSON stands for, which has no binary in it.
             #[cfg(feature = "json")]
-            (ConstValue::Rendered(a), b) | (b, ConstValue::Rendered(a)) => {
-                a.to_value().is_ok_and(|a| a == *b)
-            }
+            (ConstValue::Rendered(a), b) | (b, ConstValue::Rendered(a)) => a.stands_for(b),
             _ => false,
         }
     }
@@ -388,6 +385,17 @@ impl From<IndexMap<Name, ConstValue>> for ConstValue {
 }
 
 impl ConstValue {
+    /// Whether it is `null`, also as JSON text. This takes no longer for a long value.
+    #[must_use]
+    pub fn is_null(&self) -> bool {
+        match self {
+            Self::Null => true,
+            #[cfg(feature = "json")]
+            Self::Rendered(rendered) => rendered.stands_for(&Self::Null),
+            _ => false,
+        }
+    }
+
     /// The float as a value, or `None` when it is infinite or not a number.
     #[inline]
     #[must_use]

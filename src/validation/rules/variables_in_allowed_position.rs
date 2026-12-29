@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
-use graphql_turbo_value::ConstValue;
-
 use crate::{
     parser::types::{BaseType, ExecutableDocument, Type},
     registry::MetaTypeName,
@@ -33,8 +31,8 @@ impl<'a> Visitor<'a> for VariableInAllowedPosition {
                     let definition = &definitions[at];
                     let ty = &definition.node.var_type.node;
                     let default = definition.node.default_value.as_ref();
-                    let has_value = used.has_default
-                        || default.is_some_and(|value| value.node != ConstValue::Null);
+                    let has_value =
+                        used.has_default || default.is_some_and(|value| !value.node.is_null());
                     // A default makes a nullable variable fit where null does not.
                     let position = match used.ty {
                         MetaTypeName::NonNull(ty) if has_value => MetaTypeName::create(ty),

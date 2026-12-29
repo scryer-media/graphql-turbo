@@ -1015,3 +1015,21 @@ fn a_literal_is_not_copied_to_be_read() {
         );
     }
 }
+
+/// A long answer is not read to learn that it is no scalar.
+#[test]
+fn a_long_answer_is_compared_with_a_scalar_without_a_tree() {
+    let json = format!("[{}1]", "{\"id\":1},".repeat(1000));
+    let answer = Value::Rendered(Rendered::from_json(json).unwrap());
+    for scalar in [
+        Value::Null,
+        Value::from(1),
+        Value::from(true),
+        Value::from("a"),
+    ] {
+        let (allocations, _, is_equal) = count(|| answer == scalar);
+        assert_eq!((allocations, is_equal), (0, false), "{scalar:?}");
+    }
+    let (allocations, _, is_null) = count(|| answer.is_null());
+    assert_eq!((allocations, is_null), (0, false));
+}

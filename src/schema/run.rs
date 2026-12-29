@@ -388,7 +388,7 @@ impl SchemaInner {
                     .http_headers(env.take_http_headers())
                     .cache_control(cache_control);
                 // Without data there is nothing for the rest to be in.
-                let mut rest = rest.filter(|_| response.data != Value::Null);
+                let mut rest = rest.filter(|_| !response.data.is_null());
                 if rest.is_some() {
                     // Here, so that an extension sees whether it is the only response.
                     *left =

@@ -38,8 +38,28 @@ fn equality_is_an_equivalence() {
             ConstValue::from("A"),
             ConstValue::Enum(Name::new("A")),
         ],
-        vec![rendered("null"), ConstValue::Null],
-        vec![rendered("true"), ConstValue::Boolean(true)],
+        vec![
+            rendered("null"),
+            rendered(" \t\r\n null\n"),
+            ConstValue::Null,
+        ],
+        vec![
+            rendered("true"),
+            rendered("\ntrue "),
+            ConstValue::Boolean(true),
+        ],
+        vec![
+            rendered("false"),
+            rendered("\tfalse"),
+            ConstValue::Boolean(false),
+        ],
+        vec![
+            rendered(r#""null""#),
+            rendered("\r\"null\" "),
+            ConstValue::from("null"),
+        ],
+        vec![rendered(r#""""#), ConstValue::from("")],
+        vec![rendered("-1"), rendered(" -1\n"), ConstValue::from(-1)],
         vec![rendered("0"), zero("0")],
         vec![rendered("0.0"), rendered("-0.0"), zero("0.0"), zero("-0.0")],
         vec![rendered("1.0"), zero("1.0"), zero("1e0")],
@@ -56,5 +76,39 @@ fn equality_is_an_equivalence() {
                 }
             }
         }
+    }
+}
+
+/// Whatever is held as text says that it is null as the tree does.
+#[test]
+fn null_is_told_from_the_text() {
+    for json in ["null", " null", "null ", "\t\r\n null \n\r\t"] {
+        assert!(rendered(json).is_null(), "{json:?}");
+    }
+    for json in [
+        r#""null""#,
+        "true",
+        "false",
+        "0",
+        "-0.5",
+        "[]",
+        "[null]",
+        "{}",
+        r#"{"null":null}"#,
+    ] {
+        assert!(!rendered(json).is_null(), "{json:?}");
+        assert!(!rendered(&format!(" {json}\n")).is_null(), "{json:?}");
+    }
+    assert!(ConstValue::Null.is_null());
+    for value in [
+        ConstValue::from("null"),
+        ConstValue::Enum(Name::new("null")),
+        ConstValue::Boolean(false),
+        ConstValue::from(0),
+        ConstValue::Binary(vec![].into()),
+        ConstValue::List(vec![]),
+        ConstValue::Object(Default::default()),
+    ] {
+        assert!(!value.is_null(), "{value:?}");
     }
 }
