@@ -1,0 +1,170 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
+//! What the parts of an answer may use up: what one response may, all of them together.
+
+#![cfg(all(feature = "resolvers", feature = "incremental-delivery"))]
+
+use futures_util::StreamExt;
+use graphql_turbo::*;
+
+const TEXT: usize = 1000;
+
+struct Query;
+
+#[Object]
+impl Query {
+    async fn items(&self, count: usize) -> Vec<Item> {
+        vec![Item { id: 1 }; count]
+    }
+}
+
+#[derive(SimpleObject, Clone, Copy)]
+#[graphql(complex)]
+struct Item {
+    id: i32,
+}
+
+#[ComplexObject]
+impl Item {
+    async fn text(&self) -> String {
+        "x".repeat(TEXT)
+    }
+
+    #[graphql(batch)]
+    async fn batched(items: &[&Self]) -> Vec<String> {
+        vec!["x".repeat(TEXT); items.len()]
+    }
+
+    async fn broken(&self) -> Option<Result<i32>> {
+        Some(Err("no".into()))
+    }
+
+    async fn sum(&self, of: Vec<i32>) -> Option<i32> {
+        // It holds its argument while the others are asked.
+        tokio::task::yield_now().await;
+        Some(of.iter().sum())
+    }
+
+    async fn looks(&self, ctx: &Context<'_>) -> Option<Item> {
+        assert_eq!(ctx.field().selection_set().count(), 1000);
+        None
+    }
+}
+
+type Schema = graphql_turbo::Schema<Query, EmptyMutation, EmptySubscription>;
+
+fn build() -> SchemaBuilder<Query, EmptyMutation, EmptySubscription> {
+    Schema::build(Query, EmptyMutation, EmptySubscription)
+}
+
+/// The codes of the errors that parts were completed with, and those of their fields.
+async fn codes(schema: &Schema, request: Request) -> [Vec<Option<ErrorCode>>; 2] {
+    let all: Vec<_> = schema
+        .execute_stream(request.accept_parts())
+        .collect()
+        .await;
+    assert_eq!(all[0].errors, []);
+    let (mut told, mut completed) = (0, 0);
+    let mut codes = [vec![], vec![]];
+    for delivery in all.iter().filter_map(Response::delivery) {
+        told += delivery.pending.len();
+        completed += delivery.completed.len();
+        let ends = delivery.completed.iter().flat_map(|part| &part.errors);
+        codes[0].extend(ends.map(|err| err.code));
+        let fields = delivery.incremental.iter().flat_map(|part| &part.errors);
+        codes[1].extend(fields.map(|err| err.code));
+    }
+    assert!(told > 0);
+    assert_eq!(told, completed);
+    codes
+}
+
+/// Parts with so many items each, in every way in which there can be parts.
+fn in_parts(counts: &[usize], fields: &str) -> [String; 3] {
+    let write = |part: &dyn Fn(usize, usize) -> String| -> String {
+        let parts = counts.iter().enumerate();
+        parts.map(|(at, count)| part(at, *count)).collect()
+    };
+    [
+        write(&|at, count| {
+            format!("... @defer {{ i{at}: items(count: {count}) {{ {fields} }} }} ")
+        }),
+        write(&|at, count| format!("i{at}: items(count: {count}) @stream {{ {fields} }} ")),
+        // A part for each item.
+        write(&|at, count| {
+            format!("i{at}: items(count: {count}) {{ __typename ... @defer {{ {fields} }} }} ")
+        }),
+    ]
+}
+
+/// One part does not use the limit up. Of two that do so together, one ends with the error
+/// beside those it has.
+async fn together(schema: &Schema, fields: &str, code: ErrorCode) {
+    for (at, query) in in_parts(&[600], fields).into_iter().enumerate() {
+        let [ends, _] = codes(schema, format!("{{ {query} }}").into()).await;
+        assert_eq!(ends, [], "{at}");
+    }
+    for (at, query) in in_parts(&[600, 600], fields).into_iter().enumerate() {
+        let [ends, _] = codes(schema, format!("{{ {query} }}").into()).await;
+        assert_eq!(ends[0], Some(code), "{at}");
+        let mut codes = ends.iter().flatten();
+        assert!(codes.all(|end| *end == code), "{at}: {ends:?}");
+        // Those that were sent before that stay as they are.
+        assert!(ends.len() < 1200, "{at}");
+    }
+}
+
+#[tokio::test]
+async fn parts_are_as_long_as_one_response_together() {
+    let schema = build().limit_response_bytes(1000 * TEXT).finish().unwrap();
+    together(&schema, "text", ErrorCode::ResponseTooLarge).await;
+    together(&schema, "batched", ErrorCode::ResponseTooLarge).await;
+}
+
+/// What the first response has counts as well.
+#[tokio::test]
+async fn a_part_is_as_long_as_the_first_response_leaves_it() {
+    let schema = build().limit_response_bytes(10 * TEXT).finish().unwrap();
+    for (count, expected) in [(2, vec![]), (6, vec![Some(ErrorCode::ResponseTooLarge)])] {
+        let query = format!(
+            "{{ now: items(count: 6) {{ text }} \
+             ... @defer {{ later: items(count: {count}) {{ text }} }} }}"
+        );
+        let [ends, _] = codes(&schema, query.into()).await;
+        assert_eq!(ends, expected);
+    }
+}
+
+#[tokio::test]
+async fn parts_have_as_many_errors_as_one_response_together() {
+    let schema = build().limit_execution_errors(1000).finish().unwrap();
+    together(&schema, "broken", ErrorCode::TooManyExecutionErrors).await;
+}
+
+#[tokio::test]
+async fn parts_look_at_as_many_selections_as_one_response_together() {
+    let fields = (0..1000).map(|at| format!("f{at}: __typename "));
+    let fields = format!("looks {{ {} }}", fields.collect::<String>());
+    // About 2^20 of them do not count.
+    let schema = build().limit_response_bytes(100_000).finish().unwrap();
+    together(&schema, &fields, ErrorCode::TooManyLookaheadSelections).await;
+}
+
+/// Resolvers that wait hold their arguments, in whichever part they are.
+#[tokio::test]
+async fn parts_hold_as_many_values_as_one_response_together() {
+    let schema = build().limit_input_values(9_000).finish().unwrap();
+    let request = |query: &str| {
+        let variables = Variables::from_value(value!({ "of": (vec![1; 1000]) }));
+        Request::new(format!("query($of: [Int!]!) {{ {query} }}")).variables(variables)
+    };
+    for query in in_parts(&[6], "sum(of: $of)") {
+        assert_eq!(codes(&schema, request(&query)).await, [[], []]);
+    }
+    for query in in_parts(&[6, 6], "sum(of: $of)") {
+        let [ends, fields] = codes(&schema, request(&query)).await;
+        assert_eq!(ends, []);
+        assert_eq!(fields, [Some(ErrorCode::TooManyInputValues); 2], "{query}");
+    }
+}

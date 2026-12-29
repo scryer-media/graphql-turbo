@@ -189,6 +189,22 @@ pub(crate) struct Answer {
 const FEW_ERRORS: usize = 10;
 
 impl Answer {
+    /// For what is sent after the first response.
+    #[cfg(feature = "incremental-delivery")]
+    pub(crate) fn part() -> Self {
+        let mut part = Self::default();
+        part.counters.is_part = true;
+        part
+    }
+
+    #[inline]
+    pub(crate) const fn is_part(&self) -> bool {
+        #[cfg(feature = "incremental-delivery")]
+        return self.counters.is_part;
+        #[cfg(not(feature = "incremental-delivery"))]
+        false
+    }
+
     /// Makes it a new one, unless that is more than to begin to count again.
     #[inline]
     pub(crate) fn begin_anew(&mut self) -> bool {

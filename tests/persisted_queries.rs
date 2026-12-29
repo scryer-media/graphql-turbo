@@ -1213,6 +1213,9 @@ async fn a_hit_takes_no_memory_for_the_query() {
         .persisted_queries(automatic())
         .finish()
         .unwrap();
+    // Where the parts of an answer are, if it can have some.
+    let parts = cfg!(feature = "incremental-delivery");
+    let most = 1048 + if parts { 16 } else { 0 };
     for query in ["{ first }", "query($n: Int) { first(n: $n) }"] {
         let request = |text: &str| {
             let mut request = Request::new(text).variables(Variables::from_value(value!({"n": 1})));
@@ -1230,7 +1233,7 @@ async fn a_hit_takes_no_memory_for_the_query() {
         assert!(schema.execute(request).await.is_ok());
         let cost = COST.take().unwrap();
         assert!(cost.allocations == 4, "{query}: {cost:?}");
-        assert!(cost.bytes <= 1048, "{query}: {cost:?}");
+        assert!(cost.bytes <= most, "{query}: {cost:?}");
     }
 }
 
