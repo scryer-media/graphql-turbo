@@ -185,6 +185,8 @@ With axum, prefer these services to a handler of your own. A handler written wit
 
 Subscriptions over WebSockets need the `ws` feature of the integration, which is off by default. Subscriptions sent as a multipart response over HTTP work without it.
 
+With actix-web, a server that sends multipart responses should set `HttpServer::h1_allow_half_closed(false)`. By default, actix-web goes on with a request whose client has left until it writes to the connection again. The part that is sent every 30 seconds when there is nothing else bounds that time.
+
 ## Crate features
 
 Only `resolvers` and `serde_json` are on by default. The integration crates have three features of their own: `serde_json` and `sonic-rs`, which turn on the features of the same names in this crate, and `ws`.

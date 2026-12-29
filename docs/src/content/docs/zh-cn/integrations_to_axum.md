@@ -162,4 +162,4 @@ let app: Router = Router::new()
 
 协议、限制以及改变它们的 `WebSocketOptions` 见 [WebSocket](websockets.md)。默认只有同一主机的网页可以建立连接，见[其他网站的页面](websockets.md#其他网站的页面)。
 
-`GraphQL` 也可以通过 HTTP 执行订阅。如果客户端在 `Accept` 头中优先选择 `multipart/mixed;boundary=graphql;subscriptionSpec=1.0` 而不是 JSON 类型，每个事件就作为响应的一个部分发送，结果在 `payload` 中：`{"payload":{"data":{"value":1}}}`。查询的响应只有一个这样的部分。
+`GraphQL` 也可以通过 HTTP 执行订阅。如果客户端在 `Accept` 头中优先选择 `multipart/mixed;boundary=graphql;subscriptionSpec=1.0` 而不是 JSON 类型，每个事件就作为响应的一个部分发送，结果在 `payload` 中：`{"payload":{"data":{"value":1}}}`。查询的响应只有一个这样的部分。这种响应的计时器见[分部分的响应](http_requests.md#分部分的响应)。

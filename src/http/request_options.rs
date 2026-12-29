@@ -5,7 +5,7 @@ use std::borrow::Cow;
 
 use mime::Mime;
 
-use super::{MultipartOptions, json_values::MAX_JSON_VALUES};
+use super::{MultipartOptions, MultipartResponseOptions, json_values::MAX_JSON_VALUES};
 use crate::ParseRequestError;
 
 static PREFLIGHT_HEADERS: [Cow<'static, str>; 2] = [
@@ -33,6 +33,9 @@ impl std::fmt::Debug for EtagSeed {
 pub struct RequestOptions {
     /// The limits of a multipart request.
     pub multipart: MultipartOptions,
+    /// The timers of a response that the client takes in parts, as it does for a
+    /// subscription.
+    pub multipart_response: MultipartResponseOptions,
     /// The maximum size of the JSON of a request, in bytes, 16 MiB by default.
     ///
     /// It holds for a body of JSON, and for the parts `operations` and `map` of a
@@ -126,6 +129,7 @@ impl Default for RequestOptions {
     fn default() -> Self {
         Self {
             multipart: MultipartOptions::default(),
+            multipart_response: MultipartResponseOptions::default(),
             max_json_size: 16 * 1024 * 1024,
             max_json_values: MAX_JSON_VALUES,
             allow_batch: true,
@@ -146,6 +150,15 @@ impl RequestOptions {
     #[must_use]
     pub fn multipart(self, multipart: MultipartOptions) -> Self {
         Self { multipart, ..self }
+    }
+
+    /// Set the timers of a response that the client takes in parts.
+    #[must_use]
+    pub fn multipart_response(self, multipart_response: MultipartResponseOptions) -> Self {
+        Self {
+            multipart_response,
+            ..self
+        }
     }
 
     /// Set the maximum size of the JSON of a request, in bytes.
