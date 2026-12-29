@@ -324,8 +324,9 @@ changes of 1.0.0 to make as well. The
   `subscriptions.start_with_data(parts, data).await`, or `start(parts)` without data. What
   was set on the `GraphQLWebSocket` is set with `GraphQLSubscription::options`, where the
   callbacks are `Fn` and not `FnOnce`. For a sink and a stream, as `new_with_pair` took them,
-  use `http::MessageTransport`. The feature `ws` no longer turns on `sink` of `futures-util`:
-  a crate that uses that has to turn it on.
+  use `http::MessageTransport`. The feature `ws` no longer asks for `sink` of `futures-util`
+  itself. A build with it still has `sink`, as `ws` of axum turns it on, but a crate that uses
+  `Sink` or `SinkExt` should name the feature in its own manifest.
 - `http::WebSocket`, a stream of what to send for a stream of messages, is removed, and
   `http::ClientMessage` with it. Use `http::WebSocketConnection` with a `http::WsTransport`,
   which has the limits, the timers and the timeout for a client that takes nothing.
