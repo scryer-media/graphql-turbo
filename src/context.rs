@@ -393,6 +393,24 @@ impl QueryEnv {
         }
     }
 
+    /// The same for an event. It has counters of its own, and nothing comes after it.
+    pub(crate) fn finish_event(&self, response: &mut Response, uncounted: usize) {
+        let (limits, operation) = (&self.limits, &self.0.prepared);
+        let event = self.answer();
+        event.finish(
+            response,
+            uncounted,
+            &event.counters,
+            limits,
+            operation,
+            true,
+        );
+        let seldom = self.seldom.as_deref();
+        if let Some(used) = seldom.and_then(|seldom| seldom.limits_used.as_ref()) {
+            self.tell_limits_used(used);
+        }
+    }
+
     #[cfg(feature = "incremental-delivery")]
     fn limits_used(&self) -> Option<&LimitsUsed> {
         self.seldom.as_deref()?.limits_used.as_deref()
