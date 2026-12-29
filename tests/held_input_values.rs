@@ -162,6 +162,67 @@ async fn resolvers_that_wait_hold_no_more_than_the_limit() {
     assert!(cost.peak <= (64 * (LIMIT + own)) as i64, "{cost:?}");
 }
 
+const LOW: usize = 10;
+
+const TWO_LISTS: &str = "query($of: [Int!]!) { nodes(n: 2) { sumLater(of: $of) } }";
+
+/// The resolvers hold two lists at once, each of so many values with the list itself.
+async fn hold_two(
+    schema: &Schema<Query, EmptyMutation, EmptySubscription>,
+    request: Request,
+    values: usize,
+) -> Option<ErrorCode> {
+    let variables = Variables::from_value(value!({ "of": (vec![1; values - 1]) }));
+    let request = request.variables(variables).data(Calls::default());
+    code(&schema.execute(request).await)
+}
+
+/// Beyond the limit a request may hold a value for each byte of its query, and its variables
+/// once. So one of the two lists is not of the limit.
+#[tokio::test]
+async fn what_a_request_brings_comes_on_top_of_the_limit() {
+    let schema = build().limit_input_values(LOW).finish().unwrap();
+    let most = LOW + TWO_LISTS.len();
+    let refused = Some(ErrorCode::TooManyInputValues);
+    for (values, code) in [(most, None), (most + 1, refused)] {
+        let request = Request::new(TWO_LISTS);
+        assert_eq!(hold_two(&schema, request, values).await, code, "{values}");
+    }
+}
+
+/// It brings no query then, although the server has it.
+#[cfg(feature = "persisted-queries")]
+#[tokio::test]
+async fn a_request_with_a_hash_brings_its_variables_only() {
+    use graphql_turbo::persisted_queries::{PersistedQueries, QueryHash};
+
+    let schema = build()
+        .persisted_queries(PersistedQueries::Automatic { store: None })
+        .limit_input_values(LOW)
+        .finish()
+        .unwrap();
+    let refused = Some(ErrorCode::TooManyInputValues);
+    let hash = QueryHash::of(TWO_LISTS).to_string();
+    // The server has it from the first one.
+    for (query, values, code) in [
+        (TWO_LISTS, LOW, None),
+        ("", LOW, None),
+        ("", LOW + 1, refused),
+        (TWO_LISTS, LOW + 1, None),
+    ] {
+        let mut request = Request::new(query);
+        let persisted = value!({ "version": 1, "sha256Hash": (hash.clone()) });
+        request
+            .extensions
+            .insert("persistedQuery".to_owned(), persisted);
+        assert_eq!(
+            hold_two(&schema, request, values).await,
+            code,
+            "{query} {values}"
+        );
+    }
+}
+
 /// What one part of a request held is there for the next one.
 #[tokio::test]
 async fn what_waited_is_given_back() {
