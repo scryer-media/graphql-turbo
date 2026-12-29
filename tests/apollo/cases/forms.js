@@ -1,0 +1,459 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
+// The forms that `@defer` and `@stream` have in a query.
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { gql } from "@apollo/client";
+import { visit } from "graphql";
+
+import { JSON_TYPE, PARTS, payloads } from "../server.js";
+
+/** The data that came in parts, without the names of types. */
+async function delivered(request) {
+  const all = await payloads(request);
+  const parts = all.flatMap(({ incremental = [] }) => incremental);
+  return parts.map(({ data, items }) => {
+    const { __typename, ...rest } = data ?? { items };
+    return rest;
+  });
+}
+
+async function pending(request) {
+  return (await payloads(request)).flatMap(({ pending = [] }) => pending);
+}
+
+export function forms(server) {
+  test("@defer on an object", async () => {
+    const { client, requests } = server.client();
+    const results = server.watch(
+      client,
+      gql`{ node(id: 1) { id ... @defer { name slow(gate: "object") } } }`,
+    );
+    await results.partial({ node: { id: "1" } });
+    assert.match(requests[0].type, PARTS);
+    await server.open("object-1");
+    await results.whole({ node: { id: "1", name: "node 1", slow: "slow 1" } });
+    assert.equal(requests.length, 1);
+  });
+
+  test("@defer inside @defer", async () => {
+    const { client } = server.client();
+    const results = server.watch(
+      client,
+      gql`{
+        node(id: 1) {
+          id
+          ... @defer {
+            slow(gate: "nested")
+            child { id ... @defer { slow(gate: "nested") } }
+          }
+        }
+      }`,
+    );
+    await results.partial({ node: { id: "1" } });
+    await server.open("nested-1");
+    await results.partial({ node: { id: "1", slow: "slow 1", child: { id: "10" } } });
+    await server.open("nested-10");
+    await results.whole({
+      node: { id: "1", slow: "slow 1", child: { id: "10", slow: "slow 10" } },
+    });
+  });
+
+  test("@defer inside a list", async () => {
+    const { client } = server.client();
+    const results = server.watch(
+      client,
+      gql`{ nodes(count: 2) { id ... @defer { slow(gate: "list") } } }`,
+    );
+    await results.partial({ nodes: [{ id: "1" }, { id: "2" }] });
+    // The second is ready before the first.
+    await server.open("list-2");
+    await results.partial({ nodes: [{ id: "1" }, { id: "2", slow: "slow 2" }] });
+    await server.open("list-1");
+    await results.whole({
+      nodes: [
+        { id: "1", slow: "slow 1" },
+        { id: "2", slow: "slow 2" },
+      ],
+    });
+  });
+
+  test("labels, of the query and of the client", async () => {
+    const { client, requests } = server.client({ keepBodies: true });
+    const results = server.watch(
+      client,
+      gql`{
+        node(id: 1) {
+          id
+          ... @defer(label: "mine") { name }
+          ... @defer { slow(gate: "labels") }
+        }
+      }`,
+    );
+    await results.partial({ node: { id: "1" } });
+    await results.partial({ node: { id: "1", name: "node 1" } });
+    await server.open("labels-1");
+    await results.whole({ node: { id: "1", name: "node 1", slow: "slow 1" } });
+
+    const sent = [];
+    visit(gql(requests[0].body.query), {
+      Directive({ name, arguments: [label] }) {
+        if (name.value === "defer") sent.push(label?.value.value);
+      },
+    });
+    assert.equal(sent.length, 2);
+    assert.ok(sent.includes("mine"));
+    assert.ok(sent.every((label) => typeof label === "string"));
+    const labels = (await pending(requests[0])).map(({ label }) => label);
+    assert.deepEqual(labels.sort(), sent.sort());
+  });
+
+  for (const initialCount of [0, 1]) {
+    test(`@stream with an initialCount of ${initialCount}`, async () => {
+      const { client, requests } = server.client();
+      const gate = `stream${initialCount}`;
+      for (let id = 1; id <= initialCount; id++) await server.open(`${gate}-${id}`);
+      const results = server.watch(
+        client,
+        gql`{ nodes(count: 3) @stream(initialCount: ${initialCount}) { id slow(gate: "${gate}") } }`,
+      );
+      const nodes = (count) =>
+        Array.from({ length: count }, (_, index) => ({
+          id: `${index + 1}`,
+          slow: `slow ${index + 1}`,
+        }));
+      await results.partial({ nodes: nodes(initialCount) }, "complete");
+      assert.match(requests[0].type, PARTS);
+      for (let id = initialCount + 1; id < 3; id++) {
+        await server.open(`${gate}-${id}`);
+        await results.partial({ nodes: nodes(id) }, "complete");
+      }
+      await server.open(`${gate}-3`);
+      await results.wholeList({ nodes: nodes(3) });
+    });
+  }
+
+  test("@stream with an initialCount of more than the list has", async () => {
+    const { client } = server.client();
+    const results = server.watch(client, gql`{ nodes(count: 2) @stream(initialCount: 5) { id } }`);
+    await results.wholeList({ nodes: [{ id: "1" }, { id: "2" }] });
+  });
+
+  test("@defer and @stream that are off", async () => {
+    const nodes = { nodes: [{ id: "1" }, { id: "2" }] };
+    const node = { node: { id: "1", name: "node 1" } };
+    const off = [
+      [gql`{ node(id: 1) { id ... @defer(if: false) { name } } }`, node],
+      [gql`query ($on: Boolean!) { node(id: 1) { id ... @defer(if: $on) { name } } }`, node],
+      [gql`{ nodes(count: 2) @stream(if: false, initialCount: 0) { id } }`, nodes],
+      [
+        gql`query ($on: Boolean!) { nodes(count: 2) @stream(if: $on, initialCount: 0) { id } }`,
+        nodes,
+      ],
+    ];
+    for (const [query, data] of off) {
+      const { client, requests } = server.client({ keepBodies: true });
+      const results = server.watch(client, query, { variables: { on: false } });
+      await results.whole(data);
+      assert.match(requests[0].type, JSON_TYPE);
+      const [only, ...others] = await payloads(requests[0]);
+      assert.deepEqual(Object.keys(only), ["data"]);
+      assert.deepEqual(others, []);
+    }
+  });
+
+  test("@defer and @stream that a variable turns on", async () => {
+    const { client } = server.client();
+    const variables = { on: true };
+    const deferred = server.watch(
+      client,
+      gql`query ($on: Boolean!) { node(id: 1) { id ... @defer(if: $on) { slow(gate: "on") } } }`,
+      { variables },
+    );
+    await deferred.partial({ node: { id: "1" } });
+    await server.open("on-1");
+    await deferred.whole({ node: { id: "1", slow: "slow 1" } });
+
+    const streamed = server.watch(
+      client,
+      gql`query ($on: Boolean!) {
+        nodes(count: 1) @stream(if: $on, initialCount: 0) { id slow(gate: "on-list") }
+      }`,
+      { variables },
+    );
+    await streamed.partial({ nodes: [] }, "complete");
+    await server.open("on-list-1");
+    await streamed.wholeList({ nodes: [{ id: "1", slow: "slow 1" }] });
+  });
+
+  for (const [kind, field, common] of [
+    ["an interface", "things", "id name"],
+    ["a union", "items", "... on Node { id name } ... on Book { id name }"],
+  ]) {
+    test(`@defer for one type of ${kind}`, async () => {
+      const { client, requests } = server.client({ keepBodies: true });
+      const results = server.watch(
+        client,
+        gql`{ ${field}(count: 4) { ${common} ... on Book @defer { slow(gate: "${field}") } } }`,
+      );
+      const data = (...slow) => ({
+        [field]: [1, 2, 3, 4].map((id) => ({
+          id: `${id}`,
+          name: `${id % 2 ? "node" : "book"} ${id}`,
+          ...(slow.includes(id) && { slow: `slow ${id}` }),
+        })),
+      });
+      await results.partial(data());
+      await server.open(`${field}-4`);
+      await results.partial(data(4));
+      await server.open(`${field}-2`);
+      await results.whole(data(2, 4));
+      const paths = (await pending(requests[0])).map(({ path }) => path);
+      assert.deepEqual(paths, [
+        [field, 1],
+        [field, 3],
+      ]);
+    });
+  }
+
+  test("a named fragment with @defer", async () => {
+    const { client } = server.client();
+    const results = server.watch(
+      client,
+      gql`
+        query { node(id: 1) { id ...Late @defer } }
+        fragment Late on Node { name slow(gate: "named") }
+      `,
+    );
+    await results.partial({ node: { id: "1" } });
+    await server.open("named-1");
+    await results.whole({ node: { id: "1", name: "node 1", slow: "slow 1" } });
+  });
+
+  test("a fragment that is there with @defer and without", async () => {
+    for (const [gate, spreads] of [
+      ["twice", "...twice @defer ...twice"],
+      ["turned", "...turned ...turned @defer"],
+    ]) {
+      const { client, requests } = server.client({ keepBodies: true });
+      const results = server.watch(
+        client,
+        gql`
+          query { node(id: 1) { id ${spreads} } }
+          fragment ${gate} on Node { name slow(gate: "${gate}") }
+        `,
+      );
+      // It is not deferred, so there is nothing before all of it is there.
+      await server.untilRunning(`${gate}-1`, 1);
+      assert.deepEqual(results.waiting, []);
+      await server.open(`${gate}-1`);
+      await results.whole({ node: { id: "1", name: "node 1", slow: "slow 1" } });
+      assert.deepEqual(await delivered(requests[0]), []);
+    }
+  });
+
+  test("a field that is outside of a deferred fragment and inside", async () => {
+    const { client, requests } = server.client({ keepBodies: true });
+    const results = server.watch(
+      client,
+      gql`{
+        node(id: 1) {
+          name
+          child { id }
+          ... @defer { name slow(gate: "outside") child { id name } }
+        }
+      }`,
+    );
+    await results.partial({ node: { name: "node 1", child: { id: "10" } } });
+    await server.open("outside-1");
+    await results.whole({
+      node: { name: "node 1", child: { id: "10", name: "node 10" }, slow: "slow 1" },
+    });
+    // What was there before does not come again.
+    const parts = await delivered(requests[0]);
+    const text = JSON.stringify(parts);
+    assert.equal(text.includes('"node 1"'), false, text);
+    assert.equal(text.includes('"id"'), false, text);
+  });
+
+  test("@defer inside @defer with a field of the outer one", async () => {
+    const { client, requests } = server.client({ keepBodies: true });
+    const results = server.watch(
+      client,
+      gql`{
+        node(id: 1) {
+          id
+          ... @defer {
+            name
+            first: slow(gate: "repeat-a")
+            ... @defer { id name second: slow(gate: "repeat-b") }
+          }
+        }
+      }`,
+    );
+    await results.partial({ node: { id: "1" } });
+    await server.open("repeat-a-1");
+    await results.partial({ node: { id: "1", name: "node 1", first: "slow 1" } });
+    await server.open("repeat-b-1");
+    await results.whole({
+      node: { id: "1", name: "node 1", first: "slow 1", second: "slow 1" },
+    });
+    assert.deepEqual(await delivered(requests[0]), [
+      { name: "node 1", first: "slow 1" },
+      { second: "slow 1" },
+    ]);
+  });
+
+  test("@stream inside @defer", async () => {
+    const { client } = server.client();
+    const results = server.watch(
+      client,
+      gql`{
+        node(id: 1) {
+          id
+          ... @defer {
+            slow(gate: "within")
+            children(count: 3) @stream(initialCount: 1) { id slow(gate: "within") }
+          }
+        }
+      }`,
+    );
+    await results.partial({ node: { id: "1" } });
+    await server.open("within-11", "within-1");
+    const node = (count) => ({
+      node: {
+        id: "1",
+        slow: "slow 1",
+        children: [11, 12, 13].slice(0, count).map((id) => ({ id: `${id}`, slow: `slow ${id}` })),
+      },
+    });
+    await results.partial(node(1), "complete");
+    await server.open("within-12");
+    await results.partial(node(2), "complete");
+    await server.open("within-13");
+    await results.wholeList(node(3));
+  });
+
+  test("@defer inside the items of a @stream", async () => {
+    const { client } = server.client();
+    const results = server.watch(
+      client,
+      gql`{
+        nodes(count: 2) @stream(initialCount: 0) {
+          id
+          early: slow(gate: "early")
+          ... @defer { late: slow(gate: "late") }
+        }
+      }`,
+    );
+    const early = (id) => ({ id: `${id}`, early: `slow ${id}` });
+    const all = (id) => ({ ...early(id), late: `slow ${id}` });
+    await results.partial({ nodes: [] }, "complete");
+    await server.open("early-1");
+    await results.partial({ nodes: [early(1)] });
+    await server.open("late-1");
+    await results.partial({ nodes: [all(1)] }, "complete");
+    await server.open("early-2");
+    await results.partial({ nodes: [all(1), early(2)] });
+    await server.open("late-2");
+    await results.wholeList({ nodes: [all(1), all(2)] });
+  });
+
+  test("two lists with @stream beside each other", async () => {
+    const { client } = server.client();
+    const results = server.watch(
+      client,
+      gql`{
+        one: nodes(count: 2) @stream(initialCount: 0) { id one: slow(gate: "one") }
+        two: nodes(count: 3) @stream(initialCount: 0) { id two: slow(gate: "two") }
+      }`,
+    );
+    const items = (name, count) =>
+      [1, 2, 3].slice(0, count).map((id) => ({ id: `${id}`, [name]: `slow ${id}` }));
+    const data = (one, two) => ({ one: items("one", one), two: items("two", two) });
+    await results.partial(data(0, 0), "complete");
+    for (const [gate, one, two] of [
+      ["two-1", 0, 1],
+      ["one-1", 1, 1],
+      ["two-2", 1, 2],
+    ]) {
+      await server.open(gate);
+      await results.partial(data(one, two), "complete");
+    }
+    await server.open("two-3");
+    // That this list is at its end can come after its last item.
+    await results.partial(data(1, 3), "complete");
+    await server.open("one-2");
+    let last;
+    do {
+      last = await results.next();
+      if (last.loading) assert.ok(last.data.one.length <= 2 && last.data.two.length === 3);
+    } while (last.loading);
+    results.waiting.unshift(last);
+    await results.whole(data(2, 3));
+  });
+
+  test("aliases, conditions and variables with a deferred part", async () => {
+    const { client, requests } = server.client();
+    const results = server.watch(
+      client,
+      gql`query ($gate: String!, $yes: Boolean!, $no: Boolean!) {
+        node(id: 1) {
+          me: id
+          ... @defer @include(if: $no) { no: name }
+          ... @defer @skip(if: $yes) { neither: name }
+          ... @defer @include(if: $yes) { called: name late: slow(gate: $gate) }
+          ... @defer { left: name @skip(if: $yes) other: slow(gate: "alias-b") }
+        }
+      }`,
+      { variables: { gate: "alias-a", yes: true, no: false } },
+    );
+    await results.partial({ node: { me: "1" } });
+    await server.open("alias-b-1");
+    await results.partial({ node: { me: "1", other: "slow 1" } });
+    await server.open("alias-a-1");
+    await results.whole({
+      node: { me: "1", called: "node 1", late: "slow 1", other: "slow 1" },
+    });
+    assert.equal(requests.length, 1);
+  });
+
+  test("@defer on the payload of a mutation", async () => {
+    const { client, requests } = server.client();
+    const [seen, updates] = [[], []];
+    const promise = client.mutate({
+      mutation: gql`mutation { change(id: 5) { id ... @defer { slow(gate: "change") } } }`,
+      // Of all that can be given here, only this is called for each payload.
+      refetchQueries: ({ data, dataState }) => {
+        seen.push({ data: structuredClone(data), dataState });
+        return [];
+      },
+      update: (_, { data }) => updates.push(structuredClone(data)),
+    });
+    const change = (rest) => ({ change: { __typename: "Node", id: "5", ...rest } });
+    const next = () => server.until("payload", async () => seen.shift());
+    assert.deepEqual(await next(), { data: change({}), dataState: "streaming" });
+    assert.match(requests[0].type, PARTS);
+    await server.untilRunning("change-5", 1);
+    assert.deepEqual(seen, []);
+    await server.open("change-5");
+    const whole = change({ slow: "slow 5" });
+    assert.deepEqual(await next(), { data: whole, dataState: "complete" });
+    const { data, error } = await server.settled(promise);
+    assert.deepEqual(structuredClone(data), whole);
+    assert.equal(error, undefined);
+    assert.deepEqual(seen, []);
+    assert.deepEqual(updates, [whole]);
+  });
+
+  test("a query without the directives", async () => {
+    const { client, requests } = server.client();
+    const results = server.watch(client, gql`{ node(id: 1) { id name } }`);
+    await results.whole({ node: { id: "1", name: "node 1" } });
+    assert.equal(requests[0].status, 200);
+    assert.match(requests[0].type, JSON_TYPE);
+  });
+}

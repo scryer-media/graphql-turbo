@@ -74,6 +74,7 @@ jobs:
           # server and the tests. A test of `xtask` fails if one of them is not there.
           APOLLO = (
               ".github/workflows/ci.yml",
+              "integrations/actix-web/",
               "integrations/axum/",
               "parser/",
               "src/budget/",

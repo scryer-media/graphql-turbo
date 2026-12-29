@@ -12,8 +12,8 @@ use std::{
 const USAGE: &str = "\
 cargo xtask apollo
 
-Runs queries with @defer and @stream through Apollo Client, against the example `apollo`
-of the axum integration. Needs Node 24 or later, and installs the packages of
+Runs queries with @defer and @stream through Apollo Client, against an example
+server of the axum integration and one of the actix-web integration. Needs Node 24 or later, and installs the packages of
 tests/apollo/package-lock.json from the npm registry. Not a part of `cargo xtask ci`.";
 
 pub fn apollo(mut args: impl Iterator<Item = String>) -> ExitCode {
@@ -29,10 +29,12 @@ pub fn apollo(mut args: impl Iterator<Item = String>) -> ExitCode {
         }
     }
     let node = Command::new("node").arg("--version").output();
-    if !node.is_ok_and(|node| node.status.success()) {
+    let Some(node) = node.ok().filter(|node| node.status.success()) else {
         eprintln!("apollo: there is no `node` here, so nothing was tested");
         return ExitCode::FAILURE;
-    }
+    };
+    let version = String::from_utf8_lossy(&node.stdout);
+    println!("apollo: with Node {}", version.trim());
     let folder = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .expect("xtask sits one level under the repository root")

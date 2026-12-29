@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
-// The server that the tests talk to, and an Apollo Client that talks to it.
+// The servers that the tests talk to, and an Apollo Client that talks to one.
 
+import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { createInterface } from "node:readline";
@@ -10,59 +11,107 @@ import { createInterface } from "node:readline";
 import { ApolloClient, HttpLink, InMemoryCache } from "@apollo/client";
 import { GraphQL17Alpha9Handler } from "@apollo/client/incremental";
 
+import { bounded } from "./clock.js";
+
 const REPOSITORY = new URL("../..", import.meta.url);
 
-// How many answers of the server a test waits through for something to happen. It is
-// not a time: the server has one thread, so with each answer it has also had a turn to
-// do the thing that is waited for. A server that gives no answer at all fails the
-// request, by the limit that `fetch` has for the head of an answer.
+// How many answers of the server a test waits through for something to happen. It is not a
+// time: the server has one thread, so with each answer it has also had a turn to do the
+// thing that is waited for.
 const TURNS = 5_000;
 
-export async function startServer() {
-  const program = spawn(
+/** Builds an example and gives the path of the program. */
+export async function build(integration, example) {
+  const cargo = spawn(
     "cargo",
     [
-      ...["run", "--locked", "-p", "graphql-turbo-axum"],
-      ...["--example", "apollo", "--features", "incremental-delivery"],
+      ...["build", "--locked", "-p", integration, "--example", example],
+      ...["--features", `${integration}/incremental-delivery`],
+      "--message-format=json-render-diagnostics",
     ],
-    { cwd: REPOSITORY, stdio: ["pipe", "pipe", "inherit"] },
+    { cwd: REPOSITORY, stdio: ["ignore", "pipe", "inherit"] },
   );
-  // `exit` and not `close`, so that a program that fails is seen at once.
-  const ended = once(program, "exit");
-  const line = once(createInterface({ input: program.stdout }), "line");
-  const port = await Promise.race([
-    line.then(([text]) => Number(text)),
-    ended.then(([code]) => {
-      throw new Error(`the server ended with ${code} before it had a port`);
-    }),
-  ]);
-  return new Server(program, ended, `http://127.0.0.1:${port}`);
+  const ended = once(cargo, "exit");
+  let path;
+  for await (const line of createInterface({ input: cargo.stdout })) {
+    const message = JSON.parse(line);
+    if (message.executable && message.target.name === example) path = message.executable;
+  }
+  const [code] = await ended;
+  if (code !== 0 || !path) throw new Error(`cargo did not build ${example}`);
+  return path;
 }
 
-class Server {
-  constructor(program, ended, url) {
-    this.program = program;
+/** A server that runs. */
+export class Program {
+  static async start(path, args = []) {
+    const child = spawn(path, args, { stdio: ["pipe", "pipe", "inherit"] });
+    const ended = once(child, "exit");
+    const line = once(createInterface({ input: child.stdout }), "line");
+    try {
+      const port = await bounded(`${path} has no port`, () =>
+        Promise.race([
+          line.then(([text]) => Number(text)),
+          ended.then(([code]) => {
+            throw new Error(`the server ended with ${code} before it had a port`);
+          }),
+        ]),
+      );
+      return new Program(child, ended, `http://127.0.0.1:${port}`);
+    } catch (error) {
+      child.kill("SIGKILL");
+      throw error;
+    }
+  }
+
+  constructor(child, ended, url) {
+    this.child = child;
     this.ended = ended;
     this.url = url;
   }
 
   /** Ends the server, and is done when its process is gone. */
   async stop() {
-    this.program.stdin.end();
-    const [code] = await this.ended;
-    if (code !== 0) throw new Error(`the server ended with ${code}`);
+    this.child.stdin.end();
+    try {
+      const [code] = await bounded("the server does not end", () => this.ended);
+      assert.equal(code, 0);
+    } catch (error) {
+      this.child.kill("SIGKILL");
+      throw error;
+    }
+  }
+}
+
+/** One of the schemas of a server. `url` is a function, as the server starts later. */
+export class Server {
+  observed = [];
+
+  constructor(url) {
+    this.url = url;
   }
 
-  async open(gate) {
-    const response = await fetch(`${this.url}/open/${gate}`, { method: "POST" });
-    if (!response.ok) throw new Error(`the gate did not open: ${response.status}`);
-    await response.arrayBuffer();
+  async #ask(path, options) {
+    return bounded(path, async (signal) => {
+      const response = await fetch(this.url() + path, { ...options, signal });
+      const text = await response.text();
+      if (!response.ok) throw new Error(`${path}: status ${response.status}`);
+      return text;
+    });
+  }
+
+  async open(...gates) {
+    for (const gate of gates) await this.#ask(`/open/${gate}`, { method: "POST" });
   }
 
   /** How many resolvers wait at a gate. */
   async running(gate) {
-    const response = await fetch(`${this.url}/running/${gate}`);
-    return Number(await response.text());
+    return Number(await this.#ask(`/running/${gate}`));
+  }
+
+  /** How many requests with GraphQL came. */
+  async requests() {
+    return Number(await this.#ask("/requests"));
   }
 
   /** Waits until `done` gives something else than `undefined`, for a bounded number of turns. */
@@ -81,18 +130,38 @@ class Server {
     );
   }
 
+  /** What a promise of the client gives. */
+  async settled(promise) {
+    let outcome;
+    promise.then(
+      (value) => (outcome = { value }),
+      (error) => (outcome = { error }),
+    );
+    const { value, error } = await this.until("answer to the client", async () => outcome);
+    if (error) throw error;
+    return value;
+  }
+
   /**
    * A client, and the requests it has made. `keepBodies` keeps the text of each answer
    * too, for which the answer is read to its end whatever the client does.
    */
-  client({ path = "/graphql", keepBodies = false, before = [] } = {}) {
+  client({
+    path = "/graphql",
+    keepBodies = false,
+    before = [],
+    link = (options) => new HttpLink(options),
+    ...options
+  } = {}) {
     const requests = [];
-    const http = new HttpLink({
-      uri: this.url + path,
+    const last = link({
+      uri: this.url() + path,
       fetch: async (url, options) => {
         const request = {
+          method: options.method,
           accept: new Headers(options.headers).get("accept"),
-          body: JSON.parse(options.body),
+          body: options.body && JSON.parse(options.body),
+          parameters: new URL(url).searchParams,
         };
         requests.push(request);
         const response = await fetch(url, options);
@@ -104,20 +173,28 @@ class Server {
     });
     const client = new ApolloClient({
       cache: new InMemoryCache(),
-      link: before.reduceRight((next, link) => link.concat(next), http),
+      link: before.reduceRight((next, link) => link.concat(next), last),
       incrementalHandler: new GraphQL17Alpha9Handler(),
+      ...options,
     });
     return { client, requests };
   }
 
   /** Runs a query as a component does, and gives its results one after the other. */
-  watch(client, query) {
-    const observed = client.watchQuery({ query, errorPolicy: "all" });
-    return new Results(this, observed);
+  watch(client, query, { leaveAtEnd = false, ...options } = {}) {
+    const observable = client.watchQuery({ query, errorPolicy: "all", ...options });
+    return this.results(observable, leaveAtEnd);
   }
 
-  results(observable) {
-    return new Results(this, observable);
+  results(observable, leaveAtEnd = false) {
+    const results = new Results(this, observable, leaveAtEnd);
+    this.observed.push(results);
+    return results;
+  }
+
+  /** Ends what a test has begun. */
+  leave() {
+    for (const results of this.observed.splice(0)) results.stop();
   }
 }
 
@@ -125,13 +202,14 @@ class Results {
   /** What the client has given and no test has taken yet. */
   waiting = [];
 
-  constructor(server, observable) {
+  constructor(server, observable, leaveAtEnd) {
     this.server = server;
     this.subscription = observable.subscribe({
       next: (result) => {
         // The state before there is an answer.
         if (result.loading && result.data === undefined) return;
         this.waiting.push(result);
+        if (leaveAtEnd && !result.loading) this.stop();
       },
       error: (error) => this.waiting.push({ thrown: error }),
       complete: () => this.waiting.push({ ended: true }),
@@ -145,12 +223,55 @@ class Results {
     return result;
   }
 
+  /**
+   * The next result, which is not the last one. The client calls the data "streaming" only
+   * while a `@defer` is pending. While items of a `@stream` are missing, `loading` alone
+   * says so.
+   */
+  async partial(data, dataState = "streaming") {
+    const result = await this.next();
+    assert.deepEqual(plain(result.data), data);
+    assert.equal(result.error, undefined);
+    assert.equal(result.loading, true);
+    assert.equal(result.dataState, dataState);
+  }
+
+  /** The next result, which is the last one, and has everything. */
+  async whole(data) {
+    await this.#last(await this.next(), data);
+  }
+
+  /** As `whole`, but that a list is at its end can come after its last item. */
+  async wholeList(data) {
+    let result = await this.next();
+    while (result.loading) {
+      assert.deepEqual(plain(result.data), data);
+      result = await this.next();
+    }
+    await this.#last(result, data);
+  }
+
+  async #last(result, data) {
+    assert.deepEqual(plain(result.data), data);
+    assert.equal(result.error, undefined);
+    assert.equal(result.loading, false);
+    assert.equal(result.dataState, "complete");
+    await this.quiet();
+  }
+
   /** The results up to the one that is no longer loading. */
   async rest() {
     const results = [];
     do results.push(await this.next());
     while (results.at(-1).loading);
+    await this.quiet();
     return results;
+  }
+
+  /** Nothing comes from the client without the server doing more. */
+  async quiet() {
+    await this.server.running("nothing");
+    assert.deepEqual(this.waiting, []);
   }
 
   stop() {
@@ -160,16 +281,22 @@ class Results {
 
 /** The data without the names of types, which the client asks for by itself. */
 export function plain(data) {
-  return JSON.parse(JSON.stringify(data), (key, value) => {
+  if (data === undefined) return undefined;
+  return JSON.parse(JSON.stringify(data), (_, value) => {
     if (value !== null && typeof value === "object") delete value.__typename;
     return value;
   });
 }
 
-/** The payloads in the text of a multipart answer. */
-export function payloads(text, type) {
+export const PARTS = /^multipart\/mixed/;
+export const JSON_TYPE = /^application\/(graphql-response\+)?json/;
+
+/** The payloads of an answer. No text in JSON has the end of a line in it. */
+export async function payloads({ answer, type }) {
+  const text = await answer;
+  if (!PARTS.test(type)) return [JSON.parse(text)];
   const boundary = /boundary="?([^";]+)/.exec(type)[1];
-  const parts = text.split(`--${boundary}`);
-  if (parts.at(-1).trim() !== "--") throw new Error("the answer has no end");
+  const parts = text.split(`\r\n--${boundary}`);
+  assert.equal(parts.at(-1).trim(), "--");
   return parts.slice(1, -1).map((part) => JSON.parse(part.slice(part.indexOf("\r\n\r\n"))));
 }

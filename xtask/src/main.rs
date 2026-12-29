@@ -14,7 +14,7 @@ use std::{env, process::ExitCode};
 
 const TASKS: &str = "\
 cargo xtask ci             run what CI runs
-cargo xtask apollo         run Apollo Client against the axum integration
+cargo xtask apollo         run Apollo Client against the integrations
 cargo xtask compile-bench  measure what a large schema costs to build
 cargo xtask run-bench      count what requests take, for two settings of a build
 cargo xtask release        the steps of a release

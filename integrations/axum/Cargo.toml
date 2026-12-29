@@ -43,6 +43,7 @@ tracing = { version = "0.1.40", optional = true, default-features = false }
 [dev-dependencies]
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
 graphql-turbo = { workspace = true, features = [
+    "dynamic-schema",
     "incremental-delivery",
     "multipart",
     "persisted-queries",
