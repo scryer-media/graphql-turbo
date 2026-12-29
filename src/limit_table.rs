@@ -152,7 +152,8 @@ macro_rules! limit_table {
                 //
                 // In `SafeMax`: the default. The levels of fragments are not there any more
                 // when a field runs, but while the document is read and checked: up to 7.4
-                // KiB each without optimizations.
+                // KiB each without optimizations. Those of fragments with `@defer` are, but no
+                // more than 16 of them, see `MOST_PARTS`.
                 number nested_selections = 128, safe 128, most MOST_NESTED_SELECTIONS;
                 /// Set how many selection sets can be in each other, of fields, of inline fragments
                 /// and of fragments that are spread. (default: 128)
@@ -700,7 +701,8 @@ macro_rules! limit_table {
                 /// How much memory the objects that wait have before no others are begun next to them, and
                 /// those that go on do with less. An object with twenty fields takes about 2 KiB until all
                 /// of them are there, so this is for as many as may wait and all but the deepest of what
-                /// these are in.
+                /// these are in. Those with something left for `@defer` or `@stream` count until it is
+                /// sent. Once three quarters are taken, nothing more is left for later.
                 held: usize = 128 * 1024 * 1024;
             }
             {

@@ -99,6 +99,12 @@ impl<'a> UniqueNames<'a> {
             .get_or_insert_with(|| self.names.iter().copied().collect());
         many.insert(name)
     }
+
+    #[cfg(feature = "incremental-delivery")]
+    pub fn contains(&self, name: &str) -> bool {
+        let is_in_many = |many: &HashSet<&str>| many.contains(name);
+        self.names.contains(&name) || self.many.as_ref().is_some_and(is_in_many)
+    }
 }
 
 /// A value, and where it is from.

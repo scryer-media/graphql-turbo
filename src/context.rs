@@ -26,7 +26,7 @@ pub(crate) use names::{find_field, is_same_name, position_of_field};
 pub use path::{Parents, QueryPathNode, QueryPathSegment};
 
 #[cfg(feature = "incremental-delivery")]
-use crate::resolver_utils::later::Outbox;
+use crate::resolver_utils::outbox::Outbox;
 use crate::{
     Error, ErrorCode, InputType, InputValueError, Lookahead, Name, OutputType, PathSegment, Pos,
     Positioned, Response, Result, ServerError, ServerResult, UploadValue, Value,
@@ -220,7 +220,13 @@ impl QueryEnv {
     /// For what is sent after the response, with errors of its own.
     #[cfg(feature = "incremental-delivery")]
     pub(crate) fn part(&self) -> Self {
-        Self(self.0.clone(), Some(Arc::new(Answer::part())))
+        Self(self.0.clone(), Some(Arc::new(self.answer().part())))
+    }
+
+    /// See [`Answer::has_room_for_parts`].
+    #[cfg(feature = "incremental-delivery")]
+    pub(crate) fn has_room_for_parts(&self, parts: usize) -> bool {
+        self.answer().has_room_for_parts(parts)
     }
 
     /// For the first event, and the few after one with an error.

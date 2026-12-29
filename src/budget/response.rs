@@ -203,19 +203,35 @@ pub(crate) struct Answer {
 /// How many of the errors a response has that is refused for having too many.
 const FEW_ERRORS: usize = 10;
 
+/// How many parts of an answer are in each other at most: groups of fields and streams. Each
+/// is polled by the one that it is in, so they are on the stack together, with the fields
+/// between them. `limit_nested_selections` lets a query have many more of them. A client has
+/// to be ready for fields that come sooner than it asked, so none is an error.
+///
+/// Without optimizations each takes up to 18 KiB of the stack.
+#[cfg(feature = "incremental-delivery")]
+const MOST_PARTS: usize = 16;
+
 impl Answer {
-    /// For what is sent after the first response.
+    /// For what is sent after the first response, or after the part that this is for.
     #[cfg(feature = "incremental-delivery")]
-    pub(crate) fn part() -> Self {
+    pub(crate) fn part(&self) -> Self {
         let mut part = Self::default();
-        part.counters.is_part = true;
+        part.counters.parts = self.counters.parts.saturating_add(1);
         part
+    }
+
+    /// Whether so many parts in each other may be in this one. Those that are in it are not
+    /// to be left for later otherwise.
+    #[cfg(feature = "incremental-delivery")]
+    pub(crate) fn has_room_for_parts(&self, parts: usize) -> bool {
+        usize::from(self.counters.parts).saturating_add(parts) <= MOST_PARTS
     }
 
     #[inline]
     pub(crate) const fn is_part(&self) -> bool {
         #[cfg(feature = "incremental-delivery")]
-        return self.counters.is_part;
+        return self.counters.parts != 0;
         #[cfg(not(feature = "incremental-delivery"))]
         false
     }

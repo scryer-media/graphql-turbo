@@ -79,7 +79,55 @@ impl Nest {
     }
 }
 
+/// With fields that are resolved for many of these at once.
+#[derive(SimpleObject)]
+#[graphql(complex)]
+struct Many {
+    one: i32,
+}
+
+#[ComplexObject]
+impl Many {
+    async fn now(&self) -> i32 {
+        1
+    }
+
+    async fn later(&self) -> i32 {
+        Query::later_too().await
+    }
+
+    async fn levels(&self, nest: Nest) -> usize {
+        nest.levels()
+    }
+
+    #[graphql(batch)]
+    async fn batched(all: &[&Self]) -> Vec<i32> {
+        all.iter().map(|one| one.one).collect()
+    }
+
+    #[graphql(batch)]
+    async fn many(all: &[&Self]) -> Vec<Vec<Many>> {
+        all.iter().map(|one| vec![Many { one: one.one }]).collect()
+    }
+}
+
 struct Query;
+
+impl Query {
+    /// Is there when it is asked for the second time.
+    async fn later_too() -> i32 {
+        let mut waited = false;
+        poll_fn(|cx: &mut TaskContext<'_>| {
+            if waited {
+                return Poll::Ready(1);
+            }
+            waited = true;
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        })
+        .await
+    }
+}
 
 #[Object]
 impl Query {
@@ -91,18 +139,8 @@ impl Query {
         1
     }
 
-    /// Is there when it is asked for the second time.
     async fn later(&self) -> i32 {
-        let mut waited = false;
-        poll_fn(|cx: &mut TaskContext<'_>| {
-            if waited {
-                return Poll::Ready(1);
-            }
-            waited = true;
-            cx.waker().wake_by_ref();
-            Poll::Pending
-        })
-        .await
+        Query::later_too().await
     }
 
     async fn plain(&self) -> Query {
@@ -119,6 +157,10 @@ impl Query {
 
     async fn result(&self) -> Result<Option<Query>> {
         Ok(Some(Query))
+    }
+
+    async fn many(&self) -> Vec<Many> {
+        vec![Many { one: 1 }]
     }
 }
 
@@ -220,4 +262,159 @@ fn deep_arguments_of_deep_queries() {
         text.contains(&format!(r#"{{"levels":{levels}}}"#)),
         "{text}"
     );
+}
+
+/// What comes later, with fragments and lists in each other.
+#[cfg(feature = "incremental-delivery")]
+mod in_parts {
+    use futures_util::StreamExt;
+
+    use super::*;
+
+    /// How deep fields and selection sets may be in each other.
+    const MOST: (usize, usize) = if cfg!(feature = "grow-stack") {
+        (256, 512)
+    } else {
+        (DEPTH, 128)
+    };
+
+    /// How many parts are in each other at most. More are not left for later.
+    const PARTS: usize = 16;
+
+    /// Three quarters of what a thread of a server has.
+    const KIB: usize = 1536;
+
+    /// `outer` with all of it again in its place for that, so often. The selection sets of the
+    /// last one are as deep as they can be.
+    fn nested(outer: &str, times: usize, last: &str) -> String {
+        let (begin, end) = outer.split_once("INNER").unwrap();
+        format!(
+            "{{ {}end: {last}{} }}",
+            begin.repeat(times),
+            end.repeat(times)
+        )
+    }
+
+    /// Sends all of it, and gives how many payloads there were and how many parts.
+    fn send(kib: usize, request: impl Into<Request>, directives: bool) -> (usize, usize) {
+        let request = request.into().accept_parts();
+        let (fields, sets) = MOST;
+        let mut schema = Schema::build(Query, EmptyMutation, EmptySubscription);
+        if directives {
+            schema = schema.extension(Watch).directive(around);
+        }
+        let schema = schema
+            .limit_recursive_depth(fields)
+            .limit_nested_selections(sets)
+            .limit_nested_directives(DIRECTIVES.max(fields))
+            .finish()
+            .unwrap();
+        let run = move || {
+            let runtime = tokio::runtime::Builder::new_current_thread().build();
+            runtime.unwrap().block_on(async {
+                let all: Vec<_> = schema.execute_stream(request).collect().await;
+                let mut parts = 0;
+                for response in &all {
+                    assert_eq!(response.errors, []);
+                    let ended = response.delivery().map_or(&[][..], |it| &it.completed);
+                    assert!(ended.iter().all(|part| part.errors.is_empty()));
+                    parts += ended.len();
+                }
+                (all.len(), parts)
+            })
+        };
+        let thread = thread::Builder::new().stack_size(kib << 10);
+        thread.spawn(run).unwrap().join().unwrap()
+    }
+
+    /// Each with a field of its own, so that it is a part of the one around it.
+    #[test]
+    fn fragments_in_each_other() {
+        // An object has all of its fragments in parts, or none.
+        for (times, parts) in [(PARTS, PARTS), (PARTS + 1, 0), (MOST.1 - 1, 0)] {
+            for last in ["now", "later"] {
+                let mut query = format!("a{times}: {last}");
+                for at in (0..times).rev() {
+                    query = format!("a{at}: {last} ... @defer {{ {query} }}");
+                }
+                let sent = send(KIB, format!("{{ {query} }}"), false);
+                assert_eq!(sent, (parts + 1, parts), "{times}");
+            }
+        }
+    }
+
+    /// Runs a shape as deep as it can be, also with directives around each field and an
+    /// argument that is as deep as JSON can be. `each` is how many parts there are in it.
+    fn run(outer: &str, each: usize) {
+        let sets = outer.matches('{').count();
+        let times = MOST.0.min((MOST.1 - 1) / sets);
+        for (directives, last) in [
+            (false, "now"),
+            (false, "later"),
+            (true, "later"),
+            (false, "levels(nest: $nest)"),
+            (true, "levels(nest: $nest)"),
+        ] {
+            // A field has two directives at most, and there may be this many.
+            let times = if directives {
+                times.min(DIRECTIVES.max(MOST.0) / 2)
+            } else {
+                times
+            };
+            let expected = times.min(PARTS / each) * each;
+            let mut outer = outer.replace("AROUND", if directives { "@around" } else { "" });
+            if each == 1 && directives && !outer.contains("@stream") {
+                outer = outer.replace("@around", "@around @around");
+            }
+            let mut query = nested(&outer, times, last);
+            let mut variables = Variables::default();
+            if last.contains("$nest") {
+                query = format!("query($nest: Nest!) {query}");
+                let levels = JSON_DEPTH - 2;
+                let json = format!(
+                    r#"{{"nest":{}{{}}{}}}"#,
+                    r#"{"list":"#.repeat(levels),
+                    "}".repeat(levels)
+                );
+                variables = serde_json::from_str(&json).unwrap();
+            }
+            let request = Request::new(query).variables(variables);
+            // The argument takes more than all else, see `deep_arguments_of_deep_queries`.
+            let kib = if last.contains("$nest") { 2048 } else { KIB };
+            let (_, sent) = send(kib, request, directives);
+            assert_eq!(sent, expected, "{outer} {last}");
+        }
+    }
+
+    /// Objects in the parts of each other.
+    #[test]
+    fn fragments_in_nested_objects() {
+        for field in ["plain", "list", "lists", "result", "many"] {
+            for (outer, parts) in [
+                ("now ... @defer { FIELD AROUND { INNER } }", 1),
+                ("now FIELD AROUND { now ... @defer { INNER } }", 1),
+                // None of these selection sets is one too many.
+                (
+                    "now ... @defer { a: now ... @defer { b: now ... @defer { FIELD AROUND { INNER } } } }",
+                    3,
+                ),
+            ] {
+                run(&outer.replace("FIELD", field), parts);
+            }
+        }
+    }
+
+    /// Lists in the items of each other.
+    #[test]
+    fn streams_in_each_other() {
+        for field in ["list", "lists", "many"] {
+            for (outer, parts) in [
+                ("now FIELD AROUND @stream { INNER }", 1),
+                ("now ... @defer { FIELD AROUND @stream { INNER } }", 2),
+                ("now FIELD AROUND @stream { now ... @defer { INNER } }", 2),
+            ] {
+                run(&outer.replace("FIELD", field), parts);
+            }
+        }
+    }
 }

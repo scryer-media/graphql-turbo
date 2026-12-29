@@ -25,6 +25,10 @@ use crate::Positioned;
 #[derive(Default)]
 pub struct Plans {
     first: OnceLock<Box<Node>>,
+    /// Which fragments the selections are from, if not all are from one. This is a part of
+    /// what is asked for, so a copy has it too.
+    #[cfg(feature = "incremental-delivery")]
+    origins: Option<Arc<Origins>>,
 }
 
 struct Node {
@@ -92,19 +96,18 @@ pub struct Plan {
     /// How many of these had to wait at once after there was a text for the others. Goes
     /// up for good, like the one before.
     pub waits: AtomicU32,
-    /// What is resolved once the text of the object is there.
+    /// See [`Plan::groups`]. Most have none, and then it is no more than a pointer.
     #[cfg(feature = "incremental-delivery")]
-    pub later: Vec<Part>,
+    pub later: Option<Box<Later>>,
 }
 
-/// A part of an object that comes after the rest of it.
-#[cfg(feature = "incremental-delivery")]
-pub struct Part {
-    /// What the query calls it.
-    pub label: Option<Arc<str>>,
-    /// Its fields, without those that the object has anyway.
-    pub plan: Plan,
-}
+// Each object of a request has one at hand, so nothing is added to it unawares.
+#[cfg(all(
+    target_pointer_width = "64",
+    not(feature = "incremental-delivery"),
+    not(feature = "grow-stack")
+))]
+const _: () = assert!(size_of::<Plan>() == 128);
 
 /// The directives that leave what they are on for later.
 #[cfg(feature = "incremental-delivery")]
@@ -136,6 +139,126 @@ impl LaterDirective {
             Self::Stream => "stream",
         }
     }
+}
+
+/// What is resolved once the text of an object is there.
+#[cfg(feature = "incremental-delivery")]
+pub struct Later {
+    /// The labels of the fragments with `@defer` that the object itself has. The client may
+    /// be told of each, also if only an object further down has something of it.
+    pub labels: Vec<Option<Arc<str>>>,
+    /// Those of the object, in the order of the query.
+    pub groups: Vec<Group>,
+    /// How many of the groups are in each other at most.
+    pub depth: usize,
+    /// See [`Later::at_once`].
+    at_once: OnceLock<Box<Plan>>,
+}
+
+#[cfg(feature = "incremental-delivery")]
+impl Later {
+    /// With the plans of the groups.
+    #[must_use]
+    pub fn new(labels: Vec<Option<Arc<str>>>, groups: Vec<Group>) -> Self {
+        let inside = groups.iter().map(|group| match &group.plan.later {
+            Some(later) => later.depth.saturating_add(1),
+            None => 1,
+        });
+        Self {
+            depth: inside.max().unwrap_or(0),
+            labels,
+            groups,
+            at_once: OnceLock::new(),
+        }
+    }
+
+    /// The plan of the same object with nothing left for later, made with `build` the
+    /// first time.
+    ///
+    /// # Errors
+    ///
+    /// Fails if `build` does, and keeps nothing.
+    pub fn at_once<E>(&self, build: impl FnOnce() -> Result<Plan, E>) -> Result<&Plan, E> {
+        if let Some(plan) = self.at_once.get() {
+            return Ok(plan);
+        }
+        #[cfg_attr(not(feature = "grow-stack"), allow(unused_mut))]
+        let mut plan = build()?;
+        #[cfg(feature = "grow-stack")]
+        plan.find_nests();
+        Ok(self.at_once.get_or_init(|| Box::new(plan)))
+    }
+}
+
+/// The fields of an object that the same fragments with `@defer` ask for. So each field is
+/// in one group, and is resolved once.
+#[cfg(feature = "incremental-delivery")]
+pub struct Group {
+    /// The fragments, none of which is in another one of them.
+    pub fragments: Vec<Origin>,
+    /// Its fields.
+    pub plan: Plan,
+}
+
+#[cfg(feature = "incremental-delivery")]
+impl Group {
+    #[must_use]
+    /// A group of what these fragments ask for.
+    pub fn new(fragments: Vec<Origin>, plan: Plan) -> Self {
+        #[cfg(feature = "grow-stack")]
+        let mut plan = plan;
+        #[cfg(feature = "grow-stack")]
+        plan.find_nests();
+        Self { fragments, plan }
+    }
+}
+
+/// A fragment with `@defer` as it is asked of one object. There is one of these for a plan,
+/// so its address tells it from others.
+#[cfg(feature = "incremental-delivery")]
+pub struct Deferred {
+    /// What the query calls it.
+    pub label: Option<Arc<str>>,
+    /// The one that it is in, as seen from its own object. Without one it is in whatever
+    /// the object is resolved for.
+    pub parent: Option<Origin>,
+}
+
+/// A fragment with `@defer` as an object sees it whose selections are from it.
+#[cfg(feature = "incremental-delivery")]
+#[derive(Clone)]
+pub struct Origin {
+    /// Which one it is.
+    pub fragment: Arc<Deferred>,
+    /// How many fields there are from the fragment's object to this one.
+    pub up: u32,
+}
+
+#[cfg(feature = "incremental-delivery")]
+impl Origin {
+    /// The same fragment as an object sees it that is so many fields further down.
+    #[must_use]
+    pub fn down(&self, levels: u32) -> Self {
+        Self {
+            fragment: self.fragment.clone(),
+            up: self.up + levels,
+        }
+    }
+}
+
+/// Which fragments with `@defer` selections are from.
+#[cfg(feature = "incremental-delivery")]
+pub enum Origins {
+    /// They may be from several.
+    Known {
+        /// Those that the object is resolved for. None if it is not for them alone.
+        here: Vec<Origin>,
+        /// The selections in order: up to where each piece goes, and what it is from.
+        /// Without a fragment it is from what the object is resolved for.
+        pieces: Vec<(usize, Option<Origin>)>,
+    },
+    /// It does not matter, as no fragment in there is left for later.
+    AtOnce,
 }
 
 /// Nothing is known of the plan yet, or a field has to be waited for.
@@ -195,6 +318,8 @@ impl Settled {
         Self {
             state: AtomicU8::new(WAITS),
             asked: AtomicU32::new(0),
+            #[cfg(feature = "grow-stack")]
+            nests: false,
         }
     }
 
@@ -292,15 +417,38 @@ impl Made {
             Self::Shared(plan) => Arc::get_mut(plan),
         };
         if let Some(plan) = plan {
-            let nests =
-                |field: &PlannedField| !field.field.node.selection_set.node.items.is_empty();
-            plan.settled.nests = plan.fields.iter().any(nests);
+            plan.find_nests();
         }
         self
     }
 }
 
 impl Plan {
+    /// The labels in [`Later`].
+    #[cfg(feature = "incremental-delivery")]
+    pub fn labels(&self) -> impl Iterator<Item = Option<&str>> {
+        let labels = self.later.iter().flat_map(|later| &later.labels);
+        labels.map(Option::as_deref)
+    }
+
+    /// What comes after the rest of the object.
+    #[cfg(feature = "incremental-delivery")]
+    #[must_use]
+    pub fn groups(&self) -> &[Group] {
+        self.later.as_deref().map_or(&[], |later| &later.groups)
+    }
+
+    #[cfg(feature = "grow-stack")]
+    fn find_nests(&mut self) {
+        let nests = |field: &PlannedField| !field.field.node.selection_set.node.items.is_empty();
+        self.settled.nests = self.fields.iter().any(nests);
+        // The groups are resolved inside of the object too.
+        #[cfg(feature = "incremental-delivery")]
+        {
+            self.settled.nests |= !self.groups().is_empty();
+        }
+    }
+
     /// Whether one of the fields has selections, so that there may be a level more. Known
     /// of each plan that a selection set has.
     #[cfg(feature = "grow-stack")]
@@ -464,6 +612,30 @@ impl Plans {
     /// How many bytes each plan takes here beside itself.
     pub const PLACE: usize = size_of::<Node>();
 
+    /// Without plans, for selections that are not all from one fragment.
+    #[cfg(feature = "incremental-delivery")]
+    #[must_use]
+    pub fn with_origins(origins: Origins) -> Self {
+        Self {
+            first: OnceLock::new(),
+            origins: Some(Arc::new(origins)),
+        }
+    }
+
+    /// Without plans, for selections of which no fragment is left for later.
+    #[cfg(feature = "incremental-delivery")]
+    #[must_use]
+    pub fn at_once() -> Self {
+        Self::with_origins(Origins::AtOnce)
+    }
+
+    /// Which fragments the selections are from, if that is not one.
+    #[cfg(feature = "incremental-delivery")]
+    #[must_use]
+    pub fn origins(&self) -> Option<&Origins> {
+        self.origins.as_deref()
+    }
+
     fn iter(&self) -> impl Iterator<Item = &Plan> {
         let first = self.first.get();
         std::iter::successors(first, |node| node.next.get()).map(|node| &*node.plan)
@@ -527,7 +699,11 @@ impl Plans {
 
 impl Clone for Plans {
     fn clone(&self) -> Self {
-        Self::default()
+        Self {
+            first: OnceLock::new(),
+            #[cfg(feature = "incremental-delivery")]
+            origins: self.origins.clone(),
+        }
     }
 }
 
@@ -561,7 +737,7 @@ mod tests {
             nested_waits: AtomicBool::new(false),
             waits: AtomicU32::new(0),
             #[cfg(feature = "incremental-delivery")]
-            later: Vec::new(),
+            later: None,
         })
     }
 

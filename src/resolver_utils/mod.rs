@@ -4,6 +4,8 @@
 //! How values are resolved, and what the types of a schema implement for it.
 
 mod container;
+#[cfg(feature = "incremental-delivery")]
+mod deferred;
 mod r#enum;
 mod field_return;
 mod fields;
@@ -16,6 +18,8 @@ mod list;
 #[allow(unsafe_code)]
 mod method;
 mod object;
+#[cfg(feature = "incremental-delivery")]
+pub(crate) mod outbox;
 mod output;
 #[allow(unsafe_code)]
 mod pinned;

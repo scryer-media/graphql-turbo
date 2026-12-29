@@ -29,12 +29,15 @@ use std::{
 
 use futures_util::future::BoxFuture;
 
-#[cfg(feature = "incremental-delivery")]
-use crate::resolver_utils::pin;
 use crate::{
     ServerResult, Value,
     context::QueryEnv,
     resolver_utils::{pinned::Pinned, rows::Column},
+};
+#[cfg(feature = "incremental-delivery")]
+use crate::{
+    budget::HeldMemory,
+    resolver_utils::{later::Counted, pin},
 };
 
 /// Says that a future gave its text and is not done. Only [`Waited::text`] gives one.
@@ -315,12 +318,12 @@ pub(crate) struct Rest<P> {
 #[cfg(feature = "incremental-delivery")]
 impl<P> Rest<P> {
     /// The same for a list of different ones.
-    pub(super) fn any<'a>(self) -> Rest<Left<'a>>
+    pub(super) fn any<'a>(self, env: &'a QueryEnv) -> Rest<Left<'a>>
     where
-        P: Into<Left<'a>>,
+        P: Into<AnyLeft<'a>>,
     {
         Rest {
-            future: self.future.into(),
+            future: Left::new(env, self.future.into()),
             _stays: self._stays,
         }
     }
@@ -340,9 +343,8 @@ impl<P: Future + Unpin> Rest<P> {
             let rest = rest.take();
             Poll::Ready(rest.and_then(|rest| rest.announce(cx)))
         });
-        if let Some(mut announced) = announced.await {
-            step_aside().await;
-            poll_fn(|cx| announced.poll_rest(cx)).await;
+        if let Some(announced) = announced.await {
+            announced.run().await;
         }
     }
 
@@ -377,6 +379,12 @@ impl<P: Future + Unpin> Announced<P> {
     /// It is not to be polled again once it is done.
     pub(crate) fn poll_rest(&mut self, cx: &mut Context<'_>) -> Poll<()> {
         Pin::new(&mut self.0).poll(cx).map(drop)
+    }
+
+    /// Goes on with it once the client has what it was told of.
+    pub(super) async fn run(mut self) {
+        step_aside().await;
+        poll_fn(|cx| self.poll_rest(cx)).await;
     }
 }
 
@@ -450,10 +458,11 @@ where
 
     /// What is left once the hooks are done, which made this of the text. It gives the
     /// text to whoever polls the field or the item, for which nothing else is to come: what
-    /// it ends with is not looked at.
+    /// it ends with is not looked at. The future has `boxed` bytes that are not in the one
+    /// of the field or the item.
     // Made here, as the frame that it is awaited in is there while the hooks run.
     #[inline(never)]
-    pub(super) fn goes_on<T>(self, made: &mut ServerResult<T>) -> Option<GoesOn<'e>>
+    pub(super) fn goes_on<T>(self, made: &mut ServerResult<T>, boxed: usize) -> Option<GoesOn<'e>>
     where
         P: Send + 'e,
         T: Text + Send + 'e,
@@ -464,9 +473,10 @@ where
         let rest = future.rest(stays?);
         let text = made.as_mut().ok().filter(|text| !text.is_null())?;
         let text = std::mem::take(text);
-        Some(pin(async move {
+        let rest = async move {
             rest.goes_on(env, text).await;
-        }))
+        };
+        Some(pin(Counted::new(env, boxed, rest)))
     }
 }
 
@@ -508,8 +518,39 @@ where
     }
 }
 
+/// What is left of a request in one place. The request counts its memory as long as it is
+/// there: nobody waits for it, so there may be one for each item of a long list.
+#[cfg(feature = "incremental-delivery")]
+pub(crate) struct Left<'a> {
+    /// Dropped before it is given back.
+    future: AnyLeft<'a>,
+    _memory: HeldMemory<'a>,
+}
+
+#[cfg(feature = "incremental-delivery")]
+impl<'a> Left<'a> {
+    /// It is in a list with others, which may have room for twice as many, and goes from one
+    /// to the next.
+    const PLACE: usize = 3 * size_of::<Self>();
+
+    fn new(env: &'a QueryEnv, mut future: AnyLeft<'a>) -> Self {
+        let _memory = env.requested().hold_all(future.size() + Self::PLACE);
+        Self { future, _memory }
+    }
+}
+
+#[cfg(feature = "incremental-delivery")]
+impl Future for Left<'_> {
+    type Output = ();
+
+    #[inline]
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        Pin::new(&mut self.future).poll(cx)
+    }
+}
+
 /// Any future that may be left, of which only what it sends matters.
-pub(crate) enum Left<'a> {
+pub(crate) enum AnyLeft<'a> {
     Value(Pinned<dyn Future<Output = ServerResult<Value>> + Send + 'a>),
     Field(Pinned<dyn Future<Output = ServerResult<Option<Value>>> + Send + 'a>),
     Entity(BoxFuture<'a, ServerResult<Value>>),
@@ -519,7 +560,21 @@ pub(crate) enum Left<'a> {
     Part(Pinned<dyn Future<Output = ()> + Send + 'a>),
 }
 
-impl Future for Left<'_> {
+#[cfg(feature = "incremental-delivery")]
+impl AnyLeft<'_> {
+    /// How much memory it takes itself.
+    fn size(&mut self) -> usize {
+        match self {
+            Self::Value(future) => size_of_val(&*future.as_mut()),
+            Self::Field(future) => size_of_val(&*future.as_mut()),
+            Self::Entity(future) => size_of_val(&**future),
+            Self::Column(future) => size_of_val(&**future),
+            Self::Part(future) => size_of_val(&*future.as_mut()),
+        }
+    }
+}
+
+impl Future for AnyLeft<'_> {
     type Output = ();
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
@@ -537,30 +592,35 @@ impl Future for Left<'_> {
 #[cfg(feature = "incremental-delivery")]
 impl<'a> Announced<Left<'a>> {
     /// For a part that the client was told of already.
-    pub(super) const fn part(part: Pinned<dyn Future<Output = ()> + Send + 'a>) -> Self {
-        Self(Left::Part(part))
+    pub(super) fn part(
+        env: &'a QueryEnv,
+        part: Pinned<dyn Future<Output = ()> + Send + 'a>,
+    ) -> Self {
+        Self(Left::new(env, AnyLeft::Part(part)))
     }
 }
 
-impl<'a> From<Pinned<dyn Future<Output = ServerResult<Value>> + Send + 'a>> for Left<'a> {
+impl<'a> From<Pinned<dyn Future<Output = ServerResult<Value>> + Send + 'a>> for AnyLeft<'a> {
     fn from(future: Pinned<dyn Future<Output = ServerResult<Value>> + Send + 'a>) -> Self {
         Self::Value(future)
     }
 }
 
-impl<'a> From<Pinned<dyn Future<Output = ServerResult<Option<Value>>> + Send + 'a>> for Left<'a> {
+impl<'a> From<Pinned<dyn Future<Output = ServerResult<Option<Value>>> + Send + 'a>>
+    for AnyLeft<'a>
+{
     fn from(future: Pinned<dyn Future<Output = ServerResult<Option<Value>>> + Send + 'a>) -> Self {
         Self::Field(future)
     }
 }
 
-impl<'a> From<BoxFuture<'a, ServerResult<Value>>> for Left<'a> {
+impl<'a> From<BoxFuture<'a, ServerResult<Value>>> for AnyLeft<'a> {
     fn from(future: BoxFuture<'a, ServerResult<Value>>) -> Self {
         Self::Entity(future)
     }
 }
 
-impl<'a> From<BoxFuture<'a, Column>> for Left<'a> {
+impl<'a> From<BoxFuture<'a, Column>> for AnyLeft<'a> {
     fn from(future: BoxFuture<'a, Column>) -> Self {
         Self::Column(future)
     }
@@ -594,15 +654,15 @@ impl<'a, K> Rests<'a, K> {
         }
     }
 
-    pub(crate) fn push<P: Into<Left<'a>>>(&mut self, key: K, rest: Rest<P>) {
+    pub(crate) fn push<P: Into<AnyLeft<'a>>>(&mut self, env: &'a QueryEnv, key: K, rest: Rest<P>) {
         #[cfg(feature = "incremental-delivery")]
         self.all
             .get_or_insert_with(|| Box::new(All(Vec::new())))
             .0
-            .push((key, rest.any()));
+            .push((key, rest.any(env)));
         #[cfg(not(feature = "incremental-delivery"))]
         {
-            let _ = key;
+            let _ = (env, key);
             match rest._stays {}
         }
     }

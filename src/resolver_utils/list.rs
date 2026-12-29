@@ -46,9 +46,9 @@ use crate::{
 #[cfg(feature = "incremental-delivery")]
 use crate::{
     QueryEnv,
-    delivery::PartContent,
     resolver_utils::{
-        later::{Due, Later, Settled, Streamed, response_of, stay_list},
+        later::{Counted, Later, Streamed, in_part, response_of, stay_list},
+        outbox::{DueStream, Settled},
         stage::{Left, Rest, Until, may_have_text},
     },
 };
@@ -203,7 +203,7 @@ impl<'a> ToldItems<'a> {
             let of_schema = ctx.query_env.extensions.create_context();
             let result = self.through_extensions(ctx, path_node, field, &of_schema, &mut work);
             let mut result = self.end(result.await, ctx);
-            if let Some(rest) = work.goes_on(&mut result) {
+            if let Some(rest) = work.goes_on(&mut result, 0) {
                 rest.await;
             }
             result
@@ -638,7 +638,8 @@ impl<'a> ItemTexts<'a> {
         let is_beside = !self.after.is_empty();
         self.add(value?).map_err(|err| *err)?;
         let number = is_beside.then(|| self.passed + self.after.len() - 1);
-        self.kept.push(number, future.rest(stays));
+        self.kept
+            .push(self.scope.query_env, number, future.rest(stays));
         Ok(None)
     }
 
@@ -663,7 +664,9 @@ impl<'a> ItemTexts<'a> {
             items: 0,
         });
         if let Item::Waiting(future) = std::mem::replace(&mut self.after[at], empty) {
-            self.kept.push(Some(self.passed + at), future.rest(stays));
+            let rest = future.rest(stays);
+            self.kept
+                .push(self.scope.query_env, Some(self.passed + at), rest);
         }
     }
 
@@ -763,6 +766,7 @@ pub(super) async fn resolve_items<'a>(
     field: &'a Positioned<Field>,
     about: About<'a>,
 ) -> ServerResult<Value> {
+    let mut items_told = None;
     #[cfg(feature = "incremental-delivery")]
     let mut streamed = Streamed::begin(
         ctx.query_env,
@@ -771,7 +775,6 @@ pub(super) async fn resolve_items<'a>(
         &mut items,
     );
     let extensions = &ctx.query_env.extensions;
-    let mut items_told = None;
     // Whether extensions are told of the items, or of what is in them.
     let hooks = extensions.has_resolve_hooks() && {
         let told = about.told.filter(|told| extensions.tells(told.unwanted));
@@ -881,38 +884,58 @@ fn stay<'a>(
         room: Room::new(1, all.len()),
         ..*texts
     };
-    Some(Box::pin(async move { go_on(value?, next, streamed).await }))
+    let env = texts.ctx.query_env;
+    let rest = go_on(value, next, streamed);
+    Some(Box::pin(Counted::new(env, 0, rest)))
 }
 
 #[cfg(feature = "incremental-delivery")]
 async fn go_on<'a>(
-    value: Value,
-    texts: ItemTexts<'a>,
+    value: ServerResult<Value>,
+    mut texts: ItemTexts<'a>,
     streamed: Option<Box<Streamed<'a>>>,
 ) -> ServerResult<Value> {
+    let mut later = left_of(&mut texts);
+    let due = stay_list(texts.ctx, value?, streamed.as_deref(), &mut later).await;
+    // Each of these is polled with little else on the stack: what is in it may be as deep as
+    // the query.
+    if let (Some(streamed), Some(due)) = (streamed, due) {
+        send_items(&mut texts, &streamed, due, &mut later).await;
+    } else {
+        poll_fn(|cx| later.poll(cx)).await;
+    }
+    Ok(Value::Null)
+}
+
+/// What is left of the items that are in the text.
+#[cfg(feature = "incremental-delivery")]
+#[inline(never)]
+fn left_of<'a>(texts: &mut ItemTexts<'a>) -> Later<'a> {
+    let mut later = Later::new(texts.ctx.query_env, Siblings::Items);
+    let kept = std::mem::take(&mut texts.kept);
+    kept.into_all().for_each(|(_, item)| later.add(item));
+    later
+}
+
+/// Sends the items of a stream, and goes on with what is left of the list.
+#[cfg(feature = "incremental-delivery")]
+async fn send_items<'a>(
+    texts: &mut ItemTexts<'a>,
+    streamed: &Streamed<'a>,
+    due: DueStream<'a>,
+    later: &mut Later<'a>,
+) {
     let ItemTexts {
         all,
         ctx,
         field,
         told,
         hooks,
-        kept,
         ..
-    } = texts;
-    let mut later = Later::new(ctx.query_env, Siblings::Items);
-    kept.into_all().for_each(|(_, item)| later.add(item));
-    let due = stay_list(ctx, value, streamed.as_deref(), &mut later).await;
-    let (Some(streamed), Some(due)) = (streamed, due) else {
-        poll_fn(|cx| later.poll(cx)).await;
-        return Ok(Value::Null);
-    };
+    } = *texts;
     // The errors of these are not those of the response.
     let env = ctx.query_env.part();
-    let ctx = ContextSelectionSet {
-        query_env: &env,
-        ..ctx.clone()
-    };
-    let ctx = &ctx;
+    let ctx = &in_part(ctx, &env);
     let scope = WriteScope::new(ctx);
     let first = streamed.initial;
     let texts = ItemTexts {
@@ -959,7 +982,6 @@ async fn go_on<'a>(
         }
     })
     .await;
-    Ok(Value::Null)
 }
 
 #[cfg(feature = "incremental-delivery")]
@@ -1056,10 +1078,10 @@ impl<'a> Streaming<'a> {
     fn poll<'d>(
         &mut self,
         env: &QueryEnv,
-        due: Due<'d>,
+        due: DueStream<'d>,
         later: &mut Later<'a>,
         cx: &mut Context<'_>,
-    ) -> Option<Due<'d>> {
+    ) -> Option<DueStream<'d>> {
         let polled = self.level.poll(cx, &env.limits, &mut self.items);
         let ended = self.items.end(polled);
         let Settled::Sent(due) = self.send(env, due, later, cx) else {
@@ -1079,7 +1101,7 @@ impl<'a> Streaming<'a> {
     fn send<'d>(
         &mut self,
         env: &QueryEnv,
-        due: Due<'d>,
+        due: DueStream<'d>,
         later: &mut Later<'a>,
         cx: &mut Context<'_>,
     ) -> Settled<'d> {
@@ -1093,22 +1115,24 @@ impl<'a> Streaming<'a> {
         texts.in_text = 0;
         env.meter().add_bytes(AROUND);
         let response = response_of(env, Ok(out.finish()));
-        let Settled::Sent(due) = due.settle(PartContent::items, response) else {
+        let Settled::Sent(due) = due.settle(response) else {
             return Settled::Refused;
         };
         let passed = texts.passed;
         for (number, item) in std::mem::take(&mut texts.kept).into_all() {
             self.kept.entry(number).or_default().push(item);
         }
-        while let Some(first) = self.kept.first_entry()
-            && first.key().is_none_or(|number| number < passed)
-        {
-            for item in first.remove() {
-                if let Some(told) = item.announce(cx) {
-                    later.add_told(told);
+        due.within(|| {
+            while let Some(first) = self.kept.first_entry()
+                && first.key().is_none_or(|number| number < passed)
+            {
+                for item in first.remove() {
+                    if let Some(told) = item.announce(cx) {
+                        later.add_told(told);
+                    }
                 }
             }
-        }
+        });
         Settled::Sent(due)
     }
 }
