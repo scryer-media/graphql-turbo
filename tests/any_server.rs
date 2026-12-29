@@ -865,6 +865,20 @@ async fn text(response: HttpResponse<ResponseBody>) -> String {
     String::from_utf8(body).unwrap()
 }
 
+const PREFLIGHT: (&str, &str) = ("x-graphql-turbo-preflight", "1");
+
+#[cfg(feature = "multipart")]
+#[tokio::test(start_paused = true)]
+async fn a_form_has_its_response() {
+    let body = "--x\r\ncontent-disposition: form-data; name=\"operations\"\r\n\r\n\
+        {\"query\":\"{ who }\"}\r\n\
+        --x\r\ncontent-disposition: form-data; name=\"map\"\r\n\r\n{}\r\n--x--\r\n";
+    let form = ("content-type", "multipart/form-data; boundary=x");
+    let response = ask(&head("POST", "", [form, PREFLIGHT]), body).await;
+    assert_eq!(response.status(), 200);
+    assert_eq!(text(response).await, r#"{"data":{"who":"a -"}}"#);
+}
+
 #[tokio::test(start_paused = true)]
 async fn requests_have_their_response() {
     const JSON: (&str, &str) = ("content-type", "application/json");
@@ -872,15 +886,10 @@ async fn requests_have_their_response() {
         "accept",
         r#"multipart/mixed;boundary="graphql";subscriptionSpec="1.0""#,
     );
-    const PREFLIGHT: (&str, &str) = ("x-graphql-turbo-preflight", "1");
     let who = r#"{"query":"{ who }"}"#;
     let list = format!("[{who},{who}]");
     let answer = r#"{"data":{"who":"a -"}}"#;
     let both = format!("[{answer},{answer}]");
-    let multipart = "--x\r\ncontent-disposition: form-data; name=\"operations\"\r\n\r\n\
-        {\"query\":\"{ who }\"}\r\n\
-        --x\r\ncontent-disposition: form-data; name=\"map\"\r\n\r\n{}\r\n--x--\r\n";
-    let form = ("content-type", "multipart/form-data; boundary=x");
     let none = ("x-other", "");
     for (head, body, status, expected) in [
         (
@@ -891,7 +900,6 @@ async fn requests_have_their_response() {
         ),
         (head("POST", "", [JSON, none]), who, 200, answer),
         (head("POST", "", [JSON, none]), &list, 200, &both),
-        (head("POST", "", [form, PREFLIGHT]), multipart, 200, answer),
     ] {
         let response = ask(&head, body).await;
         assert_eq!(response.status(), status, "{head:?}");
