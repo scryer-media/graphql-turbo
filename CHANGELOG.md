@@ -2648,6 +2648,8 @@ Documents that are read differently:
   optimizations, as a server is built, and is a check of CI.
 - `cargo xtask ci miri` runs the tests of the modules with `unsafe` code in Miri,
   and is a check of CI.
+- The limits and defaults that the book states, in both languages, are compared with the
+  code by a test. The rows for the `map` of an upload are with `MultipartOptions` now.
 - The book is a site made with Astro and Starlight, in `docs/`, with a search, in place
   of two mdBooks. `cargo xtask ci docs` runs its examples and builds it, and is a check
   of CI. A link in it to a page or a heading that is not there fails the build.

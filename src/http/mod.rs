@@ -6,6 +6,8 @@
 
 mod accept;
 mod body;
+#[cfg(test)]
+mod book;
 mod condition;
 mod exchange;
 mod format;
