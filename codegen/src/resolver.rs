@@ -28,7 +28,8 @@ use crate::{
     utils::{
         GeneratorResult, InputArg, Named, Names, Text, allow_async, converted_number, default_text,
         extract_input_args, gen_complexity, gen_directive_calls, generate_default, get_cfg_attrs,
-        get_rustdoc, is_context, parse_graphql_attrs, quiet, schema_type, ungrouped,
+        get_rustdoc, is_context, parse_graphql_attrs, quiet, refuse_arguments, schema_type,
+        ungrouped,
     },
     wait,
 };
@@ -166,6 +167,8 @@ pub struct Resolvers<'a> {
     pub rename_args: Option<RenameRule>,
     /// Whether it is a `ComplexObject`, whose fields go to a list.
     pub complex: bool,
+    /// The guard that is for all fields.
+    pub guard: Option<&'a Expr>,
     pub names: Names,
     pub table: Table,
     /// What was read, for an object that needs code to register itself.
@@ -292,6 +295,7 @@ impl Resolvers<'_> {
             false => None,
         };
         let args = extract_input_args(crate_name, method)?;
+        refuse_arguments(self.guard, &method.sig.ident, &args)?;
         if let Some(objects) = objects {
             method.sig.inputs[0] = objects;
             allow_async(method);

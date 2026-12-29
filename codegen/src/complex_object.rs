@@ -40,6 +40,7 @@ pub fn generate(
         rename_fields: object_args.rename_fields,
         rename_args: object_args.rename_args,
         complex: true,
+        guard: object_args.guard.as_ref(),
         names: Names::of(Named::Field),
         table: Table::of_complex(&crate_name, mode),
         fields: Vec::new(),

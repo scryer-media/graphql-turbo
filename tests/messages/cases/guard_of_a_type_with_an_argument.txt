@@ -1,0 +1,4 @@
+#[Object(guard = Below(first))] @ first
+
+The guard of a whole type cannot use the argument `first`, as it is asked before the arguments are read
+Put this guard on the field `rows`: `#[graphql(guard = "...")]`

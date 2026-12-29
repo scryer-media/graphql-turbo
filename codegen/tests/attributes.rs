@@ -353,6 +353,45 @@ fn arguments_without_a_use() {
     );
 }
 
+/// It is asked before the arguments of a field are read. What only has the name of one is
+/// no use of it.
+#[test]
+fn the_guard_of_a_type_uses_no_arguments() {
+    let item =
+        "impl A { #[graphql(guard = \"Below(most)\")] async fn a(&self, most: i32) -> i32 { 0 } }";
+    let entity = "impl A { #[graphql(entity)] async fn a(&self, most: i32) -> A { A } }";
+    let expected = "The guard of a whole type cannot use the argument `most`, as it is asked \
+        before the arguments are read. Put this guard on the field `a`: `#[graphql(guard = \"...\")]`.";
+    let kinds = [
+        (MacroKind::Object, item),
+        (MacroKind::Object, entity),
+        (MacroKind::ComplexObject, item),
+        (MacroKind::Subscription, item),
+    ];
+    for (kind, item) in kinds {
+        for guard in [
+            "Below(most)",
+            "Admin.and(Below(most + 1))",
+            "Below { of: most }",
+            "A(&most)",
+        ] {
+            let found = errors(kind, &format!("guard = \"{guard}\""), item);
+            assert_eq!(found, [expected], "{kind:?}: {guard}");
+        }
+        for guard in [
+            "most",
+            "Below(self.most)",
+            "Below(limits::most)",
+            "most(1)",
+            "Below { most: 1 }",
+            "by(|most| most > 1)",
+        ] {
+            let found = errors(kind, &format!("guard = \"{guard}\""), item);
+            assert_eq!(found, [""; 0], "{kind:?}: {guard}");
+        }
+    }
+}
+
 /// It is no field of the schema, and its arguments are none either.
 #[test]
 fn arguments_of_an_entity_resolver() {

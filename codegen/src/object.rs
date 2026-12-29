@@ -19,8 +19,8 @@ use crate::{
     utils::{
         GeneratorResult, Named, Names, Text, allow_async, allow_signatures, extract_input_args,
         gen_directive_calls, get_cfg_attrs, get_crate_path, get_rustdoc, get_type_path_and_name,
-        is_trait_object, parse_graphql_attrs, quiet, remove_graphql_attrs, some_text, type_name_of,
-        without_parameters,
+        is_trait_object, parse_graphql_attrs, quiet, refuse_arguments, remove_graphql_attrs,
+        some_text, type_name_of, without_parameters,
     },
 };
 
@@ -78,6 +78,7 @@ pub fn generate(
         rename_fields: object_args.rename_fields,
         rename_args: object_args.rename_args,
         complex: false,
+        guard: object_args.guard.as_ref(),
         names: Names::of(Named::Field),
         table: Table::new(&crate_name, mode),
         fields: Vec::new(),
@@ -113,6 +114,7 @@ pub fn generate(
 
                 allow_async(method);
                 let args = extract_input_args(&crate_name, method)?;
+                refuse_arguments(object_args.guard.as_ref(), &method.sig.ident, &args)?;
 
                 let ty = output_type(&method.sig)?;
 

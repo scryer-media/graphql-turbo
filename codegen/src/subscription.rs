@@ -21,8 +21,8 @@ use crate::{
     utils::{
         GeneratorResult, Named, Names, allow_async, allow_signatures, description_if_any,
         extract_input_args, gen_complexity, gen_directive_calls, get_cfg_attrs, get_crate_path,
-        get_rustdoc, get_type_path_and_name, mentions, parse_graphql_attrs, remove_graphql_attrs,
-        some_text, type_name_of, without_lifetimes,
+        get_rustdoc, get_type_path_and_name, mentions, parse_graphql_attrs, refuse_arguments,
+        remove_graphql_attrs, some_text, type_name_of, without_lifetimes,
     },
 };
 
@@ -110,6 +110,7 @@ pub fn generate(
 
             allow_async(method);
             let args = extract_input_args(&crate_name, method)?;
+            refuse_arguments(subscription_args.guard.as_ref(), &ident, &args)?;
             let arguments = Arguments::new(
                 &crate_name,
                 &args,
