@@ -363,6 +363,9 @@ fn entities(ctx: ResolverContext<'_>) -> FieldFuture<'_> {
         let mut nodes = Vec::new();
         for representation in ctx.args.try_get("representations")?.list()?.iter() {
             let representation = representation.object()?;
+            if representation.try_get("__typename")?.string()? != "Node" {
+                return Err("only nodes have a key".into());
+            }
             let id: i32 = representation.try_get("id")?.string()?.parse()?;
             nodes.push(FieldValue::owned_any(id).with_type("Node"));
         }

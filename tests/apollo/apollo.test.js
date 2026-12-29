@@ -2,7 +2,9 @@
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
 // Whether Apollo Client and the servers of the integrations understand each other: queries,
-// mutations, subscriptions and files over HTTP, all but files over WebSockets, and the answers in parts of `@defer` and `@stream`.
+// mutations, subscriptions and files over HTTP, all but files over WebSockets, and the
+// answers in parts of `@defer` and `@stream`. With them go batches, hashes in place of
+// queries, pages, variables of each kind, and requests above a limit.
 //
 // To run it, from anywhere in the repository, with Node 24 or later:
 //
@@ -26,13 +28,16 @@ import { after, afterEach, before, describe, test } from "node:test";
 
 import { clientBehaviour } from "./cases/client.js";
 import { errors } from "./cases/errors.js";
+import { exchange } from "./cases/exchange.js";
 import { forms } from "./cases/forms.js";
 import { incrementalKeepalive, withHalfClosed, withoutParts } from "./cases/keepalive.js";
 import { http2, http2Parts } from "./cases/http2.js";
+import { limits } from "./cases/limits.js";
 import { order } from "./cases/order.js";
 import { subscriptions } from "./cases/subscriptions.js";
 import { text } from "./cases/text.js";
 import { uploadBytes, uploads, uploadsInParts } from "./cases/uploads.js";
+import { values } from "./cases/values.js";
 import { webSockets, webSocketsWhole } from "./cases/websockets.js";
 import { startClock, stopClock } from "./clock.js";
 import { Program, Server, build } from "./server.js";
@@ -47,7 +52,7 @@ const SERVERS = [
 
 const ALWAYS = [subscriptions, uploads];
 // Not again over HTTP/2.
-const HTTP1 = [uploadBytes, webSockets];
+const HTTP1 = [uploadBytes, webSockets, exchange, limits, values];
 const INCREMENTAL = [
   ...[forms, order, errors, text, clientBehaviour],
   ...[incrementalKeepalive, uploadsInParts],

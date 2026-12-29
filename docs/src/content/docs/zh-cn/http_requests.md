@@ -38,6 +38,8 @@ let options = RequestOptions::default()
 
 发送 JSON 请求数组会得到响应数组。批次中的各个请求可以并发执行，变更也一样。有顺序要求的写入应放在[同一个变更](query_and_mutation.md)的顶层字段中，或等待上一个响应后再发送下一个请求。除非整个批次被拒绝，否则批量请求通常返回 200。设置 `allow_batch(false)` 可以拒绝所有批量请求。
 
+整个批次被拒绝时，响应是一个带有 `errors` 的对象，而不是数组。此时 Apollo Client 的 `BatchHttpLink` 只会报告长度不一致，其错误中没有错误代码。请让它的 `batchMax`（默认 10）不大于 `max_batch_size`。
+
 ## 状态和内容类型
 
 已完成的操作即使有字段失败也会返回 200。请检查响应体中的 `errors`。在执行前被拒绝或因超限而中止的请求可能返回其他状态码。

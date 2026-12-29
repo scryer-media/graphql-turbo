@@ -199,13 +199,14 @@ impl Query {
         }))
     }
 
-    async fn page(&self, first: i32, after: Option<i32>) -> Connection<i32, Node> {
-        let start = after.unwrap_or(0).clamp(0, IN_PAGES);
+    async fn page(&self, first: i32, after: Option<String>) -> Result<Connection<i32, Node>> {
+        let after = after.map_or(Ok(0), |after| after.parse::<i32>())?;
+        let start = after.clamp(0, IN_PAGES);
         let end = start.saturating_add(first.max(0)).min(IN_PAGES);
         let mut page = Connection::new(start > 0, end < IN_PAGES);
         page.edges
             .extend((start + 1..=end).map(|n| Edge::new(n, Node(n))));
-        page
+        Ok(page)
     }
 
     async fn describe(&self, everything: Everything) -> String {

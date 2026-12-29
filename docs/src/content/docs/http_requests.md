@@ -38,6 +38,8 @@ let options = RequestOptions::default()
 
 Send a JSON array of requests to receive an array of responses. Requests in the batch can run concurrently, including mutations. For ordered writes, use top-level fields in [one mutation](query_and_mutation.md) or wait for one response before sending the next request. A batch normally returns 200 unless rejected as a whole. Set `allow_batch(false)` to reject all batches.
 
+The answer to a batch that is rejected as a whole is one object with `errors`, not an array. The `BatchHttpLink` of Apollo Client then reports that the lengths differ, and its error does not have the code. Keep its `batchMax`, which is 10 by default, no larger than `max_batch_size`.
+
 ## Status and content type
 
 A completed operation returns 200 even if some fields failed. Check `errors` in the body. A request rejected before execution or stopped by a limit can have a different status.
