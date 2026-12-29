@@ -82,6 +82,9 @@ pub struct Request {
     /// Whether the client takes more than one response to a query or a mutation. Without it,
     /// what `@defer` and `@stream` leave for later is in the only one. Off by default.
     ///
+    /// A subscription has events, and no parts. With this it is refused, with
+    /// [`OperationNotSupported`](crate::ErrorCode::OperationNotSupported).
+    ///
     /// It is for `execute_stream`. [`Schema::execute`](crate::Schema::execute) and its like
     /// give one response to each request.
     #[cfg(feature = "incremental-delivery")]

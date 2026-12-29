@@ -685,7 +685,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   mutations, after a draft of the specification. For a request with
   `Request::accept_parts`, `Schema::execute_stream` gives a response for what is there
   first, and more for the rest. `Response::delivery` says which parts come later, what came
-  of them and whether there is another response. Every other request has all of the answer in
+  of them and whether there is another response. A subscription with `accept_parts` is refused with
+  `OPERATION_NOT_SUPPORTED`. Every other request has all of the answer in
   one response, as if the directives were not there: that is so for `Schema::execute`,
   `execute_batch` and the responses over HTTP and WebSockets. `Response::is_ok` is false if a
   part in the response has an error, and `Response::into_result` gives the errors of the
