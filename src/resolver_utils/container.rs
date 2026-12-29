@@ -1,19 +1,26 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
-use std::{any::Any, borrow::Cow, future::Future, pin::Pin, sync::atomic::AtomicU64};
+use std::{
+    any::Any,
+    borrow::Cow,
+    future::{Future, poll_fn},
+    pin::{Pin, pin as pin_here},
+    sync::atomic::AtomicU64,
+    task::Poll,
+};
 
 #[cfg(feature = "dynamic-schema")]
 use crate::dynamic::NamedObject;
 use crate::{
     Context, ContextBase, ContextSelectionSet, ErrorCode, Name, Positioned, ServerError,
     ServerResult, Value,
-    extensions::{ResolveFut, ResolveInfo},
+    extensions::{ExtensionContext, NextFuture, ResolveFut, ResolveInfo},
     hash::{HashMap, IndexMap},
     merged_fields::differing,
     parser::types::{
         Field,
-        plan::{PlannedField, Source},
+        plan::{PlannedField, QueryField, Source},
     },
     resolver_utils::{
         HeldColumns, HeldObject,
@@ -931,13 +938,8 @@ pub(super) fn resolve_field<'a>(
     if tells || !planned.field.node.directives.is_empty() {
         return Staged::new(pin(async move {
             let told = tells.then(|| told_of(&ctx, planned, way)).flatten();
-            let future = Box::pin(run_field(
-                object,
-                planned,
-                way,
-                &ctx,
-                About::of(planned, told.as_ref()),
-            ));
+            let about = About::of(planned, told.as_ref());
+            let future = run_on_heap(object, planned, way, &ctx, about);
             let mut future = Until::new(ctx.query_env, future);
             let hooks =
                 resolve_field_with_hooks(&ctx, way.type_name, &planned.unwanted, &mut future);
@@ -987,6 +989,26 @@ fn told_of<'a>(ctx: &Context<'a>, planned: &PlannedField, way: Way<'_>) -> Optio
     })
 }
 
+/// Polls a future in a frame of its own, which is gone when it is ready.
+#[inline(never)]
+fn polled<F: Future>(future: Pin<&mut F>, cx: &mut std::task::Context<'_>) -> Poll<F::Output> {
+    future.poll(cx)
+}
+
+/// [`run_field`] for what goes around it. This is apart so that the future is not on the
+/// stack below the field: the frame that makes it has room for all of it, and the frames of
+/// fields inside of each other are on the stack together.
+#[inline(never)]
+fn run_on_heap<'a>(
+    object: ObjectRef<'a>,
+    planned: &'a PlannedField,
+    way: Way<'a>,
+    ctx: &'a Context<'a>,
+    about: About<'a>,
+) -> Pin<Box<impl Future<Output = ServerResult<Option<Value>>> + Send + 'a>> {
+    Box::pin(run_field(object, planned, way, ctx, about))
+}
+
 async fn run_field<'a>(
     object: ObjectRef<'a>,
     planned: &'a PlannedField,
@@ -994,7 +1016,8 @@ async fn run_field<'a>(
     ctx: &'a Context<'a>,
     about: About<'a>,
 ) -> ServerResult<Option<Value>> {
-    match std::pin::pin!(call_field(object, planned, way, ctx, about)).await {
+    let mut call = pin_here!(call_field(object, planned, way, ctx, about));
+    match poll_fn(|cx| polled(call.as_mut(), cx)).await {
         Ok(Called::Done(value)) => return Ok(value),
         Ok(Called::Returned(returned, batch)) => resolve_called!(returned, batch, ctx, about),
         Err(err) => Err(err),
@@ -1023,7 +1046,7 @@ async fn call_field<'a>(
         Source::Unknown => return Ok(Called::Done(None)),
         Source::Conflict(difference) => return Err(differing(&planned.field, difference)),
         Source::OfQuery(field) => {
-            let value = Box::pin(resolve_query_field(object, ctx, field, about)).await?;
+            let value = query_field_on_heap(object, ctx, field, about).await?;
             return Ok(Called::Done(Some(value)));
         }
         Source::Typename => return Ok(Called::Done(Some(Value::from(way.type_name)))),
@@ -1037,6 +1060,18 @@ async fn call_field<'a>(
     };
     let returned = call_slot(part, found, slot, planned.guard, ctx).await?;
     Ok(Called::Returned(returned, matches!(found, Found::Batch)))
+}
+
+/// [`resolve_query_field`], which only the query root has, so that nothing of it is on the
+/// stack for the other fields.
+#[inline(never)]
+fn query_field_on_heap<'a>(
+    object: ObjectRef<'a>,
+    ctx: &'a Context<'a>,
+    field: QueryField,
+    about: About<'a>,
+) -> Pin<Box<dyn Future<Output = ServerResult<Value>> + Send + 'a>> {
+    Box::pin(resolve_query_field(object, ctx, field, about))
 }
 
 /// Calls what gives the field at a slot. Every guard of a field that is not resolved
@@ -1176,6 +1211,7 @@ pub(crate) fn resolve_entity<'a>(
 }
 
 /// Resolves a value with the selection set of its field.
+#[inline(never)] // Its future would be on the stack below what is in it.
 pub(crate) fn resolve_output<'a>(
     value: &'a dyn Viewed,
     ctx: &'a ContextSelectionSet<'a>,
@@ -1204,15 +1240,6 @@ async fn resolve_field_with_hooks(
     };
     let is_for_introspection = ctx_field.is_for_introspection;
     let unwanted = extensions.unwanted(known, type_name, meta.name(), is_for_introspection);
-    let resolve_info = ResolveInfo {
-        path_node: ctx_field.path_node.as_ref().unwrap(),
-        parent_type: type_name,
-        return_type: meta.ty(),
-        name: field.node.name.node.as_str(),
-        alias: field.node.alias.as_ref().map(|alias| alias.node.as_str()),
-        is_for_introspection,
-        field: &field.node,
-    };
     let told = extensions.create_context();
     let mut inside;
     let resolve_fut: ResolveFut<'_> = if field.node.directives.is_empty() {
@@ -1221,9 +1248,40 @@ async fn resolve_field_with_hooks(
         inside = in_directives(ctx_field, resolve_fut)?;
         &mut inside
     };
-    extensions
-        .resolve(&told, unwanted, resolve_info, resolve_fut)
-        .await
+    through_extensions(
+        ctx_field,
+        type_name,
+        meta.ty(),
+        &told,
+        unwanted,
+        resolve_fut,
+    )
+    .await
+}
+
+/// Has the extensions resolve a field. What they are told of it is made here, so that it is
+/// not on the stack below the field.
+#[inline(never)]
+fn through_extensions<'a>(
+    ctx_field: &'a Context<'a>,
+    parent_type: &'a str,
+    return_type: &'a str,
+    told: &'a ExtensionContext<'a>,
+    unwanted: u32,
+    resolve_fut: ResolveFut<'a>,
+) -> NextFuture<'a, ServerResult<Option<Value>>> {
+    let field = &ctx_field.item.node;
+    let info = ResolveInfo {
+        path_node: ctx_field.path_node.as_ref().unwrap(),
+        parent_type,
+        return_type,
+        name: field.name.node.as_str(),
+        alias: field.alias.as_ref().map(|alias| alias.node.as_str()),
+        is_for_introspection: ctx_field.is_for_introspection,
+        field,
+    };
+    let extensions = &ctx_field.query_env.extensions;
+    extensions.resolve(told, unwanted, info, resolve_fut)
 }
 
 /// Runs an event of a subscription through the request's extensions and the custom

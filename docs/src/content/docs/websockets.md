@@ -145,6 +145,13 @@ With [`LimitMode::SafeMax`](limits.md#the-safe-maximum) a connection has 10,000 
 
 An operation of the client has an `id` of at most 1,024 bytes. A message has the limits `max_json_size` and `max_json_values` of a [request](limits.md#requests-over-http), and the operation those of the schema.
 
+The operations of a connection also share two limits of the schema while they run. Neither refuses an operation or changes a response:
+
+- [`limit_waiting`](limits.md#the-schema), 2,048 by default, is for the fields and items of all of them that wait at once. An operation can always have 16 that wait, or `limit_waiting` divided by `max_operations` if that is less, whatever the others do. The 128 MiB that waiting objects take before others do with less are for all operations too.
+- [`limit_response_bytes`](limits.md#the-schema), 64 MiB by default, is for their responses that are not finished, together. Once these are as long, only the operation that got them there goes on until its response is sent or the client ends it. Then the others do.
+
+An idle subscription has no part in either. What an operation has counted there is free again as soon as its response is there or it ends.
+
 ### The size of a message
 
 A client sends a message as one frame or as several. **A message that is sent as one frame has at most 1 MiB by default. A message of several frames can have `max_json_size`, which is 16 MiB.** A client that sends more in one frame is disconnected.

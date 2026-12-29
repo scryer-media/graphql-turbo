@@ -25,6 +25,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Option`, and `create_fake_subscription_type` is gone.
 - An interface or a subscription of a dynamic schema with more than 65,535 fields is the
   error `SchemaError::TooManyFields`, as an object is.
+- `process_with` and `validator` on an argument of a `#[TypeDirective]` do what they say, and
+  did nothing before. A value that a validator refuses is the error
+  `SchemaError::InvalidDirectiveArgument` where the directive is applied, and with `secret`
+  the error does not show the value.
+- Two arguments of one name, and `key` on an argument, are compile errors for `#[Directive]`
+  and `#[TypeDirective]`, as they are for a resolver.
 - `registry::MetaType::scalar` is gone. `registry::ScalarParts { .. }.build()` makes the
   same, with a name for each part.
 - The extensions `Logger`, `Tracing` and `OpenTelemetry` have one type for what they tell,
@@ -344,9 +350,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     response. It was left out.
   - An object with more than 65,535 fields is the new error `SchemaError::TooManyFields` of
     `finish`.
+- The validation and the fields say the same about a value that does not fit its type:
+  - A number that is no `Int` is `expected type "Int": Only integers from -2147483648 to
+    2147483647 are accepted.` or `expected type "Int": Only integers of up to 64 bits are
+    accepted.` It was `expected type "Int", which is from -2147483648 to 2147483647`, and no
+    more than `expected type "Int"` for a number like 1.5. A field said `Invalid number` for
+    that.
+  - With `ValidationMode::Fast`, a name that an enum does not have is `Failed to parse "Side":
+    enumeration type "Side" does not contain the value "UP"`. A `OneofObject` with none or
+    several of its fields is `Failed to parse "By": Oneof input objects require exactly one
+    field`, and one with a field that it does not have is `Failed to parse "By": unknown field
+    "more" of type "By"`. Neither has the value in it.
 
 ### Fixed
 
+- A `OneofObject` with a type parameter and no `concrete` compiles.
+- With `ValidationMode::Fast`, a string that a query has for an argument is no value of an
+  enum, as the specification has it: `side(of: "LEFT")` is an error, and `side(of: LEFT)` is
+  right. In the JSON of the variables it is a string as before.
 - `RequestOptions::max_json_values` holds for the `variables` and the `extensions` in the URL
   of a `GET` request as well.
 - A document that `Request::parsed_query` parsed ahead is held to `limit_document_items` of the
@@ -618,6 +639,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   place of the field. It was line 0 and column 0.
 - With `ValidationMode::Fast`, the error for a `OneofObject` that does not have exactly one
   field has `<secret>` for the value if a variant is marked `secret`.
+- A deep query takes less of the stack. For an object in an object it is some 1,000 bytes less
+  for each level in a release build, of 3,100 before, and 4,000 less with an extension that
+  has `resolve`, of 7,100.
 - An argument of a dynamic schema takes some 600 bytes less of the stack for each level of its
   value in a release build, of 1,700 before.
 - The check of an argument takes less of the stack for each level of its value: 320 bytes
@@ -973,7 +997,9 @@ What a crate that implements the traits of the library itself has to change:
 - `Connection` and `Edge` have no methods for their fields any more, such as
   `edges()` and `page_info()`. Read the fields of the structs.
 - `SubscriptionType::create_field_stream` is replaced by `subscribe`, which only
-  calls the resolver. The library makes the responses.
+  calls the resolver of the field with the number that it is given. The library finds the
+  number and makes the responses. `subscribe` is hidden in the documentation: a type that
+  has the trait by hand uses `#[Subscription]` or `MergedSubscription` instead.
 - `resolver_utils::EnumType` has the tables `NAMES` and `VALUES` in place of
   `items`, and a `name`. `EnumItem` and `enum_name_of` are removed.
 
@@ -1670,6 +1696,13 @@ And with both protocols:
   as long as it runs: a message of 300 KB made 8 MB, and there could be 10,000 of them.
   One more is answered as one too many, with the `unit` `BYTES`. An operation that is
   the only one always runs.
+- What the operations of a connection have in memory while they run is bounded for all of
+  them together. No more fields and items of theirs wait at once than `limit_waiting` allows
+  one request, 2,048, and as many again at most, as each operation may always have some:
+  16, or its equal part of the limit if `max_operations` makes that less. Once their
+  unfinished responses are as long as one may be with `limit_response_bytes`, 64 MiB, one
+  of them goes on alone until its response is there. No operation is refused for either,
+  and the responses are the same. Each operation had these limits for itself.
 - A message has at most 1,000,000 values, or as many as `max_json_values` says. The
   connection is closed with the code 1009 for more.
 - A connection gives back the memory of its operations when most of them have ended.

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
-use proc_macro2::{Span, TokenStream};
+use proc_macro2::{Literal, Span, TokenStream};
 use quote::{ToTokens, quote, quote_spanned};
 use syn::{
     Error, Ident, ImplItem, ItemImpl, Type, TypeImplTrait, TypeParamBound, ext::IdentExt,
@@ -17,7 +17,7 @@ use crate::{
     output_type::OutputType,
     resolver::{Arguments, output_type, register_args},
     schema_only, static_desc,
-    table::{Sent, check, located, read_args, sent_pair_alone},
+    table::{Sent, check, located, name_of, read_args, sent_pair_alone},
     utils::{
         GeneratorResult, Named, Names, allow_async, allow_signatures, description_if_any,
         extract_input_args, gen_complexity, gen_directive_calls, get_cfg_attrs, get_crate_path,
@@ -63,6 +63,7 @@ pub fn generate(
     };
 
     let mut subscribes = Vec::new();
+    let mut slots = Vec::new();
     let mut schema_fields = Vec::new();
     let mut sent = Sent::default();
     // The table's fields, `None` once something needs code.
@@ -261,12 +262,14 @@ pub fn generate(
                     )
                 }
             };
-            subscribes.push(code! {[field_name, subscribe; cfg_attrs]
+            let slot = Literal::usize_unsuffixed(slots.len());
+            subscribes.push(code! {[slot, subscribe; cfg_attrs]
                 #(#cfg_attrs)*
-                #field_name => {
+                #slot => {
                     #subscribe
                 }
             });
+            slots.push(name_of(&field_name, &cfg_attrs));
 
             remove_graphql_attrs(&mut method.attrs);
         }
@@ -282,19 +285,24 @@ pub fn generate(
 
     let field_count = schema_fields.len();
 
-    let subscribe = match mode {
-        Mode::Full => {
-            let sent = sent.prove(&crate_name);
-            code! {[crate_name, sent; subscribes]
+    let subscribe = (mode == Mode::Full).then(|| {
+        let sent = sent.prove(&crate_name);
+        code! {[crate_name, sent; slots, subscribes]
+            const NAMES: &'static [&'static ::std::primitive::str] = &[#(#slots),*];
+
+            fn subscribe<'__gql>(
+                &'__gql self,
+                slot: ::std::primitive::u16,
+                __ctx: &'__gql #crate_name::Context<'__gql>,
+            ) -> #crate_name::resolver_utils::Subscribed<'__gql> {
                 #sent
-                match __ctx.item.node.name.node.as_str() {
+                match slot {
                     #(#subscribes)*
                     _ => #crate_name::resolver_utils::Subscribed::none(),
                 }
             }
         }
-        Mode::SchemaOnly => quote!(#crate_name::resolver_utils::Subscribed::none()),
-    };
+    });
 
     let object = Object::subscription(extends, &subscription_args.visible);
     let table = entries.and_then(|entries| {
@@ -331,12 +339,7 @@ pub fn generate(
         impl #generics #crate_name::SubscriptionType for #self_ty #where_clause {
             #type_info
 
-            fn subscribe<'__gql>(
-                &'__gql self,
-                __ctx: &'__gql #crate_name::Context<'__gql>,
-            ) -> #crate_name::resolver_utils::Subscribed<'__gql> {
-                #subscribe
-            }
+            #subscribe
         }
     };
 

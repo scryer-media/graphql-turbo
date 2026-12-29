@@ -217,7 +217,9 @@ pub(crate) async fn resolve_returned(
     field: &Positioned<Field>,
     about: About<'_>,
 ) -> ServerResult<Value> {
-    resolve_view(&returned.as_view(), ctx, field, about).await
+    // It is what an event is, which is not in another value.
+    let view = returned.as_view();
+    resolve_inside!(here: &view, ctx, field, about)
 }
 
 /// What became of writing a value.

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
-use std::{ops::Deref, sync::atomic::AtomicU64};
+use std::{ops::Deref, pin::pin, sync::atomic::AtomicU64};
 
 use futures_util::{
     future::Either,
@@ -19,7 +19,7 @@ use crate::{
     merged_fields::{difference, differing_root},
     parser::types::{Field, Selection, SelectionSet},
     resolver_utils::{Told, pin, resolve_event_with_hooks},
-    response_stream::{ResponseStream, send},
+    response_stream::{ResponseStream, has_sent, send},
 };
 
 impl<'a, K: EventKind> Start<'a, K> {
@@ -125,6 +125,7 @@ fn run_field<'a, K: EventKind>(
                 }
             }
         };
+        let of_connection = env.room().is_some();
         let mut env = env.clone();
         let told = told_of(&ctx, root_name(schema_env));
         loop {
@@ -134,8 +135,13 @@ fn run_field<'a, K: EventKind>(
                 };
                 env.start_event();
                 let (ctx, env) = (&ctx, &env);
+                let field = MessageField { ctx, env, told };
                 // In memory that the thread uses again, for the time of one response.
-                let respond = pin(MessageField { ctx, env, told }.respond::<K>(value));
+                let respond = if of_connection {
+                    pin(count_for_connection(env, pin(field.respond::<K>(value))))
+                } else {
+                    pin(field.respond::<K>(value))
+                };
                 (is_last, respond)
             };
             respond.await;
@@ -144,6 +150,14 @@ fn run_field<'a, K: EventKind>(
             }
         }
     }
+}
+
+/// Runs what makes the response to an event of a WebSocket connection, and sends it.
+async fn count_for_connection(env: &QueryEnv, respond: impl Future<Output = ()>) {
+    let mut answering = env.answering();
+    let respond = pin!(respond);
+    // It is still there while the response is on its way, but has nothing any more.
+    answering.run_until(respond, has_sent).await;
 }
 
 /// A field of the operation, or what several with one name in the response make
@@ -261,11 +275,8 @@ struct MessageField<'a> {
 impl MessageField<'_> {
     /// The response to a message, which is executed like a query of its own.
     async fn respond<K: EventKind>(self, message: K::Event<'_>) {
-        let extensions = &self.env.extensions;
-        let response = if extensions.is_empty() {
-            // Without a future of its own for each message.
-            self.execute::<K>(&message, None).await
-        } else {
+        let (extensions, field) = (&self.env.extensions, self.ctx.item);
+        let response = if !extensions.is_empty() {
             let (field, message) = (&self, &message);
             let run = |data: Option<Data>| async move {
                 field.execute::<K>(message, data.as_ref()).await
@@ -273,44 +284,62 @@ impl MessageField<'_> {
             extensions
                 .execute(self.env.prepared.name.as_deref(), run)
                 .await
+        } else if !field.node.directives.is_empty() {
+            self.execute::<K>(&message, None).await
+        } else {
+            // This is most of them. It has no future that the others have too, so what
+            // is inlined here does not depend on them.
+            let ctx = self.context(None);
+            let result = K::resolve(&message, &ctx, field, &self.told).await;
+            self.response(&ctx, result.map(Some))
         };
         send(response).await;
     }
 
+    /// Resolves a message through the extensions and the directives of the field.
     async fn execute<K: EventKind>(
         &self,
         message: &K::Event<'_>,
         execute_data: Option<&Data>,
     ) -> Response {
-        let (env, field) = (self.env, self.ctx.item);
-        let ctx = env.create_context(
+        let ctx = self.context(execute_data);
+        let resolve = self.resolve_with_hooks::<K>(message, &ctx);
+        let result = Box::pin(resolve).await;
+        self.response(&ctx, result)
+    }
+
+    #[inline]
+    fn context<'c>(&'c self, execute_data: Option<&'c Data>) -> ContextSelectionSet<'c> {
+        self.env.create_context(
             self.ctx.schema_env,
             self.ctx.path_node,
-            &field.node.selection_set,
+            &self.ctx.item.node.selection_set,
             execute_data,
-        );
-        let return_type = self.told.ty;
-        let result = if env.extensions.is_empty() && field.node.directives.is_empty() {
-            K::resolve(message, &ctx, field, &self.told).await.map(Some)
-        } else {
-            let resolve = self.resolve_with_hooks::<K>(message, &ctx);
-            Box::pin(resolve).await
-        };
+        )
+    }
+
+    /// The response with what became of the field.
+    #[inline]
+    fn response(
+        &self,
+        ctx: &ContextSelectionSet<'_>,
+        result: ServerResult<Option<Value>>,
+    ) -> Response {
         let result = match result {
             // The error is that of this event.
-            Err(err) if !return_type.ends_with('!') => {
+            Err(err) if !self.told.ty.ends_with('!') => {
                 ctx.add_error(err);
                 Ok(None)
             }
             result => result,
         };
-        let key = &field.node.response_key().node;
+        let key = &self.ctx.item.node.response_key().node;
         let mut response = match result {
             Ok(value) => Response::new(object(key, value.unwrap_or_default())),
             Err(err) => Response::from_errors(vec![err]),
         };
         let uncounted = response.data.take_uncharged();
-        env.finish(&mut response, uncounted);
+        self.env.finish(&mut response, uncounted);
         response
     }
 
@@ -334,7 +363,7 @@ impl MessageField<'_> {
             field: &field.node,
         };
         let mut resolve =
-            std::pin::pin!(async { K::resolve(message, ctx, field, &self.told).await.map(Some) });
+            pin!(async { K::resolve(message, ctx, field, &self.told).await.map(Some) });
         let ctx_field = self.env.create_context(
             self.ctx.schema_env,
             self.ctx.path_node,

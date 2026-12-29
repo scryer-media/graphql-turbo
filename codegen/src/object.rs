@@ -8,6 +8,7 @@ use syn::{Attribute, Error, Ident, ImplItem, ItemImpl, Type, ext::IdentExt};
 use crate::{
     Mode,
     args::{self, RenameTarget, Resolvability, TypeDirectiveLocation},
+    checked::{Checked, Variable},
     code::code,
     entry::Object,
     item::Docs,
@@ -18,10 +19,9 @@ use crate::{
     utils::{
         GeneratorResult, Named, Names, Text, allow_async, allow_signatures, extract_input_args,
         gen_directive_calls, get_cfg_attrs, get_crate_path, get_rustdoc, get_type_path_and_name,
-        is_trait_object, odd_name, parse_graphql_attrs, quiet, remove_graphql_attrs, some_text,
-        type_name_of, while_checked, without_parameters,
+        is_trait_object, parse_graphql_attrs, quiet, remove_graphql_attrs, some_text, type_name_of,
+        without_parameters,
     },
-    validators::Check,
 };
 
 /// Statements that are there if a method with these `cfg` attributes is.
@@ -172,29 +172,6 @@ pub fn generate(
                         key_names.push(name.clone());
                     }
                     let argument = &ident.ident;
-                    let has_code = arg.process_with.is_some() || arg.validator.is_some();
-                    let (ident, named) = while_checked(argument, ty, has_code);
-                    let mutable = arg.process_with.is_some().then(|| quote!(mut));
-                    let process = arg
-                        .process_with
-                        .as_ref()
-                        .map(|process| quote!(#process(&mut #ident);));
-                    let validators = arg.validator.clone().unwrap_or_default().create_validators(
-                        (&crate_name, quiet(&ident)),
-                        quote!(&#ident),
-                        arg.secret,
-                        &|Check { result, complete }| {
-                            code! {[result, crate_name, complete]
-                                if let ::std::result::Result::Err(__err) = #result {
-                                    return ::std::option::Option::Some(
-                                        #crate_name::resolver_utils::Call::fail(
-                                            __err #complete .into_server_error(__ctx.item.pos),
-                                        ),
-                                    );
-                                }
-                            }
-                        },
-                    );
                     let mutable_err = arg.secret.then(|| quote!(mut));
                     let hide = arg.secret.then(|| quote!(__err.hide_value();));
                     if let Some(pattern) = crate::validators::pattern(&arg.validator) {
@@ -211,20 +188,29 @@ pub fn generate(
                             },
                         ));
                     }
-                    let odd = odd_name(&ident);
-                    getters.push(code! {[odd, mutable, ident, ty, crate_name, name, mutable_err, hide, process, validators, named]
-                        #odd
-                        let #mutable #ident: #ty = match #crate_name::resolver_utils::entity_param(__params, #name, __ctx) {
-                            ::std::result::Result::Ok(value) => value,
-                            ::std::result::Result::Err(#mutable_err __err) => {
-                                #hide
-                                return ::std::option::Option::Some(#crate_name::resolver_utils::Call::fail(__err));
+                    getters.push(Checked::new(argument, ty, arg).read(
+                        &crate_name,
+                        &|Variable { mutable, ident, ty }| {
+                            code! {[mutable, ident, ty, crate_name, name, mutable_err, hide]
+                                let #mutable #ident: #ty = match #crate_name::resolver_utils::entity_param(__params, #name, __ctx) {
+                                    ::std::result::Result::Ok(value) => value,
+                                    ::std::result::Result::Err(#mutable_err __err) => {
+                                        #hide
+                                        return ::std::option::Option::Some(#crate_name::resolver_utils::Call::fail(__err));
+                                    }
+                                };
                             }
-                        };
-                        #process
-                        #validators
-                        #named
-                    });
+                        },
+                        &|err| {
+                            code! {[crate_name, err]
+                                return ::std::option::Option::Some(
+                                    #crate_name::resolver_utils::Call::fail(
+                                        #err.into_server_error(__ctx.item.pos),
+                                    ),
+                                );
+                            }
+                        },
+                    ));
                     use_keys.push(argument);
                 }
 

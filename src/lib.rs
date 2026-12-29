@@ -315,6 +315,7 @@ mod look_ahead;
 mod members;
 #[cfg(feature = "resolvers")]
 mod merged_fields;
+mod misfit;
 mod model;
 #[cfg(feature = "resolvers")]
 mod request;

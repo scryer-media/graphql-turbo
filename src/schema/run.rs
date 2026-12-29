@@ -4,7 +4,7 @@
 //! Runs requests against a schema.
 
 use std::{
-    pin::Pin,
+    pin::{Pin, pin},
     sync::Arc,
     task::{Context, Poll, ready},
 };
@@ -328,7 +328,17 @@ impl SchemaInner {
                 Ok((env, _)) if env.prepared.operation.node.ty == OperationType::Subscription => {
                     env
                 }
-                prepared => return Begun::Answered(self.execute_prepared(prepared).await),
+                prepared => {
+                    // Only here can a query be one of a WebSocket connection.
+                    let env = prepared.as_ref().ok().map(|(env, _)| env.clone());
+                    let mut answering = env.as_ref().map(QueryEnv::answering);
+                    let response = pin!(self.execute_prepared(prepared));
+                    let response = match &mut answering {
+                        Some(answering) => answering.run(response).await,
+                        None => response.await,
+                    };
+                    return Begun::Answered(response);
+                }
             };
 
             // As with a mutation.
@@ -697,6 +707,10 @@ fn check_variables(
 }
 
 impl Request {
+    fn batch(&self) -> Option<&Batch> {
+        self.peers.as_deref()?.batch()
+    }
+
     /// Has a step count the input values it reads, with those of the batch if the
     /// request is in one. `query_bytes` is how long the query is.
     ///
@@ -710,7 +724,7 @@ impl Request {
         step: impl FnOnce(Values<'_>) -> T,
     ) -> T {
         let own = (Counters::default(), Requested::default());
-        let batch = self.batch.as_deref();
+        let batch = self.batch();
         let meter = batch.map_or(Meter::new(&own.0, &own.1), Batch::meter);
         meter.add_own_values(query_bytes, &self.variables);
         step(meter.values(limits.input_values, &self.variables))
@@ -723,7 +737,7 @@ impl Request {
 /// and not free it of them.
 fn marked(request: &Request, extensions: &Extensions) -> Option<LimitMode> {
     let own = extensions.limit_mode();
-    match &request.batch {
+    match request.batch() {
         Some(batch) if own != Some(LimitMode::Strict) => batch.limit_mode,
         _ => own,
     }
@@ -825,8 +839,7 @@ async fn prepare_request(
             let items = ahead.items.unwrap_or(0);
             return parsed_before(&ahead.document, items, limits, Some(&request.query));
         }
-        let batch = request.batch.as_deref();
-        let read = read_document(&request.query, limits, batch)?;
+        let read = read_document(&request.query, limits, request.batch())?;
         #[cfg(feature = "incremental-delivery")]
         {
             // An extension may put another document in its place.
@@ -925,7 +938,7 @@ async fn prepare_request(
     } else {
         extensions.validation(validate).await
     }?;
-    if let Some(batch) = &request.batch {
+    if let Some(batch) = request.batch() {
         batch.add_selections(costs.selections, InForce::new(schema_env, mode).limits)?;
     }
     let cache_control = costs.cache_control;
@@ -1011,7 +1024,7 @@ async fn prepare_request(
     }
 
     let (answer, requested) = (Answer::default(), Requested::default());
-    let batch = request.batch.as_deref();
+    let batch = request.batch();
     let meter = batch.map_or(Meter::new(&answer.counters, &requested), Batch::meter);
     meter.add_own_values(query_bytes, &request.variables);
     #[cfg(feature = "dynamic-schema")]
@@ -1047,7 +1060,7 @@ async fn prepare_request(
         limits: schema_env.limits_of(mode).clone(),
         answer,
         requested,
-        batch: request.batch.take(),
+        peers: request.peers.take(),
     };
     Ok((QueryEnv::new(env), cache_control))
 }
