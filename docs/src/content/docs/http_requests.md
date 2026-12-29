@@ -91,7 +91,7 @@ This library neither compresses nor decompresses. A request with a `Content-Enco
 
 The integrations only convert the types of their server. All that this chapter and the one on [WebSockets](websockets.md) say is in `graphql-turbo` itself, so another server needs one file of conversions.
 
-For HTTP, `http::IncomingRequest` takes the method, the query string and the headers as a `RequestHead`, and the body as a stream. It reads the body only if the head is accepted. `Exchange::execute` returns the status, the headers and the body, which is a stream if the client asked for `multipart/mixed`. Ask that stream for its next piece only when the client has room for it, as the `write_timeout` goes by that:
+For HTTP, `http::IncomingRequest` takes the method, the query string and the headers as a `RequestHead`, and the body as a stream. It reads the body only if the head is accepted. `Exchange::execute` returns the status, the headers and the body, which is a stream if the client asked for `multipart/mixed`. Ask that stream for its next piece only when the client has room for it, as the `write_timeout` goes by that. If your server closes a connection whose body was not read to its end, call `IncomingRequest::with_rest` in place of `new`, or a client that still sends loses the answer to a request that is refused:
 
 ```rust
 # extern crate graphql_turbo;

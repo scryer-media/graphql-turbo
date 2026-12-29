@@ -23,8 +23,9 @@ use super::{
     multipart_response::Runtime,
     multipart_subscribe::{EVENTS, MIXED_CONTENT_TYPE, events},
     parse_query_string, receive_batch_body,
-    request_options::text,
+    request_options::{BodyType, text},
     response_format,
+    rest_of_body::{RestOfBody, limit},
 };
 use crate::{
     AnyExecutor, BatchRequest, BatchResponse, Data, Executor, ParseRequestError, Request, Response,
@@ -87,6 +88,9 @@ pub enum ResponseBody {
 ///    each of [`Exchange::data_mut`], and send what [`Exchange::execute`] returns.
 /// 3. A [`RequestRefusal`] is an answer as well: see [`RequestRefusal::to_http`].
 ///
+/// If the server closes a connection whose body was not read to its end, use
+/// [`with_rest`](Self::with_rest) in place of `new`.
+///
 /// ```
 /// use futures_util::{StreamExt, stream};
 /// use graphql_turbo::{
@@ -124,12 +128,67 @@ pub struct IncomingRequest {
     form: Form,
     options: RequestOptions,
     source: Source,
+    /// What takes the rest of a body if the request is refused.
+    rest: Option<fn(RestOfBody)>,
 }
 
 enum Source {
     QueryString(BatchRequest),
     Json(RequestBody),
-    Multipart(Option<String>, RequestBody),
+    Multipart {
+        content_type: Option<String>,
+        body: RequestBody,
+        /// Whether the client waits to be asked for it.
+        waits: bool,
+    },
+}
+
+/// Where the GraphQL request is. Takes `body` if it should be read.
+fn source(
+    head: &RequestHead<'_, impl RequestHeaders>,
+    options: &RequestOptions,
+    body: &mut Option<impl FnOnce() -> RequestBody>,
+) -> Result<(ResponseFormat, Source), RequestRefusal> {
+    let headers = || head.headers.iter();
+    let format = response_format(values(headers(), "accept"), options)?;
+    let refuse = |error| RequestRefusal { error, format };
+    let from = check_request(head.method, headers(), options).map_err(refuse)?;
+    let mut body = || match body.take() {
+        Some(body) => body(),
+        None => stream::empty().boxed(),
+    };
+    let source = match from {
+        RequestSource::QueryString => {
+            let request = parse_query_string(head.query, options).map_err(refuse)?;
+            Source::QueryString(request.conditional(headers(), options).into())
+        }
+        RequestSource::Json => Source::Json(body()),
+        RequestSource::Multipart => Source::Multipart {
+            content_type: values(headers(), "content-type").next().map(str::to_owned),
+            body: body(),
+            waits: waits(&head.headers),
+        },
+    };
+    Ok((format, source))
+}
+
+/// Gives `rest` what is left of the body of a request that is refused, if anything is.
+fn hand_over(body: RequestBody, limit: usize, rest: fn(RestOfBody)) {
+    if let Some(left) = RestOfBody::of(body, limit) {
+        rest(left);
+    }
+}
+
+/// Whether the client sends its body only when it is asked for it.
+fn waits(headers: &impl RequestHeaders) -> bool {
+    values(headers.iter(), "expect").any(|value| value.eq_ignore_ascii_case("100-continue"))
+}
+
+fn is_multipart(content_type: &str) -> bool {
+    matches!(
+        BodyType::parse(Some(content_type)),
+        Ok(BodyType::Multipart(_))
+    )
 }
 
 /// The values of all headers of this name that are text.
@@ -155,27 +214,76 @@ impl IncomingRequest {
         options: RequestOptions,
         body: impl FnOnce() -> RequestBody,
     ) -> Result<Self, RequestRefusal> {
-        let headers = || head.headers.iter();
-        let accept = || values(headers(), "accept");
-        let format = response_format(accept(), &options)?;
-        let refuse = |error| RequestRefusal { error, format };
-        let source = match check_request(head.method, headers(), &options).map_err(refuse)? {
-            RequestSource::QueryString => {
-                let request = parse_query_string(head.query, &options).map_err(refuse)?;
-                Source::QueryString(request.conditional(headers(), &options).into())
+        Self::read(head, options, body, None)
+    }
+
+    /// As [`new`](Self::new), for a server that closes the connection when the body of a
+    /// request is dropped before its end. A client that still sends would lose the answer.
+    ///
+    /// `rest` is called if this request is refused, now or later, while the client has more
+    /// of its body to send. It can call [`RestOfBody::discard`]. It is not called for a
+    /// client that waits to be asked for the body, as with `Expect: 100-continue`.
+    ///
+    /// ```
+    /// use futures_util::{StreamExt, stream};
+    /// use graphql_turbo::{
+    ///     http::{IncomingRequest, RequestHead, RequestOptions},
+    ///     runtime::{TokioSpawner, TokioTimer},
+    /// };
+    ///
+    /// # tokio::runtime::Runtime::new().unwrap().block_on(async {
+    /// let head = RequestHead {
+    ///     method: "POST",
+    ///     query: "",
+    ///     authority: None,
+    ///     headers: [("content-type", "text/plain")],
+    /// };
+    /// let body = || stream::pending().boxed();
+    /// let request = IncomingRequest::with_rest(&head, RequestOptions::default(), body, |rest| {
+    ///     rest.discard(TokioSpawner::default(), TokioTimer::default());
+    /// });
+    /// assert_eq!(request.err().unwrap().to_http().status(), 415);
+    /// # });
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// If this is no request that the server takes.
+    pub fn with_rest(
+        head: &RequestHead<'_, impl RequestHeaders>,
+        options: RequestOptions,
+        body: impl FnOnce() -> RequestBody,
+        rest: fn(RestOfBody),
+    ) -> Result<Self, RequestRefusal> {
+        Self::read(head, options, body, Some(rest))
+    }
+
+    fn read(
+        head: &RequestHead<'_, impl RequestHeaders>,
+        options: RequestOptions,
+        body: impl FnOnce() -> RequestBody,
+        rest: Option<fn(RestOfBody)>,
+    ) -> Result<Self, RequestRefusal> {
+        let mut body = Some(body);
+        match source(head, &options, &mut body) {
+            Ok((format, source)) => Ok(Self {
+                format,
+                form: form(values(head.headers.iter(), "accept")),
+                options,
+                source,
+                rest,
+            }),
+            Err(refusal) => {
+                if let (Some(rest), Some(body)) = (rest, body)
+                    && !waits(&head.headers)
+                {
+                    let mut types = values(head.headers.iter(), "content-type");
+                    let limit = limit(&options, types.any(is_multipart));
+                    hand_over(body(), limit, rest);
+                }
+                Err(refusal)
             }
-            RequestSource::Json => Source::Json(body()),
-            RequestSource::Multipart => {
-                let content_type = values(headers(), "content-type").next();
-                Source::Multipart(content_type.map(str::to_owned), body())
-            }
-        };
-        Ok(Self {
-            format,
-            form: form(accept()),
-            options,
-            source,
-        })
+        }
     }
 
     /// Reads one GraphQL request.
@@ -200,19 +308,37 @@ impl IncomingRequest {
             format,
             options,
             source,
+            rest,
             ..
         } = self;
-        let request = match source {
-            Source::QueryString(request) => Ok(request),
-            Source::Json(body) => read_json(body, &options).await,
-            Source::Multipart(content_type, body) => {
-                let body = body.map_err(into_io).into_async_read();
-                receive_batch_body(content_type, body, options).await
+        let limit = limit(&options, matches!(source, Source::Multipart { .. }));
+        let (request, body) = match source {
+            Source::QueryString(request) => (Ok(request), None),
+            Source::Json(mut body) => (read_json(&mut body, &options).await, Some(body)),
+            Source::Multipart {
+                content_type,
+                mut body,
+                waits,
+            } => {
+                // The client is asked for the body when the first piece of it is.
+                let mut is_asked = !waits;
+                let pieces = stream::poll_fn(|cx| {
+                    is_asked = true;
+                    body.poll_next_unpin(cx)
+                });
+                let pieces = pieces.map_err(into_io).into_async_read();
+                let request = receive_batch_body(content_type, pieces, options).await;
+                (request, is_asked.then_some(body))
             }
         };
         match request {
             Ok(request) => Ok(request.response_format(format)),
-            Err(error) => Err(RequestRefusal { error, format }),
+            Err(error) => {
+                if let (Some(rest), Some(body)) = (rest, body) {
+                    hand_over(body, limit, rest);
+                }
+                Err(RequestRefusal { error, format })
+            }
         }
     }
 
@@ -238,7 +364,7 @@ impl IncomingRequest {
 }
 
 async fn read_json(
-    mut body: RequestBody,
+    body: &mut RequestBody,
     options: &RequestOptions,
 ) -> Result<BatchRequest, ParseRequestError> {
     let mut json = JsonBody::default();
