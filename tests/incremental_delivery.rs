@@ -259,11 +259,41 @@ fn of_names(query: &str) -> Run {
             let child = node(&parent.gates, parent.id * 10);
             FieldFuture::Value(Some(FieldValue::owned_any(child)))
         }))
+        .field(Field::new("fail", TypeRef::named("Int"), |_| {
+            FieldFuture::new(async { Err::<Option<Value>, _>("fail".into()) })
+        }))
+        .field(Field::new("hard", TypeRef::named_nn("Int"), |ctx| {
+            FieldFuture::new(async move {
+                let node = of(&ctx);
+                node.gates.clone().pass(format!("hard{}", node.id)).await;
+                Err::<Option<Value>, _>("hard".into())
+            })
+        }))
+        .field(Field::new("strict", TypeRef::named_nn("Int"), |ctx| {
+            FieldFuture::new(async move {
+                match of(&ctx).id {
+                    2 => Err("strict".into()),
+                    id => Ok(Some(Value::from(id))),
+                }
+            })
+        }))
+        .field(Field::new("nothing", TypeRef::named("Node"), |_| {
+            FieldFuture::Value(None)
+        }))
+        .field(Field::new(
+            "children",
+            TypeRef::named_nn_list_nn("Node"),
+            |ctx| {
+                let parent = of(&ctx);
+                let children = [1, 2].map(|id| node(&parent.gates, parent.id * 10 + id));
+                FieldFuture::Value(Some(FieldValue::list(children.map(FieldValue::owned_any))))
+            },
+        ))
         .field(Field::new("nums", TypeRef::named_nn_list_nn("Int"), |_| {
             let all = [0, 1].map(|number| FieldValue::value(number));
             FieldFuture::Value(Some(FieldValue::list(all)))
         }));
-    let (one, many) = (gates.clone(), gates.clone());
+    let (one, many, maybe) = (gates.clone(), gates.clone(), gates.clone());
     let query_object = Object::new("Query")
         .field(count(
             Field::new("node", TypeRef::named("Node"), move |ctx| {
@@ -276,6 +306,14 @@ fn of_names(query: &str) -> Run {
             Field::new("nodes", TypeRef::named_nn_list_nn("Node"), move |ctx| {
                 let count = ctx.args.get("count").unwrap().i64().unwrap() as i32;
                 let all = (1..=count).map(|id| FieldValue::owned_any(node(&many, id)));
+                FieldFuture::Value(Some(FieldValue::list(all.collect::<Vec<_>>())))
+            }),
+            "count",
+        ))
+        .field(count(
+            Field::new("maybes", TypeRef::named_list_nn("Node"), move |ctx| {
+                let count = ctx.args.get("count").unwrap().i64().unwrap() as i32;
+                let all = (1..=count).map(|id| FieldValue::owned_any(node(&maybe, id)));
                 FieldFuture::Value(Some(FieldValue::list(all.collect::<Vec<_>>())))
             }),
             "count",
@@ -299,11 +337,18 @@ fn of_names(query: &str) -> Run {
     )
 }
 
-/// A schema of Rust types and one made at run time do the same.
+/// The same query for a schema of Rust types and for one made at run time.
+fn both(query: &str) -> Vec<Run> {
+    vec![
+        of_rust(query),
+        #[cfg(feature = "dynamic-schema")]
+        of_names(query),
+    ]
+}
+
+/// The two do the same.
 fn each(query: &str, check: impl Fn(Run)) {
-    check(of_rust(query));
-    #[cfg(feature = "dynamic-schema")]
-    check(of_names(query));
+    both(query).into_iter().for_each(check);
 }
 
 #[test]
@@ -511,9 +556,10 @@ fn a_part_of_nothing() {
             run.ends();
         },
     );
-    let mut run = of_rust("{ node(id: 1) { nothing { id } ... @defer { nothing { slow } } } }");
-    run.sends(r#"{"data":{"node":{"nothing":null}}}"#);
-    run.ends();
+    for mut run in both("{ node(id: 1) { nothing { id } ... @defer { nothing { slow } } } }") {
+        run.sends(r#"{"data":{"node":{"nothing":null}}}"#);
+        run.ends();
+    }
 }
 
 /// The inner one has only what the outer one does not have.
@@ -567,60 +613,63 @@ fn a_field_of_two_fragments_that_fails() {
     let error =
         r#"[{"message":"hard","locations":[{"line":1,"column":34}],"path":["node","hard"]}]"#;
     let first = r#"{"data":{"node":{"id":1}},"pending":[{"id":"0","path":["node"]},{"id":"1","path":["node"]}],"hasNext":true}"#;
-    let mut run = of_rust(
+    for mut run in both(
         "{ node(id: 1) { id ... @defer {  hard slow ... @defer { other } } ... @defer { hard } } }",
-    );
-    run.sends(first);
-    run.gates.open("slow1");
-    run.waits();
-    assert_eq!(run.gates.calls(), ["hard1", "other1", "slow1"]);
-    run.gates.open("other1");
-    run.waits();
-    run.gates.open("hard1");
-    run.sends(&format!(
+    ) {
+        run.sends(first);
+        run.gates.open("slow1");
+        run.waits();
+        assert_eq!(run.gates.calls(), ["hard1", "other1", "slow1"]);
+        run.gates.open("other1");
+        run.waits();
+        run.gates.open("hard1");
+        run.sends(&format!(
         r#"{{"completed":[{{"id":"0","errors":{error}}},{{"id":"1","errors":{error}}}],"hasNext":false}}"#
     ));
-    run.ends();
+        run.ends();
 
-    // One of them has another field, which is sent.
-    let mut run = of_rust("{ node(id: 1) { id ... @defer {  hard slow } ... @defer { slow } } }");
-    run.sends(first);
-    run.gates.open("hard1");
-    run.sends(&format!(
-        r#"{{"completed":[{{"id":"0","errors":{error}}}],"hasNext":true}}"#
-    ));
-    run.gates.open("slow1");
-    run.sends(
+        // One of them has another field, which is sent.
+    }
+    for mut run in both("{ node(id: 1) { id ... @defer {  hard slow } ... @defer { slow } } }") {
+        run.sends(first);
+        run.gates.open("hard1");
+        run.sends(&format!(
+            r#"{{"completed":[{{"id":"0","errors":{error}}}],"hasNext":true}}"#
+        ));
+        run.gates.open("slow1");
+        run.sends(
         r#"{"incremental":[{"id":"1","data":{"slow":"slow1"}}],"completed":[{"id":"1"}],"hasNext":false}"#,
     );
-    run.ends();
+        run.ends();
+    }
 }
 
 /// The client is told of a fragment that failed before its turn once it is its turn.
 #[test]
 fn a_part_that_fails_early() {
-    let mut run = of_rust(
-        "{ node(id: 1) { child { id } ... @defer { slow ... @defer { child { hard } } } } }",
-    );
-    run.sends(
+    for mut run in
+        both("{ node(id: 1) { child { id } ... @defer { slow ... @defer { child { hard } } } } }")
+    {
+        run.sends(
         r#"{"data":{"node":{"child":{"id":10}}},"pending":[{"id":"0","path":["node"]}],"hasNext":true}"#,
     );
-    run.gates.open("hard10");
-    run.waits();
-    run.gates.open("slow1");
-    run.sends(
+        run.gates.open("hard10");
+        run.waits();
+        run.gates.open("slow1");
+        run.sends(
         r#"{"pending":[{"id":"1","path":["node"]}],"incremental":[{"id":"0","data":{"slow":"slow1"}}],"completed":[{"id":"0"},{"id":"1","errors":[{"message":"hard","locations":[{"line":1,"column":69}],"path":["node","child","hard"]}]}],"hasNext":false}"#,
     );
-    run.ends();
+        run.ends();
+    }
 }
 
 /// A stream is not told of before the list it is about, although its items are there.
 #[test]
 fn a_stream_in_a_part_that_is_held() {
-    let mut run = of_rust(
+    for mut run in both(
         "{ node(id: 1) { id ... @defer { children @stream(initialCount: 1) { id ... @defer { other } } slow }
         ... @defer { slow } } }",
-    );
+    ) {
     run.sends(
         r#"{"data":{"node":{"id":1}},"pending":[{"id":"0","path":["node"]},{"id":"1","path":["node"]}],"hasNext":true}"#,
     );
@@ -636,6 +685,7 @@ fn a_stream_in_a_part_that_is_held() {
         r#"{"incremental":[{"id":"3","data":{"other":"other11"}}],"completed":[{"id":"3"}],"hasNext":false}"#,
     );
     run.ends();
+    }
 }
 
 /// What is there anyway is not sent again, however many fragments are around it.
@@ -855,28 +905,34 @@ fn many_parts_with_a_stream() {
 /// What an item had written before its error is not sent.
 #[test]
 fn an_item_that_fails_without_waiting() {
-    let mut run = of_rust("{ nodes(count: 3) @stream { id strict } }");
-    run.sends(r#"{"data":{"nodes":[]},"pending":[{"id":"0","path":["nodes"]}],"hasNext":true}"#);
-    run.sends(
+    for mut run in both("{ nodes(count: 3) @stream { id strict } }") {
+        run.sends(
+            r#"{"data":{"nodes":[]},"pending":[{"id":"0","path":["nodes"]}],"hasNext":true}"#,
+        );
+        run.sends(
         r#"{"incremental":[{"id":"0","items":[{"id":1,"strict":1}]}],"completed":[{"id":"0","errors":[{"message":"strict","locations":[{"line":1,"column":32}],"path":["nodes",1,"strict"]}]}],"hasNext":false}"#,
     );
-    run.ends();
+        run.ends();
+    }
 }
 
 /// Those before it are sent, however long they take, and none after it goes on.
 #[test]
 fn an_item_that_fails_before_the_ones_before_it() {
-    let mut run = of_rust("{ nodes(count: 4) @stream { slow strict } }");
-    run.sends(r#"{"data":{"nodes":[]},"pending":[{"id":"0","path":["nodes"]}],"hasNext":true}"#);
-    // The second one has failed now.
-    run.waits();
-    run.gates.open("slow3");
-    run.waits();
-    run.gates.open("slow1");
-    run.sends(
+    for mut run in both("{ nodes(count: 4) @stream { slow strict } }") {
+        run.sends(
+            r#"{"data":{"nodes":[]},"pending":[{"id":"0","path":["nodes"]}],"hasNext":true}"#,
+        );
+        // The second one has failed now.
+        run.waits();
+        run.gates.open("slow3");
+        run.waits();
+        run.gates.open("slow1");
+        run.sends(
         r#"{"incremental":[{"id":"0","items":[{"slow":"slow1","strict":1}]}],"completed":[{"id":"0","errors":[{"message":"strict","locations":[{"line":1,"column":34}],"path":["nodes",1,"strict"]}]}],"hasNext":false}"#,
     );
-    run.ends();
+        run.ends();
+    }
 }
 
 #[test]
@@ -967,83 +1023,92 @@ fn a_part_with_a_stream() {
 
 #[test]
 fn an_error_in_a_part() {
-    let mut run = of_rust("{ node(id: 1) { id ... @defer { fail slow } } }");
-    run.sends(
-        r#"{"data":{"node":{"id":1}},"pending":[{"id":"0","path":["node"]}],"hasNext":true}"#,
-    );
-    run.gates.open("slow1");
-    run.sends(
+    for mut run in both("{ node(id: 1) { id ... @defer { fail slow } } }") {
+        run.sends(
+            r#"{"data":{"node":{"id":1}},"pending":[{"id":"0","path":["node"]}],"hasNext":true}"#,
+        );
+        run.gates.open("slow1");
+        run.sends(
         r#"{"incremental":[{"id":"0","data":{"fail":null,"slow":"slow1"},"errors":[{"message":"fail","locations":[{"line":1,"column":33}],"path":["node","fail"]}]}],"completed":[{"id":"0"}],"hasNext":false}"#,
     );
-    run.ends();
+        run.ends();
+    }
 }
 
 #[test]
 fn an_error_that_a_part_cannot_hold() {
-    let mut run =
-        of_rust("{ node(id: 1) { id ... @defer { slow hard } child { ... @defer { slow } } } }");
-    run.sends(
+    for mut run in
+        both("{ node(id: 1) { id ... @defer { slow hard } child { ... @defer { slow } } } }")
+    {
+        run.sends(
         r#"{"data":{"node":{"id":1,"child":{}}},"pending":[{"id":"0","path":["node"]},{"id":"1","path":["node","child"]}],"hasNext":true}"#,
     );
-    run.waits();
-    run.gates.open("hard1");
-    run.sends(
+        run.waits();
+        run.gates.open("hard1");
+        run.sends(
         r#"{"completed":[{"id":"0","errors":[{"message":"hard","locations":[{"line":1,"column":38}],"path":["node","hard"]}]}],"hasNext":true}"#,
     );
-    // The other one goes on.
-    run.gates.open("slow10");
-    run.sends(
+        // The other one goes on.
+        run.gates.open("slow10");
+        run.sends(
         r#"{"incremental":[{"id":"1","data":{"slow":"slow10"}}],"completed":[{"id":"1"}],"hasNext":false}"#,
     );
-    run.ends();
+        run.ends();
+    }
 }
 
 /// The part is there when an object around it becomes null, and nobody is told of it.
 #[test]
 fn a_part_of_something_that_is_null() {
-    let mut run =
-        of_rust("{ node(id: 1) { child { id ... @defer { slow } } hard } nums(count: 1) }");
-    run.waits();
-    run.gates.open("hard1");
-    assert_eq!(
-        run.next().unwrap(),
-        r#"{"errors":[{"message":"hard","locations":[{"line":1,"column":50}],"path":["node","hard"]}],"data":{"node":null,"nums":[0]}}"#
-    );
-    run.ends();
-    assert_eq!(run.gates.calls(), ["hard1"]);
+    for mut run in both("{ node(id: 1) { child { id ... @defer { slow } } hard } nums(count: 1) }")
+    {
+        run.waits();
+        run.gates.open("hard1");
+        assert_eq!(
+            run.next().unwrap(),
+            r#"{"errors":[{"message":"hard","locations":[{"line":1,"column":50}],"path":["node","hard"]}],"data":{"node":null,"nums":[0]}}"#
+        );
+        run.ends();
+        assert_eq!(run.gates.calls(), ["hard1"]);
+    }
 }
 
 #[test]
 fn errors_of_items() {
-    let mut run = of_rust("{ maybes(count: 2) @stream { hard } }");
-    run.sends(r#"{"data":{"maybes":[]},"pending":[{"id":"0","path":["maybes"]}],"hasNext":true}"#);
-    run.waits();
-    run.gates.open("hard1");
-    run.sends(
+    for mut run in both("{ maybes(count: 2) @stream { hard } }") {
+        run.sends(
+            r#"{"data":{"maybes":[]},"pending":[{"id":"0","path":["maybes"]}],"hasNext":true}"#,
+        );
+        run.waits();
+        run.gates.open("hard1");
+        run.sends(
         r#"{"incremental":[{"id":"0","items":[null],"errors":[{"message":"hard","locations":[{"line":1,"column":30}],"path":["maybes",0,"hard"]}]}],"hasNext":true}"#,
     );
-    run.gates.open("hard2");
-    run.sends(
+        run.gates.open("hard2");
+        run.sends(
         r#"{"incremental":[{"id":"0","items":[null],"errors":[{"message":"hard","locations":[{"line":1,"column":30}],"path":["maybes",1,"hard"]}]}],"completed":[{"id":"0"}],"hasNext":false}"#,
     );
-    run.ends();
-
-    let mut run = of_rust("{ nodes(count: 2) @stream { hard } }");
-    run.sends(r#"{"data":{"nodes":[]},"pending":[{"id":"0","path":["nodes"]}],"hasNext":true}"#);
-    run.waits();
-    run.gates.open("hard1");
-    run.sends(
+        run.ends();
+    }
+    for mut run in both("{ nodes(count: 2) @stream { hard } }") {
+        run.sends(
+            r#"{"data":{"nodes":[]},"pending":[{"id":"0","path":["nodes"]}],"hasNext":true}"#,
+        );
+        run.waits();
+        run.gates.open("hard1");
+        run.sends(
         r#"{"completed":[{"id":"0","errors":[{"message":"hard","locations":[{"line":1,"column":29}],"path":["nodes",0,"hard"]}]}],"hasNext":false}"#,
     );
-    run.ends();
-
-    let mut run = of_rust("{ nums(count: 1) @stream(initialCount: -1) }");
-    assert!(
-        run.next()
-            .unwrap()
-            .contains("must be a number that is not negative")
-    );
-    run.ends();
+        run.ends();
+    }
+    for mut run in both("{ nums(count: 1) @stream(initialCount: -1) }") {
+        assert!(
+            run.next()
+                .unwrap()
+                .contains("must be a number that is not negative")
+        );
+        run.ends();
+    }
 }
 
 /// Sends what is there, and then says why there is no more.
