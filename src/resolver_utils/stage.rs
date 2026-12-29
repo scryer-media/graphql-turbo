@@ -636,7 +636,24 @@ pub(crate) struct Rests<'a, K = ()> {
 }
 
 #[cfg(feature = "incremental-delivery")]
-struct All<'a, K>(Vec<(K, Rest<Left<'a>>)>);
+struct All<'a, K> {
+    rests: Vec<(K, Rest<Left<'a>>)>,
+    whole: Option<Whole<'a>>,
+}
+
+/// All that is left to do for what gave its text.
+#[cfg(feature = "incremental-delivery")]
+pub(super) type Whole<'a> = Pinned<dyn Future<Output = ()> + Send + 'a>;
+
+#[cfg(feature = "incremental-delivery")]
+impl<K> Default for All<'_, K> {
+    fn default() -> Self {
+        Self {
+            rests: Vec::new(),
+            whole: None,
+        }
+    }
+}
 
 impl<K> Default for Rests<'_, K> {
     #[inline]
@@ -658,8 +675,8 @@ impl<'a, K> Rests<'a, K> {
     pub(crate) fn push<P: Into<AnyLeft<'a>>>(&mut self, env: &'a QueryEnv, key: K, rest: Rest<P>) {
         #[cfg(feature = "incremental-delivery")]
         self.all
-            .get_or_insert_with(|| Box::new(All(Vec::new())))
-            .0
+            .get_or_insert_default()
+            .rests
             .push((key, rest.any(env)));
         #[cfg(not(feature = "incremental-delivery"))]
         {
@@ -684,7 +701,20 @@ impl<'a, K> Rests<'a, K> {
 
     #[cfg(feature = "incremental-delivery")]
     pub(super) fn into_all(self) -> impl Iterator<Item = (K, Rest<Left<'a>>)> {
-        self.all.into_iter().flat_map(|all| all.0)
+        self.all.into_iter().flat_map(|all| all.rests)
+    }
+
+    /// Puts what goes on with all of them where they were. An object has one place for both,
+    /// as there may be very many that wait.
+    #[cfg(feature = "incremental-delivery")]
+    pub(super) fn set_whole(&mut self, whole: Whole<'a>) {
+        self.all.get_or_insert_default().whole = Some(whole);
+    }
+
+    /// What [`set_whole`](Self::set_whole) was given.
+    #[cfg(feature = "incremental-delivery")]
+    pub(super) fn whole(&mut self) -> Option<&mut Whole<'a>> {
+        self.all.as_mut()?.whole.as_mut()
     }
 }
 

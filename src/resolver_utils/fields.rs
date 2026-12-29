@@ -50,7 +50,6 @@ use crate::{
     resolver_utils::{
         later::stay_object,
         outbox::note_told,
-        pinned::Pinned,
         stage::{leave, may_have_text},
     },
 };
@@ -382,7 +381,7 @@ struct LateField<'a> {
 struct LateFields<'a> {
     /// Those with a place in the text. `None` for one that is there now.
     waits: Vec<Option<LateField<'a>>>,
-    /// What is left of fields whose text is there.
+    /// What is left of fields whose text is there, and then of the object.
     kept: Rests<'a>,
 }
 
@@ -1801,10 +1800,6 @@ fn start_late<'a, F: Form>(
 struct Open<'a> {
     /// Dropped before the level.
     fields: Fields<'a>,
-    /// All there is to do once the object gave its text. Few have it, and there may be very
-    /// many that wait, so it takes one pointer.
-    #[cfg(feature = "incremental-delivery")]
-    left: Option<Box<Pinned<dyn Future<Output = ()> + Send + 'a>>>,
     level: SideBySide<'a>,
 }
 
@@ -1822,8 +1817,6 @@ impl<'a> Open<'a> {
         let requested = scope.requested();
         Self {
             fields: Fields::new(requested.hold(size_of::<Self>() + bytes)),
-            #[cfg(feature = "incremental-delivery")]
-            left: None,
             level: SideBySide::new(requested, Siblings::Fields, order),
         }
     }
@@ -1852,8 +1845,8 @@ impl<'a> Open<'a> {
         set: &Set<'a, F>,
         contexts: &'a [Context<'a>],
     ) -> Poll<ServerResult<Value>> {
-        if let Some(left) = &mut self.left {
-            return left.as_mut().as_mut().poll(cx).map(|()| Ok(Value::Null));
+        if let Some(left) = self.fields.late.kept.whole() {
+            return left.as_mut().poll(cx).map(|()| Ok(Value::Null));
         }
         let mut polled = self.fields.poll(cx, &mut self.level, set, contexts);
         self.stay(&mut polled, set);
@@ -1880,7 +1873,7 @@ impl<'a> Open<'a> {
             _ => note_told(env, &mut at_end, path, set.plan.labels(), groups),
         };
         let left = stay_object::<F>(set.ctx, set.object, groups, kept, (more, at_end));
-        self.left = Some(Box::new(left));
+        self.fields.late.kept.set_whole(left);
         leave(set.scope.query_env, std::mem::take(value));
         *polled = Poll::Pending;
     }
