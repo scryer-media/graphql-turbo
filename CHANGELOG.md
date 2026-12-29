@@ -501,6 +501,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - What a macro cannot read is an error at that place, where the macro panicked: a directive
   that is not applied as `name::apply(..)`, and a member of a `Union` with
   `concrete` whose type is written as a macro.
+- The error of a validator in a dynamic schema names the type that the schema has, as in one
+  of Rust types: `Failed to parse "Range": …`. It named the type that the validator reads, so
+  one that takes `Any` said `_Any`.
 - A dynamic schema checks the values of a request where it reads them if an extension
   answers for the validation without running it, or if the validation is not `Strict`.
 - The function for the complexity of a field in a dynamic schema has the arguments that the
@@ -785,6 +788,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Dynamic schemas: `requires_scopes` of `Object`, `Interface`, `Enum`, `Scalar`, `Field` and
   `InterfaceField`, and `DirectiveDefinition::composable`, which write `@requiresScopes` and
   `@composeDirective` for Apollo Federation as the attributes of the macros do.
+- Dynamic schemas: `Object::guard` and `Subscription::guard`, for each field that has no
+  guard of its own, as `guard` on `#[Object]` and `#[Subscription]`. That of the query object
+  is asked before the entity resolver as well.
+- Dynamic schemas: `InputValue::item_validator`, for each item of a list, as `list` does in
+  `validator(...)`. The error has the `index` and the `path` of the item.
 - `ServerError::path_text` has the path of an error as text, as in `users.0.name`.
 - The feature `grow-stack`, off by default, for requests that are nested deeper than the
   stack of a thread has room for. With it `limit_recursive_depth` can be up to 256 and
@@ -2247,7 +2255,8 @@ What a crate that uses the library has to change:
 - The types of a dynamic schema have what attributes say in a static one:
   - `InputValue::validator`, with the functions of `validators` and their codes, or
     a function of your own. `InputObject::validator` checks an object as a whole.
-  - `InputValue::process_with` and `InputValue::secret`.
+  - `InputValue::process_with` and `InputValue::secret`. As in the attributes, the default
+    of an argument is processed, and that of a field of an input object is not.
   - `guard` and `complexity` of `Field` and `SubscriptionField`.
   - `cache_control` of `Object` and `Field`, and `SchemaBuilder::default_max_age`.
   - `visible` of each type, field, argument, input field, enum value and
@@ -2695,8 +2704,12 @@ Documents that are read differently:
   if the code or the tests name a feature that `Cargo.toml` does not declare, and
   `cargo xtask ci bench` if the lock file of the comparison with `async-graphql` is
   out of date.
+- `cargo xtask ci test:release` runs the tests that measure memory and stack with
+  optimizations, as a server is built, and is a check of CI.
 - `cargo xtask ci miri` runs the tests of the modules with `unsafe` code in Miri,
   and is a check of CI.
+- The limits and defaults that the book states, in both languages, are compared with the
+  code by a test. The rows for the `map` of an upload are with `MultipartOptions` now.
 - The book is a site made with Astro and Starlight, in `docs/`, with a search, in place
   of two mdBooks. `cargo xtask ci docs` runs its examples and builds it, and is a check
   of CI. A link in it to a page or a heading that is not there fails the build.

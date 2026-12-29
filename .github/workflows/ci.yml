@@ -22,7 +22,7 @@ env:
 # Every check is a command of `cargo xtask ci`, which runs it the same way on
 # any machine. `build`, `test`, `targets`, `miri` and `docs` are made of parts, and each part
 # has a runner of its own: the time a run takes is that of its slowest part. A
-# test of `xtask` fails if a part has no job here. There are 31 jobs at once, and
+# test of `xtask` fails if a part has no job here. There are 32 jobs at once, and
 # `ci-complete` after them.
 #
 # A pull request that changes only files that no check reads takes the quick
@@ -179,6 +179,8 @@ jobs:
           - { run: "test:sonic", cache: test-sonic }
           - { run: "test:few", cache: test-few }
           - { run: "test:schema-only", cache: test-schema-only }
+          # What measures memory and stack, with optimizations.
+          - { run: "test:release", cache: test-release }
           # The code for NEON, on a processor that has it.
           - { run: "test:neon", cache: test-neon, runner: ubuntu-24.04-arm }
           - { run: "test:doc", cache: test-doc }

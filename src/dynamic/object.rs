@@ -3,6 +3,7 @@
 
 use super::{
     Directive,
+    checks::Guards,
     directive::to_meta_directive_invocation,
     field_parts::{Registered, register_fields},
     insert,
@@ -70,6 +71,8 @@ pub struct Object {
     pub(crate) directives: Vec<Directive>,
     cache_control: CacheControl,
     requires_scopes: Vec<Text>,
+    /// Those of the fields that have none, and of the resolver of the entities.
+    pub(super) guards: Guards,
 }
 
 impl Object {
@@ -95,6 +98,7 @@ impl Object {
             directives: Vec::new(),
             cache_control: CacheControl::default(),
             requires_scopes: Vec::new(),
+            guards: Guards::default(),
         }
     }
 
@@ -108,6 +112,7 @@ impl Object {
     impl_directive!();
     impl_set_requires_scopes!();
     impl_set_cache_control!();
+    impl_guard_of_fields!();
 
     /// Add a field to the object
     #[inline]

@@ -10,7 +10,10 @@ use std::borrow::Cow;
 
 use graphql_turbo_value::Value as WrittenValue;
 
-use super::{InputObject, InputValue, Type, TypeRef, Types, checks::Steps};
+use super::{
+    InputObject, InputValue, Type, TypeRef, Types,
+    checks::{Part, Steps, Taken},
+};
 use crate::{
     Context, Name, Number, Positioned, ServerResult, Value,
     budget::{Charged, Values},
@@ -194,7 +197,9 @@ impl Reader<'_> {
         if let Some(default) = &definition.default_value {
             let charged = value.spend_value(default)?;
             let mut value = Supplied::new(Source::Lent(default), value.values(), charged);
-            let made = self.of_schema().given(definition, &mut value)?;
+            let made = self
+                .of_schema()
+                .read(definition, &mut value, Taken::Checks)?;
             return Ok(made.or_else(|| value.take()));
         }
         match &definition.ty {
@@ -207,12 +212,19 @@ impl Reader<'_> {
     }
 
     fn given(self, definition: &InputValue, value: &mut Supplied<'_>) -> Read {
+        self.read(definition, value, Taken::All)
+    }
+
+    fn read(self, definition: &InputValue, value: &mut Supplied<'_>, taken: Taken) -> Read {
         let read = self.value(&definition.ty, value);
         if definition.steps.is_empty() && read.is_ok() {
             return read;
         }
-        take_steps(&definition.steps, value, read)
-            .map_err(|error| hide_if_secret(definition, error))
+        take_steps(&definition.steps, value, read, taken, &|part| match part {
+            Part::Whole => name_without(&definition.ty),
+            Part::Item => name_of_item(&definition.ty),
+        })
+        .map_err(|error| hide_if_secret(definition, error))
     }
 
     /// The same without the steps that an argument has as a whole.
@@ -401,7 +413,9 @@ impl Reader<'_> {
         if object.steps.is_empty() {
             return made;
         }
-        take_steps(&object.steps, value, made)
+        take_steps(&object.steps, value, made, Taken::All, &|_| {
+            object.name.to_string().into()
+        })
     }
 
     #[inline(never)]
@@ -550,6 +564,15 @@ fn name_without(ty: &TypeRef) -> Cow<'static, str> {
     }
 }
 
+/// The same for the items of a list. A type that is no list is that of its one item.
+fn name_of_item(ty: &TypeRef) -> Cow<'static, str> {
+    match ty {
+        TypeRef::NonNull(ty) => name_of_item(ty),
+        TypeRef::List(item) => name_without(item),
+        TypeRef::Named(_) => name_without(ty),
+    }
+}
+
 /// For a value that is null and is of a type that cannot be.
 #[cold]
 #[inline(never)]
@@ -584,10 +607,16 @@ fn in_field(
 
 /// Takes the steps for a value that is of its type, unless it is null.
 #[inline(never)]
-fn take_steps(steps: &Steps, value: &mut Supplied<'_>, read: Read) -> Read {
+fn take_steps(
+    steps: &Steps,
+    value: &mut Supplied<'_>,
+    read: Read,
+    taken: Taken,
+    type_name: &dyn Fn(Part) -> Cow<'static, str>,
+) -> Read {
     let mut made = read?;
     if !steps.is_empty() {
-        steps.run(value, &mut made)?;
+        steps.run(value, &mut made, taken, type_name)?;
     }
     Ok(made)
 }

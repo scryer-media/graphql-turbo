@@ -9,6 +9,8 @@ use bytes::Bytes;
 
 use crate::http::{RequestHeaders, request_options::text};
 
+#[cfg(test)]
+mod book;
 mod close;
 mod connection;
 mod limits;

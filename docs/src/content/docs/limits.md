@@ -215,6 +215,9 @@ These are methods of `http::RequestOptions`, which the integrations take:
 | `max_num_parts` | 10,000 | The parts of the body. |
 | `max_num_headers`, `max_header_size` | 64, 64 KiB | The headers of one part. |
 | `max_name_length` | 4 KiB | The name of a part. |
+| `max_num_map_entries`, `max_num_map_paths` | 10,000 each | The entries of the `map`, and the paths in it. |
+
+The first four take `None` for no limit. A request that is too large has the code `PAYLOAD_TOO_LARGE`, and one with too many files, parts or headers `UPLOAD_LIMIT_EXCEEDED`.
 
 `http::MultipartResponseOptions` has the times of a response in parts, which `RequestOptions::multipart_response` takes. [Responses in parts](http_requests.md#responses-in-parts) says what they do. `None` turns one off:
 
@@ -222,9 +225,6 @@ These are methods of `http::RequestOptions`, which the integrations take:
 | --- | --- | --- |
 | `write_timeout` | 30 seconds | How long a client can take nothing of what it is sent. |
 | `keepalive_interval` | 30 seconds | How long nothing is sent, so that a client that is gone is noticed. |
-| `max_num_map_entries`, `max_num_map_paths` | 10,000 each | The entries of the `map`, and the paths in it. |
-
-The first four take `None` for no limit. A request that is too large has the code `PAYLOAD_TOO_LARGE`, and one with too many files, parts or headers `UPLOAD_LIMIT_EXCEEDED`.
 
 The limits of a connection are on the page of [WebSockets](websockets.md#limits). It has 200 operations at once, and 10,000 with `LimitMode::SafeMax`.
 

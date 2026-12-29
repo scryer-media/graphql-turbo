@@ -215,6 +215,9 @@ assert_eq!(
 | `max_num_parts` | 10,000 | 正文的部分。 |
 | `max_num_headers`、`max_header_size` | 64、64 KiB | 一个部分的头。 |
 | `max_name_length` | 4 KiB | 一个部分的名称。 |
+| `max_num_map_entries`、`max_num_map_paths` | 各 10,000 | `map` 的条目，以及其中的路径。 |
+
+前四个接受 `None`，表示没有限制。过大的请求错误码是 `PAYLOAD_TOO_LARGE`，文件、部分或头过多的请求是 `UPLOAD_LIMIT_EXCEEDED`。
 
 分部分发送的响应的时间在 `http::MultipartResponseOptions` 中，用 `RequestOptions::multipart_response` 设置。[分部分的响应](http_requests.md#分部分的响应)说明了它们的作用。`None` 关闭相应的一项：
 
@@ -222,9 +225,6 @@ assert_eq!(
 | --- | --- | --- |
 | `write_timeout` | 30 秒 | 客户端可以多久不接收发送给它的内容。 |
 | `keepalive_interval` | 30 秒 | 可以多久不发送任何内容，以便发现已经离开的客户端。 |
-| `max_num_map_entries`、`max_num_map_paths` | 各 10,000 | `map` 的条目，以及其中的路径。 |
-
-前四个接受 `None`，表示没有限制。过大的请求错误码是 `PAYLOAD_TOO_LARGE`，文件、部分或头过多的请求是 `UPLOAD_LIMIT_EXCEEDED`。
 
 连接的限制见 [WebSocket](websockets.md#限制)。一个连接最多同时有 200 个操作，使用 `LimitMode::SafeMax` 时为 10,000 个。
 

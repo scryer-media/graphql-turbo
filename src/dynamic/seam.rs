@@ -103,12 +103,13 @@ impl<'a> NamedObject<'a> {
     pub(crate) fn find(self, name: &str) -> Option<(u16, bool)> {
         let (slot, _, field) = self.object.fields.get_full(name)?;
         // A schema with more fields does not finish.
-        Some((u16::try_from(slot).ok()?, !field.guards.is_empty()))
+        let guards = field.guards.or(&self.object.guards);
+        Some((u16::try_from(slot).ok()?, !guards.is_empty()))
     }
 
     pub(crate) fn guard(self, slot: u16, ctx: &'a Context<'a>) -> Call<'a> {
         match self.object.fields.get_index(slot.into()) {
-            Some((_, field)) => Call::check(field.guards.check(ctx)),
+            Some((_, field)) => Call::check(field.guards.or(&self.object.guards).check(ctx)),
             None => Call::refuse(ctx),
         }
     }
@@ -121,6 +122,12 @@ impl<'a> NamedObject<'a> {
             Ok(args) => self.ask(&field.resolver_fn, args, &field.parts.ty, ctx),
             Err(err) => Call::fail(err),
         }
+    }
+
+    /// Asks the guards of the query object, which are for its entities as well.
+    pub(crate) fn guard_entities(self, ctx: &'a Context<'a>) -> Option<Call<'a>> {
+        let guards = &self.object.guards;
+        (!guards.is_empty()).then(|| Call::check(guards.check(ctx)))
     }
 
     /// Asks the one resolver of a schema for all entities of a request.

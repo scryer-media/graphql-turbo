@@ -75,7 +75,9 @@ impl InputValue {
         }
     }
 
-    /// Change the value before the resolver gets it. It is not called for null.
+    /// Change the value before the resolver gets it. It is not called for null, and not for
+    /// the default of a field of an input object. It is for that of an argument, as
+    /// `process_with` in the attributes is.
     ///
     /// Several of these, and the [`validator`](Self::validator)s, run in the order
     /// in which they are added.
@@ -113,6 +115,37 @@ impl InputValue {
         validator: impl CustomValidator<T> + Send + Sync + 'static,
     ) -> Self {
         self.steps.validate(validator);
+        self
+    }
+
+    /// Check each item of a list before the resolver gets it, as `list` does for the
+    /// validators of the macros. It is not called for an item that is null, and the error
+    /// has the `index` of the item.
+    ///
+    /// ```
+    /// use graphql_turbo::{Value, dynamic::*, validators::maximum};
+    ///
+    /// # tokio::runtime::Runtime::new().unwrap().block_on(async move {
+    /// let ids = InputValue::new("ids", TypeRef::named_nn_list_nn(TypeRef::INT))
+    ///     .item_validator(|id: &i32| maximum(id, 100));
+    /// let items = Field::new("items", TypeRef::named(TypeRef::INT), |_| {
+    ///     FieldFuture::from_value(None)
+    /// });
+    /// let schema = Schema::build("Query", None, None)
+    ///     .register(Object::new("Query").field(items.argument(ids)))
+    ///     .finish()?;
+    /// let response = schema.execute("{ items(ids: [1, 101]) }").await;
+    /// let index = response.errors[0].extensions().get("index");
+    /// assert_eq!(index, Some(&Value::from(1)));
+    /// # Ok::<_, SchemaError>(())
+    /// # }).unwrap();
+    /// ```
+    #[inline]
+    pub fn item_validator<T: InputType>(
+        mut self,
+        validator: impl CustomValidator<T> + Send + Sync + 'static,
+    ) -> Self {
+        self.steps.validate_items(validator);
         self
     }
 

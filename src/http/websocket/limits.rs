@@ -46,6 +46,10 @@ macro_rules! connection_limits {
         }
 
         impl ConnectionLimit {
+            /// Each with the name of its setter.
+            #[cfg(test)]
+            pub(super) const ALL: &[(&str, Self)] = &[$((stringify!($name), Self::$kind),)+];
+
             /// The error for an operation that is refused as there is no more than `max`.
             pub(super) fn error(self, max: usize) -> ServerError {
                 let (code, message) = match self {
