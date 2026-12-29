@@ -71,7 +71,7 @@ Set depth and complexity limits to match the cost of your fields. If you control
 
 A schema holds each request to its limits, which is `LimitMode::Strict`. With `LimitMode::SafeMax` a request is held to the safe maximum of each limit instead, or to what the setter says if that is more. This is for development, or for requests of people that you trust with more.
 
-The safe maximum is not the same as no limit. It is meant to be as far as one request can go without ending the process: no panic and no stack overflow. Such a request takes much more memory than one within the defaults; how much is being measured again. It can also take long, and many of them at once can take more memory than there is. A setter that says more than the safe maximum is not lowered, and what it allows is yours to test. `limit_recursive_depth` and `limit_nested_selections` can only say more [with `grow-stack`](#deeper-requests).
+The safe maximum is not the same as no limit. It is meant to be as far as one request can go without ending the process: no panic and no stack overflow. Such a request takes much more memory than one within the defaults. It can also take long, and many of them at once can take more memory than there is. A setter that says more than the safe maximum is not lowered, and what it allows is yours to test. `limit_recursive_depth` and `limit_nested_selections` can only say more [with `grow-stack`](#deeper-requests).
 
 A request has the mode that the first of these says:
 
