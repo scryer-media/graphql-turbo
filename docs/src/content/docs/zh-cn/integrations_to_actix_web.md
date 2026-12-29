@@ -109,6 +109,12 @@ let app = App::new()
 
 `Compress` 也会压缩流式响应，即 `multipart/mixed`。为此请使用 `actix-http` 3.18.12 或更高版本。它在流等待时会发送已有的内容，而更旧的版本会留住一个部分，直到后面有更多部分。
 
+## 被拒绝的请求
+
+请求可能在请求体到达之前就被拒绝，例如请求体过长。此时 actix-web 会发送响应，并在 `HttpServer::client_disconnect_timeout` 的时间内（默认 1 秒）继续读取，然后关闭连接。如果客户端发送剩余内容的时间更长，它看到的可能是断开的连接，而不是响应。如果客户端通过慢速连接发送大的请求体，请设置更长的时间。
+
+直接用 `actix-http` 的 `HttpService::build()` 构建的服务器，在不设置 `client_disconnect_timeout` 时没有这段时间。它不会继续读取，仍在发送的客户端都可能收不到响应。
+
 ## 订阅
 
 通过 WebSocket 的订阅需要特性 `ws`：

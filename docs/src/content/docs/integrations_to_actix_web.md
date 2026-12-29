@@ -109,6 +109,12 @@ A request passes the decompression with its limit, then the handler, and the res
 
 `Compress` also compresses streamed responses, which are `multipart/mixed`. Use `actix-http` 3.18.12 or later for this. It sends what it has while the stream waits, and an older one keeps a part back until more parts follow.
 
+## Refused requests
+
+A request can be refused before its body has arrived, for example because the body is too long. Actix-web then sends the answer and reads on for the time of `HttpServer::client_disconnect_timeout`, which is 1 second by default, before it closes the connection. A client that takes longer than that to send the rest can see a broken connection in place of the answer. Set a longer time if your clients send large bodies over slow connections.
+
+A server that is built with `HttpService::build()` of `actix-http` has no such time unless you set `client_disconnect_timeout` there. It does not read on, and any client that still sends can lose the answer.
+
 ## Subscriptions
 
 Subscriptions over WebSockets need the `ws` feature:
